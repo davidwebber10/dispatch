@@ -1,11 +1,8 @@
 import type { CSSProperties, ReactNode } from 'react';
-import {
-  ArrowsOutLineVertical, ArrowsInLineVertical, CaretDoubleDown, CaretDoubleUp, Rows, ListDashes, Eye, EyeSlash,
-  CornersOut, CornersIn, ArrowsOutSimple, ArrowsInSimple, type Icon,
-} from '@phosphor-icons/react';
+import { ArrowsOutLineVertical, ArrowsInLineVertical, CaretDoubleDown, CaretDoubleUp, Rows, ListDashes, Eye, EyeSlash, CornersOut, CornersIn, ArrowsOutSimple, ArrowsInSimple } from './toolCallsIcons';
+import type { Icon } from '@phosphor-icons/react';
 import { useSettings } from '../../../stores/settings';
 import { useThreadToolCallsShown } from '../../../lib/toolCallsMode';
-import { MenuRow, type SIZES, type Density } from '../../sidebar/menuParts';
 import { fontVar } from '../../../lib/fontSize';
 
 /**
@@ -64,12 +61,6 @@ export function useToolCallsAction(threadId: string): ToolCallsAction {
   };
 }
 
-/** The row in a thread menu (the thread's ⋯, Chat's ⋯). `onDone` closes the menu. */
-export function ToolCallsMenuRow({ threadId, z, onDone }: { threadId: string; z: (typeof SIZES)[Density]; onDone?: () => void }) {
-  const a = useToolCallsAction(threadId);
-  return <MenuRow z={z} id="thread-menu-hint-tool-calls" Glyph={a.Icon} label={a.label} hint={a.hint} onClick={() => { a.toggle(); onDone?.(); }} />;
-}
-
 /** A small header button: the icon, and the label unless `iconOnly`. */
 export function ToolCallsButton({ threadId, iconOnly = false, style }: { threadId: string; iconOnly?: boolean; style?: CSSProperties }) {
   const a = useToolCallsAction(threadId);
@@ -82,7 +73,8 @@ export function ToolCallsButton({ threadId, iconOnly = false, style }: { threadI
   );
 }
 
-/** For a menu with its own row style (the Control Plane's ⋯): the parts, drawn by the caller. */
+/** For a menu (a thread's ⋯, Chat's ⋯, the Control Plane's ⋯): the parts, drawn by the menu in its own row style.
+ *  (Not a MenuRow here: that would move menuParts into the first-paint chunk the two shells share.) */
 export function ToolCallsRender({ threadId, children }: { threadId: string; children: (a: ToolCallsAction) => ReactNode }) {
   return <>{children(useToolCallsAction(threadId))}</>;
 }

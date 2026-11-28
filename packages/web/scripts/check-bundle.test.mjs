@@ -39,9 +39,9 @@ describe('checkBundle', () => {
     fs.writeFileSync(path.join(dist, 'index.html'), `<!doctype html><html><head><script src="theme-boot.js"></script><script type="module" crossorigin src="./assets/index-AAA.js"></script>${links.join('')}</head><body></body></html>`);
   }
 
-  it('holds the budgets the owner set (2026-11-28: desktop 364_000 for release 4.16.0)', () => {
+  it('holds the budgets the owner set (2026-11-28: desktop 365_000 for release 4.16.0, the tool-call toggle)', () => {
     // A budget moves only on purpose: change this line with the number and its note in check-bundle.mjs.
-    expect(BUDGETS.firstPaintBrotli).toEqual({ phone: 295_000, desktop: 364_000 });
+    expect(BUDGETS.firstPaintBrotli).toEqual({ phone: 295_000, desktop: 365_000 });
     expect(BUDGETS.entryGzip).toBe(260_000);
   });
 

@@ -1,7 +1,7 @@
 // Tool calls shown or hidden (owner 2026-11-28): the Settings default is Hidden, a thread's own choice is
 // saved and wins, a thread with no choice follows the default, and a switch applies to every row.
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
 import { MessageScroller } from '@shadcn/react/message-scroller';
 import type { ConvItem } from '../api/types';
 import { api } from '../api/client';
@@ -15,7 +15,7 @@ beforeAll(() => {
   (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = Noop;
   Element.prototype.scrollTo = Element.prototype.scrollTo || (() => {});
 });
-let put: ReturnType<typeof vi.spyOn>;
+let put: MockInstance<typeof api.putToolCallSettings>;
 beforeEach(() => {
   put = vi.spyOn(api, 'putToolCallSettings').mockResolvedValue({ saved: true });
   useSettings.setState({ toolCallsDefault: 'hidden', toolCallsThreads: {} });

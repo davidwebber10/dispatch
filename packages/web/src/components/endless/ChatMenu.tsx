@@ -13,7 +13,7 @@ import { Modal } from '../common/Modal';
 import { SIZES, FlyOut, MenuRow, MenuTiles, moveFocus, rule, captionBase, type MenuTile } from '../sidebar/menuParts';
 import { useAccountRing, useChatAccount } from './ChatAccount';
 import { fontVar } from '../../lib/fontSize';
-import { ToolCallsMenuRow } from '../tabs/chat/ToolCallsToggleLazy';
+import { ToolCallsRender } from '../tabs/chat/ToolCallsToggleLazy';
 import { CHAT_TOOL_CALLS_ID } from '../../lib/toolCallsMode';
 
 /** Where the desktop fly-out opens. */
@@ -57,7 +57,7 @@ export function ChatMenu({ at, onClose, onAccount, onMemory, onProjects }: { at:
   const body = (
     <>
       {row('projects', Folders, 'Projects', run(onProjects), 'Counts, documents, and threads that need you')}
-      <ToolCallsMenuRow threadId={CHAT_TOOL_CALLS_ID} z={z} onDone={onClose} />
+      <ToolCallsRender threadId={CHAT_TOOL_CALLS_ID}>{(a) => <MenuRow z={z} id="chat-menu-hint-tool-calls" Glyph={a.Icon} label={a.label} hint={a.hint} onClick={() => { a.toggle(); onClose(); }} />}</ToolCallsRender>
       {views.length > 0 && can('settings.plugins') && (
         <div role="group" aria-label="Plugins" style={{ display: 'flex', flexDirection: 'column' }}>
           <div aria-hidden style={{ ...captionBase, ...z.caption }}>Plugins</div>

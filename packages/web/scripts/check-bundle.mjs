@@ -38,8 +38,11 @@ export const BUDGETS = {
    * 2026-11-28, release 4.16.0: desktop 364_000 (363_000 before). Look G with the other 4.16.0
    * merges (Automations, Hand off, Inbox, Codex for Chat) took the desktop path to 363_077; the
    * owner said to raise it to the measured size, rounded up to the next 1_000, and not to cut code.
+   * 2026-11-28, release 4.16.0: desktop 365_000 (364_000 before). The tool-call toggle (tool calls shown
+   * or hidden, per thread) took the desktop path to 364_583 (phone 294_596, still under); the owner's rule
+   * again: the measured size, rounded up to the next 1_000. The toggle's icons load in a chunk of their own.
    */
-  firstPaintBrotli: { phone: 295_000, desktop: 364_000 },
+  firstPaintBrotli: { phone: 295_000, desktop: 365_000 },
   /**
    * JS files of a first-paint path. The daemon serves HTTP/1.1: a browser has six connections, and
    * theme-boot.js and the stylesheet use two. A fifth JS file waits one round trip for a free connection.

@@ -28,7 +28,7 @@ import {
 import { can } from '../../lib/profile';
 import type { Icon } from '@phosphor-icons/react';
 import { fontVar } from '../../lib/fontSize';
-import { ToolCallsMenuRow, usePreloadToolCallsToggle } from '../tabs/chat/ToolCallsToggleLazy';
+import { ToolCallsRender, usePreloadToolCallsToggle } from '../tabs/chat/ToolCallsToggleLazy';
 
 /** Harnesses whose CLI can fork a session (core providers' buildBranchCommand). OpenCode
  *  runs only over ACP, which has no fork, so it is left out. */
@@ -179,7 +179,7 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     const details = isMobile && isThread(t) && !inline;
     // A Pretty thread's tool calls: shown or hidden for this thread (lib/toolCallsMode.ts).
     const toolCalls = isThread(t) && (t.config as { transport?: string })?.transport === 'structured'
-      ? <ToolCallsMenuRow key="tool-calls" threadId={t.id} z={z} onDone={inline ? undefined : onClose} />
+      ? <ToolCallsRender key="tool-calls" threadId={t.id}>{(a) => <MenuRow z={z} id="thread-menu-hint-tool-calls" Glyph={a.Icon} label={a.label} hint={a.hint} onClick={() => { a.toggle(); if (!inline) onClose(); }} />}</ToolCallsRender>
       : null;
     const hasView = !!leadView || details || !!toolCalls;
     const caption = { ...captionBase, ...z.caption };
