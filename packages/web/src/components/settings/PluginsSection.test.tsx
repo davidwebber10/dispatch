@@ -483,12 +483,13 @@ describe("a plugin's own page (4.16.0)", () => {
 
   it('shows the page above the app parts when the plugin is opened, and not on the list', async () => {
     rows = [row('composer-favorites', { name: 'Composer favorites', description: 'Your own buttons' })];
-    usePluginRegistry.getState().register('composer-favorites', { page: { Component: Page } });
+    usePluginRegistry.getState().register('composer-favorites', { page: { icon: 'star', Component: Page } });
     render(<PluginsSection />);
     await screen.findByTestId('plugin-row-composer-favorites');
     expect(screen.queryByTestId('own-page')).toBeNull();
     const detail = await openDetail('composer-favorites');
     const page = within(detail).getByTestId('plugin-page-composer-favorites');
+    expect(usePluginRegistry.getState().pages[0].icon).toBe('star');
     expect(within(page).getByTestId('own-page')).toBeInTheDocument();
     // Before Permissions: what the plugin is for comes first.
     const perms = within(detail).getByRole('region', { name: 'Permissions section' });

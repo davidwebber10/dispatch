@@ -61,7 +61,7 @@ export default function activate(d) {
       return { id: fav.id, label: fav.label, onClick: (ctx) => run(fav, ctx) };
     }),
     ...(hasPage
-      ? { page: { Component: Manage }, commands: [{ id: 'edit', label: 'Edit composer favorites', run: () => d.plugin.openPage() }] }
+      ? { page: { icon: 'star', Component: Manage }, commands: [{ id: 'edit', label: 'Edit composer favorites', run: () => d.plugin.openPage() }] }
       : { settings: [{ id: 'favorites', label: 'Composer favorites', blurb: 'The buttons above the composer', icon: 'star', Component: Manage }] }),
   });
 

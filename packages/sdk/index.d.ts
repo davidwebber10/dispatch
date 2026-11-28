@@ -65,10 +65,10 @@ export interface Contributions {
   }[];
   /**
    * The plugin's own page (Dispatch 4.16.0): Settings → Plugins shows it when the owner opens the
-   * plugin, above the app's parts (updates, permissions, status, actions). One per plugin. An app
-   * before 4.16.0 ignores it.
+   * plugin, above the app's parts (updates, permissions, status, actions). One per plugin. `icon` (a
+   * name from `icons`) shows on the plugin's row and page header. An app before 4.16.0 ignores it.
    */
-  page?: { Component: React.ComponentType };
+  page?: { icon?: string; Component: React.ComponentType };
 }
 
 // ── the daemon's events ─────────────────────────────────────────────────────────────────────

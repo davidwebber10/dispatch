@@ -56,7 +56,7 @@ export interface PluginInspectorTab { plugin: string; id: string; key: string; l
  * A plugin's own page (4.16.0): what Settings → Plugins shows when the owner opens the plugin, above
  * the app's own parts of the page (updates, permissions, status, actions). One per plugin.
  */
-export interface PluginPage { plugin: string; Component: ComponentType }
+export interface PluginPage { plugin: string; /** A name from the SDK's icons: the plugin's row and page header show it. */ icon?: string; Component: ComponentType }
 export type PluginStatus = { state: 'loading' | 'ready' | 'error'; error?: string; version?: string; at: number };
 
 /** What a plugin hands to `register`: the same lists, without the fields the store derives. */
@@ -147,7 +147,7 @@ export const usePluginRegistry = create<PluginRegistryState>((set, get) => ({
       slots: [...drop(s.slots, plugin), ...(c.slots ?? []).map((v) => ({ ...v, plugin }))],
       commands: [...drop(s.commands, plugin), ...(c.commands ?? []).map((v) => ({ ...v, plugin }))],
       inspectorTabs: [...drop(s.inspectorTabs, plugin), ...(c.inspectorTabs ?? []).map((v) => ({ ...v, plugin, key: inspectorTabKey(plugin, v.id) }))],
-      pages: [...drop(s.pages, plugin), ...(c.page?.Component ? [{ Component: c.page.Component, plugin }] : [])],
+      pages: [...drop(s.pages, plugin), ...(c.page?.Component ? [{ Component: c.page.Component, icon: c.page.icon, plugin }] : [])],
     });
   },
   unregister: (plugin) => {

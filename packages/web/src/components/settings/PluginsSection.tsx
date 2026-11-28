@@ -239,7 +239,7 @@ export function PluginsSection() {
   const installed = manifests.filter((m) => m.install);
   const bundled = manifests.filter((m) => m.bundled);
   const viewsOf = (id: string): PluginView[] => views.filter((v) => v.plugin === id);
-  const iconOf = (r: PluginRow) => pluginIcon(r.contributes?.views?.[0]?.icon ?? viewsOf(r.id)[0]?.icon);
+  const iconOf = (r: PluginRow) => pluginIcon(r.contributes?.views?.[0]?.icon ?? viewsOf(r.id)[0]?.icon ?? pages.find((p) => p.plugin === r.id)?.icon);
   const sourceOf = (r: PluginRow): string => (r.bundled ? 'Bundled' : r.install ? (r.marketplaceGone ? 'Marketplace removed' : marketName(r.install.marketplace) ?? 'Marketplace') : 'Local');
 
   /** The on/off switch, the same on the row and on the page. Clicks do not reach the row under it. */
