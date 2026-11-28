@@ -77,8 +77,8 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       const { type, externalId, queued, task } = req.body;
       let { config, label, workingDir } = req.body;
       // "Hand off to" through the New Thread dialog (2026-11-28): `handoffFrom` names the source thread.
-      // The new thread gets the source's folder, a linked label, Pretty, and the replay as its first
-      // message; the model, account and harness checks below are the ones of any new thread.
+      // The new thread gets the source's folder, a linked label, Pretty, and the replay in its system
+      // prompt (no message: it waits for the user's first one); the model, account and harness checks below are the ones of any new thread.
       let handoff: Awaited<ReturnType<typeof sessionService.prepareHandoff>> | null = null;
       if (req.body.handoffFrom !== undefined) {
         // The owner only: the replay holds the source thread's whole recent history.
@@ -136,7 +136,6 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
           return res.status(201).json(terminal);
         }
         const terminal = sessionService.createTerminal(req.params.id, type, label, undefined, workingDir, externalId, config);
-        if (handoff) sessionService.deliverHandoff(terminal.id, handoff.text);
         broadcaster?.broadcast({ type: 'terminal:created', terminal });
         broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: req.params.id });
         res.status(201).json(handoff ? { ...terminal, handoff: handoff.stats } : terminal);

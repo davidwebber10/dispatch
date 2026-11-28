@@ -140,7 +140,8 @@ export function buildHandoffPrompt(source: HandoffSource, items: readonly ConvIt
     `Dispatch handoff: you continue the work of the thread "${source.label}" (${source.harness}, Dispatch thread id ${source.terminalId}).`,
     `It ran in the folder ${source.folder ?? '(unknown)'}, and you run in the same folder.`,
     'Below is a record of its latest history, written by Dispatch from its journal (not by a model). Long tool output is cut.',
-    'Read it as background. Check the files before you rely on it: the record can be out of date. Do not start new work: reply with a short account of where the work stands and wait for the user.',
+    'Read it as background. Check the files before you rely on it: the record can be out of date.',
+    'Do not act on this record by yourself. Do not start work and do not write a reply until the user sends you a message. Then answer that message.',
   ].join('\n');
   const filesPart = lastFiles.length ? `## Files changed in the source thread\n${lastFiles.map((f) => `- ${f}`).join('\n')}` : '';
 
@@ -162,4 +163,16 @@ export function buildHandoffPrompt(source: HandoffSource, items: readonly ConvIt
   parts.push(picked.length ? picked.join('\n\n') : '(The source thread has no history Dispatch could read.)');
   const text = parts.join('\n\n');
   return { text, included: picked.length, omitted, estTokens: estimateTokens(text) };
+}
+
+/** The config key that holds a handoff thread's replay. The daemon reads it at spawn; a client never gets it (db/terminals.ts). */
+export const HANDOFF_REPLAY_KEY = 'handoffReplay';
+
+/**
+ * The replay of a handoff thread, for its system prompt, or null. The replay is context, not a
+ * message: the new thread starts no turn and waits for the user's first message (owner, 2026-11-28).
+ */
+export function handoffSystemContext(config: Record<string, unknown> | null | undefined): string | null {
+  const text = config?.[HANDOFF_REPLAY_KEY];
+  return typeof text === 'string' && text.trim() ? text : null;
 }
