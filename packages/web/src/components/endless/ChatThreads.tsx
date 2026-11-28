@@ -86,14 +86,17 @@ export function ChatThreadsList({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-/** Over the bottom right of the messages while a thread that Chat started runs: a spinner and the count. */
+/**
+ * At the bottom right of the messages while a thread that Chat started runs: a spinner and the count.
+ * It has no position of its own: EndlessColumn's float dock places it, left of the jump-to-latest arrow.
+ */
 export function RunningPill({ onOpen }: { onOpen?: () => void }) {
   const { running } = useChatThreads();
   const mobile = useIsMobile();
   if (running.length === 0) return null;
   return (
     <button type="button" data-testid="running-pill" aria-label={`${threadCount(running.length)} running`} onClick={onOpen}
-      style={{ position: 'absolute', right: mobile ? 14 : 18, bottom: 12, zIndex: 5, height: mobile ? 40 : 34, padding: '0 14px 0 12px', display: 'flex', alignItems: 'center', gap: 8, borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-border-strong)', background: 'var(--color-elevated)', color: 'var(--color-text-primary)', boxShadow: '0 8px 24px -8px var(--color-shadow-strong)', cursor: 'pointer', font: 'inherit', fontSize: fontVar(13), fontWeight: 600 }}>
+      style={{ flex: 'none', height: mobile ? 40 : 34, padding: '0 14px 0 12px', display: 'flex', alignItems: 'center', gap: 8, borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-border-strong)', background: 'var(--color-elevated)', color: 'var(--color-text-primary)', boxShadow: '0 8px 24px -8px var(--color-shadow-strong)', cursor: 'pointer', font: 'inherit', fontSize: fontVar(13), fontWeight: 600 }}>
       <Spinner size={14} />
       {threadCount(running.length)}
     </button>
