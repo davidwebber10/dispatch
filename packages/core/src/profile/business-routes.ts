@@ -332,6 +332,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'PUT /api/settings/harnesses/overseer-workers': managed,
   'GET /api/settings/telemetry': allow(),
   'PUT /api/settings/telemetry': managed,
+  'GET /api/settings/inbox': allow(),
+  'PUT /api/settings/inbox': managed,
   'GET /api/settings/dictation': allow(),
   'PUT /api/settings/dictation': managed,
   'GET /api/settings/coordinator': allow(),
