@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { endlessClaudeArgs, TURN_MODEL, SUMMARY_MODEL, SUMMARY_EFFORT, FIXED_CONTEXT_ARGS, FIXED_CONTEXT_ENV, COMPACTION_ENV, COMPACTION_ISOLATION_ARGS, REPORT_TURN_DISALLOWED_TOOLS } from '../../src/endless/claude-args.js';
+import { endlessClaudeArgs, TURN_MODEL, SUMMARY_MODEL, SUMMARY_EFFORT, FIXED_CONTEXT_ARGS, FIXED_CONTEXT_ENV, COMPACTION_ENV, COMPACTION_ISOLATION_ARGS, REPORT_TURN_DISALLOWED_TOOLS, TURN_ENV, TURN_MCP_BATCH_SIZE } from '../../src/endless/claude-args.js';
 
 const withoutModel = (args: string[]) => {
   const out: string[] = [];
@@ -39,6 +39,12 @@ describe('endlessClaudeArgs', () => {
   it('compaction env is the fixed env plus bundled skills off', () => {
     expect(COMPACTION_ENV).toEqual({ ...FIXED_CONTEXT_ENV, CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1' });
     expect(FIXED_CONTEXT_ENV).not.toHaveProperty('CLAUDE_CODE_DISABLE_BUNDLED_SKILLS');
+  });
+  it('turn env is the fixed env plus the MCP connection batch of 20; compactions keep the CLI default', () => {
+    expect(TURN_MCP_BATCH_SIZE).toBe(20);
+    expect(TURN_ENV).toEqual({ ...FIXED_CONTEXT_ENV, MCP_SERVER_CONNECTION_BATCH_SIZE: '20' });
+    expect(FIXED_CONTEXT_ENV).not.toHaveProperty('MCP_SERVER_CONNECTION_BATCH_SIZE');
+    expect(COMPACTION_ENV).not.toHaveProperty('MCP_SERVER_CONNECTION_BATCH_SIZE');
   });
   it('uses high effort for summaries', () => {
     expect(SUMMARY_EFFORT).toBe('high');

@@ -22,4 +22,9 @@ describe('chatToolsConfig', () => {
     const cfg = chatToolsConfig(memory, [{ name: 'k', command: 'node', args: [], authEnv: true }]);
     expect(cfg.mcpServers.k).toEqual({ command: 'node', args: [], env: { DISPATCH_AUTH: '${DISPATCH_AUTH}' } });
   });
+  it('keeps the memory server alwaysLoad, so its tools are never deferred behind tool search', () => {
+    const cfg = chatToolsConfig({ ...memory, alwaysLoad: true }, [{ name: 'Chat', command: 'node', args: [] }]);
+    expect(cfg.mcpServers.memory.alwaysLoad).toBe(true);
+    expect(cfg.mcpServers.Chat).not.toHaveProperty('alwaysLoad');
+  });
 });

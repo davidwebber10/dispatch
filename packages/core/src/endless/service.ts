@@ -251,7 +251,9 @@ export class EndlessService {
     this.views.load();
     agentMkdir(this.mediaDir);
     const memoryMcp = fileURLToPath(new URL('./memory-mcp.js', import.meta.url));
-    this.memoryServer = { command: 'node', args: [memoryMcp], env: { DISPATCH_PORT: String(port), DISPATCH_AUTH: '${DISPATCH_AUTH}' } };
+    // alwaysLoad: the memory tools are in every turn's prompt, never deferred behind tool search. About 40% of
+    // turns began with a ToolSearch round trip only to load them (review 2026-11-28).
+    this.memoryServer = { command: 'node', args: [memoryMcp], env: { DISPATCH_PORT: String(port), DISPATCH_AUTH: '${DISPATCH_AUTH}' }, alwaysLoad: true };
     fs.writeFileSync(this.mcpConfigPath, JSON.stringify({ mcpServers: { memory: this.memoryServer } }, null, 2), { mode: 0o600 });
     fs.chmodSync(this.mcpConfigPath, 0o600); // an older file keeps its mode on overwrite
     publishToAgent(this.mcpConfigPath);
@@ -689,7 +691,7 @@ export function startEndless(svc: EndlessService, port: number): boolean {
 }
 
 /** One server entry of a Claude `--mcp-config` file. */
-export interface ChatMcpServer { command: string; args: string[]; env?: Record<string, string> }
+export interface ChatMcpServer { command: string; args: string[]; env?: Record<string, string>; alwaysLoad?: boolean }
 
 /**
  * The tools file of a Chat turn the user starts (owner, 2026-11-13: "all tools should be given to

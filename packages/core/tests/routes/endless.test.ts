@@ -60,6 +60,7 @@ describe('endless routes', () => {
     expect(cfg.mcpServers.memory.env.DISPATCH_PORT).toBe('3999');
     expect(cfg.mcpServers.memory.args[0]).toMatch(/memory-mcp\.js$/);
     expect(cfg.mcpServers.memory.env.DISPATCH_AUTH).toBe('${DISPATCH_AUTH}');
+    expect(cfg.mcpServers.memory.alwaysLoad).toBe(true); // its tools skip the ToolSearch round trip
     const file = path.join(root, 'chat', 'memory.mcp.json');
     expect(fs.readFileSync(file, 'utf8')).not.toMatch(/dck_/);
     if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);

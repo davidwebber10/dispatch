@@ -12,7 +12,7 @@ import type { ViewKeeper } from './view-keeper.js';
 import type { Compactor } from './compactor.js';
 import type { LogInput } from './log.js';
 import type { ZoomImage } from './recall.js';
-import { endlessClaudeArgs, FIXED_CONTEXT_ENV, TURN_MODEL } from './claude-args.js';
+import { endlessClaudeArgs, TURN_ENV, TURN_MODEL } from './claude-args.js';
 import { clipToolOutput, messageLine } from './text.js';
 import { usageOf, type Usage } from './summarizer.js';
 import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
@@ -80,7 +80,38 @@ export interface TurnDeps {
   loginEnv?: (processId: string) => Record<string, string>;
   /** The owner's Chat-wide model and effort (slash menu), read at each turn: every turn is a new process. */
   settings?: () => { model?: string; effort?: string };
+  /** The clock of the timing marks (ms). Default: performance.now. */
+  now?: () => number;
+  /** Receives each turn's timing marks when the turn ends. Default: one `[endless] turn timing` log line. */
+  onTiming?: (t: TurnTiming) => void;
 }
+
+/**
+ * Where a turn's time went, in ms from the message's arrival (review 2026-11-28). `settled`: the compactor
+ * wait ended (`settleTimedOut` when it gave up). `spawned`: the CLI process was started. `init`: the CLI's
+ * system init event (its MCP servers are connected). `firstOutput`: the first model event after it. A
+ * mark the turn never reached (a stop, a failure) is absent.
+ */
+export interface TurnTiming {
+  settled?: number;
+  settleTimedOut?: boolean;
+  spawned?: number;
+  init?: number;
+  firstOutput?: number;
+  ended: number;
+  reduced: boolean;
+  failed: boolean;
+}
+
+/** One log line: `[endless] turn timing: settle 12 ms, spawn 15 ms, init 4210 ms, first output 6400 ms, end 9100 ms`. */
+export function formatTurnTiming(t: TurnTiming): string {
+  const ms = (v: number | undefined) => (v === undefined ? '-' : `${Math.round(v)} ms`);
+  return `[endless] turn timing: settle ${ms(t.settled)}${t.settleTimedOut ? ' (timed out)' : ''}, spawn ${ms(t.spawned)}, ` +
+    `init ${ms(t.init)}, first output ${ms(t.firstOutput)}, end ${ms(t.ended)}${t.reduced ? ', report turn' : ''}${t.failed ? ', failed' : ''}`;
+}
+
+/** The marks of the running turn, as absolute clock values. */
+interface TimingMarks { arrived: number; settled?: number; settleTimedOut?: boolean; spawned?: number; init?: number; firstOutput?: number }
 
 function toolResultText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -127,8 +158,33 @@ export class TurnRunner {
   private afterHandOff: (() => void) | null = null;
   /** Set by stop(): ends the current turn at once, in the wait or while the process runs. */
   private stopTurn: (() => void) | null = null;
+  /** The timing marks of the running turn (null between turns). */
+  private marks: TimingMarks | null = null;
 
   constructor(private readonly d: TurnDeps) {}
+
+  private now(): number { return (this.d.now ?? performance.now.bind(performance))(); }
+
+  private mark(k: 'spawned' | 'init' | 'firstOutput'): void {
+    if (this.marks && this.marks[k] === undefined) this.marks[k] = this.now();
+  }
+
+  /** Hand the running turn's marks to onTiming (or the log). A timing failure never fails the turn. */
+  private reportTiming(failed: boolean): void {
+    const m = this.marks;
+    this.marks = null;
+    if (!m) return;
+    try {
+      const rel = (v: number | undefined) => (v === undefined ? undefined : v - m.arrived);
+      const t: TurnTiming = {
+        settled: rel(m.settled), ...(m.settleTimedOut ? { settleTimedOut: true } : {}),
+        spawned: rel(m.spawned), init: rel(m.init), firstOutput: rel(m.firstOutput),
+        ended: this.now() - m.arrived, reduced: this.turnReduced, failed,
+      };
+      if (this.d.onTiming) this.d.onTiming(t);
+      else console.info(formatTurnTiming(t));
+    } catch { /* timing is a diagnostic only */ }
+  }
 
   get status(): 'idle' | 'waiting' | 'running' { return this.state; }
 
@@ -182,6 +238,7 @@ export class TurnRunner {
 
   private start(first: Pending, logIt: boolean): void {
     this.state = 'waiting';
+    this.marks = { arrived: this.now() };
     this.turnReduced = first.logged && isReduced(first.input);
     this.lastReduced = this.turnReduced;
     try { this.d.store.setState('last_turn_reduced', this.turnReduced ? '1' : '0'); } catch { /* the flag is a safety net; the turn goes on */ }
@@ -241,7 +298,8 @@ export class TurnRunner {
     this.stopTurn = () => { stopped = true; onStop(); };
     try {
       const upTo = first.logged ? first.input.i : d.store.count();
-      await Promise.race([d.compactor.waitForSettled(upTo, d.waitMs ?? TURN_WAIT_MS), stopSignal]);
+      const settled = await Promise.race([d.compactor.waitForSettled(upTo, d.waitMs ?? TURN_WAIT_MS), stopSignal.then(() => true)]);
+      if (this.marks) { this.marks.settled = this.now(); if (!settled) this.marks.settleTimedOut = true; }
       if (stopped) {
         // Stopped before the message was logged: log it, so that it is not lost.
         if (logIt && !first.logged) this.logUser(first.input);
@@ -281,8 +339,9 @@ export class TurnRunner {
         args: [...(d.commandArgs ?? []), ...endlessClaudeArgs({ model: d.settings?.().model ?? TURN_MODEL, effort: d.settings?.().effort, systemPrompt: d.systemPrompt(), mcpConfigPath: this.turnReduced ? d.mcpConfigPath : (d.toolsMcpConfigPath?.() ?? d.mcpConfigPath), userTools: true, reportTurn: this.turnReduced })],
         workDir: d.chatDir,
         // The login of Chat's account (its own, else the default one), read at each turn.
-        env: { ...FIXED_CONTEXT_ENV, ...(d.loginEnv?.(id) ?? {}), ...(minted ? { DISPATCH_AUTH: minted.key } : {}) },
+        env: { ...TURN_ENV, ...(d.loginEnv?.(id) ?? {}), ...(minted ? { DISPATCH_AUTH: minted.key } : {}) },
       });
+      this.mark('spawned');
       this.state = 'running';
       d.emit({ type: 'endless:turn', status: 'running' });
       d.manager.sendMessage(id, this.content(order[0].p, [...view, status, ...(this.turnReduced ? [REPORT_TURN_NOTE] : [])]));
@@ -310,6 +369,7 @@ export class TurnRunner {
       this.handoffPending = false;
       this.state = 'idle';
       if (stopped) error = undefined; // a stop is not a failure, even when the kill makes the process fail
+      this.reportTiming(!!error);
       d.emit(error ? { type: 'endless:turn', status: 'failed', error } : { type: 'endless:turn', status: 'idle' });
       this.startDeferred(stopped);
     }
@@ -389,6 +449,8 @@ export class TurnRunner {
         // Our own user-message echo is not progress: it must not cancel the grace or ceiling timer.
         const echo = ev?.type === 'user' && !toolResult;
         if (!echo) { clear(); phase = 'working'; }
+        if (ev?.type === 'system' && ev?.subtype === 'init') this.mark('init');
+        else if (!echo && ev?.type !== 'system') this.mark('firstOutput');
         this.record(ev);
         if (ev?.parent_tool_use_id == null && (ev?.type === 'assistant' || toolResult)) this.handoffPending = false;
         // A sub-thread's `result` (parent_tool_use_id) is never this turn's end (final review N8).
