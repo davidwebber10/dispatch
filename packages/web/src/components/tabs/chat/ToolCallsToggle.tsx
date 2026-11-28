@@ -4,6 +4,7 @@ import type { Icon } from '@phosphor-icons/react';
 import { useSettings } from '../../../stores/settings';
 import { useThreadToolCallsShown } from '../../../lib/toolCallsMode';
 import { fontVar } from '../../../lib/fontSize';
+import { toggleIconRaw } from './ToolCallsToggleLazy';
 
 /**
  * The per-thread tool-call toggle (owner 2026-11-28): one button that names what a tap does, "Expand tool
@@ -24,10 +25,10 @@ export const TOGGLE_ICON_OPTIONS: ToggleIconOption[] = [
 ];
 export const DEFAULT_TOGGLE_ICON = 'A';
 
-/** The `?toggleIcon=` letter, when the page has one. */
+/** The `?toggleIcon=` letter, when the app was opened with one (ToolCallsToggleLazy keeps it for the tab). */
 export function toggleIconParam(): string | null {
   try {
-    const v = new URLSearchParams(window.location.search).get('toggleIcon')?.trim().toUpperCase();
+    const v = toggleIconRaw()?.trim().toUpperCase();
     return v && TOGGLE_ICON_OPTIONS.some((o) => o.id === v) ? v : null;
   } catch { return null; }
 }

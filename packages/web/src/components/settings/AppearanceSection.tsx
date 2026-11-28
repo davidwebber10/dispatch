@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { PLATFORM_NAME } from '../../lib/hostCopy';
 import { Check, Palette } from '@phosphor-icons/react';
 import { useSettings, ACCENTS, formatSidebarLimit, stepSidebarLimit, type DocEditor, type Density } from '../../stores/settings';
@@ -10,7 +10,9 @@ import { SettingsPage, SettingsGroup, SettingsRow, Toggle, Stepper, Sheet, Slide
 import { Select } from '../common/Select';
 import { Segmented } from '../common/Segmented';
 import { fontVar } from '../../lib/fontSize';
-import { ToolCallsIconGallery, hasToggleIconParam } from '../tabs/chat/ToolCallsToggleLazy';
+import { hasToggleIconParam } from '../tabs/chat/ToolCallsToggleLazy';
+// The icon options load in the toggle's own chunk (ToolCallsToggleLazy.tsx says why).
+const ToolCallsIconGallery = lazy(() => import('../tabs/chat/ToolCallsToggle').then((m) => ({ default: m.ToolCallsIconGallery })));
 
 const DOC_EDITORS = [{ value: '', label: 'None' }, { value: 'vscode', label: 'VS Code' }, { value: 'cursor', label: 'Cursor' }, { value: 'zed', label: 'Zed' }];
 const TOOL_CALLS: { value: 'hidden' | 'shown'; label: string }[] = [{ value: 'hidden', label: 'Hidden' }, { value: 'shown', label: 'Shown' }];
@@ -222,7 +224,7 @@ export function AppearanceSection() {
         <SettingsRow label="Tool calls" hint="Hidden shows one compact row per call. Shown opens every call, with its input and output.">
           <Segmented ariaLabel="Tool calls" value={toolCalls} options={TOOL_CALLS} onChange={(v) => set().setToolCallsDefault(v === 'shown' ? 'shown' : 'hidden')} />
         </SettingsRow>
-        {hasToggleIconParam() && <SettingsRow label="Toggle icons (preview)" hint="The options for the thread toggle. Pick one with ?toggleIcon=A to F."><ToolCallsIconGallery /></SettingsRow>}
+        {hasToggleIconParam() && <SettingsRow label="Toggle icons (preview)" hint="The options for the thread toggle. Pick one with ?toggleIcon=A to F."><Suspense fallback={null}><ToolCallsIconGallery /></Suspense></SettingsRow>}
       </SettingsGroup>
 
       <SettingsGroup title="Workspace">
