@@ -1,6 +1,7 @@
 // packages/core/src/inbox/auto-delete.ts
 // Inbox auto-delete (Settings > Inbox): the owner can let the daemon delete Inbox drops older than a
-// period. OFF by default, so an upgrade deletes nothing. The period is 30 days unless the owner picks
+// period. The feature belongs to the bundled Inbox plugin (`previews`): while that plugin is off (or
+// broken) the sweep does nothing, and the saved settings stay, so turning the plugin on resumes them. OFF by default, so an upgrade deletes nothing. The period is 30 days unless the owner picks
 // another one of INBOX_AUTO_DELETE_DAYS.
 //
 // Kept rules: a drop the owner has not opened yet (no `seenAt`) stays, whatever its age, unless the
@@ -66,11 +67,18 @@ export function deleteInboxDrop(db: Database.Database, dataDir: string, dropId: 
   return true;
 }
 
+/** True when the bundled Inbox plugin is on and loads (a registry row: `enabled` and no `error`). */
+export function inboxPluginOn(plugins: { get(id: string): { enabled: boolean; error?: string } | undefined }): boolean {
+  const row = plugins.get(INBOX_PLUGIN);
+  return !!row && row.enabled && !row.error;
+}
+
 /**
- * One sweep (no timers; tests call it). Off: nothing. On: every READ drop whose `createdAt` is older
+ * One sweep (no timers; tests call it). Inbox plugin off (`inboxOn` false) or the switch off: nothing. On: every READ drop whose `createdAt` is older
  * than the period goes, and an unread one too when `includeUnread` is on. A drop with no clear date stays. Returns the ids it deleted.
  */
-export function inboxAutoDeleteTick(db: Database.Database, opts: { dataDir: string; broadcast?: InboxBroadcast; now?: number }): string[] {
+export function inboxAutoDeleteTick(db: Database.Database, opts: { dataDir: string; inboxOn: () => boolean; broadcast?: InboxBroadcast; now?: number }): string[] {
+  if (!opts.inboxOn()) return [];
   const s = getInboxAutoDelete(db);
   if (!s.enabled) return [];
   const cutoff = (opts.now ?? Date.now()) - s.days * DAY_MS;
@@ -93,7 +101,7 @@ export function inboxAutoDeleteTick(db: Database.Database, opts: { dataDir: stri
 }
 
 /** The loop: a first sweep a minute after boot, then each hour. Returns the stop function. */
-export function startInboxAutoDeleteLoop(db: Database.Database, opts: { dataDir: string; broadcast?: InboxBroadcast }, everyMs = 3_600_000): () => void {
+export function startInboxAutoDeleteLoop(db: Database.Database, opts: { dataDir: string; inboxOn: () => boolean; broadcast?: InboxBroadcast }, everyMs = 3_600_000): () => void {
   const run = () => { try { inboxAutoDeleteTick(db, opts); } catch (err) { console.error('inbox auto-delete sweep failed', err); } };
   const first = setTimeout(run, 60_000);
   const every = setInterval(run, everyMs);

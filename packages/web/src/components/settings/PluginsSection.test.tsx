@@ -476,3 +476,28 @@ describe('marketplaces and browse on the Plugins page (2026-11-07)', () => {
     expect(within(section).queryByRole('button', { name: 'Add it' })).toBeNull();
   });
 });
+
+describe('the Inbox plugin page has the auto-delete switches (2026-11-28)', () => {
+  const settingsOff = { autoDelete: { enabled: false, days: 30, includeUnread: false }, periods: [7, 14, 30, 60, 90] };
+  it('Settings > Plugins > Inbox shows Auto-delete and Also delete unread items while the plugin is on', async () => {
+    vi.spyOn(api, 'getInboxSettings').mockResolvedValue(settingsOff);
+    rows = [row('previews', { name: 'Inbox', bundled: true, enabled: true })];
+    render(<PluginsSection />);
+    const detail = await openDetail('previews');
+    expect(await within(detail).findByRole('switch', { name: 'Auto-delete Inbox items' })).toHaveAttribute('aria-checked', 'false');
+    expect(within(detail).getByRole('switch', { name: 'Also delete unread items' })).toBeDisabled();
+  });
+
+  it('hides them while the Inbox plugin is off, and on any other plugin page', async () => {
+    const get = vi.spyOn(api, 'getInboxSettings').mockResolvedValue(settingsOff);
+    rows = [row('previews', { name: 'Inbox', bundled: true, enabled: false }), row('other', { name: 'Other' })];
+    render(<PluginsSection />);
+    const inbox = await openDetail('previews');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(within(inbox).queryByRole('switch', { name: 'Auto-delete Inbox items' })).toBeNull();
+    backToList();
+    const other = await openDetail('other');
+    expect(within(other).queryByRole('switch', { name: 'Auto-delete Inbox items' })).toBeNull();
+    expect(get).not.toHaveBeenCalled();
+  });
+});

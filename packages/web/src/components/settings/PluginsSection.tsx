@@ -11,6 +11,7 @@ import { copyText } from '../../lib/clipboard';
 import { useHint } from '../../stores/hint';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { useSubPage } from './subPageNav';
+import { InboxAutoDelete, INBOX_PLUGIN_ID } from './InboxAutoDelete';
 import { sectionLabel, fieldInput, fieldFor, Toggle, ToneDot, TONE_VAR, IconTile, SettingsSubPage, type Tone } from './ui';
 import { Select } from '../common/Select';
 import { Button } from '../ui';
@@ -317,6 +318,10 @@ export function PluginsSection() {
             );
           })}
         </div>
+
+        {/* The Inbox plugin's own settings (2026-11-28): auto-delete. Only while the plugin is on and loads;
+            the daemon's sweep also stops while it is off, and the saved choices stay. */}
+        {r.id === INBOX_PLUGIN_ID && r.enabled && !r.error && <InboxAutoDelete />}
 
         {r.install && (
           <section aria-label="Updates" style={stack}>

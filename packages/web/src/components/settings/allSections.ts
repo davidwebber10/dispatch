@@ -3,7 +3,6 @@
 export { AppearanceSection } from './AppearanceSection';
 export { NotificationsSection } from './NotificationsSection';
 export { DictationSection } from './DictationSection';
-export { InboxSection } from './InboxSection';
 export { AgentsSection } from './AgentsSection';
 export { AccountsSection } from './AccountsSection';
 export { UsageLimitsSection } from './UsageLimitsSection';

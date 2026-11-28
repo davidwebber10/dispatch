@@ -62,7 +62,6 @@ export const FEATURES = {
   'settings.integrations': hide(), // Settings > Integrations (add an MCP server)
   'settings.secrets': hide(), // Settings > Secrets (Doppler)
   'settings.tools': hide(), // Settings > Tools
-  'settings.inbox': hide(), // Settings > Inbox (auto-delete): a daemon setting the business profile manages
   'settings.dictation': hide(), // Settings > Dictation: its API key lives in Doppler, which a business workspace has not
   'settings.devices': localOnly(), // Settings > Devices & access (pairing): a hosted workspace has no device list
   'settings.servers': localOnly(), // Settings > Servers and the server switcher: other Dispatch machines

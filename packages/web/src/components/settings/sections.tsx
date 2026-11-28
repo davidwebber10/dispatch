@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, type ComponentType } from 'react';
 import { usePluginRegistry, type PluginSettingsSection } from '../../plugins/registry';
 import { pluginIcon } from '../../plugins/sdk';
 import { PluginBoundary } from '../../plugins/PluginBoundary';
-import { PaintBrush, Bell, Microphone, Robot, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap, Tray } from '@phosphor-icons/react';
+import { PaintBrush, Bell, Microphone, Robot, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
 import { Spinner } from '../common/Spinner';
 import { can, type Feature } from '../../lib/profile';
@@ -30,7 +30,6 @@ export function preloadSettingsSections(): void { void import('./allSections').c
 const AppearanceSection = lazySection('AppearanceSection');
 const NotificationsSection = lazySection('NotificationsSection');
 const DictationSection = lazySection('DictationSection');
-const InboxSection = lazySection('InboxSection');
 const AgentsSection = lazySection('AgentsSection');
 const AccountsSection = lazySection('AccountsSection');
 const UsageLimitsSection = lazySection('UsageLimitsSection');
@@ -54,7 +53,7 @@ const AboutSection = lazySection('AboutSection');
  * (at most 32 characters, so it never wraps on a phone) under the label in the phone's list.
  */
 export type SettingsSectionKey =
-  | 'appearance' | 'notifications' | 'dictation' | 'inbox'
+  | 'appearance' | 'notifications' | 'dictation'
   | 'agents' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
   | 'devices' | 'servers' | 'plugins' | 'skills' | 'about';
 
@@ -78,7 +77,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: 'appearance', group: 'YOU', label: 'Appearance', blurb: 'Theme, accent, text, density', icon: PaintBrush, Component: AppearanceSection, feature: 'settings.appearance' },
   { key: 'notifications', group: 'YOU', label: 'Notifications', blurb: 'Push alerts and which ones', icon: Bell, Component: NotificationsSection, feature: 'settings.notifications' },
   { key: 'dictation', group: 'YOU', label: 'Dictation', blurb: 'Speech-to-text provider', icon: Microphone, Component: DictationSection, feature: 'settings.dictation' },
-  { key: 'inbox', group: 'YOU', label: 'Inbox', blurb: 'Auto-delete old items', icon: Tray, Component: InboxSection, feature: 'settings.inbox' },
   { key: 'agents', group: 'AGENTS', label: 'Agents', blurb: 'Defaults for each harness', icon: Robot, Component: AgentsSection, feature: 'settings.agents' },
   { key: 'accounts', group: 'AGENTS', label: 'Accounts', blurb: 'Signed-in accounts', icon: UserCircle, Component: AccountsSection, feature: 'accounts' },
   { key: 'usage', group: 'AGENTS', label: 'Usage limits', blurb: 'Warnings and current use', icon: Gauge, Component: UsageLimitsSection, feature: 'settings.usage' },
