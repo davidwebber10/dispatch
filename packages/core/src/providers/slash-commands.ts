@@ -4,7 +4,7 @@ import { HARNESSES } from './catalog.js';
 import { CODEX_ALL_EFFORTS } from './codex-efforts.js';
 
 export type SlashSurface = 'thread' | 'overseer' | 'chat';
-export type SlashHarness = 'claude-code' | 'codex' | 'grok' | 'opencode';
+export type SlashHarness = 'claude-code' | 'codex' | 'grok' | 'opencode' | 'antigravity';
 
 export interface SlashCommand {
   name: string;
@@ -39,7 +39,7 @@ const LATER = 'Not yet available for this agent';
 export function slashCommandsFor(surface: SlashSurface, harness: SlashHarness): SlashCommand[] {
   const live = harness === 'claude-code' || harness === 'codex';
   return DEFS.filter((d) => d.surfaces.includes(surface))
-    .filter((d) => !(d.name === 'cli' && !live)) // Grok and OpenCode have no CLI mode to switch to
+    .filter((d) => !(d.name === 'cli' && !live)) // Grok, OpenCode and Antigravity have no CLI mode to switch to
     .map((d) => {
       const c: SlashCommand = { name: d.name, description: d.description, takesArgs: d.takesArgs };
       // /model works for all four harnesses (the chip switches Grok and OpenCode too); effort is Claude and Codex only for now.

@@ -127,6 +127,11 @@ const UNPRICED: Record<string, string> = {
   'openrouter/minimax/minimax-m3': 'real cost arrives via ACP usage_update, not a price table',
   'openrouter/meta-llama/llama-4-maverick': 'real cost arrives via ACP usage_update, not a price table',
   'openrouter/mistralai/mistral-medium-3-5': 'real cost arrives via ACP usage_update, not a price table',
+  // Antigravity reports tokens and no cost, and the table has no Gemini rates: these turns show no cost.
+  'gemini-4-neon-high': 'no Gemini price table; the Antigravity CLI reports no cost',
+  'gemini-4-neon-medium': 'no Gemini price table; the Antigravity CLI reports no cost',
+  'gemini-4-carbon-high': 'no Gemini price table; the Antigravity CLI reports no cost',
+  'gemini-3.1-pro-high': 'no Gemini price table; the Antigravity CLI reports no cost',
 };
 
 describe('every model Dispatch can spawn either prices or is a documented exclusion', () => {

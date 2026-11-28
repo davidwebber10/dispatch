@@ -13,6 +13,7 @@ does with it. "Confirmed" means the text or frame comes from the installed CLI o
 | Codex, terminal | Simulated | Yes | Yes (same account figures as Codex chat) |
 | Grok, chat | Confirmed | Yes | None |
 | Grok, terminal | None | No | None |
+| Antigravity, chat | None | No | None |
 | OpenCode, chat | None | No | None |
 | OpenCode, terminal | None | No | None |
 

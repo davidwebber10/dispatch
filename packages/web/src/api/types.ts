@@ -1,6 +1,6 @@
 import type { Creator } from '../lib/creator';
 
-export type TerminalType = 'claude-code' | 'codex' | 'grok' | 'opencode' | 'shell' | 'browser' | 'notes' | 'file';
+export type TerminalType = 'claude-code' | 'codex' | 'grok' | 'opencode' | 'antigravity' | 'shell' | 'browser' | 'notes' | 'file';
 export type SessionStatus = 'working' | 'waiting' | 'needs_input' | 'done';
 // The backend genuinely persists AND broadcasts 'scheduled' (a wake-scheduler tool ended the
 // turn — see structured/manager.ts's WAKE_TOOLS) and 'queued' (accepted but not yet launched —
@@ -367,7 +367,7 @@ export interface CcRecentSession { id: string; mtime: number; preview: string; m
 export interface CodexRecentSession { id: string; mtime: number; preview: string; messageCount: number; truncated: boolean; }
 
 // Setup / onboarding — mirrors core /api/setup.
-export type ProviderName = 'claude' | 'codex' | 'grok' | 'opencode';
+export type ProviderName = 'claude' | 'codex' | 'grok' | 'opencode' | 'agy';
 export interface ProviderStatus {
   name: ProviderName; installed: boolean; version?: string; signedIn: boolean | 'unknown';
   /** Claude only: the answer of the machine's own login. `signedIn` is the default Claude account's. Absent on an older daemon. */

@@ -213,3 +213,80 @@ payloads already match.
 > had no hooks and no MCP injection because it was written from `--help` alone — and the
 > first fix then used a flag read from the wrong subcommand's help. Check which command a
 > flag belongs to, and verify by launching the thing.
+
+---
+
+## Antigravity
+
+Google's **Antigravity CLI** (`agy`). Dispatch drives it over its headless stream, so Antigravity
+threads always use the chat (Pretty) view.
+
+> **Status: not yet run against the real CLI.** This harness was built from Google's documents
+> (CLI 1.5.18, read on 2026-11-27) and tested against a fake CLI
+> (`packages/core/tests/fixtures/fake-agy.cjs`). Do the checks at the end of this section first.
+
+**Install:**
+
+```bash
+curl -fsSL https://antigravity.google/cli/install.sh | bash   # installs ~/.local/bin/agy
+```
+
+**Sign in:** there is no login command. Run `agy` once in a terminal and complete the first-run
+screens. The CLI keeps the Google sign-in in the OS keyring. For an API key it needs
+`GEMINI_API_KEY` and `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`.
+Dispatch stores no Antigravity credential.
+
+**Verify:**
+
+```bash
+agy --version
+agy models        # one line per model: slug and label
+```
+
+Docs: <https://antigravity.google/docs/cli/headless/>
+
+### What Dispatch runs
+
+```bash
+agy --input-format stream-json --output-format stream-json --add-dir <thread folder> \
+  [--dangerously-skip-permissions] [--model <slug>] [--conversation <id>]
+```
+
+One process takes many turns. The thread folder (`<data dir>/hooks/antigravity-homes/<thread id>`)
+holds `AGENTS.md` (the system prompt) and `.agents/mcp_config.json` (Dispatch's MCP servers).
+Dispatch writes nothing into `~/.gemini` or into the project. Your own global Antigravity rules,
+MCP servers and allow rules still apply.
+
+### What it does not have
+
+| Not available | What Dispatch does |
+| --- | --- |
+| A terminal (CLI) view | Not built. The thread has the chat view only. |
+| Approval requests in headless mode | An autonomous thread runs with `--dangerously-skip-permissions`. A supervised or smart thread runs without it: the CLI refuses a tool that needs approval, and the thread says so. |
+| An interrupt message | Stop ends the process. The next message resumes with `--conversation`. |
+| A model switch message | The next process runs the new model, in the same conversation. |
+| Image input | The model gets a line that says an image was attached. |
+| Effort control, compact, branch | Not offered. Pick the effort in the model slug. |
+| Coordinator, business profile, scheduled runs | Not offered. |
+| Cost and usage limits | Token counts only. Dispatch has no Gemini price table and no limit detection. |
+| Context window size | The context percent uses Dispatch's default window for an unknown model. |
+
+Models in the New Thread list are fixed slugs from the documents. Google adds and removes models
+often. `agy models` is the real list.
+
+### Checks before a release
+
+Run these on a machine where `agy` is installed and signed in:
+
+1. `agy --help` shows `--input-format`, `--output-format`, `--add-dir`, `--model`, `--conversation`
+   and `--dangerously-skip-permissions`.
+2. A new thread answers. A second message in the same thread answers.
+3. The thread can call a Dispatch peer tool (`list_threads`). This proves two things the documents
+   do not say: the MCP file in the `--add-dir` folder loads, and the MCP server inherits
+   `DISPATCH_AUTH` from the CLI's environment.
+4. The thread follows its system prompt (ask it for its own thread id).
+5. Stop during a turn, then send a message. The conversation continues.
+6. Restart the daemon, then send a message. The conversation continues.
+7. `agy models` while signed out says "authentication required" and opens no browser. The daemon
+   runs it to read the sign-in state.
+8. The token counts of the second turn are those of one turn, not of the whole thread.

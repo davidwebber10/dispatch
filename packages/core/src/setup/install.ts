@@ -16,6 +16,7 @@ export const INSTALL_COMMANDS: Record<ProviderName, string> = {
   codex: 'npm install -g --prefix "$HOME/.dispatch/tools" @openai/codex',
   grok: 'curl -fsSL https://x.ai/cli/install.sh | bash',
   opencode: 'npm install -g --prefix "$HOME/.dispatch/tools" opencode-ai',
+  agy: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
 };
 
 /**
@@ -32,6 +33,8 @@ export const LOGIN_COMMANDS: Record<ProviderName, string> = {
   codex: 'codex login',
   grok: 'grok login',
   opencode: 'opencode auth login',
+  // No login subcommand: the first interactive run signs in.
+  agy: 'agy',
 };
 
 /** The same commands as argv, for spawning one directly rather than through a shell. */
@@ -40,6 +43,7 @@ export const LOGIN_ARGV: Record<ProviderName, { command: string; args: string[] 
   codex: { command: 'codex', args: ['login'] },
   grok: { command: 'grok', args: ['login'] },
   opencode: { command: 'opencode', args: ['auth', 'login'] },
+  agy: { command: 'agy', args: [] },
 };
 
 /** Grok downloads a ~130MB binary; a cold npm global install is slower than it looks. */

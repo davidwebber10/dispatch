@@ -3,14 +3,14 @@
 // `headless-v1`). A view outside this web client (a chat page in the host platform) needs the list
 // without walking each project's threads.
 //
-// A chat thread: not archived, an agent harness (claude-code, codex, grok, opencode) on the structured
+// A chat thread: not archived, an agent harness (claude-code, codex, grok, opencode, antigravity) on the structured
 // transport ("Pretty"), and a plain thread: no role, no runner, no agent type, no sign-in. The status is
 // one of four plain values: working, needs_input, error, idle (everything else).
 import type Database from 'better-sqlite3';
 import { policyRouter, ownerOnly } from '../auth/route-policy.js';
 import { redactKeysDeep } from '../auth/redact-keys.js';
 
-export const CHAT_HARNESSES = ['claude-code', 'codex', 'grok', 'opencode'] as const;
+export const CHAT_HARNESSES = ['claude-code', 'codex', 'grok', 'opencode', 'antigravity'] as const;
 export type ChatStatus = 'working' | 'needs_input' | 'error' | 'idle';
 
 export interface ChatSummary {

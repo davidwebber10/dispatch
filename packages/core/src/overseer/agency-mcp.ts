@@ -150,7 +150,7 @@ export const TOOLS = [
         },
         harness: {
           type: 'string',
-          enum: ['claude-code', 'codex', 'grok', 'opencode'],
+          enum: ['claude-code', 'codex', 'grok', 'opencode', 'antigravity'],
           description: HARNESS_ARG_DESCRIPTION,
         },
         ledgerIds: LEDGER_IDS_SCHEMA,
@@ -204,7 +204,7 @@ export const TOOLS = [
         },
         harness: {
           type: 'string',
-          enum: ['claude-code', 'codex', 'grok', 'opencode'],
+          enum: ['claude-code', 'codex', 'grok', 'opencode', 'antigravity'],
           description: HARNESS_ARG_DESCRIPTION,
         },
         ledgerIds: LEDGER_IDS_SCHEMA,

@@ -13,7 +13,7 @@ import { redactKeysDeep } from '../auth/redact-keys.js';
 import { collectAllItems, exportFileName, renderThreadMarkdown } from '../conversation/export.js';
 
 /** The tool name in a thread export's header. */
-const EXPORT_TOOL_NAME: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode' };
+const EXPORT_TOOL_NAME: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode', antigravity: 'Antigravity' };
 import { modelSupportsTools } from '../settings/model-capabilities.js';
 import { clientMessage } from '../http/client-message.js';
 import path from 'node:path';

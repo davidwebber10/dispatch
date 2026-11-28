@@ -8,7 +8,7 @@
 
 ## How a thread gets them
 
-- **Every harness:** Claude Code, Codex, Grok and OpenCode threads, CLI and structured alike.
+- **Every harness:** Claude Code, Codex, Grok, OpenCode and Antigravity threads, CLI and structured alike.
 - **At thread start.** Dispatch reads the enabled integrations each time it starts a thread's
   CLI (new, resume, relaunch). Adding, removing or toggling one applies to the next start,
   not to a thread that is already running.
@@ -20,6 +20,7 @@
   | Claude Code | `--mcp-config <per-thread file>`, without `--strict-mcp-config`                    |
   | Codex       | `-c mcp_servers.<name>.*` overrides (CLI) or the thread `config` (structured)      |
   | Grok        | a per-thread plugin (`GROK_HOME` for CLI threads, `--plugin-dir` for structured)   |
+  | Antigravity | `.agents/mcp_config.json` in the thread's `--add-dir` folder                         |
   | OpenCode    | the per-thread config file named by `OPENCODE_CONFIG`                              |
 
 ## Secrets: `${NAME}`

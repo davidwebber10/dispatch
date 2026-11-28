@@ -12,7 +12,7 @@ import { EFFORT_LEVELS, codexDefaultEffortFor, codexEffortsFor, type SlashHarnes
 // change does. The model part is the Pretty model switcher (POST /terminals/:id/model); the effort part sits beside it.
 // ---------------------------------------------------------------------------------------------------------------
 
-const HARNESS_TYPES = new Set(['claude-code', 'codex', 'grok', 'opencode']);
+const HARNESS_TYPES = new Set(['claude-code', 'codex', 'grok', 'opencode', 'antigravity']);
 export const harnessOf = (type: string | undefined): SlashHarness | null => (type && HARNESS_TYPES.has(type) ? (type as SlashHarness) : null);
 
 // The efforts a Codex model takes, and the one it runs at by default, differ by model. The daemon asks the running
@@ -36,7 +36,7 @@ export interface EffortInfo {
   defaultEffort?: string;
 }
 
-/** The effort levels of a thread, or undefined for a harness without an effort control yet (Grok, OpenCode). */
+/** The effort levels of a thread, or undefined for a harness without an effort control yet (Grok, OpenCode, Antigravity). */
 export function useEffortInfo(harness: SlashHarness | null, savedEffort: string | null, model: string | undefined): EffortInfo | undefined {
   const [info, setInfo] = useState<CodexInfo>({ live: null, defaults: null });
   useEffect(() => {

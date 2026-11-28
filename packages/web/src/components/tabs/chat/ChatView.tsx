@@ -42,13 +42,13 @@ export function ChatView({ terminalId }: { terminalId: string }) {
   // A thread Chat started shows Chat's messages as "VIA CHAT", not the Control Plane's name.
   const relayName = relayNameFor(tab);
   const connStatus = useConnection((s) => s.status);
-  // The ACP harnesses (grok, opencode) have no pageable REST transcript (getConversation →
+  // The ACP harnesses (grok, opencode) and antigravity have no pageable REST transcript (getConversation →
   // unsupported): their full ws-ring replay IS the whole recoverable history, so the
   // older-pages machinery stays off — no phantom "Load earlier messages" on a thread with
   // nothing earlier to load. An unresolved tab keeps the pageable default (claude-code is
   // the common case).
   const { items, stale, busy, model, authRequired, send, retrySend, pending, answer, replyFromCard, denyFromCard, contextTokens, contextWindow, compacting, compactResult, apiRetry, compact, hasMore, loadingOlder, loadOlder } =
-    useStructuredChat(terminalId, sessionId, { pageableHistory: tab?.type !== 'grok' && tab?.type !== 'opencode' });
+    useStructuredChat(terminalId, sessionId, { pageableHistory: tab?.type !== 'grok' && tab?.type !== 'opencode' && tab?.type !== 'antigravity' });
   const loginItem = useMemo(() => loginItemFor(tab?.type, items, !!authRequired), [tab?.type, items, authRequired]);
   // Retry after a sign-in: the last message the owner sent, again (SignedOutCard says why it is a button).
   const retryLast = useCallback(() => {

@@ -513,9 +513,9 @@ export class SessionService {
     if (type === 'grok' && !config?.transport && this.structuredManagerFor('grok')) {
       config = { ...(config ?? {}), transport: 'structured' };
     }
-    // OpenCode is Pretty-ONLY — there is no PTY provider at all, so unlike Grok this is
-    // not conditional on a transport already being named: every opencode row is structured.
-    if (type === 'opencode') {
+    // OpenCode and Antigravity are Pretty-ONLY: there is no PTY provider at all, so unlike Grok
+    // this is not conditional on a transport already being named: every such row is structured.
+    if (type === 'opencode' || type === 'antigravity') {
       config = { ...(config ?? {}), transport: 'structured' };
     }
 
@@ -1246,6 +1246,7 @@ export class SessionService {
       case 'codex': return sameType.length > 0 ? `Codex #${sameType.length + 1}` : 'Codex';
       case 'grok': return sameType.length > 0 ? `Grok #${sameType.length + 1}` : 'Grok';
       case 'opencode': return sameType.length > 0 ? `OpenCode #${sameType.length + 1}` : 'OpenCode';
+      case 'antigravity': return sameType.length > 0 ? `Antigravity #${sameType.length + 1}` : 'Antigravity';
       case 'shell': return sameType.length > 0 ? `Terminal #${sameType.length + 1}` : 'Terminal';
     }
   }

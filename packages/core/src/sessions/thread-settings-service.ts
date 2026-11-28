@@ -315,14 +315,14 @@ export class ThreadSettings {
   private settingsTarget(terminalId: string, what: 'model' | 'effort') {
     const terminal = terminalsDb.getById(this.db, terminalId);
     if (!terminal) throw transportError(404, 'Terminal not found');
-    if (!['claude-code', 'codex', 'grok', 'opencode'].includes(terminal.type)) throw transportError(409, `This thread has no ${what} to switch`);
+    if (!['claude-code', 'codex', 'grok', 'opencode', 'antigravity'].includes(terminal.type)) throw transportError(409, `This thread has no ${what} to switch`);
     let config: Record<string, any> = {};
     try { config = JSON.parse(terminal.config || '{}'); } catch { /* default {} */ }
     if (config.agentType || (config.role && config.role !== 'coordinator')) throw transportError(409, 'An agent thread runs on its policy model');
     // A turn parked on a question (needs_input) is still a turn: the question is answered inside it, so the change waits like the chip does.
     if (terminal.status === 'working') throw transportError(409, `This thread is busy — change the ${what} when the turn ends`);
     if (terminal.status === 'needs_input') throw transportError(409, `This thread is busy, waiting for your answer — change the ${what} when the turn ends`);
-    const structured = config.transport === 'structured' || terminal.type === 'grok' || terminal.type === 'opencode';
+    const structured = config.transport === 'structured' || terminal.type === 'grok' || terminal.type === 'opencode' || terminal.type === 'antigravity';
     if (!structured && this.ptyManager.isAlive(terminalId)) throw transportError(409, `This thread runs in the CLI — use /${what} there`);
     return { terminal, config, structured, manager: this.structuredManagerFor(terminal.type) };
   }

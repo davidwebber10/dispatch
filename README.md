@@ -36,6 +36,7 @@ Agents run with your full user rights and with approvals off. That is by design:
   - **Codex** (`codex`)
   - **OpenCode** (`opencode`) — runs OpenRouter models; needs an OpenRouter key
   - **Grok** (`grok`)
+  - **Antigravity** (`agy`): Google's agent CLI, chat view only
 
   Dispatch does **not** manage their logins — it just spawns them as terminals, so they must
   already be on your `PATH` and signed in. See **[docs/providers.md](docs/providers.md)** for

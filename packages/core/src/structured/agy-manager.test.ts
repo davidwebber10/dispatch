@@ -1,0 +1,169 @@
+// Drives AgyStructuredSessionManager against the fake CLI (tests/fixtures/fake-agy.cjs): no real
+// binary, network or sign-in.
+import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AgyStructuredSessionManager, NO_APPROVAL_NOTICE, SKIP_PERMISSIONS_FLAG } from './agy-manager.js';
+import type { StructuredSpawnOpts } from './manager.js';
+
+const FAKE = fileURLToPath(new URL('../../tests/fixtures/fake-agy.cjs', import.meta.url));
+const managers: AgyStructuredSessionManager[] = [];
+afterEach(() => { for (const m of managers.splice(0)) m.killAll(); });
+
+function setup(opts: Partial<StructuredSpawnOpts> = {}, env: Record<string, string> = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-'));
+  const log = path.join(dir, 'starts.jsonl');
+  const m = new AgyStructuredSessionManager();
+  managers.push(m);
+  const events: any[] = [];
+  const seen: [string, unknown][] = [];
+  m.on('event', (_id, e) => events.push(e));
+  for (const name of ['session', 'busy', 'idle', 'needs-help', 'failed', 'exit', 'process-restarted', 'auth-required'] as const) {
+    m.on(name, (...args: unknown[]) => seen.push([name, args[1]]));
+  }
+  const pid = m.spawn('t1', {
+    command: process.execPath,
+    args: [FAKE, '--input-format', 'stream-json', '--output-format', 'stream-json'],
+    workDir: dir,
+    env: { FAKE_AGY_LOG: log, ...env },
+    ...opts,
+  });
+  const starts = (): string[][] => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).argv) : []);
+  const count = (name: string) => seen.filter(([n]) => n === name).length;
+  const until = async (check: () => boolean) => {
+    const end = Date.now() + 8000;
+    while (!check()) {
+      if (Date.now() > end) throw new Error(`timed out: ${JSON.stringify(seen)}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  const text = () => events.filter((e) => e.event?.type === 'content_block_delta').map((e) => e.event.delta.text).join('');
+  return { m, pid, events, seen, starts, count, until, text };
+}
+
+describe('AgyStructuredSessionManager', () => {
+  it('runs a turn: echo, tool, text, result, idle, session id', async () => {
+    const t = setup();
+    expect(t.pid).toBeGreaterThan(0);
+    t.m.sendMessage('t1', 'what changed?');
+    await t.until(() => t.count('idle') === 1);
+    expect(t.m.getSessionId('t1')).toBe('conv-fake-1');
+    expect(t.events[0]).toMatchObject({ type: 'user' });
+    expect(t.text()).toBe('One file has changes: README.md.');
+    expect(t.events.some((e) => e.message?.content?.[0]?.type === 'tool_use')).toBe(true);
+    expect(t.events.some((e) => e.type === 'result' && e.is_error === false)).toBe(true);
+    expect(t.m.getTurnTexts('t1')).toEqual(['One file has changes: README.md.']);
+    expect(t.starts()[0]).toContain(SKIP_PERMISSIONS_FLAG);
+  });
+
+  it('keeps one process for two turns, and queues a message sent mid turn', async () => {
+    const t = setup();
+    t.m.sendMessage('t1', 'one');
+    t.m.sendMessage('t1', 'two');
+    await t.until(() => t.count('idle') === 2);
+    expect(t.starts()).toHaveLength(1);
+    expect(t.count('busy')).toBe(2);
+  });
+
+  it('passes the model and the conversation id on resume', async () => {
+    const t = setup({ model: 'gemini-4-neon-high', resumeId: 'conv-old' });
+    t.m.sendMessage('t1', 'again');
+    await t.until(() => t.count('idle') === 1);
+    expect(t.starts()[0].join(' ')).toContain('--model gemini-4-neon-high --conversation conv-old');
+    expect(t.seen[0]).toEqual(['session', 'conv-old']);
+  });
+
+  it('reads a closing question as needs-help', async () => {
+    const t = setup();
+    t.m.sendMessage('t1', 'ask me');
+    await t.until(() => t.count('needs-help') === 1);
+  });
+
+  it('fails the turn on an ERROR result and stays alive', async () => {
+    const t = setup();
+    t.m.sendMessage('t1', 'fail please');
+    await t.until(() => t.count('failed') === 1);
+    expect(t.m.isAlive('t1')).toBe(true);
+  });
+
+  it('reports a process that dies mid turn', async () => {
+    const t = setup();
+    t.m.sendMessage('t1', 'die now');
+    await t.until(() => t.count('exit') === 1);
+    expect(t.count('failed')).toBe(1);
+    expect(t.events.find((e) => e.type === 'result')).toMatchObject({ is_error: true, result: expect.stringContaining('lost the connection') });
+    expect(t.m.isAlive('t1')).toBe(false);
+  });
+
+  it('reports a signed-out CLI as auth required', async () => {
+    const t = setup({}, { FAKE_AGY_AUTH: '0' });
+    await t.until(() => t.count('exit') === 1);
+    expect(t.count('auth-required')).toBe(1);
+  });
+
+  it('Stop ends the process, settles idle, and the next message resumes the conversation', async () => {
+    const t = setup();
+    t.m.sendMessage('t1', 'hang');
+    await t.until(() => t.text() === 'Working on it');
+    expect(t.m.interrupt('t1')).toBe(true);
+    expect(t.count('idle')).toBe(1);
+    expect(t.m.isAlive('t1')).toBe(true);
+    t.m.sendMessage('t1', 'go on');
+    await t.until(() => t.count('idle') === 2);
+    expect(t.count('exit')).toBe(0);
+    expect(t.count('process-restarted')).toBe(1);
+    expect(t.starts()[1].join(' ')).toContain('--conversation conv-fake-1');
+  });
+
+  it('applies a model switch at the next process', async () => {
+    const t = setup();
+    t.m.sendMessage('t1', 'one');
+    await t.until(() => t.count('idle') === 1);
+    await expect(t.m.setModel('t1', 'gemini-3.1-pro-high')).resolves.toBe('gemini-3.1-pro-high');
+    t.m.sendMessage('t1', 'two');
+    await t.until(() => t.count('idle') === 2);
+    expect(t.starts()[1].join(' ')).toContain('--model gemini-3.1-pro-high --conversation conv-fake-1');
+  });
+
+  it.each([
+    ['supervised', { escalate: true }],
+    ['smart approvals', { approvals: 'smart' as const }],
+    ['a tool policy', { toolPolicy: () => ({ allow: true as const }) }],
+  ])('never skips permissions for %s, and says so', async (_name, opts) => {
+    const t = setup(opts);
+    t.m.sendMessage('t1', 'denied');
+    await t.until(() => t.count('idle') === 1);
+    expect(t.starts()[0]).not.toContain(SKIP_PERMISSIONS_FLAG);
+    const notices = t.events.filter((e) => e.subtype === 'dispatch_notice').map((e) => e.message);
+    expect(notices[0]).toBe(NO_APPROVAL_NOTICE);
+    expect(notices[1]).toContain('needs permission');
+  });
+
+  it('changes the permission flag live', async () => {
+    const t = setup({ escalate: true });
+    t.m.setEscalate('t1', false);
+    t.m.sendMessage('t1', 'go');
+    await t.until(() => t.count('idle') === 1);
+    expect(t.starts().at(-1)).toContain(SKIP_PERMISSIONS_FLAG);
+  });
+
+  it('applies Ask, Smart and Auto from the approvals switch to the next process', async () => {
+    const t = setup();
+    for (const [mode, skips] of [['ask', false], ['smart', false], ['auto', true]] as const) {
+      await t.m.setApprovals('t1', mode);
+      const turns = t.count('idle');
+      t.m.sendMessage('t1', 'go');
+      await t.until(() => t.count('idle') === turns + 1);
+      expect(t.starts().at(-1)!.includes(SKIP_PERMISSIONS_FLAG), mode).toBe(skips);
+    }
+  });
+
+  it('kill ends the session once', () => {
+    const t = setup();
+    t.m.kill('t1');
+    expect(t.count('exit')).toBe(1);
+    expect(t.m.isAlive('t1')).toBe(false);
+  });
+});

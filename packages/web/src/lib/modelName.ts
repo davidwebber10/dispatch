@@ -15,6 +15,7 @@ const cap = (w: string) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : w);
  * tier alias, a Codex slug, an OpenRouter path):
  *   claude-opus-5-5 → "Opus 5.5", claude-opus-5-5[1m] → "Opus 5.5 (1M)", opus → "Opus",
  *   gpt-5.6-sol → "GPT-5.6 Sol", grok-4.7-build-fast → "Grok 4.7 Build Fast",
+ *   a listed Gemini slug → its catalog label,
  *   an OpenCode id → its label from the user's list, else the last path segment.
  */
 export function friendlyModelName(model: string | undefined | null, opencodeModels: NamedModel[] = []): string | undefined {
@@ -33,6 +34,10 @@ export function friendlyModelName(model: string | undefined | null, opencodeMode
   const gpt = /^gpt-([\d.]+)(?:-(.+))?$/.exec(model);
   if (gpt) return `GPT-${gpt[1]}${gpt[2] ? ' ' + gpt[2].split('-').map(cap).join(' ') : ''}`;
   if (model.startsWith('grok-')) return model.split('-').map(cap).join(' ');
+  if (model.startsWith('gemini-')) {
+    const listed = HARNESSES.find((h) => h.type === 'antigravity')?.models.find((m) => m.model === model);
+    return listed?.label ?? model.split('-').map(cap).join(' ');
+  }
   if (model.includes('/')) return model.slice(model.lastIndexOf('/') + 1);
   return model;
 }

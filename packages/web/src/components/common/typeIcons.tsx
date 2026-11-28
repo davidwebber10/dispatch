@@ -11,6 +11,7 @@ export function providerColor(type: TerminalType): string {
     case 'codex': return 'var(--color-status-green)'; // Codex → green
     case 'grok': return 'var(--color-text-primary)'; // Grok → xAI white
     case 'opencode': return 'var(--color-orange)'; // OpenCode → open-model amber
+    case 'antigravity': return 'var(--color-cyan)'; // Antigravity → cyan
     case 'shell': return 'var(--color-text-secondary)'; // Terminal → neutral
     case 'browser': return 'var(--color-cyan)';
     case 'notes': return 'var(--color-purple)';

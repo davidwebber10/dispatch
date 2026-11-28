@@ -56,7 +56,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 ## 2. All chat threads in one call
 
 `GET /api/chats` (added for this contract). Every plain chat thread of every live project: not
-archived, an agent harness (`claude-code`, `codex`, `grok`, `opencode`) on the chat transport, no
+archived, an agent harness (`claude-code`, `codex`, `grok`, `opencode`, `antigravity`) on the chat transport, no
 role, runner or agent type. Newest activity first.
 
 ```json

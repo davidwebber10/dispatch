@@ -15,6 +15,7 @@ export const INSTALL_COMMAND: Record<ProviderName, string> = {
   codex: 'npm install -g --prefix "$HOME/.dispatch/tools" @openai/codex',
   grok: 'curl -fsSL https://x.ai/cli/install.sh | bash',
   opencode: 'npm install -g --prefix "$HOME/.dispatch/tools" opencode-ai',
+  agy: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
 };
 
 /**
@@ -28,4 +29,5 @@ export const LOGIN_COMMAND: Record<ProviderName, string> = {
   codex: 'codex login',
   grok: 'grok login',
   opencode: 'opencode auth login',
+  agy: 'agy',
 };

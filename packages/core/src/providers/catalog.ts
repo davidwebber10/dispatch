@@ -2,12 +2,12 @@ import type { AgentType } from './agent-types.js';
 
 export interface Harness {
   /** The picker's own id. */
-  id: 'claude' | 'codex' | 'grok' | 'opencode' | 'terminal';
+  id: 'claude' | 'codex' | 'grok' | 'opencode' | 'antigravity' | 'terminal';
   label: string;
   /** The wire `type` sent to POST /terminals. */
   type: AgentType | 'shell';
   /** Which detected CLI backs it, or null for the plain shell (always available). */
-  provider: 'claude' | 'codex' | 'grok' | 'opencode' | null;
+  provider: 'claude' | 'codex' | 'grok' | 'opencode' | 'agy' | null;
   /**
    * The modes this harness can run, in display order. `cli` is the raw terminal (PTY),
    * `pretty` the structured chat transport. Grok is pretty-only: its TUI never rendered
@@ -70,6 +70,18 @@ export const HARNESSES: Harness[] = [
     // curated defaults, and arrives as `opencodeModels` on GET /api/settings/harnesses.
     id: 'opencode', label: 'OpenCode', type: 'opencode', provider: 'opencode', modes: ['pretty'],
     models: [],
+  },
+  {
+    // Google Antigravity CLI (`agy`), pretty-only through its headless stream (providers/antigravity.ts).
+    // The model slugs are from the vendor's documents. `agy models` on the machine is the real list.
+    id: 'antigravity', label: 'Antigravity', type: 'antigravity', provider: 'agy', modes: ['pretty'],
+    models: [
+      { label: 'Default', model: null },
+      { label: 'Gemini 4 Neon (High)', model: 'gemini-4-neon-high' },
+      { label: 'Gemini 4 Neon (Medium)', model: 'gemini-4-neon-medium' },
+      { label: 'Gemini 4 Carbon (High)', model: 'gemini-4-carbon-high' },
+      { label: 'Gemini 3.1 Pro (High)', model: 'gemini-3.1-pro-high' },
+    ],
   },
   { id: 'terminal', label: 'Terminal', type: 'shell', provider: null, modes: ['cli'], models: [] },
 ];

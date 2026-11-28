@@ -39,7 +39,7 @@ export type ThreadMenuAt = { tab: Terminal; x: number; y: number };
 export type ThreadMenuPluginRow = { key: string; label: string; icon: Icon; onPick: (tab: Terminal) => void; badge?: MenuBadge<InspectorTabCtx> };
 
 /** The thread types with a conversation to download (a shell has none). */
-const EXPORTABLE = ['claude-code', 'codex', 'grok', 'opencode'];
+const EXPORTABLE = ['claude-code', 'codex', 'grok', 'opencode', 'antigravity'];
 /** The thread types whose history can go to a new thread on another harness ("Hand off to", 2026-11-28). */
 const HANDOFFABLE = EXPORTABLE;
 

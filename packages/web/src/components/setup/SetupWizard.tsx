@@ -112,7 +112,7 @@ function AgentsStep({ providers: initial, accountsOnly = false, onAccounts }: { 
   };
   return (
     <div>
-      <p style={{ color: 'var(--color-text-secondary)', fontSize: fontVar(13), marginTop: 0 }}>{accountsOnly ? 'Sign in to the agent accounts you want to use.' : 'Dispatch drives your local Claude Code, Codex, Grok and OpenCode CLIs. Install and sign in to the ones you want.'}</p>
+      <p style={{ color: 'var(--color-text-secondary)', fontSize: fontVar(13), marginTop: 0 }}>{accountsOnly ? 'Sign in to the agent accounts you want to use.' : 'Dispatch drives your local Claude Code, Codex, Grok, OpenCode and Antigravity CLIs. Install and sign in to the ones you want.'}</p>
       {providers.map((p) => {
         const meta = INSTALL[p.name];
         const ok = p.installed && p.signedIn === true;

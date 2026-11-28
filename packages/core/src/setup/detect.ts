@@ -31,6 +31,7 @@ const FALLBACK_BINS: Record<ProviderName, string[]> = {
   codex: ['.local/bin/codex'],
   grok: ['.grok/bin/grok', '.local/bin/grok'],
   opencode: ['.opencode/bin/opencode', '.local/bin/opencode'],
+  agy: ['.local/bin/agy'],
 };
 
 /**
@@ -49,6 +50,8 @@ const AUTH_FILES: Record<ProviderName, { dir: string; files: string[]; definitiv
   // `opencode auth login` writes exactly this file. Not definitive: provider keys can also
   // arrive via env vars (e.g. OPENROUTER_API_KEY), which leave no file behind.
   opencode: { dir: '.local/share/opencode', files: ['auth.json'], definitive: false },
+  // The Antigravity CLI keeps its login in the OS keyring, so no file proves a sign-in.
+  agy: { dir: '.gemini/antigravity-cli', files: [], definitive: false },
 };
 
 async function which(bin: string): Promise<string | null> {
@@ -125,6 +128,18 @@ const AUTH_PROBES: Record<ProviderName, { args: string[]; read(stdout: string): 
       const m = /(\d+)\s+credentials?/.exec(stdout);
       if (!m) return 'unknown';
       return Number(m[1]) > 0;
+    },
+  },
+  agy: {
+    // No status subcommand is documented. `models` lists "<slug>   <label>" lines, and an
+    // unauthenticated run without a terminal ends with "authentication required". Not yet
+    // checked against the real CLI.
+    args: ['models'],
+    read(stdout) {
+      const t = stdout.toLowerCase();
+      if (/authentication required|not authenticated|not logged in|not signed in|please (log|sign) in/.test(t)) return false;
+      if (/^[a-z0-9][a-z0-9.-]*-[a-z0-9.-]+ {2,}\S/m.test(t)) return true;
+      return 'unknown';
     },
   },
 };

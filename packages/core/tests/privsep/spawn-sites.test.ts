@@ -77,6 +77,7 @@ const SPAWN_SITES = [
   'sessions/cli-namer.ts',
   'setup/detect.ts',
   'setup/install.ts',
+  'structured/agy-manager.ts', // `agy` (child_process.spawn)
   'structured/manager.ts',
   'structured/shared/jsonrpc-client.ts',
   'tools/auth-probe.ts',

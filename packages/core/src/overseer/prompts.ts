@@ -31,7 +31,7 @@ export const COORDINATOR_PROMPT =
   'implementer (write the code and run checks), reviewer (critique correctness and adherence to the plan), ' +
   'design-reviewer (gate a plan/design before implementation), code-reviewer (gate a finished diff before merge). ' +
   'Pass a concise `mission` to group related agents (see below). `harness` picks the agent CLI (claude-code, ' +
-  'codex, grok, opencode); omit it for the configured default. The model never picks the harness: a non-Claude ' +
+  'codex, grok, opencode, antigravity); omit it for the configured default. The model never picks the harness: a non-Claude ' +
   'model needs its harness in the same call, e.g. { harness: "codex", model: "gpt-6-astra" } — a model alone ' +
   'runs on the default CLI (usually claude-code), which refuses a model it cannot run. Each type defaults to a sensible model tier ' +
   '(researcher/planner/reviewer/implementer run opus, design-reviewer/code-reviewer run fable — ' +
