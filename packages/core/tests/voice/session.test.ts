@@ -218,6 +218,17 @@ describe('the confirmation gate, end to end', () => {
     expect(rows()).toHaveLength(1);
   });
 
+  it('a voice that already speaks when the request starts to wait (GPT-Live): the yes after its question counts', async () => {
+    hear('Fix the login test.');
+    control.emit({ type: 'assistant_speech', speaking: true }); // "one moment", before the tool call
+    await call('send_to_chat', { request: 'Fix the login test' });
+    clock += 3000;
+    control.emit({ type: 'assistant_speech', speaking: false }); // the question is over
+    hear('Yes.');
+    await settle();
+    expect(rows()).toEqual([{ kind: 'user', text: 'Fix the login test.', ref: 'voice' }]);
+  });
+
   it('the state shows that the voice waits for a yes', async () => {
     hear('Fix the login test.');
     await call('send_to_chat', { request: 'Fix the login test' });

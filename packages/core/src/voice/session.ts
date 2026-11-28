@@ -192,7 +192,9 @@ export class VoiceSession {
       case 'assistant_speech':
         this.touch();
         this.assistantSpeaking = e.speaking;
-        if (e.speaking) this.gate.asked(); // while a request waits, this speech is the question
+        // While a request waits, the voice's speech is the question. Either edge marks it: GPT-Live can
+        // already speak (its "one moment") when the request starts to wait, so the start edge never comes.
+        this.gate.asked();
         if (e.speaking) this.setState('speaking'); else this.rest();
         break;
       case 'tool_call':
