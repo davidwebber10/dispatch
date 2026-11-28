@@ -101,9 +101,10 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
   // share one expansion key — expanding one expands all of them, including members of
   // sibling ToolGroups (which key off `toolId ?? uuid` for the same reason).
   const id = uiKeyOf(tool);
-  // Shown (lib/toolCallsMode.ts): every call starts open; a tap still closes this one.
+  // Shown (lib/toolCallsMode.ts) lists every call as its row; the shelf stays closed until a tap (owner
+  // 2026-11-28: an open shelf on every call was too much). The epoch still resets the rows on a switch.
   const mode = useToolCallsView();
-  const [open, setOpen] = useToolExpanded(id, mode.shown, mode.epoch);
+  const [open, setOpen] = useToolExpanded(id, false, mode.epoch);
   const [tab, setTab] = useToolTab(id, 'output');
   const name = tool.toolTitle ?? tool.toolName ?? 'Tool';
   const input = tool.toolInput ?? '';
@@ -230,7 +231,7 @@ export function ToolResult({ item }: { item: ConvItem }) {
   // Keyed like ToolCall (tool id first): a stray result's uuid is upgraded mid-turn, which used to
   // reset an open shelf (2026-11-06).
   const mode = useToolCallsView();
-  const [open, setOpen] = useToolExpanded(uiKeyOf(item), mode.shown, mode.epoch);
+  const [open, setOpen] = useToolExpanded(uiKeyOf(item), false, mode.epoch);
   const text = item.text ?? '';
   if (!text.trim() || !can('tool-json')) return null;
   const lines = text.split('\n').length;

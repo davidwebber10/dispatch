@@ -96,7 +96,7 @@ export function updateDictationSettings(db: Database.Database, patch: unknown): 
 }
 
 /**
- * Tool calls in the Pretty views (owner 2026-11-28): Hidden (the compact rows) or Shown (every call open).
+ * Tool calls in the Pretty views (owner 2026-11-28): Hidden (folded into a summary line) or Shown (every call listed).
  * `default` is the Settings value; a missing value means Hidden. `threads` holds a thread's own choice, keyed
  * by the thread's id ('chat' for Chat). A thread whose choice equals the default stores nothing: the web
  * sends null for it, so the thread follows the default again.

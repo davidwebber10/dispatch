@@ -221,7 +221,7 @@ export function AppearanceSection() {
       </SettingsGroup>}
 
       <SettingsGroup title="Tool calls" footer="The same on every device. A thread can show or hide its own tool calls from its menu.">
-        <SettingsRow label="Tool calls" hint="Hidden shows one compact row per call. Shown opens every call, with its input and output.">
+        <SettingsRow label="Tool calls" hint="Hidden folds the calls into one summary line. Shown lists every call, one row each. Tap a row to see its input and output.">
           <Segmented ariaLabel="Tool calls" value={toolCalls} options={TOOL_CALLS} onChange={(v) => set().setToolCallsDefault(v === 'shown' ? 'shown' : 'hidden')} />
         </SettingsRow>
         {hasToggleIconParam() && <SettingsRow label="Toggle icons (preview)" hint="The options for the thread toggle. Pick one with ?toggleIcon=A to F."><Suspense fallback={null}><ToolCallsIconGallery /></Suspense></SettingsRow>}
