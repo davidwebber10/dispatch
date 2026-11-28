@@ -7,7 +7,10 @@ import { __resetNavigationForTest } from '../../stores/navigation';
 import { useUpdate } from '../../stores/update';
 import { usePluginRegistry } from '../../plugins/registry';
 
+// The Inbox section belongs to the bundled Inbox plugin (`previews`): these tests run with it on.
+const INBOX_ON = [{ id: 'previews', name: 'Inbox', version: '1.3.0', enabled: true, stamp: 1, install: null }] as never[];
 beforeEach(() => {
+  usePluginRegistry.getState().setManifests(INBOX_ON);
   // The section bodies load their own data on mount; a resolved empty fetch keeps
   // jsdom quiet without stubbing each store.
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => [] }));

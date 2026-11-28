@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, within } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MobileSettingsList, MobileSettingsSection } from './MobileSettings';
 import { usePluginRegistry } from '../../plugins/registry';
 import { SETTINGS_SECTIONS, settingsSection } from './sections';
@@ -7,6 +7,10 @@ import { SETTINGS_SECTIONS, settingsSection } from './sections';
 // The mobile settings list is the level-0 rail screen behind the Settings bottom tab.
 // It is deliberately dumb — it renders the shared section registry and reports which
 // row was tapped, leaving navigation (history.pushState → level 1) to MobileApp.
+// The Inbox section belongs to the bundled Inbox plugin (`previews`): these tests run with it on.
+const INBOX_ON = [{ id: 'previews', name: 'Inbox', version: '1.3.0', enabled: true, stamp: 1, install: null }] as never[];
+beforeEach(() => { usePluginRegistry.getState().setManifests(INBOX_ON); });
+
 describe('MobileSettingsList', () => {
   it('renders a row for every registered section', () => {
     render(<MobileSettingsList onOpen={() => {}} />);

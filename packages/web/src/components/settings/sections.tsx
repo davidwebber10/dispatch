@@ -1,5 +1,6 @@
 import { lazy, Suspense, useMemo, type ComponentType } from 'react';
 import { usePluginRegistry, type PluginSettingsSection } from '../../plugins/registry';
+import type { PluginRow } from '../../api/types';
 import { pluginIcon } from '../../plugins/sdk';
 import { PluginBoundary } from '../../plugins/PluginBoundary';
 import { PaintBrush, Bell, Microphone, Robot, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap, Tray } from '@phosphor-icons/react';
@@ -72,13 +73,15 @@ export type SettingsSection = {
   Component: ComponentType<{ onDone?: () => void }>;
   /** The profile feature that shows this section (lib/profile.ts). A plugin's section: 'settings.plugins'. */
   feature?: Feature;
+  /** A built-in section that belongs to a plugin: shown only while that plugin is on and loads. */
+  plugin?: string;
 };
 
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: 'appearance', group: 'YOU', label: 'Appearance', blurb: 'Theme, accent, text, density', icon: PaintBrush, Component: AppearanceSection, feature: 'settings.appearance' },
   { key: 'notifications', group: 'YOU', label: 'Notifications', blurb: 'Push alerts and which ones', icon: Bell, Component: NotificationsSection, feature: 'settings.notifications' },
   { key: 'dictation', group: 'YOU', label: 'Dictation', blurb: 'Speech-to-text provider', icon: Microphone, Component: DictationSection, feature: 'settings.dictation' },
-  { key: 'inbox', group: 'YOU', label: 'Inbox', blurb: 'Auto-delete old items', icon: Tray, Component: InboxSection, feature: 'settings.inbox' },
+  { key: 'inbox', group: 'YOU', label: 'Inbox', blurb: 'Auto-delete old items', icon: Tray, Component: InboxSection, feature: 'settings.inbox', plugin: 'previews' },
   { key: 'agents', group: 'AGENTS', label: 'Agents', blurb: 'Defaults for each harness', icon: Robot, Component: AgentsSection, feature: 'settings.agents' },
   { key: 'accounts', group: 'AGENTS', label: 'Accounts', blurb: 'Signed-in accounts', icon: UserCircle, Component: AccountsSection, feature: 'accounts' },
   { key: 'usage', group: 'AGENTS', label: 'Usage limits', blurb: 'Warnings and current use', icon: Gauge, Component: UsageLimitsSection, feature: 'settings.usage' },
@@ -95,12 +98,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 /** Keys from before the reorganization, still found in old history entries and links. */
 const LEGACY_KEYS: Record<string, SettingsSectionKey> = { general: 'appearance', access: 'devices', harnesses: 'agents', transcription: 'dictation' };
 
-/** May this person see the section (lib/profile.ts)? A section with no feature is always shown. */
-const shown = (s: SettingsSection) => !s.feature || can(s.feature);
+/** Is the plugin on and loading (its row: enabled, no error)? False before the plugin list arrives. */
+const pluginOn = (id: string, rows: readonly PluginRow[]): boolean => rows.some((r) => r.id === id && r.enabled && !r.error);
+
+/**
+ * May this person see the section (lib/profile.ts)? A section with no feature is always shown. A
+ * section that belongs to a plugin (Inbox: the bundled `previews` plugin) is hidden while it is off.
+ */
+const shown = (s: SettingsSection, rows: readonly PluginRow[] = usePluginRegistry.getState().manifests) =>
+  (!s.feature || can(s.feature)) && (!s.plugin || pluginOn(s.plugin, rows));
 
 /** The built-in sections this person sees: all of them in the developer profile. */
 export function visibleSettingsSections(): SettingsSection[] {
-  return SETTINGS_SECTIONS.filter(shown);
+  return SETTINGS_SECTIONS.filter((s) => shown(s));
 }
 
 /** A section by key, or undefined when it does not exist or the profile hides it (a link then lands on the first section). */
@@ -150,7 +160,8 @@ function pluginSections(list: PluginSettingsSection[]): SettingsSection[] {
 /** Every section: the built-in ones, then the plugins'. */
 export function useAllSettingsSections(): SettingsSection[] {
   const plugins = usePluginRegistry((s) => s.settings);
-  return useMemo(() => [...SETTINGS_SECTIONS, ...pluginSections(plugins)].filter(shown), [plugins]);
+  const rows = usePluginRegistry((s) => s.manifests);
+  return useMemo(() => [...SETTINGS_SECTIONS, ...pluginSections(plugins)].filter((s) => shown(s, rows)), [plugins, rows]);
 }
 
 /** The groups that have sections: PLUGINS only once a plugin added one; a group the profile empties is left out. */

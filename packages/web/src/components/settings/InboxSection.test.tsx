@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { InboxSection } from './InboxSection';
-import { SETTINGS_SECTIONS } from './sections';
+import { SETTINGS_SECTIONS, visibleSettingsSections, settingsSection, useAllSettingsSections } from './sections';
+import { usePluginRegistry } from '../../plugins/registry';
+import { renderHook } from '@testing-library/react';
 import { api } from '../../api/client';
 
 beforeEach(() => { vi.restoreAllMocks(); });
@@ -10,6 +12,31 @@ const off = { autoDelete: { enabled: false, days: 30, includeUnread: false }, pe
 describe('InboxSection', () => {
   it('is a section in the YOU group', () => {
     expect(SETTINGS_SECTIONS.find((s) => s.key === 'inbox')).toMatchObject({ group: 'YOU', label: 'Inbox' });
+  });
+
+  it('belongs to the Inbox plugin: hidden while the plugin is off or not listed, shown when it is on', () => {
+    const row = (enabled: boolean, error?: string) => ({ id: 'previews', name: 'Inbox', version: '1.3.0', enabled, stamp: 1, install: null, ...(error ? { error } : {}) }) as never;
+    const keys = () => visibleSettingsSections().map((s) => s.key);
+    usePluginRegistry.getState().setManifests([]);
+    expect(keys()).not.toContain('inbox');
+    usePluginRegistry.getState().setManifests([row(false)]);
+    expect(keys()).not.toContain('inbox');
+    expect(settingsSection('inbox')).toBeUndefined();
+    usePluginRegistry.getState().setManifests([row(true, 'broken')]);
+    expect(keys()).not.toContain('inbox');
+    usePluginRegistry.getState().setManifests([row(true)]);
+    expect(keys()).toContain('inbox');
+    expect(settingsSection('inbox')?.label).toBe('Inbox');
+  });
+
+  it('the nav follows the plugin live: turning the plugin off drops the Inbox row', () => {
+    const row = (enabled: boolean) => ({ id: 'previews', name: 'Inbox', version: '1.3.0', enabled, stamp: 1, install: null }) as never;
+    usePluginRegistry.getState().setManifests([row(true)]);
+    const { result, rerender } = renderHook(() => useAllSettingsSections().map((s) => s.key));
+    expect(result.current).toContain('inbox');
+    act(() => { usePluginRegistry.getState().setManifests([row(false)]); });
+    rerender();
+    expect(result.current).not.toContain('inbox');
   });
 
   it('starts off with 30 days, and the period picker is off until the switch is on', async () => {

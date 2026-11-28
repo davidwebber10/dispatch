@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { usePluginRegistry } from '../plugins/registry';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { setHostContextForTest } from './hostContext';
 import { visibleSettingsSections, settingsGroupLabel, settingsSection } from '../components/settings/sections';
@@ -7,6 +8,10 @@ import { NewProjectModal } from '../components/sidebar/NewProjectModal';
 import { api } from '../api/client';
 
 afterEach(() => { setHostContextForTest({}); vi.restoreAllMocks(); });
+
+// The Inbox section belongs to the bundled Inbox plugin (`previews`): these tests run with it on.
+const INBOX_ON = [{ id: 'previews', name: 'Inbox', version: '1.3.0', enabled: true, stamp: 1, install: null }] as never[];
+beforeEach(() => { usePluginRegistry.getState().setManifests(INBOX_ON); });
 
 describe('settings follow the profile', () => {
   it('a local developer sees every section, under THIS MAC', () => {

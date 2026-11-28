@@ -10,7 +10,7 @@ import { initSchema } from '../../src/db/schema.js';
 import * as pluginData from '../../src/db/plugin-data.js';
 import { snapshotPath, snapshotDir } from '../../src/plugins/snapshots.js';
 import {
-  getInboxAutoDelete, setInboxAutoDelete, inboxAutoDeleteTick, deleteInboxDrop,
+  getInboxAutoDelete, setInboxAutoDelete, inboxAutoDeleteTick, deleteInboxDrop, inboxPluginOn,
   DEFAULT_INBOX_AUTO_DELETE_DAYS, INBOX_PLUGIN,
 } from '../../src/inbox/auto-delete.js';
 import { createInboxSettingsRouter } from '../../src/routes/inbox-settings.js';
@@ -45,6 +45,8 @@ function seed(id: string, ageDays: number, opts: { read?: boolean; withFile?: bo
     id, title: id, createdAt, files, ...(opts.read !== false ? { seenAt: createdAt } : {}),
   }, null);
 }
+/** The Inbox plugin is on. */
+const on = () => true;
 const ids = () => pluginData.listDocs(db, INBOX_PLUGIN).map((d) => d.key).sort();
 
 describe('Inbox auto-delete settings', () => {
@@ -80,14 +82,14 @@ describe('Inbox auto-delete settings', () => {
 describe('Inbox auto-delete sweep', () => {
   it('off: deletes nothing, however old', () => {
     seed('old', 400);
-    expect(inboxAutoDeleteTick(db, { dataDir, now: NOW })).toEqual([]);
+    expect(inboxAutoDeleteTick(db, { dataDir, inboxOn: on, now: NOW })).toEqual([]);
     expect(ids()).toEqual(['preview:old']);
   });
 
   it('on: deletes read drops past the period and keeps newer ones', () => {
     setInboxAutoDelete(db, { enabled: true, days: 30 });
     seed('old', 31); seed('edge', 29); seed('fresh', 1);
-    expect(inboxAutoDeleteTick(db, { dataDir, now: NOW })).toEqual(['old']);
+    expect(inboxAutoDeleteTick(db, { dataDir, inboxOn: on, now: NOW })).toEqual(['old']);
     expect(ids()).toEqual(['preview:edge', 'preview:fresh']);
   });
 
@@ -96,7 +98,7 @@ describe('Inbox auto-delete sweep', () => {
     seed('unread', 100, { read: false });
     pluginData.setDoc(db, INBOX_PLUGIN, 'preview:nodate', { id: 'nodate', title: 'x', seenAt: 'x', createdAt: 'junk' }, null);
     pluginData.setDoc(db, INBOX_PLUGIN, 'not-a-drop', { id: 'q', createdAt: '2020-01-01T00:00:00Z', seenAt: 'x' }, null);
-    expect(inboxAutoDeleteTick(db, { dataDir, now: NOW })).toEqual([]);
+    expect(inboxAutoDeleteTick(db, { dataDir, inboxOn: on, now: NOW })).toEqual([]);
     expect(ids()).toEqual(['not-a-drop', 'preview:nodate', 'preview:unread']);
   });
 
@@ -104,22 +106,39 @@ describe('Inbox auto-delete sweep', () => {
     setInboxAutoDelete(db, { enabled: true, days: 30, includeUnread: true });
     seed('oldUnread', 31, { read: false }); seed('newUnread', 29, { read: false }); seed('oldRead', 31);
     pluginData.setDoc(db, INBOX_PLUGIN, 'preview:nodate', { id: 'nodate', title: 'x', createdAt: 'junk' }, null);
-    expect(inboxAutoDeleteTick(db, { dataDir, now: NOW }).sort()).toEqual(['oldRead', 'oldUnread']);
+    expect(inboxAutoDeleteTick(db, { dataDir, inboxOn: on, now: NOW }).sort()).toEqual(['oldRead', 'oldUnread']);
     expect(ids()).toEqual(['preview:newUnread', 'preview:nodate']);
   });
 
   it('"Also delete unread items" does nothing while auto-delete is off', () => {
     setInboxAutoDelete(db, { enabled: false, includeUnread: true });
     seed('oldUnread', 400, { read: false }); seed('oldRead', 400);
-    expect(inboxAutoDeleteTick(db, { dataDir, now: NOW })).toEqual([]);
+    expect(inboxAutoDeleteTick(db, { dataDir, inboxOn: on, now: NOW })).toEqual([]);
     expect(ids()).toEqual(['preview:oldRead', 'preview:oldUnread']);
+  });
+
+  it('skips while the Inbox plugin is off, keeps the settings, and resumes when it is on', () => {
+    setInboxAutoDelete(db, { enabled: true, days: 30, includeUnread: true });
+    seed('oldRead', 40); seed('oldUnread', 40, { read: false });
+    expect(inboxAutoDeleteTick(db, { dataDir, inboxOn: () => false, now: NOW })).toEqual([]);
+    expect(ids()).toEqual(['preview:oldRead', 'preview:oldUnread']);
+    expect(getInboxAutoDelete(db)).toEqual({ enabled: true, days: 30, includeUnread: true });
+    expect(inboxAutoDeleteTick(db, { dataDir, inboxOn: () => true, now: NOW }).sort()).toEqual(['oldRead', 'oldUnread']);
+  });
+
+  it('inboxPluginOn reads the registry row: on only when enabled and not broken', () => {
+    const reg = (row?: { enabled: boolean; error?: string }) => ({ get: (id: string) => (id === INBOX_PLUGIN ? row : undefined) });
+    expect(inboxPluginOn(reg({ enabled: true }))).toBe(true);
+    expect(inboxPluginOn(reg({ enabled: false }))).toBe(false);
+    expect(inboxPluginOn(reg({ enabled: false, error: 'broken' }))).toBe(false);
+    expect(inboxPluginOn(reg(undefined))).toBe(false);
   });
 
   it('never touches the Send-a-secret store', () => {
     setInboxAutoDelete(db, { enabled: true, days: 7, includeUnread: true });
     const before = db.prepare('SELECT COUNT(*) AS n FROM inbox_secrets').get() as { n: number };
     db.prepare("INSERT INTO inbox_secrets (id, session_id, name, created_at, expires_at) VALUES ('K7Q2M4', 's1', 'KEY', '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z')").run();
-    inboxAutoDeleteTick(db, { dataDir, now: NOW });
+    inboxAutoDeleteTick(db, { dataDir, inboxOn: on, now: NOW });
     expect((db.prepare('SELECT COUNT(*) AS n FROM inbox_secrets').get() as { n: number }).n).toBe(before.n + 1);
   });
 
@@ -130,7 +149,7 @@ describe('Inbox auto-delete sweep', () => {
     const snap = snapshotPath(dataDir, INBOX_PLUGIN, pluginData.getFileSnapshot(db, INBOX_PLUGIN, fileId))!;
     expect(fs.existsSync(snap)).toBe(true);
     const events: unknown[] = [];
-    expect(inboxAutoDeleteTick(db, { dataDir, now: NOW, broadcast: (e) => events.push(e) })).toEqual(['pic']);
+    expect(inboxAutoDeleteTick(db, { dataDir, inboxOn: on, now: NOW, broadcast: (e) => events.push(e) })).toEqual(['pic']);
     expect(pluginData.getFile(db, INBOX_PLUGIN, fileId)).toBeNull();
     expect(fs.existsSync(snap)).toBe(false);
     expect(events).toEqual([{ type: 'plugin:data', id: INBOX_PLUGIN, key: 'preview:pic', deleted: true }]);
