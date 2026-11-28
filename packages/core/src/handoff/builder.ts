@@ -75,6 +75,8 @@ function toolSummary(it: ConvItem): string {
   if (input) {
     const key = SUMMARY_KEYS.find((k) => typeof input[k] === 'string' && (input[k] as string).trim());
     if (key) s = input[key] as string;
+    // Codex's shell tool sends the command as an argv array (["bash", "-lc", "npm test"]).
+    else if (Array.isArray(input.command)) s = input.command.map(String).join(' ');
   }
   if (!s) s = it.toolDetail || it.toolFile || it.toolTitle || '';
   s = oneLine(s);
@@ -86,11 +88,10 @@ function filesOf(it: ConvItem): string[] {
   if (it.kind !== 'tool' || !WRITE_TOOL.test(it.toolName ?? '')) return [];
   const out: string[] = [];
   const input = parseInput(it);
-  if (input) {
-    for (const k of FILE_KEYS) if (typeof input[k] === 'string' && (input[k] as string).trim()) out.push((input[k] as string).trim());
-    const patch = typeof input.patch === 'string' ? input.patch : typeof input.input === 'string' ? input.input : '';
-    for (const m of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) out.push(m[1].trim());
-  }
+  if (input) for (const k of FILE_KEYS) if (typeof input[k] === 'string' && (input[k] as string).trim()) out.push((input[k] as string).trim());
+  // A Codex custom tool call keeps the patch itself as its input, not JSON.
+  const patch = input ? (typeof input.patch === 'string' ? input.patch : typeof input.input === 'string' ? input.input : '') : (it.toolInput ?? '');
+  for (const m of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) out.push(m[1].trim());
   if (!out.length && it.toolFile) out.push(it.toolFile);
   return out;
 }
