@@ -21,6 +21,9 @@ import { AgentDetailHeader } from './AgentDetailHeader';
 import { InterruptButton, StopButton, ArchiveButton } from './AutonomyControls';
 import { useOverseer } from '../store';
 import { fontVar } from '../../../lib/fontSize';
+import { lazy, Suspense } from 'react';
+// The tool-call toggle's own chunk (ToolCallsToggleLazy.tsx says why).
+const ToolCallsButton = lazy(() => import('../../tabs/chat/ToolCallsToggle').then((m) => ({ default: m.ToolCallsButton })));
 
 export function WorkerLightbox({ onOpenFull }: { onOpenFull?: (terminalId: string) => void } = {}) {
   const workerLightboxId = useOverseer((s) => s.workerLightboxId);
@@ -66,6 +69,7 @@ export function WorkerLightbox({ onOpenFull }: { onOpenFull?: (terminalId: strin
           Open in Threads
         </button>
       )}
+      {(!tab || isStructured(tab)) && <Suspense fallback={null}><ToolCallsButton threadId={workerLightboxId} style={{ borderColor: 'var(--border)', color: 'var(--ts)' }} /></Suspense>}
       <InterruptButton terminalId={workerLightboxId} scheme="scoped" />
       <StopButton terminalId={workerLightboxId} scheme="scoped" />
       <ArchiveButton terminalId={workerLightboxId} scheme="scoped" onArchived={close} />

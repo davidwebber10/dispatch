@@ -17,6 +17,7 @@ import { fontVar } from '../../../../lib/fontSize';
 import { askLook } from '../askLook';
 import { toolLook } from './toolLook';
 import { LookGroupHeader, LookStrip, groupFrameStyle } from './toolLookViews';
+import { useToolCallsView } from '../../../../lib/toolCallsMode';
 
 // The leaf rows are memoized (W1-F): renderTimeline builds new elements on every walk, and a walk
 // happens for each streamed delta. A row whose props are equal (the same text, the same item) is
@@ -118,13 +119,15 @@ export type ToolPair = { tool: ConvItem; result?: ConvItem };
 export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile: (p: string) => void }) {
   const firstId = uiKeyOf(pairs[0].tool);
   const running = pairs.some((p) => !p.result);
-  const [manualOpen, setManualOpen] = useToolGroupExpanded(firstId ? `group:${firstId}` : undefined, undefined);
+  // Shown (lib/toolCallsMode.ts): an untouched group is open, settled or not.
+  const mode = useToolCallsView();
+  const [manualOpen, setManualOpen] = useToolGroupExpanded(firstId ? `group:${firstId}` : undefined, undefined, mode.epoch);
   const single = pairs.length === 1;
   // The reader opened a call of this run and never touched the group header: keep the run
   // open for good (stored as a manual expand below), or the open call closes when the run settles.
-  const memberOpen = !single && manualOpen === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool)) === true);
+  const memberOpen = !single && !mode.shown && manualOpen === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool), mode.epoch) === true);
   useEffect(() => { if (memberOpen) setManualOpen(true); });
-  const expanded = single || (manualOpen === undefined ? running || memberOpen : manualOpen);
+  const expanded = single || (manualOpen === undefined ? mode.shown || running || memberOpen : manualOpen);
   const toolName = pairs[0].tool.toolName ?? 'tool';
   const lines = pairs.reduce((n, p) => n + (p.result?.text?.split('\n').length ?? 0), 0);
   // Aggregate edit stat across the run (the redesign's `+33 −9`): only shown when EVERY

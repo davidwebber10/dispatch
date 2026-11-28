@@ -11,6 +11,7 @@ import { MachineryBlock, type ToolPair } from './leaves';
 import { rowKey } from './stableId';
 import { resultFailed, toolLook, type ToolLook } from './toolLook';
 import { LookFold, liveCallOf } from './toolLookViews';
+import { useToolCallsView } from '../../../../lib/toolCallsMode';
 
 /**
  * The activity condenser (option A, owner 2026-11-27): a strip of tool calls between two pieces of
@@ -216,7 +217,9 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
   const stats = foldStats(pairs);
   const s = turnLive && !stats.running ? { ...stats, running: true } : stats;
   const secs = useSeenClock(foldKey, s.steps, s.running);
-  const [manual, setManual] = useActivityFoldOpen(`fold:${foldKey}`, undefined);
+  // Shown (lib/toolCallsMode.ts): an untouched fold is open.
+  const mode = useToolCallsView();
+  const [manual, setManual] = useActivityFoldOpen(`fold:${foldKey}`, undefined, mode.epoch);
   // A surface holds the fold open (Chat: the search focus is a call inside it), so the call's anchor
   // and its focus outline are in the page. The reader can still close it with a tap (owner
   // 2026-11-28): `dismissed` is that tap. A new hold (the focus comes again) opens it once more.
@@ -224,9 +227,9 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
   const [dismissed, setDismissed] = useState(false);
   if (held !== forceOpen) { setHeld(forceOpen); setDismissed(false); }
   // A call the reader opened keeps the strip open for good: its DOM node and scroll stay.
-  const memberOpen = manual === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool)) === true);
+  const memberOpen = !mode.shown && manual === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool), mode.epoch) === true);
   useEffect(() => { if (memberOpen) setManual(true); });
-  const open = forceOpen ? !dismissed : (manual ?? (memberOpen || openForTest));
+  const open = forceOpen ? !dismissed : (manual ?? (mode.shown || memberOpen || openForTest));
   const toggle = () => {
     if (forceOpen) setDismissed(open);
     setManual(!open);
