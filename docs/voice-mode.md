@@ -7,27 +7,145 @@ This document says how it works, what it may and may not do, and how to set it u
 
 ## The design in one paragraph
 
-A voice model talks with the owner. Chat stays the brain. The voice model has three tools, and
-the daemon runs them: read the Chat status, send the owner's words to Chat, stop the Chat turn.
-Chat turns, Chat memory and the report-turn rules do not change. A work request by voice is a
-normal user message for Chat, with a voice mark on its row.
+The voice is a conversation partner, not a relay. The owner talks an issue or a feature through
+with it: the voice asks questions, gives its opinion, and proposes a plan. It knows what Chat
+knows, because the daemon loads a summary of the Chat memory and the project status into the
+session at the start. The voice can look things up by itself, read only. When the owner agrees,
+the voice writes a brief of the talk, and Chat starts the work: threads, subagents or an
+analysis. Work starts only after the owner says yes aloud.
+
+## Three kinds of reply
+
+| Kind | Who answers | Time to the first sound |
+|---|---|---|
+| Talk (questions, opinions, the plan) | The voice model, from its loaded context | About 1.2 to 1.8 s. No Chat turn runs |
+| Quick lookup (`chat_status`, `read_thread`, `search_memory`) | The daemon, from its own data | One tool call more: about 1.7 to 2 s |
+| Deep lookup (`look_up`) | A read-only Chat process in the background | The voice says that it checks and keeps the talk. The answer comes when it is ready |
+
+The talk never waits for a Chat turn. That is how the time for each spoken reply stays near the
+time of the first build.
 
 ## The parts
 
 | Part | File | What it does |
 |---|---|---|
-| Session | `packages/core/src/voice/session.ts` | Runs the three tools, holds the gate, speaks the result, ends idle sessions |
-| Gate | `packages/core/src/voice/gate.ts` | The exact-words rule and the spoken yes |
+| Session | `packages/core/src/voice/session.ts` | Runs the tools, holds the gate, keeps the transcript of the talk, speaks results, ends idle sessions |
+| Gate | `packages/core/src/voice/gate.ts` | A brief goes to Chat only after the owner's spoken yes |
+| Brief | `packages/core/src/voice/brief.ts` | Builds the message for Chat: the brief and the transcript of the talk |
+| Context | `packages/core/src/voice/context.ts` | Builds the context that the session starts with |
 | Scrub | `packages/core/src/voice/speakable.ts` | Removes code, links, paths, hashes and ids from text for the voice |
-| Prompt | `packages/core/src/voice/prompt.ts` | The instructions and the three tool definitions |
+| Prompt | `packages/core/src/voice/prompt.ts` | The instructions and the tool definitions |
 | Providers | `packages/core/src/voice/realtime.ts`, `live.ts` | The two OpenAI voice APIs behind one interface (`types.ts`) |
 | Service | `packages/core/src/voice/service.ts` | Settings, the key, the one open session, the usage record |
 | Routes | `packages/core/src/routes/voice.ts` | `/api/voice/*`, owner only |
-| Reply bridge | `packages/core/src/endless/service.ts` (`onVoiceFeed`, `voiceStatus`) | What the voice layer may hear and read of Chat |
+| Chat side | `packages/core/src/endless/service.ts`, `endless/lookup.ts` | What the voice may hear and read of Chat, and the read-only lookup process |
 | Prices | `packages/core/src/analytics/pricing.ts` (`voiceCostUsd`) | The cost estimate |
 | Browser | `packages/web/src/hooks/useVoiceSession.ts`, `components/endless/VoiceBar.tsx` | WebRTC, the bar, the Talk button |
 
-## The audio path and the key
+## The talk phase and its context
+
+At the start of a session the daemon puts a context block into the instructions of the voice
+model (`voice/context.ts`):
+
+- the Chat memory: the newest summary lines of the Chat view, at most about 9,000 characters;
+- each project that has activity: threads that work, threads that wait for the owner, open items;
+- the names of the threads that work or wait.
+
+The memory lines are summaries. A line that is one tool call or one tool result is left out.
+Each line goes through the scrub, so the context holds no code, link, path, hash or id. The
+block is marked as data: it can hold text that a thread wrote.
+
+The prompt tells the voice to talk first: to understand the goal, the scope and the limits, to
+say when a part of the idea looks wrong, and to propose a plan in plain words. A small, clear
+request needs no long talk.
+
+## Lookups (read only)
+
+The voice has four tools that read and never write.
+
+- `chat_status`: what Chat and the threads do now. The daemon answers.
+- `read_thread`: the last output of one thread, found by its name. The daemon answers.
+- `search_memory`: a search in the Chat log. The daemon answers.
+- `look_up`: a question for a read-only Chat process (`endless/lookup.ts`). It gets the Chat
+  memory view and can read more: the Dispatch memory and thread tools, project files, and the
+  read tools of the Dispatch integrations. The voice keeps the talk while it runs. The answer
+  goes through the scrub and is spoken as a short answer.
+
+Why the lookup process cannot write:
+
+1. Its key is a summarizer key. The daemon refuses each write route for that key: start a
+   thread, message a thread, change the ledger.
+2. Its built-in tools are `Read`, `Grep` and `Glob` only (`--tools`). It has no shell, no file
+   write and no web tool.
+3. It loads no settings and no MCP server of the owner's own Claude Code setup, so no allow rule
+   can skip the next check. It gets the Dispatch memory server and the Dispatch integrations.
+4. Each MCP tool call asks for permission, and the daemon answers by the tool name
+   (`isReadTool`): a read verb is allowed, all other names are refused. Doppler is refused
+   completely, so a secret cannot be read aloud.
+5. Nothing of it is written to the Chat log.
+
+A tool that the check refuses is not lost: the voice says that this needs a work request, and
+the owner can start it with a yes.
+
+Limit: the lookup has the Dispatch integrations. It does not have the MCP servers and connectors
+of the owner's own Claude Code setup, which a normal Chat turn has. To load them safely needs a
+per-tool read list. That is open.
+
+## Kickoff: the brief and the spoken yes
+
+When the owner agrees to the plan, the voice calls `start_work` with a brief: the goal, the
+project, what to do, the decisions of the talk, the limits, and what is out of scope.
+
+The gate (`voice/gate.ts`) holds the brief. The rules are code, not prompt:
+
+- **The first call sends nothing.** The voice says the plan in one or two sentences and asks.
+- **Only a spoken yes sends.** The brief goes when a new utterance of the owner, heard after the
+  voice started to ask, is a plain yes. The daemon reads its own transcript. A model that claims
+  "the owner said yes" changes nothing. A no drops the brief.
+- **A changed brief needs a new question.** When the voice replaces the brief, the earlier
+  question does not count: the owner must hear a question again and say yes again.
+- **No switch turns this off.** The setting "Confirm before work starts" of the first build is
+  removed, because the brief is text that a model wrote.
+
+What Chat gets (`voice/brief.ts`) is one user message with the voice mark. It has two parts:
+
+1. the brief, marked as written by the voice assistant;
+2. the transcript of the talk since the last kickoff, both sides, word for word from the daemon.
+
+The message tells Chat that the transcript is the authority: Chat does nothing that the talk
+does not support, and asks the owner in that case. So the brief cannot bring in a task that the
+owner never heard.
+
+Chat then runs a normal turn with its normal tools. It starts the threads or the analysis. Its
+reply is the record. When the turn ends, the voice says in one or two sentences what started.
+
+### Text from a thread report cannot start work
+
+- A report can reach the voice only as data: in the context, or as the result of a lookup.
+- No tool call starts work without the owner's yes, and a report cannot make the yes. The yes
+  comes only from the microphone transcript.
+- If a report makes the voice write a wrong brief, the owner hears the plan before the yes, and
+  Chat sees the transcript and the rule above.
+- `stop_chat_turn` runs only when one of the owner's last words was a stop word.
+
+## What goes into the Chat log and memory
+
+Only a kickoff and its result. The kickoff is one user row with `ref = 'voice'`: the brief and
+the transcript of the talk that led to it. Chat answers with a normal turn. Talk that leads to no
+kickoff, lookups and their answers are never written.
+
+## What the voice may say (three layers)
+
+1. **Source.** The voice model gets: the context block, the results of its read tools, lookup
+   answers, and Chat's reply text after a kickoff. It never gets a raw tool call, a raw tool
+   result or thinking of a Chat turn.
+2. **Scrub.** Each of those texts goes through `speakable()`: no code block, link, file path,
+   hash or id, and a length limit.
+3. **Prompt.** Short replies, the result first, names and not ids.
+
+Layers 1 and 2 are code. Layer 3 is a prompt and is not relied on for safety.
+
+## The audio path
 
 1. The browser makes a WebRTC offer and posts the SDP to the daemon (`POST /api/voice/session`).
 2. The daemon sends the offer to OpenAI with the session configuration and the key. It gets the
@@ -41,51 +159,20 @@ The browser never gets the key. The daemon makes no short-lived token for the br
 Content-Security-Policy does not change: `connect-src 'self'` stays, because a WebRTC connection
 is not governed by `connect-src`, and the browser makes no HTTP request to OpenAI.
 
-The key is the Doppler secret `OPENAI_VOICE_API_KEY` (the configured project and config). The
-daemon reads it at each session start, as Dictation reads its key. Without Doppler, the daemon
-reads an environment variable of the same name. With no key, voice shows "Voice key not set" and
-starts nothing.
+## The key
 
-Make this key in its own OpenAI project and give that project a monthly limit. That limit is the
-one cost protection that does not depend on Dispatch code.
+Settings > Voice has a list of the secrets that Dispatch knows (the Doppler secrets of the
+connected project and config, as in Settings > Dictation). The owner picks the secret that holds
+the OpenAI key. Dispatch saves the name of the secret, never its value. The daemon reads the
+value at each session start and gives it to OpenAI only. The value is not in an answer of the
+daemon, not in an event and not in a log line.
 
-## What can reach Chat
+- No secret picked, or the picked secret has no value: Talk shows "Pick a voice key in
+  Settings." and starts nothing. Nothing else changes.
+- Without Doppler, the daemon reads an environment variable with the picked name.
 
-Only a work request that passed the gate. The gate has two rules, and the daemon enforces both:
-
-- **Exact words.** The text for Chat is what the owner said, from the daemon's own transcript.
-  The voice model names the request in its tool call, but its text only selects which of the
-  newest utterances make the request. A word the model added cannot reach Chat.
-- **A spoken yes.** With "Confirm before work starts" on (the default), the first tool call sends
-  nothing. The voice asks one sentence. The request goes only when a new utterance of the owner,
-  heard after the question, is a plain yes. The daemon reads the transcript itself: a model that
-  claims "the user said yes" changes nothing. A no drops the request. New words that are not an
-  answer change the request, and the voice asks again.
-
-Status questions need no confirmation, because they change nothing.
-
-A consequence: a thread report cannot start work through the voice. The text of a report is never
-an utterance of the owner, so it can never be the text that is sent. This holds with the
-confirmation turned off too.
-
-## What goes into the Chat log and memory
-
-Only work requests and their results. A work request is one user row with `ref = 'voice'`. Chat
-answers it with a normal turn, so the result is in the log like every reply. Small talk, status
-questions, the confirmation question and the yes are never written.
-
-## What the voice may say (three layers)
-
-1. **Source.** The voice model gets two kinds of text: Chat's reply text, and thread report text.
-   It never gets a tool call, a tool result or thinking. `VoiceFeed` in `endless/service.ts` has
-   no member for those, so there is no path. A thread report is given only when the owner asks
-   for the status, and it is marked as untrusted data.
-2. **Scrub.** `speakable()` removes code blocks, links, file paths, hashes and ids, and caps the
-   length at a sentence end (600 characters).
-3. **Prompt.** At most two sentences, the result first, names and not ids, then "The details are
-   in Chat."
-
-Layers 1 and 2 are code. Layer 3 is a prompt and is not relied on for safety.
+Use a key from its own OpenAI project with a monthly limit. That limit is the one cost
+protection that does not depend on Dispatch code.
 
 ## The two voice APIs
 
@@ -93,14 +180,14 @@ Settings > Voice selects the model. Both sit behind `VoiceProvider` (`voice/type
 
 | | OpenAI Realtime (`gpt-realtime-2.1`, `gpt-realtime-2.1-mini`) | GPT-Live (`gpt-live-1.1`) |
 |---|---|---|
-| Tools | The voice model calls the three tools itself | The voice model delegates to a small text model (`gpt-5.6-luna`), which calls the tools |
-| Owner's words | A speech-to-text pass (`gpt-4o-transcribe`) on each utterance | Transcript fragments, grouped by the daemon |
+| Tools | The voice model calls the tools itself | The voice model delegates to a small text model (`gpt-5.6-luna`), which calls the tools and writes the brief |
+| Transcript | A speech-to-text pass (`gpt-4o-transcribe`) on each utterance | Transcript fragments, grouped by the daemon |
 | Billing | Tokens for each response. Silence costs nothing | Seconds while the session is open (lower on standby) |
 | Stop the voice | A cancel command | An instruction to stop (slower) |
 
 ## A session ends by itself
 
-- After 3 minutes with no speech (10 minutes while a voice request waits for Chat's result).
+- After 3 minutes with no speech (10 minutes while a kickoff waits for Chat's result).
 - When the browser sends no heartbeat for 90 seconds (the page closed or the phone locked).
 - After 30 minutes at most.
 - When a new session starts (one session at a time).
@@ -112,8 +199,8 @@ All routes are owner only. A thread key, a plugin key and Chat's own key are ref
 
 | Route | Purpose |
 |---|---|
-| `GET /api/voice/status` | Key set or not, settings, the open session, usage this month |
-| `PUT /api/voice/settings` | `{ provider?, model?, confirm? }` |
+| `GET /api/voice/status` | The key state, settings, the open session, usage this month |
+| `PUT /api/voice/settings` | `{ provider?, model?, secretName? }` |
 | `POST /api/voice/session` | `{ sdp, project }` gives `201 { id, sdp, provider, model }` |
 | `POST /api/voice/session/:id/ping` | The browser's heartbeat |
 | `POST /api/voice/session/:id/interrupt` | Stop the voice in the middle of a sentence |
@@ -126,7 +213,9 @@ only: no transcript and no audio.
 
 Each session is one row in the table `voice_sessions` with its seconds, its usage and an
 estimated cost. Settings > Voice shows the month total and the last session. The figure is an
-estimate from list prices (`voiceCostUsd`); the OpenAI usage page is the bill.
+estimate from list prices (`voiceCostUsd`); the OpenAI usage page is the bill. The context makes
+each reply a little larger; cached input is billed at a low rate. A deep lookup and a kickoff
+use the Claude account, as Chat does.
 
 ## Phone
 
@@ -134,7 +223,7 @@ Voice needs the HTTPS address of Dispatch, because a browser gives the microphon
 secure page. The bar holds a screen wake lock while a session is open. When the phone locks, iOS
 stops the audio; the daemon then ends the session after 90 seconds without a heartbeat.
 
-## Measurements (2026-11-28)
+## Measurements of the first build (2026-11-28, relay design)
 
 Real calls from a Mac through the full path: a browser (headless Chrome), WebRTC to OpenAI, the
 daemon's SDP exchange and control connection. The input was speech clips made with text-to-speech.
