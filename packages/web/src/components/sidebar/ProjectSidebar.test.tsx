@@ -565,3 +565,48 @@ describe('the attention queue in the sidebar (W2-F)', () => {
     expect(screen.queryByTestId('needs-you')).toBeNull();
   });
 });
+
+// Owner 2026-11-28: a project row moves only under the Custom sort. Under Most recent or
+// Alphabetical the order comes from the data, so the row carries no drag wiring at all
+// (no mouse drag, no keyboard lift).
+describe('ProjectSidebar: the drag works only under the Custom sort', () => {
+  beforeEach(() => {
+    useProjectsView.setState({ view: 'projects' });
+    useProjects.setState({
+      sessions: [
+        { id: 's1', name: 'alpha', workingDir: '/a', status: 'idle' } as any,
+        { id: 's2', name: 'beta', workingDir: '/b', status: 'idle' } as any,
+      ],
+      activeId: null,
+    });
+    useTabs.setState({ byProject: {}, openTabIds: [], activeTabId: null, tabSession: {} });
+  });
+  afterEach(() => localStorage.removeItem('dispatch:sort'));
+  const sortable = () => document.querySelectorAll('[aria-roledescription="sortable"]');
+
+  it('the Custom sort makes each project row sortable', async () => {
+    localStorage.setItem('dispatch:sort', 'custom');
+    render(<ProjectSidebar onSelectTab={() => {}} />);
+    await screen.findByText('beta');
+    expect(sortable()).toHaveLength(2);
+  });
+
+  it.each(['recent', 'alpha'])('the %s sort turns the drag off', async (sort) => {
+    localStorage.setItem('dispatch:sort', sort);
+    render(<ProjectSidebar onSelectTab={() => {}} />);
+    await screen.findByText('beta');
+    expect(sortable()).toHaveLength(0);
+  });
+
+  it('a switch to Custom turns the drag on, and a switch to Most recent turns it off', async () => {
+    localStorage.setItem('dispatch:sort', 'recent');
+    render(<ProjectSidebar onSelectTab={() => {}} />);
+    await screen.findByText('beta');
+    fireEvent.click(screen.getByRole('button', { name: 'Sort projects' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Custom/ }));
+    expect(sortable()).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Sort projects' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Most recent/ }));
+    expect(sortable()).toHaveLength(0);
+  });
+});
