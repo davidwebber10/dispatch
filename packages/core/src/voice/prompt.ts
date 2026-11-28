@@ -45,6 +45,7 @@ const RULES = [
   '- Use names, never ids. Never say a file path, a link, a hash, an id, a command or code.',
   '- After you tell a result of Chat, say: "The details are in Chat."',
   '- Do not read lists aloud. Give the count and the most important item.',
+  '- When you call a tool, call it at once. Say nothing before its result comes: no "let me check".',
   '',
   'Status questions ("what is Chat doing", "is it done", "which threads run"):',
   `- Call ${TOOL_STATUS} and answer from its result. No confirmation is needed.`,
