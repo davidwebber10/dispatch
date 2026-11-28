@@ -5,7 +5,7 @@ import { useEndless } from '../../stores/endless';
 import { useProjects } from '../../stores/projects';
 import { useDraft, appendToDraft } from '../../hooks/useDraft';
 import { useBootstrapOlderPages } from '../../hooks/useBootstrapOlderPages';
-import { LoadEarlierButton, Thinking } from '../tabs/chat/ChatView';
+import { LoadEarlierButton, Thinking, JumpButton } from '../tabs/chat/ChatView';
 import { InsightText } from '../InsightText';
 import { WorkingIndicator } from '../WorkingIndicator';
 import { ImageViewerHost } from '../ChatImage';
@@ -497,7 +497,13 @@ export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = fa
               {turn.status === 'interrupted' && <TurnError mobile={mobile} text={hostCopy('thread.interrupted', 'The daemon restarted during the last turn, so the turn stopped.')} />}
             </MessageScroller.Content>
           </MessageScroller.Viewport>
-          {!threadsShown && <RunningPill onOpen={onShowThreads} />}
+          <div data-testid="chat-float-dock"
+            style={{ position: 'absolute', right: mobile ? 14 : 18, bottom: 12, zIndex: 5, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {/* Left to right: the Threads pill, then the arrow, so the arrow keeps the corner. */}
+            {!threadsShown && <RunningPill onOpen={onShowThreads} />}
+            {/* Off the tail window, "Back to latest" (below) loads the newest page; the arrow would stop at the window's end. */}
+            {atTail && <JumpButton docked />}
+          </div>
           <RestoreScroll />
           <BootstrapOlder />
           <FocusScroll restoring={restoring} />

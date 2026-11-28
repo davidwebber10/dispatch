@@ -153,14 +153,21 @@ export function LoadingOlderPill({ show }: { show: boolean }) {
   );
 }
 
-/** shadcn MessageScroller.Button — floating "jump to latest", shown only off-tail. */
-export function JumpButton() {
+/**
+ * shadcn MessageScroller.Button — floating "jump to latest", shown only off-tail.
+ * `docked`: a parent row places the button (Chat's float dock, to the right of the Threads
+ * pill), so the button drops its own absolute position.
+ */
+export function JumpButton({ docked = false }: { docked?: boolean } = {}) {
   const { end } = useMessageScrollerScrollable();
   if (!end) return null;
+  const place: React.CSSProperties = docked ? { flex: 'none' } : { position: 'absolute', right: 16, bottom: 16, zIndex: 5 };
   return (
     <MessageScroller.Button
       direction="end"
-      style={{ position: 'absolute', right: 16, bottom: 16, width: 40, height: 40, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none', boxShadow: '0 8px 22px -6px var(--color-shadow)', cursor: 'pointer', zIndex: 5 }}
+      aria-label="Jump to latest"
+      data-testid="jump-to-latest"
+      style={{ ...place, width: 40, height: 40, padding: 0, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none', boxShadow: '0 8px 22px -6px var(--color-shadow)', cursor: 'pointer' }}
     >
       <CaretDoubleDown size={18} weight="bold" />
     </MessageScroller.Button>
