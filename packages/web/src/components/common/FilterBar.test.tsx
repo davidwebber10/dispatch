@@ -138,3 +138,25 @@ describe('FilterBar', () => {
     expect(screen.getByText('Tabs here').closest('[data-filterbar-row]')).toBe(screen.getByRole('button', { name: 'Filters' }).closest('[data-filterbar-row]'));
   });
 });
+
+describe('<FilterBar> multi-select facet (2026-11-28)', () => {
+  it('presses each picked value, names them in the header and the pill, and All / Clear empty the set', () => {
+    const onChange = vi.fn();
+    const facet = { id: 'project', title: 'Project', allLabel: 'All projects', value: null, values: ['a', 'b'], onChange,
+      options: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }, { value: 'c', label: 'Gamma' }] };
+    const { rerender } = render(<FilterBar variant="popover" facets={[facet]} />);
+    expect(screen.getByTestId('applied-filters')).toHaveTextContent('Alpha, Beta');
+    fireEvent.click(screen.getByRole('button', { name: /^Filters, 1 on/ }));
+    expect(screen.getByRole('button', { name: 'Project: Alpha, Beta' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Alpha' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Gamma' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'All projects' })).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'Gamma' }));
+    expect(onChange).toHaveBeenLastCalledWith('c');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    rerender(<FilterBar variant="popover" facets={[{ ...facet, values: [] }]} />);
+    expect(screen.getByRole('button', { name: 'All projects' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Filters' })).toBeInTheDocument();
+  });
+});

@@ -103,3 +103,30 @@ describe('the phone header buttons of Projects and Threads', () => {
     headerRow('Search projects', /^Sort/, 'New project');
   });
 });
+
+describe('the phone Automations view (2026-11-28)', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'agentsOverview').mockResolvedValue({ totalSpendUsd: 0, totalRuns: 0, runningCount: 0, agentCount: 0, projects: [] } as any);
+  });
+
+  it('the switch has a third choice, Automations, and the header holds search, Filters and + as on Threads', async () => {
+    render(<MobileApp />);
+    const switcher = screen.getByRole('tablist', { name: 'Projects view' });
+    expect(within(switcher).getAllByRole('tab').map((x) => x.textContent)).toEqual(['Projects', 'Threads', 'Automations']);
+    fireEvent.click(within(switcher).getByRole('tab', { name: 'Automations' }));
+    await within(header()).findByRole('button', { name: 'New automation' }); // the list loads on first show
+    const { b2, add } = headerRow('Search automations', /^Filters/, 'New automation');
+    expect([b2.style.height, add.style.width, add.style.height]).toEqual(['36px', '36px', '36px']);
+    expect(screen.getAllByRole('button', { name: /^Filters/ })).toHaveLength(1);
+    expect(await screen.findByText('No automations yet.')).toBeInTheDocument();
+    // The bottom tab is named after the choice.
+    expect(screen.getByRole('button', { name: /^Automations/ })).toBeInTheDocument();
+  });
+
+  it('+ opens the new-automation dialog with a project picker', async () => {
+    useProjectsView.setState({ view: 'automations' });
+    render(<MobileApp />);
+    fireEvent.click(await within(header()).findByRole('button', { name: 'New automation' }));
+    expect(await screen.findByRole('combobox', { name: 'Project' }).catch(() => screen.findByLabelText('Project'))).toBeInTheDocument();
+  });
+});

@@ -269,6 +269,13 @@ export interface AgentOverviewRow {
   run_count: number;
   last_run_at: string | null;
   active_runs: number;
+  schedule_kind: ScheduleKind;
+  recurrence_rule: string | null;
+  consecutive_failures: number;
+  created_at: string;
+  /** The newest run's status and model (null with no run), for the Automations list's filters. */
+  last_run_status: AgentRunStatus | null;
+  last_run_model: string | null;
 }
 
 /**
@@ -286,6 +293,12 @@ export function agentOverview(db: Database.Database): AgentOverviewRow[] {
       s.provider    AS provider,
       s.enabled     AS enabled,
       s.next_run_at AS next_run_at,
+      s.schedule_kind AS schedule_kind,
+      s.recurrence_rule AS recurrence_rule,
+      s.consecutive_failures AS consecutive_failures,
+      s.created_at  AS created_at,
+      (SELECT lr.status FROM agent_runs lr WHERE lr.schedule_id = s.id ORDER BY lr.created_at DESC, lr.rowid DESC LIMIT 1) AS last_run_status,
+      (SELECT lr.model  FROM agent_runs lr WHERE lr.schedule_id = s.id ORDER BY lr.created_at DESC, lr.rowid DESC LIMIT 1) AS last_run_model,
       COALESCE(SUM(r.cost_usd), 0)                              AS spend_usd,
       COUNT(r.id)                                               AS run_count,
       MAX(COALESCE(r.completed_at, r.started_at, r.created_at)) AS last_run_at,
