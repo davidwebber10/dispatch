@@ -223,6 +223,46 @@ Voice needs the HTTPS address of Dispatch, because a browser gives the microphon
 secure page. The bar holds a screen wake lock while a session is open. When the phone locks, iOS
 stops the audio; the daemon then ends the session after 90 seconds without a heartbeat.
 
+## Measurements of the conversation design (2026-11-28)
+
+Real calls from a Mac through the full path: a browser (headless Chrome), WebRTC to OpenAI, the
+daemon's SDP exchange and control connection. The input was speech clips made with
+text-to-speech. The session started with a Chat context of 60 memory lines (about 5,300
+characters). One talk had five owner turns: a question that the context answers, an idea, a
+limit, the go-ahead, and the yes. All times are from the end of the owner's speech to the first
+sound of the voice. The phone was not measured.
+
+| Model | A talk reply (no tool) | The plan after `start_work` | Runs | Cost of one talk (about 2 minutes) |
+|---|---|---|---|---|
+| `gpt-realtime-2.1` | 1.77 to 1.89 s | 3.5 s (the brief takes 2.6 s to write) | 1 talk | $0.14 |
+| `gpt-realtime-2.1-mini` | 1.12 to 1.87 s, median 1.37 s | 2.0 to 2.3 s | 3 talks | $0.04 to $0.05 |
+| `gpt-live-1.1` | 1.29 to 2.17 s | 2.1 s | 1 talk | $0.08 |
+
+The first build measured 1.75 s (`gpt-realtime-2.1`) and 1.19 s (mini) for a small-talk reply
+with no context. So the context adds about 0.1 to 0.2 s for each reply.
+
+What the talks showed:
+
+- **All three models** held the talk, used facts from the context (the cause of the flaky
+  test), wrote a brief, asked, and sent one voice row with the brief and the transcript after
+  the yes. When the Chat turn ended, each said so.
+- **`gpt-realtime-2.1`** talked best: it answered the context question with no tool, asked one
+  question at a time, pushed back on the idea, wrote the brief before it asked, and needed one
+  yes.
+- **`gpt-realtime-2.1-mini`** used `search_memory` for the context question, said a lead-in
+  before a tool, gave longer replies, and asked "shall I start" two times (one time before it
+  wrote the brief). The gate held each time.
+- **`gpt-live-1.1`** answered the context question in 1.3 s. Its other replies took about 2.1 s.
+- A `look_up` with no Claude login failed in the background, and the voice said that it could
+  not look it up. The talk went on.
+
+**Default: `gpt-realtime-2.1`.** The feature is the talk, and this model holds it best. Settings >
+Voice switches to the mini model: about 0.4 s faster and about one third of the cost.
+
+Not measured: a `look_up` that succeeds, and Chat's reply to a kickoff. The Claude login of the
+test machine was expired, so no Chat process could run. Unit tests cover both with the real Chat
+service and a stand-in for the Claude process.
+
 ## Measurements of the first build (2026-11-28, relay design)
 
 Real calls from a Mac through the full path: a browser (headless Chrome), WebRTC to OpenAI, the

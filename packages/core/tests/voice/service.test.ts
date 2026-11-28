@@ -72,7 +72,7 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); chat.stop(); fake.killAll(); fs.rmSync(root, { recursive: true, force: true }); });
 
 describe('voice settings', () => {
-  it('default: the Realtime mini model, and no secret picked', () => {
+  it('default: the full Realtime model, and no secret picked', () => {
     expect(make().settings()).toEqual(DEFAULT_VOICE);
     expect(DEFAULT_VOICE.secretName).toBe('');
   });
@@ -95,7 +95,7 @@ describe('the key: the owner picks the secret that holds it', () => {
     const svc = make();
     expect(svc.setSettings({ secretName: 'MY_OPENAI_KEY' }).secretName).toBe('MY_OPENAI_KEY');
     const stored = db.prepare("SELECT value FROM app_state WHERE key = 'voice_settings'").get() as { value: string };
-    expect(JSON.parse(stored.value)).toEqual({ provider: 'realtime', model: 'gpt-realtime-2.1-mini', secretName: 'MY_OPENAI_KEY' });
+    expect(JSON.parse(stored.value)).toEqual({ provider: 'realtime', model: 'gpt-realtime-2.1', secretName: 'MY_OPENAI_KEY' });
     expect(JSON.stringify(db.prepare('SELECT * FROM app_state').all())).not.toContain(KEY);
     expect(svc.setSettings({ secretName: '' }).secretName).toBe(''); // '' clears the pick
   });
@@ -161,7 +161,7 @@ describe('a voice session', () => {
   it('starts with the offer, the tools and the prompt, and answers with the SDP answer', async () => {
     const svc = picked();
     const r = await svc.start({ sdp: OFFER, project: 's1' });
-    expect(r).toMatchObject({ sdp: 'v=0\r\no=answer', provider: 'realtime', model: 'gpt-realtime-2.1-mini' });
+    expect(r).toMatchObject({ sdp: 'v=0\r\no=answer', provider: 'realtime', model: 'gpt-realtime-2.1' });
     expect(calls[0].offerSdp).toBe(OFFER);
     expect(calls[0].tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn']);
     expect(calls[0].instructions).toMatch(/thinking partner/);
@@ -230,7 +230,7 @@ describe('a voice session', () => {
     expect(st.session).toBeNull();
     expect(st.usage.monthSessions).toBe(1);
     expect(st.usage.monthSeconds).toBe(90);
-    expect(st.usage.last).toMatchObject({ seconds: 90, model: 'gpt-realtime-2.1-mini' });
+    expect(st.usage.last).toMatchObject({ seconds: 90, model: 'gpt-realtime-2.1' });
     expect(st.usage.monthUsd).toBeCloseTo(st.usage.last.usd, 10);
     expect(st.usage.last.usd).toBeGreaterThan(0);
     await svc.end(r.id); // a late beacon: fine
@@ -258,7 +258,7 @@ describe('the voice routes', () => {
   it('status, settings, start, ping, interrupt, end', async () => {
     const a = app();
     expect((await request(a).get('/api/voice/status')).body).toMatchObject({ keyState: 'ok', keySet: true, idleEndSeconds: 180, settings: { secretName: 'MY_OPENAI_KEY' } });
-    expect((await request(a).put('/api/voice/settings').send({ model: 'gpt-realtime-2.1' })).body.settings.model).toBe('gpt-realtime-2.1');
+    expect((await request(a).put('/api/voice/settings').send({ model: 'gpt-realtime-2.1-mini' })).body.settings.model).toBe('gpt-realtime-2.1-mini');
     expect((await request(a).put('/api/voice/settings').send({ model: 'nope' })).status).toBe(400);
     const started = await request(a).post('/api/voice/session').send({ sdp: OFFER, project: null });
     expect(started.status).toBe(201);
@@ -273,7 +273,7 @@ describe('the voice routes', () => {
   it('the settings route takes the name of a secret, answers with the name, and never with a value', async () => {
     const a = app(false);
     const put = await request(a).put('/api/voice/settings').send({ secretName: 'MY_OPENAI_KEY' });
-    expect(put.body).toEqual({ settings: { provider: 'realtime', model: 'gpt-realtime-2.1-mini', secretName: 'MY_OPENAI_KEY' } });
+    expect(put.body).toEqual({ settings: { provider: 'realtime', model: 'gpt-realtime-2.1', secretName: 'MY_OPENAI_KEY' } });
     expect((await request(a).put('/api/voice/settings').send({ secretName: 'sk-proj-pasted-value' })).status).toBe(400);
     const status = await request(a).get('/api/voice/status');
     expect(status.body.keyState).toBe('ok');

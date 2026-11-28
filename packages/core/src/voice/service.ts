@@ -40,10 +40,12 @@ export type VoiceKeyState = 'ok' | 'none' | 'missing';
 const SECRET_RE = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
 export const NO_KEY_MESSAGE = 'Pick a voice key in Settings.';
 /**
- * The default voice: the Realtime mini model. Measured on 2026-11-28 (see the release notes of this
- * branch): it gives the first sound soonest and costs least per talk hour of the three.
+ * The default voice: the full Realtime model. Measured on 2026-11-28 in real conversations
+ * (docs/voice-mode.md): it holds the talk best (one question at a time, short replies, answers from
+ * the context with no tool, one confirmation), and its replies start about 1.8 s after the owner
+ * stops. The mini model starts about 0.4 s sooner and costs about a third, and it talks less well.
  */
-export const DEFAULT_VOICE: VoiceSettings = { provider: 'realtime', model: 'gpt-realtime-2.1-mini', secretName: '' };
+export const DEFAULT_VOICE: VoiceSettings = { provider: 'realtime', model: 'gpt-realtime-2.1', secretName: '' };
 
 export class VoiceError extends Error {
   constructor(message: string, readonly status: number, readonly code: string) { super(message); }
