@@ -164,9 +164,9 @@ describe('G: compact rows on an icon rail', () => {
     const segs = document.querySelectorAll<HTMLElement>('[data-rail-seg]');
     expect(document.querySelectorAll('[data-rail-icon]')).toHaveLength(3);
     expect(segs).toHaveLength(2);
-    // From 3px under one icon to 3px over the next: 8+13+3 = 24, to 36-3 = 33.
-    expect(segs[0].style.top).toBe('24px');
-    expect(segs[0].style.height).toBe('9px');
+    // From 2px under one icon to 2px over the next: 8+13+2 = 23, to 36-2 = 34.
+    expect(segs[0].style.top).toBe('23px');
+    expect(segs[0].style.height).toBe('11px');
     expect(segs[0].style.left).toBe('25.75px');
   });
   it('draws no line for a strip of one row', () => {

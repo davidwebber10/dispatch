@@ -351,7 +351,7 @@ export function LookGroupHeader({ look, pairs, open, running, onClick }: { look:
   const card = look === 'cards';
   const dense = look === 'compact' || look === 'spotlight' || look === 'G';
   return (
-    <button type="button" aria-expanded={open} data-testid="tool-group-row" data-look={look} onClick={onClick} {...hover(!card)} style={{ ...rowBtn, cursor: 'pointer', gap: rail ? 12 : 10, padding: card ? '10px 12px' : dense ? '0 20px' : '7px 20px', minHeight: dense ? 28 : undefined }}>
+    <button type="button" aria-expanded={open} data-testid="tool-group-row" data-look={look} onClick={onClick} {...hover(!card)} style={{ ...rowBtn, cursor: 'pointer', gap: rail ? 12 : look === 'G' ? 8 : 10, padding: card ? '10px 12px' : dense ? '0 20px' : '7px 20px', minHeight: dense ? 28 : undefined }}>
       {rail
         ? <span style={{ width: 14, display: 'flex', justifyContent: 'center', position: 'relative', zIndex: 1 }}><span style={{ width: 8, height: 8, borderRadius: 'var(--radius-xs)', background: 'var(--color-pane)', border: '1.5px solid var(--color-text-tertiary)' }} /></span>
         : <RailIcon on={look === 'G'}><KindIcon v={v} size={dense ? 13 : 15} color="var(--color-text-tertiary)" /></RailIcon>}
@@ -406,7 +406,7 @@ function RailIcon({ on, children }: { on: boolean; children: ReactNode }) {
  * so it starts at the first icon and stops at the last, it runs through an open shelf or an open
  * group, and it never crosses an icon. A strip of one row has no line.
  */
-const RAIL_GAP = 3;
+const RAIL_GAP = 2;
 function RailIconStrip({ outer, nodes }: { outer: CSSProperties; nodes: ReactNode[] }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [segs, setSegs] = useState<{ x: number; top: number; height: number }[]>([]);
@@ -435,7 +435,7 @@ function RailIconStrip({ outer, nodes }: { outer: CSSProperties; nodes: ReactNod
   return (
     <div ref={ref} data-testid="tool-strip" data-look="G" style={{ ...outer, display: 'flex', flexDirection: 'column', position: 'relative', padding: '2px 0' }}>
       {segs.map((sg, i) => (
-        <span key={i} aria-hidden data-rail-seg style={{ position: 'absolute', left: sg.x - 0.75, top: sg.top, height: sg.height, width: 1.5, borderRadius: 'var(--radius-pill)', background: 'color-mix(in srgb, var(--color-text-tertiary) 40%, transparent)', pointerEvents: 'none' }} />
+        <span key={i} aria-hidden data-rail-seg style={{ position: 'absolute', left: sg.x - 0.75, top: sg.top, height: sg.height, width: 1.5, borderRadius: 'var(--radius-pill)', background: 'color-mix(in srgb, var(--color-text-tertiary) 60%, transparent)', pointerEvents: 'none' }} />
       ))}
       {nodes.map((n, i) => <div key={i} style={{ minWidth: 0 }}>{n}</div>)}
     </div>
