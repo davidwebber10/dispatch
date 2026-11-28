@@ -36,6 +36,24 @@ export function getAutoArchiveMs(config: Record<string, any>): number | null {
 }
 
 /**
+ * How long a thread that Chat started may sit idle before the sweep archives it. A hard
+ * default for now (owner decision, 2026-11-27): Chat's settings hold only its own model,
+ * effort and account, and the sessions layer does not read them. Change it here.
+ */
+export const CHAT_THREAD_AUTO_ARCHIVE_MS = DEFAULT_AUTO_ARCHIVE_MS;
+
+/**
+ * A new thread that Chat started (`origin: 'endless'`, which its child threads inherit) gets
+ * auto-archive on by default. Applied once, at creation: a thread the owner later turns off
+ * keeps its choice, because nothing writes the policy again. A config that already names
+ * `autoArchive` (true or false) is kept as it is.
+ */
+export function withChatThreadAutoArchive(config: Record<string, any> | undefined): Record<string, any> | undefined {
+  if (!config || config.origin !== 'endless' || config.autoArchive !== undefined) return config;
+  return { ...config, autoArchive: true, autoArchiveMs: CHAT_THREAD_AUTO_ARCHIVE_MS };
+}
+
+/**
  * The auto-archive change as a patch of its two keys (for ThreadConfigStore.patch).
  * Disabling removes both keys rather than leaving `autoArchive: false` noise behind.
  */
