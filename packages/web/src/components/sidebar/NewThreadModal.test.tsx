@@ -823,6 +823,17 @@ describe('NewThreadModal: Antigravity installs and signs in like the other harne
     expect(screen.getByRole('button', { name: 'Install Grok' })).toBeEnabled();
   });
 
+  it('not installed: no project field; it comes back after the install', async () => {
+    (api.installProvider as any).mockResolvedValue({ ok: true, output: '', status: agy(true, false), loginCommand: 'agy' });
+    (api.recheckProviders as any).mockResolvedValue([...others, agy(false, false)]);
+    render(<NewThreadModal sessionId="s1" pickProject onClose={() => {}} onCreated={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Antigravity Install' }));
+    expect(screen.queryByRole('combobox', { name: 'Project' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Install Antigravity' }));
+    expect(await screen.findByText(/Antigravity isn't signed in/)).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Project' })).toBeInTheDocument();
+  });
+
   it('installing: the button is busy and nothing can start', async () => {
     (api.installProvider as any).mockReturnValue(new Promise(() => {}));
     await open(agy(false, false));
