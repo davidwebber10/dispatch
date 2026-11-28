@@ -164,8 +164,8 @@ What the runs showed about behavior:
   owner's exact words, and the spoken result when the Chat turn ended.
 - GPT-Live, before its own prompt was written, once answered a status question with invented
   content and no backend call, and once said "Chat has it" while the request still waited. With
-  its own prompt, 3 of 3 status runs used the backend and 5 of 6 work runs sent correctly (the one
-  miss was a daemon fault, now fixed). In each case the gate held: nothing was sent to Chat
-  without a counted yes.
+  its own prompt, 3 of 3 status runs used the backend. Of 5 work runs, 4 sent correctly; the one
+  miss was a daemon fault (it did not see the start of the question), and the 3 runs after that
+  fix all sent. In each case the gate held: nothing was sent to Chat without a counted yes.
 - The mini model sometimes speaks a short lead-in ("let me check") before a tool call, and
   sometimes adds "The details are in Chat." after a status answer. The prompt tells it not to.
