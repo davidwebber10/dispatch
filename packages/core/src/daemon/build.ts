@@ -110,6 +110,7 @@ import type { DeliveryOutbox } from '../delivery/outbox.js';
 import { createDeliveryOutbox, subscribeDeliveryOutbox } from '../delivery/wiring.js';
 import { wireRestoredQuestions } from '../sessions/boot-reconcile.js';
 import { EndlessService, limitsFromEnv, startEndless } from '../endless/service.js';
+import { VoiceService } from '../voice/service.js';
 import { normalizeBasePath, stripBasePath } from './base-path.js';
 import { NoopPTYManager, type PtyLike } from './noop-pty.js';
 import { wireAuth } from './wire-auth.js';
@@ -545,6 +546,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   endless.setKeyRegistry(keys);
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
   onEndlessStatus = (terminalId, status) => endless.onThreadStatus(terminalId, status);
+  // Chat voice mode (2026-11-28): a voice model in front of Chat. It holds the voice key and the open session.
+  const voice = new VoiceService({ db, secrets: secretsService, broadcaster, chat: () => opts.endless ?? endless, env });
 
   // ── Sign-ins, accounts and limits ───────────────────────────────────────────
   // Terminal-free Claude login (design doc §11.2). Its token is injected by the spawn-env refresh,
@@ -805,7 +808,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
     reachableAddresses: auth.reachableAddresses, refreshPtyEnv: spawnEnv.refresh,
-    endless: opts.endless ?? endless, usageLimits: opts.usageLimits ?? limits.routeDeps,
+    endless: opts.endless ?? endless, voice, usageLimits: opts.usageLimits ?? limits.routeDeps,
     watchCatchUp: (id) => watchDispatcher.catchUp(id), outbox, journal: journalWiring.journal, osRouters,
     hostContext,
   });
@@ -893,6 +896,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       osConnections.stop();
       stopAuthWatch();
       threadAutoNamer.dispose();
+      // The open voice call ends at the provider: it must not bill after the daemon is gone.
+      void voice.shutdown();
       endless.stop();
       endlessManager.killAll();
       ptyManager.killAll();

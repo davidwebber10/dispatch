@@ -100,6 +100,10 @@ export type EndlessDeltaEvent = { type: 'endless:delta'; kind: string; text: str
 export type EndlessSettingsEvent = { type: 'endless:settings'; model?: string | null; effort?: string | null; defaultModel?: string; accountId?: string | null };
 export type EndlessTurnEvent = { type: 'endless:turn'; status: string; error?: string };
 
+// ── Chat voice mode ──────────────────────────────────────────────────────────
+/** The state of the open voice session, for the voice bar. No transcript and no audio: a state word only. */
+export type VoiceStateEvent = { type: 'voice:state'; id: string; state: string; reason?: string; error?: string };
+
 // ── Plugins (the three that the app itself reads) ────────────────────────────
 export type PluginChangedEvent = { type: 'plugin:changed'; id: string; plugin?: ServerEventPayload | null };
 export type PluginDataEvent = { type: 'plugin:data'; id: string; key: string; deleted?: boolean };
@@ -127,6 +131,7 @@ export type KnownServerEvent =
   | UpdateAvailableEvent | UpdateInProgressEvent | UpdateCheckedEvent | UpdateFailedEvent
   | AnalyticsDirtyEvent | LedgerChangedEvent | UsageLimitsEvent
   | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent
+  | VoiceStateEvent
   | PluginChangedEvent | PluginDataEvent | PluginUpdatesEvent;
 
 /**

@@ -110,6 +110,18 @@ export class EndlessStore {
     return r ? toMessage(r) : null;
   }
 
+  /** The newest row of a kind in any project, or null. */
+  lastOfKindAny(kind: EndlessKind): EndlessMessage | null {
+    const r = this.db.prepare('SELECT * FROM endless_messages WHERE kind = ? ORDER BY i DESC LIMIT 1').get(kind) as Row | undefined;
+    return r ? toMessage(r) : null;
+  }
+
+  /** The newest `limit` rows of a kind in any project, newest first. */
+  newestOfKind(kind: EndlessKind, limit: number): EndlessMessage[] {
+    const rows = this.db.prepare('SELECT * FROM endless_messages WHERE kind = ? ORDER BY i DESC LIMIT ?').all(kind, limit) as Row[];
+    return rows.map(toMessage);
+  }
+
   /** The newest work report of a project whose text has `needle` (a doc path), for the doc writer. */
   lastWorkMentioning(project: string, needle: string): EndlessMessage | null {
     const r = this.db.prepare("SELECT * FROM endless_messages WHERE kind = 'work' AND project = ? AND instr(text, ?) > 0 ORDER BY i DESC LIMIT 1").get(project, needle) as Row | undefined;

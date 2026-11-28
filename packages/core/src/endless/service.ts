@@ -14,7 +14,7 @@ import * as terminalsDb from '../db/terminals.js';
 import { EndlessStore, type EndlessMessage, type Page } from './store.js';
 import { ViewKeeper } from './view-keeper.js';
 import { Compactor } from './compactor.js';
-import { TurnRunner, type EndlessEvent, type TurnStatus } from './turn-runner.js';
+import { TurnRunner, type EndlessEvent, type TurnStatus, type SendDisposition } from './turn-runner.js';
 import { appendLogged, type LogInput, type LogOptions } from './log.js';
 import { reportText, threadOrigin, recoveryOutcome, pendingQuestionText, type PendingPrompt } from './reports.js';
 import type { KeyRegistry } from '../auth/principals.js';
@@ -39,6 +39,27 @@ import { publishToAgent, runDirFor } from '../privsep/paths.js';
 import { agentMkdir, agentWriteFile } from '../privsep/agent-fs.js';
 
 export class UserError extends Error {}
+
+/**
+ * Voice mode (2026-11-28): what the voice layer hears of Chat as it happens. Layer 1 of the spoken
+ * output is this type: a reply is the TEXT Chat wrote to the user (a `unii` row). A tool call, a
+ * tool result and thinking have no member here, so they cannot reach the voice model.
+ */
+export type VoiceFeed =
+  | { type: 'reply'; text: string }
+  | { type: 'turn'; status: TurnStatus; error?: string };
+
+/** What the voice may read of Chat on request (the `chat_status` tool). Texts are raw: the voice layer scrubs them. */
+export interface VoiceStatus {
+  turn: TurnStatus;
+  /** The newest text Chat wrote to the user, or null. */
+  lastReply: string | null;
+  /** The newest thread reports, newest first. Thread output: untrusted. */
+  reports: string[];
+  projects: { name: string; working: number; needsYou: number }[];
+  working: string[];
+  needsYou: string[];
+}
 
 export type WireMessage = Omit<EndlessMessage, 'media'> & { media: string[]; projectName: string | null };
 
@@ -143,6 +164,38 @@ export class EndlessService {
   private readonly bootReported = new Set<string>();
 
   private keys: KeyRegistry | undefined;
+  /** The voice session that listens, if one is open. */
+  private readonly voiceListeners = new Set<(e: VoiceFeed) => void>();
+
+  /**
+   * The reply bridge for voice mode. The listener gets Chat's reply text and the turn edges, and
+   * nothing else (see VoiceFeed). Returns the function that removes it. A listener that throws is
+   * logged and never breaks Chat.
+   */
+  onVoiceFeed(listener: (e: VoiceFeed) => void): () => void {
+    this.voiceListeners.add(listener);
+    return () => { this.voiceListeners.delete(listener); };
+  }
+
+  private feedVoice(e: VoiceFeed): void {
+    for (const l of this.voiceListeners) {
+      try { l(e); } catch (err) { console.warn('[endless] a voice listener failed:', err); }
+    }
+  }
+
+  /** Chat's state for the voice `chat_status` tool: names, counts, the last reply and the last reports. No tool output. */
+  voiceStatus(): VoiceStatus {
+    const projects = collectProjects(this.o.db, this.store);
+    const threads = this.threads();
+    return {
+      turn: this.state().turn.status,
+      lastReply: this.store.lastOfKindAny('unii')?.text ?? null,
+      reports: this.store.newestOfKind('work', 3).map((m) => m.text),
+      projects: projects.filter((p) => p.live + p.needsYou > 0).map((p) => ({ name: p.name, working: p.live, needsYou: p.needsYou })),
+      working: threads.filter((t) => t.status === 'working').map((t) => t.label),
+      needsYou: threads.filter((t) => t.status === 'needs_input').map((t) => t.label),
+    };
+  }
 
   constructor(private readonly o: EndlessServiceOptions) {
     this.keys = o.keys;
@@ -543,6 +596,8 @@ export class EndlessService {
       try { this.o.broadcaster.broadcast({ type: 'endless:message', message: this.toWire(m) }); }
       catch (err) { console.warn('[endless] a message broadcast failed:', err); }
     }
+    // Voice mode hears Chat's own words only. The other kinds (tool, echo, user, work, note) stop here.
+    if (input.kind === 'unii' && written.length && this.voiceListeners.size) this.feedVoice({ type: 'reply', text: written.map((m) => m.text).join('') });
     return written;
   }
 
@@ -553,6 +608,7 @@ export class EndlessService {
       this.store.setState('turn_error', e.error ?? '');
     }
     this.o.broadcaster.broadcast(e);
+    if (e.type === 'endless:turn' && this.voiceListeners.size) this.feedVoice({ type: 'turn', status: e.status, ...(e.error ? { error: e.error } : {}) });
   }
 
   private note(kind: 'turns' | 'compactions', u: Usage): void {
@@ -561,7 +617,8 @@ export class EndlessService {
     if (list.length > 200) list.shift();
   }
 
-  send(body: { text: string; project: string | null; images: { media_type: string; data: string }[]; files?: SendFile[] }): void {
+  /** `voice`: the owner said the text in voice mode. Its row carries the voice mark; nothing else differs. */
+  send(body: { text: string; project: string | null; images: { media_type: string; data: string }[]; files?: SendFile[]; voice?: boolean }): SendDisposition {
     const files = body.files ?? [];
     if (!body.text.trim() && body.images.length === 0 && files.length === 0) throw new UserError('a message needs text or an attachment');
     if (body.project && !sessionsDb.getById(this.o.db, body.project)) throw new UserError(`unknown project: ${body.project}`);
@@ -580,7 +637,7 @@ export class EndlessService {
       ...files.map((f, k) => this.saveFile(f, body.images.length + k)),
     ];
     this.onOwnerAction?.();
-    this.turns.send({ text: body.text, project: body.project, media });
+    return this.turns.send({ text: body.text, project: body.project, media, ...(body.voice ? { voice: true } : {}) });
   }
 
   private saveFile(f: SendFile, k: number): string {
