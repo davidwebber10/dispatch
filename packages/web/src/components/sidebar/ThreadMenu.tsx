@@ -15,13 +15,14 @@ import { RenameThreadModal } from './RenameThreadModal';
 import { AutoArchiveModal } from './AutoArchiveModal';
 import { SIZES, FlyOut, MenuRow, MenuTiles, moveFocus, rule, captionBase, type Density } from './menuParts';
 import { AccountSwitchModal } from '../common/AccountSwitchModal';
+import { HandoffModal } from './HandoffModal';
 import { Modal } from '../common/Modal';
 import { DetailsPane } from '../inspector/DetailsPane';
 import { WhyPanel } from '../inspector/WhyPanel';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { pluginIcon } from '../../plugins/sdk';
 import {
-  PencilSimple, GitBranch, UserSwitch, Bell, BellSlash, Info, Copy, ArrowClockwise, ArrowCounterClockwise,
+  PencilSimple, GitBranch, ArrowsLeftRight, UserSwitch, Bell, BellSlash, Info, Copy, ArrowClockwise, ArrowCounterClockwise,
   Timer, Archive, PushPinSlash, Key, Question, DownloadSimple,
 } from '@phosphor-icons/react';
 import { can } from '../../lib/profile';
@@ -38,6 +39,8 @@ export type ThreadMenuPluginRow = { key: string; label: string; icon: Icon; onPi
 
 /** The thread types with a conversation to download (a shell has none). */
 const EXPORTABLE = ['claude-code', 'codex', 'grok', 'opencode'];
+/** The thread types whose history can go to a new thread on another harness ("Hand off to", 2026-11-28). */
+const HANDOFFABLE = EXPORTABLE;
 
 /**
  * A thread row's options menu (the ⋯ button, right-click, long-press) and the dialogs it
@@ -63,6 +66,7 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
   const [autoArchiveTarget, setAutoArchiveTarget] = useState<Terminal | null>(null);
   const [detailsTarget, setDetailsTarget] = useState<Terminal | null>(null);
   const [accountTarget, setAccountTarget] = useState<Terminal | null>(null);
+  const [handoffTarget, setHandoffTarget] = useState<Terminal | null>(null);
   // The "Why is this thread in this state?" panel (W2-G).
   const [whyTarget, setWhyTarget] = useState<Terminal | null>(null);
   const isMobile = useIsMobile();
@@ -86,6 +90,14 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
       useTabs.getState().markLoading(t.id);
       onBranched(t);
     } catch { /* e.g. 422 if the thread hasn't started a session yet */ }
+  }
+
+  /** The handoff made its new thread: show it, the way Branch does. */
+  async function handedOff(source: Terminal, t: Terminal) {
+    setHandoffTarget(null);
+    await useTabs.getState().loadTabs(source.sessionId);
+    useTabs.getState().markLoading(t.id);
+    onBranched(t);
   }
 
   async function toggleAlerts(tab: Terminal) {
@@ -151,6 +163,7 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     const tiles: { key: string; Glyph: Icon; label: string; name: string; onClick: () => void; pressed?: boolean }[] = [
       { key: 'rename', Glyph: PencilSimple, label: 'Rename', name: t.type === 'file' ? 'Rename file' : 'Rename thread', onClick: pick(setRenameTarget) },
       ...(BRANCHABLE.includes(t.type) && can('threads.git') ? [{ key: 'branch', Glyph: GitBranch, label: 'Branch', name: 'Branch thread', onClick: pick((x) => void branch(x)) }] : []),
+      ...(HANDOFFABLE.includes(t.type) && can('threads.git') ? [{ key: 'handoff', Glyph: ArrowsLeftRight, label: 'Hand off', name: 'Hand off to…', onClick: pick(setHandoffTarget) }] : []),
       ...(hasAccount(t) ? [{ key: 'account', Glyph: UserSwitch, label: 'Account', name: 'Switch account…', onClick: pick(setAccountTarget) }] : []),
       ...(hasAccount(t) && canReceiveAlerts()
         ? [{ key: 'alerts', Glyph: alertsOn(t) ? Bell : BellSlash, label: 'Alerts', name: alertsOn(t) ? 'Disable alerts' : 'Enable alerts', pressed: alertsOn(t), onClick: pick((x) => void toggleAlerts(x)) }]
@@ -166,7 +179,8 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     const details = isMobile && isThread(t) && !inline;
     const hasView = !!leadView || details;
     const caption = { ...captionBase, ...z.caption };
-    const tilesNode = <MenuTiles z={z} tiles={tiles} />;
+    // Up to five tiles in one row (Hand off made the fifth, 2026-11-28); fewer keep four columns.
+    const tilesNode = <MenuTiles z={z} tiles={tiles} columns={Math.min(5, Math.max(4, tiles.length))} />;
     const listNode = (
       <>
         {/* On a phone the caller's rows and Thread details are the first rows of the list, not a section
@@ -269,6 +283,9 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
 
       {autoArchiveTarget && (
         <AutoArchiveModal tab={autoArchiveTarget} onClose={() => setAutoArchiveTarget(null)} />
+      )}
+      {handoffTarget && (
+        <HandoffModal tab={handoffTarget} onClose={() => setHandoffTarget(null)} onDone={(t) => void handedOff(handoffTarget, t)} />
       )}
       {accountTarget && (
         <AccountSwitchModal tab={accountTarget} onClose={() => setAccountTarget(null)} />

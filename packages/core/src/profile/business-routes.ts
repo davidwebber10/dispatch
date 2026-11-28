@@ -201,6 +201,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${T}/relaunch`]: onChat(),
   [`POST ${T}/reset-status`]: allow(),
   [`POST ${T}/branch`]: refuse('thread.branch'),
+  [`POST ${T}/handoff`]: refuse('thread.handoff'), // starts a thread on another harness, as Branch does
   [`POST ${T}/restore`]: onChat(),
   [`POST ${T}/send-file-reference`]: onChat(),
   [`PATCH ${T}/auto-archive`]: allow(),

@@ -49,6 +49,10 @@ import { findLiveCoordinator } from '../auth/key-scope.js';
 import { DEFAULT_AUTO_ARCHIVE_MS, withChatThreadAutoArchive } from './auto-archive.js';
 import { ThreadConfigStore, pickClientSettable } from './thread-config.js';
 import { agentMkdir } from '../privsep/agent-fs.js';
+import { MessageJournal } from '../journal/journal.js';
+import { HARNESSES } from '../providers/catalog.js';
+import { buildHandoffPrompt, DEFAULT_HANDOFF_TOKENS } from '../handoff/builder.js';
+import { loadHandoffItems } from '../handoff/source.js';
 
 export { disallowedToolsFor, type SpawnKey } from './thread-spawner.js';
 
@@ -698,6 +702,47 @@ export class SessionService {
       throw new Error(`Failed to branch: ${clientMessage(err)}`);
     }
     return terminalsDb.rowToTerminal(terminalsDb.getById(this.db, terminalId)!);
+  }
+
+  private handoffJournal?: MessageJournal;
+
+  /**
+   * "Hand off to" (CH-1 = B, CH-2 = A, 2026-11-28): a NEW thread on another harness, in the same
+   * project and folder, whose first message is a budgeted replay of the source's history
+   * (handoff/builder.ts). The source thread stays as it is; the new one keeps a link to it in
+   * `config.handoffFrom`. The new thread runs Pretty, so the replay goes in as a message at once.
+   * Throws with `.status` 404 / 409 / 422 for a missing source, a harness that cannot take it, or
+   * a source with no history.
+   */
+  async handoffTerminal(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number } = {}): Promise<{ terminal: terminalsDb.Terminal; handoff: { included: number; omitted: number; estTokens: number } }> {
+    const fail = (status: number, message: string): never => { const e: any = new Error(message); e.status = status; throw e; };
+    const source = terminalsDb.getById(this.db, sourceTerminalId);
+    if (!source) return fail(404, 'Thread not found');
+    if (!isAgentType(source.type)) return fail(422, 'Only an agent thread can be handed off');
+    if (!isAgentType(targetType)) return fail(400, 'Unknown harness');
+    if (targetType === source.type) return fail(400, 'The thread runs on this harness already. Use Branch.');
+    if (!this.structuredManagerFor(targetType)) return fail(409, 'That harness has no Pretty transport on this server');
+    const dir = source.working_dir || sessionsDb.getById(this.db, source.session_id)?.working_dir;
+    if (!dir) return fail(404, 'Session not found');
+
+    const items = await loadHandoffItems({
+      getConversation: (id, o) => this.getConversation(id, o),
+      journalPage: (id, o) => (this.handoffJournal ??= new MessageJournal(this.db)).page(id, o),
+    }, sourceTerminalId, source.type);
+    if (!items.some((it) => it.kind === 'user' || it.kind === 'assistant')) return fail(422, 'The thread has no history to hand off yet');
+
+    const harnessName = (type: string) => HARNESSES.find((h) => h.type === type)?.label ?? type;
+    const built = buildHandoffPrompt(
+      { label: source.label, harness: harnessName(source.type), folder: dir, terminalId: source.id },
+      items, opts.budgetTokens ?? DEFAULT_HANDOFF_TOKENS,
+    );
+    const terminal = this.createTerminal(source.session_id, targetType as TerminalType, `${source.label} (→ ${harnessName(targetType)})`, undefined, dir, undefined, {
+      transport: 'structured',
+      handoffFrom: { terminalId: source.id, type: source.type, label: source.label },
+    });
+    this.sendThreadMessage(terminal.id, built.text, undefined, 'daemon');
+    this.noteUserPrompt(terminal.id, built.text, 'daemon');
+    return { terminal, handoff: { included: built.included, omitted: built.omitted, estTokens: built.estTokens } };
   }
 
   // Create a non-PTY tab (browser, notes)
