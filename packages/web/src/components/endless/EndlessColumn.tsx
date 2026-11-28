@@ -475,8 +475,6 @@ export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = fa
   return (
     <ImageViewerHost>
     <div className="chat-scope" style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }}>
-      {/* An account signed out for Chat (its own turn, or threads it started): sign in from here. */}
-      <ChatSignInPill mobile={mobile} />
       <MessageScroller.Provider autoScroll defaultScrollPosition="end" scrollEdgeThreshold={48}>
         <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
           <MessageScroller.Viewport data-chat-viewport="" preserveScrollOnPrepend onScroll={onScroll} style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
@@ -520,6 +518,9 @@ export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = fa
           Back to latest
         </button>
       )}
+      {/* An account signed out for Chat (its own turn, or threads it started): sign in from here. At the
+          bottom, right above the composer (owner, 2026-11-28). */}
+      <ChatSignInPill mobile={mobile} />
       <Composer mobile={mobile} />
     </div>
     </ImageViewerHost>
