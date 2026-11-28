@@ -1,3 +1,4 @@
+import { agyCommand } from '../setup/agy-path.js';
 import { DEFAULT_TELEMETRY } from './telemetry.js';
 import type { SessionProvider } from './types.js';
 
@@ -37,7 +38,7 @@ export const antigravityProvider: SessionProvider = {
 
   buildStructuredCommand({ antigravityDir }) {
     return {
-      command: 'agy',
+      command: agyCommand(), // the full path where known: a thread needs no PATH entry
       args: [
         '--input-format', 'stream-json',
         '--output-format', 'stream-json',

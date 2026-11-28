@@ -239,6 +239,13 @@ credential are refused. Dispatch runs no remote script. It does this itself
 4. On macOS, checks that Google signed the program (Apple team `EQHXZ8M8AV`).
 5. Puts it at `~/.dispatch/tools/bin/agy`. No shell profile changes.
 
+Dispatch starts `agy` by its full path: `~/.dispatch/tools/bin/agy`, else `~/.local/bin/agy`, else
+the one on `PATH` (`packages/core/src/setup/agy-path.ts`). It needs no `PATH` line.
+
+Google's install page lists `--skip-path` and `--skip-aliases` for the install scripts, but the
+`install.sh` served on 2026-11-27 refuses them (`Unknown parameter`). Dispatch runs neither that
+script nor `agy install`, so it edits no shell file. Running `agy` itself creates `~/.gemini`.
+
 Linux has no signature check: the checksum and the fixed addresses are the checks there. A box with
 privilege separation refuses the install.
 

@@ -149,7 +149,15 @@ export class AgyStructuredSessionManager extends StructuredEmitter implements IS
     };
     session.proc = proc;
     child.stdin.on('error', () => {}); // EPIPE when the child closes stdin while alive
-    child.stderr.on('data', (chunk: Buffer) => { proc.stderr = (proc.stderr + chunk.toString()).slice(-STDERR_TAIL); });
+    child.stderr.on('data', (chunk: Buffer) => {
+      const text = chunk.toString();
+      proc.stderr = (proc.stderr + text).slice(-STDERR_TAIL);
+      // Without the skip flag the CLI refuses a tool and says so on stderr only. Shown as it
+      // arrives: it can come after the result line of its turn.
+      if (this.owns(session, proc) && !this.autonomous(session) && text.trim()) {
+        this.pushEvent(session, { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: text.trim().slice(-500) });
+      }
+    });
     readline.createInterface({ input: child.stdout }).on('line', (line) => this.onLine(session, proc, line));
     child.on('error', (err) => {
       done();
@@ -191,9 +199,6 @@ export class AgyStructuredSessionManager extends StructuredEmitter implements IS
         session.turnActive = false;
         if (action.settle.kind === 'failed') proc.reported = true;
         session.lastTurnTexts = proc.translator.lastTurnTexts();
-        // Without the skip flag the CLI refuses a tool and says so on stderr only.
-        const notice = !this.autonomous(session) ? proc.stderr.trim() : '';
-        if (notice) this.pushEvent(session, { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: notice.slice(-500) });
         proc.stderr = '';
         if (action.settle.kind === 'failed') this.fire('failed', session.terminalId);
         else settleTurn(session, action.settle, this.settleDeps);

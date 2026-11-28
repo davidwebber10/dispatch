@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { childEnv } from '../platform/inherited-env.js';
+import { findAgy } from './agy-path.js';
 
 const exec = promisify(execFile);
 
@@ -31,7 +32,7 @@ const FALLBACK_BINS: Record<ProviderName, string[]> = {
   codex: ['.local/bin/codex'],
   grok: ['.grok/bin/grok', '.local/bin/grok'],
   opencode: ['.opencode/bin/opencode', '.local/bin/opencode'],
-  agy: ['.local/bin/agy'],
+  agy: [], // not used: see setup/agy-path.ts
 };
 
 /**
@@ -61,6 +62,8 @@ async function which(bin: string): Promise<string | null> {
 
 /** `which`, then the installers' known paths — see FALLBACK_BINS. */
 export async function resolveBin(name: ProviderName): Promise<string | null> {
+  // Antigravity: its known install places first, then PATH (setup/agy-path.ts).
+  if (name === 'agy') return findAgy() ?? await which(name);
   // The in-app installer uses this user-owned npm prefix. Match the tools bin
   // precedence in getToolsSpawnEnv, including immediately after installation,
   // before the daemon has restarted or its own PATH has changed.

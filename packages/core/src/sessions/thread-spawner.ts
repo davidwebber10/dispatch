@@ -47,6 +47,7 @@ import { antigravityHomesDir, writeAntigravityHome } from '../providers/antigrav
 import { readHarnessSettings } from '../settings/harness-settings.js';
 import { TERMINAL_ID_ENV_VAR } from '../auth/shim.js';
 import { LOGIN_ARGV, isProviderName } from '../setup/install.js';
+import { agyCommand } from '../setup/agy-path.js';
 import { reportsStatus, ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import type { SessionWiring } from './session-wiring.js';
 import { AGENCY_MCP_SERVER, type SpawnInjection } from './spawn-injection.js';
@@ -284,7 +285,7 @@ export class ThreadSpawner {
       // whose output Dispatch is watching for a sign-in URL.
       const signIn = typeof config.signIn === 'string' && isProviderName(config.signIn) ? LOGIN_ARGV[config.signIn] : null;
       if (signIn) {
-        command = signIn.command;
+        command = signIn.command === 'agy' ? agyCommand() : signIn.command;
         args = signIn.args;
       } else {
         const shell = platform.defaultShell();

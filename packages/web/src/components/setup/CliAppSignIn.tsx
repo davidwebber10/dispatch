@@ -79,7 +79,7 @@ export function CliAppSignIn({ provider, label, onDone }: { provider: ProviderNa
         {error && <div role="alert" style={{ fontSize: fontVar(11.5), lineHeight: 1.5, color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{error}</div>}
         <button type="button" onClick={() => void start()} disabled={phase === 'starting'} style={primary(phase === 'starting')}>
           {phase === 'starting' ? (<><Spinner size={13} color="var(--color-on-accent)" /> Getting the link…</>)
-            : (<><SignIn size={15} weight="bold" /> Sign in with Google</>)}
+            : (<><SignIn size={15} weight="bold" /> Sign in to {label}</>)}
         </button>
       </div>
     );

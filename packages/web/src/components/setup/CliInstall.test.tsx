@@ -81,7 +81,7 @@ describe('CliAppSignIn', () => {
     api.cliSignInStart.mockResolvedValue(waiting);
     api.cliSignInStatus.mockResolvedValue({ session: waiting });
     render(<CliAppSignIn provider="agy" label="Antigravity" onDone={onDone} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in to Antigravity' }));
     await screen.findByLabelText('Sign-in code');
     return onDone;
   };
@@ -103,13 +103,13 @@ describe('CliAppSignIn', () => {
     fireEvent.change(screen.getByLabelText('Sign-in code'), { target: { value: 'x' } });
     fireEvent.click(screen.getByRole('button', { name: 'Finish sign-in' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('invalid_grant');
-    expect(screen.getByRole('button', { name: 'Sign in with Google' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign in to Antigravity' })).toBeInTheDocument();
   });
 
   it('Cancel stops the attempt', async () => {
     await open();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(api.cliSignInCancel).toHaveBeenCalledWith('agy');
-    expect(screen.getByRole('button', { name: 'Sign in with Google' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign in to Antigravity' })).toBeInTheDocument();
   });
 });

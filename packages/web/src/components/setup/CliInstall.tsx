@@ -18,6 +18,7 @@ const button = (disabled: boolean): React.CSSProperties => ({
   background: 'var(--color-accent)', border: 'none', borderRadius: 'var(--radius-md)', color: 'var(--color-on-accent)',
   fontWeight: 600, fontSize: fontVar(13.5), cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.7 : 1,
 });
+const box: React.CSSProperties = { background: 'color-mix(in srgb, var(--color-canvas) 50%, transparent)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', padding: '7px 9px' };
 const quiet: React.CSSProperties = { fontSize: fontVar(11.5), lineHeight: 1.5, color: 'var(--color-text-tertiary)', overflowWrap: 'anywhere' };
 
 /**
@@ -100,9 +101,10 @@ export function CliInstall({ provider, label, onStatus }: {
   const percent = progress?.percent ?? null;
   return (
     <div data-testid={`cli-install-${phase}`} style={{ display: 'flex', flexDirection: 'column', gap: 9, minWidth: 0 }}>
+      {/* What Install does, in one box: the command it runs, or a sentence where it runs none. */}
       {INSTALL_NOTE[provider]
-        ? <div style={quiet}>{INSTALL_NOTE[provider]}</div>
-        : <div style={{ ...quiet, font: `400 ${fontVar(10.5)} var(--font-mono)`, background: 'color-mix(in srgb, var(--color-canvas) 50%, transparent)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', padding: '7px 9px', overflowX: 'auto', whiteSpace: 'nowrap', overflowWrap: 'normal' }}>{INSTALL_COMMAND[provider]}</div>}
+        ? <div style={{ ...quiet, ...box }}>{INSTALL_NOTE[provider]}</div>
+        : <div style={{ ...quiet, ...box, font: `400 ${fontVar(10.5)} var(--font-mono)`, overflowX: 'auto', whiteSpace: 'nowrap', overflowWrap: 'normal' }}>{INSTALL_COMMAND[provider]}</div>}
       {busy && (
         <div role="status" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
           <div style={{ fontSize: fontVar(12), color: 'var(--color-text-secondary)' }}>

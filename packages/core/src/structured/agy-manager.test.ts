@@ -136,7 +136,7 @@ describe('AgyStructuredSessionManager', () => {
   ])('never skips permissions for %s, and says so', async (_name, opts) => {
     const t = setup(opts);
     t.m.sendMessage('t1', 'denied');
-    await t.until(() => t.count('idle') === 1);
+    await t.until(() => t.count('idle') === 1 && t.events.filter((e) => e.subtype === 'dispatch_notice').length === 2);
     expect(t.starts()[0]).not.toContain(SKIP_PERMISSIONS_FLAG);
     const notices = t.events.filter((e) => e.subtype === 'dispatch_notice').map((e) => e.message);
     expect(notices[0]).toBe(NO_APPROVAL_NOTICE);

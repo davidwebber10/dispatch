@@ -141,6 +141,8 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
 
   // Which agent CLIs are actually on the box. `null` = not asked yet: until the answer
   // arrives every card stays enabled, so a slow probe never makes the modal look broken.
+  // The CLI this window installed, so the next card can say so.
+  const [justInstalled, setJustInstalled] = useState<ProviderStatus | null>(null);
   const [providers, setProviders] = useState<ProviderStatus[] | null>(null);
   // Per-harness defaults + the opencode key status, from the daemon. `null` until loaded;
   // the modal works without it (defaults simply don't apply, the key step stays hidden).
@@ -227,6 +229,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   /** Is the harness you have selected actually runnable on this machine? */
   const selectedAvailable = isAvailable(spec);
   const currentStatus = statusFor(spec.provider);
+  const inAppSignIn = cli && spec.provider !== null && IN_APP_SIGN_IN.includes(spec.provider);
   // Installed but not signed in: still startable. The CLI prompts inside the terminal,
   // which is exactly what a CLI-mode thread is for. OpenCode is exempt: its "sign-in" is
   // an OpenRouter API key resolved from Doppler at spawn (needsKey below), not a login
@@ -505,19 +508,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
         {/* The selected harness has no CLI: everything below the picker is replaced by the
             one action that matters. No point offering a model, a mode, or a Start button for
             something that cannot run. */}
-        {selectedAvailable && needsLogin && cli && IN_APP_SIGN_IN.includes(spec.provider!) ? (
-          <div style={gateCard}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <SignIn size={16} weight="bold" color="var(--color-status-yellow)" style={{ flex: 'none' }} />
-              <span style={{ fontSize: fontVar(13), fontWeight: 600, color: 'var(--color-text-primary)' }}>{spec.label} isn't signed in</span>
-            </div>
-            <div style={{ marginTop: 6, marginBottom: 10, fontSize: fontVar(12), lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
-              {currentStatus?.version ? `${spec.label} ${currentStatus.version} is installed. ` : ''}Sign in here. You need no terminal.
-            </div>
-            <CliAppSignIn provider={spec.provider!} label={spec.label}
-              onDone={() => { void api.recheckProviders(true).then(setProviders).catch(() => {}); }} />
-          </div>
-        ) : selectedAvailable && needsLogin ? (
+        {selectedAvailable && needsLogin ? (
           <div style={gateCard}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <SignIn size={16} weight="bold" color="var(--color-status-yellow)" style={{ flex: 'none' }} />
@@ -526,18 +517,27 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
               </span>
             </div>
             <div style={{ marginTop: 6, fontSize: fontVar(12), lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
-              {cli
-                ? <>Dispatch can run the sign-in for you and hand you the link. A thread that starts
-              without this just stops at a login screen you can't finish from a phone.</>
-                : <>Connect your {spec.label} account first. Then start the chat.</>}
+              {justInstalled?.name === spec.provider && <>{spec.label} is installed{justInstalled.version ? ` (version ${justInstalled.version})` : ''}. </>}
+              {!cli ? <>Connect your {spec.label} account first. Then start the chat.</>
+                : inAppSignIn ? <>Dispatch can run the sign-in for you and hand you the link.</>
+                  : <>Dispatch can run the sign-in for you and hand you the link. A thread that starts
+              without this just stops at a login screen you can't finish from a phone.</>}
             </div>
-            {cli && <div style={gateCommand}>{LOGIN_COMMAND[spec.provider!]}</div>}
-            {/* No CLI sign-in shell without the CLI: Settings > Accounts signs in without a terminal. */}
+            {cli && !inAppSignIn && <div style={gateCommand}>{LOGIN_COMMAND[spec.provider!]}</div>}
+            {/* A CLI that Dispatch can drive over pipes signs in here, in this card: no sign-in thread. */}
+            {inAppSignIn ? (
+              <div style={{ marginTop: 12 }}>
+                <CliAppSignIn key={spec.provider} provider={spec.provider!} label={spec.label}
+                  onDone={() => { void api.recheckProviders(true).then(setProviders).catch(() => {}); }} />
+              </div>
+            ) : (
+            /* No CLI sign-in shell without the CLI: Settings > Accounts signs in without a terminal. */
             <button type="button" disabled={signingIn}
               onClick={() => { if (cli) void signIn(spec.provider!); else { onClose(); useNavigation.getState().navigate({ view: 'settings', section: 'accounts' }); } }}
               style={gateButton(signingIn)}>
               {signingIn ? (<><Spinner size={13} /> Opening…</>) : cli ? (<><SignIn size={15} weight="bold" /> Sign in to {spec.label}</>) : (<><SignIn size={15} weight="bold" /> Sign in under Settings › Accounts</>)}
             </button>
+            )}
           </div>
         ) : selectedAvailable && needsKey ? (
           <div style={gateCard}>
@@ -579,7 +579,10 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
               minutes, and you can leave this open.
             </div>
             <CliInstall key={spec.provider} provider={spec.provider!} label={spec.label}
-              onStatus={(status) => setProviders((prev) => (prev ?? []).filter((p) => p.name !== status.name).concat(status))} />
+              onStatus={(status) => {
+                if (status.installed) setJustInstalled(status);
+                setProviders((prev) => (prev ?? []).filter((p) => p.name !== status.name).concat(status));
+              }} />
           </div>
         ) : (
         <>
