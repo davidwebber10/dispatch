@@ -9,9 +9,14 @@ import { publishToAgent, publishTreeToAgent } from '../privsep/paths.js';
  * `agy` has no system prompt flag, no per-process MCP flag, and no variable that moves its config
  * folder. It does load rules and MCP servers from every workspace folder, and `--add-dir` adds one:
  *
- *   AGENTS.md                 the system prompt (peer tools, secrets note)
- *   .agents/AGENTS.md         the rest of a long prompt (the CLI reads at most 24,000 bytes a file)
- *   .agents/mcp_config.json   the injected MCP servers
+ *   AGENTS.md                      the system prompt (peer tools, secrets note)
+ *   .agents/rules/dispatch-N.md    the rest of a long prompt, `trigger: always_on` (the CLI reads at
+ *                                  most 24,000 bytes a file; a handoff replay alone is about 64 KB)
+ *   .agents/mcp_config.json        the injected MCP servers
+ *
+ * The rule locations and the always_on trigger are from the rule documents that agy 1.5.18 carries
+ * (GEMINI.md, AGENTS.md, .agents/rules/*.md). A signed-in run must still confirm that the folder of
+ * `--add-dir` loads them.
  *
  * So Dispatch writes nothing into `~/.gemini` and nothing into the project. The user's own global
  * Antigravity config still loads.
@@ -43,11 +48,16 @@ function writePrivate(file: string, text: string): void {
   try { fs.chmodSync(file, 0o600); } catch { /* best effort on FS that lacks chmod */ }
 }
 
-/** Split `text` into at most two parts of RULES_FILE_MAX_BYTES, at a line end where possible. */
-export function splitRules(text: string, max = RULES_FILE_MAX_BYTES): string[] {
+/** The most rule files of one prompt: 1 AGENTS.md and up to 7 rule files, about 190 KB. */
+export const RULES_MAX_FILES = 8;
+/** The header of a rule file: without it a rule loads only when the model asks for it. */
+export const ALWAYS_ON_HEADER = '---\ntrigger: always_on\n---\n';
+
+/** Split `text` into parts of at most `max` bytes, at a line end where possible, never inside a character. */
+export function splitRules(text: string, max = RULES_FILE_MAX_BYTES, maxParts = RULES_MAX_FILES): string[] {
   const parts: string[] = [];
   let rest = Buffer.from(text, 'utf8');
-  while (rest.length && parts.length < 2) {
+  while (rest.length && parts.length < maxParts) {
     let end = Math.min(max, rest.length);
     if (end < rest.length) {
       const newline = rest.lastIndexOf(0x0a, end - 1);
@@ -65,12 +75,19 @@ export function writeAntigravityHome(spec: AntigravityHomeSpec): string {
   const agents = path.join(spec.dir, '.agents');
   fs.mkdirSync(agents, { recursive: true });
 
-  const parts = spec.systemPrompt ? splitRules(spec.systemPrompt) : [];
-  [path.join(spec.dir, 'AGENTS.md'), path.join(agents, 'AGENTS.md')].forEach((file, i) => {
-    // A stale prompt from an earlier start must not keep instructing this one.
-    if (parts[i]) writePrivate(file, parts[i]);
-    else fs.rmSync(file, { force: true });
-  });
+  // AGENTS.md takes the first part. Each rule file carries the always_on header inside the byte limit.
+  const head = spec.systemPrompt ? splitRules(spec.systemPrompt, RULES_FILE_MAX_BYTES, 1)[0] ?? '' : '';
+  const tail = spec.systemPrompt ? spec.systemPrompt.slice(head.length) : '';
+  const ruleParts = tail ? splitRules(tail, RULES_FILE_MAX_BYTES - Buffer.byteLength(ALWAYS_ON_HEADER), RULES_MAX_FILES - 1) : [];
+  // A stale prompt from an earlier start must not keep instructing this one.
+  const top = path.join(spec.dir, 'AGENTS.md');
+  if (head) writePrivate(top, head);
+  else fs.rmSync(top, { force: true });
+  fs.rmSync(path.join(agents, 'AGENTS.md'), { force: true }); // the second file of builds before rule files
+  const rules = path.join(agents, 'rules');
+  fs.mkdirSync(rules, { recursive: true });
+  for (const name of fs.readdirSync(rules)) if (/^dispatch-\d+\.md$/.test(name)) fs.rmSync(path.join(rules, name), { force: true });
+  ruleParts.forEach((part, i) => writePrivate(path.join(rules, `dispatch-${i + 1}.md`), ALWAYS_ON_HEADER + part));
 
   const servers: Record<string, unknown> = {};
   for (const [name, s] of Object.entries(spec.mcpServers ?? {})) {

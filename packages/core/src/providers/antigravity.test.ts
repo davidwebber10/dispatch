@@ -58,12 +58,41 @@ describe('writeAntigravityHome', () => {
     expect(fs.existsSync(path.join(d, '.agents', 'mcp_config.json'))).toBe(false);
   });
 
-  it('splits a long prompt into two files under the CLI limit', () => {
+  it('splits a long prompt into files under the CLI limit, and loses no text', () => {
     const long = `${'é'.repeat(100)}\n`.repeat(200);
     const parts = splitRules(long);
     expect(parts).toHaveLength(2);
     expect(parts.every((p) => Buffer.byteLength(p) <= RULES_FILE_MAX_BYTES)).toBe(true);
-    expect(long.startsWith(parts.join(''))).toBe(true);
+    expect(parts.join('')).toBe(long);
     expect(parts.join('')).not.toContain('�');
+  });
+
+  // A handoff replay is up to 16,000 tokens (about 64 KB) and rides in the system prompt, after the
+  // persona and before the peer-tools rules. Two 24,000-byte files held only the first 48 KB of it.
+  it('keeps the whole of a handoff-sized prompt: the newest replay and the peer-tools rules at its end', () => {
+    const replay = `${'x'.repeat(99)}\n`.repeat(700); // 70,000 bytes
+    const prompt = `Persona.\n\n${replay}\n\nPEER TOOLS: call report_status last.`;
+    const d = writeAntigravityHome({ dir: dir(), systemPrompt: prompt });
+    const rulesDir = path.join(d, '.agents', 'rules');
+    const ruleFiles = fs.readdirSync(rulesDir).sort();
+    expect(ruleFiles.length).toBeGreaterThanOrEqual(2);
+    const ruleTexts = ruleFiles.map((f) => fs.readFileSync(path.join(rulesDir, f), 'utf8'));
+    // A rule file loads on every turn only with the always_on trigger (agy 1.5.18's own rule docs).
+    for (const t of ruleTexts) expect(t.startsWith('---\ntrigger: always_on\n---\n')).toBe(true);
+    for (const f of [path.join(d, 'AGENTS.md'), ...ruleFiles.map((f) => path.join(rulesDir, f))]) {
+      expect(fs.statSync(f).size).toBeLessThanOrEqual(RULES_FILE_MAX_BYTES);
+      expect(fs.statSync(f).mode & 0o777).toBe(0o600);
+    }
+    const body = fs.readFileSync(path.join(d, 'AGENTS.md'), 'utf8') + ruleTexts.map((t) => t.replace(/^---\ntrigger: always_on\n---\n/, '')).join('');
+    expect(body).toBe(prompt);
+  });
+
+  it('removes the rule files of an earlier, longer prompt', () => {
+    const d = dir();
+    writeAntigravityHome({ dir: d, systemPrompt: `${'y'.repeat(99)}\n`.repeat(700) });
+    writeAntigravityHome({ dir: d, systemPrompt: 'short' });
+    expect(fs.readFileSync(path.join(d, 'AGENTS.md'), 'utf8')).toBe('short');
+    expect(fs.readdirSync(path.join(d, '.agents', 'rules'))).toEqual([]);
+    expect(fs.existsSync(path.join(d, '.agents', 'AGENTS.md'))).toBe(false);
   });
 });
