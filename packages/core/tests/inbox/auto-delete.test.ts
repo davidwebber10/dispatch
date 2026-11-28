@@ -49,24 +49,29 @@ const ids = () => pluginData.listDocs(db, INBOX_PLUGIN).map((d) => d.key).sort()
 
 describe('Inbox auto-delete settings', () => {
   it('is off with a 30 day period before anything is stored', () => {
-    expect(getInboxAutoDelete(db)).toEqual({ enabled: false, days: 30 });
+    expect(getInboxAutoDelete(db)).toEqual({ enabled: false, days: 30, includeUnread: false });
     expect(DEFAULT_INBOX_AUTO_DELETE_DAYS).toBe(30);
   });
 
   it('keeps the switch and the period, field by field', () => {
     setInboxAutoDelete(db, { enabled: true });
-    expect(getInboxAutoDelete(db)).toEqual({ enabled: true, days: 30 });
+    expect(getInboxAutoDelete(db)).toEqual({ enabled: true, days: 30, includeUnread: false });
     setInboxAutoDelete(db, { days: 7 });
-    expect(getInboxAutoDelete(db)).toEqual({ enabled: true, days: 7 });
+    expect(getInboxAutoDelete(db)).toEqual({ enabled: true, days: 7, includeUnread: false });
+    setInboxAutoDelete(db, { includeUnread: true });
+    expect(getInboxAutoDelete(db)).toEqual({ enabled: true, days: 7, includeUnread: true });
     expect(() => setInboxAutoDelete(db, { days: 5 })).toThrow();
   });
 
   it('GET/PUT /api/settings/inbox store it and refuse a bad period', async () => {
     const a = express(); a.use(express.json()); a.use('/api/settings/inbox', createInboxSettingsRouter(db));
-    expect((await request(a).get('/api/settings/inbox')).body).toEqual({ autoDelete: { enabled: false, days: 30 }, periods: [7, 14, 30, 60, 90] });
+    expect((await request(a).get('/api/settings/inbox')).body).toEqual({ autoDelete: { enabled: false, days: 30, includeUnread: false }, periods: [7, 14, 30, 60, 90] });
     const put = await request(a).put('/api/settings/inbox').send({ autoDelete: { enabled: true, days: 60 } });
-    expect(put.body.autoDelete).toEqual({ enabled: true, days: 60 });
-    expect(getInboxAutoDelete(db)).toEqual({ enabled: true, days: 60 });
+    expect(put.body.autoDelete).toEqual({ enabled: true, days: 60, includeUnread: false });
+    expect(getInboxAutoDelete(db)).toEqual({ enabled: true, days: 60, includeUnread: false });
+    const unread = await request(a).put('/api/settings/inbox').send({ autoDelete: { includeUnread: true } });
+    expect(unread.body.autoDelete).toEqual({ enabled: true, days: 60, includeUnread: true });
+    expect((await request(a).put('/api/settings/inbox').send({ autoDelete: { includeUnread: 1 } })).status).toBe(400);
     expect((await request(a).put('/api/settings/inbox').send({ autoDelete: { days: 45 } })).status).toBe(400);
     expect((await request(a).put('/api/settings/inbox').send({ autoDelete: { enabled: 'yes' } })).status).toBe(400);
   });
@@ -93,6 +98,29 @@ describe('Inbox auto-delete sweep', () => {
     pluginData.setDoc(db, INBOX_PLUGIN, 'not-a-drop', { id: 'q', createdAt: '2020-01-01T00:00:00Z', seenAt: 'x' }, null);
     expect(inboxAutoDeleteTick(db, { dataDir, now: NOW })).toEqual([]);
     expect(ids()).toEqual(['not-a-drop', 'preview:nodate', 'preview:unread']);
+  });
+
+  it('"Also delete unread items": old unread drops go too, with the same period; undated ones stay', () => {
+    setInboxAutoDelete(db, { enabled: true, days: 30, includeUnread: true });
+    seed('oldUnread', 31, { read: false }); seed('newUnread', 29, { read: false }); seed('oldRead', 31);
+    pluginData.setDoc(db, INBOX_PLUGIN, 'preview:nodate', { id: 'nodate', title: 'x', createdAt: 'junk' }, null);
+    expect(inboxAutoDeleteTick(db, { dataDir, now: NOW }).sort()).toEqual(['oldRead', 'oldUnread']);
+    expect(ids()).toEqual(['preview:newUnread', 'preview:nodate']);
+  });
+
+  it('"Also delete unread items" does nothing while auto-delete is off', () => {
+    setInboxAutoDelete(db, { enabled: false, includeUnread: true });
+    seed('oldUnread', 400, { read: false }); seed('oldRead', 400);
+    expect(inboxAutoDeleteTick(db, { dataDir, now: NOW })).toEqual([]);
+    expect(ids()).toEqual(['preview:oldRead', 'preview:oldUnread']);
+  });
+
+  it('never touches the Send-a-secret store', () => {
+    setInboxAutoDelete(db, { enabled: true, days: 7, includeUnread: true });
+    const before = db.prepare('SELECT COUNT(*) AS n FROM inbox_secrets').get() as { n: number };
+    db.prepare("INSERT INTO inbox_secrets (id, session_id, name, created_at, expires_at) VALUES ('K7Q2M4', 's1', 'KEY', '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z')").run();
+    inboxAutoDeleteTick(db, { dataDir, now: NOW });
+    expect((db.prepare('SELECT COUNT(*) AS n FROM inbox_secrets').get() as { n: number }).n).toBe(before.n + 1);
   });
 
   it('removes the file references and snapshots, and tells the views', () => {

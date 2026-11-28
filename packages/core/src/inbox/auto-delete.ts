@@ -3,9 +3,9 @@
 // period. OFF by default, so an upgrade deletes nothing. The period is 30 days unless the owner picks
 // another one of INBOX_AUTO_DELETE_DAYS.
 //
-// Kept rules: a drop the owner has not opened yet (no `seenAt`) is never deleted, whatever its age.
-// The Inbox has no pins and no questions to answer, so "unread" is the one sign that the owner still
-// needs the drop. Secrets sent with Inbox > Send a secret are a separate store (inbox/secret-store.ts)
+// Kept rules: a drop the owner has not opened yet (no `seenAt`) stays, whatever its age, unless the
+// owner also turned on "Also delete unread items" (`includeUnread`, off by default; it works only
+// while auto-delete is on, with the same period). A drop with no clear date always stays. Secrets sent with Inbox > Send a secret are a separate store (inbox/secret-store.ts)
 // with their own lifetime: this sweep never touches them.
 //
 // A sweep deletes a drop with `deleteInboxDrop`, the same function the DELETE route calls, so the
@@ -24,13 +24,15 @@ export const DEFAULT_INBOX_AUTO_DELETE_DAYS = 30;
 const DAY_MS = 86_400_000;
 const KEY_ENABLED = 'inbox_auto_delete_enabled';
 const KEY_DAYS = 'inbox_auto_delete_days';
+const KEY_UNREAD = 'inbox_auto_delete_unread';
 
-export interface InboxAutoDeleteSettings { enabled: boolean; days: number }
+export interface InboxAutoDeleteSettings { enabled: boolean; days: number; includeUnread: boolean }
 
 export function getInboxAutoDelete(db: Database.Database): InboxAutoDeleteSettings {
   const enabled = appState.get(db, KEY_ENABLED) === '1';
   const days = Number(appState.get(db, KEY_DAYS));
-  return { enabled, days: INBOX_AUTO_DELETE_DAYS.includes(days) ? days : DEFAULT_INBOX_AUTO_DELETE_DAYS };
+  const includeUnread = appState.get(db, KEY_UNREAD) === '1';
+  return { enabled, days: INBOX_AUTO_DELETE_DAYS.includes(days) ? days : DEFAULT_INBOX_AUTO_DELETE_DAYS, includeUnread };
 }
 
 /** Throws on a period that is not one of INBOX_AUTO_DELETE_DAYS. A missing field keeps its value. */
@@ -38,6 +40,7 @@ export function setInboxAutoDelete(db: Database.Database, patch: Partial<InboxAu
   if (patch.days !== undefined && !INBOX_AUTO_DELETE_DAYS.includes(patch.days)) throw new Error(`days must be one of ${INBOX_AUTO_DELETE_DAYS.join(', ')}`);
   if (patch.enabled !== undefined) appState.set(db, KEY_ENABLED, patch.enabled ? '1' : '0');
   if (patch.days !== undefined) appState.set(db, KEY_DAYS, String(patch.days));
+  if (patch.includeUnread !== undefined) appState.set(db, KEY_UNREAD, patch.includeUnread ? '1' : '0');
   return getInboxAutoDelete(db);
 }
 
@@ -65,7 +68,7 @@ export function deleteInboxDrop(db: Database.Database, dataDir: string, dropId: 
 
 /**
  * One sweep (no timers; tests call it). Off: nothing. On: every READ drop whose `createdAt` is older
- * than the period goes. A drop with no clear date stays. Returns the ids it deleted.
+ * than the period goes, and an unread one too when `includeUnread` is on. A drop with no clear date stays. Returns the ids it deleted.
  */
 export function inboxAutoDeleteTick(db: Database.Database, opts: { dataDir: string; broadcast?: InboxBroadcast; now?: number }): string[] {
   const s = getInboxAutoDelete(db);
@@ -78,7 +81,7 @@ export function inboxAutoDeleteTick(db: Database.Database, opts: { dataDir: stri
       const v = (d.value && typeof d.value === 'object' ? d.value : null) as Record<string, unknown> | null;
       const id = d.key.slice(INBOX_DOC_PREFIX.length);
       if (!v || v.id !== id) continue;
-      if (typeof v.seenAt !== 'string' || !v.seenAt) continue; // unread: kept
+      if (!s.includeUnread && (typeof v.seenAt !== 'string' || !v.seenAt)) continue; // unread: kept unless includeUnread
       const created = Date.parse(String(v.createdAt ?? ''));
       if (!Number.isFinite(created) || created >= cutoff) continue;
       if (deleteInboxDrop(db, opts.dataDir, id, opts.broadcast)) deleted.push(id);
