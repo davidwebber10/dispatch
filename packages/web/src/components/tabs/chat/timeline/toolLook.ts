@@ -3,8 +3,8 @@ import type { ConvItem } from '../../../../api/types';
 /**
  * Tool-call look directions (explore/tool-call-visuals, 2026-11-27). ONE switch picks how every
  * Pretty view draws its tool calls: the thread view, the worker lightbox, the Control Plane Stream
- * and Chat, for every harness. `current` is the shipped look and the default, so nothing changes
- * unless the reader picks a direction.
+ * and Chat, for every harness. G is the default (owner 2026-11-28, DEFAULT_TOOL_LOOK); `current`
+ * is the look shipped before G, and A-F stay one pick away for a preview.
  *
  * The switch: `?toolLook=<name>` in the page URL (kept in localStorage), or the localStorage key
  * `dispatch.toolLook`. `?toolLook=current` goes back. Read once per page load, so a page never
@@ -15,6 +15,9 @@ export const TOOL_LOOKS = ['current', 'labeled', 'rail', 'cards', 'compact', 'sp
 export type ToolLook = (typeof TOOL_LOOKS)[number];
 
 const KEY = 'dispatch.toolLook';
+/** The look every Pretty view draws when the reader picked none (owner 2026-11-28: G everywhere).
+ *  `?toolLook=current` still shows the look shipped before G. */
+export const DEFAULT_TOOL_LOOK: ToolLook = 'G';
 let cached: ToolLook | null = null;
 
 export function toolLook(): ToolLook {
@@ -25,7 +28,7 @@ export function toolLook(): ToolLook {
     if (q) { pick = q; localStorage.setItem(KEY, q); } else pick = localStorage.getItem(KEY);
   } catch { /* no storage: the default */ }
   if (pick === 'g') pick = 'G';
-  cached = (TOOL_LOOKS as readonly string[]).includes(pick ?? '') ? (pick as ToolLook) : 'current';
+  cached = (TOOL_LOOKS as readonly string[]).includes(pick ?? '') ? (pick as ToolLook) : DEFAULT_TOOL_LOOK;
   return cached;
 }
 /** Tests only. */

@@ -9,6 +9,12 @@ import { useThreadStatus } from '../../stores/threadStatus';
 import * as open from './openThread';
 import type { EndlessMessage } from '../../api/types';
 import { setFoldsOpenForTest } from '../tabs/chat/timeline/activityFold';
+import { setToolLookForTest as pinToolLook } from '../tabs/chat/timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 const m = (i: number, kind: EndlessMessage['kind'], text: string, over: Partial<EndlessMessage> = {}): EndlessMessage => ({ i, kind, text, size: text.length, project: null, projectName: null, ref: null, media: [], createdAt: 0, ...over });
 

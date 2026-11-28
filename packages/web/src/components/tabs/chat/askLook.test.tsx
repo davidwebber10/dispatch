@@ -8,6 +8,12 @@ import { ToolCall, readableToolName } from '../ToolCall';
 import { UserBubble } from './timeline/leaves';
 import { PillComposer } from '../../composer/PillComposer';
 import { askLook } from './askLook';
+import { setToolLookForTest as pinToolLook } from './timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 const dictation = { state: 'idle', error: null, recordingId: null, start: async () => {}, stop: () => {}, cancel: () => {}, retry: async () => {}, reset: () => {}, insert: () => {} } as never;
 const tool: ConvItem = { kind: 'tool', toolId: 't1', toolName: 'mcp__shopify__get_order', toolInput: '{"order_id":"PW1"}' } as ConvItem;

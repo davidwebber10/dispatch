@@ -32,8 +32,11 @@ export const BUDGETS = {
    * 2026-11-27, release 4.15.0: phone 295_000 and desktop 353_000 (286_000 and 340_000 before). The
    * Chat header, the Inbox rows and cards, the Working pill and the Threads header took the paths
    * to 293_825 and 352_008; the owner chose to raise the budget and not to trim.
+   * 2026-11-28, look G as the default tool-call look everywhere: desktop 363_000 (353_000 before).
+   * The look views and the Inbox card took the desktop path to 362_153 (phone 293_976, still under);
+   * the owner said to raise the limit and not to cut code.
    */
-  firstPaintBrotli: { phone: 295_000, desktop: 353_000 },
+  firstPaintBrotli: { phone: 295_000, desktop: 363_000 },
   /**
    * JS files of a first-paint path. The daemon serves HTTP/1.1: a browser has six connections, and
    * theme-boot.js and the stylesheet use two. A fifth JS file waits one round trip for a free connection.

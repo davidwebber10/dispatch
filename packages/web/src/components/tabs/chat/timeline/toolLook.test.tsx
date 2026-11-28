@@ -11,6 +11,8 @@ import { TOOL_LOOKS, argPairs, friendlyServer, isInboxSend, mcpParts, resultSize
 import { describeCall } from './toolLookViews';
 import { inboxSendOf } from './InboxSentCard';
 import { useUI } from '../../../../stores/ui';
+import { ToolCall } from '../../ToolCall';
+import { setHostContextForTest } from '../../../../lib/hostContext';
 import { INBOX_VIEW } from '../../../../lib/profile';
 
 beforeAll(() => {
@@ -35,16 +37,19 @@ function View({ items }: { items: ConvItem[] }) {
 const GA = 'mcp__GoogleAnalytics__ga_run_report';
 
 describe('the switch', () => {
-  it('is the shipped look when nothing picks one', () => {
+  it('is G when nothing picks one (owner 2026-11-28), and current stays one pick away', () => {
     setToolLookForTest(null);
     try { localStorage.removeItem('dispatch.toolLook'); } catch { /* none */ }
+    expect(toolLook()).toBe('G');
+    setToolLookForTest(null); localStorage.setItem('dispatch.toolLook', 'current');
     expect(toolLook()).toBe('current');
+    localStorage.removeItem('dispatch.toolLook');
   });
   it('reads a stored pick, and ignores an unknown one', () => {
     setToolLookForTest(null); localStorage.setItem('dispatch.toolLook', 'rail');
     expect(toolLook()).toBe('rail');
     setToolLookForTest(null); localStorage.setItem('dispatch.toolLook', 'neon');
-    expect(toolLook()).toBe('current');
+    expect(toolLook()).toBe('G');
     localStorage.removeItem('dispatch.toolLook');
   });
 });
@@ -175,5 +180,75 @@ describe('G: compact rows on an icon rail', () => {
     render(<View items={[say('Start'), c, res(c.toolId!, 'boom', true), say('End')]} />);
     expect(document.querySelectorAll('[data-rail-icon]').length).toBe(1);
     expect(document.querySelectorAll('[data-rail-seg]')).toHaveLength(0);
+  });
+});
+
+// The behaviors ChatView.test.tsx, activityFold.test.tsx and askLook.test.tsx check on the look shipped
+// before G (those files pin it), checked again on G's rows, the default now.
+describe('G keeps the shipped behaviors', () => {
+  const wrapItems = (items: ConvItem[]) => <View items={items} />;
+  const bash = (id: string, desc: string): ConvItem[] => [
+    { kind: 'tool', toolId: id, toolName: 'Bash', toolInput: JSON.stringify({ command: 'ls', description: desc }) },
+    { kind: 'tool-result', toolId: id, text: Array.from({ length: 80 }, (_, k) => `line ${k}`).join('\n') },
+  ];
+  const read = (id: string, file: string, done = true): ConvItem[] => [
+    { kind: 'tool', toolId: id, toolName: 'Read', toolInput: JSON.stringify({ file_path: `/r/${file}` }) },
+    ...(done ? [{ kind: 'tool-result' as const, toolId: id, text: 'a\nb' }] : []),
+  ];
+  const openFold = () => { for (const r of screen.queryAllByTestId('activity-fold-row')) if (r.getAttribute('aria-expanded') !== 'true') fireEvent.click(r); };
+  afterEach(() => setHostContextForTest({}));
+
+  it('an open call keeps its output box and scroll through a new call, new prose and a new strip', () => {
+    setToolLookForTest('G');
+    const base: ConvItem[] = [{ kind: 'user', text: 'go', uuid: 'gu1' }, { kind: 'assistant', text: 'Looking.', uuid: 'ga1' }, ...bash('g-keep-a', 'List the files')];
+    const { container, rerender } = render(wrapItems(base));
+    openFold();
+    fireEvent.click(screen.getByText('List the files'));
+    const box = container.querySelector('pre.hljs') as HTMLElement;
+    expect(box).not.toBeNull();
+    box.scrollTop = 240;
+    const more: ConvItem[] = [...base, ...read('g-keep-r', 'a.txt'), { kind: 'assistant', text: 'Next.', uuid: 'ga2' }];
+    rerender(wrapItems(more));
+    expect(container.querySelector('pre.hljs')).toBe(box);
+    rerender(wrapItems([...more, ...bash('g-keep-b', 'Print the folder')]));
+    expect(container.querySelector('pre.hljs')).toBe(box);
+    expect(box.scrollTop).toBe(240);
+  });
+
+  it('a same-tool run is one row once settled, opens to its calls, and is open by itself while one runs', () => {
+    setToolLookForTest('G');
+    const settled = [...read('g-run-1', 'one.ts'), ...read('g-run-2', 'two.ts'), ...read('g-run-3', 'three.ts')];
+    render(wrapItems([say('x'), ...settled]));
+    openFold();
+    const head = screen.getByTestId('tool-group-row');
+    expect(head.textContent).toContain('Read 3 files');
+    expect(screen.queryAllByTestId('tool-row')).toHaveLength(0);
+    fireEvent.click(head);
+    expect(screen.getAllByTestId('tool-row')).toHaveLength(3);
+    cleanup();
+    render(wrapItems([say('y'), ...read('g-run-4', 'four.ts'), ...read('g-run-5', 'five.ts', false)]));
+    openFold();
+    expect(screen.getAllByTestId('tool-row')).toHaveLength(2);
+    // A manual collapse sticks while a call still runs.
+    fireEvent.click(screen.getByTestId('tool-group-row'));
+    expect(screen.queryAllByTestId('tool-row')).toHaveLength(0);
+  });
+
+  it('a result paired by adjacency (no ids) is drawn once, in its row', () => {
+    setToolLookForTest('G'); setFoldsOpenForTest(true);
+    render(wrapItems([{ kind: 'tool', toolName: 'Bash', toolInput: JSON.stringify({ command: 'tsc' }), uuid: 'g-adj-t' }, { kind: 'tool-result', text: 'ok', uuid: 'g-adj-r' }]));
+    expect(screen.getAllByTestId('tool-row')).toHaveLength(1);
+    expect(screen.queryByText(/^Output/)).toBeNull();
+    expect(screen.getByText('1 line out')).toBeTruthy();
+  });
+
+  it('business preview: a readable name, no JSON expander', () => {
+    setToolLookForTest('G'); setHostContextForTest({}, true);
+    const t: ConvItem = { kind: 'tool', toolId: 'g-biz', toolName: 'mcp__shopify__get_order', toolInput: '{"order_id":"PW1"}' };
+    render(<ToolCall tool={t} result={{ kind: 'tool-result', toolId: 'g-biz', text: 'a' }} />);
+    expect(screen.getByText('Get order')).toBeTruthy();
+    expect(screen.queryByText('mcp__shopify__get_order')).toBeNull();
+    fireEvent.click(screen.getByTestId('tool-row'));
+    expect(screen.queryByRole('button', { name: 'Input' })).toBeNull();
   });
 });

@@ -9,6 +9,12 @@ import type { ConvItem } from '../../../../api/types';
 import { setHostContextForTest } from '../../../../lib/hostContext';
 import { renderTimeline, type TimelineExtensions } from './renderTimeline';
 import { stepKind, stepPhrase, foldStats, settledLine, foldsActivity, foldClock } from './activityFold';
+import { setToolLookForTest as pinToolLook } from './toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 beforeAll(() => {
   class Noop { observe() {} unobserve() {} disconnect() {} }
