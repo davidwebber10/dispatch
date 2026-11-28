@@ -11,6 +11,26 @@ const dictation = (over: Record<string, unknown> = {}) => ({
 const base = { value: '', onChange: vi.fn(), onSend: vi.fn(), canSend: false, placeholder: 'Message…', onAddFile: vi.fn(), sttConfigured: true };
 
 describe('PillComposer', () => {
+  it('has no key beside the mic unless the host gives one (Chat gives its Talk key)', () => {
+    const { unmount } = render(<PillComposer {...base} dictation={dictation()} />);
+    const mic = screen.getByRole('button', { name: 'Dictate' });
+    // With no host key the mic is the grid item itself, as it always was.
+    expect(mic.parentElement).toBe(screen.getByTestId('pill-composer'));
+    expect(screen.queryByRole('button', { name: 'Talk' })).toBeNull();
+    unmount();
+    render(<PillComposer {...base} dictation={dictation()} beforeMic={<button type="button" aria-label="Talk" />} />);
+    // The host key sits just before the mic, and the two share the mic's place in the box.
+    const talk = screen.getByRole('button', { name: 'Talk' });
+    expect(talk.nextElementSibling).toBe(screen.getByRole('button', { name: 'Dictate' }));
+    expect(talk.parentElement?.style.gridArea).toBe('mic');
+  });
+
+  it('a dictation in progress hides the host key with the mic', () => {
+    render(<PillComposer {...base} dictation={dictation({ state: 'recording' })} beforeMic={<button type="button" aria-label="Talk" />} />);
+    expect(screen.queryByRole('button', { name: 'Talk' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Dictate' })).toBeNull();
+  });
+
   it('the line height follows the text scale, and is unchanged at 100%', () => {
     useSettings.setState({ textScale: 1 });
     const { unmount } = render(<PillComposer {...base} dictation={dictation()} />);

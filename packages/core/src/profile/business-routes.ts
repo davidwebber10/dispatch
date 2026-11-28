@@ -465,6 +465,14 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'PUT /api/endless/settings': chat,
   'GET /api/endless/media/:name': chat,
 
+  // ── Chat voice mode: it talks to Chat, and Chat is not in a business workspace ──
+  'GET /api/voice/status': chat,
+  'PUT /api/voice/settings': chat,
+  'POST /api/voice/session': chat,
+  'POST /api/voice/session/:id/ping': chat,
+  'POST /api/voice/session/:id/interrupt': chat,
+  'POST /api/voice/session/:id/end': chat,
+
   // ── the page itself ─────────────────────────────────────────────────────────────────────────────
   'GET /plugins/:id/*': allow(),
   'GET /icons/:name': allow(),

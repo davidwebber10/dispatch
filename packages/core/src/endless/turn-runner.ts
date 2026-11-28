@@ -25,7 +25,19 @@ export const RESULT_GRACE_MS = 1_500;
 /** A result that leaves a handed-off message unanswered waits this long for the next result. */
 export const HANDOFF_RESULT_CEILING_MS = 120_000;
 
-export interface UserInput { text: string; project: string | null; media: string[] }
+export interface UserInput {
+  text: string; project: string | null; media: string[];
+  /** The owner said this in voice mode (2026-11-28): its row carries the voice mark (`ref: 'voice'`). */
+  voice?: boolean;
+}
+/** The `ref` of a user row that came from voice mode. A user row has no other use for `ref`. */
+export const VOICE_REF = 'voice';
+/**
+ * What became of a message at the moment it was sent: it started a turn, joined the one that
+ * starts or runs, or waits behind a report turn for a turn of its own. Voice mode reads it to know
+ * which turn end carries the answer.
+ */
+export type SendDisposition = 'started' | 'joined' | 'deferred';
 
 /** The line that names a message's non-image attachments for the model. */
 export function attachedFilesLine(files: string[]): string {
@@ -216,7 +228,7 @@ export class TurnRunner {
 
   whenIdle(): Promise<void> { return this.done ?? Promise.resolve(); }
 
-  send(input: UserInput): void { this.accept({ logged: false, input }); }
+  send(input: UserInput): SendDisposition { return this.accept({ logged: false, input }); }
 
   /**
    * A message the service already logged (a thread report). It starts a turn when Chat is idle,
@@ -225,15 +237,16 @@ export class TurnRunner {
    */
   deliver(input: LoggedInput): void { this.accept({ logged: true, input }); }
 
-  private accept(p: Pending): void {
+  private accept(p: Pending): SendDisposition {
     // A report must not reach a process that has the user's shell and connectors. It is already
     // in the log; it waits here and starts its own (reduced) turn when this one ends.
-    if (this.state !== 'idle' && p.logged && isReduced(p.input) && !this.turnReduced) { this.deferred.push(p.input); return; }
+    if (this.state !== 'idle' && p.logged && isReduced(p.input) && !this.turnReduced) { this.deferred.push(p.input); return 'deferred'; }
     // The mirror rule: a user message must not run in the reduced turn. It waits for its own full turn.
-    if (this.state !== 'idle' && !p.logged && this.turnReduced) { this.deferredUsers.push({ input: p.input, at: this.logUserRows(p.input) }); return; }
-    if (this.state === 'running' && this.turnId) { this.handOff(p); return; }
-    if (this.state === 'waiting') { this.queued.push(p); return; }
+    if (this.state !== 'idle' && !p.logged && this.turnReduced) { this.deferredUsers.push({ input: p.input, at: this.logUserRows(p.input) }); return 'deferred'; }
+    if (this.state === 'running' && this.turnId) { this.handOff(p); return 'joined'; }
+    if (this.state === 'waiting') { this.queued.push(p); return 'joined'; }
     this.start(p, true);
+    return 'started';
   }
 
   /**
@@ -295,7 +308,7 @@ export class TurnRunner {
 
   /** Log a user message; returns the index of every row it takes. */
   private logUserRows(input: UserInput): number[] {
-    const rows = this.d.log({ kind: 'user', text: input.text, project: input.project, media: input.media }).map((m) => m.i);
+    const rows = this.d.log({ kind: 'user', text: input.text, project: input.project, media: input.media, ...(input.voice ? { ref: VOICE_REF } : {}) }).map((m) => m.i);
     return rows.length ? rows : [this.d.store.count()];
   }
 

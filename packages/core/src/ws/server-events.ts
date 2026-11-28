@@ -102,6 +102,10 @@ export type EndlessTurnEvent = { type: 'endless:turn'; status: string; error?: s
 /** The accounts signed out for Chat, the whole list (endless/signed-out.ts SignedOutEntry). */
 export type EndlessSignedOutEvent = { type: 'endless:signed-out'; entries: unknown[] };
 
+// ── Chat voice mode ──────────────────────────────────────────────────────────
+/** The state of the open voice session, for the voice bar. No transcript and no audio: a state word only. */
+export type VoiceStateEvent = { type: 'voice:state'; id: string; state: string; reason?: string; error?: string };
+
 // ── Plugins (the three that the app itself reads) ────────────────────────────
 export type PluginChangedEvent = { type: 'plugin:changed'; id: string; plugin?: ServerEventPayload | null };
 export type PluginDataEvent = { type: 'plugin:data'; id: string; key: string; deleted?: boolean };
@@ -129,6 +133,7 @@ export type KnownServerEvent =
   | UpdateAvailableEvent | UpdateInProgressEvent | UpdateCheckedEvent | UpdateFailedEvent
   | AnalyticsDirtyEvent | LedgerChangedEvent | UsageLimitsEvent
   | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent | EndlessSignedOutEvent
+  | VoiceStateEvent
   | PluginChangedEvent | PluginDataEvent | PluginUpdatesEvent;
 
 /**

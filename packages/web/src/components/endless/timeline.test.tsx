@@ -47,6 +47,84 @@ const draw = (messages: EndlessMessage[], focus: number | null = null) => render
 );
 const anchor = (key: number) => document.querySelector(`[data-message-id="m${key}"]`);
 
+describe('ChatTimeline voice mark', () => {
+  it('a user message sent by voice has the mark, a typed one has none', () => {
+    draw([m(0, 'user', 'spoken words', { ref: 'voice' }), m(1, 'unii', 'reply'), m(2, 'user', 'typed words')]);
+    const marks = screen.getAllByRole('img', { name: 'Sent by voice' });
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toHaveAttribute('title', 'Sent by voice');
+    expect(document.querySelector('[data-endless-i="0"]')).toContainElement(marks[0]);
+    expect(document.querySelector('[data-endless-i="2"]')?.querySelector('[data-testid="voice-mark"]')).toBeNull();
+  });
+  it('the mark shares a line with the project label', () => {
+    draw([m(0, 'user', 'spoken words', { ref: 'voice', project: 'p1', projectName: 'Studio' })]);
+    const mark = screen.getByRole('img', { name: 'Sent by voice' });
+    expect(mark.parentElement).toContainElement(screen.getByText('Studio'));
+  });
+  it('a ref on another kind of row is not a voice mark', () => {
+    draw([m(0, 'unii', 'reply', { ref: 'voice' }), m(1, 'user', 'typed', { ref: 'thread-1' })]);
+    expect(screen.queryByRole('img', { name: 'Sent by voice' })).toBeNull();
+  });
+});
+
+describe('ChatTimeline voice work request', () => {
+  const HEAD = 'Voice request. The owner talked this through with the voice assistant and said yes to start.';
+  const TALK = "What was said (the transcript of the talk. The owner's words are the authority: do nothing that this talk does not support, and ask the owner if the brief goes beyond it):";
+  const request = [HEAD, '', 'Brief (written by the voice assistant):', 'Fix the login form in Studio.', 'Do not release.', '', TALK, 'Owner: the login form is broken', 'Voice: Shall I start?', 'Owner: yes'].join('\n');
+  const row = () => document.querySelector('[data-endless-i="0"]') as HTMLElement;
+
+  it('the bubble shows the brief, and not the head, the labels or the talk', () => {
+    draw([m(0, 'user', request, { ref: 'voice' })]);
+    const bubble = screen.getByTestId('user-bubble');
+    expect(bubble.textContent).toBe('Fix the login form in Studio.\nDo not release.');
+    expect(row()).not.toHaveTextContent('Voice request.');
+    expect(row()).not.toHaveTextContent('written by the voice assistant');
+    expect(row()).not.toHaveTextContent('the transcript of the talk');
+    // The voice mark stays.
+    expect(row()).toContainElement(screen.getByRole('img', { name: 'Sent by voice' }));
+  });
+
+  it('the talk is folded under "What was said", closed at first, and a tap opens and closes it', () => {
+    draw([m(0, 'user', request, { ref: 'voice' })]);
+    const toggle = screen.getByRole('button', { name: 'What was said' });
+    expect(row()).toContainElement(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/the login form is broken/)).toBeNull();
+    expect(screen.queryByText(/Shall I start/)).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const talk = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    expect(Array.from(talk.children).map((line) => line.textContent)).toEqual(['Owner: the login form is broken', 'Voice: Shall I start?', 'Owner: yes']);
+    // The label line in parentheses is never shown.
+    expect(row()).not.toHaveTextContent('the transcript of the talk');
+    // The talk is not in the bubble.
+    expect(screen.getByTestId('user-bubble')).not.toHaveTextContent('Shall I start');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/Shall I start/)).toBeNull();
+  });
+
+  it('an old plain voice row renders whole, with the mark and no fold', () => {
+    draw([m(0, 'user', 'fix the login form in Studio', { ref: 'voice' })]);
+    expect(screen.getByTestId('user-bubble').textContent).toBe('fix the login form in Studio');
+    expect(screen.getByRole('img', { name: 'Sent by voice' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'What was said' })).toBeNull();
+  });
+
+  it('a voice row with one marker only renders whole', () => {
+    const half = [HEAD, '', 'Brief (written by the voice assistant):', 'Fix it.'].join('\n');
+    draw([m(0, 'user', half, { ref: 'voice' })]);
+    expect(screen.getByTestId('user-bubble').textContent).toBe(half);
+    expect(screen.queryByRole('button', { name: 'What was said' })).toBeNull();
+  });
+
+  it('a typed message with the same text is not folded', () => {
+    draw([m(0, 'user', request)]);
+    expect(screen.getByTestId('user-bubble').textContent).toBe(request);
+    expect(screen.queryByRole('button', { name: 'What was said' })).toBeNull();
+  });
+});
+
 describe('ChatTimeline scroll ids (search jumps, MemorySearch)', () => {
   it('every message has its m<i> id, also inside a grouped turn; a folded result has none of its own', () => {
     draw([m(0, 'user', 'hi'), m(1, 'unii', 'one'), m(2, 'tool', 'Bash {"command":"ls"}'), m(3, 'echo', 'out'), m(4, 'unii', 'two')]);

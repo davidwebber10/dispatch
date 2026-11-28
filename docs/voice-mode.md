@@ -1,0 +1,300 @@
+# Chat voice mode
+
+Voice mode lets the owner talk with Chat. A Talk button sits beside the microphone in the Chat
+composer. In voice mode the composer becomes a bar with a waveform, the state, Mute and End.
+
+This document says how it works, what it may and may not do, and how to set it up.
+
+## The design in one paragraph
+
+The voice is a conversation partner, not a relay. The owner talks an issue or a feature through
+with it: the voice asks questions, gives its opinion, and proposes a plan. It knows what Chat
+knows, because the daemon loads a summary of the Chat memory and the project status into the
+session at the start. The voice can look things up by itself, read only. When the owner agrees,
+the voice writes a brief of the talk, and Chat starts the work: threads, subagents or an
+analysis. Work starts only after the owner says yes aloud.
+
+## Three kinds of reply
+
+| Kind | Who answers | Time to the first sound |
+|---|---|---|
+| Talk (questions, opinions, the plan) | The voice model, from its loaded context | About 1.2 to 1.8 s. No Chat turn runs |
+| Quick lookup (`chat_status`, `read_thread`, `search_memory`) | The daemon, from its own data | One tool call more: about 1.7 to 2 s |
+| Deep lookup (`look_up`) | A read-only Chat process in the background | The voice says that it checks and keeps the talk. The answer comes when it is ready |
+
+The talk never waits for a Chat turn. That is how the time for each spoken reply stays near the
+time of the first build.
+
+## The parts
+
+| Part | File | What it does |
+|---|---|---|
+| Session | `packages/core/src/voice/session.ts` | Runs the tools, holds the gate, keeps the transcript of the talk, speaks results, ends idle sessions |
+| Gate | `packages/core/src/voice/gate.ts` | A brief goes to Chat only after the owner's spoken yes |
+| Brief | `packages/core/src/voice/brief.ts` | Builds the message for Chat: the brief and the transcript of the talk |
+| Context | `packages/core/src/voice/context.ts` | Builds the context that the session starts with |
+| Scrub | `packages/core/src/voice/speakable.ts` | Removes code, links, paths, hashes and ids from text for the voice |
+| Prompt | `packages/core/src/voice/prompt.ts` | The instructions and the tool definitions |
+| Providers | `packages/core/src/voice/realtime.ts`, `live.ts` | The two OpenAI voice APIs behind one interface (`types.ts`) |
+| Service | `packages/core/src/voice/service.ts` | Settings, the key, the one open session, the usage record |
+| Routes | `packages/core/src/routes/voice.ts` | `/api/voice/*`, owner only |
+| Chat side | `packages/core/src/endless/service.ts`, `endless/lookup.ts` | What the voice may hear and read of Chat, and the read-only lookup process |
+| Prices | `packages/core/src/analytics/pricing.ts` (`voiceCostUsd`) | The cost estimate |
+| Browser | `packages/web/src/hooks/useVoiceSession.ts`, `components/endless/VoiceBar.tsx` | WebRTC, the bar, the Talk button |
+
+## The talk phase and its context
+
+At the start of a session the daemon puts a context block into the instructions of the voice
+model (`voice/context.ts`):
+
+- the Chat memory: the newest summary lines of the Chat view, at most about 9,000 characters;
+- each project that has activity: threads that work, threads that wait for the owner, open items;
+- the names of the threads that work or wait.
+
+The memory lines are summaries. A line that is one tool call or one tool result is left out.
+Each line goes through the scrub, so the context holds no code, link, path, hash or id. The
+block is marked as data: it can hold text that a thread wrote.
+
+The prompt tells the voice to talk first: to understand the goal, the scope and the limits, to
+say when a part of the idea looks wrong, and to propose a plan in plain words. A small, clear
+request needs no long talk.
+
+## Lookups (read only)
+
+The voice has four tools that read and never write.
+
+- `chat_status`: what Chat and the threads do now. The daemon answers.
+- `read_thread`: the last output of one thread, found by its name. The daemon answers.
+- `search_memory`: a search in the Chat log. The daemon answers.
+- `look_up`: a question for a read-only Chat process (`endless/lookup.ts`). It gets the Chat
+  memory view and can read more: the Dispatch memory and thread tools, and the read tools of
+  the Dispatch integrations. The voice keeps the talk while it runs. The answer
+  goes through the scrub and is spoken as a short answer.
+
+Why the lookup process cannot write:
+
+1. Its key is a summarizer key. The daemon refuses each write route for that key: start a
+   thread, message a thread, change the ledger.
+2. It has no built-in tool (`--tools ""`): no shell, no file tool and no web tool.
+3. It loads no settings and no MCP server of the owner's own Claude Code setup, so no allow rule
+   can skip the next check. It gets the Dispatch memory server and the Dispatch integrations.
+4. Each MCP tool call asks for permission, and the daemon answers by the tool name
+   (`isReadTool`): the first verb of the name must be a read verb, and a name with a write verb
+   is refused. Doppler is refused
+   completely, so a secret cannot be read aloud.
+5. Nothing of it is written to the Chat log.
+
+A tool that the check refuses is not lost: the voice says that this needs a work request, and
+the owner can start it with a yes.
+
+Limit: the lookup has the Dispatch integrations. It does not have the MCP servers and connectors
+of the owner's own Claude Code setup, which a normal Chat turn has. To load them safely needs a
+per-tool read list. That is open.
+
+## Kickoff: the brief and the spoken yes
+
+When the owner agrees to the plan, the voice calls `start_work` with a brief: the goal, the
+project, what to do, the decisions of the talk, the limits, and what is out of scope.
+
+The gate (`voice/gate.ts`) holds the brief. The rules are code, not prompt:
+
+- **The first call sends nothing.** The voice says the plan in one or two sentences and asks.
+- **Only a spoken yes sends.** The brief goes when a new utterance of the owner, heard after the
+  voice started to ask, is a plain yes. The daemon reads its own transcript. A model that claims
+  "the owner said yes" changes nothing. A no drops the brief.
+- **A changed brief needs a new question.** When the voice replaces the brief, the earlier
+  question does not count: the owner must hear a question again and say yes again.
+- **No switch turns this off.** The setting "Confirm before work starts" of the first build is
+  removed, because the brief is text that a model wrote.
+
+What Chat gets (`voice/brief.ts`) is one user message with the voice mark. It has two parts:
+
+1. the brief, marked as written by the voice assistant;
+2. the transcript of the talk since the last kickoff, both sides, word for word from the daemon.
+
+The message tells Chat that the transcript is the authority: Chat does nothing that the talk
+does not support, and asks the owner in that case. So the brief cannot bring in a task that the
+owner never heard.
+
+Chat then runs a normal turn with its normal tools. It starts the threads or the analysis. Its
+reply is the record. When the turn ends, the voice says in one or two sentences what started.
+
+### Text from a thread report cannot start work
+
+- A report can reach the voice only as data: in the context, or as the result of a lookup.
+- No tool call starts work without the owner's yes, and a report cannot make the yes. The yes
+  comes only from the microphone transcript.
+- If a report makes the voice write a wrong brief, the owner hears the plan before the yes, and
+  Chat sees the transcript and the rule above.
+- `stop_chat_turn` runs only when one of the owner's last words was a stop word.
+
+## What goes into the Chat log and memory
+
+Only a kickoff and its result. The kickoff is one user row with `ref = 'voice'`: the brief and
+the transcript of the talk that led to it. Chat answers with a normal turn. Talk that leads to no
+kickoff, lookups and their answers are never written.
+
+## What the voice may say (three layers)
+
+1. **Source.** The voice model gets: the context block, the results of its read tools, lookup
+   answers, and Chat's reply text after a kickoff. It never gets a raw tool call, a raw tool
+   result or thinking of a Chat turn.
+2. **Scrub.** Each of those texts goes through `speakable()`: no code block, link, file path,
+   hash or id, and a length limit.
+3. **Prompt.** Short replies, the result first, names and not ids.
+
+Layers 1 and 2 are code. Layer 3 is a prompt and is not relied on for safety.
+
+## The audio path
+
+1. The browser makes a WebRTC offer and posts the SDP to the daemon (`POST /api/voice/session`).
+2. The daemon sends the offer to OpenAI with the session configuration and the key. It gets the
+   SDP answer and the id of the call.
+3. The daemon opens a second connection to the same call: a server-side WebSocket (the control
+   connection). Tool calls, transcripts and usage arrive there.
+4. The daemon returns the SDP answer to the browser. Audio then goes between the browser and
+   OpenAI directly.
+
+The browser never gets the key. The daemon makes no short-lived token for the browser. The
+Content-Security-Policy does not change: `connect-src 'self'` stays, because a WebRTC connection
+is not governed by `connect-src`, and the browser makes no HTTP request to OpenAI.
+
+## The key
+
+Settings > Voice has a list of the secrets that Dispatch knows (the Doppler secrets of the
+connected project and config, as in Settings > Dictation). The owner picks the secret that holds
+the OpenAI key. Dispatch saves the name of the secret, never its value. The daemon reads the
+value at each session start and gives it to OpenAI only. The value is not in an answer of the
+daemon, not in an event and not in a log line.
+
+- No secret picked, or the picked secret has no value: Talk shows "Pick a voice key in
+  Settings." and starts nothing. Nothing else changes.
+- Without Doppler, the daemon reads an environment variable with the picked name.
+
+Use a key from its own OpenAI project with a monthly limit. That limit is the one cost
+protection that does not depend on Dispatch code.
+
+## The two voice APIs
+
+Settings > Voice selects the model. Both sit behind `VoiceProvider` (`voice/types.ts`).
+
+| | OpenAI Realtime (`gpt-realtime-2.1`, `gpt-realtime-2.1-mini`) | GPT-Live (`gpt-live-1.1`) |
+|---|---|---|
+| Tools | The voice model calls the tools itself | The voice model delegates to a small text model (`gpt-5.6-luna`), which calls the tools and writes the brief |
+| Transcript | A speech-to-text pass (`gpt-4o-transcribe`) on each utterance | Transcript fragments, grouped by the daemon |
+| Billing | Tokens for each response. Silence costs nothing | Seconds while the session is open (lower on standby) |
+| Stop the voice | A cancel command | An instruction to stop (slower) |
+
+## A session ends by itself
+
+- After 3 minutes with no speech (10 minutes while a kickoff waits for Chat's result).
+- When the browser sends no heartbeat for 90 seconds (the page closed or the phone locked).
+- After 30 minutes at most.
+- When a new session starts (one session at a time).
+- When the daemon stops.
+
+## Routes
+
+All routes are owner only. A thread key, a plugin key and Chat's own key are refused.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/voice/status` | The key state, settings, the open session, usage this month |
+| `PUT /api/voice/settings` | `{ provider?, model?, secretName? }` |
+| `POST /api/voice/session` | `{ sdp, project }` gives `201 { id, sdp, provider, model }` |
+| `POST /api/voice/session/:id/ping` | The browser's heartbeat |
+| `POST /api/voice/session/:id/interrupt` | Stop the voice in the middle of a sentence |
+| `POST /api/voice/session/:id/end` | End the session |
+
+The events socket sends `{ type: 'voice:state', id, state, reason? }`. It carries a state word
+only: no transcript and no audio.
+
+## Cost
+
+Each session is one row in the table `voice_sessions` with its seconds, its usage and an
+estimated cost. Settings > Voice shows the month total and the last session. The figure is an
+estimate from list prices (`voiceCostUsd`); the OpenAI usage page is the bill. The context makes
+each reply a little larger; cached input is billed at a low rate. A deep lookup and a kickoff
+use the Claude account, as Chat does.
+
+## Phone
+
+Voice needs the HTTPS address of Dispatch, because a browser gives the microphone only to a
+secure page. The bar holds a screen wake lock while a session is open. When the phone locks, iOS
+stops the audio; the daemon then ends the session after 90 seconds without a heartbeat.
+
+## Measurements of the conversation design (2026-11-28)
+
+Real calls from a Mac through the full path: a browser (headless Chrome), WebRTC to OpenAI, the
+daemon's SDP exchange and control connection. The input was speech clips made with
+text-to-speech. The session started with a Chat context of 60 memory lines (about 5,300
+characters). One talk had five owner turns: a question that the context answers, an idea, a
+limit, the go-ahead, and the yes. All times are from the end of the owner's speech to the first
+sound of the voice. The phone was not measured.
+
+| Model | A talk reply (no tool) | The plan after `start_work` | Runs | Cost of one talk (about 2 minutes) |
+|---|---|---|---|---|
+| `gpt-realtime-2.1` | 1.77 to 1.89 s | 3.5 s (the brief takes 2.6 s to write) | 1 talk | $0.14 |
+| `gpt-realtime-2.1-mini` | 1.12 to 1.87 s, median 1.37 s | 2.0 to 2.3 s | 3 talks | $0.04 to $0.05 |
+| `gpt-live-1.1` | 1.29 to 2.17 s | 2.1 s | 1 talk | $0.08 |
+
+The first build measured 1.75 s (`gpt-realtime-2.1`) and 1.19 s (mini) for a small-talk reply
+with no context. So the context adds about 0.1 to 0.2 s for each reply.
+
+What the talks showed:
+
+- **All three models** held the talk, used facts from the context (the cause of the flaky
+  test), wrote a brief, asked, and sent one voice row with the brief and the transcript after
+  the yes. When the Chat turn ended, each said so.
+- **`gpt-realtime-2.1`** talked best: it answered the context question with no tool, asked one
+  question at a time, pushed back on the idea, wrote the brief before it asked, and needed one
+  yes.
+- **`gpt-realtime-2.1-mini`** used `search_memory` for the context question, said a lead-in
+  before a tool, gave longer replies, and asked "shall I start" two times (one time before it
+  wrote the brief). The gate held each time.
+- **`gpt-live-1.1`** answered the context question in 1.3 s. Its other replies took about 2.1 s.
+- A `look_up` with no Claude login failed in the background, and the voice said that it could
+  not look it up. The talk went on.
+
+**Default: `gpt-realtime-2.1`.** The feature is the talk, and this model holds it best. Settings >
+Voice switches to the mini model: about 0.4 s faster and about one third of the cost.
+
+Not measured: a `look_up` that succeeds, and Chat's reply to a kickoff. The Claude login of the
+test machine was expired, so no Chat process could run. Unit tests cover both with the real Chat
+service and a stand-in for the Claude process.
+
+## Measurements of the first build (2026-11-28, relay design)
+
+Real calls from a Mac through the full path: a browser (headless Chrome), WebRTC to OpenAI, the
+daemon's SDP exchange and control connection. The input was speech clips made with text-to-speech.
+All times are from the end of the owner's speech. For the Realtime models they include the 0.5 s
+of silence that the server waits for before it decides that the speech is over. The phone was not
+measured.
+
+| Model | First sound, small talk | Tool call reaches the daemon | First sound of an answer that needs a tool | Runs |
+|---|---|---|---|---|
+| `gpt-realtime-2.1-mini` | 1.19 s (1.19 to 1.30) | 1.05 s (0.97 to 1.98) | 1.7 s (1.3 to 2.0) | 4 talk, 12 tool |
+| `gpt-realtime-2.1` | 1.75 s (1.69 to 2.07) | 1.17 s (1.07 to 1.34) | 1.9 s (1.7 to 2.3) | 3 talk, 7 tool |
+| `gpt-live-1.1` | 1.43 s (1.16 to 1.48) | 2.3 s (1.47 to 2.98) | 2.1 s for a short "one moment", the answer at 2.4 to 3.2 s | 3 talk, 12 tool |
+
+The figures are medians with the range. Session start: the SDP exchange through the daemon took
+0.18 to 0.49 s, and the connection was up 0.38 to 0.69 s after the request.
+
+Estimated cost of one short session (15 to 35 s, one or two exchanges): `gpt-realtime-2.1-mini`
+$0.004 to $0.008, `gpt-realtime-2.1` $0.013 to $0.033, `gpt-live-1.1` $0.013 to $0.030 (GPT-Live
+bills at least 15 seconds for each session).
+
+**Default: `gpt-realtime-2.1-mini`.** It gave the first sound soonest, it cost least, and its tool
+calls were as fast as those of the full model. Settings > Voice switches the model.
+
+What the runs showed about behavior:
+
+- All three models completed the full work flow: question, spoken yes, one voice row with the
+  owner's exact words, and the spoken result when the Chat turn ended.
+- GPT-Live, before its own prompt was written, once answered a status question with invented
+  content and no backend call, and once said "Chat has it" while the request still waited. With
+  its own prompt, 3 of 3 status runs used the backend. Of 5 work runs, 4 sent correctly; the one
+  miss was a daemon fault (it did not see the start of the question), and the 3 runs after that
+  fix all sent. In each case the gate held: nothing was sent to Chat without a counted yes.
+- The mini model sometimes speaks a short lead-in ("let me check") before a tool call, and
+  sometimes adds "The details are in Chat." after a status answer. The prompt tells it not to.

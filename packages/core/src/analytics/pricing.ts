@@ -133,3 +133,77 @@ export function notionalValueUsd(t: {
        + (t.cacheRead / 1e6) * p.cacheRead
        + (t.cacheCreate / 1e6) * p.cacheCreate;
 }
+
+/**
+ * ## Voice mode (2026-11-28)
+ *
+ * Unlike everything above, this is REAL SPEND: voice runs on an OpenAI API key (the dedicated
+ * `OPENAI_VOICE_API_KEY`), so these dollars are billed. Surfaces may call it "cost".
+ *
+ * The rates are OpenAI's list prices as read from the pricing page on 2026-11-28. They are an
+ * ESTIMATE of the bill, not the bill: the OpenAI usage page is the source of truth.
+ *
+ *  - The Realtime models bill tokens, with separate rates for text and audio, and for cached input.
+ *  - The speech-to-text pass that gives the daemon the owner's words bills its own tokens.
+ *  - GPT-Live bills the seconds the session is open, and its backend model bills tokens. The standby
+ *    rate is lower, but the provider reports one figure for the seconds, so every second is priced at
+ *    the ACTIVE rate here: the estimate can be too high, never too low.
+ */
+export interface VoiceTokenPrice { textIn: number; cachedTextIn: number; audioIn: number; cachedAudioIn: number; textOut: number; audioOut: number }
+
+const REALTIME_FULL: VoiceTokenPrice = { textIn: 4, cachedTextIn: 0.4, audioIn: 32, cachedAudioIn: 0.4, textOut: 24, audioOut: 64 };
+const REALTIME_MINI: VoiceTokenPrice = { textIn: 0.6, cachedTextIn: 0.06, audioIn: 10, cachedAudioIn: 0.3, textOut: 2.4, audioOut: 20 };
+
+/** Longest prefix wins, as above: `gpt-realtime-2.1-mini` must not price as `gpt-realtime-2.1`. */
+const VOICE_TOKEN_PREFIXES: ReadonlyArray<readonly [string, VoiceTokenPrice]> = [
+  ['gpt-realtime-2.1-mini', REALTIME_MINI],
+  ['gpt-realtime-mini', REALTIME_MINI],
+  ['gpt-realtime-2', REALTIME_FULL],
+  ['gpt-realtime', REALTIME_FULL],
+];
+/** Dollars per minute of an open GPT-Live session, active rate. */
+const VOICE_MINUTE_PREFIXES: ReadonlyArray<readonly [string, number]> = [['gpt-live-1', 0.05]];
+/** Speech-to-text, dollars per million tokens (input, output) and per minute for a model billed by duration. */
+const TRANSCRIBE: Readonly<Record<string, { input: number; output: number; minute: number }>> = {
+  'gpt-4o-transcribe': { input: 2.5, output: 10, minute: 0.006 },
+  'gpt-4o-mini-transcribe': { input: 1.25, output: 5, minute: 0.003 },
+  'gpt-transcribe': { input: 0, output: 0, minute: 0.0045 },
+};
+/** The text models GPT-Live can hand its tools to, dollars per million tokens. */
+const VOICE_BACKEND: Readonly<Record<string, { input: number; cached: number; output: number }>> = {
+  'gpt-5.6-luna': { input: 0.2, cached: 0.02, output: 1.2 },
+  'gpt-6-luna': { input: 0.1, cached: 0.01, output: 0.5 },
+};
+
+function longest<T>(table: ReadonlyArray<readonly [string, T]>, model: string): T | null {
+  let best: T | null = null;
+  let len = -1;
+  for (const [prefix, v] of table) if (model.startsWith(prefix) && prefix.length > len) { best = v; len = prefix.length; }
+  return best;
+}
+
+export interface VoiceUsageFigures {
+  seconds: number;
+  textIn: number; cachedTextIn: number; audioIn: number; cachedAudioIn: number; textOut: number; audioOut: number;
+  transcribeIn: number; transcribeOut: number; transcribeSeconds: number;
+  backendIn: number; backendCachedIn: number; backendOut: number;
+}
+
+/** The estimated cost of one voice session in dollars, or null for a model with no known rate. */
+export function voiceCostUsd(s: { model: string; usage: VoiceUsageFigures; transcribeModel?: string; backendModel?: string }): number | null {
+  const u = s.usage;
+  const perMinute = longest(VOICE_MINUTE_PREFIXES, s.model);
+  const perToken = longest(VOICE_TOKEN_PREFIXES, s.model);
+  if (perMinute == null && !perToken) return null;
+  let usd = 0;
+  if (perMinute != null) usd += (u.seconds / 60) * perMinute;
+  if (perToken) {
+    usd += (u.textIn * perToken.textIn + u.cachedTextIn * perToken.cachedTextIn + u.audioIn * perToken.audioIn
+      + u.cachedAudioIn * perToken.cachedAudioIn + u.textOut * perToken.textOut + u.audioOut * perToken.audioOut) / 1e6;
+  }
+  const t = s.transcribeModel ? TRANSCRIBE[s.transcribeModel] : undefined;
+  if (t) usd += (u.transcribeIn * t.input + u.transcribeOut * t.output) / 1e6 + (u.transcribeSeconds / 60) * t.minute;
+  const b = s.backendModel ? VOICE_BACKEND[s.backendModel] : undefined;
+  if (b) usd += (u.backendIn * b.input + u.backendCachedIn * b.cached + u.backendOut * b.output) / 1e6;
+  return usd;
+}
