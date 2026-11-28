@@ -146,3 +146,31 @@ export type CallState = 'running' | 'ok' | 'error';
 export function callState(result?: ConvItem): CallState {
   return !result ? 'running' : result.isError ? 'error' : 'ok';
 }
+
+// ---- The Inbox card direction -----------------------------------------------------------------
+
+/**
+ * A second switch, apart from the look: a call that posts an Inbox card (the Inbox plugin's
+ * `preview` tool) is drawn as the card it sent. `?inboxCard=1` turns it on (kept in localStorage),
+ * `?inboxCard=0` off. Off by default.
+ */
+let inboxCached: boolean | null = null;
+export function inboxCardOn(): boolean {
+  if (inboxCached !== null) return inboxCached;
+  let v: string | null = null;
+  try {
+    const q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('inboxCard') : null;
+    if (q !== null) { v = q; localStorage.setItem('dispatch.inboxCard', q); } else v = localStorage.getItem('dispatch.inboxCard');
+  } catch { /* the default */ }
+  inboxCached = v === '1' || v === 'on' || v === 'true';
+  return inboxCached;
+}
+/** Tests only. */
+export function setInboxCardForTest(on: boolean | null): void { inboxCached = on; }
+
+/** The Inbox plugin's post tool, under each harness's naming: Claude `mcp__plugin-previews__preview`,
+ *  Codex `mcp:plugin-previews/preview`, OpenCode `plugin-previews_preview`, an ACP title
+ *  `plugin-previews/preview`, and the hosted title "Put in Inbox". */
+export function isInboxSend(name?: string, title?: string): boolean {
+  return /plugin-previews(?:__|\/|_|\.|:)preview$/i.test(name ?? '') || /^put in inbox$/i.test((title ?? '').trim());
+}
