@@ -1,4 +1,5 @@
 import { threadViewCache } from '../../../lib/threadViewCache';
+import { ToolCallsScope } from '../../../lib/toolCallsMode';
 import { ImageViewerHost } from '../../ChatImage';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SignedOutCard } from './SignedOutCard';
@@ -252,7 +253,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
                   showing "send a message to start" over a thread that may be full of
                   messages is a lie, so that state gets a centered reconnect spinner. */}
               {items.length === 0 && !busy && !compacting && (connStatus === 'open' ? <EmptyState model={model} /> : <ReconnectingState />)}
-              {timeline}
+              <ToolCallsScope threadId={terminalId}>{timeline}</ToolCallsScope>
               {pending?.questions && pending.questions.length > 0 && (
                 <MessageScroller.Item messageId="__ask" style={{ display: 'flex' }}>
                   {/* Interactive AskUserQuestion — answering unblocks the CLI (which is

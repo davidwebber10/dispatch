@@ -38,12 +38,15 @@ export const BUDGETS = {
    * 2026-11-28, release 4.16.0: desktop 364_000 (363_000 before). Look G with the other 4.16.0
    * merges (Automations, Hand off, Inbox, Codex for Chat) took the desktop path to 363_077; the
    * owner said to raise it to the measured size, rounded up to the next 1_000, and not to cut code.
-   * 2026-11-28, Chat voice mode in 4.16.0: desktop 365_000 (364_000 before). Voice (the Talk key's
-   * icon, the Voice entry of the Settings list, the voice event) took the desktop path to 364_147
-   * (phone 294_324, still under 295_000); the owner said to raise the limit to the measured size,
-   * rounded up to the next 1_000, with no lazy load.
+   * 2026-11-28, release 4.16.0: desktop 365_000 (364_000 before). The tool-call toggle (tool calls shown
+   * or hidden, per thread) took the desktop path to 364_628 on the 4.16.0 tip 84b53cdd (363_906 without it; phone 294_555, still under); the owner's rule
+   * again: the measured size, rounded up to the next 1_000. The toggle's icons load in a chunk of their own.
+   * 2026-11-28, Chat voice mode in 4.16.0: phone 296_000 (295_000 before) and desktop 366_000 (365_000
+   * before). Voice (the Talk key's icon, the Voice entry of the Settings list, the voice event) took the
+   * paths to 295_054 and 365_248 on the 4.16.0 tip 38fbc08a (294_555 and 364_628 without it); the owner
+   * said to raise each limit to the measured size, rounded up to the next 1_000, with no lazy load.
    */
-  firstPaintBrotli: { phone: 295_000, desktop: 365_000 },
+  firstPaintBrotli: { phone: 296_000, desktop: 366_000 },
   /**
    * JS files of a first-paint path. The daemon serves HTTP/1.1: a browser has six connections, and
    * theme-boot.js and the stylesheet use two. A fifth JS file waits one round trip for a free connection.

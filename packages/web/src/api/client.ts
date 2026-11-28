@@ -61,6 +61,9 @@ export class ApiError extends Error {
 
 export interface DictationSettings { provider?: string; model?: string; secretName?: string; /** Missing means on. */ cleanFillers?: boolean; saved: boolean }
 export interface CoordinatorSettings { name?: string; saved: boolean }
+/** Tool calls in the Pretty views: the Settings default (missing = hidden) and each thread's own choice. */
+export type ToolCallsMode = 'hidden' | 'shown';
+export interface ToolCallSettings { default?: ToolCallsMode; threads?: Record<string, ToolCallsMode>; saved: boolean }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiPath(path), {
@@ -380,6 +383,9 @@ export const api = {
   getCoordinatorSettings: () => req<CoordinatorSettings>('/api/settings/coordinator'),
   putCoordinatorSettings: (patch: { name: string | null }) =>
     req<CoordinatorSettings>('/api/settings/coordinator', { method: 'PUT', body: body(patch) }),
+  getToolCallSettings: () => req<ToolCallSettings>('/api/settings/tool-calls'),
+  putToolCallSettings: (patch: { default?: ToolCallsMode | null; thread?: { id: string; mode: ToolCallsMode | null } }) =>
+    req<ToolCallSettings>('/api/settings/tool-calls', { method: 'PUT', body: body(patch) }),
   getInboxSettings: () => req<InboxSettings>('/api/settings/inbox'),
   putInboxSettings: (autoDelete: { enabled?: boolean; days?: number; includeUnread?: boolean }) =>
     req<InboxSettings>('/api/settings/inbox', { method: 'PUT', body: body({ autoDelete }) }),

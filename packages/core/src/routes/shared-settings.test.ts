@@ -3,8 +3,8 @@ import express from 'express';
 import request from 'supertest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
-import { createDictationSettingsRouter, createCoordinatorSettingsRouter } from './shared-settings.js';
-import { fillerCleanupEnabled } from '../settings/shared-settings.js';
+import { createDictationSettingsRouter, createCoordinatorSettingsRouter, createToolCallSettingsRouter } from './shared-settings.js';
+import { fillerCleanupEnabled, MAX_TOOL_CALL_THREADS } from '../settings/shared-settings.js';
 import { policyHandlerOf, policyKindOf } from '../auth/route-policy.js';
 import * as appState from '../db/app-state.js';
 
@@ -15,6 +15,7 @@ function app() {
   a.use(express.json());
   a.use('/api/settings/dictation', createDictationSettingsRouter(db));
   a.use('/api/settings/coordinator', createCoordinatorSettingsRouter(db));
+  a.use('/api/settings/tool-calls', createToolCallSettingsRouter(db));
   return { a, db };
 }
 
@@ -112,9 +113,36 @@ describe('GET/PUT /api/settings/coordinator', () => {
   });
 });
 
+describe('GET/PUT /api/settings/tool-calls', () => {
+  it('starts empty (Hidden by default), stores the default and one thread choice, and clears them with null', async () => {
+    const { a, db } = app();
+    expect((await request(a).get('/api/settings/tool-calls')).body).toEqual({ saved: false });
+    await request(a).put('/api/settings/tool-calls').send({ default: 'shown' });
+    const put = await request(a).put('/api/settings/tool-calls').send({ thread: { id: 't-1', mode: 'hidden' } });
+    expect(put.body).toEqual({ default: 'shown', threads: { 't-1': 'hidden' }, saved: true });
+    expect(JSON.parse(appState.get(db, 'tool_call_settings')!)).toEqual({ default: 'shown', threads: { 't-1': 'hidden' } });
+    await request(a).put('/api/settings/tool-calls').send({ thread: { id: 't-1', mode: null } });
+    const cleared = await request(a).put('/api/settings/tool-calls').send({ default: null });
+    expect(cleared.body).toEqual({ saved: true });
+  });
+
+  it('ignores a bad mode or thread id, and keeps the newest choices when the map is full', async () => {
+    const { a, db } = app();
+    await request(a).put('/api/settings/tool-calls').send({ default: 'open', thread: { id: 'bad id!', mode: 'shown' } });
+    expect((await request(a).get('/api/settings/tool-calls')).body).toEqual({ saved: true });
+    const threads = Object.fromEntries(Array.from({ length: MAX_TOOL_CALL_THREADS }, (_, i) => [`t${i}`, 'shown']));
+    appState.set(db, 'tool_call_settings', JSON.stringify({ threads }));
+    const res = await request(a).put('/api/settings/tool-calls').send({ thread: { id: 'chat', mode: 'shown' } });
+    const keys = Object.keys(res.body.threads);
+    expect(keys).toHaveLength(MAX_TOOL_CALL_THREADS);
+    expect(keys[keys.length - 1]).toBe('chat');
+    expect(keys).not.toContain('t0');
+  });
+});
+
 describe('policy', () => {
-  it('both routers are owner only (no key may read or write them)', () => {
-    for (const r of [createDictationSettingsRouter, createCoordinatorSettingsRouter]) {
+  it('the routers are owner only (no key may read or write them)', () => {
+    for (const r of [createDictationSettingsRouter, createCoordinatorSettingsRouter, createToolCallSettingsRouter]) {
       const router = r(new Database(':memory:')) as unknown as { stack: { route?: { stack: { handle: unknown }[] } }[] };
       const routes = router.stack.filter((l) => l.route);
       expect(routes.length).toBe(2);

@@ -11,6 +11,7 @@ import { ConnectCard } from '../connections/ConnectCard';
 import { notConnectedOf } from '../../stores/osConnections';
 import { toolLook } from './chat/timeline/toolLook';
 import { LookToolRow, callFrameStyle, shelfMargin } from './chat/timeline/toolLookViews';
+import { useToolCallsView } from '../../lib/toolCallsMode';
 
 /**
  * One mono glyph per tool family (2026-08-16 pretty-chat redesign): the leading column of a
@@ -100,7 +101,9 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
   // share one expansion key — expanding one expands all of them, including members of
   // sibling ToolGroups (which key off `toolId ?? uuid` for the same reason).
   const id = uiKeyOf(tool);
-  const [open, setOpen] = useToolExpanded(id, false);
+  // Shown (lib/toolCallsMode.ts): every call starts open; a tap still closes this one.
+  const mode = useToolCallsView();
+  const [open, setOpen] = useToolExpanded(id, mode.shown, mode.epoch);
   const [tab, setTab] = useToolTab(id, 'output');
   const name = tool.toolTitle ?? tool.toolName ?? 'Tool';
   const input = tool.toolInput ?? '';
@@ -226,7 +229,8 @@ export function readableToolName(name: string): string {
 export function ToolResult({ item }: { item: ConvItem }) {
   // Keyed like ToolCall (tool id first): a stray result's uuid is upgraded mid-turn, which used to
   // reset an open shelf (2026-11-06).
-  const [open, setOpen] = useToolExpanded(uiKeyOf(item), false);
+  const mode = useToolCallsView();
+  const [open, setOpen] = useToolExpanded(uiKeyOf(item), mode.shown, mode.epoch);
   const text = item.text ?? '';
   if (!text.trim() || !can('tool-json')) return null;
   const lines = text.split('\n').length;
