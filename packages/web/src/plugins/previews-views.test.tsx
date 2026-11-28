@@ -266,11 +266,32 @@ describe.each(['rows', 'cards'])('Inbox views: the same behaviour in %s', (mode)
     expect(item('Six shots').dataset.unseen).toBeUndefined();
   });
 
-  it('leaving the view marks all read', async () => {
+  it('opening and leaving the history marks nothing read: only a tap does (2026-11-28)', async () => {
     const { set, unmount } = await ready();
-    expect(set).not.toHaveBeenCalled();
     unmount();
-    await waitFor(() => expect(set).toHaveBeenCalledWith('preview:shots', expect.anything()));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('opening and closing the project sheet marks nothing read', async () => {
+    const s = setup({ view: mode });
+    const out = render(<s.Sheet />);
+    s.openSheet();
+    await screen.findByText('Six shots');
+    expect(item('Six shots').dataset.unseen).toBe('true');
+    out.unmount();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(s.set).not.toHaveBeenCalled();
+  });
+
+  it('opening and leaving the thread tab marks nothing read', async () => {
+    const s = setup({ view: mode });
+    const out = render(<s.Tab terminalId="t1" sessionId="s1" />);
+    await screen.findByText('Six shots');
+    expect(item('Six shots').dataset.unseen).toBe('true');
+    out.unmount();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(s.set).not.toHaveBeenCalled();
   });
 
   it('search, Filters and Send Secret work', async () => {

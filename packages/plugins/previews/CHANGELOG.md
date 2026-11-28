@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.1
+
+An item is marked read only when you tap it. Before, opening and then leaving the Inbox, the project's
+sheet or the thread's tab marked every item in it read.
+
+Settings > Plugins > Inbox has the auto-delete switches: delete old items after 7, 14, 30, 60 or 90 days,
+and, as a separate switch, unread items too. Both are off by default. While the plugin is off, nothing is
+deleted and your choices stay.
+
 ## 1.3.0
 
 Dispatch 4.15.0. The Inbox is compact, so several items fit on a phone screen.
