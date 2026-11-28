@@ -7,8 +7,8 @@ import { usePluginRegistry } from './registry';
 import activate from '../../../../docs/plugins/examples/composer-favorites/web.js';
 
 /**
- * The Settings screen of the Composer favorites example: one list, a tap opens a row to edit it,
- * each change is written at once. The drag itself is SortableList's (its own test covers it).
+ * The page of the Composer favorites example (Settings → Plugins, 0.3.0): one list, a tap opens a
+ * row to edit it, each change is written at once. The drag itself is SortableList's (its own test covers it).
  */
 const ID = 'composer-favorites';
 interface Fav { id?: string; label: string; text: string; mode?: string }
@@ -30,20 +30,50 @@ async function open(initial?: Fav[], d: unknown = createPluginSdk(ID)) {
   const daemon = fakeDaemon(initial);
   (activate as (d: unknown) => void)(d);
   await settle();
-  const Settings = usePluginRegistry.getState().settings[0].Component as React.ComponentType;
-  render(<Settings />);
+  render(<Page />);
   await settle();
   return daemon;
 }
+/** The list: the plugin's page, or on an app with no pages its Settings section. */
+function Page() {
+  const s = usePluginRegistry.getState();
+  const C = (s.pages[0]?.Component ?? s.settings[0].Component) as React.ComponentType;
+  return <C />;
+}
+/** The version 2 SDK of an app before 4.16.0: no `plugin.openPage`. */
+const oldApp = () => { const sdk = createPluginSdk(ID); return { ...sdk, plugin: { disable: sdk.plugin.disable } }; };
 const rows = () => screen.getAllByTestId('favorite');
 const names = () => screen.getAllByTestId('favorite-name').map((b) => b.textContent);
 
 beforeEach(() => {
-  usePluginRegistry.setState({ manifests: [], status: {}, views: [], settings: [], threadMenu: [], projectMenu: [], composerActions: [], slots: [], commands: [], inspectorTabs: [], badges: {} });
+  usePluginRegistry.setState({ manifests: [], status: {}, views: [], settings: [], threadMenu: [], projectMenu: [], composerActions: [], slots: [], commands: [], inspectorTabs: [], pages: [], pageRequest: null, badges: {} });
 });
 afterEach(() => { cleanup(); usePluginRegistry.getState().unregister(ID); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-describe('Composer favorites settings', () => {
+describe('Composer favorites: where the list lives (0.3.0)', () => {
+  it('registers its page in Plugins and a command that opens it, and no Settings section', async () => {
+    await open();
+    const s = usePluginRegistry.getState();
+    expect(s.pages.map((p) => p.plugin)).toEqual([ID]);
+    expect(s.settings).toHaveLength(0);
+    expect(s.commands.map((c) => c.label)).toEqual(['Edit composer favorites']);
+    s.commands[0].run();
+    expect(usePluginRegistry.getState().pageRequest).toBe(ID);
+    // The pills above the composer are the same as before.
+    expect(actions()).toEqual(['Summarize', 'Continue', 'Run tests', 'Review', 'Commit & push', 'Open PR', 'Explain', 'Plan first']);
+  });
+
+  it('an app with no plugin page (before 4.16.0) gets the same list as a Settings section', async () => {
+    await open(undefined, oldApp());
+    const s = usePluginRegistry.getState();
+    expect(s.pages).toHaveLength(0);
+    expect(s.commands).toHaveLength(0);
+    expect(s.settings.map((x) => x.label)).toEqual(['Composer favorites']);
+    expect(rows()).toHaveLength(8);
+  });
+});
+
+describe('Composer favorites page', () => {
   it('shows the defaults as closed rows; a tap opens one row at a time', async () => {
     await open();
     expect(actions()).toHaveLength(8);
@@ -143,8 +173,7 @@ describe('Composer favorites settings', () => {
     fireEvent.click(screen.getByText('Remove'));
     await settle();
     cleanup();
-    const Settings = usePluginRegistry.getState().settings[0].Component as React.ComponentType;
-    render(<Settings />);
+    render(<Page />);
     await settle();
     expect(rows()).toHaveLength(7);
     fireEvent.click(within(screen.getByTestId('favorite-undo')).getByText('Undo'));
