@@ -59,7 +59,8 @@ export function ChatMode({ mobile = false, toolbarHost }: {
       style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, height: '100%', background: 'var(--color-base)' }}>
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }}>
         {toolbarHost === undefined ? (
-          <div data-testid="chat-toolbar" style={{ display: 'flex', alignItems: 'center', minHeight: 52, padding: '0 12px', flexShrink: 0, borderBottom: '1px solid var(--color-border)', background: 'var(--color-pane)' }}>{header}</div>
+          // Sticky with an opaque fill: Safari 26 then draws a hard edge in the pane color, not its soft scroll-edge band (see MobileApp's header).
+          <div data-testid="chat-toolbar" style={{ position: 'sticky', top: 0, zIndex: 'var(--z-sticky)', display: 'flex', alignItems: 'center', minHeight: 52, padding: '0 12px', flexShrink: 0, borderBottom: '1px solid var(--color-border)', background: 'var(--color-pane)' }}>{header}</div>
         ) : toolbarHost && createPortal(header, toolbarHost)}
         {unavailable && (
           <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: mobile ? '8px 16px' : '8px 12px', color: 'var(--color-text-secondary)', fontSize: fontVar(13), borderBottom: '1px solid var(--color-border)' }}>

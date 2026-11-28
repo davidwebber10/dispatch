@@ -112,10 +112,15 @@ describe('a Chat turn on Codex', () => {
     expect(keys.resolve(key)).toMatchObject({ kind: 'chat', startedBy: 'user' });
     expect(cfg['mcp_servers.memory'].env.DISPATCH_PORT).toBe('3999');
     expect(cfg['mcp_servers.doppler']).toMatchObject({ command: 'node', env: { DISPATCH_AUTH: key } });
-    // A user turn is not locked down: the manager's sandbox, the user's servers.
+    // A user turn is not locked down: the manager's sandbox and the user's servers.
     expect(o.sandbox).toBeUndefined();
     expect(o.onlyMcpServers).toBeUndefined();
-    expect(o.toolPolicy).toBeUndefined();
+    // The Claude Chat rule (chat-permission-parity.test.ts): the autonomous rule as the policy, no escalate.
+    expect(o.escalate).toBeUndefined();
+    expect(o.approvalPolicy).toBe('on-request');
+    expect(o.approvalsReviewer).toBe('user');
+    expect(o.toolPolicy!('Bash', { command: 'git status' }).allow).toBe(true);
+    expect(o.toolPolicy!('Bash', { command: 'pkill -f until' }).allow).toBe(false);
     expect(cfg['features.shell_tool']).toBeUndefined();
     expect(o.systemPrompt).toBe(svc.systemPrompt());
   });

@@ -488,7 +488,8 @@ export type {
 
 // Endless Chat (spec 2026-10-13). `media` holds image file names served by /api/endless/media/:name.
 export type EndlessKind = 'user' | 'unii' | 'tool' | 'echo' | 'work' | 'note';
-export interface EndlessMessage { i: number; kind: EndlessKind; text: string; size: number; project: string | null; projectName: string | null; ref: string | null; media: string[]; createdAt: number }
+/** `isError`: a tool result (`echo`) that failed. Absent: it worked (or a daemon before 4.16.0). */
+export interface EndlessMessage { i: number; kind: EndlessKind; text: string; size: number; project: string | null; projectName: string | null; ref: string | null; media: string[]; createdAt: number; isError?: boolean }
 export interface EndlessPage { messages: EndlessMessage[]; hasMore: boolean; hasMoreAfter: boolean }
 export type EndlessTurnStatus = 'idle' | 'waiting' | 'running' | 'failed' | 'interrupted';
 /** Chat's one model and effort. null = the default; `defaultModel` is what null runs. */

@@ -573,7 +573,8 @@ export class TurnRunner {
     }
     if (ev?.type === 'user' && Array.isArray(ev.message?.content)) {
       for (const b of ev.message.content) {
-        if (b?.type === 'tool_result') d.log({ kind: 'echo', text: clipToolOutput(toolResultText(b.content)), project, ref: idOrNull(b.tool_use_id) });
+        // The error flag rides along (owner 2026-11-28): a failed tool-server call has no text sign, only is_error.
+        if (b?.type === 'tool_result') d.log({ kind: 'echo', text: clipToolOutput(toolResultText(b.content)), project, ref: idOrNull(b.tool_use_id), ...(b.is_error === true ? { isError: true } : {}) });
       }
     }
   }

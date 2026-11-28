@@ -10,7 +10,7 @@ import type { Compactor } from './compactor.js';
 import { splitLongText } from './text.js';
 import { redactKeys } from '../auth/redact-keys.js';
 
-export interface LogInput { kind: EndlessKind; text: string; project?: string | null; ref?: string | null; media?: string[] }
+export interface LogInput { kind: EndlessKind; text: string; project?: string | null; ref?: string | null; media?: string[]; isError?: boolean }
 /** `claim` runs first inside the transaction; false logs nothing (a report already logged). */
 export interface LogOptions { claim?: () => boolean }
 
@@ -19,7 +19,7 @@ export function appendLogged(t: { store: EndlessStore; views: ViewKeeper; compac
   const done = t.store.transaction((): { written: EndlessMessage[]; staged: StagedViews } | null => {
     if (opts.claim && !opts.claim()) return null;
     const written = pieces.map((text, k) =>
-      t.store.append({ kind: input.kind, text, project: input.project ?? null, ref: input.ref ?? null, media: k === 0 ? input.media ?? [] : [] }));
+      t.store.append({ kind: input.kind, text, project: input.project ?? null, ref: input.ref ?? null, media: k === 0 ? input.media ?? [] : [], ...(input.isError ? { isError: true } : {}) }));
     return { written, staged: t.views.stage(written.map((m) => m.i)) };
   });
   if (!done) return [];

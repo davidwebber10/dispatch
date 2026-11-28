@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { toConvItems, rowKeyOf, chatIndexOf, splitTool, REPORT_TOOL, NOTE_TOOL } from './convItems';
+import { describeCall } from '../tabs/chat/timeline/toolLookViews';
+import { resultFailed } from '../tabs/chat/timeline/toolLook';
 import type { ConvItem, EndlessMessage } from '../../api/types';
 
 const m = (i: number, kind: EndlessMessage['kind'], text: string, over: Partial<EndlessMessage> = {}): EndlessMessage => ({ i, kind, text, size: text.length, project: null, projectName: null, ref: null, media: [], createdAt: 0, ...over });
@@ -159,5 +161,28 @@ describe('a call whose result was never logged (2026-11-05)', () => {
   it('the stand-in keeps its identity across renders', () => {
     const msgs = [m(1, 'tool', 'Bash {}'), m(2, 'user', 'next')];
     expect(toConvItems(msgs)[1]).toBe(toConvItems(msgs)[1]);
+  });
+});
+
+// Owner 2026-11-28 ("should say failed"): a failed tool-server (MCP) result reads Failed in Chat, as every failed call
+// does, not a line count. The daemon keeps the error flag on the result row (isError); Chat passes it on.
+describe('a failed result row', () => {
+  const GA = 'mcp__GoogleAnalytics__ga_run_report';
+  it('is a failed tool result, and the call reads Failed with no line count', () => {
+    const items = toConvItems([r(m(0, 'tool', `${GA} {"property":"p/1"}`), 'tu_a'), r(m(1, 'echo', 'Permission denied for property p/1\nsee the admin\nretry', { isError: true }), 'tu_a')]);
+    const call = items.find((x) => x.kind === 'tool')!;
+    const res = items.find((x) => x.kind === 'tool-result')!;
+    expect(res.isError).toBe(true);
+    expect(resultFailed(res)).toBe(true);
+    const v = describeCall(call, res);
+    expect(v.state).toBe('error');
+    expect(v.chips.map((c) => c.text)).toEqual(['Failed']);
+    expect(v.error).toBe('Permission denied for property p/1');
+  });
+  it('a row that worked has no error flag and keeps its size', () => {
+    const items = toConvItems([r(m(0, 'tool', `${GA} {"property":"p/1"}`), 'tu_a'), r(m(1, 'echo', '{"rowCount":3,"rows":[]}'), 'tu_a')]);
+    const res = items.find((x) => x.kind === 'tool-result')!;
+    expect(res.isError).toBeUndefined();
+    expect(describeCall(items.find((x) => x.kind === 'tool')!, res).chips.map((c) => c.text)).toEqual(['3 rows']);
   });
 });

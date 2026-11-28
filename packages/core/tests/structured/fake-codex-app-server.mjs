@@ -216,7 +216,9 @@ rl.on('line', (line) => {
       return;
     }
     respond(msg.id, { turn: { id: TURN, items: [], itemsView: 'notLoaded', status: 'inProgress' } });
-    const text = (msg.params?.input ?? []).filter((i) => i.type === 'text').map((i) => i.text).join(' ');
+    const texts = (msg.params?.input ?? []).filter((i) => i.type === 'text').map((i) => i.text);
+    // CODEX_FAKE_CHAT_LINE=1: a Chat turn (view, status, then `user: <message>`): the trigger is the message of the last line.
+    const text = process.env.CODEX_FAKE_CHAT_LINE ? String(texts.at(-1) ?? '').replace(/^\w+(?: \([^)]*\))?: /, '') : texts.join(' ');
     logRequest('turn/start:text', { threadId: tid, text });
     notify('turn/started', { threadId: tid, turn: { id: TURN, items: [], itemsView: 'notLoaded', status: 'inProgress' } });
     // `hang` — a turn that starts and never ends: the thread stays `working` until it is killed
