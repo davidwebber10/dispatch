@@ -17,7 +17,7 @@ describe('the feature map', () => {
     const hidden = keys.filter((k) => !featureFor(k, 'business')).sort();
     expect(hidden).toEqual([
       'about.report', 'analytics', 'approvals.choose', 'control-plane', 'details.machine', 'details.maintenance', 'effort-picker', 'endless', 'missions', 'model-picker', 'projects.path', 'review.diff',
-      'settings.agents', 'settings.devices', 'settings.dictation', 'settings.editor', 'settings.integrations', 'settings.plugins',
+      'settings.agents', 'settings.devices', 'settings.dictation', 'settings.editor', 'settings.inbox', 'settings.integrations', 'settings.plugins',
       'settings.secrets', 'settings.servers', 'settings.skills', 'settings.telemetry', 'settings.tools', 'settings.usage',
       'setup', 'themes.all', 'threads.browser', 'threads.cli', 'threads.git', 'threads.shell', 'tool-json',
     ]);
