@@ -14,7 +14,13 @@ const argv = process.argv.slice(2);
 const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 
 if (argv[0] === '--version') { console.log('1.5.18'); process.exit(0); }
-if (process.env.FAKE_AGY_AUTH === '0') { process.stderr.write('Error: authentication required\n'); process.exit(1); }
+if (process.env.FAKE_AGY_AUTH === '0') {
+  // As agy 1.5.18 does it signed out: an ERROR result, the reason on stderr, exit 1.
+  process.stdout.write(JSON.stringify({ event: 'result', result: { conversation_id: '', status: 'ERROR', response: '', error: 'authentication failed or timed out', num_turns: 0, usage: {} } }) + '\n');
+  process.stderr.write("Error: authentication required. Run 'agy' to log in, then retry.\n");
+  process.exitCode = 1;
+  return;
+}
 if (argv[0] === 'models') {
   console.log('gemini-4-neon-high             Gemini 4 Neon (High)');
   console.log('gemini-3.1-pro-high            Gemini 3.1 Pro (High)');

@@ -3,7 +3,7 @@ import type { harnessCapabilities } from '../../../core/src/providers/capabiliti
 import { apiPath, BASE } from '../lib/basePath';
 import type { AccountsView, AccountThread, AccountProvider, ClaudeLoginSession as ClaudeLoginSessionT, CodexLoginSession, PluginRow, PluginDoc, PluginDocMeta, WorkerStats, Marketplace, CatalogEntry, PluginUpdate, MarketVersion, SkillRow } from './types';
 import { reloadForSignIn } from '../lib/signInReload';
-import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, SessionStats, InboxUpload, AgentSchedule, AgentRun, CreateScheduleInput, RunStep, AgentOverview, DopplerStatus, DopplerTokenScope, DopplerSecret, DopplerProject, DopplerConfig, Conversation, SearchMatch, SetupState, ProviderStatus, TailscaleStatus, HarnessSettingsResponse, CcRecentSession, CodexRecentSession, Integration, AddIntegrationInput, IntegrationsExport, ToolsResponse, PendingPermission, UpdateState, ProviderName, InstallResult, AnalyticsRange, AnalyticsMetric, AnalyticsGroupBy, AnalyticsDimension, AnalyticsSummary, AnalyticsPoint, AnalyticsTopRow, AnalyticsRecords, AnalyticsTracking, ControlPlaneAnalytics, OpencodeModel, OpencodeCatalogEntry, LedgerCard, LedgerSource } from './types';
+import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, SessionStats, InboxUpload, AgentSchedule, AgentRun, CreateScheduleInput, RunStep, AgentOverview, DopplerStatus, DopplerTokenScope, DopplerSecret, DopplerProject, DopplerConfig, Conversation, SearchMatch, SetupState, ProviderStatus, TailscaleStatus, HarnessSettingsResponse, CcRecentSession, CodexRecentSession, Integration, AddIntegrationInput, IntegrationsExport, ToolsResponse, PendingPermission, UpdateState, ProviderName, InstallResult, InstallProgress, CliSignInSession, AnalyticsRange, AnalyticsMetric, AnalyticsGroupBy, AnalyticsDimension, AnalyticsSummary, AnalyticsPoint, AnalyticsTopRow, AnalyticsRecords, AnalyticsTracking, ControlPlaneAnalytics, OpencodeModel, OpencodeCatalogEntry, LedgerCard, LedgerSource } from './types';
 import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from './types';
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
@@ -400,6 +400,12 @@ export const api = {
   completeSetup: () => req<{ ok: true }>(`/api/setup/complete`, { method: 'POST' }),
   /** Runs that CLI's own install one-liner on the daemon host. Slow — minutes, not seconds. */
   installProvider: (name: ProviderName) => req<InstallResult>(`/api/setup/install/${name}`, { method: 'POST' }),
+  installProgress: (name: ProviderName) => req<InstallProgress>(`/api/setup/install/${name}`),
+  // Sign-in inside the app (Antigravity): start gives a link, then the person pastes the code.
+  cliSignInStatus: (name: ProviderName) => req<{ session: CliSignInSession | null }>(`/api/setup/signin/${name}`),
+  cliSignInStart: (name: ProviderName) => req<CliSignInSession>(`/api/setup/signin/${name}`, { method: 'POST' }),
+  cliSignInCode: (name: ProviderName, code: string, id?: string) => req<CliSignInSession>(`/api/setup/signin/${name}/code`, { method: 'POST', body: body({ code, ...(id ? { id } : {}) }) }),
+  cliSignInCancel: (name: ProviderName) => req<void>(`/api/setup/signin/${name}`, { method: 'DELETE' }),
   updateTerminal: (id: string, fields: { label?: string; config?: Record<string, unknown> }) =>
     req<Terminal>(`/api/terminals/${id}`, { method: 'PATCH', body: body(fields) }),
   /** Spend one banked limit reset (Codex). Owner only. */

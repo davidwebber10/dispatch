@@ -15,6 +15,7 @@ import { signInKey, useSignInRecovered } from '../../../stores/signInRecovered';
 
 type Phase = 'idle' | 'signing-in' | 'cli-thread' | 'signed-in';
 
+import { CliAppSignIn } from '../../setup/CliAppSignIn';
 /**
  * The Pretty card for a signed-out or expired login (system/auth_required), shown in place of the
  * raw error. "<Account> is signed out", then one primary action, Sign in, and a secondary one,
@@ -90,6 +91,14 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
     body = (
       <>
         <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>Signed in. Retry sends your last message again.</span>
+        <div>{retryBtn}</div>
+      </>
+    );
+  } else if (tab.type === 'antigravity' && cli) {
+    // Antigravity signs in here, with a link and a code: no sign-in thread.
+    body = (
+      <>
+        <CliAppSignIn provider="agy" label={harnessLabel} onDone={() => { useSignInRecovered.getState().mark(auth.provider, auth.accountId); setPhase('signed-in'); }} />
         <div>{retryBtn}</div>
       </>
     );

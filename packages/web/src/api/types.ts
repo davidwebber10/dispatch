@@ -373,6 +373,10 @@ export interface ProviderStatus {
   /** Claude only: the answer of the machine's own login. `signedIn` is the default Claude account's. Absent on an older daemon. */
   machineSignedIn?: boolean | 'unknown';
 }
+/** GET /api/setup/install/:provider: what an install is doing now (core setup/install.ts). */
+export interface InstallProgress { state: 'idle' | 'installing' | 'installed' | 'failed'; step: string | null; percent: number | null; version: string | null; error: string | null }
+/** A sign-in that Dispatch drives for the app (core auth/agy-login.ts). */
+export interface CliSignInSession { id: string; status: 'starting' | 'awaiting_code' | 'exchanging' | 'complete' | 'error'; url: string | null; error: string | null }
 /** Result of POST /api/setup/install/:provider — the re-detected truth, not the exit code. */
 export interface InstallResult { ok: boolean; output: string; status: ProviderStatus; loginCommand: string; }
 export interface TailscaleStatus { installed: boolean; running: boolean; dnsName?: string; url?: string; }

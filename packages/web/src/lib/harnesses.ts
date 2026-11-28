@@ -18,6 +18,14 @@ export const INSTALL_COMMAND: Record<ProviderName, string> = {
   agy: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
 };
 
+/** CLIs that sign in inside the app, with a link and a code: no terminal. */
+export const IN_APP_SIGN_IN: readonly ProviderName[] = ['agy'];
+
+/** What Install runs, where that is not a shell command (core setup/agy-install.ts). */
+export const INSTALL_NOTE: Partial<Record<ProviderName, string>> = {
+  agy: 'Downloads Antigravity from Google, checks the file and Google\u2019s signature, and puts it in ~/.dispatch/tools/bin.',
+};
+
 /**
  * The PLAIN login command per CLI. Mirrors core's LOGIN_COMMANDS.
  *

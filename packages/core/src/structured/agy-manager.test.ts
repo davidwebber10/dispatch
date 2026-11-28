@@ -101,6 +101,8 @@ describe('AgyStructuredSessionManager', () => {
     const t = setup({}, { FAKE_AGY_AUTH: '0' });
     await t.until(() => t.count('exit') === 1);
     expect(t.count('auth-required')).toBe(1);
+    // One error line, not the result and then a second one for the exit.
+    expect(t.events.filter((e) => e.type === 'result' || e.subtype === 'spawn_error')).toHaveLength(1);
   });
 
   it('Stop ends the process, settles idle, and the next message resumes the conversation', async () => {

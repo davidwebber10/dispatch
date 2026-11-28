@@ -221,20 +221,37 @@ payloads already match.
 Google's **Antigravity CLI** (`agy`). Dispatch drives it over its headless stream, so Antigravity
 threads always use the chat (Pretty) view.
 
-> **Status: not yet run against the real CLI.** This harness was built from Google's documents
-> (CLI 1.5.18, read on 2026-11-27) and tested against a fake CLI
+> **Status: no signed-in turn has run yet.** Install, sign-in screens, the sign-in check and a
+> signed-out thread were run against the real `agy` 1.5.18 (2026-11-27). Turns, tools, Stop, resume
+> and model switch were tested only against a fake CLI
 > (`packages/core/tests/fixtures/fake-agy.cjs`). Do the checks at the end of this section first.
 
-**Install:**
+### Install from the app
 
-```bash
-curl -fsSL https://antigravity.google/cli/install.sh | bash   # installs ~/.local/bin/agy
-```
+The setup wizard, the New Thread window and Settings, Agents show **Install Antigravity** when
+`agy` is missing. Only the owner can tap it: a thread key, a Chat key and a script with no
+credential are refused. Dispatch runs no remote script. It does this itself
+(`packages/core/src/setup/agy-install.ts`):
 
-**Sign in:** there is no login command. Run `agy` once in a terminal and complete the first-run
-screens. The CLI keeps the Google sign-in in the OS keyring. For an API key it needs
-`GEMINI_API_KEY` and `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`.
-Dispatch stores no Antigravity credential.
+1. Reads `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<platform>.json`.
+2. Downloads the one file, only from under `https://storage.googleapis.com/antigravity-public/antigravity-cli/`, with no redirect.
+3. Checks the SHA-512 from the manifest.
+4. On macOS, checks that Google signed the program (Apple team `EQHXZ8M8AV`).
+5. Puts it at `~/.dispatch/tools/bin/agy`. No shell profile changes.
+
+Linux has no signature check: the checksum and the fixed addresses are the checks there. A box with
+privilege separation refuses the install.
+
+For a person at a terminal, Google's own installer is
+`curl -fsSL https://antigravity.google/cli/install.sh | bash`. It installs `~/.local/bin/agy` and
+adds a `PATH` line to `.zshrc`, `.zprofile` and `.bashrc`.
+
+### Sign in from the app
+
+Tap **Sign in with Google**, open the link, allow access, and paste the code (or the address of the
+page you land on). Dispatch runs `agy acp --login` over pipes for this
+(`packages/core/src/auth/agy-login.ts`) and never reads a token. This covers a personal Google
+login. For Gemini Enterprise or an API key, set it up with `agy` itself.
 
 **Verify:**
 
@@ -244,6 +261,13 @@ agy models        # one line per model: slug and label
 ```
 
 Docs: <https://antigravity.google/docs/cli/headless/>
+
+### Not used yet: `agy acp`
+
+The program also has an Agent Client Protocol server (`agy acp`), which the public documents do
+not list. Its handshake reports session resume, image input, a system prompt, and sign-in methods.
+Grok and OpenCode already run on this protocol in Dispatch, so a later change can move Antigravity
+to it and get approval requests and a real Stop. It needs a signed-in session to confirm.
 
 ### What Dispatch runs
 
@@ -276,10 +300,9 @@ often. `agy models` is the real list.
 
 ### Checks before a release
 
-Run these on a machine where `agy` is installed and signed in:
+`agy --help` of 1.5.18 shows every flag that Dispatch passes. Run these on a signed-in machine:
 
-1. `agy --help` shows `--input-format`, `--output-format`, `--add-dir`, `--model`, `--conversation`
-   and `--dangerously-skip-permissions`.
+1. The sign-in from the app ends with "Signed in".
 2. A new thread answers. A second message in the same thread answers.
 3. The thread can call a Dispatch peer tool (`list_threads`). This proves two things the documents
    do not say: the MCP file in the `--add-dir` folder loads, and the MCP server inherits
@@ -287,6 +310,6 @@ Run these on a machine where `agy` is installed and signed in:
 4. The thread follows its system prompt (ask it for its own thread id).
 5. Stop during a turn, then send a message. The conversation continues.
 6. Restart the daemon, then send a message. The conversation continues.
-7. `agy models` while signed out says "authentication required" and opens no browser. The daemon
-   runs it to read the sign-in state.
+7. `agy models` signed in lists the models. Signed out it was checked: it says "Please sign in",
+   exits 1 and opens no browser.
 8. The token counts of the second turn are those of one turn, not of the whole thread.

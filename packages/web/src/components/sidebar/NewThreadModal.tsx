@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { DownloadSimple, SignIn, WarningCircle } from '@phosphor-icons/react';
+import { SignIn, WarningCircle } from '@phosphor-icons/react';
 import { Modal } from '../common/Modal';
 import { Spinner } from '../common/Spinner';
 import { SearchSelect } from '../common/SearchSelect';
@@ -12,11 +12,13 @@ import { timeAgo } from '../../lib/time';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { DEFAULT_AUTO_ARCHIVE_MS, fromDuration, toDuration, type DurationUnit } from '../../lib/autoArchive';
 import type { CcRecentSession, CodexRecentSession, HarnessSettingsResponse, ProviderName, ProviderStatus, Terminal } from '../../api/types';
-import { HARNESSES, INSTALL_COMMAND, LOGIN_COMMAND, defaultModeFor, type Harness as Harnesses } from '../../lib/harnesses';
+import { HARNESSES, LOGIN_COMMAND, IN_APP_SIGN_IN, defaultModeFor, type Harness as Harnesses } from '../../lib/harnesses';
 import type { AccountsView, AccountProvider } from '../../api/types';
 import { Select } from '../common/Select';
 import { useProjects } from '../../stores/projects';
 import { startCliSignIn } from '../../lib/cliSignIn';
+import { CliInstall } from '../setup/CliInstall';
+import { CliAppSignIn } from '../setup/CliAppSignIn';
 import { fontVar } from '../../lib/fontSize';
 import { can } from '../../lib/profile';
 import { hostCopy } from '../../lib/hostCopy';
@@ -158,8 +160,6 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const [keyDraft, setKeyDraft] = useState('');
   const [keySaving, setKeySaving] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
-  const [installing, setInstalling] = useState<ProviderName | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   // W3-G: "Run in a new worktree". The row shows only in a git repository; off by default.
   const [inRepo, setInRepo] = useState(false);
@@ -307,7 +307,6 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     // Every card selects, including one whose CLI is missing — selecting it is how you
     // reach its install prompt.
     setHarness(h.id);
-    setInstallError(null);
     setKeyError(null);
     setResumeOpen(false);
     // Model lists are harness-specific: reset to the harness's configured default.
@@ -333,20 +332,6 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
       onCreated(id, sessionId);
       onClose();
     } catch { setSigningIn(false); }
-  }
-
-  async function install(name: ProviderName) {
-    if (installing) return;
-    setInstalling(name);
-    setInstallError(null);
-    try {
-      const result = await api.installProvider(name);
-      setProviders((prev) => (prev ?? []).filter((p) => p.name !== name).concat(result.status));
-      if (!result.ok) setInstallError(result.output.trim().split('\n').slice(-2).join(' ') || 'Install failed.');
-    } catch (err) {
-      setInstallError(err instanceof Error ? err.message : 'Install failed.');
-    }
-    setInstalling(null);
   }
 
   useEffect(() => {
@@ -520,7 +505,19 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
         {/* The selected harness has no CLI: everything below the picker is replaced by the
             one action that matters. No point offering a model, a mode, or a Start button for
             something that cannot run. */}
-        {selectedAvailable && needsLogin ? (
+        {selectedAvailable && needsLogin && cli && IN_APP_SIGN_IN.includes(spec.provider!) ? (
+          <div style={gateCard}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <SignIn size={16} weight="bold" color="var(--color-status-yellow)" style={{ flex: 'none' }} />
+              <span style={{ fontSize: fontVar(13), fontWeight: 600, color: 'var(--color-text-primary)' }}>{spec.label} isn't signed in</span>
+            </div>
+            <div style={{ marginTop: 6, marginBottom: 10, fontSize: fontVar(12), lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
+              {currentStatus?.version ? `${spec.label} ${currentStatus.version} is installed. ` : ''}Sign in here. You need no terminal.
+            </div>
+            <CliAppSignIn provider={spec.provider!} label={spec.label}
+              onDone={() => { void api.recheckProviders(true).then(setProviders).catch(() => {}); }} />
+          </div>
+        ) : selectedAvailable && needsLogin ? (
           <div style={gateCard}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <SignIn size={16} weight="bold" color="var(--color-status-yellow)" style={{ flex: 'none' }} />
@@ -577,19 +574,12 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                 {spec.label} isn't installed
               </span>
             </div>
-            <div style={{ marginTop: 6, fontSize: fontVar(12), lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
+            <div style={{ marginTop: 6, marginBottom: 9, fontSize: fontVar(12), lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
               Dispatch can install it here, on the machine running the daemon. It takes a few
               minutes, and you can leave this open.
             </div>
-            <div style={gateCommand}>{INSTALL_COMMAND[spec.provider!]}</div>
-            {installError && (
-              <div style={{ marginTop: 9, fontSize: fontVar(11.5), lineHeight: 1.5, color: 'var(--color-status-red)' }}>{installError}</div>
-            )}
-            <button type="button" disabled={installing !== null} onClick={() => void install(spec.provider!)} style={gateButton(installing !== null)}>
-              {installing === spec.provider
-                ? (<><Spinner size={13} /> Installing {spec.label}…</>)
-                : (<><DownloadSimple size={15} weight="bold" /> Install {spec.label}</>)}
-            </button>
+            <CliInstall key={spec.provider} provider={spec.provider!} label={spec.label}
+              onStatus={(status) => setProviders((prev) => (prev ?? []).filter((p) => p.name !== status.name).concat(status))} />
           </div>
         ) : (
         <>

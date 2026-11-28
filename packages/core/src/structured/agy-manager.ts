@@ -46,6 +46,8 @@ interface AgyProcess {
   child: ChildProcessWithoutNullStreams;
   translator: AgyTranslator;
   stderr: string;
+  /** The CLI wrote its own error result: its exit adds no second error line. */
+  reported: boolean;
   /** Resolves when the child ended. */
   ended: Promise<void>;
 }
@@ -142,6 +144,7 @@ export class AgyStructuredSessionManager extends StructuredEmitter implements IS
       child,
       translator: new AgyTranslator(session.model, !!session.sessionId),
       stderr: '',
+      reported: false,
       ended: new Promise<void>((resolve) => { done = resolve; }),
     };
     session.proc = proc;
@@ -186,6 +189,7 @@ export class AgyStructuredSessionManager extends StructuredEmitter implements IS
         this.fire('session', session.terminalId, action.sessionId);
       } else {
         session.turnActive = false;
+        if (action.settle.kind === 'failed') proc.reported = true;
         session.lastTurnTexts = proc.translator.lastTurnTexts();
         // Without the skip flag the CLI refuses a tool and says so on stderr only.
         const notice = !this.autonomous(session) ? proc.stderr.trim() : '';
@@ -205,10 +209,10 @@ export class AgyStructuredSessionManager extends StructuredEmitter implements IS
       this.apply(session, proc, proc.translator.abort());
       const why = proc.stderr.trim() || `agy ended with code ${code}`;
       // A turn gets an error footer; a process that dies on its own at start gets a spawn error.
-      // Both are read for a signed-out login (auth/auth-failure.ts).
-      this.pushEvent(session, session.turnActive
-        ? { type: 'result', subtype: 'error', is_error: true, result: why }
-        : { type: 'system', subtype: 'spawn_error', message: why });
+      // Both are read for a signed-out login (auth/auth-failure.ts). Signed out, agy writes an
+      // error result first and then exits 1 (agy 1.5.18): that result is the one error line.
+      if (session.turnActive) this.pushEvent(session, { type: 'result', subtype: 'error', is_error: true, result: why });
+      else if (!proc.reported) this.pushEvent(session, { type: 'system', subtype: 'spawn_error', message: why });
       this.fire('failed', session.terminalId);
     }
     this.drop(session, code);

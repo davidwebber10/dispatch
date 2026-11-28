@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X, type Icon as PhosphorIcon } from '@phosphor-icons/react';
 import { api } from '../../api/client';
-import type { HarnessSettingsEntry, HarnessSettingsResponse, OpencodeCatalogEntry, OpencodeModel } from '../../api/types';
+import type { HarnessSettingsEntry, HarnessSettingsResponse, OpencodeCatalogEntry, OpencodeModel, ProviderStatus } from '../../api/types';
 import { HARNESSES, defaultModeFor, type Harness } from '../../lib/harnesses';
 import { DEFAULT_AUTO_ARCHIVE_MS, toDuration, fromDuration, type DurationUnit } from '../../lib/autoArchive';
 import {
@@ -19,6 +19,10 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { hostCopy } from '../../lib/hostCopy';
 import { Button, IconButton } from '../ui';
 import { fontVar } from '../../lib/fontSize';
+import { CliInstall } from '../setup/CliInstall';
+import { CliAppSignIn } from '../setup/CliAppSignIn';
+import { IN_APP_SIGN_IN } from '../../lib/harnesses';
+import { can } from '../../lib/profile';
 
 /**
  * Settings → Agents (formerly Harnesses), redesigned 2026-11-07 (docs/design/settings-layout.md):
@@ -74,6 +78,15 @@ function rowHint(h: Harness, s: HarnessSettingsEntry, data: HarnessSettingsRespo
 
 export function AgentsSection() {
   const nav = useSubPage('agents');
+  // Which CLIs are on the computer that runs Dispatch. Nothing to show when the daemon cannot say.
+  const [providers, setProviders] = useState<ProviderStatus[]>([]);
+  useEffect(() => {
+    let live = true;
+    Promise.resolve(api.recheckProviders?.()).then((p) => { if (live && Array.isArray(p)) setProviders(p); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  const statusOf = (h: Harness) => providers.find((p) => p.name === h.provider);
+  const updateStatus = (status: ProviderStatus) => setProviders((prev) => prev.map((p) => (p.name === status.name ? status : p)));
   const [data, setData] = useState<HarnessSettingsResponse | null>(null);
   const [err, setErr] = useState('');
   useEffect(() => {
@@ -94,7 +107,8 @@ export function AgentsSection() {
   if (open && data) {
     return (
       <div ref={nav.top}>
-        <HarnessPage h={open} data={data} err={err} put={put} setData={setData} setErr={setErr} onBack={nav.isMobile ? undefined : nav.close} />
+        <HarnessPage h={open} data={data} err={err} put={put} setData={setData} setErr={setErr} onBack={nav.isMobile ? undefined : nav.close}
+          status={statusOf(open)} onStatus={updateStatus} />
       </div>
     );
   }
@@ -110,10 +124,20 @@ export function AgentsSection() {
               const s = data.settings[h.type] ?? {};
               return (
                 <SettingsRow key={h.id} icon={markOf(h)} label={h.label} ariaLabel={h.label}
-                  hint={rowHint(h, s, data)} value={modelValue(h, s, data)} onClick={() => nav.open(h.id, h.label)} />
+                  hint={statusOf(h)?.installed === false ? <StatusMark tone="yellow">Not installed</StatusMark> : rowHint(h, s, data)}
+                  value={modelValue(h, s, data)} onClick={() => nav.open(h.id, h.label)} />
               );
             })}
         </SettingsGroup>
+        {can('setup') && agents.some((h) => statusOf(h)?.installed === false) && (
+          <SettingsGroup title="Not installed on this computer">
+            {agents.filter((h) => statusOf(h)?.installed === false).map((h) => (
+              <SettingsRow key={h.id} icon={markOf(h)} label={h.label}>
+                <CliInstall provider={h.provider!} label={h.label} onStatus={updateStatus} />
+              </SettingsRow>
+            ))}
+          </SettingsGroup>
+        )}
       </SettingsPage>
     </div>
   );
@@ -141,7 +165,8 @@ function ControlPlaneName() {
 }
 
 /** One harness's page: its defaults for new threads, then what only it has. */
-function HarnessPage({ h, data, err, put, setData, setErr, onBack }: {
+function HarnessPage({ h, data, err, put, setData, setErr, onBack, status, onStatus }: {
+  status: ProviderStatus | undefined; onStatus: (s: ProviderStatus) => void;
   h: Harness; data: HarnessSettingsResponse; err: string;
   put: (patch: Parameters<typeof api.putHarnessSettings>[0]) => Promise<void>;
   setData: (d: HarnessSettingsResponse) => void; setErr: (e: string) => void;
@@ -157,6 +182,8 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack }: {
       description="What a new thread of this harness starts with. You can change each one in the New Thread window."
       backLabel="Agents" onBack={onBack}>
       {err && <div role="alert" style={errText}>{err}</div>}
+
+      {can('setup') && status && <OnThisComputer h={h} status={status} onStatus={onStatus} />}
 
       <SettingsGroup title="New threads">
         <SettingsRow label="Default model">
@@ -216,6 +243,26 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack }: {
         </>
       )}
     </SettingsSubPage>
+  );
+}
+
+/** The CLI on the computer that runs Dispatch: install it, and sign in where Dispatch can drive that. */
+function OnThisComputer({ h, status, onStatus }: { h: Harness; status: ProviderStatus; onStatus: (s: ProviderStatus) => void }) {
+  const provider = h.provider!;
+  const words = !status.installed ? 'Not installed' : [
+    status.version ? `Version ${status.version}` : 'Installed',
+    status.signedIn === true ? 'signed in' : status.signedIn === false ? 'signed out' : null,
+  ].filter(Boolean).join(', ');
+  const recheck = () => { void api.recheckProviders(true).then((all) => { const s = all.find((p) => p.name === provider); if (s) onStatus(s); }).catch(() => {}); };
+  return (
+    <SettingsGroup title="On this computer">
+      <SettingsRow label={h.label} hint={words}>
+        {!status.installed && <CliInstall provider={provider} label={h.label} onStatus={onStatus} />}
+        {status.installed && status.signedIn !== true && IN_APP_SIGN_IN.includes(provider) && (
+          <CliAppSignIn provider={provider} label={h.label} onDone={recheck} />
+        )}
+      </SettingsRow>
+    </SettingsGroup>
   );
 }
 

@@ -2,6 +2,7 @@
 // resolves to a type here that is missing the EventEmitter surface (`.on`).
 import { spawn, type ChildProcess } from 'child_process';
 import { PROVIDER_NAMES, detectProvider, type ProviderName, type ProviderStatus } from './detect.js';
+import { installAgy, type InstallStep } from './agy-install.js';
 
 /**
  * The install command for each agent CLI, taken from that vendor's own documented
@@ -16,6 +17,7 @@ export const INSTALL_COMMANDS: Record<ProviderName, string> = {
   codex: 'npm install -g --prefix "$HOME/.dispatch/tools" @openai/codex',
   grok: 'curl -fsSL https://x.ai/cli/install.sh | bash',
   opencode: 'npm install -g --prefix "$HOME/.dispatch/tools" opencode-ai',
+  // The vendor's one-liner, for a person at a terminal. Dispatch does NOT run it: see setup/agy-install.ts.
   agy: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
 };
 
@@ -99,22 +101,62 @@ const defaultRun: ShellRunner = (command) =>
     });
   });
 
+/** What an install is doing now, so a screen can show it (and show it again after a reload). */
+export interface InstallProgress {
+  state: 'idle' | 'installing' | 'installed' | 'failed';
+  step: string | null;
+  percent: number | null;
+  version: string | null;
+  error: string | null;
+}
+
+const IDLE: InstallProgress = { state: 'idle', step: null, percent: null, version: null, error: null };
+const progress = new Map<ProviderName, InstallProgress>();
+const running = new Map<ProviderName, Promise<InstallResult>>();
+
+export function installProgress(name: ProviderName): InstallProgress {
+  return progress.get(name) ?? IDLE;
+}
+
+/** Test seam. */
+export function _resetInstallProgress(): void {
+  progress.clear();
+  running.clear();
+}
+
+/** An install that Dispatch does itself, in place of a shell command. */
+export type NativeInstaller = (onStep: (s: InstallStep) => void) => Promise<{ ok: boolean; output: string }>;
+const NATIVE: Partial<Record<ProviderName, NativeInstaller>> = { agy: (onStep) => installAgy(onStep) };
+
 /**
- * Install one agent CLI, then re-detect it.
+ * Install one agent CLI, then re-detect it. A second call while one runs joins it.
  *
  * `ok` reflects what is ON DISK afterwards, not merely the installer's exit code: an
  * installer can exit 0 having put the binary somewhere the daemon cannot see, and the
  * honest answer there is "not installed". The re-detection is the source of truth.
  */
-export async function installProvider(name: ProviderName, run: ShellRunner = defaultRun): Promise<InstallResult> {
-  const { ok: exitedClean, output } = await run(INSTALL_COMMANDS[name]);
-  // fresh: this just changed what is on disk, so a cached signed-in verdict from before
-  // the install would be reporting a world that no longer exists.
-  const status = await detectProvider(name, { fresh: true });
-  return {
-    ok: exitedClean && status.installed,
-    output: tail(output),
-    status,
-    loginCommand: LOGIN_COMMANDS[name],
-  };
+export function installProvider(name: ProviderName, run: ShellRunner = defaultRun, native: NativeInstaller | undefined = NATIVE[name]): Promise<InstallResult> {
+  const already = running.get(name);
+  if (already) return already;
+  const set = (patch: Partial<InstallProgress>) => progress.set(name, { ...installProgress(name), ...patch });
+  progress.set(name, { ...IDLE, state: 'installing', step: 'Starting' });
+  const job = (async (): Promise<InstallResult> => {
+    const { ok: exitedClean, output } = native
+      ? await native((s) => set({ step: s.step, percent: s.percent }))
+      : (set({ step: 'Running the installer' }), await run(INSTALL_COMMANDS[name]));
+    // fresh: this just changed what is on disk, so a cached signed-in verdict from before
+    // the install would be reporting a world that no longer exists.
+    set({ step: 'Checking the install', percent: null });
+    const status = await detectProvider(name, { fresh: true });
+    const ok = exitedClean && status.installed;
+    set(ok
+      ? { state: 'installed', step: null, version: status.version ?? null }
+      : { state: 'failed', step: null, error: tail(output) || 'The installer finished, but the program was not found.' });
+    return { ok, output: tail(output), status, loginCommand: LOGIN_COMMANDS[name] };
+  })().catch((err: unknown) => {
+    set({ state: 'failed', step: null, percent: null, error: err instanceof Error ? err.message : String(err) });
+    throw err;
+  }).finally(() => running.delete(name));
+  running.set(name, job);
+  return job;
 }

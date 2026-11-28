@@ -17,7 +17,7 @@ export type AuthProvider = 'claude' | 'codex' | 'grok' | 'opencode' | 'antigravi
 const RULES: Array<[RegExp, string]> = [
   [/token (?:has )?expired|session expired|could not be refreshed|refresh[_ ]token[_ ](?:expired|reused|invalidated|was already used)/i, 'The login expired'],
   [/invalid api key/i, 'The login is not valid'],
-  [/not logged in|not signed in|authentication required|authentication_required|auth_required|login required|no api key found|providerautherror|no credentials/i, 'Not signed in'],
+  [/not logged in|not signed in|authentication required|authentication_required|authentication failed or timed out|auth_required|login required|no api key found|providerautherror|no credentials/i, 'Not signed in'],
   [/authentication_error|failed to authenticate|\b401\b[^\n]{0,40}unauthori[sz]ed|\bunauthori[sz]ed\b|status 401|api error: 401|token has been invalidated/i, 'The login was refused'],
   [/please run \/login|run `?(?:claude|codex|grok|opencode)(?: auth)? login/i, 'Not signed in'],
 ];

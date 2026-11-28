@@ -351,6 +351,11 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/setup/tailscale': managed,
   'POST /api/setup/complete': allow(),
   'POST /api/setup/install/:provider': refuse('setup.install'), // runs an installer on the machine
+  'GET /api/setup/install/:provider': refuse('setup.install'),
+  'GET /api/setup/signin/:provider': refuse('setup.signin'), // the answer holds a sign-in link
+  'POST /api/setup/signin/:provider': refuse('setup.signin'),
+  'POST /api/setup/signin/:provider/code': refuse('setup.signin'),
+  'DELETE /api/setup/signin/:provider': refuse('setup.signin'),
   'GET /api/integrations': allow(), // every header and env value is masked
   'POST /api/integrations': refuse('integration.create', NO_INTEGRATIONS),
   'PATCH /api/integrations/:id': refuse('integration.update', NO_INTEGRATIONS),
