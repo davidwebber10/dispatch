@@ -64,6 +64,19 @@ beforeEach(() => {
 });
 
 describe('EndlessColumn', () => {
+  it('shows Chat\'s sign-in pill above the messages while an account is signed out for Chat, and none otherwise', () => {
+    const { container, unmount } = render(<EndlessColumn />);
+    expect(screen.queryByTestId('chat-signin-pill')).toBeNull();
+    unmount();
+    useEndless.setState({ signedOut: [{ provider: 'claude', accountId: 'cli', signedOut: true, at: 1, reason: 'The login expired', chat: true, threads: [] }] });
+    const second = render(<EndlessColumn />);
+    const pill = screen.getByTestId('chat-signin-pill');
+    const viewport = second.container.querySelector('[data-chat-viewport]')!;
+    expect(pill.compareDocumentPosition(viewport) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container).toBeDefined();
+    useEndless.setState({ signedOut: [] });
+  });
+
   it('folds a tool call and its result into one row and marks a zoom as recalled', () => {
     const { container } = render(<EndlessColumn />);
     // One row per message, a result folded into its call: the user turn, Bash, the recall, the reply.

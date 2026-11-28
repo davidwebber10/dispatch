@@ -503,7 +503,18 @@ export interface ChatSettings {
   /** Why fast mode is not available (only when `fastAvailable` is false). */
   fastReason?: string;
 }
-export interface EndlessState { turn: { status: EndlessTurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number } }
+export interface EndlessState { turn: { status: EndlessTurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number }; signedOut?: EndlessSignedOutEntry[] }
+/** An account signed out for Chat: its own turn failed on it, or threads that Chat started stopped (core endless/signed-out.ts). */
+export interface EndlessSignedOutEntry {
+  provider: 'claude' | 'codex';
+  accountId: string;
+  /** False after a sign-in: the pill then offers to restart the stopped threads. */
+  signedOut: boolean;
+  at: number;
+  reason: string;
+  chat: boolean;
+  threads: { id: string; label: string; sessionId: string }[];
+}
 export interface EndlessSearchHit { i: number; kind: EndlessKind; project: string | null; projectName: string | null; createdAt: number; snippet: string }
 export interface EndlessViewLine { name: string; l: number; i: number; text: string | null }
 export interface EndlessView { lines: EndlessViewLine[]; bytes: number; rendered: string }
