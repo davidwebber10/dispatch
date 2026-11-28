@@ -46,7 +46,7 @@ import { resumeAdvice as readResumeAdvice, type ResumeAdvice } from './cc-sessio
 import { DeliveryOutbox, type DeliverResult, type OutboxKind } from '../delivery/outbox.js';
 import { isAgentType, type AgentType } from '../providers/agent-types.js';
 import { findLiveCoordinator } from '../auth/key-scope.js';
-import { DEFAULT_AUTO_ARCHIVE_MS } from './auto-archive.js';
+import { DEFAULT_AUTO_ARCHIVE_MS, withChatThreadAutoArchive } from './auto-archive.js';
 import { ThreadConfigStore, pickClientSettable } from './thread-config.js';
 import { agentMkdir } from '../privsep/agent-fs.js';
 
@@ -521,7 +521,7 @@ export class SessionService {
       skipPermissions,
       workingDir: resolvedDir,
       externalId,
-      config: withRootSpawnDepth(config),
+      config: withRootSpawnDepth(withChatThreadAutoArchive(config)),
     });
 
     try {
@@ -560,7 +560,7 @@ export class SessionService {
       label: displayLabel,
       labelSource,
       workingDir: session.working_dir,
-      config: withRootSpawnDepth({ ...(config ?? {}), queued: true, queuedTask: task }),
+      config: withRootSpawnDepth({ ...(withChatThreadAutoArchive(config) ?? {}), queued: true, queuedTask: task }),
     });
     this.setTerminalStatus(terminalId, 'queued');
 
