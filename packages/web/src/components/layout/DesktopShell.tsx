@@ -32,7 +32,7 @@ import { useSettings } from '../../stores/settings';
 import { useGroups } from '../panes/store';
 import { useUI } from '../../stores/ui';
 import { can, pluginViewAllowed } from '../../lib/profile';
-import { AllAutomationsView } from '../agents/AllAutomationsView';
+import { AllAutomationsView } from '../agents/LazyAllAutomationsView';
 import { usesOsLook } from '../../lib/hostContext';
 import { useActiveTheme } from '../../themes/apply';
 import { useNavigation } from '../../stores/navigation';

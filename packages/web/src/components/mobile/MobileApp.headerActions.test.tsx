@@ -114,6 +114,7 @@ describe('the phone Automations view (2026-11-28)', () => {
     const switcher = screen.getByRole('tablist', { name: 'Projects view' });
     expect(within(switcher).getAllByRole('tab').map((x) => x.textContent)).toEqual(['Projects', 'Threads', 'Automations']);
     fireEvent.click(within(switcher).getByRole('tab', { name: 'Automations' }));
+    await within(header()).findByRole('button', { name: 'New automation' }); // the list loads on first show
     const { b2, add } = headerRow('Search automations', /^Filters/, 'New automation');
     expect([b2.style.height, add.style.width, add.style.height]).toEqual(['36px', '36px', '36px']);
     expect(screen.getAllByRole('button', { name: /^Filters/ })).toHaveLength(1);
@@ -125,7 +126,7 @@ describe('the phone Automations view (2026-11-28)', () => {
   it('+ opens the new-automation dialog with a project picker', async () => {
     useProjectsView.setState({ view: 'automations' });
     render(<MobileApp />);
-    fireEvent.click(within(header()).getByRole('button', { name: 'New automation' }));
+    fireEvent.click(await within(header()).findByRole('button', { name: 'New automation' }));
     expect(await screen.findByRole('combobox', { name: 'Project' }).catch(() => screen.findByLabelText('Project'))).toBeInTheDocument();
   });
 });

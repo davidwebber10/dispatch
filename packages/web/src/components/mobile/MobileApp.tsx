@@ -25,7 +25,7 @@ import { useShownStatus } from '../../stores/connection';
 import { useThreadStatus } from '../../stores/threadStatus';
 import { ProjectCard } from '../sidebar/ProjectCard';
 import { SortMenu } from '../sidebar/SortMenu';
-import { AllAutomationsView } from '../agents/AllAutomationsView';
+import { AllAutomationsView } from '../agents/LazyAllAutomationsView';
 import { AllThreadsView } from './AllThreadsView';
 import { PHONE_HEADER_BTN, PHONE_HEADER_ICON_SIZE, PhoneHeaderPlus } from './PhoneHeaderButtons';
 import { PROJECTS_VIEWS, shownProjectsViews, useProjectsView, useShownProjectsView } from '../../stores/projectsView';

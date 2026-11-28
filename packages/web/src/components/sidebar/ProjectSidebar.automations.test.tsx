@@ -31,7 +31,7 @@ it('the switch has Projects, Threads and Automations; Automations lists every pr
   expect(useProjectsView.getState().view).toBe('automations');
   expect(tabs[2]).toHaveAttribute('aria-selected', 'true');
   const row = await screen.findByTestId('sidebar-search-row');
-  expect(within(row).getByPlaceholderText('Search automations')).toBeInTheDocument();
+  expect(within(row).getByPlaceholderText('Search')).toBeInTheDocument();
   const filters = within(row).getByRole('button', { name: 'Filters' });
   expect(filters.textContent).toBe('');   // the icon alone, as on Threads
   expect(within(row).getByRole('button', { name: 'New automation' })).toBeInTheDocument();

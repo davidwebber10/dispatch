@@ -251,8 +251,9 @@ export function AllAutomationsView({ onOpenAgent, query: queryProp, onQueryChang
     <div data-testid="automations-summary" style={{ flex: 1, minWidth: 0, font: `600 ${fontVar(11.5)} var(--font-mono)`, letterSpacing: '0.6px', color: 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary.toUpperCase()}</div>
   );
   const desktop = !isMobile;
+  // The desktop panel is narrow: "Search automations" did not fit beside Filters and +.
   const filterBar = desktop ? (
-    <FilterBar variant="popover" size="md" iconOnly facets={filterFacets} doneLabel={doneLabel} onClear={clearAll} query={query} onQueryChange={setQuery} placeholder="Search automations" rowTestId="sidebar-search-row" trailing={plus}
+    <FilterBar variant="popover" size="md" iconOnly facets={filterFacets} doneLabel={doneLabel} onClear={clearAll} query={query} onQueryChange={setQuery} placeholder="Search" rowTestId="sidebar-search-row" trailing={plus}
       leading={setQuery ? undefined : summaryEl}
       style={{ padding: '8px 8px 10px', gap: 8, background: 'color-mix(in srgb, var(--color-pane) 62%, transparent)', backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)', borderBottom: '1px solid color-mix(in srgb, var(--color-text-emphasis) 6%, transparent)' }} />
   ) : (

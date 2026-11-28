@@ -11,7 +11,7 @@ import { useStableOrder } from '../../hooks/useStableOrder';
 import { revealIn } from '../../lib/reveal';
 import { shownProjectsViews, useProjectsView, useShownProjectsView } from '../../stores/projectsView';
 import { AllThreadsView } from '../mobile/AllThreadsView';
-import { AllAutomationsView } from '../agents/AllAutomationsView';
+import { AllAutomationsView } from '../agents/LazyAllAutomationsView';
 import { useAgentUI } from '../../stores/agentUI';
 import { fontVar } from '../../lib/fontSize';
 
