@@ -339,6 +339,13 @@ export interface AgentOverviewAgent {
   runCount: number;
   lastRunAt: string | null;
   running: boolean;
+  // 2026-11-28, for the Automations list's filters. Absent from a daemon before it.
+  scheduleKind?: ScheduleKind;
+  recurrenceRule?: string | null;
+  consecutiveFailures?: number;
+  createdAt?: string;
+  lastRunStatus?: AgentRunStatus | null;
+  lastRunModel?: string | null;
 }
 export interface AgentOverviewProject {
   projectId: string;
