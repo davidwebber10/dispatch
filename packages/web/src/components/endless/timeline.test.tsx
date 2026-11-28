@@ -41,6 +41,26 @@ const draw = (messages: EndlessMessage[], focus: number | null = null) => render
 );
 const anchor = (key: number) => document.querySelector(`[data-message-id="m${key}"]`);
 
+describe('ChatTimeline voice mark', () => {
+  it('a user message sent by voice has the mark, a typed one has none', () => {
+    draw([m(0, 'user', 'spoken words', { ref: 'voice' }), m(1, 'unii', 'reply'), m(2, 'user', 'typed words')]);
+    const marks = screen.getAllByRole('img', { name: 'Sent by voice' });
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toHaveAttribute('title', 'Sent by voice');
+    expect(document.querySelector('[data-endless-i="0"]')).toContainElement(marks[0]);
+    expect(document.querySelector('[data-endless-i="2"]')?.querySelector('[data-testid="voice-mark"]')).toBeNull();
+  });
+  it('the mark shares a line with the project label', () => {
+    draw([m(0, 'user', 'spoken words', { ref: 'voice', project: 'p1', projectName: 'Studio' })]);
+    const mark = screen.getByRole('img', { name: 'Sent by voice' });
+    expect(mark.parentElement).toContainElement(screen.getByText('Studio'));
+  });
+  it('a ref on another kind of row is not a voice mark', () => {
+    draw([m(0, 'unii', 'reply', { ref: 'voice' }), m(1, 'user', 'typed', { ref: 'thread-1' })]);
+    expect(screen.queryByRole('img', { name: 'Sent by voice' })).toBeNull();
+  });
+});
+
 describe('ChatTimeline scroll ids (search jumps, MemorySearch)', () => {
   it('every message has its m<i> id, also inside a grouped turn; a folded result has none of its own', () => {
     draw([m(0, 'user', 'hi'), m(1, 'unii', 'one'), m(2, 'tool', 'Bash {"command":"ls"}'), m(3, 'echo', 'out'), m(4, 'unii', 'two')]);

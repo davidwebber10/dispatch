@@ -2,7 +2,7 @@
 // thread view's renderTimeline (endless/timeline.tsx wires these in as its hooks).
 import { createContext, useContext, useId, useMemo, useState, type CSSProperties } from 'react';
 import { useMessageScroller } from '@shadcn/react/message-scroller';
-import { CaretRight, ClockCounterClockwise, Briefcase, Notebook, FileText } from '@phosphor-icons/react';
+import { CaretRight, ClockCounterClockwise, Briefcase, Notebook, FileText, Waveform } from '@phosphor-icons/react';
 import { UserBubble } from '../tabs/chat/ChatView';
 import { InsightText } from '../InsightText';
 import { ChatImage } from '../ChatImage';
@@ -169,6 +169,19 @@ export function FileChip({ name, href }: { name: string; href?: string }) {
 /** The project a user message was sent to, above its bubble. */
 export function ProjectLabel({ name }: { name: string }) {
   return <span style={{ alignSelf: 'flex-end', font: `500 ${fontVar(10)} var(--font-mono)`, letterSpacing: '0.06em', color: 'var(--color-text-tertiary)' }}>{name}</span>;
+}
+
+/** The mark of a user message that came from voice mode (its `ref` is "voice" on the wire). */
+export const isVoiceMessage = (m: { kind: string; ref: string | null } | null | undefined): boolean => m?.kind === 'user' && m.ref === 'voice';
+
+/** A small mark above the bubble of a message the user spoke, beside the project label when there is one. */
+export function VoiceMark() {
+  return (
+    <span role="img" aria-label="Sent by voice" title="Sent by voice" data-testid="voice-mark"
+      style={{ alignSelf: 'flex-end', display: 'inline-flex', alignItems: 'center', color: 'var(--color-text-tertiary)' }}>
+      <Waveform size={12} />
+    </span>
+  );
 }
 
 /** A sent message the daemon has not logged yet, drawn like a logged one. */

@@ -93,6 +93,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** The one request helper, for a view that loads on demand and keeps its own calls (voice mode: api/voice.ts). */
+export { req as apiRequest };
+
 const body = (data: unknown) => JSON.stringify(data);
 
 /** A flag of the daemon's stall watchdog: a working thread that sent no output since `stalledSince` (epoch ms). */

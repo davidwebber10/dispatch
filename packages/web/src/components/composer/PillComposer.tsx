@@ -39,6 +39,8 @@ export interface PillComposerProps {
   menuExtra?: (close: () => void) => ReactNode;
   /** A control right of the + (the CLI composer's keyboard button, 2026-11-07). */
   afterPlus?: ReactNode;
+  /** A key left of the mic, in the mic's own shape (Chat's Talk key). Not shown while a dictation runs. */
+  beforeMic?: ReactNode;
   /** Which composer this is, for plugin composer actions (docs/superpowers/specs/2026-11-07-plugins-design.md). */
   pluginContext?: { surface: ComposerCtx['surface']; terminalId?: string; sessionId?: string };
   dictation: Dictation;
@@ -82,7 +84,7 @@ const MAX_FRACTION = 0.5;
 const FLASH_RING = '0 0 0 3px color-mix(in srgb, var(--color-accent) 45%, transparent)';
 
 export function PillComposer({
-  value, onChange, onSend, canSend, stopMode = false, onStop, placeholder, onAddFile, menuExtra, afterPlus, pluginContext,
+  value, onChange, onSend, canSend, stopMode = false, onStop, placeholder, onAddFile, menuExtra, afterPlus, beforeMic, pluginContext,
   dictation, sttConfigured, textareaRef, textareaProps, dragActive = false, mobile = false, sendLabel = 'Send',
   maxLines, maxHeight, onTallChange, handle, floating, slash, look, focusSignal = 0,
 }: PillComposerProps) {
@@ -254,6 +256,16 @@ export function PillComposer({
     ? `linear-gradient(to right, ${actionsFade.left ? 'transparent, currentColor 28px' : 'currentColor'}, ${actionsFade.right ? 'currentColor calc(100% - 28px), transparent' : 'currentColor'})`
     : undefined;
 
+  const mic = (
+    <button type="button" aria-label="Dictate"
+      title={sttConfigured ? 'Dictate' : 'Dictation: set up in Settings → Dictation'}
+      onMouseDown={(e) => e.preventDefault() /* keep the keyboard up */}
+      onClick={() => { if (sttConfigured) void dictation.start(); else setMicHint((v) => !v); }}
+      style={{ ...circle, gridArea: 'mic', background: 'transparent', color: sttConfigured ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)', cursor: 'pointer', opacity: sttConfigured ? 1 : 0.5 }}>
+      <Microphone size={mobile ? 21 : ask ? 16 : 18} />
+    </button>
+  );
+
   return (
     <>
     {/* The one slot this slice mounts: a form or a note above the composer (a template picker). */}
@@ -355,15 +367,8 @@ export function PillComposer({
         <FullComposer value={value} onChange={onChange} onSend={onSend} canSend={canSend} onClose={() => setFull(false)}
           placeholder={placeholder} sendLabel={sendLabel} textareaProps={{ autoCapitalize: textareaProps?.autoCapitalize, autoCorrect: textareaProps?.autoCorrect, spellCheck: textareaProps?.spellCheck }} />
       )}
-      {!recording && (
-        <button type="button" aria-label="Dictate"
-          title={sttConfigured ? 'Dictate' : 'Dictation: set up in Settings → Dictation'}
-          onMouseDown={(e) => e.preventDefault() /* keep the keyboard up */}
-          onClick={() => { if (sttConfigured) void dictation.start(); else setMicHint((v) => !v); }}
-          style={{ ...circle, gridArea: 'mic', background: 'transparent', color: sttConfigured ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)', cursor: 'pointer', opacity: sttConfigured ? 1 : 0.5 }}>
-          <Microphone size={mobile ? 21 : ask ? 16 : 18} />
-        </button>
-      )}
+      {/* A host key shares the mic's place. With none, the mic is the grid item itself, as before. */}
+      {!recording && (beforeMic ? <div style={{ gridArea: 'mic', display: 'flex', gap: 4 }}>{beforeMic}{mic}</div> : mic)}
       {stopMode ? (
         <button type="button" aria-label="Stop" title="Stop" onClick={onStop}
           style={{ ...circle, gridArea: 'send', background: 'var(--color-text-primary)', color: 'var(--color-base)', cursor: 'pointer' }}>

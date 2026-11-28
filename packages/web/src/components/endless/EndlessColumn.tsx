@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type UIEvent } from 'react';
 import { MessageScroller, useMessageScroller } from '@shadcn/react/message-scroller';
-import { Rows, X } from '@phosphor-icons/react';
+import { Rows, Waveform, X } from '@phosphor-icons/react';
 import { useEndless } from '../../stores/endless';
 import { useProjects } from '../../stores/projects';
 import { useDraft, appendToDraft } from '../../hooks/useDraft';
@@ -25,6 +25,8 @@ import { modelOptionsFor } from '../../lib/modelName';
 import { ChatModelSwitcher } from './ChatModelSwitcher';
 import { useChatSettings } from './useChatSettings';
 import { useDictation } from '../../hooks/useDictation';
+import { useVoiceSession } from '../../hooks/useVoiceSession';
+import { VoiceBar, VoiceNotice } from './VoiceBar';
 import { useSettings } from '../../stores/settings';
 import type { EndlessImage, EndlessFile } from '../../api/types';
 import { hostCopy } from '../../lib/hostCopy';
@@ -196,6 +198,9 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
     const cur = textRef.current;
     setText(cur.trim() ? `${cur.replace(/\s+$/, '')} ${spoken}` : spoken);
   });
+  // Voice mode: the Talk key beside the mic starts a live voice session, and the voice bar then takes
+  // the composer's place until the session ends. Chat only: no other composer has the key.
+  const voice = useVoiceSession();
   const taRef = useRef<HTMLTextAreaElement>(null);
   const [dragActive, setDragActive] = useState(false); // drives the drop-target cue
   const [images, setImages] = useState<EndlessImage[]>([]);
@@ -418,6 +423,9 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
         {attachNotice && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)', wordBreak: 'break-word' }}>{attachNotice}</div>}
         {/* The shared composer (composer/PillComposer.tsx). The + holds Project and Add file. */}
         <input ref={fileRef} type="file" accept={CHAT_ACCEPT} multiple hidden onChange={(e) => void onFiles(e)} />
+        <VoiceNotice voice={voice} />
+        {/* Voice mode: the bar is here in place of the composer. It keeps a Stop for a running turn. */}
+        {voice.live ? <VoiceBar voice={voice} mobile={mobile} turnBusy={busy} onStopTurn={stop} /> : (
         <PillComposer
             pluginContext={{ surface: 'chat' }}
           value={text}
@@ -432,10 +440,20 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
           slash={slash.overlay}
           dictation={dictation}
           sttConfigured={sttConfigured}
+          // The Talk key, in the mic's own shape (PillComposer's key: 42px on a phone, 32px on a desktop).
+          // PillComposer hides it with the mic while a dictation runs, so the two never run together.
+          // padding 0: the global button padding would squeeze the icon of a fixed-width key.
+          beforeMic={(
+            <button type="button" aria-label="Talk" title="Talk: start voice mode" onClick={() => void voice.start(project)}
+              style={{ flex: 'none', width: mobile ? 42 : 32, height: mobile ? 42 : 32, padding: 0, borderRadius: '50%', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>
+              <Waveform size={mobile ? 21 : 18} />
+            </button>
+          )}
           textareaRef={taRef}
           textareaProps={{ 'aria-label': 'Message', onPaste, onKeyDown: slash.onKeyDown }}
           mobile={mobile}
         />
+        )}
         {/* The model and effort card of all of Chat. It draws nothing until the header or the "/" menu asks. */}
         {chat.settings && <ChatModelSwitcher settings={chat.settings} apply={applyChat} reload={chat.reload} />}
       </div>
