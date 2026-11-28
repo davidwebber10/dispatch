@@ -33,7 +33,7 @@ export const MAX_BRIEF = 4000;
 const words = (s: string): string[] => s.toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean);
 
 const YES = /^(?:yes|yeah|yep|yup|sure|ok|okay|correct|right|confirm|confirmed|affirmative|absolutely|definitely|please do|go ahead|go for it|do it|send it|send that|start it|start|go|that's right|that is right|sounds good|let's do it|let's go)\b/;
-const YES_ANY = /\b(?:yes|yeah|yep|yup|go ahead|do it|send it|start it|confirm|correct|sounds good|let's do it|let's go)\b/;
+const YES_ANY = /\b(?:yes|yeah|yep|yup|go ahead|do it|send it|start it|confirm|correct|sounds good|sounds right|let's do it|let's go)\b/;
 const NO = /\b(?:no|nope|nah|cancel|don't|dont|do not|stop|wait|never mind|nevermind|not yet|hold on|negative|scrap that|forget it)\b/;
 const STOP = /\b(?:stop|cancel|halt|abort|kill|enough|quit)\b/;
 
@@ -46,12 +46,22 @@ export function isNo(text: string): boolean {
   return t.split(' ').length <= 5 && NO.test(t);
 }
 
-/** A short utterance that agrees and nothing more. A long one that starts with yes carries new words: it is not a plain yes. */
+/** Words that agree and add nothing: an utterance made only of these brings no new task. */
+const AGREE_WORDS = new Set(("yes yeah yep yup ok okay sure correct right confirm confirmed absolutely definitely please do go ahead for it send start that that's this is the plan "
+  + "sounds looks good great fine perfect let's lets and then now thanks thank you so just with all of").split(' '));
+
+/**
+ * An utterance that agrees and nothing more. A short one ("yes", "go ahead"), or a longer one whose
+ * every word is a word of agreement ("that plan sounds right, go ahead and start it"). One that
+ * carries any other word ("yes, and also delete the database") is not a plain yes: it changes the plan.
+ */
 export function isYes(text: string): boolean {
   const t = norm(text);
-  if (!t || isNo(text)) return false;
-  if (t.split(' ').length > 6 || NO.test(t)) return false;
-  return YES.test(t) || YES_ANY.test(t);
+  if (!t || isNo(text) || NO.test(t)) return false;
+  const w = t.split(' ');
+  if (!(YES.test(t) || YES_ANY.test(t))) return false;
+  if (w.length <= 6) return true;
+  return w.length <= 14 && w.every((x) => AGREE_WORDS.has(x));
 }
 
 /** The owner asked to stop something: one of the newest utterances has a stop word. */

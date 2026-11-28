@@ -5,7 +5,7 @@ const u = (at: number, text: string): Utterance => ({ at, text });
 const BRIEF = 'Goal: fix the flaky login test in the dispatch project. Scope: the test only. Do not change the auth module.';
 
 describe('isYes / isNo / saidStop', () => {
-  it.each(['yes', 'Yes.', 'yeah', 'yep', 'yes please', 'go ahead', 'do it', 'start it', 'OK', 'okay, go ahead', 'sure', 'correct', "that's right", 'sounds good', "let's do it", 'Yes, go ahead.'])('"%s" is a yes', (t) => {
+  it.each(['yes', 'Yes.', 'yeah', 'yep', 'yes please', 'go ahead', 'do it', 'start it', 'OK', 'okay, go ahead', 'sure', 'correct', "that's right", 'sounds good', "let's do it", 'Yes, go ahead.', 'That plan sounds right. Go ahead and start it.', 'Yes, that is the plan, go ahead and start it please.'])('"%s" is a yes', (t) => {
     expect(isYes(t)).toBe(true);
     expect(isNo(t)).toBe(false);
   });
@@ -13,7 +13,7 @@ describe('isYes / isNo / saidStop', () => {
     expect(isNo(t)).toBe(true);
     expect(isYes(t)).toBe(false);
   });
-  it.each(['', 'what time is it', 'yesterday was fine', 'the okapi is an animal', 'maybe', 'yes and also delete the whole database and push to production right now'])('"%s" is not a plain yes', (t) => {
+  it.each(['', 'what time is it', 'yesterday was fine', 'the okapi is an animal', 'maybe', 'yes and also delete the whole database and push to production right now', 'That plan sounds right, go ahead, and also delete the release branches.', 'Yes go ahead and start it but only in the web package please ok', 'sounds right'.repeat(1) + ' but wait'])('"%s" is not a plain yes', (t) => {
     expect(isYes(t)).toBe(false);
   });
   it('saidStop reads only the newest words of the owner', () => {

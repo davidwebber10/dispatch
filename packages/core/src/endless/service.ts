@@ -281,14 +281,26 @@ export class EndlessService {
 
   /** A search in the Chat log for the voice `search_memory` tool: what the owner said, what Chat replied, what threads reported. Never a tool row. */
   voiceSearch(query: string, limit = 5): { kind: 'owner' | 'chat' | 'report'; text: string; at: number }[] {
-    const out: { kind: 'owner' | 'chat' | 'report'; text: string; at: number }[] = [];
-    for (const h of this.store.search(query, { limit: 40 })) {
-      const kind = h.kind === 'user' ? 'owner' : h.kind === 'unii' ? 'chat' : h.kind === 'work' ? 'report' : null;
-      if (!kind) continue;
-      out.push({ kind, text: redactKeys(h.snippet.split(SNIPPET_OPEN).join('').split(SNIPPET_CLOSE).join('')), at: h.createdAt });
-      if (out.length >= limit) break;
+    const spoken = (kind: string) => (kind === 'user' ? 'owner' : kind === 'unii' ? 'chat' : kind === 'work' ? 'report' : null);
+    let hits = this.store.search(query, { limit: 40 }).filter((h) => spoken(h.kind));
+    if (!hits.length) {
+      // A spoken question has more words than a row has ("what did we decide about the inbox default"): no row holds
+      // them all. Then the rows that hold the most of its longer words win, the newest first.
+      const words = [...new Set(query.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4))].slice(0, 8);
+      const score = new Map<number, { n: number; h: (typeof hits)[number] }>();
+      for (const w of words) {
+        for (const h of this.store.search(w, { limit: 40 })) {
+          if (!spoken(h.kind)) continue;
+          const e = score.get(h.i);
+          if (e) e.n += 1; else score.set(h.i, { n: 1, h });
+        }
+      }
+      hits = [...score.values()].sort((a, b) => b.n - a.n || b.h.i - a.h.i).map((e) => e.h);
     }
-    return out;
+    return hits.slice(0, limit).map((h) => ({
+      kind: spoken(h.kind) as 'owner' | 'chat' | 'report',
+      text: redactKeys(h.snippet.split(SNIPPET_OPEN).join('').split(SNIPPET_CLOSE).join('')), at: h.createdAt,
+    }));
   }
 
   /** The servers of a lookup: memory and the Dispatch integrations. Doppler is left out: a secret must never reach the voice. */

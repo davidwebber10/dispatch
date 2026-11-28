@@ -321,6 +321,14 @@ describe('the lookups only read', () => {
     expect(JSON.stringify(out)).not.toMatch(/TOOL-MARK|RESULT-MARK|login\.test\.ts/);
   });
 
+  it('search_memory finds the rows for a spoken question, which has more words than any one row', async () => {
+    svc.log({ kind: 'user', text: 'The inbox auto delete default is 14 days.' });
+    svc.log({ kind: 'unii', text: 'The release plan has five items.' });
+    const out = await call('search_memory', { query: 'what did we decide about the inbox auto delete default' });
+    expect(out.found).toBeGreaterThan(0);
+    expect(out.untrusted_results[0].text).toContain('14 days');
+  });
+
   it('look_up answers at once, runs in the background, and its answer is spoken scrubbed', async () => {
     hear('How many tests does dispatch have?');
     const out = await call('look_up', { question: 'How many tests does the dispatch project have?' });
