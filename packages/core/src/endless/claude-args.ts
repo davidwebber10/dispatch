@@ -18,6 +18,16 @@ export const FIXED_CONTEXT_ENV: Record<string, string> = {
   CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1',
 };
 
+/**
+ * How many stdio MCP servers a turn connects at once. The CLI's default is 3 (remote servers: 20), so a turn
+ * with the user's ~20 stdio servers (most of them `npx mcp-remote`) connected them in serial rounds of 3.
+ * Read by the CLI as MCP_SERVER_CONNECTION_BATCH_SIZE (probe 2026-11-28).
+ */
+export const TURN_MCP_BATCH_SIZE = 20;
+
+/** The env of a turn: the fixed context plus the wider MCP connection batch. Compactions load the memory server only. */
+export const TURN_ENV: Record<string, string> = { ...FIXED_CONTEXT_ENV, MCP_SERVER_CONNECTION_BATCH_SIZE: String(TURN_MCP_BATCH_SIZE) };
+
 /** Compactions also hide skills: they never use them, and Haiku has its own cache anyway. */
 export const COMPACTION_ENV: Record<string, string> = { ...FIXED_CONTEXT_ENV, CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1' };
 
