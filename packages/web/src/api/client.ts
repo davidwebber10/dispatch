@@ -261,6 +261,9 @@ export const api = {
   recentCcSessions: (sessionId: string) => req<CcRecentSession[]>(`/api/sessions/${sessionId}/cc-recent`),
   recentCodexSessions: (sessionId: string) => req<CodexRecentSession[]>(`/api/sessions/${sessionId}/codex-recent`),
   branchTerminal: (terminalId: string) => req<Terminal>(`/api/terminals/${terminalId}/branch`, { method: 'POST' }),
+  /** "Hand off to": a new thread on another harness, seeded with a budgeted replay of this one's history. */
+  handoffTerminal: (terminalId: string, type: string) =>
+    req<Terminal & { handoff?: { included: number; omitted: number; estTokens: number } }>(`/api/terminals/${terminalId}/handoff`, { method: 'POST', body: body({ type }) }),
   getTerminal: (id: string) => req<Terminal>(`/api/terminals/${id}`),
   getUsageLimits: (terminalId: string) => req<ThreadUsageLimits>(`/api/usage-limits?terminalId=${encodeURIComponent(terminalId)}`),
   getUsageSummary: () => req<UsageSummary>('/api/usage-limits/summary'),
