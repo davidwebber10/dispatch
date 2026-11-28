@@ -18,6 +18,7 @@ import { ClaudeLogin, isClaudeAuthError } from './ClaudeLogin';
 import { api } from '../../api/client';
 import { useChatAccount } from './ChatAccount';
 import { RunningPill } from './ChatThreads';
+import { ChatSignInPill } from './ChatSignInPill';
 import { PillComposer } from '../composer/PillComposer';
 import { useSlashMenu, runModelEffortCommand } from '../composer/slash/useSlashMenu';
 import { usePickerRequest } from '../../stores/pickerRequest';
@@ -474,6 +475,8 @@ export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = fa
   return (
     <ImageViewerHost>
     <div className="chat-scope" style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }}>
+      {/* An account signed out for Chat (its own turn, or threads it started): sign in from here. */}
+      <ChatSignInPill mobile={mobile} />
       <MessageScroller.Provider autoScroll defaultScrollPosition="end" scrollEdgeThreshold={48}>
         <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
           <MessageScroller.Viewport data-chat-viewport="" preserveScrollOnPrepend onScroll={onScroll} style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>

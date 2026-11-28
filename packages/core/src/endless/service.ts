@@ -38,6 +38,8 @@ import { DocsService } from '../docs/service.js';
 import { privsep } from '../privsep/config.js';
 import { publishToAgent, runDirFor } from '../privsep/paths.js';
 import { agentMkdir, agentWriteFile } from '../privsep/agent-fs.js';
+import { detectAuthFailure } from '../auth/auth-failure.js';
+import { SignedOutRecord, type SignedOutEntry } from './signed-out.js';
 
 export class UserError extends Error {}
 
@@ -150,8 +152,15 @@ export class EndlessService {
 
   private keys: KeyRegistry | undefined;
 
+  /**
+   * The accounts that are signed out for Chat (its own turn, or a thread it started), for the sign-in
+   * pill (signed-out.ts). The daemon adds the threads and the sign-ins (daemon/build.ts).
+   */
+  readonly signedOut: SignedOutRecord;
+
   constructor(private readonly o: EndlessServiceOptions) {
     this.keys = o.keys;
+    this.signedOut = new SignedOutRecord((entries) => { if (!this.closed) this.o.broadcaster.broadcast({ type: 'endless:signed-out', entries }); });
     this.store = new EndlessStore(o.db);
     this.views = new ViewKeeper(this.store, o.limits, { defer: true });
     this.mediaDir = path.join(o.chatDir, 'media');
@@ -203,6 +212,7 @@ export class EndlessService {
         return { model: c.model ?? undefined, effort: c.effort ?? undefined, fast: c.fast && c.fastAvailable };
       },
       harness: () => this.harness(),
+      onTurnEnded: (t) => this.noteTurnEnded(t),
       codex: o.codexManager ? {
         manager: o.codexManager,
         spawn: (t) => {
@@ -308,6 +318,19 @@ export class EndlessService {
     const id = this.store.getState('chat_account') || null;
     return id && this.o.claudeAccounts?.has(id) ? id : null;
   }
+  /**
+   * A Chat turn ended. A failure that says the login is signed out or expired records Chat's account; a
+   * turn that worked clears it. Claude turns run on Chat's account (the one this process started on);
+   * Codex turns run on the Codex CLI login.
+   */
+  private noteTurnEnded(t: { processId: string; harness: ChatHarness; error?: string }): void {
+    const provider = t.harness === 'codex' ? 'codex' : 'claude';
+    const accountId = provider === 'codex' ? 'cli' : this.accountOfProcess(t.processId) ?? this.o.claudeAccounts?.defaultId() ?? 'cli';
+    if (!t.error) { this.signedOut.chatSucceeded(provider, accountId); return; }
+    const reason = detectAuthFailure(t.error);
+    if (reason) this.signedOut.chatFailed(provider, accountId, reason);
+  }
+
   /** The account one of Chat's processes (a turn, a compaction) started on, or null when not known. */
   accountOfProcess(processId: string): string | null { return this.processAccounts.get(processId) ?? null; }
   setChatSettings(change: { harness?: string | null; model?: string | null; effort?: string | null; accountId?: string | null; fast?: boolean }): void {
@@ -662,12 +685,12 @@ export class EndlessService {
   /** A Claude login just changed: summaries that failed on the old login run again now. */
   retryCompaction(): void { if (!this.closed) this.compactor.retryFailed(); }
 
-  state(): { turn: { status: TurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number }; usage: { turns: Usage[]; compactions: Usage[] } } {
+  state(): { turn: { status: TurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number }; usage: { turns: Usage[]; compactions: Usage[] }; signedOut: SignedOutEntry[] } {
     const live = this.turns.status;
     const saved = (this.store.getState('turn_status') ?? 'idle') as TurnStatus;
     const status: TurnStatus = live !== 'idle' ? live : saved === 'failed' || saved === 'interrupted' ? saved : 'idle';
     const error = status === 'failed' ? this.store.getState('turn_error') || null : null;
-    return { turn: { status, error }, total: this.store.count(), compactor: this.compactor.stats(), usage: { turns: [...this.usage.turns], compactions: [...this.usage.compactions] } };
+    return { turn: { status, error }, total: this.store.count(), compactor: this.compactor.stats(), usage: { turns: [...this.usage.turns], compactions: [...this.usage.compactions] }, signedOut: this.signedOut.list() };
   }
 
   private wirePage(p: Page): { messages: WireMessage[]; hasMore: boolean; hasMoreAfter: boolean } {
