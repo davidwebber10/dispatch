@@ -486,7 +486,8 @@ export interface EndlessPage { messages: EndlessMessage[]; hasMore: boolean; has
 export type EndlessTurnStatus = 'idle' | 'waiting' | 'running' | 'failed' | 'interrupted';
 /** Chat's one model and effort. null = the default; `defaultModel` is what null runs. */
 /** `accountId`: the Claude account that Chat is pinned to; null follows the default account. Absent on an older daemon. */
-export interface ChatSettings { model: string | null; effort: string | null; defaultModel: string; accountId?: string | null }
+/** Chat's settings. `harness`: who runs the turns (absent on an older daemon: Claude); `model` and `effort` are that harness's own. */
+export interface ChatSettings { harness?: 'claude' | 'codex'; harnesses?: ('claude' | 'codex')[]; model: string | null; effort: string | null; defaultModel: string; accountId?: string | null }
 export interface EndlessState { turn: { status: EndlessTurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number } }
 export interface EndlessSearchHit { i: number; kind: EndlessKind; project: string | null; projectName: string | null; createdAt: number; snippet: string }
 export interface EndlessViewLine { name: string; l: number; i: number; text: string | null }

@@ -21,9 +21,9 @@ import { RunningPill } from './ChatThreads';
 import { PillComposer } from '../composer/PillComposer';
 import { useSlashMenu, runModelEffortCommand } from '../composer/slash/useSlashMenu';
 import { usePickerRequest } from '../../stores/pickerRequest';
-import { modelOptionsFor } from '../../lib/modelName';
 import { ChatModelSwitcher } from './ChatModelSwitcher';
 import { useChatSettings } from './useChatSettings';
+import { chatActiveModel, chatModelOptions, modelChange, slashHarnessOf } from './chatHarness';
 import { useDictation } from '../../hooks/useDictation';
 import { useSettings } from '../../stores/settings';
 import type { EndlessImage, EndlessFile } from '../../api/types';
@@ -243,23 +243,25 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
   // The "/" menu: Chat's short list (/model, /effort, /stop). The model and effort are one Chat-wide setting, on the same
   // chip as a thread's. A refused change is also a visible line above the box (not only the chip's own status), like a failed send.
   const chat = useChatSettings();
-  const applyChat = async (change: { model?: string | null; effort?: string | null }): Promise<string> => {
+  const applyChat = async (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null }): Promise<string> => {
     try { return await chat.apply(change); }
     catch (err) { setSendError(`Model change refused: ${errorText(err)}`); throw err; }
   };
-  const chatModels = modelOptionsFor('claude-code', [], chat.settings?.model ?? chat.settings?.defaultModel);
+  // The harness in use (Claude or Codex) decides the models and efforts of the "/" menu, as it does the card's.
+  const chatHarness = slashHarnessOf(chat.settings);
+  const chatModels = chatModelOptions(chat.settings);
   const slash = useSlashMenu({
-    surface: 'chat', harness: 'claude-code', value: text, setValue: setText, mobile,
-    model: chat.settings ? chat.settings.model ?? chat.settings.defaultModel : null, effort: chat.settings?.effort ?? null,
+    surface: 'chat', harness: chatHarness, value: text, setValue: setText, mobile,
+    model: chat.settings ? chatActiveModel(chat.settings) : null, effort: chat.settings?.effort ?? null,
     models: chatModels,
     run: async (name, args) => {
       if (name === 'stop') { await useEndless.getState().stop(); return; }
       if (!chat.settings) throw new Error(hostCopy('chat.settings.unavailable', 'Chat settings are not available on this daemon.'));
       if (name === 'model' || name === 'effort') {
         return runModelEffortCommand({
-          harness: 'claude-code', name, args, models: chatModels,
+          harness: chatHarness, name, args, models: chatModels,
           openPicker: () => usePickerRequest.getState().request('chat'),
-          pickModel: async (value) => { await applyChat({ model: value }); return 'Saved for all of Chat. Applies from the next message.'; },
+          pickModel: async (value) => { await applyChat({ model: chat.settings ? modelChange(chat.settings, value) : value }); return 'Saved for all of Chat. Applies from the next message.'; },
           pickEffort: async (level) => { await applyChat({ effort: level }); return 'Saved for all of Chat. Applies from the next message.'; },
         });
       }
