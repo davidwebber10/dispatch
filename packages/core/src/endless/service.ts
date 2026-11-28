@@ -21,7 +21,7 @@ import type { KeyRegistry } from '../auth/principals.js';
 import { createSummarizer } from './summarizer-choice.js';
 import type { Summarizer, Usage } from './summarizer.js';
 import { systemPromptWith } from './prompt.js';
-import { TURN_MODEL } from './claude-args.js';
+import { TURN_MODEL, claudeFastModel } from './claude-args.js';
 import { CHAT_HARNESSES, DEFAULT_CHAT_HARNESS, codexTurnSpawn, type ChatHarness } from './codex-turn.js';
 import { catalogModelChoices, validateEffort } from '../providers/slash-commands.js';
 import { collectPaneThreads, type PaneThread } from './pane.js';
@@ -199,7 +199,8 @@ export class EndlessService {
       loginEnv,
       settings: () => {
         const c = this.chatSettings();
-        return { model: c.model ?? undefined, effort: c.effort ?? undefined };
+        // Fast mode only where the model has it (fastAvailable); an unsupported model sends no flag.
+        return { model: c.model ?? undefined, effort: c.effort ?? undefined, fast: c.fast && c.fastAvailable };
       },
       harness: () => this.harness(),
       codex: o.codexManager ? {
@@ -294,6 +295,7 @@ export class EndlessService {
       harness, harnesses: this.o.codexManager ? [...CHAT_HARNESSES] : [DEFAULT_CHAT_HARNESS],
       model: this.store.getState(k.model) || null, effort: this.store.getState(k.effort) || null,
       defaultModel: harness === 'codex' ? CODEX_DEFAULT_MODEL : TURN_MODEL,
+      ...chatFast(harness, this.store.getState(k.model) || null, this.store.getState('chat_fast') === '1'),
       ...(this.o.claudeAccounts ? { accountId: this.pinnedAccount() } : {}),
     };
   }
@@ -308,8 +310,8 @@ export class EndlessService {
   }
   /** The account one of Chat's processes (a turn, a compaction) started on, or null when not known. */
   accountOfProcess(processId: string): string | null { return this.processAccounts.get(processId) ?? null; }
-  setChatSettings(change: { harness?: string | null; model?: string | null; effort?: string | null; accountId?: string | null }): void {
-    if (change.harness === undefined && change.model === undefined && change.effort === undefined && change.accountId === undefined) throw new UserError('Send a harness, a model, an effort or an account to change.');
+  setChatSettings(change: { harness?: string | null; model?: string | null; effort?: string | null; accountId?: string | null; fast?: boolean }): void {
+    if (change.harness === undefined && change.model === undefined && change.effort === undefined && change.accountId === undefined && change.fast === undefined) throw new UserError('Send a harness, a model, an effort, an account or fast mode to change.');
     if (change.harness != null && !CHAT_HARNESSES.includes(change.harness as ChatHarness)) throw new UserError('Chat runs on Claude or Codex.');
     if (change.harness === 'codex' && !this.o.codexManager) throw new UserError('This daemon cannot run Chat on Codex.');
     if (change.accountId && !this.o.claudeAccounts?.has(change.accountId)) throw new UserError('That account cannot run Chat. Pick a Claude account.');
@@ -334,6 +336,7 @@ export class EndlessService {
     if (change.harness !== undefined) this.store.setState('chat_harness', harness === DEFAULT_CHAT_HARNESS ? '' : harness);
     if (change.model !== undefined) this.store.setState(k.model, change.model ?? '');
     if (change.effort !== undefined) this.store.setState(k.effort, change.effort ?? '');
+    if (change.fast !== undefined) this.store.setState('chat_fast', change.fast ? '1' : '');
     if (change.accountId !== undefined && change.accountId !== this.pinnedAccount()) {
       this.store.setState('chat_account', change.accountId ?? '');
       // A pause for the old account's usage limit does not hold the new one; a failed memory compaction retries on it.
@@ -735,6 +738,25 @@ export interface ChatSettingsWire {
   defaultModel: string;
   /** The Claude account of Claude turns and of every compaction. */
   accountId?: string | null;
+  /** Fast mode (Settings > Chat, Off by default): the owner's switch, one for both harnesses. */
+  fast: boolean;
+  /** Whether the model in use has fast mode. False: the switch shows disabled with `fastReason`, and no turn asks for it. */
+  fastAvailable: boolean;
+  /** Why fast mode is not available, in plain words (only when `fastAvailable` is false). */
+  fastReason?: string;
+}
+
+/** The reason Settings shows when the Claude model has no fast mode. */
+export const FAST_UNSUPPORTED_REASON = 'Fast mode works only with Opus 5.5 and Fable 5.2. Pick one of them in the Chat model menu.';
+
+/**
+ * Chat's fast mode on the wire. Claude: only Opus 5.5 and Fable 5.2 have it (claude-args.ts claudeFastModel); a null
+ * model is TURN_MODEL. Codex: every model asks for the fast tier, and Codex drops a tier a model does not offer.
+ */
+function chatFast(harness: ChatHarness, model: string | null, fast: boolean): Pick<ChatSettingsWire, 'fast' | 'fastAvailable' | 'fastReason'> {
+  if (harness === 'codex') return { fast, fastAvailable: true };
+  const ok = claudeFastModel(model ?? TURN_MODEL);
+  return ok ? { fast, fastAvailable: true } : { fast, fastAvailable: false, fastReason: FAST_UNSUPPORTED_REASON };
 }
 
 /** `defaultModel` on Codex: the model Codex's own config names (Dispatch does not know it in advance). */

@@ -228,6 +228,11 @@ export interface StructuredSpawnOpts {
   /** Codex only: the effort the owner picked earlier (config.effort), sent with each turn. Claude carries it in argv. */
   effort?: string;
   /**
+   * Codex only: the service tier this thread asks for on thread/start and thread/resume (Chat's fast mode:
+   * `priority`). Unset: the hosted-box rule of codex-fast.ts. A refused tier falls back to standard speed.
+   */
+  serviceTier?: string;
+  /**
    * Persona/system prompt for harnesses that inject it out-of-band rather than via argv, e.g.
    * Codex's `thread/start` `developerInstructions` param. Argv-based harnesses (Claude
    * `--append-system-prompt`, Grok `--rules`, OpenCode's config file) already receive the

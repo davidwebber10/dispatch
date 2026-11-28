@@ -79,8 +79,8 @@ export interface TurnDeps {
   keys?: () => KeyRegistry | undefined;
   /** The login of Chat's account, as environment variables, for the process of this id. None in a test: the process inherits. */
   loginEnv?: (processId: string) => Record<string, string>;
-  /** The owner's Chat-wide model and effort (slash menu), read at each turn: every turn is a new process. */
-  settings?: () => { model?: string; effort?: string };
+  /** The owner's Chat-wide model, effort (slash menu) and fast mode (Settings > Chat), read at each turn: every turn is a new process. */
+  settings?: () => { model?: string; effort?: string; fast?: boolean };
   /** The clock of the timing marks (ms). Default: performance.now. */
   now?: () => number;
   /** Receives each turn's timing marks when the turn ends. Default: one `[endless] turn timing` log line. */
@@ -93,7 +93,7 @@ export interface TurnDeps {
    */
   codex?: {
     manager: IStructuredManager;
-    spawn: (o: { reportTurn: boolean; key: string | null; model?: string; effort?: string; systemPrompt: string }) => StructuredSpawnOpts;
+    spawn: (o: { reportTurn: boolean; key: string | null; model?: string; effort?: string; fast?: boolean; systemPrompt: string }) => StructuredSpawnOpts;
   };
 }
 
@@ -355,11 +355,11 @@ export class TurnRunner {
       const settings = d.settings?.() ?? {};
       if (this.onCodex) {
         // Codex: the key rides the thread config (the app-server env is shared); Codex runs on its CLI login.
-        this.m.spawn(id, d.codex!.spawn({ reportTurn: this.turnReduced, key: minted?.key ?? null, model: settings.model, effort: settings.effort, systemPrompt: d.systemPrompt() }));
+        this.m.spawn(id, d.codex!.spawn({ reportTurn: this.turnReduced, key: minted?.key ?? null, model: settings.model, effort: settings.effort, fast: settings.fast, systemPrompt: d.systemPrompt() }));
       } else {
         this.m.spawn(id, {
           command: d.command ?? 'claude',
-          args: [...(d.commandArgs ?? []), ...endlessClaudeArgs({ model: settings.model ?? TURN_MODEL, effort: settings.effort, systemPrompt: d.systemPrompt(), mcpConfigPath: this.turnReduced ? d.mcpConfigPath : (d.toolsMcpConfigPath?.() ?? d.mcpConfigPath), userTools: true, reportTurn: this.turnReduced })],
+          args: [...(d.commandArgs ?? []), ...endlessClaudeArgs({ model: settings.model ?? TURN_MODEL, effort: settings.effort, systemPrompt: d.systemPrompt(), mcpConfigPath: this.turnReduced ? d.mcpConfigPath : (d.toolsMcpConfigPath?.() ?? d.mcpConfigPath), userTools: true, reportTurn: this.turnReduced, fast: settings.fast })],
           workDir: d.chatDir,
           // The login of Chat's account (its own, else the default one), read at each turn.
           env: { ...TURN_ENV, ...(d.loginEnv?.(id) ?? {}), ...(minted ? { DISPATCH_AUTH: minted.key } : {}) },
