@@ -111,6 +111,7 @@ import type { DeliveryOutbox } from '../delivery/outbox.js';
 import { createDeliveryOutbox, subscribeDeliveryOutbox } from '../delivery/wiring.js';
 import { wireRestoredQuestions } from '../sessions/boot-reconcile.js';
 import { EndlessService, limitsFromEnv, startEndless } from '../endless/service.js';
+import { wireChatThreadSignedOut } from '../endless/signed-out.js';
 import { normalizeBasePath, stripBasePath } from './base-path.js';
 import { NoopPTYManager, type PtyLike } from './noop-pty.js';
 import { wireAuth } from './wire-auth.js';
@@ -549,6 +550,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   endless.setKeyRegistry(keys);
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
   onEndlessStatus = (terminalId, status) => endless.onThreadStatus(terminalId, status);
+  // Chat's sign-in pill (endless/signed-out.ts): a thread Chat started that stops on its login is recorded.
+  const stopChatSignedOut = wireChatThreadSignedOut({ db, managers: harnesses.managers.values(), record: endless.signedOut });
 
   // ── Sign-ins, accounts and limits ───────────────────────────────────────────
   // Terminal-free Claude login (design doc §11.2). Its token is injected by the spawn-env refresh,
@@ -572,6 +575,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // Only for a NEW account: "Sign in again" must not change what the account already says.
     if (localInstall && !accounts.has('claude', id)) seedAccountClaudeState(configDir);
     accounts.upsertClaudeConfigDir({ id, label, configDir, ...(status.email ? { email: status.email } : {}), ...(planOf(status) ? { plan: planOf(status)! } : {}) });
+    endless.signedOut.signedIn('claude', id); // Chat's sign-in pill: this account works again
   };
   // Added Codex accounts sign in with `codex login --device-auth` under the threads' spawn env
   // (PATH with the bundled tools), so it runs the same `codex` the threads do.
@@ -619,6 +623,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // Profile first, so signing an existing account in again updates it (adoptClaudeLoginToken).
     // With an account id ("Sign in again", W1-H) that account's token is replaced in place.
     const account = await adoptClaudeLoginToken(accounts, token, label, fetchClaudeProfile, accountId);
+    endless.signedOut.signedIn('claude', account.id); // Chat's sign-in pill: this account works again
     // The page shows the account and, when it is not the default, asks before the default changes.
     return { id: account.id, label: account.label, isDefault: accounts.defaultId('claude') === account.id };
   };
@@ -896,6 +901,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       boxHeartbeat.stop();
       osConnections.stop();
       stopAuthWatch();
+      stopChatSignedOut();
       threadAutoNamer.dispose();
       endless.stop();
       endlessManager.killAll();

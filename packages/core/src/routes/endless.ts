@@ -6,6 +6,7 @@ import { LedgerError } from '../overseer/ledger-service.js';
 import { EndlessService, UserError } from '../endless/service.js';
 import { DocTimeoutError } from '../docs/service.js';
 import { setFileHeaders } from '../http/active-content.js';
+import { isSignedOutProvider } from '../endless/signed-out.js';
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 const int = (v: unknown, fallback: number, min: number, max: number): number => {
@@ -58,6 +59,29 @@ export function createEndlessRouter(svc: EndlessService): Router {
   });
 
   router.get('/state', (_req, res) => { res.json(svc.state()); });
+
+  // Chat's sign-in pill (endless/signed-out.ts). `signed-in`: a sign-in flow of the page finished for that
+  // account (the CLI login and Codex have no daemon hook of their own). `dismiss`: the X, until the next failure.
+  const signedOutBody = (req: any, res: any): { provider: 'claude' | 'codex'; accountId: string } | null => {
+    const { provider, accountId } = req.body ?? {};
+    if (!isSignedOutProvider(provider) || typeof accountId !== 'string' || !accountId) {
+      res.status(400).json({ error: 'send a provider (claude or codex) and an accountId' });
+      return null;
+    }
+    return { provider, accountId };
+  };
+  router.post('/signed-out/signed-in', ownerOnlyStrict, (req, res) => {
+    const b = signedOutBody(req, res);
+    if (!b) return;
+    svc.signedOut.signedIn(b.provider, b.accountId);
+    res.json({ signedOut: svc.signedOut.list() });
+  });
+  router.post('/signed-out/dismiss', ownerOnlyStrict, (req, res) => {
+    const b = signedOutBody(req, res);
+    if (!b) return;
+    svc.signedOut.dismiss(b.provider, b.accountId);
+    res.json({ signedOut: svc.signedOut.list() });
+  });
 
   router.get('/search', (req, res) => {
     res.json({ results: svc.search(String(req.query.q ?? ''), str(req.query.project), int(req.query.limit, 50, 1, 200)) });

@@ -99,6 +99,8 @@ export type EndlessMessageEvent = { type: 'endless:message'; message: ServerEven
 export type EndlessDeltaEvent = { type: 'endless:delta'; kind: string; text: string };
 export type EndlessSettingsEvent = { type: 'endless:settings'; harness?: 'claude' | 'codex'; harnesses?: ('claude' | 'codex')[]; model?: string | null; effort?: string | null; defaultModel?: string; accountId?: string | null };
 export type EndlessTurnEvent = { type: 'endless:turn'; status: string; error?: string };
+/** The accounts signed out for Chat, the whole list (endless/signed-out.ts SignedOutEntry). */
+export type EndlessSignedOutEvent = { type: 'endless:signed-out'; entries: unknown[] };
 
 // ── Plugins (the three that the app itself reads) ────────────────────────────
 export type PluginChangedEvent = { type: 'plugin:changed'; id: string; plugin?: ServerEventPayload | null };
@@ -126,7 +128,7 @@ export type KnownServerEvent =
   | AuthRequestEvent | AuthUpdatedEvent
   | UpdateAvailableEvent | UpdateInProgressEvent | UpdateCheckedEvent | UpdateFailedEvent
   | AnalyticsDirtyEvent | LedgerChangedEvent | UsageLimitsEvent
-  | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent
+  | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent | EndlessSignedOutEvent
   | PluginChangedEvent | PluginDataEvent | PluginUpdatesEvent;
 
 /**
