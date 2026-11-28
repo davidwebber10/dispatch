@@ -179,8 +179,9 @@ export function ProjectSidebar({ onSelectTab, onSelectAgent, onNewAgent, onDispa
       {/* The attention queue across all projects (W2-F): a list in the navigation, hidden when empty. */}
       <SortableList
         items={filtered}
-        disabled={!!query || isMobile}
-        onReorder={(orderedIds) => { if (sort !== 'custom') setSort('custom'); useProjects.getState().reorder(orderedIds); }}
+        // A row moves only under the Custom sort (owner 2026-11-28): the other sorts come from the data.
+        disabled={!!query || isMobile || sort !== 'custom'}
+        onReorder={(orderedIds) => { useProjects.getState().reorder(orderedIds); }}
         renderItem={(s) => (
           <ProjectCard session={s} active={s.id === activeId} open={expanded.has(s.id)} onToggle={toggleExpand} onSelectTab={selectTab} onSelectAgent={onSelectAgent ? selectAgent : undefined} onNewAgent={onNewAgent ? newAgent : undefined} onDispatch={onDispatch ? dispatch : undefined} />
         )}

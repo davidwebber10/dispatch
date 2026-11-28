@@ -331,15 +331,17 @@ export function MobileApp() {
                   Only while this list shows: the rail keeps level 0 mounted under a project or a thread. */}
               <SortableList
                 items={sortedProjects}
-                disabled={!!query}
+                // Only the Custom sort is an order a hand sets (owner 2026-11-28): any other sort
+                // hides the grip and turns the drag off. A search fixes the order too.
+                disabled={!!query || projectSort !== 'custom'}
                 handle
-                onReorder={(orderedIds) => { if (projectSort !== 'custom') setProjectSort('custom'); void useProjects.getState().reorder(orderedIds); }}
+                onReorder={(orderedIds) => { void useProjects.getState().reorder(orderedIds); }}
                 renderItem={(p, { dragging, handle }) => {
                   const tabs = byProject[p.id] ?? [];
                   const working = p.status === 'working' || tabs.some((t) => t.status === 'working');
                   // The grip (owner 2026-11-27): a press and hold on the row never lifted it on a phone,
                   // because the finger scrolled the list and the browser cancelled the pointer. The row
-                  // now moves from this grip, which keeps the pointer. A search hides it: the order is fixed then.
+                  // now moves from this grip, which keeps the pointer. A search or a non-custom sort hides it.
                   const { ref: gripRef, style: gripStyle, ...gripProps } = handle ?? { ref: undefined, style: undefined };
                   const showGrip = !!handle || dragging;
                   return (
