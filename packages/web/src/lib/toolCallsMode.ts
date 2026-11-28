@@ -2,9 +2,10 @@ import { createContext, createElement, useContext, useMemo, type ReactNode } fro
 import { useSettings } from '../stores/settings';
 
 /**
- * Tool calls in a Pretty view (owner 2026-11-28): Hidden (the compact rows, the default) or Shown (every call
- * open, as if the reader tapped each one). Settings holds the default; a thread may hold its own choice
- * (stores/settings.ts). A tap on a row still opens or closes that one row in both modes.
+ * Tool calls in a Pretty view (owner 2026-11-28): Hidden (the default: a strip of calls folds into one summary
+ * line) or Shown (every fold and group open, so each call shows as its one compact row: icon, name, summary,
+ * status). Shown does not open a call's input and output (owner: "that's too much"); a tap on a row opens that
+ * one call, in both modes. Settings holds the default; a thread may hold its own choice (stores/settings.ts).
  *
  * `epoch`: each switch of a thread's mode gives a new epoch, and the open state of a row, a group or a fold
  * is kept per epoch (hooks/useToolUIState.ts). So a switch applies to every row, also the rows the reader

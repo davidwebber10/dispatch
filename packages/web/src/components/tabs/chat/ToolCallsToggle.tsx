@@ -8,7 +8,7 @@ import { toggleIconRaw } from './ToolCallsToggleLazy';
 
 /**
  * The per-thread tool-call toggle (owner 2026-11-28): one button that names what a tap does, "Expand tool
- * calls" while the thread shows the compact rows, "Hide tool calls" while it shows every call open. Loaded
+ * calls" while the thread folds its calls into a summary line, "Hide tool calls" while it lists every call. Loaded
  * on its own (ToolCallsToggleLazy.tsx), so its icons are not part of the first paint.
  *
  * The icon pair is a choice still open: `?toggleIcon=A` to `F` picks one in the real app, and Settings then

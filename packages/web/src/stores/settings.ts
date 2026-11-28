@@ -118,7 +118,7 @@ interface SettingsState {
   phoneHeaderUsage: boolean;
   /**
    * Tool calls in the Pretty views (owner 2026-11-28): 'hidden' (the compact rows, the default) or 'shown'
-   * (every call open). The same on every device: stored on the daemon (/api/settings/tool-calls), cached here.
+   * (every call listed, one compact row each). The same on every device: stored on the daemon (/api/settings/tool-calls), cached here.
    */
   toolCallsDefault: ToolCallsMode;
   /** A thread's own choice, by thread id ('chat' for Chat). No entry: the thread follows the default. */

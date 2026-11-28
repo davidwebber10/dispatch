@@ -59,20 +59,28 @@ describe('tool calls shown or hidden', () => {
     expect(JSON.parse(localStorage.getItem('dispatch:toolCalls')!)).toEqual({ default: 'hidden', threads: { 't-own': 'shown' } });
     render(<View threadId="t-own" items={strip()} />);
     expect(screen.getAllByTestId('tool-row')).toHaveLength(2);
-    expect(shelves()).toBe(2);
   });
 
   it('a thread with no choice follows the default, and a choice equal to the default stores nothing', () => {
     act(() => useSettings.getState().setToolCallsDefault('shown'));
     expect(put).toHaveBeenCalledWith({ default: 'shown' });
     render(<View threadId="t-follow" items={strip()} />);
-    expect(shelves()).toBe(2);
+    expect(screen.getAllByTestId('tool-row')).toHaveLength(2);
     act(() => useSettings.getState().setThreadToolCalls('t-follow', 'shown'));
     expect(useSettings.getState().toolCallsThreads).toEqual({});
     expect(put).toHaveBeenLastCalledWith({ thread: { id: 't-follow', mode: null } });
   });
 
-  it('a tap still closes one row in Shown, and a switch applies to every row, also the one the reader closed', () => {
+  it('Shown lists every call as one compact row and opens no input or output (owner: opening each call was too much)', () => {
+    act(() => useSettings.getState().setThreadToolCalls('t-list', 'shown'));
+    render(<View threadId="t-list" items={[...strip(), ...strip()]} />);
+    // Two strips, each folded in Hidden: in Shown both folds are open, every call is its own row.
+    expect(screen.getAllByTestId('activity-fold').every((f) => f.dataset.open === 'true')).toBe(true);
+    expect(screen.getAllByTestId('tool-row')).toHaveLength(4);
+    expect(shelves()).toBe(0);
+  });
+
+  it('a tap still opens one row in Shown, and a switch applies to every row, also the one the reader opened', () => {
     act(() => useSettings.getState().setThreadToolCalls('t-switch', 'shown'));
     render(<View threadId="t-switch" items={strip()} />);
     fireEvent.click(screen.getAllByTestId('tool-row')[0]);
@@ -80,6 +88,7 @@ describe('tool calls shown or hidden', () => {
     act(() => useSettings.getState().setThreadToolCalls('t-switch', 'hidden'));
     expect(screen.queryAllByTestId('tool-row')).toHaveLength(0);
     act(() => useSettings.getState().setThreadToolCalls('t-switch', 'shown'));
-    expect(shelves()).toBe(2);
+    expect(screen.getAllByTestId('tool-row')).toHaveLength(2);
+    expect(shelves()).toBe(0);
   });
 });
