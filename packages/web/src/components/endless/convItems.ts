@@ -73,7 +73,7 @@ function build(m: EndlessMessage, callOf: Map<number, number>): ConvItem[] {
     }
     case 'echo': {
       const call = callOf.get(m.i);
-      return [{ kind: 'tool-result', text: m.text, toolId: call === undefined ? `chat:r${m.i}` : `chat:t${call}`, uuid }];
+      return [{ kind: 'tool-result', text: m.text, toolId: call === undefined ? `chat:r${m.i}` : `chat:t${call}`, uuid, ...(m.isError ? { isError: true } : {}) }];
     }
   }
 }

@@ -660,4 +660,9 @@ function initializeSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS inbox_secrets_session ON inbox_secrets(session_id, created_at);
   `));
+  // Release 4.16.0 (owner 2026-11-28, "should say failed"): a Chat tool result keeps its error flag, so Chat
+  // draws a failed call as failed. A tool server (MCP) error has no text sign, only the flag. NULL: worked.
+  migrate(db, 'endless-message-error', () => db.exec(`
+    ALTER TABLE endless_messages ADD COLUMN is_error INTEGER;
+  `));
 }

@@ -163,6 +163,27 @@ describe('TurnRunner', () => {
     ]);
   });
 
+  // Owner 2026-11-28 ("should say failed"): a failed tool result keeps its error flag in the log, so Chat
+  // draws it as a failed call. A tool server (MCP) error has no text sign, only the flag.
+  it('logs a failed tool result with its error flag, and a result that worked with none', async () => {
+    const t = setup();
+    t.runner.send({ text: 'go', project: null, media: [] });
+    await settle();
+    t.fake.emitEvent({ type: 'assistant', parent_tool_use_id: null, message: { content: [
+      { type: 'tool_use', id: 'tu_a', name: 'mcp__GoogleAnalytics__ga_run_report', input: { property: 'p/1' } },
+      { type: 'tool_use', id: 'tu_b', name: 'Read', input: { file_path: '/a' } },
+    ] } });
+    t.fake.emitEvent({ type: 'user', parent_tool_use_id: null, message: { content: [
+      { type: 'tool_result', tool_use_id: 'tu_a', content: [{ type: 'text', text: 'Permission denied for property p/1' }], is_error: true },
+      { type: 'tool_result', tool_use_id: 'tu_b', content: 'a\nb\nc' },
+    ] } });
+    await finish(t);
+    const echoes = Array.from({ length: t.store.count() }, (_, i) => t.store.get(i)!).filter((m) => m.kind === 'echo');
+    expect(echoes.map((m) => [m.ref, m.isError])).toEqual([['tu_a', true], ['tu_b', undefined]]);
+    // The flag survives a page read, the path the web takes.
+    expect(t.store.page({ limit: 10 }).messages.filter((m) => m.kind === 'echo').map((m) => m.isError)).toEqual([true, undefined]);
+  });
+
   it('clips tool output to 30,000 characters', async () => {
     const t = setup();
     t.runner.send({ text: 'go', project: null, media: [] });
