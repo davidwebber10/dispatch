@@ -89,7 +89,6 @@ What `register` takes:
 | --- | --- | --- |
 | `views` | the desktop rail; the phone's Plugins tab (and a tab of its own once promoted in Settings → Plugins) | `{ id, label, icon?, Component }` |
 | `settings` | Settings, under PLUGINS, on desktop and phone | `{ id, label, blurb?, icon?, Component }` |
-| `page` (4.16.0) | the plugin's own page in Settings → Plugins: a tap on the plugin's row opens it, above the app's parts (updates, permissions, status, actions); shown only while the plugin is on. One per plugin. Use it for what the plugin manages (a list, its options) instead of a separate Settings section | `{ icon?, Component }` (`icon` shows on the plugin's row and page header) |
 | `threadMenu` | the thread ⋯ menu, after Copy thread ID (on a phone: the sheet's Plugins section) | `{ id, label, icon?, when?({ tab }), onPick({ tab }), badge? }` (`icon`: a name from `icons`, such as `eye`; `badge`: `{ subscribe(onChange), get({ tab }) }`, a live count on the row; above 0 the phone's thread ⋯ shows a dot) |
 | `projectMenu` | the phone's project ⋯ menu, with the project's own rows | `{ id, label, when?({ session }), onPick({ session }) }` |
 | `composerActions` | a row of buttons above every composer | `{ id, label, when?(ctx), onClick(ctx) }` with `ctx = { surface, terminalId?, sessionId?, value, insert(text), set(text), send(text?) }`; `send` (4.15.0) sends at once: with `text` it sends that text, without it sends what is typed. The row scrolls sideways when the buttons do not fit |
@@ -173,9 +172,6 @@ The SDK object (version 2), in full:
 - `model`: what this plugin's model calls cost. `usage({ from?, to? })`, `share({ accountId?,
   harness? })`, `budget()` and `setBudget({ percentWeekly?, usdWeekly? })`.
 - `plugin.disable()` turns this plugin off, as the switch on the Plugins page does.
-- `plugin.openPage()` (4.16.0) opens this plugin's page in Settings → Plugins. An app before 4.16.0
-  has no `openPage` and shows no `page`: a plugin that must work there checks
-  `typeof d.plugin.openPage === 'function'` and registers a `settings` section instead.
 - `files`: the file references that threads registered with this plugin. `url(fileId)` is the
   address of the bytes (for an `<img src>` or the `FileViewer`); `remove(fileId)` removes the
   reference.
@@ -636,5 +632,5 @@ COMMANDS. `run` is called with no arguments.
 `docs/plugins/examples/` holds two plugins to copy into `~/.dispatch/plugins/`:
 
 - `daily-rundown`: a screen (rail item and phone tab), a settings section, a thread-menu item.
-- `composer-favorites`: buttons above every composer, edited on its own page in Settings → Plugins
-  (a settings section on an app before 4.16.0).
+- `composer-favorites`: buttons above every composer, edited on its own screen (the phone's
+  Plugins tab, the desktop rail).

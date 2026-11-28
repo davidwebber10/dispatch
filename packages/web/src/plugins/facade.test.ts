@@ -149,15 +149,6 @@ describe('createPluginSdk: the plugin id is bound (W3-F)', () => {
     for (const c of daemon.calls) expect(c.headers.get('X-Dispatch-Plugin-Bound')).toBe('p');
   });
 
-  it('plugin.openPage asks for this plugin\'s page and goes to Settings → Plugins (4.16.0)', () => {
-    usePluginRegistry.setState({ pageRequest: null });
-    const go = vi.spyOn(useNavigation.getState(), 'navigate').mockImplementation(() => {});
-    createPluginSdk('p').plugin.openPage();
-    expect(usePluginRegistry.getState().pageRequest).toBe('p');
-    expect(go).toHaveBeenCalledWith({ view: 'settings', section: 'plugins' });
-    usePluginRegistry.setState({ pageRequest: null });
-  });
-
   it('a failed call throws an error that carries the status and the daemon\'s words', async () => {
     daemon.fetch.mockImplementationOnce(async () => ({ ok: false, status: 429, json: async () => ({ error: 'budget' }), text: async () => '', headers: new Headers() }) as never);
     const d = createPluginSdk('p');
