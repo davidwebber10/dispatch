@@ -32,6 +32,9 @@ import { DEFAULT_LIMITS, type ViewLimits } from './view.js';
 import { nodeName } from './tree.js';
 import { redactKeys, redactKeysDeep } from '../auth/redact-keys.js';
 import { resolveProject, overseerOf, type ProjectRef } from './projects.js';
+import { runLookup, LookupError } from './lookup.js';
+import * as ledgerDb from '../db/ledger.js';
+import { SNIPPET_OPEN, SNIPPET_CLOSE } from './store.js';
 import type { LedgerService } from '../overseer/ledger-service.js';
 import type { McpServerSpec } from '../mcp/injection.js';
 import { DocsService } from '../docs/service.js';
@@ -51,6 +54,16 @@ export type VoiceFeed =
   | { type: 'turn'; status: TurnStatus; error?: string };
 
 /** What the voice may read of Chat on request (the `chat_status` tool). Texts are raw: the voice layer scrubs them. */
+/** What a voice session starts with (voice/context.ts builds the text). Texts are raw: the voice layer scrubs them. */
+export interface VoiceContextRaw {
+  /** Summary lines of the memory view, oldest first. A line that is one tool call or one tool result is left out. */
+  memory: string[];
+  projects: { name: string; working: number; needsYou: number; openItems: number }[];
+  working: string[];
+  needsYou: string[];
+  openItems: { project: string; text: string }[];
+}
+
 export interface VoiceStatus {
   turn: TurnStatus;
   /** The newest text Chat wrote to the user, or null. */
@@ -124,6 +137,8 @@ export interface EndlessServiceOptions {
   now?: () => number;
   openRouterKey?: () => Promise<string | null>;
   turn?: { waitMs?: number; graceMs?: number; command?: string; commandArgs?: string[] };
+  /** Tests run a fake CLI for the voice lookup. */
+  lookup?: { command?: string; commandArgs?: string[]; timeoutMs?: number; model?: string };
   /** A thread's final output for its report (SessionService.finalOutput). */
   finalOutput?: (terminalId: string) => string;
   /** The question or gated tool a thread waits on (SessionService.getPendingPermission). */
@@ -141,6 +156,8 @@ export class EndlessService {
   readonly mcpConfigPath: string;
   /** The tools file of a turn the user starts: memory + toolSpecs (see chatToolsConfig). */
   readonly toolsMcpConfigPath: string;
+  /** The tools file of a voice lookup: memory and the Dispatch integrations, no Doppler (see writeLookupConfig). */
+  readonly lookupMcpConfigPath: string;
   /** The memory server's entry, set at boot (it names the daemon's port). */
   private memoryServer: ChatMcpServer | null = null;
   /** The read-only doc resolver behind GET /doc (chat thread visibility spec, 12.5). */
@@ -203,6 +220,116 @@ export class EndlessService {
     };
   }
 
+  /**
+   * The context of a new voice session: Chat's memory as summaries, the projects with activity, the
+   * threads that work or wait, the open ledger items. Layer 1 of the spoken output holds here too: a
+   * view line that stands for one tool call or one tool result is left out, so the voice gets
+   * summaries of the talk and of the reports, never a raw tool row.
+   */
+  voiceContext(): VoiceContextRaw {
+    const memory: string[] = [];
+    for (const line of this.views.lines()) {
+      if (!line.text) continue;
+      if (line.l === 0) {
+        const kind = this.store.get(line.i)?.kind;
+        if (kind === 'tool' || kind === 'echo') continue;
+      }
+      memory.push(line.text);
+    }
+    const projects = collectProjects(this.o.db, this.store);
+    const threads = this.threads();
+    const openItems: { project: string; text: string }[] = [];
+    for (const p of projects) {
+      if (!p.openItems || openItems.length >= 20) continue;
+      const open = new Set(ledgerDb.listOpenSeqs(this.o.db, p.id));
+      for (const item of ledgerDb.listBySession(this.o.db, p.id)) {
+        if (open.has(item.seq) && openItems.length < 20) openItems.push({ project: p.name, text: item.text });
+      }
+    }
+    return {
+      memory,
+      projects: projects.map((p) => ({ name: p.name, working: p.live, needsYou: p.needsYou, openItems: p.openItems })),
+      working: threads.filter((t) => t.status === 'working').map((t) => t.label),
+      needsYou: threads.filter((t) => t.status === 'needs_input').map((t) => t.label),
+      openItems,
+    };
+  }
+
+  /**
+   * One thread by its name, for the voice `read_thread` tool: its state and its last output. The
+   * best match of the name wins: the same label, then a label that holds the words. Null: no thread fits.
+   */
+  voiceThread(name: string): { label: string; project: string; status: string; output: string } | null {
+    const NOISE = new Set(['the', 'a', 'an', 'thread', 'threads', 'one', 'about', 'for', 'of', 'to', 'that', 'on']);
+    const want = name.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w && !NOISE.has(w));
+    if (!want.length) return null;
+    let best: { score: number; hits: number; t: ReturnType<EndlessService['threads']>[number] } | null = null;
+    for (const t of this.threads()) {
+      const label = t.label.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
+      const hits = want.filter((w) => label.includes(w)).length;
+      if (!hits) continue;
+      // All the words of the name, then the shorter label (the closer match), then the newer thread.
+      const score = hits * 1000 - label.length + (hits === want.length ? 500 : 0);
+      if (!best || score > best.score || (score === best.score && (t.lastActivityAt ?? '') > (best.t.lastActivityAt ?? ''))) best = { score, hits, t };
+    }
+    // At least half of the words of the name must be in the label: one shared word of four is not a match.
+    if (!best || best.hits * 2 < want.length) return null;
+    let output = '';
+    try { output = this.o.finalOutput?.(best.t.id) ?? ''; } catch { /* a thread with no transcript: no output */ }
+    return { label: best.t.label, project: best.t.projectName, status: best.t.status, output: redactKeys(output) };
+  }
+
+  /** A search in the Chat log for the voice `search_memory` tool: what the owner said, what Chat replied, what threads reported. Never a tool row. */
+  voiceSearch(query: string, limit = 5): { kind: 'owner' | 'chat' | 'report'; text: string; at: number }[] {
+    const out: { kind: 'owner' | 'chat' | 'report'; text: string; at: number }[] = [];
+    for (const h of this.store.search(query, { limit: 40 })) {
+      const kind = h.kind === 'user' ? 'owner' : h.kind === 'unii' ? 'chat' : h.kind === 'work' ? 'report' : null;
+      if (!kind) continue;
+      out.push({ kind, text: redactKeys(h.snippet.split(SNIPPET_OPEN).join('').split(SNIPPET_CLOSE).join('')), at: h.createdAt });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  /** The servers of a lookup: memory and the Dispatch integrations. Doppler is left out: a secret must never reach the voice. */
+  private writeLookupConfig(): string {
+    if (!this.memoryServer || !this.o.toolSpecs) return this.mcpConfigPath;
+    try {
+      const cfg = chatToolsConfig(this.memoryServer, this.o.toolSpecs().filter((s) => s?.name !== 'doppler'));
+      fs.writeFileSync(this.lookupMcpConfigPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+      fs.chmodSync(this.lookupMcpConfigPath, 0o600);
+      return this.lookupMcpConfigPath;
+    } catch (err) {
+      console.warn('[endless] could not write the lookup tools file; this lookup has the memory server only:', redactKeys(String(err)));
+      return this.mcpConfigPath;
+    }
+  }
+
+  private lookupRunning = false;
+  /**
+   * The voice `look_up` tool: a read-only process answers one question from Chat's memory and the read
+   * tools (endless/lookup.ts). One at a time. Nothing of it is logged. Rejects with a LookupError.
+   */
+  async voiceLookup(question: string): Promise<string> {
+    if (this.phase !== 'ready' || this.closed) throw new LookupError('Chat is unavailable');
+    if (this.lookupRunning) throw new LookupError('another lookup still runs');
+    this.lookupRunning = true;
+    try {
+      const answer = await runLookup({
+        manager: this.o.manager, chatDir: this.o.chatDir,
+        mcpConfigPath: () => this.writeLookupConfig(),
+        context: () => [...this.views.turnBlocks(), buildStatusBlock(collectProjects(this.o.db, this.store), { now: this.now(), timeZone: this.timeZone, projectId: null })],
+        keys: () => this.keys,
+        loginEnv: this.lookupLoginEnv,
+        ...this.o.lookup,
+      }, question);
+      return redactKeys(answer);
+    } finally {
+      this.lookupRunning = false;
+    }
+  }
+  private lookupLoginEnv: ((processId: string) => Record<string, string>) | undefined;
+
   constructor(private readonly o: EndlessServiceOptions) {
     this.keys = o.keys;
     this.store = new EndlessStore(o.db);
@@ -212,6 +339,7 @@ export class EndlessService {
     // harness goes to the agent run dir (read-only for workloads) instead.
     this.mcpConfigPath = path.join(privsep() ? runDirFor(o.chatDir, 'chat') : o.chatDir, 'memory.mcp.json');
     this.toolsMcpConfigPath = path.join(path.dirname(this.mcpConfigPath), 'tools.mcp.json');
+    this.lookupMcpConfigPath = path.join(path.dirname(this.mcpConfigPath), 'lookup.mcp.json');
     this.timeZone = o.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     this.now = o.now ?? Date.now;
     this.docs = new DocsService(o.db, this.store, this.now);
@@ -226,6 +354,7 @@ export class EndlessService {
       }
       return o.claudeLoginEnv!(pinned);
     } : undefined;
+    this.lookupLoginEnv = loginEnv;
     const summarizer = o.summarizer ?? createSummarizer({
       manager: o.manager, chatDir: o.chatDir, mcpConfigPath: this.mcpConfigPath,
       openRouterKey: o.openRouterKey ?? (async () => null), onUsage: (u) => this.note('compactions', u),

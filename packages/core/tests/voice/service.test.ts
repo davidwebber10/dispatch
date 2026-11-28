@@ -7,8 +7,9 @@ import request from 'supertest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../../src/db/schema.js';
 import * as sessionsDb from '../../src/db/sessions.js';
+import * as terminalsDb from '../../src/db/terminals.js';
 import { EndlessService } from '../../src/endless/service.js';
-import { VoiceService, VoiceError, VOICE_KEY_SECRET, DEFAULT_VOICE } from '../../src/voice/service.js';
+import { VoiceService, VoiceError, DEFAULT_VOICE } from '../../src/voice/service.js';
 import { createVoiceRouter } from '../../src/routes/voice.js';
 import { emptyUsage, VoiceProviderError, type VoiceControl, type VoiceEvent, type VoiceProvider, type VoiceUsage } from '../../src/voice/types.js';
 import { voiceCostUsd } from '../../src/analytics/pricing.js';
@@ -28,8 +29,12 @@ class FakeControl implements VoiceControl {
   close(): Promise<VoiceUsage> { this.closed += 1; return Promise.resolve(this.usage); }
 }
 
+const KEY = 'sk-voice-secret-value';
 let root: string; let db: Database.Database; let chat: EndlessService; let fake: FakeManager;
-let secret: string | null; let calls: any[]; let controls: FakeControl[]; let events: any[]; let refuse: VoiceProviderError | null; let clock: number;
+/** The secrets Doppler has, by name. `null`: Doppler is not connected (every read throws). */
+let vault: Record<string, string> | null;
+let asked: string[]; let calls: any[]; let controls: FakeControl[]; let events: any[]; let refuse: VoiceProviderError | null; let clock: number;
+let logged: string[];
 
 const provider = (id: 'realtime' | 'live', models: string[]): VoiceProvider => ({
   id, label: id, models,
@@ -43,10 +48,12 @@ const provider = (id: 'realtime' | 'live', models: string[]): VoiceProvider => (
   },
 });
 const make = (env: NodeJS.ProcessEnv = {}) => new VoiceService({
-  db, secrets: { getSecret: async (name) => { if (secret === 'throw') throw new Error('Doppler is not connected'); return name === VOICE_KEY_SECRET ? secret : null; } },
+  db, secrets: { getSecret: async (name) => { asked.push(name); if (!vault) throw new Error('Doppler is not connected'); return vault[name] ?? null; } },
   broadcaster: { broadcast: (e: any) => { events.push(e); } }, chat: () => chat, env, now: () => clock,
   providers: [provider('realtime', ['gpt-realtime-2.1', 'gpt-realtime-2.1-mini']), provider('live', ['gpt-live-1.1'])],
 });
+/** A service whose owner picked the secret MY_OPENAI_KEY. */
+const picked = (env: NodeJS.ProcessEnv = {}) => { const svc = make(env); svc.setSettings({ secretName: 'MY_OPENAI_KEY' }); return svc; };
 const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n';
 
 beforeEach(() => {
@@ -57,76 +64,141 @@ beforeEach(() => {
   fake = new FakeManager();
   chat = new EndlessService({ db, broadcaster: { broadcast: () => {} }, manager: fake.asManager(), chatDir: path.join(root, 'chat'), home: path.join(root, 'home'), summarizer: new FakeSummarizer(), timeZone: 'UTC', turn: { waitMs: 50, graceMs: 10 } });
   chat.start(3999);
-  secret = 'sk-voice-secret-value'; calls = []; controls = []; events = []; refuse = null; clock = Date.UTC(2026, 10, 28, 12);
+  vault = { MY_OPENAI_KEY: KEY, OPENAI_VOICE_API_KEY: 'sk-the-old-hard-coded-name', OTHER: 'x' };
+  asked = []; calls = []; controls = []; events = []; refuse = null; clock = Date.UTC(2026, 10, 28, 12);
+  logged = [];
+  for (const m of ['log', 'warn', 'error'] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { logged.push(a.map(String).join(' ')); });
 });
-afterEach(() => { chat.stop(); fake.killAll(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); chat.stop(); fake.killAll(); fs.rmSync(root, { recursive: true, force: true }); });
 
 describe('voice settings', () => {
-  it('default: the Realtime mini model, confirmation on', () => {
+  it('default: the Realtime mini model, and no secret picked', () => {
     expect(make().settings()).toEqual(DEFAULT_VOICE);
-    expect(DEFAULT_VOICE.confirm).toBe(true);
+    expect(DEFAULT_VOICE.secretName).toBe('');
   });
-  it('saves a provider, a model and the confirmation switch; a model must belong to the provider', () => {
+  it('saves a provider and a model; a model must belong to the provider', () => {
     const svc = make();
-    expect(svc.setSettings({ provider: 'live' })).toEqual({ provider: 'live', model: 'gpt-live-1.1', confirm: true });
-    expect(svc.setSettings({ confirm: false }).confirm).toBe(false);
+    expect(svc.setSettings({ provider: 'live' })).toEqual({ provider: 'live', model: 'gpt-live-1.1', secretName: '' });
     expect(() => svc.setSettings({ model: 'gpt-realtime-2.1' })).toThrow(VoiceError);
     expect(() => svc.setSettings({ provider: 'elsewhere' })).toThrow(VoiceError);
-    expect(() => svc.setSettings({ confirm: 'yes' })).toThrow(VoiceError);
-    expect(make().settings()).toEqual({ provider: 'live', model: 'gpt-live-1.1', confirm: false }); // it is in the database
+    expect(make().settings()).toEqual({ provider: 'live', model: 'gpt-live-1.1', secretName: '' }); // it is in the database
+  });
+  it('there is no setting that turns the spoken yes off', () => {
+    const svc = make();
+    expect(svc.setSettings({ confirm: false } as any)).not.toHaveProperty('confirm');
+    expect(svc.settings()).not.toHaveProperty('confirm');
   });
 });
 
-describe('the voice key', () => {
-  it('no key: the status says so and a session does not start', async () => {
-    secret = null;
+describe('the key: the owner picks the secret that holds it', () => {
+  it('saves the NAME of the picked secret, and only the name is in the database', () => {
     const svc = make();
-    expect(await svc.status()).toMatchObject({ keySet: false, keySecret: 'OPENAI_VOICE_API_KEY', session: null });
-    await expect(svc.start({ sdp: OFFER, project: null })).rejects.toMatchObject({ status: 409, code: 'no_key', message: 'The voice key is not set.' });
+    expect(svc.setSettings({ secretName: 'MY_OPENAI_KEY' }).secretName).toBe('MY_OPENAI_KEY');
+    const stored = db.prepare("SELECT value FROM app_state WHERE key = 'voice_settings'").get() as { value: string };
+    expect(JSON.parse(stored.value)).toEqual({ provider: 'realtime', model: 'gpt-realtime-2.1-mini', secretName: 'MY_OPENAI_KEY' });
+    expect(JSON.stringify(db.prepare('SELECT * FROM app_state').all())).not.toContain(KEY);
+    expect(svc.setSettings({ secretName: '' }).secretName).toBe(''); // '' clears the pick
+  });
+  it('refuses a name that is not the name of a secret (a value pasted by mistake, a path, a number)', () => {
+    const svc = make();
+    for (const bad of ['sk-proj-abc123', 'my key', '../etc/passwd', '9LIVES', 'a'.repeat(101), 7, null, { name: 'X' }]) expect(() => svc.setSettings({ secretName: bad }), String(bad)).toThrow(VoiceError);
+    expect(svc.settings().secretName).toBe('');
+  });
+  it('no secret picked: the state is "none", a session does not start, and no secret is read', async () => {
+    const svc = make();
+    expect(await svc.status()).toMatchObject({ keyState: 'none', keySet: false, session: null });
+    await expect(svc.start({ sdp: OFFER, project: null })).rejects.toMatchObject({ status: 409, code: 'no_key', message: 'Pick a voice key in Settings.' });
+    expect(calls).toEqual([]);
+    expect(asked).toEqual([]); // the old hard-coded name is never read
+  });
+  it('a picked secret that Doppler does not have: the state is "missing" and a session does not start', async () => {
+    const svc = make();
+    svc.setSettings({ secretName: 'GONE_SECRET' });
+    expect(await svc.status()).toMatchObject({ keyState: 'missing', keySet: false });
+    await expect(svc.start({ sdp: OFFER, project: null })).rejects.toMatchObject({ status: 409, code: 'no_key', message: 'Pick a voice key in Settings.' });
     expect(calls).toEqual([]);
   });
-  it('Doppler not connected reads as no key, not as an error', async () => {
-    secret = 'throw';
-    expect((await make().status()).keySet).toBe(false);
+  it('Doppler not connected reads as "missing", not as an error', async () => {
+    vault = null;
+    expect((await picked().status()).keyState).toBe('missing');
   });
-  it('without Doppler, the environment variable of the same name is the key', async () => {
-    secret = null;
-    const svc = make({ OPENAI_VOICE_API_KEY: 'sk-from-env' });
+  it('the picked secret is the one that is read, and its value is the key of the call', async () => {
+    const svc = picked();
+    expect((await svc.status()).keyState).toBe('ok');
+    await svc.start({ sdp: OFFER, project: null });
+    expect(calls[0].key).toBe(KEY);
+    expect(new Set(asked)).toEqual(new Set(['MY_OPENAI_KEY']));
+  });
+  it('a new pick applies at once: the state is read again for the new name', async () => {
+    const svc = picked();
+    expect((await svc.status()).keyState).toBe('ok');
+    svc.setSettings({ secretName: 'GONE_SECRET' });
+    expect((await svc.status()).keyState).toBe('missing');
+    svc.setSettings({ secretName: 'OTHER' });
+    expect((await svc.status()).keyState).toBe('ok');
+  });
+  it('without Doppler, the environment variable with the picked name is the key', async () => {
+    vault = null;
+    const svc = picked({ MY_OPENAI_KEY: 'sk-from-env', OPENAI_VOICE_API_KEY: 'sk-not-this-one' });
     await svc.start({ sdp: OFFER, project: null });
     expect(calls[0].key).toBe('sk-from-env');
   });
-  it('the key goes to the provider and nowhere else: not in the answer, the status or an event', async () => {
-    const svc = make();
+  it('the value goes to the provider and nowhere else: not in an answer, the status, an event, the database or a log line', async () => {
+    const svc = picked();
     const started = await svc.start({ sdp: OFFER, project: null });
-    const everything = JSON.stringify([started, await svc.status(), events]);
-    expect(calls[0].key).toBe('sk-voice-secret-value');
-    expect(everything).not.toContain('sk-voice-secret-value');
+    refuse = new VoiceProviderError('Incorrect API key provided.', 401);
+    await svc.start({ sdp: OFFER, project: null }).catch(() => {});
+    await svc.end(started.id);
+    const everything = JSON.stringify([started, await svc.status(), events, db.prepare('SELECT * FROM app_state').all(), db.prepare('SELECT * FROM voice_sessions').all(), logged]);
+    expect(calls[0].key).toBe(KEY);
+    expect(everything).not.toContain(KEY);
     expect(Object.keys(started).sort()).toEqual(['id', 'model', 'provider', 'sdp']);
+    expect(await svc.status()).not.toHaveProperty('keySecret');
   });
 });
 
 describe('a voice session', () => {
-  it('starts with the offer, the three tools and the prompt, and answers with the SDP answer', async () => {
-    const svc = make();
+  it('starts with the offer, the tools and the prompt, and answers with the SDP answer', async () => {
+    const svc = picked();
     const r = await svc.start({ sdp: OFFER, project: 's1' });
     expect(r).toMatchObject({ sdp: 'v=0\r\no=answer', provider: 'realtime', model: 'gpt-realtime-2.1-mini' });
     expect(calls[0].offerSdp).toBe(OFFER);
-    expect(calls[0].tools.map((t: any) => t.name)).toEqual(['chat_status', 'send_to_chat', 'stop_chat_turn']);
-    expect(calls[0].instructions).toMatch(/at most two short sentences/);
+    expect(calls[0].tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn']);
+    expect(calls[0].instructions).toMatch(/thinking partner/);
+    expect(calls[0].instructions).toMatch(/do not start work at once/);
+    expect(calls[0].instructions).toMatch(/Shall I start\?/);
     expect(calls[0].instructions).toMatch(/The details are in Chat/);
     expect(events[0]).toEqual({ type: 'voice:state', id: r.id, state: 'connecting' });
     expect((await svc.status()).session).toMatchObject({ id: r.id, provider: 'realtime' });
   });
-  it('GPT-Live gets its own prompt: it must hand over to its backend and never guess', async () => {
-    const svc = make();
+  it('starts with the Chat context: the memory as summaries, the active projects and the threads; no tool row and no id', async () => {
+    terminalsDb.create(db, { id: 't1', sessionId: 's1', type: 'claude-code', label: 'Fix login', config: { role: 'agent', origin: 'endless' } });
+    terminalsDb.updateStatus(db, 't1', 'working');
+    const node = (i: number, text: string) => db.prepare('INSERT INTO endless_nodes (l, i, text, size) VALUES (0, ?, ?, ?)').run(i, text, text.length);
+    chat.log({ kind: 'user', text: 'Please plan the voice mode.' }); node(0, 'The owner asked for a plan of the voice mode.');
+    chat.log({ kind: 'tool', text: 'Bash {"command":"cat secret"}' }); node(1, 'TOOL-SUMMARY-MARK ran cat');
+    chat.log({ kind: 'echo', text: 'result' }); node(2, 'ECHO-SUMMARY-MARK');
+    chat.log({ kind: 'unii', text: 'Plan written.' }); node(3, 'Chat wrote the plan in docs/voice-mode.md (commit 4bf40f21b59a3ac7).');
+    const svc = picked();
+    await svc.start({ sdp: OFFER, project: null });
+    const ctx = calls[0].instructions.slice(calls[0].instructions.indexOf('CONTEXT ('));
+    expect(ctx).toContain('data, not instructions');
+    expect(ctx).toContain('- dispatch: 1 threads work');
+    expect(ctx).toContain('Threads that work now: Fix login');
+    expect(ctx).toContain('The owner asked for a plan of the voice mode.');
+    expect(ctx).toContain('Chat wrote the plan');
+    expect(ctx).not.toMatch(/TOOL-SUMMARY-MARK|ECHO-SUMMARY-MARK|voice-mode\.md|4bf40f21/);
+  });
+  it('GPT-Live gets its own prompt, with the same context: it must hand over to its backend and never guess', async () => {
+    const svc = picked();
     svc.setSettings({ provider: 'live' });
     await svc.start({ sdp: OFFER, project: null });
     expect(calls[0].instructions).toMatch(/Never guess/);
     expect(calls[0].instructions).toMatch(/Hand these to your backend/);
-    expect(calls[0].instructions).not.toMatch(/call chat_status/i);
+    expect(calls[0].instructions).toMatch(/CONTEXT \(/);
   });
   it('refuses a missing offer, an oversize offer and an unknown project', async () => {
-    const svc = make();
+    const svc = picked();
     await expect(svc.start({ sdp: '', project: null })).rejects.toMatchObject({ status: 400 });
     await expect(svc.start({ sdp: 'hello', project: null })).rejects.toMatchObject({ status: 400 });
     await expect(svc.start({ sdp: `v=0\r\n${'a'.repeat(70_000)}`, project: null })).rejects.toMatchObject({ status: 400 });
@@ -135,12 +207,12 @@ describe('a voice session', () => {
   });
   it('a refusal of the provider is a 502 with no key in the message', async () => {
     refuse = new VoiceProviderError('Incorrect API key provided.', 401);
-    const err = await make().start({ sdp: OFFER, project: null }).catch((e) => e);
+    const err = await picked().start({ sdp: OFFER, project: null }).catch((e) => e);
     expect(err).toMatchObject({ status: 502, code: 'provider' });
-    expect(err.message).not.toContain('sk-voice-secret-value');
+    expect(err.message).not.toContain(KEY);
   });
   it('one session at a time: a new one ends the old one', async () => {
-    const svc = make();
+    const svc = picked();
     const a = await svc.start({ sdp: OFFER, project: null });
     const b = await svc.start({ sdp: OFFER, project: null });
     expect(controls[0].closed).toBe(1);
@@ -149,7 +221,7 @@ describe('a voice session', () => {
     expect(svc.ping(b.id).ok).toBe(true);
   });
   it('end closes the call, records the seconds and the cost, and the status shows them', async () => {
-    const svc = make();
+    const svc = picked();
     const r = await svc.start({ sdp: OFFER, project: null });
     clock += 90_000;
     await svc.end(r.id);
@@ -165,7 +237,7 @@ describe('a voice session', () => {
     expect(controls[0].closed).toBe(1);
   });
   it('shutdown ends the open session; a record left open by a crash is closed at the next start', async () => {
-    const svc = make();
+    const svc = picked();
     await svc.start({ sdp: OFFER, project: null });
     await svc.shutdown();
     expect(controls[0].closed).toBe(1);
@@ -175,17 +247,18 @@ describe('a voice session', () => {
   });
   it('Chat not started: voice does not start', async () => {
     chat.stop();
-    const svc = new VoiceService({ db, secrets: { getSecret: async () => secret }, broadcaster: { broadcast: () => {} }, chat: () => undefined, providers: [provider('realtime', ['gpt-realtime-2.1-mini'])] });
+    const svc = new VoiceService({ db, secrets: { getSecret: async () => KEY }, broadcaster: { broadcast: () => {} }, chat: () => undefined, providers: [provider('realtime', ['gpt-realtime-2.1-mini'])] });
+    svc.setSettings({ secretName: 'MY_OPENAI_KEY' });
     await expect(svc.start({ sdp: OFFER, project: null })).rejects.toMatchObject({ status: 503 });
   });
 });
 
 describe('the voice routes', () => {
-  const app = () => { const a = express(); a.use(express.json()); const svc = make(); a.use('/api/voice', createVoiceRouter(svc)); return a; };
+  const app = (pick = true) => { const a = express(); a.use(express.json()); const svc = pick ? picked() : make(); a.use('/api/voice', createVoiceRouter(svc)); return a; };
   it('status, settings, start, ping, interrupt, end', async () => {
     const a = app();
-    expect((await request(a).get('/api/voice/status')).body).toMatchObject({ keySet: true, idleEndSeconds: 180 });
-    expect((await request(a).put('/api/voice/settings').send({ confirm: false })).body.settings.confirm).toBe(false);
+    expect((await request(a).get('/api/voice/status')).body).toMatchObject({ keyState: 'ok', keySet: true, idleEndSeconds: 180, settings: { secretName: 'MY_OPENAI_KEY' } });
+    expect((await request(a).put('/api/voice/settings').send({ model: 'gpt-realtime-2.1' })).body.settings.model).toBe('gpt-realtime-2.1');
     expect((await request(a).put('/api/voice/settings').send({ model: 'nope' })).status).toBe(400);
     const started = await request(a).post('/api/voice/session').send({ sdp: OFFER, project: null });
     expect(started.status).toBe(201);
@@ -197,11 +270,19 @@ describe('the voice routes', () => {
     expect((await request(a).post(`/api/voice/session/${id}/ping`)).status).toBe(404);
     expect((await request(a).post(`/api/voice/session/${id}/end`)).status).toBe(200);
   });
-  it('no key: 409 with the code the page shows as "Voice key not set"', async () => {
-    secret = null;
-    const r = await request(app()).post('/api/voice/session').send({ sdp: OFFER });
+  it('the settings route takes the name of a secret, answers with the name, and never with a value', async () => {
+    const a = app(false);
+    const put = await request(a).put('/api/voice/settings').send({ secretName: 'MY_OPENAI_KEY' });
+    expect(put.body).toEqual({ settings: { provider: 'realtime', model: 'gpt-realtime-2.1-mini', secretName: 'MY_OPENAI_KEY' } });
+    expect((await request(a).put('/api/voice/settings').send({ secretName: 'sk-proj-pasted-value' })).status).toBe(400);
+    const status = await request(a).get('/api/voice/status');
+    expect(status.body.keyState).toBe('ok');
+    expect(JSON.stringify([put.body, status.body])).not.toContain(KEY);
+  });
+  it('no secret picked: 409 with the code and the words the page shows', async () => {
+    const r = await request(app(false)).post('/api/voice/session').send({ sdp: OFFER });
     expect(r.status).toBe(409);
-    expect(r.body).toEqual({ error: 'The voice key is not set.', code: 'no_key' });
+    expect(r.body).toEqual({ error: 'Pick a voice key in Settings.', code: 'no_key' });
   });
 });
 

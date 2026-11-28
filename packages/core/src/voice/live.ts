@@ -17,7 +17,7 @@
 import WebSocket from 'ws';
 import { emptyUsage, VoiceProviderError, type CreateCallInput, type VoiceControl, type VoiceEvent, type VoiceProvider, type VoiceUsage } from './types.js';
 import { providerMessage } from './realtime.js';
-import { liveInstructions } from './prompt.js';
+import { backendInstructions, liveInstructions } from './prompt.js';
 
 const API = 'https://api.openai.com/v1';
 const WSS = 'wss://api.openai.com/v1';
@@ -58,6 +58,8 @@ export class LiveControl implements VoiceControl {
   /** Backend responses already counted (each is billed once). */
   private readonly counted = new Set<string>();
   private heard = '';
+  /** What the voice says now, from its transcript fragments. One line of the talk when it stops. */
+  private said = '';
   private hearTimer: NodeJS.Timeout | null = null;
   private userSpeaking = false;
   private speaking = false;
@@ -100,14 +102,23 @@ export class LiveControl implements VoiceControl {
   private setSpeaking(on: boolean): void {
     if (this.speakTimer) { clearTimeout(this.speakTimer); this.speakTimer = null; }
     if (on) this.speakTimer = setTimeout(() => this.setSpeaking(false), this.gapMs);
+    if (!on) this.endSaid();
     if (this.speaking === on) return;
     this.speaking = on;
     this.emit({ type: 'assistant_speech', speaking: on });
   }
 
+  private endSaid(): void {
+    const text = this.said.replace(/\s+/g, ' ').trim();
+    this.said = '';
+    if (text) this.emit({ type: 'assistant_transcript', text });
+  }
+
   private handle(ev: any): void {
     switch (ev?.type) {
       case 'session.input_transcript.delta':
+        // The owner speaks: what the voice said before it is one line of the talk.
+        if (this.said) this.endSaid();
         if (!this.userSpeaking) { this.userSpeaking = true; this.emit({ type: 'user_speech', speaking: true }); }
         this.heard += String(ev.delta ?? '');
         if (this.hearTimer) clearTimeout(this.hearTimer);
@@ -116,6 +127,7 @@ export class LiveControl implements VoiceControl {
       case 'session.output_transcript.delta':
         // The voice answers: what the owner said before it is one utterance.
         if (this.heard) this.endUtterance();
+        this.said += String(ev.delta ?? '');
         this.setSpeaking(true);
         break;
       case 'response.event': {
@@ -202,10 +214,10 @@ export class LiveControl implements VoiceControl {
 export interface LiveDeps {
   fetch?: typeof fetch;
   socket?: (url: string, key: string) => SocketLike;
-  backendInstructions: () => string;
+  backendInstructions?: () => string;
 }
 
-export function createLiveProvider(deps: LiveDeps): VoiceProvider {
+export function createLiveProvider(deps: LiveDeps = {}): VoiceProvider {
   const doFetch = deps.fetch ?? fetch;
   const socket = deps.socket ?? ((url: string, key: string) => new WebSocket(url, { headers: { Authorization: `Bearer ${key}` } }) as unknown as SocketLike);
   return {
@@ -217,7 +229,7 @@ export function createLiveProvider(deps: LiveDeps): VoiceProvider {
       const r = await doFetch(`${API}/live/sessions`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${input.key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session: liveSessionConfig(input, deps.backendInstructions()), transport: { type: 'webrtc', sdp: input.offerSdp } }),
+        body: JSON.stringify({ session: liveSessionConfig(input, (deps.backendInstructions ?? backendInstructions)()), transport: { type: 'webrtc', sdp: input.offerSdp } }),
       });
       const body = await r.text();
       if (!r.ok) throw new VoiceProviderError(providerMessage(body, r.status), r.status);

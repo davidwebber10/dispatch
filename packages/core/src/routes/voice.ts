@@ -8,7 +8,7 @@ import { VoiceError, type VoiceService } from '../voice/service.js';
  * steer or end a session are owner-strict, like `/api/endless/send`.
  *
  *   GET  /api/voice/status                  key set or not, settings, the open session, usage
- *   PUT  /api/voice/settings                { provider?, model?, confirm? }
+ *   PUT  /api/voice/settings                { provider?, model?, secretName? }   (the NAME of a secret, never a value)
  *   POST /api/voice/session                 { sdp, project } -> 201 { id, sdp (the answer), provider, model }
  *   POST /api/voice/session/:id/ping        the browser's heartbeat
  *   POST /api/voice/session/:id/interrupt   stop the voice mid-sentence

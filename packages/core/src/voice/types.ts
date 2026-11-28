@@ -47,6 +47,8 @@ export type VoiceEvent =
   | { type: 'user_transcript'; text: string }
   /** The voice started or stopped speaking. */
   | { type: 'assistant_speech'; speaking: boolean }
+  /** What the voice said, from the provider's transcript. For the record of the talk, never for a decision. */
+  | { type: 'assistant_transcript'; text: string }
   | { type: 'tool_call'; id: string; name: string; args: Record<string, unknown> }
   | { type: 'usage'; usage: VoiceUsage }
   | { type: 'error'; message: string }
@@ -81,8 +83,8 @@ export interface VoiceProvider {
   id: VoiceProviderId;
   label: string;
   models: string[];
-  /** The prompt of the voice model for this provider. */
-  instructions(opts: { confirm: boolean }): string;
+  /** The prompt of the voice model for this provider. `context` is the scrubbed context block (voice/context.ts). */
+  instructions(opts: { context: string }): string;
   /** Make the call with the browser's offer and attach the control connection. The key never leaves the daemon. */
   createCall(input: CreateCallInput): Promise<{ answerSdp: string; callId: string; control: VoiceControl }>;
 }

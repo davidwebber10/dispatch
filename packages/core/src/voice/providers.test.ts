@@ -30,15 +30,22 @@ describe('the Realtime control connection', () => {
     ws.feed({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'i1', transcript: ' Fix the login test. ', usage: { type: 'tokens', input_tokens: 26, output_tokens: 9 } });
     ws.feed({ type: 'response.created' });
     ws.feed({ type: 'response.output_audio_transcript.delta', delta: 'Ok' });
-    ws.feed({ type: 'response.function_call_arguments.done', call_id: 'call_1', name: 'send_to_chat', arguments: '{"request":"Fix the login test"}' });
+    ws.feed({ type: 'response.function_call_arguments.done', call_id: 'call_1', name: 'start_work', arguments: '{"brief":"Fix the login test"}' });
     expect(got).toEqual([
       { type: 'ready' },
       { type: 'user_speech', speaking: true },
       { type: 'user_speech', speaking: false },
       { type: 'user_transcript', text: 'Fix the login test.' },
       { type: 'assistant_speech', speaking: true },
-      { type: 'tool_call', id: 'call_1', name: 'send_to_chat', args: { request: 'Fix the login test' } },
+      { type: 'tool_call', id: 'call_1', name: 'start_work', args: { brief: 'Fix the login test' } },
     ]);
+  });
+
+  it('gives what the voice said, for the record of the talk', () => {
+    const { ws, got } = make();
+    ws.feed({ type: 'response.output_audio_transcript.done', transcript: ' Is that only in the dispatch project? ' });
+    ws.feed({ type: 'response.output_audio_transcript.done', transcript: '  ' });
+    expect(got).toEqual([{ type: 'assistant_transcript', text: 'Is that only in the dispatch project?' }]);
   });
 
   it('a tool call with bad JSON has no arguments', () => {
@@ -153,7 +160,7 @@ describe('the Realtime provider: the SDP exchange', () => {
     expect(form.get('sdp')).toBe('v=0\r\no=offer');
     const session = JSON.parse(String(form.get('session')));
     expect(session).toMatchObject({ type: 'realtime', model: 'gpt-realtime-2.1-mini', instructions: 'be short', tool_choice: 'auto' });
-    expect(session.tools.map((t: any) => t.name)).toEqual(['chat_status', 'send_to_chat', 'stop_chat_turn']);
+    expect(session.tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn']);
     expect(session.audio.input.transcription.model).toBeTruthy(); // the daemon needs the owner's words
     expect(sockets).toEqual([{ url: 'wss://api.openai.com/v1/realtime?call_id=rtc_abc123', key: 'sk-test-key' }]);
   });
@@ -167,8 +174,8 @@ describe('the Realtime provider: the SDP exchange', () => {
     expect(err.message).not.toContain('sk-test-key');
   });
 
-  it('the session has exactly the three tools', () => {
-    expect((realtimeSessionConfig(input).tools as any[]).length).toBe(3);
+  it('the session has the read tools, the kickoff and the stop, and no other tool', () => {
+    expect((realtimeSessionConfig(input).tools as any[]).map((t) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn']);
   });
 });
 
@@ -189,6 +196,7 @@ describe('the GPT-Live control connection', () => {
       { type: 'user_speech', speaking: false },
       { type: 'user_transcript', text: 'Fix the login test' },
       { type: 'assistant_speech', speaking: true },
+      { type: 'assistant_transcript', text: 'Sure' },
       { type: 'assistant_speech', speaking: false },
     ]);
   });
@@ -268,7 +276,7 @@ describe('the GPT-Live provider: the SDP exchange', () => {
     expect(body.transport).toEqual({ type: 'webrtc', sdp: 'v=0\r\no=offer' });
     expect(body.session.model).toBe('gpt-live-1.1');
     expect(body.session.delegation.type).toBe('responses');
-    expect(body.session.delegation.responses.tools.map((t: any) => t.name)).toEqual(['chat_status', 'send_to_chat', 'stop_chat_turn']);
+    expect(body.session.delegation.responses.tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn']);
     expect(body.session.delegation.responses.instructions).toBe('run the tools');
     expect(sockets).toEqual(['wss://api.openai.com/v1/live/sessions/live_u0_abc/attach']);
   });

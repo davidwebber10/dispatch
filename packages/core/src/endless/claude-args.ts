@@ -112,3 +112,27 @@ export function endlessClaudeArgs(o: { model: string; effort?: string; systemPro
     ...fixedContextArgs(o.reportTurn ? REPORT_TURN_DISALLOWED_TOOLS : []),
   ];
 }
+
+/**
+ * The read-only lookup of voice mode (endless/lookup.ts). Like a compaction it is isolated from the
+ * owner's settings, plugins and MCP servers, so no allow rule of those can let a tool run unasked:
+ * every MCP call asks for permission, and the lookup's tool policy answers it. `--tools ""` removes
+ * every built-in tool: no shell, no file tool, no web tool.
+ */
+export function lookupClaudeArgs(o: { model: string; systemPrompt: string; mcpConfigPath: string }): string[] {
+  return [
+    '-p',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--permission-mode', 'default',
+    '--permission-prompt-tool', 'stdio',
+    '--model', o.model,
+    '--system-prompt', o.systemPrompt,
+    '--mcp-config', o.mcpConfigPath,
+    '--settings', FIXED_CONTEXT_SETTINGS,
+    ...COMPACTION_ISOLATION_ARGS,
+    '--tools', '',
+    ...fixedContextArgs(),
+  ];
+}

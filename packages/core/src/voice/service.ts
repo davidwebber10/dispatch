@@ -1,15 +1,18 @@
 /**
  * Voice mode: the daemon's voice service (2026-11-28). One per daemon.
  *
- * It owns: the settings (which voice API and model, the confirmation switch), the key lookup, the
+ * It owns: the settings (which voice API and model, which secret holds the key), the key lookup, the
  * one open session, and the record of what each session used and cost.
  *
- * THE KEY (owner decision V-5). The daemon reads the secret `OPENAI_VOICE_API_KEY` from Doppler at
- * each session start, the way Dictation reads its key (transcription/service.ts). It is a key of
- * its own, in its own OpenAI project with a monthly limit, so a forgotten session cannot cost more
- * than that limit. The browser never gets it, and no short-lived token is made for the browser
- * either: the daemon does the SDP exchange. Without Doppler, an environment variable of the same
- * name is read. No key: voice shows "voice key not set" and starts nothing.
+ * THE KEY. The owner picks, in Settings > Voice, the secret that holds the OpenAI key (the same
+ * secret list as Settings > Dictation). Dispatch saves the NAME of the secret. The daemon reads the
+ * value at each session start, the way Dictation reads its key (transcription/service.ts), and
+ * gives it to the provider only: it is in no answer, no event and no log line. The browser never
+ * gets it, and no short-lived token is made for the browser either: the daemon does the SDP
+ * exchange. Without Doppler, an environment variable with the picked name is read. No secret
+ * picked, or a picked secret with no value: voice shows "Pick a voice key in Settings." and starts
+ * nothing. Use a key of its own OpenAI project with a monthly limit: a forgotten session then
+ * cannot cost more than that limit.
  */
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
@@ -19,22 +22,28 @@ import type { EndlessService } from '../endless/service.js';
 import { voiceCostUsd } from '../analytics/pricing.js';
 import { VoiceSession, IDLE_END_MS, type ChatPort } from './session.js';
 import { VoiceProviderError, type VoiceEndReason, type VoiceProvider, type VoiceProviderId, type VoiceState, type VoiceUsage } from './types.js';
-import { VOICE_TOOLS, backendInstructions } from './prompt.js';
+import { VOICE_TOOLS } from './prompt.js';
+import { buildVoiceContext } from './context.js';
 import { createRealtimeProvider, REALTIME_TRANSCRIBE_MODEL } from './realtime.js';
 import { createLiveProvider, LIVE_BACKEND_MODEL } from './live.js';
 
-export const VOICE_KEY_SECRET = 'OPENAI_VOICE_API_KEY';
 export const VOICE_STATE_KEY = 'voice_settings';
 /** An SDP offer of one audio track and one data channel is a few KB. */
 const MAX_SDP = 64 * 1024;
 const KEY_CHECK_MS = 30_000;
 
-export interface VoiceSettings { provider: VoiceProviderId; model: string; confirm: boolean }
+/** `secretName`: the name of the secret that holds the OpenAI key. '' means that none is picked. Never the value. */
+export interface VoiceSettings { provider: VoiceProviderId; model: string; secretName: string }
+/** `none`: no secret is picked. `missing`: a secret is picked, and it has no value (or Doppler is not connected). */
+export type VoiceKeyState = 'ok' | 'none' | 'missing';
+/** The name of a secret, as Doppler and a shell allow it (settings/shared-settings.ts uses the same shape). */
+const SECRET_RE = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
+export const NO_KEY_MESSAGE = 'Pick a voice key in Settings.';
 /**
  * The default voice: the Realtime mini model. Measured on 2026-11-28 (see the release notes of this
  * branch): it gives the first sound soonest and costs least per talk hour of the three.
  */
-export const DEFAULT_VOICE: VoiceSettings = { provider: 'realtime', model: 'gpt-realtime-2.1-mini', confirm: true };
+export const DEFAULT_VOICE: VoiceSettings = { provider: 'realtime', model: 'gpt-realtime-2.1-mini', secretName: '' };
 
 export class VoiceError extends Error {
   constructor(message: string, readonly status: number, readonly code: string) { super(message); }
@@ -59,6 +68,9 @@ export function chatPort(svc: EndlessService): ChatPort {
     send: (text, project) => svc.send({ text, project, images: [], voice: true }),
     stop: () => svc.stopTurn(),
     status: () => svc.voiceStatus(),
+    thread: (name) => svc.voiceThread(name),
+    search: (query) => svc.voiceSearch(query),
+    lookup: (question) => svc.voiceLookup(question),
     onFeed: (listener) => svc.onVoiceFeed(listener),
   };
 }
@@ -85,13 +97,13 @@ export class VoiceService {
   private readonly now: () => number;
   private session: VoiceSession | null = null;
   private sessionMeta: { provider: VoiceProviderId; model: string } | null = null;
-  private keyKnown: { at: number; set: boolean } | null = null;
+  private keyKnown: { at: number; name: string; state: VoiceKeyState } | null = null;
 
   constructor(private readonly o: VoiceServiceOptions) {
     this.now = o.now ?? Date.now;
     const list = o.providers ?? [
       createRealtimeProvider(),
-      createLiveProvider({ backendInstructions: () => backendInstructions({ confirm: this.settings().confirm }) }),
+      createLiveProvider(),
     ];
     this.providers = new Map(list.map((p) => [p.id, p]));
     initVoiceSchema(o.db);
@@ -106,10 +118,10 @@ export class VoiceService {
     const provider = raw.provider && this.providers.has(raw.provider) ? raw.provider : DEFAULT_VOICE.provider;
     const models = this.providers.get(provider)?.models ?? [];
     const model = raw.model && models.includes(raw.model) ? raw.model : (provider === DEFAULT_VOICE.provider && models.includes(DEFAULT_VOICE.model) ? DEFAULT_VOICE.model : models[0] ?? DEFAULT_VOICE.model);
-    return { provider, model, confirm: raw.confirm !== false };
+    return { provider, model, secretName: typeof raw.secretName === 'string' && SECRET_RE.test(raw.secretName) ? raw.secretName : '' };
   }
 
-  setSettings(change: { provider?: unknown; model?: unknown; confirm?: unknown }): VoiceSettings {
+  setSettings(change: { provider?: unknown; model?: unknown; secretName?: unknown }): VoiceSettings {
     const cur = this.settings();
     const next: VoiceSettings = { ...cur };
     if (change.provider !== undefined) {
@@ -121,34 +133,43 @@ export class VoiceService {
       if (typeof change.model !== 'string' || !models.includes(change.model)) throw new VoiceError('That voice model is not known for this voice API.', 400, 'bad_setting');
       next.model = change.model;
     } else if (!models.includes(next.model)) next.model = models[0];
-    if (change.confirm !== undefined) {
-      if (typeof change.confirm !== 'boolean') throw new VoiceError('confirm must be true or false.', 400, 'bad_setting');
-      next.confirm = change.confirm;
+    if (change.secretName !== undefined) {
+      // The NAME of a secret. '' clears the pick. A value never comes here: the route has no field for one.
+      const name = typeof change.secretName === 'string' ? change.secretName.trim() : null;
+      if (name === null || (name !== '' && !SECRET_RE.test(name))) throw new VoiceError('That is not the name of a secret.', 400, 'bad_setting');
+      next.secretName = name;
+      this.keyKnown = null;
     }
     appState.set(this.o.db, VOICE_STATE_KEY, JSON.stringify(next));
     return next;
   }
 
   // --- the key -----------------------------------------------------------
+  /** The key, read now from the picked secret. Null: none is picked, or the secret has no value. The value goes to the provider only. */
   private async key(): Promise<string | null> {
+    const name = this.settings().secretName;
+    if (!name) { this.keyKnown = { at: this.now(), name, state: 'none' }; return null; }
     let key: string | null = null;
-    try { key = await this.o.secrets.getSecret(VOICE_KEY_SECRET); } catch { /* Doppler is not connected, or the secret is not there */ }
-    key = (key || (this.o.env ?? process.env)[VOICE_KEY_SECRET] || '').trim() || null;
-    this.keyKnown = { at: this.now(), set: !!key };
+    try { key = await this.o.secrets.getSecret(name); } catch { /* Doppler is not connected, or the secret is not there */ }
+    key = (key || (this.o.env ?? process.env)[name] || '').trim() || null;
+    this.keyKnown = { at: this.now(), name, state: key ? 'ok' : 'missing' };
     return key;
   }
 
-  private async keySet(): Promise<boolean> {
-    if (this.keyKnown && this.now() - this.keyKnown.at < KEY_CHECK_MS) return this.keyKnown.set;
-    return !!(await this.key());
+  private async keyState(): Promise<VoiceKeyState> {
+    const name = this.settings().secretName;
+    if (this.keyKnown && this.keyKnown.name === name && this.now() - this.keyKnown.at < KEY_CHECK_MS) return this.keyKnown.state;
+    await this.key();
+    return this.keyKnown!.state;
   }
 
   // --- status ------------------------------------------------------------
   async status(): Promise<Record<string, unknown>> {
     const s = this.session && !this.session.isEnded ? this.session : null;
+    const keyState = await this.keyState();
     return {
-      keySet: await this.keySet(),
-      keySecret: VOICE_KEY_SECRET,
+      keyState,
+      keySet: keyState === 'ok',
       settings: this.settings(),
       providers: [...this.providers.values()].map((p) => ({ id: p.id, label: p.label, models: p.models })),
       idleEndSeconds: Math.round(IDLE_END_MS / 1000),
@@ -181,15 +202,18 @@ export class VoiceService {
       project = input.project;
     }
     const key = await this.key();
-    if (!key) throw new VoiceError('The voice key is not set.', 409, 'no_key');
+    if (!key) throw new VoiceError(NO_KEY_MESSAGE, 409, 'no_key');
     const settings = this.settings();
     const provider = this.providers.get(settings.provider)!;
     // One session at a time: a session left open on another device ends when a new one starts.
     if (this.session && !this.session.isEnded) await this.session.end('replaced');
 
+    // What Chat knows now, scrubbed: the voice starts the talk with it.
+    let context = '';
+    try { context = buildVoiceContext(chat.voiceContext()); } catch (err) { console.warn('[voice] the context could not be built; the session starts without it:', err instanceof Error ? err.message : err); }
     let call: Awaited<ReturnType<VoiceProvider['createCall']>>;
     try {
-      call = await provider.createCall({ key, model: settings.model, offerSdp: sdp, instructions: provider.instructions({ confirm: settings.confirm }), tools: VOICE_TOOLS });
+      call = await provider.createCall({ key, model: settings.model, offerSdp: sdp, instructions: provider.instructions({ context }), tools: VOICE_TOOLS });
     } catch (err) {
       if (err instanceof VoiceProviderError) {
         console.warn(`[voice] the provider refused the call (${err.status}): ${err.message}`);
@@ -204,7 +228,6 @@ export class VoiceService {
     this.o.db.prepare('INSERT INTO voice_sessions (id, provider, model, started_at) VALUES (?, ?, ?, ?)').run(id, provider.id, settings.model, startedAt);
     const session = new VoiceSession({
       id, control: call.control, chat: chatPort(chat), project,
-      confirm: () => this.settings().confirm,
       now: this.now,
       onState: (state, extra) => this.broadcast(id, state, extra),
       onEnd: ({ reason, usage }) => this.record(id, provider.id, settings.model, startedAt, reason, usage),

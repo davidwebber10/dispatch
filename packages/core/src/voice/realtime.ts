@@ -123,6 +123,11 @@ export class RealtimeControl implements VoiceControl {
       case 'output_audio_buffer.started':
         this.setSpeaking(true);
         break;
+      case 'response.output_audio_transcript.done': {
+        const said = String(ev.transcript ?? '').trim();
+        if (said) this.emit({ type: 'assistant_transcript', text: said });
+        break;
+      }
       case 'output_audio_buffer.stopped':
       case 'output_audio_buffer.cleared':
         this.setSpeaking(false);
