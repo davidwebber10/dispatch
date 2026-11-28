@@ -47,6 +47,7 @@ import { createServersRouter } from './routes/servers.js';
 import { createSecretsRouter } from './routes/secrets.js';
 import { createHarnessSettingsRouter } from './routes/harness-settings.js';
 import { createTelemetrySettingsRouter } from './routes/telemetry-settings.js';
+import { createInboxSettingsRouter } from './routes/inbox-settings.js';
 import { createDictationSettingsRouter, createCoordinatorSettingsRouter } from './routes/shared-settings.js';
 import { fillerCleanupEnabled } from './settings/shared-settings.js';
 import { createUsageLimitSettingsRouter } from './routes/usage-limit-settings.js';
@@ -241,6 +242,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/secrets', createSecretsRouter(d.secretsService, d.refreshPtyEnv));
   mount('/api/settings/harnesses', createHarnessSettingsRouter(d.db, d.secretsService, d.refreshPtyEnv));
   mount('/api/settings/telemetry', createTelemetrySettingsRouter(d.db));
+  mount('/api/settings/inbox', createInboxSettingsRouter(d.db));
   mount('/api/settings/dictation', createDictationSettingsRouter(d.db));
   mount('/api/settings/coordinator', createCoordinatorSettingsRouter(d.db));
   mount('/api/settings/usage-limits', createUsageLimitSettingsRouter(d.db, { onChange: () => d.usageLimits?.onSettingsChange?.() }));

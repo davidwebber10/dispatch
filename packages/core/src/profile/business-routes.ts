@@ -201,6 +201,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${T}/relaunch`]: onChat(),
   [`POST ${T}/reset-status`]: allow(),
   [`POST ${T}/branch`]: refuse('thread.branch'),
+  [`POST ${T}/handoff`]: refuse('thread.handoff'), // starts a thread on another harness, as Branch does
   [`POST ${T}/restore`]: onChat(),
   [`POST ${T}/send-file-reference`]: onChat(),
   [`PATCH ${T}/auto-archive`]: allow(),
@@ -332,6 +333,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'PUT /api/settings/harnesses/overseer-workers': managed,
   'GET /api/settings/telemetry': allow(),
   'PUT /api/settings/telemetry': managed,
+  'GET /api/settings/inbox': allow(),
+  'PUT /api/settings/inbox': managed,
   'GET /api/settings/dictation': allow(),
   'PUT /api/settings/dictation': managed,
   'GET /api/settings/coordinator': allow(),

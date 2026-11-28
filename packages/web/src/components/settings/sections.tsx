@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, type ComponentType } from 'react';
 import { usePluginRegistry, type PluginSettingsSection } from '../../plugins/registry';
 import { pluginIcon } from '../../plugins/sdk';
 import { PluginBoundary } from '../../plugins/PluginBoundary';
-import { PaintBrush, Bell, Microphone, Waveform, Robot, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap } from '@phosphor-icons/react';
+import { PaintBrush, Bell, Microphone, Waveform, Robot, ChatCircle, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
 import { Spinner } from '../common/Spinner';
 import { can, type Feature } from '../../lib/profile';
@@ -32,6 +32,7 @@ const NotificationsSection = lazySection('NotificationsSection');
 const DictationSection = lazySection('DictationSection');
 const VoiceSection = lazySection('VoiceSection');
 const AgentsSection = lazySection('AgentsSection');
+const ChatSection = lazySection('ChatSection');
 const AccountsSection = lazySection('AccountsSection');
 const UsageLimitsSection = lazySection('UsageLimitsSection');
 const IntegrationsSection = lazySection('IntegrationsSection');
@@ -55,7 +56,7 @@ const AboutSection = lazySection('AboutSection');
  */
 export type SettingsSectionKey =
   | 'appearance' | 'notifications' | 'dictation' | 'voice'
-  | 'agents' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
+  | 'agents' | 'chat' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
   | 'devices' | 'servers' | 'plugins' | 'skills' | 'about';
 
 export type SettingsGroup = 'YOU' | 'AGENTS' | 'THIS MAC' | 'PLUGINS';
@@ -81,6 +82,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   // Voice is Chat's voice mode: it shows to the people who see Chat. The icon is the Talk key's.
   { key: 'voice', group: 'YOU', label: 'Voice', blurb: 'Talk to Chat out loud', icon: Waveform, Component: VoiceSection, feature: 'endless' },
   { key: 'agents', group: 'AGENTS', label: 'Agents', blurb: 'Defaults for each harness', icon: Robot, Component: AgentsSection, feature: 'settings.agents' },
+  { key: 'chat', group: 'AGENTS', label: 'Chat', blurb: 'Fast mode for Chat replies', icon: ChatCircle, Component: ChatSection, feature: 'endless' },
   { key: 'accounts', group: 'AGENTS', label: 'Accounts', blurb: 'Signed-in accounts', icon: UserCircle, Component: AccountsSection, feature: 'accounts' },
   { key: 'usage', group: 'AGENTS', label: 'Usage limits', blurb: 'Warnings and current use', icon: Gauge, Component: UsageLimitsSection, feature: 'settings.usage' },
   { key: 'integrations', group: 'AGENTS', label: 'Integrations', blurb: 'MCP tools for your agents', icon: PlugsConnected, Component: IntegrationsSection, feature: 'settings.integrations' },

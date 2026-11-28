@@ -139,6 +139,8 @@ interface CodexSession {
   serviceTier?: string;
   /** The service tier the last start or resume asked for. */
   serviceTierAsked?: string;
+  /** StructuredSpawnOpts.serviceTier: the tier the spawner asked for (Chat's fast mode), over the hosted-box rule. */
+  requestedTier?: string;
   /** The subagents of this thread (Codex sub-threads), see shared/subagents.ts. */
   subagents: SubagentTracker;
   /** Approvals that came while another one waited for the person; surfaced one at a time. */
@@ -207,6 +209,10 @@ interface CodexSession {
    *  identity. Sent on thread/start AND thread/resume, because crash recovery resumes every live
    *  thread on a FRESH app-server, which must start this thread's MCP servers again. */
   threadConfig?: Record<string, unknown>;
+  /** StructuredSpawnOpts.ephemeral: thread/start asks for a thread with no rollout on disk. */
+  ephemeral?: boolean;
+  /** StructuredSpawnOpts.onlyMcpServers: the only servers whose tools the thread may have (fail closed). */
+  onlyMcpServers?: readonly string[];
   /** toolUseId → the policy reason a governed thread's approval was declined with, until Codex's
    *  own completion of that item arrives (see declineWithReason / withDenyReason). */
   deniedReasons: Map<string, string>;
@@ -323,12 +329,15 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       cwd: opts.workDir,
       model: opts.model,
       pickedEffort: opts.effort,
+      requestedTier: opts.serviceTier,
       resumeId: opts.resumeId,
       systemPrompt: opts.systemPrompt,
       toolPolicy: opts.toolPolicy,
       approvalPolicy: opts.approvalPolicy,
       sandbox: opts.sandbox,
       threadConfig: opts.threadConfig,
+      ephemeral: opts.ephemeral,
+      onlyMcpServers: opts.onlyMcpServers,
       deniedReasons: new Map(),
       startGen: 0,
       ready: Promise.resolve(),
@@ -375,6 +384,8 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   /** Start (or resume) the thread for a session, then bind its threadId for routing. */
   private async startThread(session: CodexSession, conn: JsonRpcStdioClient): Promise<void> {
     await conn.ready;
+    // A thread limited to some servers is never resumed (crash recovery included): the resume would skip the check.
+    if (session.resumeId && session.onlyMcpServers) throw new PlainRefusal('A thread with a limited tool set cannot be resumed; the turn ended.');
     if (session.resumeId) {
       const res = await this.withTier(session, true, (tier) => conn.request('thread/resume', {
         threadId: session.resumeId,
@@ -398,12 +409,15 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       this.bindThread(session, threadId, res?.model);
       await this.backfill(session, conn, res?.thread?.turns).catch(() => { /* backfill is best-effort */ });
     } else {
+      // Fail closed (StructuredSpawnOpts.onlyMcpServers): every configured server not on the list is off.
+      const only = session.onlyMcpServers ? await onlyServersConfig(conn, session.cwd, session.onlyMcpServers) : null;
       const res = await this.withTier(session, false, (tier) => conn.request('thread/start', {
         cwd: session.cwd,
         model: session.model ?? null,
         ...(tier ? { serviceTier: tier } : {}),
         ...approvalParams(session, this.approvalPolicy, this.sandbox),
-        ...threadConfigParam(session),
+        ...threadConfigParam(session, only),
+        ...(session.ephemeral ? { ephemeral: true } : {}),
         // TOP-LEVEL, camelCase — NOT `settings.developer_instructions` (the OpenAI-documented
         // spelling is silently ignored by codex-cli; verified live on codex-cli 0.155.1).
         ...(session.systemPrompt ? { developerInstructions: session.systemPrompt } : {}),
@@ -415,6 +429,15 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       const threadId = res?.thread?.id;
       if (typeof threadId !== 'string' || !threadId) throw new Error('thread/start returned no threadId');
       if (this.endedWhileStarting(session, conn, threadId)) return;
+      if (session.onlyMcpServers) {
+        // A server the config did not name (a plugin's, an app's) is caught here: the thread never runs a turn.
+        const extra = await serversWithTools(conn, threadId).then((names) => names.filter((n) => !session.onlyMcpServers!.includes(n)))
+          .catch((err) => { this.releaseThread(conn, threadId); throw new PlainRefusal(`Codex could not list the thread's tool servers, so the turn did not start: ${shown(err)}`); });
+        if (extra.length) {
+          this.releaseThread(conn, threadId);
+          throw new PlainRefusal(`The turn did not start: Codex gave it tools from servers it must not have (${extra.join(', ')}).`);
+        }
+      }
       this.bindThread(session, threadId, res?.model);
     }
   }
@@ -1226,6 +1249,11 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   /** The tier this thread asks for (hosted: the fast tier, unless switched off or the model does not offer it). */
   private serviceTierFor(session: CodexSession): string | undefined {
     if (session.tierRefused) return undefined;
+    if (session.requestedTier) {
+      // Asked for by the spawner (Chat's fast mode): sent unless model/list says the model does not offer it.
+      const offered = session.model ? this.effortCache?.tiers?.[session.model] : undefined;
+      return offered && !offered.includes(session.requestedTier) ? undefined : session.requestedTier;
+    }
     return codexServiceTier(session.model, (m) => this.effortCache?.tiers?.[m] ?? null);
   }
 
@@ -1524,8 +1552,41 @@ function firstLine(v: unknown): string | undefined {
 }
 
 /** The thread's own `config` overrides (its MCP identity), or nothing when it has none. */
-function threadConfigParam(session: CodexSession): { config?: Record<string, unknown> } {
-  return session.threadConfig && Object.keys(session.threadConfig).length ? { config: session.threadConfig } : {};
+function threadConfigParam(session: CodexSession, extra?: Record<string, unknown> | null): { config?: Record<string, unknown> } {
+  const config = { ...(extra ?? {}), ...(session.threadConfig ?? {}) };
+  return Object.keys(config).length ? { config } : {};
+}
+
+/**
+ * The config that turns off every configured MCP server not in `allowed` (StructuredSpawnOpts.onlyMcpServers).
+ * It reads the effective config as the thread's folder sees it (user, project and managed layers). A failed
+ * read throws: the thread must not start with servers nobody checked. Live-verified on codex-cli 0.170.0:
+ * a thread config `mcp_servers.<name>.enabled = false` leaves that server with no tools.
+ */
+export async function onlyServersConfig(conn: Pick<JsonRpcStdioClient, 'request'>, cwd: string, allowed: readonly string[]): Promise<Record<string, unknown>> {
+  let res: any;
+  try { res = await conn.request('config/read', { cwd }); } catch (err) {
+    throw new PlainRefusal(`Codex could not read its config, so the turn did not start: ${shown(err)}`);
+  }
+  const servers = res?.config?.mcp_servers;
+  if (!res?.config || (servers != null && typeof servers !== 'object')) throw new PlainRefusal('Codex answered config/read with no config, so the turn did not start.');
+  const out: Record<string, unknown> = {};
+  for (const name of Object.keys(servers ?? {})) if (!allowed.includes(name)) out[`mcp_servers.${name}.enabled`] = false;
+  return out;
+}
+
+/** The names of the thread's MCP servers that offer at least one tool (every page of mcpServerStatus/list). */
+export async function serversWithTools(conn: Pick<JsonRpcStdioClient, 'request'>, threadId: string): Promise<string[]> {
+  const names: string[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 50; page++) {
+    const res: any = await conn.request('mcpServerStatus/list', { threadId, detail: 'toolsAndAuthOnly', ...(cursor ? { cursor } : {}) });
+    if (!Array.isArray(res?.data)) throw new Error('mcpServerStatus/list returned no list');
+    for (const s of res.data) if (s && Object.keys(s.tools ?? {}).length > 0) names.push(String(s.name));
+    cursor = typeof res.nextCursor === 'string' && res.nextCursor ? res.nextCursor : null;
+    if (!cursor) return names;
+  }
+  throw new Error('mcpServerStatus/list did not end');
 }
 
 /** Map a Claude turn payload (string or content blocks) to Codex UserInput[]. */

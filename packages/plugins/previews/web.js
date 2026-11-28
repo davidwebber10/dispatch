@@ -216,9 +216,6 @@ export default function activate(d) {
       get().upsert(next); // the badge drops at once
       try { await docs.set(`preview:${id}`, next); } catch { /* the next load corrects it */ }
     },
-    markAllSeen: async (sessionId) => {
-      for (const x of get().items.filter((x) => !x.seenAt && (!sessionId || x.sessionId === sessionId))) await get().markSeen(x.id);
-    },
     remove: async (id) => {
       const p = get().items.find((x) => x.id === id);
       get().drop(id);
@@ -819,7 +816,8 @@ export default function activate(d) {
   }
 
   // ── the project's previews in a bottom sheet (phone and desktop) ─────────────────────────
-  // Load on open; mark seen on CLOSE, not open, so the unviewed dots show while you look.
+  // Load on open. Nothing is marked read here (2026-11-28): only a tap on one item marks that item
+  // read (`seen`), so opening, scrolling or closing the sheet leaves the unread ones unread.
   function Sheet() {
     const sessionId = usePv((s) => s.sheet);
     const items = useAllItems();
@@ -830,7 +828,6 @@ export default function activate(d) {
     useEffect(() => {
       if (!sessionId) return;
       void usePv.getState().load();
-      return () => { void usePv.getState().markAllSeen(sessionId); };
     }, [sessionId]);
     // The same page of 20 as the history (2026-11-09): every card at once crashed the page on an iPhone.
     // Hooks stay above the early return, so their order never changes.
@@ -858,7 +855,8 @@ export default function activate(d) {
     const [project, setProject] = useState('');
     const [thread, setThread] = useState('');
     const [query, setQuery] = useState('');
-    useEffect(() => { void usePv.getState().load(); return () => { void usePv.getState().markAllSeen(); }; }, []);
+    // Leaving the view marks nothing read (2026-11-28): only a tap on an item does.
+    useEffect(() => { void usePv.getState().load(); }, []);
     const nameOf = (id) => (sessions.find((x) => x.id === id) || {}).name;
     const projects = useMemo(() => projectsWithPreviews(all, nameOf), [all, sessions]);
     const threads = useMemo(() => threadsWithPreviews(all, project || null), [all, project]);
@@ -915,9 +913,8 @@ export default function activate(d) {
     const threads = useThreads();
     const loaded = usePv((s) => s.loaded);
     useEffect(() => {
+      // Leaving the tab marks nothing read (2026-11-28): only a tap on an item does.
       void usePv.getState().load();
-      if (!terminalId) return;
-      return () => { for (const x of usePv.getState().items) if (!x.seenAt && x.terminalId === terminalId) void usePv.getState().markSeen(x.id); };
     }, [terminalId]);
     const mine = useMemo(() => (terminalId ? all.filter((p) => p.terminalId === terminalId) : []), [all, terminalId]);
     // The same page of 20 as the history and the sheet (2026-11-09, I8): on the phone this tab opens in

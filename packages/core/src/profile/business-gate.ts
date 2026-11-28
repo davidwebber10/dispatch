@@ -106,11 +106,14 @@ export function businessMayDrive(thread: { type: string; config: Record<string, 
  *   - a harness with no transport named: made structured, the chat form.
  * A new chat thread is saved with `approvals: 'smart'` (os/approvals.ts).
  */
+const NO_HANDOFF = 'Handing a thread to another tool is not available in your workspace.';
 export const threadCreate: BusinessCheck = (req) => {
   const body = (req.body ?? {}) as { type?: unknown; config?: Record<string, unknown> | null };
   const type = typeof body.type === 'string' ? body.type : '';
   if (type === 'shell') return { message: NO_TERMINAL };
   if (type === 'browser') return { message: NO_BROWSER };
+  // "Hand off to" starts a thread on another harness, as Branch does: not in a business workspace.
+  if ((body as { handoffFrom?: unknown }).handoffFrom !== undefined) return { message: NO_HANDOFF };
   if (!isPtyType(type)) return null; // notes, file, or an invalid type (the route answers 400 for that)
   if (!BUSINESS_HARNESSES.includes(type)) return { message: NO_HARNESS };
   const config = body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : {};

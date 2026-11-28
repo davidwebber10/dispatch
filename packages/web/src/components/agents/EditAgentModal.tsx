@@ -63,7 +63,7 @@ const seg = (active: boolean): React.CSSProperties => ({ padding: '6px 12px', bo
 /** Fields a plugin fills for a new automation (coach spec section 4.1): the person reviews them and saves. */
 export interface AutomationPrefill { prompt?: string; cron?: string; name?: string }
 
-export function EditAgentModal({ scheduleId, presetProjectId, prefill, onClose, onSaved }: { scheduleId: string | null; presetProjectId?: string | null; prefill?: AutomationPrefill; onClose: () => void; onSaved?: (id: string) => void }) {
+export function EditAgentModal({ scheduleId, presetProjectId, prefill, onClose, onSaved }: { scheduleId: string | null; presetProjectId?: string | null; prefill?: AutomationPrefill; onClose: () => void; onSaved?: (id: string, projectId: string) => void }) {
   const existing = useAgents((s) => s.schedules.find((x) => x.id === scheduleId)) ?? null;
   const sessions = useProjects((s) => s.sessions);
 
@@ -92,7 +92,7 @@ export function EditAgentModal({ scheduleId, presetProjectId, prefill, onClose, 
       };
       const saved = existing ? await api.updateSchedule(existing.id, payload) : await api.createSchedule(payload);
       await useAgents.getState().loadSchedules();
-      if (saved?.id) { await useAgents.getState().select(saved.id); onSaved?.(saved.id); }
+      if (saved?.id) { await useAgents.getState().select(saved.id); onSaved?.(saved.id, projectId); }
       onClose();
     } finally { setBusy(false); }
   }

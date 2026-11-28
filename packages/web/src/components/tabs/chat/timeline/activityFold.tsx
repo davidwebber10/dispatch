@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { CaretRight, CheckCircle, WarningCircle } from '@phosphor-icons/react';
 import type { ConvItem } from '../../../../api/types';
+import { Marquee } from '../../../common/Marquee';
 import { Spinner } from '../../../common/Spinner';
 import { editDiffStat, ToolCall } from '../../ToolCall';
 import { useActivityFoldOpen, useToolExpanded, uiKeyOf } from '../../../../hooks/useToolUIState';
@@ -8,6 +9,8 @@ import { fontVar } from '../../../../lib/fontSize';
 import { askLook } from '../askLook';
 import { MachineryBlock, type ToolPair } from './leaves';
 import { rowKey } from './stableId';
+import { resultFailed, toolLook, type ToolLook } from './toolLook';
+import { LookFold, liveCallOf } from './toolLookViews';
 
 /**
  * The activity condenser (option A, owner 2026-11-27): a strip of tool calls between two pieces of
@@ -65,7 +68,9 @@ function parse(input?: string): Record<string, unknown> {
   try { const v = JSON.parse(input ?? '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}; } catch { return {}; }
 }
 const base = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
-const clip = (s: string, n = 42) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+// Raw arguments only (a command head, a search query). A plain-words title is never cut: the fold row
+// shows it in a Marquee, which scrolls to its end (owner 2026-11-27).
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 function fileOf(tool: ConvItem): string | undefined {
   const p = parse(tool.toolInput);
   return tool.toolFile ?? (typeof p.file_path === 'string' ? p.file_path : typeof p.path === 'string' ? p.path : undefined);
@@ -80,7 +85,7 @@ export function stepPhrase(tool: ConvItem, live: boolean): string {
   if (k === 'read') return file ? `${live ? 'Reading' : 'Read'} ${base(file)}` : live ? 'Reading a file' : 'Read a file';
   if (k === 'edit') return file ? `${live ? 'Editing' : 'Edited'} ${base(file)}` : live ? 'Editing a file' : 'Edited a file';
   if (k === 'run') {
-    if (typeof p.description === 'string' && p.description.trim()) return clip(p.description.trim());
+    if (typeof p.description === 'string' && p.description.trim()) return p.description.trim();
     const cmd = typeof p.command === 'string' ? p.command : Array.isArray(p.command) ? p.command.join(' ') : tool.toolDetail ?? '';
     const head = cmd.replace(/^cd \S+ && /, '').trim().split(/\s+/).slice(0, 3).join(' ');
     return head ? `${live ? 'Running' : 'Ran'} ${clip(head, 30)}` : live ? 'Running a command' : 'Ran a command';
@@ -93,9 +98,9 @@ export function stepPhrase(tool: ConvItem, live: boolean): string {
   if (k === 'agent') return live ? 'Running a helper agent' : 'Ran a helper agent';
   if (k === 'mcp') {
     const [server, fn] = name.startsWith('mcp__') ? name.split('__').slice(1) : name.slice(4).split('/');
-    return clip(`${server}: ${(fn ?? '').replace(/_/g, ' ')}`.trim());
+    return `${server}: ${(fn ?? '').replace(/_/g, ' ')}`.trim();
   }
-  return clip(tool.toolTitle ?? name);
+  return tool.toolTitle ?? name;
 }
 
 // ---- Stats over the strip: only what the data holds -------------------------------------------
@@ -127,7 +132,7 @@ export function foldStats(pairs: ToolPair[]): FoldStats {
       const s = editDiffStat(pr.tool.toolName, pr.tool.toolInput);
       if (s) { stated++; add += s.add; del += s.del; }
     }
-    if (pr.result?.isError) errors.push(pr);
+    if (resultFailed(pr.result)) errors.push(pr);
   }
   const pending = pairs.filter((p) => !p.result);
   return {
@@ -231,6 +236,9 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
   const live = s.live ? stepPhrase(s.live.tool, true) : last ? stepPhrase(last.tool, false) : '';
   const summary = settledLine(s, secs);
   const meta = [secs !== undefined ? fmtSecs(secs) : '', `${s.steps} step${s.steps !== 1 ? 's' : ''}`].filter(Boolean).join(' · ');
+  // A tool-call look direction (toolLook.ts) draws its own fold; the state above is the same.
+  const look = toolLook();
+  if (look !== 'current') return <LookFoldFor look={look} open={open} toggle={toggle} s={s} secs={secs} live={live} summary={summary} pairs={pairs} nodes={nodes} onViewFile={onViewFile} />;
   return (
     <div data-testid="activity-fold" data-open={open || undefined} data-running={s.running || undefined} style={{ display: 'flex', flexDirection: 'column', margin: '0 -20px', borderTop: '1px solid var(--color-hover)', borderBottom: '1px solid var(--color-hover)' }}>
       <button
@@ -251,12 +259,13 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
         {s.running ? (
           <>
             {/* No shimmer (owner 2026-11-28): the spinner says it runs; the text stays still. */}
-            <span style={{ minWidth: 0, flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{live}</span>
+            {/* A long step fades at its cut edge and scrolls to its end and back (owner 2026-11-27), as the phone header title does. */}
+            <Marquee text={live} style={{ minWidth: 0, flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)' }} />
             <span style={{ flexShrink: 0, font: MONO(11.5), color: 'var(--color-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>
           </>
         ) : (
           <>
-            <span style={{ minWidth: 0, flex: '1 1 auto', font: SANS(13), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary}</span>
+            <Marquee text={summary} style={{ minWidth: 0, flex: '1 1 auto', font: SANS(13) }} />
             {s.diff && <span style={{ flexShrink: 0, font: MONO(11), color: 'color-mix(in srgb, var(--color-status-green) 60%, var(--color-text-primary))' }}>+{s.diff.add} −{s.diff.del}</span>}
           </>
         )}
@@ -272,5 +281,18 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
         </div>
       )}
     </div>
+  );
+}
+
+/** The fold of a look direction (toolLook.ts), given the state ActivityFold holds. */
+function LookFoldFor({ look, open, toggle, s, secs, live, summary, pairs, nodes, onViewFile }: { look: ToolLook; open: boolean; toggle: () => void; s: FoldStats; secs?: number; live: string; summary: string; pairs: ToolPair[]; nodes: ReactNode[]; onViewFile: (p: string) => void }) {
+  const lc = liveCallOf(pairs);
+  return (
+    <LookFold
+      look={look} open={open} onToggle={toggle} stats={s} secs={secs} live={live} summary={summary} pairs={pairs}
+      body={<MachineryBlock nodes={nodes} bare />}
+      errors={<MachineryBlock nodes={s.errors.map((p) => <ToolCall key={rowKey(p.tool)} tool={p.tool} result={p.result} onViewFile={onViewFile} />)} bare />}
+      liveCall={lc && <MachineryBlock nodes={[<ToolCall key={rowKey(lc.tool)} tool={lc.tool} result={lc.result} onViewFile={onViewFile} />]} bare />}
+    />
   );
 }

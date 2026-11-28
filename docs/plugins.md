@@ -632,4 +632,5 @@ COMMANDS. `run` is called with no arguments.
 `docs/plugins/examples/` holds two plugins to copy into `~/.dispatch/plugins/`:
 
 - `daily-rundown`: a screen (rail item and phone tab), a settings section, a thread-menu item.
-- `composer-favorites`: buttons above every composer, edited in a settings section.
+- `composer-favorites`: buttons above every composer, edited on its own screen (the phone's
+  Plugins tab, the desktop rail).

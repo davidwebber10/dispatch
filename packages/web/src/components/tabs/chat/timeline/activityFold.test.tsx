@@ -9,6 +9,12 @@ import type { ConvItem } from '../../../../api/types';
 import { setHostContextForTest } from '../../../../lib/hostContext';
 import { renderTimeline, type TimelineExtensions } from './renderTimeline';
 import { stepKind, stepPhrase, foldStats, settledLine, foldsActivity, foldClock } from './activityFold';
+import { setToolLookForTest as pinToolLook } from './toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 beforeAll(() => {
   class Noop { observe() {} unobserve() {} disconnect() {} }
@@ -51,6 +57,9 @@ describe('the words and the counts', () => {
     expect(stepPhrase(call('mcp__dispatch__read_thread', { id: 'x' }), false)).toBe('dispatch: read thread');
     expect(stepPhrase(call('mcp:dispatch/read_thread', { id: 'x' }), false)).toBe('dispatch: read thread');
     expect(stepPhrase(call('Read', {}), true)).toBe('Reading a file');
+    // A long plain-words step is whole: the fold row scrolls it to its end, so no text cut and no ellipsis.
+    const long = 'Check the current date and the latest release tag on origin before the cut';
+    expect(stepPhrase(call('Bash', { command: 'date', description: long }), true)).toBe(long);
   });
 
   it('counts only what the data has, and drops a partial edit stat', () => {
@@ -86,6 +95,26 @@ describe('the fold in the timeline', () => {
     expect(row).toHaveTextContent('Run the chat tests');
     expect(row).toHaveTextContent('2 steps');
     expect(row.textContent).not.toMatch(/\d+s ·/);
+  });
+
+  it('the live step and the settled line scroll as a marquee, with no ellipsis, and a tap on the title still opens the row', () => {
+    const a = call('Bash', { command: 'date', description: 'Check the current date and the latest release tag on origin' });
+    const { rerender } = render(<View items={[a]} />);
+    const live = screen.getByText('Check the current date and the latest release tag on origin');
+    expect(live.dataset.marquee).toBe('text');
+    const box = live.parentElement as HTMLElement;
+    expect(box.dataset.marquee).toBe('box');
+    expect(box.style.textOverflow).not.toBe('ellipsis');
+    expect(box.style.flex).toBe('1 1 auto'); // the time, the count and the caret keep their place
+    expect(box.style.minWidth).toMatch(/^0(px)?$/);
+    rerender(<View items={[a, res(a.toolId!), say('done')]} />);
+    const settled = screen.getByTestId('activity-fold-row').querySelector('[data-marquee="text"]') as HTMLElement;
+    expect(settled.textContent).toMatch(/1 step/);
+    expect((settled.parentElement as HTMLElement).style.textOverflow).not.toBe('ellipsis');
+    fireEvent.click(settled);
+    expect(screen.getByTestId('activity-fold').dataset.open).toBe('true');
+    fireEvent.click(settled);
+    expect(screen.getByTestId('activity-fold').dataset.open).toBeUndefined();
   });
 
   it('a strip seen from its first call counts its time, and keeps it when it settles', () => {

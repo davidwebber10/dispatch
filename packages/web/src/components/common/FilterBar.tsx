@@ -18,8 +18,14 @@ export interface FilterFacet {
   id: string;
   /** The section's heading and the pill's prefix: "Project". */
   title: string;
-  /** The current pick; null is "no filter" (the All row). */
+  /** The current pick; null is "no filter" (the All row). A multi-select facet passes null here and uses `values`. */
   value: string | null;
+  /**
+   * Multi-select (the Automations list's projects, 2026-11-28): the picked values. With it, a row
+   * click calls `onChange(value)` and the caller toggles that value; the All row and Clear call
+   * `onChange(null)`, which empties the set.
+   */
+  values?: string[];
   options: FilterOption[];
   onChange(value: string | null): void;
   /** The All row's label. Default "All". */
@@ -86,10 +92,9 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   const sheet = (variant ?? (isMobile ? 'sheet' : 'popover')) === 'sheet';
   const lg = (size ?? (isMobile ? 'lg' : 'md')) === 'lg';
   const [open, setOpen] = useState(false);
-  const on = facets.filter((f) => f.value !== null);
+  const on = facets.filter(isPicked);
   const n = on.length;
-  const clear = () => { for (const f of facets) if (f.value !== null) f.onChange(null); onClear?.(); };
-  const labelOf = (f: FilterFacet) => f.options.find((o) => o.value === f.value)?.label ?? f.value ?? f.allLabel ?? 'All';
+  const clear = () => { for (const f of facets) if (isPicked(f)) f.onChange(null); onClear?.(); };
 
   useEffect(() => {
     if (!open || sheet) return;
@@ -177,18 +182,29 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   );
 }
 
+/** Whether a facet filters now: a single pick, or at least one value of a multi-select. */
+const isPicked = (f: FilterFacet) => (f.values ? f.values.length > 0 : f.value !== null);
+/** Whether one choice is pressed; null is the All row. */
+const isPressed = (f: FilterFacet, value: string | null) => (f.values ? (value === null ? !f.values.length : f.values.includes(value)) : f.value === value);
+/** The current pick in words: the All label, one label, or the labels joined ("Alpha, Beta"). */
+function labelOf(f: FilterFacet): string {
+  const name = (v: string) => f.options.find((o) => o.value === v)?.label ?? v;
+  if (f.values) return f.values.length ? f.values.map(name).join(', ') : f.allLabel ?? 'All';
+  return f.value === null ? f.allLabel ?? 'All' : name(f.value);
+}
+
 /** One facet in the panel: a header that names the current pick, and the choices under it when unfolded. */
 function Section({ facet: f, few, lg }: { facet: FilterFacet; few: boolean; lg: boolean }) {
-  const [open, setOpen] = useState(() => f.defaultOpen ?? (few || f.value !== null));
+  const [open, setOpen] = useState(() => f.defaultOpen ?? (few || isPicked(f)));
   const [q, setQ] = useState('');
   const allLabel = f.allLabel ?? 'All';
-  const summary = f.value === null ? allLabel : f.options.find((o) => o.value === f.value)?.label ?? f.value;
+  const summary = labelOf(f);
   const searchable = f.display !== 'segmented' && (f.searchable ?? f.options.length > 8);
   const needle = q.trim().toLowerCase();
-  // The picked option always stays, even when the search would hide it.
-  const shown = needle ? f.options.filter((o) => o.value === f.value || `${o.label} ${o.note ?? ''}`.toLowerCase().includes(needle)) : f.options;
+  // The picked options always stay, even when the search would hide them.
+  const shown = needle ? f.options.filter((o) => isPressed(f, o.value) || `${o.label} ${o.note ?? ''}`.toLowerCase().includes(needle)) : f.options;
   const row = (value: string | null, label: string, note?: string, count?: number) => {
-    const pressed = f.value === value;
+    const pressed = isPressed(f, value);
     return (
       <button key={value ?? '__all__'} type="button" aria-pressed={pressed} aria-label={label} onClick={() => f.onChange(value)}
         style={{
@@ -207,7 +223,7 @@ function Section({ facet: f, few, lg }: { facet: FilterFacet; few: boolean; lg: 
       <button type="button" aria-expanded={open} aria-label={`${f.title}: ${summary}`} onClick={() => setOpen((v) => !v)}
         style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', minHeight: lg ? 46 : 40, padding: '0 12px 0 14px', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
         <span style={{ fontSize: fontVar(lg ? 14.5 : 13.5), fontWeight: 600, color: 'var(--color-text-primary)', flexShrink: 0 }}>{f.title}</span>
-        <span style={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: fontVar(lg ? 13.5 : 12.5), color: f.value !== null ? 'var(--color-accent)' : 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary}</span>
+        <span style={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: fontVar(lg ? 13.5 : 12.5), color: isPicked(f) ? 'var(--color-accent)' : 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary}</span>
         <CaretDown size={14} weight="bold" style={{ color: 'var(--color-text-tertiary)', flexShrink: 0, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 120ms' }} />
       </button>
       {open && f.display === 'segmented' && (

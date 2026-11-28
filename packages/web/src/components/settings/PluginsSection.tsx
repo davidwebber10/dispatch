@@ -11,6 +11,7 @@ import { copyText } from '../../lib/clipboard';
 import { useHint } from '../../stores/hint';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { useSubPage } from './subPageNav';
+import { InboxAutoDelete, INBOX_PLUGIN_ID } from './InboxAutoDelete';
 import { sectionLabel, fieldInput, fieldFor, Toggle, ToneDot, TONE_VAR, IconTile, SettingsSubPage, type Tone } from './ui';
 import { Select } from '../common/Select';
 import { Button } from '../ui';
@@ -269,7 +270,7 @@ export function PluginsSection() {
     const showStatus = !!loadErr || !!r.worker || (r.assist?.calls ?? 0) > 0 || !!r.hooks;
     const disabled = busy === r.id;
     const path = `~/.dispatch/plugins/${r.id}`;
-    const contributes = r.contributes ? Object.entries(r.contributes).filter(([, v]) => Array.isArray(v) ? v.length > 0 : !!v).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : (x as { id: string }).id)).join(', ') : Object.keys(v as object).join(', ')}`) : [];
+    const contributes = r.contributes ? Object.entries(r.contributes).filter(([, v]) => Array.isArray(v) ? v.length > 0 : !!v).map(([k, v]) => (v as unknown) === true ? k : `${k}: ${Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : (x as { id: string }).id)).join(', ') : Object.keys(v as object).join(', ')}`) : [];
     const devRow = (label: string, value: React.ReactNode, i: number, extra?: React.ReactNode) => (
       <div key={label} style={{ ...groupRow(i), alignItems: 'flex-start' }}>
         <span style={{ ...note, width: 92, flexShrink: 0 }}>{label}</span>
@@ -317,6 +318,10 @@ export function PluginsSection() {
             );
           })}
         </div>
+
+        {/* The Inbox plugin's own settings (2026-11-28): auto-delete. Only while the plugin is on and loads;
+            the daemon's sweep also stops while it is off, and the saved choices stay. */}
+        {r.id === INBOX_PLUGIN_ID && r.enabled && !r.error && <InboxAutoDelete />}
 
         {r.install && (
           <section aria-label="Updates" style={stack}>

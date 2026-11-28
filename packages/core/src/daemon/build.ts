@@ -87,6 +87,7 @@ import { wireThreadSettledPush } from '../push/notify.js';
 import { StatusService } from '../status/service.js';
 import { createEventsBroadcaster, type EventBroadcaster } from '../ws/events.js';
 import { ClaudeStructuredSessionManager, type IStructuredManager } from '../structured/manager.js';
+import { CodexStructuredSessionManager } from '../structured/codex-manager.js';
 import type { UsageLimitService } from '../limits/service.js';
 import type { LimitSnapshots } from '../limits/snapshot.js';
 import type { UsageGauge } from '../limits/gauge.js';
@@ -520,10 +521,13 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // ── Chat (spec 2026-10-13): its own Claude manager, so its turn and compaction
   // processes never reach SessionService's thread listeners. ───────────────────
   const endlessManager: IStructuredManager = new ClaudeStructuredSessionManager();
+  // Chat on Codex (owner, 2026-11-28): its own app-server, started at the first Codex turn, so a Chat
+  // turn never shares a process (or its argv and env) with a Pretty Codex thread.
+  const endlessCodexManager: IStructuredManager = new CodexStructuredSessionManager();
   const ledgerService = wireLedger(db, sessionService, broadcaster);
   const endless = new EndlessService({
     ledger: ledgerService,
-    db, broadcaster, manager: endlessManager,
+    db, broadcaster, manager: endlessManager, codexManager: endlessCodexManager,
     // Chat runs on the account it was switched to, else the default Claude account (spec 2026-11-23,
     // changed 2026-11-27), read at each turn.
     claudeLoginEnv: (accountId) => claudeLogins.overlay(accountId),
@@ -729,7 +733,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const spawnEnv = wireSpawnEnv({
     db, dataDir, env, toolsBase, shimEnv: () => shimEnv, daemonApi: () => daemonApi,
     claudeLogin, osConnections, secretsService, toolsAuth, ptyManager,
-    managers: () => [harnesses.claude, endlessManager, ...harnesses.extra.values()],
+    managers: () => [harnesses.claude, endlessManager, endlessCodexManager, ...harnesses.extra.values()],
     opencode: () => harnesses.extra.get('opencode'),
   });
   secretsService.onChange(spawnEnv.refresh);
@@ -900,6 +904,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       void voice.shutdown();
       endless.stop();
       endlessManager.killAll();
+      endlessCodexManager.killAll();
       ptyManager.killAll();
       // Each manager kill settles its thread to `waiting` synchronously; keep the mid-turn overseer
       // threads `working` so the next boot's kickstart resumes them.

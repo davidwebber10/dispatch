@@ -204,6 +204,9 @@ const qs = (o: QueryParams): string => {
 
 /** A saved Endless Chat image (`EndlessMessage.media` holds file names). */
 export const endlessMediaUrl = (name: string): string => apiPath(`/api/endless/media/${encodeURIComponent(name)}`);
+/** Settings > Inbox (GET/PUT /api/settings/inbox). Off by default; the period is 30 days until changed. */
+export interface InboxSettings { autoDelete: { enabled: boolean; days: number; includeUnread: boolean }; periods: number[] }
+
 export const api = {
   // Endless Chat (spec 2026-10-13).
   endlessMessages: (p: { before?: number; around?: number; limit?: number; project?: string | null } = {}) => {
@@ -259,11 +262,14 @@ export const api = {
   /** The plan section a ledger item comes from, its file's outline, or only its path (read-only). `heading`: a click in the outline. */
   getLedgerSource: (sessionId: string, seq: number, heading: string | undefined) =>
     req<LedgerSource>(`/api/sessions/${sessionId}/ledger/N${seq}/source${heading ? `?heading=${encodeURIComponent(heading)}` : ''}`),
-  createTerminal: (sessionId: string, input: { type: string; label?: string; workingDir?: string; externalId?: string; config?: Record<string, unknown> }) =>
+  createTerminal: (sessionId: string, input: { type: string; label?: string; workingDir?: string; externalId?: string; config?: Record<string, unknown>; handoffFrom?: string }) =>
     req<Terminal>(`/api/sessions/${sessionId}/terminals`, { method: 'POST', body: body(input) }),
   recentCcSessions: (sessionId: string) => req<CcRecentSession[]>(`/api/sessions/${sessionId}/cc-recent`),
   recentCodexSessions: (sessionId: string) => req<CodexRecentSession[]>(`/api/sessions/${sessionId}/codex-recent`),
   branchTerminal: (terminalId: string) => req<Terminal>(`/api/terminals/${terminalId}/branch`, { method: 'POST' }),
+  /** "Hand off to": a new thread on another harness, seeded with a budgeted replay of this one's history. */
+  handoffTerminal: (terminalId: string, type: string) =>
+    req<Terminal & { handoff?: { included: number; omitted: number; estTokens: number } }>(`/api/terminals/${terminalId}/handoff`, { method: 'POST', body: body({ type }) }),
   getTerminal: (id: string) => req<Terminal>(`/api/terminals/${id}`),
   getUsageLimits: (terminalId: string) => req<ThreadUsageLimits>(`/api/usage-limits?terminalId=${encodeURIComponent(terminalId)}`),
   getUsageSummary: () => req<UsageSummary>('/api/usage-limits/summary'),
@@ -342,7 +348,7 @@ export const api = {
   codexModelEfforts: () => req<{ live: Record<string, string[]> | null; defaults?: Record<string, string> | null }>('/api/codex/model-efforts'),
   // Chat-wide model and effort (slash menu). null = the default. A change applies from the next turn.
   endlessSettings: () => req<ChatSettings>('/api/endless/settings'),
-  setEndlessSettings: (change: { model?: string | null; effort?: string | null; accountId?: string | null }) =>
+  setEndlessSettings: (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null; accountId?: string | null; fast?: boolean }) =>
     req<ChatSettings>('/api/endless/settings', { method: 'PUT', body: body(change) }),
   // Move a Claude Code / Codex thread to another signed-in account (multi-account): pins
   // config.accountId server-side and restarts a running thread. 404 unknown account, 409 when the
@@ -368,6 +374,9 @@ export const api = {
   getCoordinatorSettings: () => req<CoordinatorSettings>('/api/settings/coordinator'),
   putCoordinatorSettings: (patch: { name: string | null }) =>
     req<CoordinatorSettings>('/api/settings/coordinator', { method: 'PUT', body: body(patch) }),
+  getInboxSettings: () => req<InboxSettings>('/api/settings/inbox'),
+  putInboxSettings: (autoDelete: { enabled?: boolean; days?: number; includeUnread?: boolean }) =>
+    req<InboxSettings>('/api/settings/inbox', { method: 'PUT', body: body({ autoDelete }) }),
   getTelemetrySetting: () => req<{ enabled: boolean }>('/api/settings/telemetry'),
   setTelemetrySetting: (enabled: boolean) => req<{ enabled: boolean }>('/api/settings/telemetry', { method: 'PUT', body: body({ enabled }) }),
   putHarnessSettings: (patch: Record<string, Partial<Record<'defaultModel' | 'defaultMode' | 'keySecret', string | null>> & { models?: OpencodeModel[] | null; skipAgentSummaries?: boolean | null; autoArchiveMs?: number | null; spinnerVerbs?: SpinnerVerbs | null; spinnerSets?: SpinnerSet[] | null }>) =>

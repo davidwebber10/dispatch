@@ -127,13 +127,14 @@ export function createEndlessRouter(svc: EndlessService): Router {
     res.json({ ok: true });
   });
 
-  // Chat-wide model, effort and account. One setting for all of Chat; a change applies from the next turn.
+  // Chat-wide harness, model, effort, account and fast mode. One setting for all of Chat; a change applies from the next turn.
   router.get('/settings', (_req, res) => { res.json(svc.chatSettings()); });
   router.put('/settings', ownerOnlyStrict, (req, res) => {
-    const { model, effort, accountId } = req.body ?? {};
+    const { harness, model, effort, accountId, fast } = req.body ?? {};
     const ok = (v: unknown) => v === undefined || v === null || typeof v === 'string';
-    if (!ok(model) || !ok(effort) || !ok(accountId)) { res.status(400).json({ error: 'model, effort and accountId must be strings or null' }); return; }
-    try { svc.setChatSettings({ model, effort, accountId }); res.json(svc.chatSettings()); } catch (err) { fail(res, err); }
+    if (!ok(harness) || !ok(model) || !ok(effort) || !ok(accountId)) { res.status(400).json({ error: 'harness, model, effort and accountId must be strings or null' }); return; }
+    if (fast !== undefined && typeof fast !== 'boolean') { res.status(400).json({ error: 'fast must be true or false' }); return; }
+    try { svc.setChatSettings({ harness, model, effort, accountId, fast }); res.json(svc.chatSettings()); } catch (err) { fail(res, err); }
   });
 
   router.get('/media/:name', (req, res) => {

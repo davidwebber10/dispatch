@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 import { initSchema } from '../../src/db/schema.js';
 import * as sessionsDb from '../../src/db/sessions.js';
 import * as terminalsDb from '../../src/db/terminals.js';
-import { EndlessService, startEndless } from '../../src/endless/service.js';
+import { EndlessService, startEndless, FAST_UNSUPPORTED_REASON } from '../../src/endless/service.js';
 import { createEndlessRouter } from '../../src/routes/endless.js';
 import { DocTimeoutError } from '../../src/docs/service.js';
 import { FakeSummarizer, settle } from '../endless/fake-summarizer.js';
@@ -60,6 +60,7 @@ describe('endless routes', () => {
     expect(cfg.mcpServers.memory.env.DISPATCH_PORT).toBe('3999');
     expect(cfg.mcpServers.memory.args[0]).toMatch(/memory-mcp\.js$/);
     expect(cfg.mcpServers.memory.env.DISPATCH_AUTH).toBe('${DISPATCH_AUTH}');
+    expect(cfg.mcpServers.memory.alwaysLoad).toBe(true); // its tools skip the ToolSearch round trip
     const file = path.join(root, 'chat', 'memory.mcp.json');
     expect(fs.readFileSync(file, 'utf8')).not.toMatch(/dck_/);
     if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
@@ -522,7 +523,7 @@ describe('endless fix round 1', () => {
 describe('Chat-wide model and effort (slash menu)', () => {
   it('starts on the default, saves a choice, and the next turn runs with it', async () => {
     const get = await request(app).get('/api/endless/settings').expect(200);
-    expect(get.body).toEqual({ model: null, effort: null, defaultModel: 'opus' });
+    expect(get.body).toEqual({ harness: 'claude', harnesses: ['claude'], model: null, effort: null, defaultModel: 'opus', fast: false, fastAvailable: true });
     const put = await request(app).put('/api/endless/settings').send({ model: 'haiku', effort: 'low' }).expect(200);
     expect(put.body).toMatchObject({ model: 'haiku', effort: 'low' });
     await request(app).post('/api/endless/send').send({ text: 'hello' }).expect(202);
@@ -549,11 +550,11 @@ describe('Chat settings reach every open device (round 4)', () => {
   it('a change is announced on the events socket so a second device takes it without a reload', async () => {
     events.length = 0;
     await request(app).put('/api/endless/settings').send({ model: 'haiku', effort: 'low' }).expect(200);
-    expect(events).toContainEqual({ type: 'endless:settings', model: 'haiku', effort: 'low', defaultModel: 'opus' });
+    expect(events).toContainEqual({ type: 'endless:settings', harness: 'claude', harnesses: ['claude'], model: 'haiku', effort: 'low', defaultModel: 'opus', fast: false, fastAvailable: false, fastReason: FAST_UNSUPPORTED_REASON });
     events.length = 0;
     await request(app).put('/api/endless/settings').send({ model: 'gpt-6-astra' }).expect(400);
     expect(events.filter((e) => e.type === 'endless:settings')).toEqual([]); // a refused change announces nothing
     await request(app).put('/api/endless/settings').send({ model: null, effort: null }).expect(200);
-    expect(events).toContainEqual({ type: 'endless:settings', model: null, effort: null, defaultModel: 'opus' });
+    expect(events).toContainEqual({ type: 'endless:settings', harness: 'claude', harnesses: ['claude'], model: null, effort: null, defaultModel: 'opus', fast: false, fastAvailable: true });
   });
 });

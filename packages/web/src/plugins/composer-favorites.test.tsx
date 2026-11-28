@@ -3,12 +3,13 @@ import React from 'react';
 import { render, screen, cleanup, act, fireEvent, within } from '@testing-library/react';
 import { createPluginSdk } from './facade';
 import { usePluginRegistry } from './registry';
+import { PluginsTab } from '../components/mobile/PluginsTab';
 // @ts-expect-error The example plugin is plain JS with no declaration file.
 import activate from '../../../../docs/plugins/examples/composer-favorites/web.js';
 
 /**
- * The Settings screen of the Composer favorites example: one list, a tap opens a row to edit it,
- * each change is written at once. The drag itself is SortableList's (its own test covers it).
+ * The screen of the Composer favorites example (Plugins → Composer favorites, 0.3.0): one list, a tap opens a
+ * row to edit it, each change is written at once. The drag itself is SortableList's (its own test covers it).
  */
 const ID = 'composer-favorites';
 interface Fav { id?: string; label: string; text: string; mode?: string }
@@ -30,10 +31,14 @@ async function open(initial?: Fav[], d: unknown = createPluginSdk(ID)) {
   const daemon = fakeDaemon(initial);
   (activate as (d: unknown) => void)(d);
   await settle();
-  const Settings = usePluginRegistry.getState().settings[0].Component as React.ComponentType;
-  render(<Settings />);
+  render(<Page />);
   await settle();
   return daemon;
+}
+/** The plugin's screen (its one view). */
+function Page() {
+  const C = usePluginRegistry.getState().views[0].Component as React.ComponentType;
+  return <C />;
 }
 const rows = () => screen.getAllByTestId('favorite');
 const names = () => screen.getAllByTestId('favorite-name').map((b) => b.textContent);
@@ -43,7 +48,41 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); usePluginRegistry.getState().unregister(ID); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-describe('Composer favorites settings', () => {
+describe('Composer favorites: where the list lives (0.3.0)', () => {
+  it('is a screen under Plugins (a view with a star), and nothing of it is in Settings', async () => {
+    await open();
+    const s = usePluginRegistry.getState();
+    expect(s.views.map((v) => [v.key, v.label, v.icon])).toEqual([['plugin:composer-favorites:favorites', 'Composer favorites', 'star']]);
+    expect(s.settings).toHaveLength(0);
+    expect(screen.getByTestId('favorites-screen')).toBeInTheDocument();
+    expect(rows()).toHaveLength(8);
+    // The pills above the composer are the same as before.
+    expect(actions()).toEqual(['Summarize', 'Continue', 'Run tests', 'Review', 'Commit & push', 'Open PR', 'Explain', 'Plan first']);
+  });
+
+  it("the phone's Plugins tab lists it, and a tap opens its screen", async () => {
+    fakeDaemon();
+    (activate as (d: unknown) => void)(createPluginSdk(ID));
+    await settle();
+    const onOpen = vi.fn();
+    render(<PluginsTab onOpen={onOpen} />);
+    fireEvent.click(screen.getByText('Composer favorites'));
+    expect(onOpen).toHaveBeenCalledWith('plugin:composer-favorites:favorites');
+  });
+
+  it('keeps the view after an edit registers the buttons again', async () => {
+    await open();
+    fireEvent.click(screen.getAllByTestId('favorite-head')[0]);
+    fireEvent.click(screen.getByText('Remove'));
+    await settle();
+    const s = usePluginRegistry.getState();
+    expect(s.views).toHaveLength(1);
+    expect(s.settings).toHaveLength(0);
+    expect(actions()).toHaveLength(7);
+  });
+});
+
+describe('Composer favorites screen', () => {
   it('shows the defaults as closed rows; a tap opens one row at a time', async () => {
     await open();
     expect(actions()).toHaveLength(8);
@@ -143,8 +182,7 @@ describe('Composer favorites settings', () => {
     fireEvent.click(screen.getByText('Remove'));
     await settle();
     cleanup();
-    const Settings = usePluginRegistry.getState().settings[0].Component as React.ComponentType;
-    render(<Settings />);
+    render(<Page />);
     await settle();
     expect(rows()).toHaveLength(7);
     fireEvent.click(within(screen.getByTestId('favorite-undo')).getByText('Undo'));

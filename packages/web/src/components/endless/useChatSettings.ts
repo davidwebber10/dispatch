@@ -13,7 +13,7 @@ export function useChatSettings() {
   const settings = useEndless((s) => s.settings);
   useEffect(() => { void useEndless.getState().loadSettings(); }, []);
   const reload = useCallback(() => useEndless.getState().loadSettings(), []);
-  const apply = useCallback(async (change: { model?: string | null; effort?: string | null }): Promise<string> => {
+  const apply = useCallback(async (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null; fast?: boolean }): Promise<string> => {
     await useEndless.getState().saveSettings(change); // the store keeps only the newest answer
     return NOTE;
   }, []);

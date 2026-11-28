@@ -8,6 +8,12 @@ import { api } from '../../api/client';
 import * as open from './openThread';
 import type { EndlessMessage } from '../../api/types';
 import { setFoldsOpenForTest } from '../tabs/chat/timeline/activityFold';
+import { setToolLookForTest as pinToolLook } from '../tabs/chat/timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 // Wrap the real scroller hook so a test sees the calls EndlessColumn makes.
 const scroller = vi.hoisted(() => ({ toMessage: vi.fn(), toEnd: vi.fn() }));

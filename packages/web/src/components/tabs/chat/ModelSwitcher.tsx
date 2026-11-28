@@ -39,11 +39,15 @@ export interface ModelChipProps {
   cardOnly?: boolean;
   /** The heading over the effort levels. */
   effortTitle?: string;
+  /** Shown at the top of the card, over the model list (Chat: the harness choice). */
+  top?: React.ReactNode;
+  /** The card's title (default: "Model and effort", or "Switch model" with no effort section). */
+  cardTitle?: string;
   /** The effort section: absent for a harness without an effort control yet (Grok, OpenCode). */
   effort?: EffortInfo & { pick: (level: string) => Promise<string | undefined | void> };
 }
 
-export function ModelChip({ owner, label, active, options, busy, emptyText = 'This harness has no models to pick.', pickModel, effort, onOpen, alwaysSend, cardOnly, effortTitle = 'Effort for this thread' }: ModelChipProps) {
+export function ModelChip({ owner, label, active, options, busy, emptyText = 'This harness has no models to pick.', pickModel, effort, onOpen, alwaysSend, cardOnly, effortTitle = 'Effort for this thread', top, cardTitle }: ModelChipProps) {
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
@@ -108,8 +112,9 @@ export function ModelChip({ owner, label, active, options, busy, emptyText = 'Th
         <CaretDown size={10} weight="bold" style={{ flexShrink: 0, color: 'var(--color-text-tertiary)' }} />
       </button>}
       {open && (
-        <Modal open sheet={isMobile} title={effort ? 'Model and effort' : 'Switch model'} onClose={() => setOpen(false)} maxWidth={400}>
+        <Modal open sheet={isMobile} title={cardTitle ?? (effort ? 'Model and effort' : 'Switch model')} onClose={() => setOpen(false)} maxWidth={400}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {top}
             <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>
               The next message runs on what you pick. The conversation stays.
             </span>

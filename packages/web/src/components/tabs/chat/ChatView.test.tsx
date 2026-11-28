@@ -7,6 +7,12 @@ import { api } from '../../../api/client';
 import * as sock from '../../../api/structured-socket';
 import { useTabs } from '../../../stores/tabs';
 import { setFoldsOpenForTest } from './timeline/activityFold';
+import { setToolLookForTest as pinToolLook } from './timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 // Counts every walk of the timeline (W1-F); the real walk still runs. A plain counter, not
 // vi.fn, so the vi.restoreAllMocks() below cannot strip the pass-through.
