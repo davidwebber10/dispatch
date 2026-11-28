@@ -240,7 +240,8 @@ describe('the command palette opens projects and threads (W1-G)', () => {
     expect(window.location.pathname).toBe('/settings/secrets');
     expect(useUI.getState().view).toBe('settings');
     fireEvent.keyDown(window, { key: 'k', metaKey: true, ctrlKey: true });
-    fireEvent.click(screen.getByRole('option', { name: 'Chat' }));
+    // Settings > Chat is a row named Chat too (hint: Settings); this one is the Chat view.
+    fireEvent.click(screen.getAllByRole('option', { name: 'Chat' }).find((o) => o.id === 'command-option-view_chat')!);
     expect(window.location.pathname).toBe('/chat');
     expect(useUI.getState().view).toBe('chat');
   });
