@@ -3,6 +3,7 @@ import { CaretRight, Copy as CopyIcon } from '@phosphor-icons/react';
 import { api, readFileText } from '../../api/client';
 import type { PluginRow, Marketplace, CatalogEntry, MarketVersion } from '../../api/types';
 import { usePluginRegistry, PROMOTED_MAX, type PluginStatus, type PluginView } from '../../plugins/registry';
+import { PluginBoundary } from '../../plugins/PluginBoundary';
 import { isSafeMode, setSafeMode, reloadPlugin } from '../../plugins/host';
 import { pluginIcon } from '../../plugins/sdk';
 import { ConfirmModal } from '../common/ConfirmModal';
@@ -112,7 +113,9 @@ export function PluginsSection() {
   const manifests = usePluginRegistry((s) => s.manifests);
   const status = usePluginRegistry((s) => s.status);
   const views = usePluginRegistry((s) => s.views);
+  const pages = usePluginRegistry((s) => s.pages);
   const promoted = usePluginRegistry((s) => s.promoted);
+  const pageRequest = usePluginRegistry((s) => s.pageRequest);
   // The open plugin's page (useSubPage): on a phone a screen of the Settings tab with a history
   // entry, so back closes it, the header names it, and the tab bar can bring it back (2026-11-07).
   const page = useSubPage('plugins');
@@ -121,6 +124,12 @@ export function PluginsSection() {
     if (id) page.open(id, manifests.find((m) => m.id === id)?.name ?? id);
     else page.close();
   };
+  // `d.plugin.openPage()` (4.16.0): the plugin asked for its page. It opens once the plugin is listed.
+  useEffect(() => {
+    if (!pageRequest || !manifests.some((m) => m.id === pageRequest)) return;
+    usePluginRegistry.getState().requestPage(null);
+    if (openId !== pageRequest) setOpenId(pageRequest);
+  }, [pageRequest, manifests]); // eslint-disable-line react-hooks/exhaustive-deps -- runs when a request comes or the list loads
   const [loaded, setLoaded] = useState(false);
   const [creating, setCreating] = useState(false);
   const [newId, setNewId] = useState('');
@@ -265,11 +274,12 @@ export function PluginsSection() {
     const s = status[r.id];
     const Icon = iconOf(r);
     const mine = viewsOf(r.id);
+    const own = pages.find((p) => p.plugin === r.id);
     const loadErr = loadError(r, s);
     const showStatus = !!loadErr || !!r.worker || (r.assist?.calls ?? 0) > 0 || !!r.hooks;
     const disabled = busy === r.id;
     const path = `~/.dispatch/plugins/${r.id}`;
-    const contributes = r.contributes ? Object.entries(r.contributes).filter(([, v]) => Array.isArray(v) ? v.length > 0 : !!v).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : (x as { id: string }).id)).join(', ') : Object.keys(v as object).join(', ')}`) : [];
+    const contributes = r.contributes ? Object.entries(r.contributes).filter(([, v]) => Array.isArray(v) ? v.length > 0 : !!v).map(([k, v]) => (v as unknown) === true ? k : `${k}: ${Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : (x as { id: string }).id)).join(', ') : Object.keys(v as object).join(', ')}`) : [];
     const devRow = (label: string, value: React.ReactNode, i: number, extra?: React.ReactNode) => (
       <div key={label} style={{ ...groupRow(i), alignItems: 'flex-start' }}>
         <span style={{ ...note, width: 92, flexShrink: 0 }}>{label}</span>
@@ -317,6 +327,13 @@ export function PluginsSection() {
             );
           })}
         </div>
+
+        {/* The plugin's own page (4.16.0): what it is for, before the app's parts. Only while it is on. */}
+        {own && r.enabled && (
+          <section aria-label={`${r.name} page`} data-testid={`plugin-page-${r.id}`} style={{ minWidth: 0 }}>
+            <PluginBoundary plugin={r.id} resetKey={s?.at}><own.Component /></PluginBoundary>
+          </section>
+        )}
 
         {r.install && (
           <section aria-label="Updates" style={stack}>

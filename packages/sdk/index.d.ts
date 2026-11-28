@@ -63,6 +63,12 @@ export interface Contributions {
     priority?: number;
     Component: React.ComponentType<{ terminalId: string | null; sessionId: string | null }>;
   }[];
+  /**
+   * The plugin's own page (Dispatch 4.16.0): Settings → Plugins shows it when the owner opens the
+   * plugin, above the app's parts (updates, permissions, status, actions). One per plugin. An app
+   * before 4.16.0 ignores it.
+   */
+  page?: { Component: React.ComponentType };
 }
 
 // ── the daemon's events ─────────────────────────────────────────────────────────────────────
@@ -542,6 +548,8 @@ export interface DispatchSdkV2 {
   plugin: {
     /** Turns this plugin off, as the switch on the Plugins page does. */
     disable(): Promise<void>;
+    /** Opens this plugin's page in Settings → Plugins (Dispatch 4.16.0). An app without it shows no `page`: check `typeof d.plugin.openPage === 'function'`. */
+    openPage(): void;
   };
   /** The file references threads registered with this plugin (`POST /api/plugins/<id>/files`). */
   files: {
