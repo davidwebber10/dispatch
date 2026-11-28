@@ -2,7 +2,8 @@
 // thread view's renderTimeline (endless/timeline.tsx wires these in as its hooks).
 import { createContext, useContext, useId, useMemo, useState, type CSSProperties } from 'react';
 import { useMessageScroller } from '@shadcn/react/message-scroller';
-import { CaretRight, ClockCounterClockwise, Briefcase, Notebook, FileText, Waveform } from '@phosphor-icons/react';
+import { CaretRight, ClockCounterClockwise, Briefcase, Notebook, FileText } from '@phosphor-icons/react';
+import { WaveformIcon } from '../common/WaveformIcon';
 import { UserBubble } from '../tabs/chat/ChatView';
 import { InsightText } from '../InsightText';
 import { ChatImage } from '../ChatImage';
@@ -180,7 +181,7 @@ export function VoiceMark() {
   return (
     <span role="img" aria-label="Sent by voice" title="Sent by voice" data-testid="voice-mark"
       style={{ alignSelf: 'flex-end', display: 'inline-flex', alignItems: 'center', color: 'var(--color-text-tertiary)' }}>
-      <Waveform size={12} />
+      <WaveformIcon size={12} />
     </span>
   );
 }

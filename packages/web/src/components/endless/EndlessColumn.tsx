@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type UIEvent } from 'react';
 import { MessageScroller, useMessageScroller } from '@shadcn/react/message-scroller';
-import { Rows, Waveform, X } from '@phosphor-icons/react';
+import { Rows, X } from '@phosphor-icons/react';
+import { WaveformIcon } from '../common/WaveformIcon';
 import { useEndless } from '../../stores/endless';
 import { useProjects } from '../../stores/projects';
 import { useDraft, appendToDraft } from '../../hooks/useDraft';
@@ -448,7 +449,7 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
           beforeMic={(
             <button type="button" aria-label="Talk" title="Talk: start voice mode" onClick={() => void voice.start(project)}
               style={{ flex: 'none', width: mobile ? 42 : 32, height: mobile ? 42 : 32, padding: 0, borderRadius: '50%', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>
-              <Waveform size={mobile ? 21 : 18} />
+              <WaveformIcon size={mobile ? 21 : 18} />
             </button>
           )}
           textareaRef={taRef}
