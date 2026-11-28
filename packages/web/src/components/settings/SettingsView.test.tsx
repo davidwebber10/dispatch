@@ -7,10 +7,7 @@ import { __resetNavigationForTest } from '../../stores/navigation';
 import { useUpdate } from '../../stores/update';
 import { usePluginRegistry } from '../../plugins/registry';
 
-// The Inbox section belongs to the bundled Inbox plugin (`previews`): these tests run with it on.
-const INBOX_ON = [{ id: 'previews', name: 'Inbox', version: '1.3.0', enabled: true, stamp: 1, install: null }] as never[];
 beforeEach(() => {
-  usePluginRegistry.getState().setManifests(INBOX_ON);
   // The section bodies load their own data on mount; a resolved empty fetch keeps
   // jsdom quiet without stubbing each store.
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => [] }));
@@ -23,7 +20,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 test('renders the section nav and the autosave footer, without the daemon block or the shortcut hint (2026-11-07)', () => {
   render(<SettingsView />);
-  for (const label of ['Appearance', 'Notifications', 'Dictation', 'Inbox', 'Agents', 'Accounts', 'Usage limits', 'Integrations', 'Secrets', 'Tools', 'Devices & access', 'Servers', 'Plugins', 'Skills', 'About & updates']) {
+  for (const label of ['Appearance', 'Notifications', 'Dictation', 'Agents', 'Accounts', 'Usage limits', 'Integrations', 'Secrets', 'Tools', 'Devices & access', 'Servers', 'Plugins', 'Skills', 'About & updates']) {
     expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
   }
   expect(screen.queryByRole('button', { name: 'General' })).toBeNull();
@@ -36,7 +33,7 @@ test('renders the section nav and the autosave footer, without the daemon block 
 test('the nav is grouped YOU / AGENTS / THIS MAC, each holding its sections', () => {
   render(<SettingsView />);
   const names = (g: string) => within(screen.getByRole('group', { name: g })).getAllByRole('button').map((b) => b.textContent);
-  expect(names('YOU')).toEqual(['Appearance', 'Notifications', 'Dictation', 'Inbox']);
+  expect(names('YOU')).toEqual(['Appearance', 'Notifications', 'Dictation']);
   expect(names('AGENTS')).toEqual(['Agents', 'Accounts', 'Usage limits', 'Integrations', 'Secrets', 'Tools']);
   expect(names('THIS MAC')).toEqual(['Devices & access', 'Servers', 'Plugins', 'Skills', 'About & updates']);
 });
