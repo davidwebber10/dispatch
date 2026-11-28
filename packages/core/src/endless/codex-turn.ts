@@ -122,7 +122,8 @@ export function codexTurnSpawn(o: {
     systemPrompt: o.systemPrompt,
     ...(o.model ? { model: o.model } : {}),
     ...(o.effort ? { effort: o.effort } : {}),
-    ...(o.fast ? { serviceTier: CODEX_FAST_TIER } : {}),
+    // A report turn runs at normal speed (owner 2026-11-28): only the owner's own Chat turns ask for the fast tier.
+    ...(o.fast && !o.reportTurn ? { serviceTier: CODEX_FAST_TIER } : {}),
     threadConfig: o.reportTurn ? { ...REPORT_TURN_CODEX_CONFIG, ...servers } : servers,
     ...(o.reportTurn
       ? { sandbox: 'read-only' as const, approvalPolicy: 'untrusted' as const, onlyMcpServers: [MEMORY_SERVER], toolPolicy: (name: string) => reportTurnToolPolicy(name) }

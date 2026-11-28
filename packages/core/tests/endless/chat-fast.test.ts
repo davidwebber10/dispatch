@@ -60,6 +60,11 @@ const userTurn = async () => {
   await request(app).post('/api/endless/send').send({ text: 'hello' }).expect(202);
   await settle();
 };
+/** A thread report reaches Chat: the turn it starts is a report turn. */
+const reportTurn = () => {
+  const [w] = appendLogged({ store: svc.store, views: svc.views, compactor: svc.compactor }, { kind: 'work', text: '[Fix] report: done', project: null, ref: 't1' });
+  svc.turns.deliver({ i: w.i, kind: 'work', text: w.text, project: null });
+};
 const settingsOf = (args: string[]) => JSON.parse(args[args.indexOf('--settings') + 1]);
 const lastClaudeArgs = () => claude.spawned.at(-1)!.opts.args;
 
@@ -108,12 +113,12 @@ describe('a Claude Chat turn', () => {
     expect(settingsOf(lastClaudeArgs())).not.toHaveProperty('fastMode');
   });
 
-  it('a report turn is a Chat turn too: it follows the setting', async () => {
+  // Owner 2026-11-28: only the owner's own Chat turns run fast. A reply to a thread report is normal speed.
+  it('a report turn runs at normal speed, even with fast on', async () => {
     await put({ fast: true }).expect(200);
-    const [w] = appendLogged({ store: svc.store, views: svc.views, compactor: svc.compactor }, { kind: 'work', text: '[Fix] report: done', project: null, ref: 't1' });
-    svc.turns.deliver({ i: w.i, kind: 'work', text: w.text, project: null });
+    reportTurn();
     await settle();
-    expect(settingsOf(lastClaudeArgs())).toMatchObject({ fastMode: true });
+    expect(settingsOf(lastClaudeArgs())).not.toHaveProperty('fastMode');
   });
 });
 
@@ -141,6 +146,13 @@ describe('a Codex Chat turn', () => {
     await put({ fast: true }).expect(200);
     await userTurn();
     expect(codex.spawned[0].opts.serviceTier).toBe('priority');
+  });
+
+  it('a report turn asks for no service tier, even with fast on', async () => {
+    await put({ fast: true }).expect(200);
+    reportTurn();
+    await settle();
+    expect(codex.spawned.at(-1)!.opts.serviceTier).toBeUndefined();
   });
 
   it('fast off: no service tier', async () => {

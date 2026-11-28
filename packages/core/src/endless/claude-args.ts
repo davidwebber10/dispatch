@@ -92,8 +92,9 @@ export const COMPACTION_ISOLATION_ARGS: readonly string[] = [
  * `fast`: the Chat fast mode setting (FAST_CONTEXT_SETTINGS), applied to a turn on a fast model only.
  */
 export function endlessClaudeArgs(o: { model: string; effort?: string; systemPrompt: string; mcpConfigPath: string; userTools: boolean; reportTurn?: boolean; fast?: boolean }): string[] {
-  // A compaction (no user tools) is never fast, and a model with no fast mode gets no flag.
-  const fast = !!o.fast && o.userTools && claudeFastModel(o.model);
+  // A compaction (no user tools) is never fast, a report turn (a reply to a thread report) is never fast
+  // (owner 2026-11-28: only the owner's own Chat turns), and a model with no fast mode gets no flag.
+  const fast = !!o.fast && o.userTools && !o.reportTurn && claudeFastModel(o.model);
   return [
     '-p',
     '--input-format', 'stream-json',

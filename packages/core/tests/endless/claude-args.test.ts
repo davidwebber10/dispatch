@@ -112,6 +112,10 @@ describe('Chat fast mode (fastMode in --settings)', () => {
       expect(settingsOf(endlessClaudeArgs({ ...base, model: TURN_MODEL, userTools: true, fast }))).not.toHaveProperty('fastMode');
     }
   });
+  it('a report turn never gets fastMode, even when asked (owner 2026-11-28)', () => {
+    const args = endlessClaudeArgs({ ...base, model: TURN_MODEL, userTools: true, reportTurn: true, fast: true });
+    expect(settingsOf(args)).not.toHaveProperty('fastMode');
+  });
   it('a compaction never gets fastMode, even when asked', () => {
     const args = endlessClaudeArgs({ ...base, model: SUMMARY_MODEL, effort: SUMMARY_EFFORT, userTools: false, fast: true });
     expect(settingsOf(args)).not.toHaveProperty('fastMode');
