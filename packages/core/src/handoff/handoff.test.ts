@@ -204,7 +204,8 @@ describe('SessionService.handoffTerminal', () => {
     const send = vi.spyOn(svc, 'sendThreadMessage').mockReturnValue({ transport: 'structured', droppedNonText: false });
     const { terminal, handoff } = await svc.handoffTerminal('src', 'codex');
     const [sid, type, label, , dir, , config] = create.mock.calls[0] as any[];
-    expect([sid, type, label, dir]).toEqual(['s1', 'codex', 'Fix the login bug (→ Codex)', '/proj/acme/wt']);
+    // No label: the new thread gets the normal title of a new thread (owner, 2026-11-28: "just show link back").
+    expect([sid, type, label, dir]).toEqual(['s1', 'codex', undefined, '/proj/acme/wt']);
     expect(config).toMatchObject({ transport: 'structured', handoffFrom: { terminalId: 'src', type: 'grok', label: 'Fix the login bug' } });
     expect(terminal.id).toBe('new');
     expect(handoff).toMatchObject({ included: 2, omitted: 0 });

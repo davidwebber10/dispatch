@@ -7,7 +7,7 @@ import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, Se
 import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from './types';
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
-import type { EndlessPage, EndlessState, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings } from './types';
+import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings } from './types';
 
 /**
  * A content block for a structured `user` turn (mirrors the daemon's wire shape). A
@@ -226,6 +226,12 @@ export const api = {
   /** `id`: the attempt the screen shows, so a code from a stale screen reaches no other sign-in. */
   claudeLoginCode: (code: string, id?: string) => req<ClaudeLoginSession>('/api/claude-auth/login/code', { method: 'POST', body: body({ code, ...(id ? { id } : {}) }) }),
   endlessState: () => req<EndlessState>('/api/endless/state'),
+  /** Chat's sign-in pill: a sign-in flow of the page finished for this account. */
+  endlessSignedOutSignedIn: (provider: 'claude' | 'codex', accountId: string) =>
+    req<{ signedOut: EndlessSignedOutEntry[] }>('/api/endless/signed-out/signed-in', { method: 'POST', body: body({ provider, accountId }) }),
+  /** Chat's sign-in pill: the X (until the next failure). */
+  endlessSignedOutDismiss: (provider: 'claude' | 'codex', accountId: string) =>
+    req<{ signedOut: EndlessSignedOutEntry[] }>('/api/endless/signed-out/dismiss', { method: 'POST', body: body({ provider, accountId }) }),
   endlessSearch: (q: string, project: string | null) =>
     req<{ results: EndlessSearchHit[] }>(`/api/endless/search?q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
   endlessView: () => req<EndlessView>('/api/endless/view'),

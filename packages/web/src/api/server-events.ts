@@ -51,6 +51,7 @@ const REQUIRED_FIELDS: Record<KnownServerEventType, Record<string, FieldKind>> =
   'endless:delta': { kind: 'string', text: 'string' },
   'endless:settings': {},
   'endless:turn': { status: 'string' },
+  'endless:signed-out': { entries: 'array' },
   'plugin:changed': { id: 'string' },
   'plugin:data': { id: 'string', key: 'string' },
   'plugin:updates': { updates: 'array' },

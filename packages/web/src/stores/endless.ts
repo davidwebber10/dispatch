@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '../api/client';
 import type { ServerEvent } from '../api/events-socket';
-import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, ChatSettings } from '../api/types';
+import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, ChatSettings, EndlessSignedOutEntry } from '../api/types';
 
 const PAGE = 60;
 
@@ -30,6 +30,10 @@ interface EndlessStoreState {
   liveText: string;
   liveThinking: string;
   turn: { status: EndlessTurnStatus; error: string | null };
+  /** The accounts signed out for Chat (the sign-in pill). Kept live by `endless:signed-out` and the state load. */
+  signedOut: EndlessSignedOutEntry[];
+  /** Take the daemon's list (an answer of the pill's own calls). */
+  setSignedOut: (entries: EndlessSignedOutEntry[]) => void;
   /** Chat's one model and effort (the chip); null until loaded. Kept live by `endless:settings` and a reload when the chip opens. */
   settings: ChatSettings | null;
   projects: EndlessProject[];
@@ -154,6 +158,8 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
     liveText: '',
     liveThinking: '',
     turn: { status: 'idle', error: null },
+    signedOut: [],
+    setSignedOut: (entries) => set({ signedOut: entries }),
     settings: null,
     projects: [],
     threads: [],
@@ -246,7 +252,8 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
     },
     retry: async () => { await api.endlessRetry(); },
     stop: async () => { await api.endlessStop(); },
-    refreshState: () => load(() => api.endlessState(), (s) => set({ turn: s.turn })),
+    // An older daemon has no signedOut: the pill stays off.
+    refreshState: () => load(() => api.endlessState(), (s) => set({ turn: s.turn, signedOut: Array.isArray(s.signedOut) ? s.signedOut : [] })),
     // An older daemon has no setting: the chip then stays off. A failed reload keeps what is shown.
     loadSettings: async () => {
       const mine = ++getGen;
@@ -328,6 +335,10 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
       if (e.type === 'endless:settings') {
         broadcastGen++; writeGen++; // anything sent before this broadcast is older than it
         set({ settings: { ...(e.harness === 'claude' || e.harness === 'codex' ? { harness: e.harness } : {}), ...(Array.isArray(e.harnesses) ? { harnesses: e.harnesses.filter((h: unknown): h is 'claude' | 'codex' => h === 'claude' || h === 'codex') } : {}), model: typeof e.model === 'string' ? e.model : null, effort: typeof e.effort === 'string' ? e.effort : null, defaultModel: String(e.defaultModel ?? 'opus'), ...(e.accountId === undefined ? {} : { accountId: typeof e.accountId === 'string' ? e.accountId : null }) } });
+        return;
+      }
+      if (e.type === 'endless:signed-out') {
+        set({ signedOut: Array.isArray(e.entries) ? (e.entries as EndlessSignedOutEntry[]) : [] });
         return;
       }
       if (e.type === 'endless:turn') {

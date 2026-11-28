@@ -19,6 +19,7 @@ import { ClaudeLogin, isClaudeAuthError } from './ClaudeLogin';
 import { api } from '../../api/client';
 import { useChatAccount } from './ChatAccount';
 import { RunningPill } from './ChatThreads';
+import { ChatSignInPill } from './ChatSignInPill';
 import { PillComposer } from '../composer/PillComposer';
 import { useSlashMenu, runModelEffortCommand } from '../composer/slash/useSlashMenu';
 import { usePickerRequest } from '../../stores/pickerRequest';
@@ -536,6 +537,9 @@ export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = fa
           Back to latest
         </button>
       )}
+      {/* An account signed out for Chat (its own turn, or threads it started): sign in from here. At the
+          bottom, right above the composer (owner, 2026-11-28). */}
+      <ChatSignInPill mobile={mobile} />
       <Composer mobile={mobile} />
     </div>
     </ImageViewerHost>

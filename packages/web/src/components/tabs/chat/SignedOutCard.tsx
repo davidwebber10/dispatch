@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, SignIn, UserSwitch, WarningCircle } from '@phosphor-icons/react';
-import type { Terminal, ProviderName } from '../../../api/types';
-import { api } from '../../../api/client';
+import type { Terminal } from '../../../api/types';
 import { useAccounts, accountProviderOf, threadAccount } from '../../../stores/accounts';
-import { useUI } from '../../../stores/ui';
 import { useIsMobile } from '../../../hooks/useIsMobile';
-import { ClaudeLogin } from '../../endless/ClaudeLogin';
-import { CodexLogin } from '../../settings/CodexLogin';
 import { AccountSwitchModal } from '../../common/AccountSwitchModal';
-import { startCliSignIn } from '../../../lib/cliSignIn';
 import { HARNESSES } from '../../../lib/harnesses';
-import { BASE } from '../../../lib/basePath';
+import { signInFlowOf, SignInFlowBody, noteSignedIn, openCliSignInThread } from './signInFlow';
 import type { AuthRequired } from './useStructuredChat';
 import { fontVar } from '../../../lib/fontSize';
 import { can } from '../../../lib/profile';
@@ -59,14 +54,8 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   const recoveredAt = useSignInRecovered((s) => s.at[key]);
   const recovered = recoveredAt !== undefined && recoveredAt > (auth.at ?? mountedAt.current);
 
-  const isCliLogin = !signedOut || signedOut.isCli;
-  // A hosted box (served under a base path) has no terminal: its Codex CLI login uses the device code
-  // here too (core routes/accounts.ts accepts `cli` there), never a "Sign in — Codex" terminal thread.
-  const hosted = BASE !== '';
-  const flow: 'claude-cli' | 'claude-account' | 'codex-account' | 'cli-thread' =
-    tab.type === 'claude-code' ? (isCliLogin ? 'claude-cli' : 'claude-account')
-      : tab.type === 'codex' && (!isCliLogin || hosted) ? 'codex-account'
-        : 'cli-thread';
+  // The EXISTING flow for this login (signInFlow.tsx, shared with Chat's sign-in pill).
+  const flow = signInFlowOf(tab.type, signedOut);
 
   // Plain wording (hosted, or the business preview): "Your Claude account is not connected." and a
   // Connect button; the CLI's own words stay for a developer only. Without the CLI there is no
@@ -78,8 +67,7 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
     if (flow !== 'cli-thread') { setPhase('signing-in'); return; }
     if (!cli) { useNavigation.getState().navigate({ view: 'settings', section: 'accounts' }); return; }
     try {
-      const id = await startCliSignIn(tab.sessionId, (harness?.provider ?? 'claude') as ProviderName, harnessLabel);
-      useUI.getState().requestOpenTab(id);
+      await openCliSignInThread(tab.sessionId, tab.type);
       setPhase('cli-thread');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not start the sign-in.');
@@ -114,13 +102,9 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{retryBtn}<button type="button" onClick={() => setPhase('idle')} style={ghost}>Back</button></div>
       </>
     );
-  } else if (phase === 'signing-in') {
-    const done = () => { void useAccounts.getState().load(); useSignInRecovered.getState().mark(auth.provider, auth.accountId); setPhase('signed-in'); };
-    body = flow === 'codex-account'
-      ? <CodexLogin accountId={signedOut && !signedOut.isCli ? signedOut.id : 'cli'} onDone={done} onCancel={() => setPhase('idle')} />
-      : flow === 'claude-account'
-        ? <ClaudeLogin autoStart start={() => api.accountsClaudeLogin(signedOut!.label, signedOut!.id)} onDone={done} buttonLabel="Sign in" />
-        : <ClaudeLogin autoStart onDone={done} buttonLabel="Sign in" />;
+  } else if (phase === 'signing-in' && flow !== 'cli-thread') {
+    const done = () => { noteSignedIn(auth.provider, auth.accountId); setPhase('signed-in'); };
+    body = <SignInFlowBody flow={flow} account={signedOut} onDone={done} onCancel={() => setPhase('idle')} />;
   } else {
     body = (
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

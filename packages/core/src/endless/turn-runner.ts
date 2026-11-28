@@ -97,6 +97,11 @@ export interface TurnDeps {
   now?: () => number;
   /** Receives each turn's timing marks when the turn ends. Default: one `[endless] turn timing` log line. */
   onTiming?: (t: TurnTiming) => void;
+  /**
+   * A turn that spawned a process has ended, not by a Stop: its process id, its harness and its error
+   * (none: it worked). Chat's sign-in record reads it (signed-out.ts). Called before the `endless:turn` emit.
+   */
+  onTurnEnded?: (t: { processId: string; harness: ChatHarness; error?: string }) => void;
   /** The harness that runs the next turn (the Chat setting), read at each turn. Absent: Claude. */
   harness?: () => ChatHarness;
   /**
@@ -407,6 +412,10 @@ export class TurnRunner {
       this.handoffPending = false;
       this.state = 'idle';
       if (stopped) error = undefined; // a stop is not a failure, even when the kill makes the process fail
+      if (id && !stopped) {
+        try { d.onTurnEnded?.({ processId: id, harness: this.onCodex ? 'codex' : 'claude', ...(error ? { error } : {}) }); }
+        catch (err) { console.warn('[endless] a turn-end listener failed:', err); }
+      }
       this.reportTiming(!!error);
       d.emit(error ? { type: 'endless:turn', status: 'failed', error } : { type: 'endless:turn', status: 'idle' });
       this.startDeferred(stopped);
