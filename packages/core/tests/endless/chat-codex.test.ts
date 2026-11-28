@@ -115,11 +115,12 @@ describe('a Chat turn on Codex', () => {
     // A user turn is not locked down: the manager's sandbox and the user's servers.
     expect(o.sandbox).toBeUndefined();
     expect(o.onlyMcpServers).toBeUndefined();
-    // Codex never approves its own requests: each one goes to the owner path, and the turn declines it.
-    expect(o.escalate).toBe(true);
+    // The Claude Chat rule (chat-permission-parity.test.ts): the autonomous rule as the policy, no escalate.
+    expect(o.escalate).toBeUndefined();
     expect(o.approvalPolicy).toBe('on-request');
     expect(o.approvalsReviewer).toBe('user');
-    expect(o.toolPolicy).toBeUndefined();
+    expect(o.toolPolicy!('Bash', { command: 'git status' }).allow).toBe(true);
+    expect(o.toolPolicy!('Bash', { command: 'pkill -f until' }).allow).toBe(false);
     expect(cfg['features.shell_tool']).toBeUndefined();
     expect(o.systemPrompt).toBe(svc.systemPrompt());
   });

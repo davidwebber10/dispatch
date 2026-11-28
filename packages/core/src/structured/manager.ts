@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import * as readline from 'readline';
 import { looksLikeQuestion } from '../status/question.js';
-import { broadKillDenial } from './broad-kill-guard.js';
+import { autonomousRule } from './shared/autonomous-rule.js';
 import { childEnv } from '../platform/inherited-env.js';
 import { redactKeys } from '../auth/redact-keys.js';
 import { detectClaudeLimit, pauseLabel, type UsageLimit } from '../limits/detect.js';
@@ -640,11 +640,12 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // supervised membrane); otherwise it's auto-allowed.
         const isAsk = r?.tool_name === 'AskUserQuestion' || questions !== undefined;
         const toolName = typeof r?.tool_name === 'string' ? r.tool_name : '';
-        // Every thread first refuses a kill by name or pattern (see broad-kill-guard.ts), then
-        // applies its own policy, if any.
+        // Every thread first applies the autonomous rule (shared/autonomous-rule.ts: a kill by name or
+        // pattern is refused), then its own policy, if any. Chat's Codex user turns use the same rule.
+        const rule = isAsk ? null : autonomousRule(toolName, r?.input);
         const denied = isAsk
           ? null
-          : broadKillDenial(toolName, r?.input) ?? (session.toolPolicy ? session.toolPolicy(toolName, r?.input) : null);
+          : (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(toolName, r?.input) : null);
         if (denied && !denied.allow) {
           // Policy deny: answer the CLI immediately with the instructive message — the model
           // sees it as the tool result and can redirect (spawn an agent) within the same turn.

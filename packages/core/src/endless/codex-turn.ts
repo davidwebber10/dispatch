@@ -19,6 +19,7 @@ import type { McpServerSpec } from '../mcp/injection.js';
 import type { StructuredSpawnOpts } from '../structured/manager.js';
 import type { ChatMcpServer } from './service.js';
 import { CODEX_THREAD_UNLOAD_DELAY_SECS } from '../providers/codex.js';
+import { autonomousRule } from '../structured/shared/autonomous-rule.js';
 
 export type ChatHarness = 'claude' | 'codex';
 export const CHAT_HARNESSES: readonly ChatHarness[] = ['claude', 'codex'];
@@ -99,12 +100,15 @@ export function codexServersConfig(memory: ChatMcpServer, specs: McpServerSpec[]
  * A turn the user starts gets the manager's sandbox, the user's own servers and apps, and the
  * Dispatch servers.
  *
- * Codex never approves its own requests in Chat (owner, 2026-11-28, before 4.16.0). A user turn asks
- * with approval `on-request` and `escalate: true`: every request Codex makes (a command or a write
- * outside the sandbox, a network call, an MCP tool approval, a widening of its own permissions) goes
- * to the manager's `permission` event, the owner approval path. A Chat turn has no one to answer it
- * in the turn, so TurnRunner declines it ("Ask the user in your reply instead"), the same as a Claude
- * Chat turn. A report turn keeps `escalate` off: its tool policy declines everything but a memory tool.
+ * Permissions (owner, 2026-11-28: "Just make it same as Claude"). A Chat user turn on Codex gets
+ * exactly the rule a Claude Chat user turn gets: the autonomous rule (structured/shared/autonomous-rule.ts)
+ * as its tool policy, with escalate off. So the Codex manager declines what the rule denies (a broad
+ * kill) and approves the rest (shell, writes, network, every MCP tool), as the Claude manager does for
+ * a Claude Chat turn. Codex's own question (requestUserInput) always goes to the person path, and
+ * TurnRunner declines it, as it declines AskUserQuestion. The reviewer is pinned to the user (a policy
+ * does that), so a config.toml auto-reviewer never answers in Dispatch's place. One Codex-only gap:
+ * a request to widen its own permissions is always declined for a thread with a policy; Claude has no
+ * such request. A report turn keeps its own memory-only policy (SEC-07).
  */
 export function codexTurnSpawn(o: {
   workDir: string;
@@ -128,6 +132,6 @@ export function codexTurnSpawn(o: {
     threadConfig: o.reportTurn ? { ...REPORT_TURN_CODEX_CONFIG, ...servers } : servers,
     ...(o.reportTurn
       ? { sandbox: 'read-only' as const, approvalPolicy: 'untrusted' as const, onlyMcpServers: [MEMORY_SERVER], toolPolicy: (name: string) => reportTurnToolPolicy(name) }
-      : { approvalPolicy: 'on-request' as const, approvalsReviewer: 'user' as const, escalate: true }),
+      : { approvalPolicy: 'on-request' as const, approvalsReviewer: 'user' as const, toolPolicy: (name: string, input: unknown) => autonomousRule(name, input) }),
   };
 }
