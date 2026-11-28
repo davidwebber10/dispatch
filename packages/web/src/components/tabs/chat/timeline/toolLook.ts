@@ -10,7 +10,8 @@ import type { ConvItem } from '../../../../api/types';
  * `dispatch.toolLook`. `?toolLook=current` goes back. Read once per page load, so a page never
  * mixes two looks and an open call keeps its DOM node.
  */
-export const TOOL_LOOKS = ['current', 'labeled', 'rail', 'cards', 'compact', 'spotlight'] as const;
+// G (owner 2026-11-28): Compact rows on a rail; each row's own tool icon sits on the line, no dots.
+export const TOOL_LOOKS = ['current', 'labeled', 'rail', 'cards', 'compact', 'spotlight', 'G'] as const;
 export type ToolLook = (typeof TOOL_LOOKS)[number];
 
 const KEY = 'dispatch.toolLook';
@@ -23,6 +24,7 @@ export function toolLook(): ToolLook {
     const q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('toolLook') : null;
     if (q) { pick = q; localStorage.setItem(KEY, q); } else pick = localStorage.getItem(KEY);
   } catch { /* no storage: the default */ }
+  if (pick === 'g') pick = 'G';
   cached = (TOOL_LOOKS as readonly string[]).includes(pick ?? '') ? (pick as ToolLook) : 'current';
   return cached;
 }

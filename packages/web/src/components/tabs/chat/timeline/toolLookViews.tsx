@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   CaretRight, CheckCircle, WarningCircle, FileText, PencilSimple, TerminalWindow, MagnifyingGlass, Globe, Robot, Wrench,
   PlugsConnected, ChartLine, EnvelopeSimple, CalendarBlank, GoogleDriveLogo, GithubLogo, Database, ShoppingBag, Browser,
@@ -218,7 +218,7 @@ export function callFrameStyle(look: ToolLook, tool: ConvItem, result?: ConvItem
 export function shelfMargin(look: ToolLook, result?: ConvItem): string {
   if (look === 'cards' || (look === 'spotlight' && callState(result) !== 'ok')) return '0 10px 10px';
   if (look === 'rail') return '2px 20px 8px 46px';
-  if (look === 'compact') return '2px 20px 6px 41px';
+  if (look === 'compact' || look === 'G') return '2px 20px 6px 41px';
   return '4px 20px 8px';
 }
 
@@ -319,7 +319,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
   // compact (and a settled spotlight row): one dense line.
   return (
     <button type="button" data-testid="tool-row" data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '0 20px', height: 28, gap: 8 }}>
-      <KindIcon v={v} size={13} color={v.state === 'error' ? C_ERR : 'var(--color-text-tertiary)'} />
+      <RailIcon on={look === 'G'}><KindIcon v={v} size={13} color={v.state === 'error' ? C_ERR : 'var(--color-text-tertiary)'} /></RailIcon>
       <span style={{ ...ellipsis, flexShrink: 0, maxWidth: '60%', font: SANS(12.5, 500), color: v.state === 'error' ? C_ERR : 'var(--color-text-secondary)' }}>
         {v.server && <span style={{ fontWeight: 400, color: 'var(--color-text-tertiary)' }}>{v.server} · </span>}{v.title}
       </span>
@@ -349,12 +349,13 @@ export function LookGroupHeader({ look, pairs, open, running, onClick }: { look:
   const preview = n > 4 ? `${names} +${n - 4}` : names;
   const rail = look === 'rail';
   const card = look === 'cards';
+  const dense = look === 'compact' || look === 'spotlight' || look === 'G';
   return (
-    <button type="button" aria-expanded={open} data-testid="tool-group-row" data-look={look} onClick={onClick} {...hover(!card)} style={{ ...rowBtn, cursor: 'pointer', gap: rail ? 12 : 10, padding: card ? '10px 12px' : look === 'compact' || look === 'spotlight' ? '0 20px' : '7px 20px', minHeight: look === 'compact' || look === 'spotlight' ? 28 : undefined }}>
+    <button type="button" aria-expanded={open} data-testid="tool-group-row" data-look={look} onClick={onClick} {...hover(!card)} style={{ ...rowBtn, cursor: 'pointer', gap: rail ? 12 : 10, padding: card ? '10px 12px' : dense ? '0 20px' : '7px 20px', minHeight: dense ? 28 : undefined }}>
       {rail
         ? <span style={{ width: 14, display: 'flex', justifyContent: 'center', position: 'relative', zIndex: 1 }}><span style={{ width: 8, height: 8, borderRadius: 'var(--radius-xs)', background: 'var(--color-pane)', border: '1.5px solid var(--color-text-tertiary)' }} /></span>
-        : <KindIcon v={v} size={look === 'compact' || look === 'spotlight' ? 13 : 15} color="var(--color-text-tertiary)" />}
-      <span style={{ ...ellipsis, flexShrink: 0, font: SANS(look === 'compact' || look === 'spotlight' ? 12.5 : 13, 500), color: 'var(--color-text-secondary)' }}>{v.server && <span style={{ fontWeight: 400, color: 'var(--color-text-tertiary)' }}>{v.server} · </span>}{title}</span>
+        : <RailIcon on={look === 'G'}><KindIcon v={v} size={dense ? 13 : 15} color="var(--color-text-tertiary)" /></RailIcon>}
+      <span style={{ ...ellipsis, flexShrink: 0, font: SANS(dense ? 12.5 : 13, 500), color: 'var(--color-text-secondary)' }}>{v.server && <span style={{ fontWeight: 400, color: 'var(--color-text-tertiary)' }}>{v.server} · </span>}{title}</span>
       <span style={{ ...ellipsis, flex: '1 1 auto', font: SANS(11.5), color: 'var(--color-text-tertiary)' }}>{open ? '' : preview}</span>
       <Chips chips={chips} plain={look !== 'labeled' && !card} />
       {running && <Spinner size={11} />}
@@ -384,10 +385,59 @@ export function LookStrip({ look, nodes, bare }: { look: ToolLook; nodes: ReactN
       </div>
     );
   }
+  if (look === 'G') return <RailIconStrip outer={outer} nodes={nodes} />;
   const gap = look === 'cards' ? 6 : 0;
   return (
     <div data-testid="tool-strip" data-look={look} style={{ ...outer, display: 'flex', flexDirection: 'column', gap, padding: look === 'cards' ? '6px 0' : look === 'compact' || look === 'spotlight' ? '2px 0' : 0 }}>
       {nodes.map((n, i) => <div key={i} style={{ minWidth: 0, borderTop: look === 'labeled' && i > 0 ? HAIR : 'none' }}>{n}</div>)}
+    </div>
+  );
+}
+
+/** A row's icon that sits on the G rail: the strip finds it by this mark and joins icon to icon. */
+function RailIcon({ on, children }: { on: boolean; children: ReactNode }) {
+  if (!on) return <>{children}</>;
+  return <span data-rail-icon style={{ width: 13, height: 13, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>{children}</span>;
+}
+
+/**
+ * The G strip (owner 2026-11-28): Compact rows, and a line that runs from each row's icon to the
+ * next one. It is drawn as one segment per gap between two icons, measured from the icons themselves,
+ * so it starts at the first icon and stops at the last, it runs through an open shelf or an open
+ * group, and it never crosses an icon. A strip of one row has no line.
+ */
+const RAIL_GAP = 3;
+function RailIconStrip({ outer, nodes }: { outer: CSSProperties; nodes: ReactNode[] }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [segs, setSegs] = useState<{ x: number; top: number; height: number }[]>([]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const box = el.getBoundingClientRect();
+      // Only this strip's own icons: an icon inside a nested strip belongs to that strip.
+      const icons = [...el.querySelectorAll<HTMLElement>('[data-rail-icon]')].filter((i) => i.closest('[data-testid="tool-strip"]') === el);
+      const next: { x: number; top: number; height: number }[] = [];
+      for (let k = 0; k + 1 < icons.length; k++) {
+        const a = icons[k].getBoundingClientRect(); const b = icons[k + 1].getBoundingClientRect();
+        const top = a.bottom - box.top + RAIL_GAP; const bottom = b.top - box.top - RAIL_GAP;
+        if (bottom > top) next.push({ x: a.left + a.width / 2 - box.left, top, height: bottom - top });
+      }
+      setSegs((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(measure) : null;
+    mo?.observe(el, { childList: true, subtree: true });
+    return () => { ro?.disconnect(); mo?.disconnect(); };
+  }, [nodes.length]);
+  return (
+    <div ref={ref} data-testid="tool-strip" data-look="G" style={{ ...outer, display: 'flex', flexDirection: 'column', position: 'relative', padding: '2px 0' }}>
+      {segs.map((sg, i) => (
+        <span key={i} aria-hidden data-rail-seg style={{ position: 'absolute', left: sg.x - 0.75, top: sg.top, height: sg.height, width: 1.5, borderRadius: 'var(--radius-pill)', background: 'color-mix(in srgb, var(--color-text-tertiary) 40%, transparent)', pointerEvents: 'none' }} />
+      ))}
+      {nodes.map((n, i) => <div key={i} style={{ minWidth: 0 }}>{n}</div>)}
     </div>
   );
 }
@@ -443,11 +493,11 @@ export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, 
         <span style={{ flexShrink: 0, font: MONO(11.5), color: 'var(--color-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>
       </>
     : <>
-        <span style={{ ...ellipsis, flex: look === 'compact' || look === 'rail' || look === 'spotlight' ? '0 1 auto' : '1 1 auto', font: SANS(13) }}>{summary}</span>
+        <span style={{ ...ellipsis, flex: look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G' ? '0 1 auto' : '1 1 auto', font: SANS(13) }}>{summary}</span>
         {failed && <ChipView chip={{ text: `${s.errors.length} failed`, tone: 'err' }} />}
         {s.diff && <span style={{ flexShrink: 0, font: MONO(11), color: C_ADD }}>+{s.diff.add} −{s.diff.del}</span>}
         {look !== 'cards' && look !== 'labeled' && <KindStack pairs={pairs} />}
-        {(look === 'compact' || look === 'rail' || look === 'spotlight') && <span style={{ flex: 1 }} />}
+        {(look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G') && <span style={{ flex: 1 }} />}
       </>;
   const caret = <CaretRight size={11} weight="bold" style={{ flexShrink: 0, color: 'var(--color-text-tertiary)', transition: 'transform .12s ease', transform: open ? 'rotate(90deg)' : 'none' }} />;
   const row = (style: CSSProperties, extra?: ReactNode) => (

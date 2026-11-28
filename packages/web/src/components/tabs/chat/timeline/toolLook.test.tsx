@@ -136,3 +136,44 @@ describe('the Inbox card direction', () => {
     expect(screen.queryByTestId('inbox-sent-card')).toBeNull();
   });
 });
+
+describe('G: compact rows on an icon rail', () => {
+  const real = Element.prototype.getBoundingClientRect;
+  afterEach(() => { Element.prototype.getBoundingClientRect = real; });
+  // jsdom has no layout: each rail icon is 13px tall, one row (28px) under the one before.
+  const fakeLayout = () => {
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this.hasAttribute('data-rail-icon')) {
+        const i = [...document.querySelectorAll('[data-rail-icon]')].indexOf(this);
+        const top = 8 + i * 28;
+        return { top, bottom: top + 13, left: 20, right: 33, width: 13, height: 13, x: 20, y: top, toJSON() {} } as DOMRect;
+      }
+      return { top: 0, bottom: 400, left: 0, right: 390, width: 390, height: 400, x: 0, y: 0, toJSON() {} } as DOMRect;
+    };
+  };
+  it('reads ?toolLook=g as G', () => {
+    setToolLookForTest(null); localStorage.setItem('dispatch.toolLook', 'g');
+    expect(toolLook()).toBe('G');
+    localStorage.removeItem('dispatch.toolLook');
+  });
+  it('joins icon to icon with one segment per gap, centered on the icons, and no dots', () => {
+    setToolLookForTest('G'); fakeLayout();
+    const a = call(GA, { property: 'p/1' }); const b = call('Bash', { command: 'ls' }); const c = call('Grep', { pattern: 'x' });
+    render(<View items={[say('Start'), a, res(a.toolId!, '{}'), b, res(b.toolId!, 'x'), c, res(c.toolId!, 'y'), say('End')]} />);
+    fireEvent.click(screen.getByTestId('activity-fold-row'));
+    const segs = document.querySelectorAll<HTMLElement>('[data-rail-seg]');
+    expect(document.querySelectorAll('[data-rail-icon]')).toHaveLength(3);
+    expect(segs).toHaveLength(2);
+    // From 3px under one icon to 3px over the next: 8+13+3 = 24, to 36-3 = 33.
+    expect(segs[0].style.top).toBe('24px');
+    expect(segs[0].style.height).toBe('9px');
+    expect(segs[0].style.left).toBe('25.75px');
+  });
+  it('draws no line for a strip of one row', () => {
+    setToolLookForTest('G'); fakeLayout();
+    const c = call('Grep', { pattern: 'x' });
+    render(<View items={[say('Start'), c, res(c.toolId!, 'boom', true), say('End')]} />);
+    expect(document.querySelectorAll('[data-rail-icon]').length).toBe(1);
+    expect(document.querySelectorAll('[data-rail-seg]')).toHaveLength(0);
+  });
+});
