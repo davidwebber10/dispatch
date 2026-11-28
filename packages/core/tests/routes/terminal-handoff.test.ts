@@ -41,7 +41,8 @@ describe('POST /api/sessions/:id/terminals with handoffFrom', () => {
     expect(res.status).toBe(201);
     expect(res.body.handoff).toMatchObject({ included: 2, omitted: 0 });
     const [sid, type, label, , dir, , config] = create.mock.calls[0];
-    expect([sid, type, label, dir]).toEqual([sessionId, 'codex', 'Fix the login bug (→ Codex)', '/tmp/wt']);
+    // No label: the normal title of a new thread; the link back is the only marker.
+    expect([sid, type, label, dir]).toEqual([sessionId, 'codex', undefined, '/tmp/wt']);
     expect(config).toMatchObject({ model: 'gpt-6-astra', transport: 'structured', handoffFrom: { terminalId: 'src', type: 'claude-code', label: 'Fix the login bug' } });
     // No message: the replay is the thread's context, and it waits for the user's first message.
     expect(send).not.toHaveBeenCalled();
