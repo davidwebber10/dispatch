@@ -198,19 +198,20 @@ describe('SessionService.handoffTerminal', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); try { db.close(); } catch { /* closed */ } fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('makes a new Pretty thread on the target harness, in the same folder, linked to the source, with the replay as its first message', async () => {
+  it('makes a new Pretty thread on the target harness, in the same folder, linked to the source, with the replay as its context and no message', async () => {
     vi.spyOn(svc, 'structuredManagerFor').mockReturnValue({} as any);
     const create = vi.spyOn(svc, 'createTerminal').mockImplementation((sessionId, type, label, _s, dir, _e, config) => ({ id: 'new', sessionId, type, label, workingDir: dir, config } as any));
     const send = vi.spyOn(svc, 'sendThreadMessage').mockReturnValue({ transport: 'structured', droppedNonText: false });
     const { terminal, handoff } = await svc.handoffTerminal('src', 'codex');
-    expect(create).toHaveBeenCalledWith('s1', 'codex', 'Fix the login bug (→ Codex)', undefined, '/proj/acme/wt', undefined,
-      { transport: 'structured', handoffFrom: { terminalId: 'src', type: 'grok', label: 'Fix the login bug' } });
+    const [sid, type, label, , dir, , config] = create.mock.calls[0] as any[];
+    expect([sid, type, label, dir]).toEqual(['s1', 'codex', 'Fix the login bug (→ Codex)', '/proj/acme/wt']);
+    expect(config).toMatchObject({ transport: 'structured', handoffFrom: { terminalId: 'src', type: 'grok', label: 'Fix the login bug' } });
     expect(terminal.id).toBe('new');
     expect(handoff).toMatchObject({ included: 2, omitted: 0 });
-    const text = send.mock.calls[0][1] as string;
-    expect(send.mock.calls[0][0]).toBe('new');
-    expect(text).toContain('"Fix the login bug" (Grok');
-    expect(text).toContain('Fixed in auth.ts.');
+    // The replay is the thread's context (its system prompt), never a message: no turn starts.
+    expect(send).not.toHaveBeenCalled();
+    expect(config.handoffReplay).toContain('"Fix the login bug" (Grok');
+    expect(config.handoffReplay).toContain('Fixed in auth.ts.');
     // The source thread is untouched.
     expect(terminalsDb.getById(db, 'src')?.label).toBe('Fix the login bug');
   });

@@ -34,6 +34,7 @@ import { resolveTranscriptPath } from './transcript-path.js';
 import { privsep } from '../privsep/config.js';
 import { MessageJournal } from '../journal/journal.js';
 import { journalRecap } from '../journal/recap.js';
+import { handoffSystemContext } from '../handoff/builder.js';
 import { readSessionBackfill, readSessionSettings, applyDurableSources, resumeAdvice as readResumeAdvice } from './cc-sessions.js';
 import { randomUUID } from 'crypto';
 import { effectiveSpawnDepth } from '../auth/key-scope.js';
@@ -547,10 +548,13 @@ export class ThreadSpawner {
     const coordinatorDirs = coordinatorFolders
       ? [coordinatorFolders.own, coordinatorFolders.shared].filter((d): d is string => d !== null)
       : null;
-    const persona = systemPromptFor(
+    // A handoff thread (handoff/builder.ts) gets the source's replay with its persona: in the system
+    // prompt of every harness (Claude and Grok argv, OpenCode config, Codex developerInstructions),
+    // never as a message, so it starts no turn and waits for the user's first message.
+    const persona = [systemPromptFor(
       config, terminal.type,
       coordinatorFolders ? { memoryFolders: { own: coordinatorFolders.own, shared: coordinatorFolders.shared } } : {},
-    );
+    ), handoffSystemContext(config)].filter(Boolean).join('\n\n') || undefined;
 
     // Resolve the model up front (harness-aware) and persist it into the terminal's config if it
     // wasn't already pinned there — so it survives a daemon-restart resume and is

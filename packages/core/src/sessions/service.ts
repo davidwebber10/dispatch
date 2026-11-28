@@ -711,16 +711,15 @@ export class SessionService {
 
   /**
    * "Hand off to" (CH-1 = B, CH-2 = A, 2026-11-28): a NEW thread on another harness, in the same
-   * project and folder, whose first message is a budgeted replay of the source's history
-   * (handoff/builder.ts). The source thread stays as it is; the new one keeps a link to it in
-   * `config.handoffFrom`. The new thread runs Pretty, so the replay goes in as a message at once.
+   * project and folder, whose system prompt carries a budgeted replay of the source's history
+   * (handoff/builder.ts). It starts no turn: it waits for the user's first message. The source thread
+   * stays as it is; the new one keeps a link to it in `config.handoffFrom`. The new thread runs Pretty.
    * Throws with `.status` 404 / 409 / 422 for a missing source, a harness that cannot take it, or
    * a source with no history.
    */
   async handoffTerminal(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number; config?: Record<string, unknown> } = {}): Promise<{ terminal: terminalsDb.Terminal; handoff: HandoffStats }> {
     const prep = await this.prepareHandoff(sourceTerminalId, targetType, opts);
     const terminal = this.createTerminal(prep.sessionId, targetType as TerminalType, prep.label, undefined, prep.workingDir, undefined, { ...(opts.config ?? {}), ...prep.config });
-    this.deliverHandoff(terminal.id, prep.text);
     return { terminal, handoff: prep.stats };
   }
 
@@ -731,8 +730,8 @@ export class SessionService {
    */
   async prepareHandoff(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number } = {}): Promise<{
     sessionId: string; workingDir: string; label: string; text: string; stats: HandoffStats;
-    /** The config keys the new thread must have: Pretty, and the link to the source. */
-    config: { transport: 'structured'; handoffFrom: { terminalId: string; type: string; label: string } };
+    /** The config keys the new thread must have: Pretty, the link to the source, and the replay (its system prompt). */
+    config: { transport: 'structured'; handoffFrom: { terminalId: string; type: string; label: string }; handoffReplay: string };
   }> {
     const fail = (status: number, message: string): never => { const e: any = new Error(message); e.status = status; throw e; };
     const source = terminalsDb.getById(this.db, sourceTerminalId);
@@ -761,14 +760,10 @@ export class SessionService {
       label: `${source.label} (→ ${harnessName(targetType)})`,
       text: built.text,
       stats: { included: built.included, omitted: built.omitted, estTokens: built.estTokens },
-      config: { transport: 'structured', handoffFrom: { terminalId: source.id, type: source.type, label: source.label } },
+      // The replay is the new thread's context, not a message: it starts no turn, and the thread
+      // waits for the user's first message (owner, 2026-11-28). The spawner adds it to the system prompt.
+      config: { transport: 'structured', handoffFrom: { terminalId: source.id, type: source.type, label: source.label }, handoffReplay: built.text },
     };
-  }
-
-  /** The replay goes to the new thread as its first message. */
-  deliverHandoff(terminalId: string, text: string): void {
-    this.sendThreadMessage(terminalId, text, undefined, 'daemon');
-    this.noteUserPrompt(terminalId, text, 'daemon');
   }
 
   // Create a non-PTY tab (browser, notes)

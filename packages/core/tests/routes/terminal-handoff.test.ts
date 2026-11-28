@@ -35,7 +35,7 @@ describe('POST /api/sessions/:id/terminals with handoffFrom', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it('makes the thread with the picked model, Pretty, in the source folder, linked, and sends the replay', async () => {
+  it('makes the thread with the picked model, Pretty, in the source folder, linked, with the replay as context and no message', async () => {
     const res = await request(app).post(`/api/sessions/${sessionId}/terminals`)
       .send({ type: 'codex', handoffFrom: 'src', config: { model: 'gpt-6-astra', transport: 'pty' } });
     expect(res.status).toBe(201);
@@ -43,8 +43,9 @@ describe('POST /api/sessions/:id/terminals with handoffFrom', () => {
     const [sid, type, label, , dir, , config] = create.mock.calls[0];
     expect([sid, type, label, dir]).toEqual([sessionId, 'codex', 'Fix the login bug (→ Codex)', '/tmp/wt']);
     expect(config).toMatchObject({ model: 'gpt-6-astra', transport: 'structured', handoffFrom: { terminalId: 'src', type: 'claude-code', label: 'Fix the login bug' } });
-    expect(send.mock.calls[0][0]).toBe('new');
-    expect(send.mock.calls[0][1]).toContain('Fixed in auth.ts.');
+    // No message: the replay is the thread's context, and it waits for the user's first message.
+    expect(send).not.toHaveBeenCalled();
+    expect((config as any).handoffReplay).toContain('Fixed in auth.ts.');
   });
 
   it('refuses the source harness, the plain shell, another project, a queue, and a thread key', async () => {
