@@ -39,7 +39,7 @@ export const BUDGETS = {
    * merges (Automations, Hand off, Inbox, Codex for Chat) took the desktop path to 363_077; the
    * owner said to raise it to the measured size, rounded up to the next 1_000, and not to cut code.
    * 2026-11-28, release 4.16.0: desktop 365_000 (364_000 before). The tool-call toggle (tool calls shown
-   * or hidden, per thread) took the desktop path to 364_583 (phone 294_596, still under); the owner's rule
+   * or hidden, per thread) took the desktop path to 364_628 on the 4.16.0 tip 84b53cdd (363_906 without it; phone 294_555, still under); the owner's rule
    * again: the measured size, rounded up to the next 1_000. The toggle's icons load in a chunk of their own.
    */
   firstPaintBrotli: { phone: 295_000, desktop: 365_000 },
