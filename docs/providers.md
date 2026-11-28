@@ -284,7 +284,10 @@ agy --input-format stream-json --output-format stream-json --add-dir <thread fol
 ```
 
 One process takes many turns. The thread folder (`<data dir>/hooks/antigravity-homes/<thread id>`)
-holds `AGENTS.md` (the system prompt) and `.agents/mcp_config.json` (Dispatch's MCP servers).
+holds `AGENTS.md` (the system prompt), `.agents/rules/dispatch-N.md` (the rest of a long prompt,
+with `trigger: always_on`) and `.agents/mcp_config.json` (Dispatch's MCP servers). The CLI reads at
+most 24,000 bytes of one rule file, and a Hand off replay alone is about 64 KB, so a long prompt
+goes into more than one file.
 Dispatch writes nothing into `~/.gemini` or into the project. Your own global Antigravity rules,
 MCP servers and allow rules still apply.
 
@@ -314,7 +317,8 @@ often. `agy models` is the real list.
 3. The thread can call a Dispatch peer tool (`list_threads`). This proves two things the documents
    do not say: the MCP file in the `--add-dir` folder loads, and the MCP server inherits
    `DISPATCH_AUTH` from the CLI's environment.
-4. The thread follows its system prompt (ask it for its own thread id).
+4. The thread follows its system prompt (ask it for its own thread id). Then hand off a long
+   thread to Antigravity and ask about its newest message: this proves the rule files load.
 5. Stop during a turn, then send a message. The conversation continues.
 6. Restart the daemon, then send a message. The conversation continues.
 7. `agy models` signed in lists the models. Signed out it was checked: it says "Please sign in",
