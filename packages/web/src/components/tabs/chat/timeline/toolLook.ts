@@ -152,9 +152,21 @@ export function exitCode(text?: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/**
+ * A result that failed: its error flag, or, where the flag is lost (Chat keeps a tool result as text
+ * only), a text that opens as a failure does: a `<tool_use_error>` or a non-zero "Exit code" on the
+ * first line. An exit code later in the output is not a failure of this call.
+ */
+export function resultFailed(result?: ConvItem): boolean {
+  if (!result) return false;
+  if (result.isError) return true;
+  const t = (result.text ?? '').trimStart();
+  return t.startsWith('<tool_use_error>') || /^(?:Error: )?Exit code [1-9]\d*\b/.test(t);
+}
+
 export type CallState = 'running' | 'ok' | 'error';
 export function callState(result?: ConvItem): CallState {
-  return !result ? 'running' : result.isError ? 'error' : 'ok';
+  return !result ? 'running' : resultFailed(result) ? 'error' : 'ok';
 }
 
 // ---- The Inbox card direction -----------------------------------------------------------------

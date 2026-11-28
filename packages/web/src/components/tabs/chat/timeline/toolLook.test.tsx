@@ -252,3 +252,61 @@ describe('G keeps the shipped behaviors', () => {
     expect(screen.queryByRole('button', { name: 'Input' })).toBeNull();
   });
 });
+
+// Release 4.16.0 (owner 2026-11-28): the fold row of G scrolls its text as the shipped look does
+// (fe91b7ae), and a failed call reads "Failed" even where its result has lost the error flag (Chat
+// keeps a result as text only), with the size of the output only on a call that worked.
+describe('G: the fold row text and a failed call', () => {
+  it('the live step and the settled line of the fold row scroll as a marquee, with no ellipsis', () => {
+    setToolLookForTest('G');
+    const long = 'Check the current date and the latest release tag on origin before the cut';
+    const a = call('Bash', { command: 'date', description: long });
+    const { rerender } = render(<View items={[say('Start'), a]} />);
+    const live = screen.getByText(long);
+    expect(live.dataset.marquee).toBe('text');
+    const box = live.parentElement as HTMLElement;
+    expect(box.dataset.marquee).toBe('box');
+    expect(box.style.textOverflow).not.toBe('ellipsis');
+    expect(box.style.flex).toBe('1 1 auto');
+    rerender(<View items={[say('Start'), a, res(a.toolId!, 'x'), say('done')]} />);
+    const row = screen.getByTestId('activity-fold-row');
+    const settled = row.querySelector('[data-marquee="text"]') as HTMLElement;
+    expect(settled.textContent).toMatch(/1 step/);
+    expect((settled.parentElement as HTMLElement).style.textOverflow).not.toBe('ellipsis');
+    fireEvent.click(settled);
+    expect(screen.getByTestId('activity-fold').dataset.open).toBe('true');
+  });
+
+  it('a failed call with no error flag (a Chat result) shows Failed and its exit code, not its line count', () => {
+    const t = call('Bash', { command: 'pnpm test', description: 'Run the tests' });
+    const v = describeCall(t, res(t.toolId!, 'Exit code 1\nFAIL a\nFAIL b'));
+    expect(v.state).toBe('error');
+    expect(v.chips.map((c) => c.text)).toEqual(['Failed', 'exit 1']);
+    const r = call('Read', { file_path: '/r/missing.ts' });
+    const w = describeCall(r, res(r.toolId!, '<tool_use_error>File does not exist.</tool_use_error>'));
+    expect(w.state).toBe('error');
+    expect(w.chips.map((c) => c.text)).toEqual(['Failed']);
+    expect(w.error).toBe('File does not exist.');
+  });
+
+  it('a call that worked keeps its line count, also when its output names an exit code later on', () => {
+    const t = call('Bash', { command: 'cat log', description: 'Read the log' });
+    const v = describeCall(t, res(t.toolId!, 'step one\nsaw Exit code 1 in the old run\nstep three'));
+    expect(v.state).toBe('ok');
+    expect(v.chips.map((c) => c.text)).toEqual(['3 lines out']);
+    const z = describeCall(t, res(t.toolId!, 'Exit code 0\nall good'));
+    expect(z.state).toBe('ok');
+  });
+
+  it('in the timeline, a failed Chat result reads Failed and stays in sight under the closed fold', () => {
+    setToolLookForTest('G');
+    const a = call('Bash', { command: 'false', description: 'Fail on purpose' });
+    const b = call('Read', { file_path: '/r/a.ts' });
+    render(<View items={[say('Start'), a, res(a.toolId!, 'Exit code 1\nx\ny'), b, res(b.toolId!, 'a\nb'), say('End')]} />);
+    const row = screen.getByTestId('activity-fold-row');
+    expect(row.textContent).toMatch(/1 failed/);
+    const errs = screen.getByTestId('activity-fold-errors');
+    expect(errs.textContent).toMatch(/Failed/);
+    expect(errs.textContent).not.toMatch(/lines out/);
+  });
+});

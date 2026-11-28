@@ -9,7 +9,7 @@ import { fontVar } from '../../../../lib/fontSize';
 import { askLook } from '../askLook';
 import { MachineryBlock, type ToolPair } from './leaves';
 import { rowKey } from './stableId';
-import { toolLook, type ToolLook } from './toolLook';
+import { resultFailed, toolLook, type ToolLook } from './toolLook';
 import { LookFold, liveCallOf } from './toolLookViews';
 
 /**
@@ -132,7 +132,7 @@ export function foldStats(pairs: ToolPair[]): FoldStats {
       const s = editDiffStat(pr.tool.toolName, pr.tool.toolInput);
       if (s) { stated++; add += s.add; del += s.del; }
     }
-    if (pr.result?.isError) errors.push(pr);
+    if (resultFailed(pr.result)) errors.push(pr);
   }
   const pending = pairs.filter((p) => !p.result);
   return {

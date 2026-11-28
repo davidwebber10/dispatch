@@ -10,7 +10,8 @@ import { editDiffStat } from '../../ToolCall';
 import { fontVar } from '../../../../lib/fontSize';
 import { stepKind, stepPhrase, fmtSecs, type FoldStats, type StepKind } from './activityFold';
 import type { ToolPair } from './leaves';
-import { argPairs, callState, errorLine, exitCode, mcpParts, parseObj, resultSize, toolLook, type CallState, type Chip, type ToolLook } from './toolLook';
+import { argPairs, callState, errorLine, exitCode, mcpParts, parseObj, resultFailed, resultSize, toolLook, type CallState, type Chip, type ToolLook } from './toolLook';
+import { Marquee } from '../../../common/Marquee';
 
 /**
  * The drawn parts of the tool-call look directions (toolLook.ts). Each part takes the data the
@@ -339,7 +340,7 @@ export function LookGroupHeader({ look, pairs, open, running, onClick }: { look:
   const noun: Record<StepKind, string> = { read: 'Read', edit: 'Edited', run: 'Ran', search: 'Ran', web: 'Fetched', agent: 'Ran', mcp: '', other: '' };
   const unit: Record<StepKind, string> = { read: 'files', edit: 'files', run: 'commands', search: 'searches', web: 'pages', agent: 'helper agents', mcp: 'calls', other: 'calls' };
   const title = kind === 'mcp' ? `${first.title} ×${n}` : noun[kind] ? `${noun[kind]} ${n} ${unit[kind]}` : `${first.title} ×${n}`;
-  const failed = pairs.filter((p) => p.result?.isError).length;
+  const failed = pairs.filter((p) => resultFailed(p.result)).length;
   const lines = pairs.reduce((s, p) => s + (p.result?.text?.split('\n').length ?? 0), 0);
   const chips: Chip[] = [];
   if (failed) chips.push({ text: `${failed} failed`, tone: 'err' });
@@ -489,11 +490,12 @@ export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, 
       : <CheckCircle size={16} weight={look === 'rail' ? 'regular' : 'fill'} color="var(--color-text-tertiary)" style={{ flexShrink: 0 }} />;
   const text = s.running
     ? <>
-        <span style={{ ...ellipsis, flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)' }}>{live}</span>
+        {/* The live step and the settled line scroll to their end with a fade (Marquee), as in the shipped look (fe91b7ae). */}
+        <Marquee text={live} style={{ flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)' }} />
         <span style={{ flexShrink: 0, font: MONO(11.5), color: 'var(--color-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>
       </>
     : <>
-        <span style={{ ...ellipsis, flex: look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G' ? '0 1 auto' : '1 1 auto', font: SANS(13) }}>{summary}</span>
+        <Marquee text={summary} style={{ flex: look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G' ? '0 1 auto' : '1 1 auto', font: SANS(13) }} />
         {failed && <ChipView chip={{ text: `${s.errors.length} failed`, tone: 'err' }} />}
         {s.diff && <span style={{ flexShrink: 0, font: MONO(11), color: C_ADD }}>+{s.diff.add} −{s.diff.del}</span>}
         {look !== 'cards' && look !== 'labeled' && <KindStack pairs={pairs} />}
