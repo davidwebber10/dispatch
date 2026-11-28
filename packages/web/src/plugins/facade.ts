@@ -142,6 +142,8 @@ export interface DispatchSdkV2 {
   plugin: {
     /** Turn this plugin off, as the switch on the Plugins page does. */
     disable: () => Promise<void>;
+    /** Open this plugin's page in Settings → Plugins (4.16.0). Its presence says the app shows a `page`. */
+    openPage: () => void;
   };
   /** The file references threads registered with this plugin (`POST /api/plugins/<id>/files`). */
   files: {
@@ -318,7 +320,10 @@ export function createPluginSdk(pluginId: string): DispatchSdkV2 {
       budget: () => call<PluginBudget>('/budget'),
       setBudget: (budget: Partial<PluginBudget>) => call<PluginBudget>('/budget', { method: 'PUT', body: budget }),
     }),
-    plugin: frozen({ disable: async () => { await call('/disable', { method: 'POST' }); } }),
+    plugin: frozen({
+      disable: async () => { await call('/disable', { method: 'POST' }); },
+      openPage: () => { usePluginRegistry.getState().requestPage(pluginId); appActions.openSettings('plugins'); },
+    }),
     files: frozen({
       url: (fileId: string) => apiPath(`${root}/files/${encodeURIComponent(String(fileId))}`),
       remove: async (fileId: string) => { try { await call(`/files/${encodeURIComponent(String(fileId))}`, { method: 'DELETE' }); } catch (e) { if (!missing(e)) throw e; } },

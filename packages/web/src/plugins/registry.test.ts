@@ -6,7 +6,7 @@ const View = () => null;
 
 beforeEach(() => {
   localStorage.clear();
-  usePluginRegistry.setState({ manifests: [], status: {}, views: [], settings: [], threadMenu: [], projectMenu: [], composerActions: [], slots: [], inspectorTabs: [], promoted: [] });
+  usePluginRegistry.setState({ manifests: [], status: {}, views: [], settings: [], threadMenu: [], projectMenu: [], composerActions: [], slots: [], inspectorTabs: [], pages: [], pageRequest: null, promoted: [] });
 });
 
 describe('plugin contributions store (2026-11-07)', () => {
@@ -48,6 +48,20 @@ describe('plugin contributions store (2026-11-07)', () => {
     const s = usePluginRegistry.getState();
     expect(s.views.map((v) => v.plugin)).toEqual(['p2']);
     expect(s.composerActions).toEqual([]);
+  });
+
+  it('a page is one per plugin: register replaces it, unregister drops it (4.16.0)', () => {
+    const reg = usePluginRegistry.getState().register;
+    const Other = () => null;
+    reg('p1', { page: { Component: View } });
+    reg('p2', { page: { Component: View } });
+    reg('p1', { page: { Component: Other } });
+    expect(usePluginRegistry.getState().pages.map((p) => p.plugin)).toEqual(['p2', 'p1']);
+    expect(usePluginRegistry.getState().pages[1].Component).toBe(Other);
+    reg('p2', {});
+    expect(usePluginRegistry.getState().pages.map((p) => p.plugin)).toEqual(['p1']);
+    usePluginRegistry.getState().unregister('p1');
+    expect(usePluginRegistry.getState().pages).toEqual([]);
   });
 
   it('useContributions returns the same array for the same state (no new array per render)', () => {
