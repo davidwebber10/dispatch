@@ -339,6 +339,9 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'PUT /api/settings/dictation': managed,
   'GET /api/settings/coordinator': allow(),
   'PUT /api/settings/coordinator': managed,
+  // A view choice (tool calls shown or hidden), not a setting of the workspace.
+  'GET /api/settings/tool-calls': allow(),
+  'PUT /api/settings/tool-calls': allow(),
   'GET /api/settings/usage-limits': allow(),
   'PUT /api/settings/usage-limits': managed,
   'POST /api/transcribe': allow(), // voice input in the composer

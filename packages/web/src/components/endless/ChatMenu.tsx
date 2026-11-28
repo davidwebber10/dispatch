@@ -13,6 +13,8 @@ import { Modal } from '../common/Modal';
 import { SIZES, FlyOut, MenuRow, MenuTiles, moveFocus, rule, captionBase, type MenuTile } from '../sidebar/menuParts';
 import { useAccountRing, useChatAccount } from './ChatAccount';
 import { fontVar } from '../../lib/fontSize';
+import { ToolCallsMenuRow } from '../tabs/chat/ToolCallsToggleLazy';
+import { CHAT_TOOL_CALLS_ID } from '../../lib/toolCallsMode';
 
 /** Where the desktop fly-out opens. */
 export type ChatMenuAt = { x: number; y: number };
@@ -55,6 +57,7 @@ export function ChatMenu({ at, onClose, onAccount, onMemory, onProjects }: { at:
   const body = (
     <>
       {row('projects', Folders, 'Projects', run(onProjects), 'Counts, documents, and threads that need you')}
+      <ToolCallsMenuRow threadId={CHAT_TOOL_CALLS_ID} z={z} onDone={onClose} />
       {views.length > 0 && can('settings.plugins') && (
         <div role="group" aria-label="Plugins" style={{ display: 'flex', flexDirection: 'column' }}>
           <div aria-hidden style={{ ...captionBase, ...z.caption }}>Plugins</div>

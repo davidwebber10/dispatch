@@ -95,6 +95,61 @@ export function updateDictationSettings(db: Database.Database, patch: unknown): 
   return { ...mergeBlob(db, STT_STATE_KEY, sanitizeDictation, ['provider', 'model', 'secretName', 'cleanFillers'], patch), saved: true };
 }
 
+/**
+ * Tool calls in the Pretty views (owner 2026-11-28): Hidden (the compact rows) or Shown (every call open).
+ * `default` is the Settings value; a missing value means Hidden. `threads` holds a thread's own choice, keyed
+ * by the thread's id ('chat' for Chat). A thread whose choice equals the default stores nothing: the web
+ * sends null for it, so the thread follows the default again.
+ */
+export const TOOL_CALLS_STATE_KEY = 'tool_call_settings';
+export type ToolCallsMode = 'hidden' | 'shown';
+export interface ToolCallSettings { default?: ToolCallsMode; threads?: Record<string, ToolCallsMode> }
+/** The most thread choices kept. The oldest go first (a JSON object keeps its insertion order). */
+export const MAX_TOOL_CALL_THREADS = 2000;
+const isMode = (v: unknown): v is ToolCallsMode => v === 'hidden' || v === 'shown';
+const THREAD_KEY_RE = /^[\w.:-]{1,100}$/;
+
+function sanitizeToolCalls(raw: unknown): ToolCallSettings {
+  if (!raw || typeof raw !== 'object') return {};
+  const r = raw as Record<string, unknown>;
+  const out: ToolCallSettings = {};
+  if (isMode(r.default)) out.default = r.default;
+  if (r.threads && typeof r.threads === 'object' && !Array.isArray(r.threads)) {
+    const entries = Object.entries(r.threads as Record<string, unknown>).filter((e): e is [string, ToolCallsMode] => THREAD_KEY_RE.test(e[0]) && isMode(e[1]));
+    if (entries.length) out.threads = Object.fromEntries(entries.slice(-MAX_TOOL_CALL_THREADS));
+  }
+  return out;
+}
+
+export function readToolCallSettings(db: Database.Database): ToolCallSettings & { saved: boolean } {
+  const { value, saved } = readBlob(db, TOOL_CALLS_STATE_KEY, sanitizeToolCalls);
+  return { ...value, saved };
+}
+
+/**
+ * `{ default: 'shown' | 'hidden' | null }` sets or clears the default.
+ * `{ thread: { id, mode: 'shown' | 'hidden' | null } }` sets or clears one thread's choice. A choice is
+ * moved to the end, so the newest are kept when the map is full.
+ */
+export function updateToolCallSettings(db: Database.Database, patch: unknown): ToolCallSettings & { saved: true } {
+  const cur = readBlob(db, TOOL_CALLS_STATE_KEY, sanitizeToolCalls).value;
+  const threads: Record<string, ToolCallsMode> = { ...(cur.threads ?? {}) };
+  const next: ToolCallSettings = { ...cur, threads };
+  if (patch && typeof patch === 'object') {
+    const p = patch as Record<string, unknown>;
+    if (p.default === null) delete next.default;
+    else if (isMode(p.default)) next.default = p.default;
+    const t = p.thread as Record<string, unknown> | undefined;
+    if (t && typeof t === 'object' && typeof t.id === 'string' && THREAD_KEY_RE.test(t.id)) {
+      delete threads[t.id];
+      if (isMode(t.mode)) threads[t.id] = t.mode;
+    }
+  }
+  const out = sanitizeToolCalls(next);
+  appState.set(db, TOOL_CALLS_STATE_KEY, JSON.stringify(out));
+  return { ...out, saved: true };
+}
+
 export function readCoordinatorSettings(db: Database.Database): CoordinatorSettings & { saved: boolean } {
   const { value, saved } = readBlob(db, COORDINATOR_STATE_KEY, sanitizeCoordinator);
   return { ...value, saved };

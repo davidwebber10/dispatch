@@ -19,6 +19,7 @@ import { useOverseer } from '../store';
 import { Icon } from '../atoms';
 import { SCHEMES, type Scheme, type Tokens } from './AutonomyControls';
 import { fontVar } from '../../../lib/fontSize';
+import { ToolCallsRender } from '../../tabs/chat/ToolCallsToggleLazy';
 
 const itemStyle = (t: Tokens, color: string): React.CSSProperties => ({
   display: 'flex',
@@ -128,6 +129,15 @@ export function CoordinatorMenu({ terminalId, sessionId, scheme = 'scoped', dire
               opacity: busy ? 0.7 : 1,
             }}
           >
+            {/* The Control Plane's tool calls: shown or hidden for this thread (lib/toolCallsMode.ts). */}
+            <ToolCallsRender threadId={terminalId}>
+              {(a) => (
+                <button type="button" onClick={() => { a.toggle(); close(); }} disabled={busy} title={a.hint} data-testid="coordinator-tool-calls" style={itemStyle(t, t.dim)}>
+                  <a.Icon size={13} color={t.dim} />
+                  {a.label}
+                </button>
+              )}
+            </ToolCallsRender>
             <button
               type="button"
               onClick={() => void run(() => api.relaunchTerminal(terminalId))}

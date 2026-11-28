@@ -21,6 +21,7 @@ import { AgentDetailHeader } from './AgentDetailHeader';
 import { InterruptButton, StopButton, ArchiveButton } from './AutonomyControls';
 import { useOverseer } from '../store';
 import { fontVar } from '../../../lib/fontSize';
+import { ToolCallsButton } from '../../tabs/chat/ToolCallsToggleLazy';
 
 export function WorkerLightbox({ onOpenFull }: { onOpenFull?: (terminalId: string) => void } = {}) {
   const workerLightboxId = useOverseer((s) => s.workerLightboxId);
@@ -66,6 +67,7 @@ export function WorkerLightbox({ onOpenFull }: { onOpenFull?: (terminalId: strin
           Open in Threads
         </button>
       )}
+      {(!tab || isStructured(tab)) && <ToolCallsButton threadId={workerLightboxId} style={{ borderColor: 'var(--border)', color: 'var(--ts)' }} />}
       <InterruptButton terminalId={workerLightboxId} scheme="scoped" />
       <StopButton terminalId={workerLightboxId} scheme="scoped" />
       <ArchiveButton terminalId={workerLightboxId} scheme="scoped" onArchived={close} />

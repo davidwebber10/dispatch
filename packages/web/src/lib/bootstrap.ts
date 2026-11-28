@@ -35,7 +35,7 @@ export interface BootstrapData {
   authRequests?: unknown[] | null;
   update?: unknown;
   usageSummary?: unknown;
-  sharedSettings?: { dictation?: unknown; coordinator?: unknown } | null;
+  sharedSettings?: { dictation?: unknown; coordinator?: unknown; toolCalls?: unknown } | null;
   plugins?: unknown;
   schedules?: unknown[] | null;
 }
@@ -55,6 +55,7 @@ const READS: Record<string, (args: unknown[]) => string | null> = {
   getUsageSummary: () => 'usageSummary',
   getDictationSettings: () => 'dictation',
   getCoordinatorSettings: () => 'coordinator',
+  getToolCallSettings: () => 'toolCalls',
   listSchedules: (a) => (a[0] === undefined ? 'schedules' : null),
 };
 
@@ -66,6 +67,7 @@ function partOf(data: BootstrapData | null, key: string): unknown {
   if (key.startsWith('terminals:')) v = data.terminalsByProject?.[key.slice('terminals:'.length)];
   else if (key === 'dictation') v = data.sharedSettings?.dictation;
   else if (key === 'coordinator') v = data.sharedSettings?.coordinator;
+  else if (key === 'toolCalls') v = data.sharedSettings?.toolCalls;
   else v = (data as Record<string, unknown>)[key];
   if (v === null || v === undefined) return MISS;
   if ((key === 'sessions' || key === 'stalls' || key === 'authRequests' || key === 'schedules' || key.startsWith('terminals:')) && !Array.isArray(v)) return MISS;

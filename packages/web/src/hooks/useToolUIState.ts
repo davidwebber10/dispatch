@@ -11,24 +11,35 @@ import { useState, type Dispatch, type SetStateAction } from 'react';
  * component instance just reads it back as its initial value instead of defaulting.
  */
 function createPersistedState<T>() {
-  const store = new Map<string, T>();
-  function usePersistedState(id: string | undefined, initial: T): [T, Dispatch<SetStateAction<T>>] {
-    const [value, setValue] = useState<T>(() => (id !== undefined && store.has(id) ? store.get(id)! : initial));
+  // `e`: the epoch the value was set in (lib/toolCallsMode.ts). A value from another epoch reads as unset.
+  const store = new Map<string, { v: T; e: number }>();
+  /**
+   * `epoch` (default 0): a thread's tool-call mode bumps it on each switch, so every value set before the
+   * switch reads as unset and each row follows the new mode. A value set in this epoch wins.
+   */
+  function usePersistedState(id: string | undefined, initial: T, epoch = 0): [T, Dispatch<SetStateAction<T>>] {
+    const [cell, setCell] = useState<{ v: T; e: number } | null>(() => (id !== undefined ? store.get(id) ?? null : null));
+    const value = cell && cell.e === epoch ? cell.v : initial;
     const setPersisted: Dispatch<SetStateAction<T>> = (next) => {
-      setValue((prev) => {
-        const resolved = typeof next === 'function' ? (next as (p: T) => T)(prev) : next;
-        if (id !== undefined) store.set(id, resolved);
-        return resolved;
+      setCell((prev) => {
+        const before = prev && prev.e === epoch ? prev.v : initial;
+        const resolved = typeof next === 'function' ? (next as (p: T) => T)(before) : next;
+        const c = { v: resolved, e: epoch };
+        if (id !== undefined) store.set(id, c);
+        return c;
       });
     };
     return [value, setPersisted];
   }
   /**
    * The stored value for `id`, read once and without a subscription (`undefined` when nothing
-   * was stored). For a parent that needs a child's state at its own next render (ToolGroup
-   * asks if the reader opened one of its calls); a write here re-renders only the writer.
+   * was stored, or it was stored in another epoch). For a parent that needs a child's state at its own
+   * next render (ToolGroup asks if the reader opened one of its calls); a write here re-renders only the writer.
    */
-  usePersistedState.peek = (id: string | undefined): T | undefined => (id !== undefined ? store.get(id) : undefined);
+  usePersistedState.peek = (id: string | undefined, epoch = 0): T | undefined => {
+    const c = id !== undefined ? store.get(id) : undefined;
+    return c && c.e === epoch ? c.v : undefined;
+  };
   return usePersistedState;
 }
 

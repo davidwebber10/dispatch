@@ -28,6 +28,7 @@ import {
 import { can } from '../../lib/profile';
 import type { Icon } from '@phosphor-icons/react';
 import { fontVar } from '../../lib/fontSize';
+import { ToolCallsMenuRow, usePreloadToolCallsToggle } from '../tabs/chat/ToolCallsToggleLazy';
 
 /** Harnesses whose CLI can fork a session (core providers' buildBranchCommand). OpenCode
  *  runs only over ACP, which has no fork, so it is left out. */
@@ -136,6 +137,7 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     } catch { useHint.getState().show('Could not change the Doppler token switch'); }
   }
 
+  usePreloadToolCallsToggle();
   const pick = (fn: (tab: Terminal) => void) => () => { if (!at) return; const t = at.tab; onClose(); fn(t); };
 
   const isThread = (t: Terminal) => THREAD_TYPES.includes(t.type);
@@ -175,7 +177,11 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     // Desktop shows Thread details in its right-hand panel; a phone has no panel.
     // Not in place: that menu is inside Thread details already (the right column, the phone's details sheet).
     const details = isMobile && isThread(t) && !inline;
-    const hasView = !!leadView || details;
+    // A Pretty thread's tool calls: shown or hidden for this thread (lib/toolCallsMode.ts).
+    const toolCalls = isThread(t) && (t.config as { transport?: string })?.transport === 'structured'
+      ? <ToolCallsMenuRow key="tool-calls" threadId={t.id} z={z} onDone={inline ? undefined : onClose} />
+      : null;
+    const hasView = !!leadView || details || !!toolCalls;
     const caption = { ...captionBase, ...z.caption };
     // Up to five tiles in one row (Hand off made the fifth, 2026-11-28); fewer keep four columns.
     const tilesNode = <MenuTiles z={z} tiles={tiles} columns={Math.min(5, Math.max(4, tiles.length))} />;
@@ -187,12 +193,14 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
           <>
             {leadView?.(onClose, z.row)}
             {details && row('details', Info, 'Thread details', pick(setDetailsTarget))}
+            {toolCalls}
           </>
         ) : (
           <div role="group" aria-label="View" style={{ display: 'flex', flexDirection: 'column' }}>
             <div aria-hidden style={caption}>View</div>
             {leadView?.(onClose, z.row)}
             {details && row('details', Info, 'Thread details', pick(setDetailsTarget))}
+            {toolCalls}
           </div>
         ))}
         {plugins.length > 0 && can('settings.plugins') && (

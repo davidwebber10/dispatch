@@ -13,6 +13,7 @@
 //              label above the bubble and the file chips under it.
 
 import { useMemo, useRef, type ReactNode } from 'react';
+import { ToolCallsScope, CHAT_TOOL_CALLS_ID } from '../../lib/toolCallsMode';
 import { MessageScroller } from '@shadcn/react/message-scroller';
 import { renderTimeline, usePageBoundaries, type TimelineExtensions } from '../tabs/chat/ChatView';
 import { useEndless } from '../../stores/endless';
@@ -98,5 +99,5 @@ export function ChatTimeline({ messages, focus }: { messages: EndlessMessage[]; 
   const ext = useMemo(() => ({ ...chatTimeline(messages, focus), turnRunning }), [messages, focus, turnRunning]);
   const cardOpen = useRef(new Map<string, boolean>()).current;
   // The provider draws no element: the rows stay direct children of MessageScroller.Content.
-  return <CardOpenContext.Provider value={cardOpen}>{renderTimeline(items, noFile, pageBoundaries, undefined, null, undefined, ext)}</CardOpenContext.Provider>;
+  return <ToolCallsScope threadId={CHAT_TOOL_CALLS_ID}><CardOpenContext.Provider value={cardOpen}>{renderTimeline(items, noFile, pageBoundaries, undefined, null, undefined, ext)}</CardOpenContext.Provider></ToolCallsScope>;
 }
