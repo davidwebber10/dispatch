@@ -6,7 +6,7 @@
  * Messages sent while a turn runs reach the process between tool calls. Thinking is
  * streamed to the UI and never logged. Nothing carries over between turns but the log.
  */
-import type { ContentBlock, IStructuredManager, PendingPermission } from '../structured/manager.js';
+import type { ContentBlock, IStructuredManager, PendingPermission, StructuredSpawnOpts } from '../structured/manager.js';
 import type { EndlessMessage, EndlessStore } from './store.js';
 import type { ViewKeeper } from './view-keeper.js';
 import type { Compactor } from './compactor.js';
@@ -17,6 +17,7 @@ import { clipToolOutput, messageLine } from './text.js';
 import { usageOf, type Usage } from './summarizer.js';
 import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
 import { untrustedBlock } from '../security/untrusted-text.js';
+import { CODEX_REPORT_TURN_NOTE, type ChatHarness } from './codex-turn.js';
 
 export const TURN_WAIT_MS = 30_000;
 /** After a `result`, wait this long for more events (a queued message starts a second turn). */
@@ -84,6 +85,16 @@ export interface TurnDeps {
   now?: () => number;
   /** Receives each turn's timing marks when the turn ends. Default: one `[endless] turn timing` log line. */
   onTiming?: (t: TurnTiming) => void;
+  /** The harness that runs the next turn (the Chat setting), read at each turn. Absent: Claude. */
+  harness?: () => ChatHarness;
+  /**
+   * Chat's own Codex manager and the spawn options of one Codex turn (codex-turn.ts). Absent: every
+   * turn runs on Claude, whatever `harness` says. Compactions never use it (they stay on Claude Haiku).
+   */
+  codex?: {
+    manager: IStructuredManager;
+    spawn: (o: { reportTurn: boolean; key: string | null; model?: string; effort?: string; systemPrompt: string }) => StructuredSpawnOpts;
+  };
 }
 
 /**
@@ -149,6 +160,10 @@ export class TurnRunner {
   /** User messages that came in during a report turn (it has no shell): logged at once, they start their own full turn after it. */
   private deferredUsers: { input: UserInput; at: number[] }[] = [];
   private turnId: string | null = null;
+  /** The manager of the running turn: Claude's, or Codex's when the turn runs on Codex. */
+  private m: IStructuredManager;
+  /** The running turn runs on Codex. */
+  private onCodex = false;
   private turnProject: string | null = null;
   private n = 0;
   private done: Promise<void> | null = null;
@@ -161,7 +176,7 @@ export class TurnRunner {
   /** The timing marks of the running turn (null between turns). */
   private marks: TimingMarks | null = null;
 
-  constructor(private readonly d: TurnDeps) {}
+  constructor(private readonly d: TurnDeps) { this.m = d.manager; }
 
   private now(): number { return (this.d.now ?? performance.now.bind(performance))(); }
 
@@ -284,7 +299,7 @@ export class TurnRunner {
     if (logIt && !p.logged && !p.at) this.logUser(p.input);
     this.handoffPending = true;
     this.afterHandOff?.();
-    this.d.manager.sendMessage(this.turnId!, this.content(p, []));
+    this.m.sendMessage(this.turnId!, this.content(p, []));
   }
 
   private async run(first: Pending, logIt: boolean): Promise<void> {
@@ -329,22 +344,32 @@ export class TurnRunner {
       order.sort((a, b) => a.at - b.at);
       const id = `endless-turn-${++this.n}-${Date.now()}`;
       this.turnId = id;
+      // The harness is fixed for the whole turn: a change of the setting applies from the next one.
+      this.onCodex = !!d.codex && d.harness?.() === 'codex';
+      this.m = this.onCodex ? d.codex!.manager : d.manager;
       const w = this.watch(id);
       cancel = w.cancel;
       const keys = d.keys?.();
       const minted = keys?.mint({ kind: 'chat', startedBy: first.logged ? 'report' : 'user' });
       if (minted) keyHandle = minted.handle;
-      d.manager.spawn(id, {
-        command: d.command ?? 'claude',
-        args: [...(d.commandArgs ?? []), ...endlessClaudeArgs({ model: d.settings?.().model ?? TURN_MODEL, effort: d.settings?.().effort, systemPrompt: d.systemPrompt(), mcpConfigPath: this.turnReduced ? d.mcpConfigPath : (d.toolsMcpConfigPath?.() ?? d.mcpConfigPath), userTools: true, reportTurn: this.turnReduced })],
-        workDir: d.chatDir,
-        // The login of Chat's account (its own, else the default one), read at each turn.
-        env: { ...TURN_ENV, ...(d.loginEnv?.(id) ?? {}), ...(minted ? { DISPATCH_AUTH: minted.key } : {}) },
-      });
+      const settings = d.settings?.() ?? {};
+      if (this.onCodex) {
+        // Codex: the key rides the thread config (the app-server env is shared); Codex runs on its CLI login.
+        this.m.spawn(id, d.codex!.spawn({ reportTurn: this.turnReduced, key: minted?.key ?? null, model: settings.model, effort: settings.effort, systemPrompt: d.systemPrompt() }));
+      } else {
+        this.m.spawn(id, {
+          command: d.command ?? 'claude',
+          args: [...(d.commandArgs ?? []), ...endlessClaudeArgs({ model: settings.model ?? TURN_MODEL, effort: settings.effort, systemPrompt: d.systemPrompt(), mcpConfigPath: this.turnReduced ? d.mcpConfigPath : (d.toolsMcpConfigPath?.() ?? d.mcpConfigPath), userTools: true, reportTurn: this.turnReduced })],
+          workDir: d.chatDir,
+          // The login of Chat's account (its own, else the default one), read at each turn.
+          env: { ...TURN_ENV, ...(d.loginEnv?.(id) ?? {}), ...(minted ? { DISPATCH_AUTH: minted.key } : {}) },
+        });
+      }
       this.mark('spawned');
       this.state = 'running';
       d.emit({ type: 'endless:turn', status: 'running' });
-      d.manager.sendMessage(id, this.content(order[0].p, [...view, status, ...(this.turnReduced ? [REPORT_TURN_NOTE] : [])]));
+      const note = this.turnReduced ? [this.onCodex ? CODEX_REPORT_TURN_NOTE : REPORT_TURN_NOTE] : [];
+      this.m.sendMessage(id, this.content(order[0].p, [...view, status, ...note]));
       for (const o of order.slice(1)) this.handOff(o.p, false);
       const result = await Promise.race([w.ended, stopSignal.then(() => null)]);
       if (result) error = result.error;
@@ -355,7 +380,7 @@ export class TurnRunner {
       cancel?.();
       const id = this.turnId;
       try {
-        if (id && d.manager.isAlive(id)) d.manager.kill(id);
+        if (id && this.m.isAlive(id)) this.m.kill(id);
       } catch { /* the process is gone or unkillable; the turn still ends */ }
       if (keyHandle) d.keys?.()?.revoke(keyHandle);
       try {
@@ -410,7 +435,13 @@ export class TurnRunner {
    */
   private watch(id: string): { ended: Promise<{ error?: string }>; cancel: () => void } {
     const d = this.d;
-    const m = d.manager;
+    const m = this.m;
+    const codex = this.onCodex;
+    /** Codex: the turn's billable usage, the sum of its usage frames (the `result` carries only the last call, with no cache split). */
+    let codexUsage: Usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+    let codexModel: string | undefined;
+    /** The reason a Codex thread could not start (its spawn_error), for the failure line. */
+    let startError: string | undefined;
     let timer: NodeJS.Timeout | null = null;
     let phase: 'working' | 'grace' | 'ceiling' = 'working';
     let sawResult = false;
@@ -451,14 +482,26 @@ export class TurnRunner {
         if (!echo) { clear(); phase = 'working'; }
         if (ev?.type === 'system' && ev?.subtype === 'init') this.mark('init');
         else if (!echo && ev?.type !== 'system') this.mark('firstOutput');
+        if (codex && ev?.type === 'assistant' && ev.subtype === 'usage_delta') {
+          // Sub-thread calls are billed too, so they count (parent_tool_use_id or not).
+          const u = usageOf(ev.message?.usage);
+          if (u) codexUsage = { input: codexUsage.input + u.input, cacheRead: codexUsage.cacheRead + u.cacheRead, cacheWrite: codexUsage.cacheWrite + u.cacheWrite, output: codexUsage.output + u.output };
+          if (typeof ev.message?.model === 'string' && ev.message.model) codexModel = ev.message.model;
+        }
+        if (ev?.type === 'system' && ev.subtype === 'spawn_error' && typeof ev.message === 'string') startError = ev.message;
         this.record(ev);
         if (ev?.parent_tool_use_id == null && (ev?.type === 'assistant' || toolResult)) this.handoffPending = false;
         // A sub-thread's `result` (parent_tool_use_id) is never this turn's end (final review N8).
         if (ev?.type === 'result' && ev?.parent_tool_use_id == null) {
           sawResult = true;
           failure = ev.is_error ? String(ev.result || ev.subtype || 'the turn failed') : undefined;
-          const u = usageOf(ev.usage);
-          if (u) d.onUsage?.(u);
+          if (codex) {
+            d.onUsage?.({ ...codexUsage, harness: 'codex', ...(codexModel ? { model: codexModel } : {}) });
+            codexUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+          } else {
+            const u = usageOf(ev.usage);
+            if (u) d.onUsage?.({ ...u, harness: 'claude' });
+          }
           if (this.handoffPending) waitForNextResult();
           else { phase = 'grace'; timer = setTimeout(() => finish(failure), d.graceMs ?? RESULT_GRACE_MS); }
         }
@@ -471,7 +514,7 @@ export class TurnRunner {
       if (phase === 'ceiling' || this.handoffPending) finish(`the turn process exited (code ${code}) before it answered a message sent during the turn`);
       else finish(sawResult ? failure : `the turn process exited (code ${code}) before it finished`);
     };
-    const onFailed = (tid: string) => { if (tid === id && !sawResult) finish('the turn process failed'); };
+    const onFailed = (tid: string) => { if (tid === id && !sawResult) finish(startError ?? 'the turn process failed'); };
     const onPermission = (tid: string, p: PendingPermission) => {
       if (tid !== id || settled) return;
       try {
@@ -493,6 +536,11 @@ export class TurnRunner {
     if (ev?.parent_tool_use_id != null) return; // a sub-agent's own steps stay out of the log
     const project = this.turnProject;
     if (ev?.type === 'stream_event') {
+      // Codex sends no whole assistant text: a reply is whole at its block's stop (codex-translate.ts, final_text).
+      if (this.onCodex && ev.event?.type === 'content_block_stop' && typeof ev.event.final_text === 'string') {
+        if (ev.event.final_text.trim()) d.log({ kind: 'unii', text: ev.event.final_text, project });
+        return;
+      }
       const delta = ev.event?.type === 'content_block_delta' ? ev.event.delta : null;
       if (delta?.type === 'text_delta' && delta.text) d.emit({ type: 'endless:delta', kind: 'text', text: delta.text });
       if (delta?.type === 'thinking_delta' && delta.thinking) d.emit({ type: 'endless:delta', kind: 'thinking', text: delta.thinking });

@@ -14,7 +14,13 @@ export interface SummarizerOpenOptions {
 }
 export interface Summarizer { open(opts: SummarizerOpenOptions): SummarizerSession }
 
-export interface Usage { input: number; cacheRead: number; cacheWrite: number; output: number }
+export interface Usage {
+  input: number; cacheRead: number; cacheWrite: number; output: number;
+  /** The harness that ran the turn (absent on a compaction: those always run on Claude). */
+  harness?: 'claude' | 'codex';
+  /** The model the harness reported, when it reported one. */
+  model?: string;
+}
 
 export function usageOf(raw: unknown): Usage | null {
   if (!raw || typeof raw !== 'object') return null;

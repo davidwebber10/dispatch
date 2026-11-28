@@ -259,6 +259,20 @@ export interface StructuredSpawnOpts {
    */
   threadConfig?: Record<string, unknown>;
   /**
+   * Codex only: start the thread with `ephemeral: true` (no rollout on disk, like Claude's
+   * `--no-session-persistence`). Used by Chat turns: every turn is a new thread. Such a thread
+   * cannot be resumed after an app-server crash; the turn then fails. Ignored by other managers.
+   */
+  ephemeral?: boolean;
+  /**
+   * Codex only, fail closed: the thread may have MCP tools from these servers ONLY. Before
+   * thread/start the manager reads the effective config (`config/read`) and turns every other
+   * configured server off (`mcp_servers.<name>.enabled = false`); after the start it lists the
+   * thread's servers (`mcpServerStatus/list`) and fails the start when any other server has a tool.
+   * A config that cannot be read also fails the start. Chat's report turns use it (SEC-07).
+   */
+  onlyMcpServers?: readonly string[];
+  /**
    * The account the thread runs on (config.accountId, else the harness default). Only stamped on a
    * `system/auth_required` event, so the chat can name the signed-out account. Absent for Grok/OpenCode.
    */

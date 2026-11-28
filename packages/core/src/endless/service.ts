@@ -22,6 +22,7 @@ import { createSummarizer } from './summarizer-choice.js';
 import type { Summarizer, Usage } from './summarizer.js';
 import { systemPromptWith } from './prompt.js';
 import { TURN_MODEL } from './claude-args.js';
+import { CHAT_HARNESSES, DEFAULT_CHAT_HARNESS, codexTurnSpawn, type ChatHarness } from './codex-turn.js';
 import { catalogModelChoices, validateEffort } from '../providers/slash-commands.js';
 import { collectPaneThreads, type PaneThread } from './pane.js';
 import { buildStatusBlock, collectProjects, type ProjectStatus } from './status-block.js';
@@ -76,6 +77,11 @@ export interface EndlessServiceOptions {
   db: Database.Database;
   broadcaster: EventBroadcaster;
   manager: IStructuredManager;
+  /**
+   * Chat's own Codex manager (owner, 2026-11-28: Codex is an option for Chat turns; Claude stays the
+   * default, and compactions stay on Claude Haiku). Absent: Chat runs on Claude only.
+   */
+  codexManager?: IStructuredManager;
   chatDir: string;
   home: string;
   /**
@@ -195,6 +201,15 @@ export class EndlessService {
         const c = this.chatSettings();
         return { model: c.model ?? undefined, effort: c.effort ?? undefined };
       },
+      harness: () => this.harness(),
+      codex: o.codexManager ? {
+        manager: o.codexManager,
+        spawn: (t) => {
+          if (!this.memoryServer) throw new Error('Chat has not started: the memory server is not set');
+          // A report turn gets no Dispatch servers (SEC-07); a user turn gets them all, read at the turn.
+          return codexTurnSpawn({ ...t, workDir: o.chatDir, memory: this.memoryServer, specs: t.reportTurn ? [] : (o.toolSpecs?.() ?? []) });
+        },
+      } : undefined,
       ...o.turn,
     });
   }
@@ -272,11 +287,19 @@ export class EndlessService {
    * the CLI's own; `accountId` null means the default Claude account.
    * Every turn is a new `claude -p` process, so a change applies from the next turn with no restart.
    */
-  chatSettings(): { model: string | null; effort: string | null; defaultModel: string; accountId?: string | null } {
+  chatSettings(): ChatSettingsWire {
+    const harness = this.harness();
+    const k = keysOf(harness);
     return {
-      model: this.store.getState('chat_model') || null, effort: this.store.getState('chat_effort') || null, defaultModel: TURN_MODEL,
+      harness, harnesses: this.o.codexManager ? [...CHAT_HARNESSES] : [DEFAULT_CHAT_HARNESS],
+      model: this.store.getState(k.model) || null, effort: this.store.getState(k.effort) || null,
+      defaultModel: harness === 'codex' ? CODEX_DEFAULT_MODEL : TURN_MODEL,
       ...(this.o.claudeAccounts ? { accountId: this.pinnedAccount() } : {}),
     };
+  }
+  /** The harness that runs Chat's turns (2026-11-28). Codex only when this daemon has Chat's Codex manager. */
+  harness(): ChatHarness {
+    return this.store.getState('chat_harness') === 'codex' && this.o.codexManager ? 'codex' : DEFAULT_CHAT_HARNESS;
   }
   /** The account Chat is switched to; null: it follows the default (also when that account was removed). */
   private pinnedAccount(): string | null {
@@ -285,22 +308,32 @@ export class EndlessService {
   }
   /** The account one of Chat's processes (a turn, a compaction) started on, or null when not known. */
   accountOfProcess(processId: string): string | null { return this.processAccounts.get(processId) ?? null; }
-  setChatSettings(change: { model?: string | null; effort?: string | null; accountId?: string | null }): void {
-    if (change.model === undefined && change.effort === undefined && change.accountId === undefined) throw new UserError('Send a model, an effort or an account to change.');
+  setChatSettings(change: { harness?: string | null; model?: string | null; effort?: string | null; accountId?: string | null }): void {
+    if (change.harness === undefined && change.model === undefined && change.effort === undefined && change.accountId === undefined) throw new UserError('Send a harness, a model, an effort or an account to change.');
+    if (change.harness != null && !CHAT_HARNESSES.includes(change.harness as ChatHarness)) throw new UserError('Chat runs on Claude or Codex.');
+    if (change.harness === 'codex' && !this.o.codexManager) throw new UserError('This daemon cannot run Chat on Codex.');
     if (change.accountId && !this.o.claudeAccounts?.has(change.accountId)) throw new UserError('That account cannot run Chat. Pick a Claude account.');
-    // Chat runs Claude only: a Claude tier alias (the chip's list) or a full Claude id; null goes back to the default.
+    // A model and an effort are checked against (and saved for) the harness the change ends on; null goes back to its default.
+    const harness: ChatHarness = change.harness === undefined ? this.harness() : ((change.harness ?? DEFAULT_CHAT_HARNESS) as ChatHarness);
     if (change.model) {
-      const known = catalogModelChoices('claude-code').some((m) => m.value === change.model);
-      if (!known && !/^claude-[a-z0-9][a-z0-9.\-]{0,60}(\[[a-z0-9]{1,8}\])?$/.test(change.model)) {
-        throw new UserError('That model does not run in Chat. Pick a Claude model.');
+      if (harness === 'codex') {
+        const known = catalogModelChoices('codex').some((m) => m.value === change.model);
+        if (!known && !/^[a-z][a-z0-9.\-]{1,60}$/.test(change.model)) throw new UserError('That model does not run on Codex. Pick a Codex model.');
+      } else {
+        const known = catalogModelChoices('claude-code').some((m) => m.value === change.model);
+        if (!known && !/^claude-[a-z0-9][a-z0-9.\-]{0,60}(\[[a-z0-9]{1,8}\])?$/.test(change.model)) {
+          throw new UserError('That model does not run in Chat. Pick a Claude model.');
+        }
       }
     }
     if (change.effort) {
-      const bad = validateEffort('claude-code', change.effort);
+      const bad = validateEffort(harness === 'codex' ? 'codex' : 'claude-code', change.effort);
       if (bad) throw new UserError(bad);
     }
-    if (change.model !== undefined) this.store.setState('chat_model', change.model ?? '');
-    if (change.effort !== undefined) this.store.setState('chat_effort', change.effort ?? '');
+    const k = keysOf(harness);
+    if (change.harness !== undefined) this.store.setState('chat_harness', harness === DEFAULT_CHAT_HARNESS ? '' : harness);
+    if (change.model !== undefined) this.store.setState(k.model, change.model ?? '');
+    if (change.effort !== undefined) this.store.setState(k.effort, change.effort ?? '');
     if (change.accountId !== undefined && change.accountId !== this.pinnedAccount()) {
       this.store.setState('chat_account', change.accountId ?? '');
       // A pause for the old account's usage limit does not hold the new one; a failed memory compaction retries on it.
@@ -688,6 +721,28 @@ export function startEndless(svc: EndlessService, port: number): boolean {
     console.error('[endless] Chat is unavailable: start failed:', err);
     return false;
   }
+}
+
+/** The settings of Chat on the wire (GET/PUT /api/endless/settings, the `endless:settings` broadcast). */
+export interface ChatSettingsWire {
+  /** The harness that runs Chat's turns; compactions always run on Claude. */
+  harness: ChatHarness;
+  /** The harnesses this daemon can run Chat on. */
+  harnesses: ChatHarness[];
+  /** The model and effort of `harness` (each harness keeps its own). */
+  model: string | null; effort: string | null;
+  /** The model a null `model` runs: Claude's tier alias, or CODEX_DEFAULT_MODEL (Codex's own config default). */
+  defaultModel: string;
+  /** The Claude account of Claude turns and of every compaction. */
+  accountId?: string | null;
+}
+
+/** `defaultModel` on Codex: the model Codex's own config names (Dispatch does not know it in advance). */
+export const CODEX_DEFAULT_MODEL = 'default';
+
+/** Where each harness keeps its model and effort. Claude keeps the keys it always had. */
+function keysOf(h: ChatHarness): { model: string; effort: string } {
+  return h === 'codex' ? { model: 'chat_codex_model', effort: 'chat_codex_effort' } : { model: 'chat_model', effort: 'chat_effort' };
 }
 
 /** One server entry of a Claude `--mcp-config` file. */
