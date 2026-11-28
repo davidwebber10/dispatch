@@ -15,7 +15,7 @@ import { RenameThreadModal } from './RenameThreadModal';
 import { AutoArchiveModal } from './AutoArchiveModal';
 import { SIZES, FlyOut, MenuRow, MenuTiles, moveFocus, rule, captionBase, type Density } from './menuParts';
 import { AccountSwitchModal } from '../common/AccountSwitchModal';
-import { HandoffModal } from './HandoffModal';
+import { NewThreadModal } from './NewThreadModal';
 import { Modal } from '../common/Modal';
 import { DetailsPane } from '../inspector/DetailsPane';
 import { WhyPanel } from '../inspector/WhyPanel';
@@ -92,12 +92,10 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     } catch { /* e.g. 422 if the thread hasn't started a session yet */ }
   }
 
-  /** The handoff made its new thread: show it, the way Branch does. */
-  async function handedOff(source: Terminal, t: Terminal) {
+  /** The handoff made its new thread (the dialog loaded the tabs already): show it, the way Branch does. */
+  async function handedOff(id: string) {
     setHandoffTarget(null);
-    await useTabs.getState().loadTabs(source.sessionId);
-    useTabs.getState().markLoading(t.id);
-    onBranched(t);
+    try { onBranched(await api.getTerminal(id)); } catch { /* the thread is in the list; nothing to open */ }
   }
 
   async function toggleAlerts(tab: Terminal) {
@@ -285,7 +283,8 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
         <AutoArchiveModal tab={autoArchiveTarget} onClose={() => setAutoArchiveTarget(null)} />
       )}
       {handoffTarget && (
-        <HandoffModal tab={handoffTarget} onClose={() => setHandoffTarget(null)} onDone={(t) => void handedOff(handoffTarget, t)} />
+        // The New Thread dialog itself, in handoff mode (owner, 2026-11-28: pick the model, not only the harness).
+        <NewThreadModal sessionId={handoffTarget.sessionId} handoff={handoffTarget} onClose={() => setHandoffTarget(null)} onCreated={(id) => void handedOff(id)} />
       )}
       {accountTarget && (
         <AccountSwitchModal tab={accountTarget} onClose={() => setAccountTarget(null)} />

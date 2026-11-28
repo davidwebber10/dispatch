@@ -54,6 +54,9 @@ import { HARNESSES } from '../providers/catalog.js';
 import { buildHandoffPrompt, DEFAULT_HANDOFF_TOKENS } from '../handoff/builder.js';
 import { loadHandoffItems } from '../handoff/source.js';
 
+/** What a handoff replay holds: entries in it, entries left out for the budget, its size in tokens. */
+export type HandoffStats = { included: number; omitted: number; estTokens: number };
+
 export { disallowedToolsFor, type SpawnKey } from './thread-spawner.js';
 
 export { pickRecoverableSession } from './thread-transcripts.js';
@@ -714,7 +717,23 @@ export class SessionService {
    * Throws with `.status` 404 / 409 / 422 for a missing source, a harness that cannot take it, or
    * a source with no history.
    */
-  async handoffTerminal(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number } = {}): Promise<{ terminal: terminalsDb.Terminal; handoff: { included: number; omitted: number; estTokens: number } }> {
+  async handoffTerminal(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number; config?: Record<string, unknown> } = {}): Promise<{ terminal: terminalsDb.Terminal; handoff: HandoffStats }> {
+    const prep = await this.prepareHandoff(sourceTerminalId, targetType, opts);
+    const terminal = this.createTerminal(prep.sessionId, targetType as TerminalType, prep.label, undefined, prep.workingDir, undefined, { ...(opts.config ?? {}), ...prep.config });
+    this.deliverHandoff(terminal.id, prep.text);
+    return { terminal, handoff: prep.stats };
+  }
+
+  /**
+   * The checks and the replay of a handoff, before any thread exists. The new-thread route uses it
+   * when its body names `handoffFrom` (the New Thread dialog in handoff mode, 2026-11-28), so a
+   * handoff takes the same model, account and harness checks as any new thread.
+   */
+  async prepareHandoff(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number } = {}): Promise<{
+    sessionId: string; workingDir: string; label: string; text: string; stats: HandoffStats;
+    /** The config keys the new thread must have: Pretty, and the link to the source. */
+    config: { transport: 'structured'; handoffFrom: { terminalId: string; type: string; label: string } };
+  }> {
     const fail = (status: number, message: string): never => { const e: any = new Error(message); e.status = status; throw e; };
     const source = terminalsDb.getById(this.db, sourceTerminalId);
     if (!source) return fail(404, 'Thread not found');
@@ -736,13 +755,20 @@ export class SessionService {
       { label: source.label, harness: harnessName(source.type), folder: dir, terminalId: source.id },
       items, opts.budgetTokens ?? DEFAULT_HANDOFF_TOKENS,
     );
-    const terminal = this.createTerminal(source.session_id, targetType as TerminalType, `${source.label} (→ ${harnessName(targetType)})`, undefined, dir, undefined, {
-      transport: 'structured',
-      handoffFrom: { terminalId: source.id, type: source.type, label: source.label },
-    });
-    this.sendThreadMessage(terminal.id, built.text, undefined, 'daemon');
-    this.noteUserPrompt(terminal.id, built.text, 'daemon');
-    return { terminal, handoff: { included: built.included, omitted: built.omitted, estTokens: built.estTokens } };
+    return {
+      sessionId: source.session_id,
+      workingDir: dir,
+      label: `${source.label} (→ ${harnessName(targetType)})`,
+      text: built.text,
+      stats: { included: built.included, omitted: built.omitted, estTokens: built.estTokens },
+      config: { transport: 'structured', handoffFrom: { terminalId: source.id, type: source.type, label: source.label } },
+    };
+  }
+
+  /** The replay goes to the new thread as its first message. */
+  deliverHandoff(terminalId: string, text: string): void {
+    this.sendThreadMessage(terminalId, text, undefined, 'daemon');
+    this.noteUserPrompt(terminalId, text, 'daemon');
   }
 
   // Create a non-PTY tab (browser, notes)
