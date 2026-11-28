@@ -9,6 +9,12 @@ import { useOverseer } from './store';
 import { useProjects } from '../../stores/projects';
 import { ConversationStream } from './components/Stream';
 import { setFoldsOpenForTest } from '../tabs/chat/timeline/activityFold';
+import { setToolLookForTest as pinToolLook } from '../tabs/chat/timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 beforeAll(() => {
   class Noop { observe() {} unobserve() {} disconnect() {} }

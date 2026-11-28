@@ -12,6 +12,8 @@ import { uiKeyOf } from '../../../../hooks/useToolUIState';
 import { rowKey } from './stableId';
 import { AssistantTurn, MachineryBlock, ToolGroup, UserBubble, AssistantText, Thinking, ResultFooter, TaskNotice, type ToolPair } from './leaves';
 import { ActivityFold, foldsActivity } from './activityFold';
+import { inboxCardOn, isInboxSend } from './toolLook';
+import { InboxSentCard } from './InboxSentCard';
 
 /**
  * Surface-specific hooks into renderTimeline, so one renderer serves every transcript view.
@@ -96,6 +98,8 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
   // fold is switched off (foldsActivity: the OS look, for now). A strip of only orphan results has
   // no calls to sum up and stays the plain strip.
   const fold = foldsActivity();
+  // The Inbox card direction (toolLook.ts): a call that posts an Inbox card draws the card it sent.
+  const inboxCards = inboxCardOn();
   // `tail`: the strip is the last thing in the timeline (only the final flush passes it).
   const flushMach = (tail = false) => {
     if (mach && mach.nodes.length > 0 && group) {
@@ -208,7 +212,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     // Look ahead for a run of consecutive same-tool calls (ignoring their interleaved
     // results, which are rendered paired). A run of 2+ collapses into one ToolGroup.
     // AskUserQuestion is excluded — it has live-overlay special-casing below.
-    if (custom === undefined && it.kind === 'tool' && it.toolName !== 'AskUserQuestion' && !isReportStatusTool(it.toolName)) {
+    if (custom === undefined && it.kind === 'tool' && it.toolName !== 'AskUserQuestion' && !isReportStatusTool(it.toolName) && !(inboxCards && isInboxSend(it.toolName, it.toolTitle))) {
       const run: ConvItem[] = [it];
       // Tool-result items encountered while scanning the run, IN ENCOUNTER ORDER — used
       // below for en-bloc pairing of toolId-less members (see the `pairs` comment). Not
@@ -291,6 +295,10 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
           try { questions = JSON.parse(it.toolInput ?? '{}')?.questions ?? []; } catch { /* malformed */ }
           if (questions.length) node = <AnsweredQuestionCard questions={questions} resultText={result.text ?? ''} />;
         }
+      } else if (inboxCards && isInboxSend(it.toolName, it.toolTitle) && !result?.isError) {
+        // Not machinery: the card it sent, in the turn's column like a report_status card. A failed
+        // post stays a tool row (below), so its error is in sight.
+        node = <InboxSentCard tool={it} result={result} />;
       } else if (isReportStatusTool(it.toolName) && parseReportStatus(it.toolInput)) {
         // Surface the buried status inline instead of the collapsed tool row: the model's
         // findings/question (report_status summary/ask/blocker) become visible in thread view.

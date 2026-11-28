@@ -15,6 +15,8 @@ import { hostCopy } from '../../../../lib/hostCopy';
 import { rowKey } from './stableId';
 import { fontVar } from '../../../../lib/fontSize';
 import { askLook } from '../askLook';
+import { toolLook } from './toolLook';
+import { LookGroupHeader, LookStrip, groupFrameStyle } from './toolLookViews';
 
 // The leaf rows are memoized (W1-F): renderTimeline builds new elements on every walk, and a walk
 // happens for each streamed delta. A row whose props are equal (the same text, the same item) is
@@ -28,6 +30,15 @@ import { askLook } from '../askLook';
  * output-file) is bookkeeping the reader has no use for.
  */
 export const TaskNotice = memo(function TaskNotice({ text }: { text: string }) {
+  // A look direction (toolLook.ts) marks a warning notice ("did not connect") as a warning, still quiet.
+  if (toolLook() !== 'current' && /did not connect|not reachable/i.test(text)) {
+    return (
+      <div data-testid="task-notice-warn" style={{ display: 'flex', alignItems: 'flex-start', gap: 7, padding: '4px 6px', minWidth: 0 }}>
+        <WarningCircle size={13} weight="bold" color="var(--color-status-amber)" style={{ flexShrink: 0, marginTop: 1 }} />
+        <span style={{ minWidth: 0, fontSize: fontVar(11.5), lineHeight: 1.45, color: 'var(--color-text-tertiary)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }} title={text}>{text}</span>
+      </div>
+    );
+  }
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '4px 6px', minWidth: 0 }}>
       <CheckCircle size={13} weight="bold" color="var(--color-text-tertiary)" style={{ flexShrink: 0 }} />
@@ -54,6 +65,8 @@ export function AssistantTurn({ children }: { children: React.ReactNode }) {
  * borders or background, so it stays quieter than a card.
  */
 export function MachineryBlock({ nodes, bare = false }: { nodes: React.ReactNode[]; bare?: boolean }) {
+  const look = toolLook();
+  if (look !== 'current') return <LookStrip look={look} nodes={nodes} bare={bare} />;
   return (
     // Full-bleed (David's call): the -20px margins cancel MessageScroller.Content's side
     // padding so row hover backgrounds run edge to edge; each row re-adds the 20px as its
@@ -121,6 +134,21 @@ export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile
     ? stats.reduce((a, s) => ({ add: a.add + s.add, del: a.del + s.del }), { add: 0, del: 0 })
     : null;
 
+  const look = toolLook();
+  if (look !== 'current') {
+    // A look direction (toolLook.ts): the same tree shape as below (header slot, then the calls).
+    const frame = groupFrameStyle(look);
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', ...(single ? {} : frame) }}>
+        {!single && <LookGroupHeader look={look} pairs={pairs} open={expanded} running={running} onClick={() => setManualOpen(!expanded)} />}
+        <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: expanded && !single ? 4 : 0, gap: look === 'cards' && single ? 0 : 0 }}>
+          {expanded && pairs.map(({ tool: t, result }) => (
+            <ToolCall key={rowKey(t)} tool={t} result={result} onViewFile={onViewFile} />
+          ))}
+        </div>
+      </div>
+    );
+  }
   if (expanded) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column' }}>
