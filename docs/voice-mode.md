@@ -67,20 +67,20 @@ The voice has four tools that read and never write.
 - `read_thread`: the last output of one thread, found by its name. The daemon answers.
 - `search_memory`: a search in the Chat log. The daemon answers.
 - `look_up`: a question for a read-only Chat process (`endless/lookup.ts`). It gets the Chat
-  memory view and can read more: the Dispatch memory and thread tools, project files, and the
-  read tools of the Dispatch integrations. The voice keeps the talk while it runs. The answer
+  memory view and can read more: the Dispatch memory and thread tools, and the read tools of
+  the Dispatch integrations. The voice keeps the talk while it runs. The answer
   goes through the scrub and is spoken as a short answer.
 
 Why the lookup process cannot write:
 
 1. Its key is a summarizer key. The daemon refuses each write route for that key: start a
    thread, message a thread, change the ledger.
-2. Its built-in tools are `Read`, `Grep` and `Glob` only (`--tools`). It has no shell, no file
-   write and no web tool.
+2. It has no built-in tool (`--tools ""`): no shell, no file tool and no web tool.
 3. It loads no settings and no MCP server of the owner's own Claude Code setup, so no allow rule
    can skip the next check. It gets the Dispatch memory server and the Dispatch integrations.
 4. Each MCP tool call asks for permission, and the daemon answers by the tool name
-   (`isReadTool`): a read verb is allowed, all other names are refused. Doppler is refused
+   (`isReadTool`): the first verb of the name must be a read verb, and a name with a write verb
+   is refused. Doppler is refused
    completely, so a secret cannot be read aloud.
 5. Nothing of it is written to the Chat log.
 
