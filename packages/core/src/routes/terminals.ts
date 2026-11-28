@@ -644,6 +644,21 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
     }
   });
 
+  // POST /api/terminals/:terminalId/handoff { type } — "Hand off to": a new thread on another harness
+  // with a budgeted replay of this thread's history as its first message (handoff/builder.ts).
+  router.post('/terminals/:terminalId/handoff', ownerOnlyStrict, async (req, res) => {
+    const type = typeof req.body?.type === 'string' ? req.body.type : '';
+    try {
+      const { terminal, handoff } = await sessionService.handoffTerminal(req.params.terminalId, type);
+      broadcaster?.broadcast({ type: 'terminal:created', terminal });
+      broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: terminal.sessionId });
+      res.json({ ...terminal, handoff });
+    } catch (e: any) {
+      const status = [400, 404, 409, 422].includes(e?.status) ? e.status : 400;
+      res.status(status).json({ error: e?.message || 'Handoff failed' });
+    }
+  });
+
   // POST /api/terminals/:terminalId/restore
   router.post('/terminals/:terminalId/restore', (req, res) => {
     const terminal = sessionService.restoreTerminal(req.params.terminalId);
