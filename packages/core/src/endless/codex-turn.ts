@@ -96,8 +96,15 @@ export function codexServersConfig(memory: ChatMcpServer, specs: McpServerSpec[]
 
 /**
  * The spawn options of one Codex Chat turn. `reportTurn`: the SEC-07 lock (see the file comment).
- * A turn the user starts runs like a Pretty Codex thread: the manager's sandbox and approvals, the
- * user's own servers and apps, and the Dispatch servers.
+ * A turn the user starts gets the manager's sandbox, the user's own servers and apps, and the
+ * Dispatch servers.
+ *
+ * Codex never approves its own requests in Chat (owner, 2026-11-28, before 4.16.0). A user turn asks
+ * with approval `on-request` and `escalate: true`: every request Codex makes (a command or a write
+ * outside the sandbox, a network call, an MCP tool approval, a widening of its own permissions) goes
+ * to the manager's `permission` event, the owner approval path. A Chat turn has no one to answer it
+ * in the turn, so TurnRunner declines it ("Ask the user in your reply instead"), the same as a Claude
+ * Chat turn. A report turn keeps `escalate` off: its tool policy declines everything but a memory tool.
  */
 export function codexTurnSpawn(o: {
   workDir: string;
@@ -121,6 +128,6 @@ export function codexTurnSpawn(o: {
     threadConfig: o.reportTurn ? { ...REPORT_TURN_CODEX_CONFIG, ...servers } : servers,
     ...(o.reportTurn
       ? { sandbox: 'read-only' as const, approvalPolicy: 'untrusted' as const, onlyMcpServers: [MEMORY_SERVER], toolPolicy: (name: string) => reportTurnToolPolicy(name) }
-      : {}),
+      : { approvalPolicy: 'on-request' as const, approvalsReviewer: 'user' as const, escalate: true }),
   };
 }

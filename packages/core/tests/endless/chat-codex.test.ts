@@ -112,9 +112,13 @@ describe('a Chat turn on Codex', () => {
     expect(keys.resolve(key)).toMatchObject({ kind: 'chat', startedBy: 'user' });
     expect(cfg['mcp_servers.memory'].env.DISPATCH_PORT).toBe('3999');
     expect(cfg['mcp_servers.doppler']).toMatchObject({ command: 'node', env: { DISPATCH_AUTH: key } });
-    // A user turn is not locked down: the manager's sandbox, the user's servers.
+    // A user turn is not locked down: the manager's sandbox and the user's servers.
     expect(o.sandbox).toBeUndefined();
     expect(o.onlyMcpServers).toBeUndefined();
+    // Codex never approves its own requests: each one goes to the owner path, and the turn declines it.
+    expect(o.escalate).toBe(true);
+    expect(o.approvalPolicy).toBe('on-request');
+    expect(o.approvalsReviewer).toBe('user');
     expect(o.toolPolicy).toBeUndefined();
     expect(cfg['features.shell_tool']).toBeUndefined();
     expect(o.systemPrompt).toBe(svc.systemPrompt());

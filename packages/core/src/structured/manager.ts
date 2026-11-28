@@ -273,6 +273,12 @@ export interface StructuredSpawnOpts {
    */
   onlyMcpServers?: readonly string[];
   /**
+   * Codex only: pin `approvalsReviewer: 'user'` on thread/start, so a config.toml `approvals_reviewer`
+   * (Codex's own auto-reviewer) can never answer a request in place of Dispatch. A thread with a
+   * toolPolicy is always pinned; this pins a thread with none (Chat's user turns). Ignored by other managers.
+   */
+  approvalsReviewer?: 'user';
+  /**
    * The account the thread runs on (config.accountId, else the harness default). Only stamped on a
    * `system/auth_required` event, so the chat can name the signed-out account. Absent for Grok/OpenCode.
    */
