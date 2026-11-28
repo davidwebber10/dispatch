@@ -139,6 +139,8 @@ interface CodexSession {
   serviceTier?: string;
   /** The service tier the last start or resume asked for. */
   serviceTierAsked?: string;
+  /** StructuredSpawnOpts.serviceTier: the tier the spawner asked for (Chat's fast mode), over the hosted-box rule. */
+  requestedTier?: string;
   /** The subagents of this thread (Codex sub-threads), see shared/subagents.ts. */
   subagents: SubagentTracker;
   /** Approvals that came while another one waited for the person; surfaced one at a time. */
@@ -327,6 +329,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       cwd: opts.workDir,
       model: opts.model,
       pickedEffort: opts.effort,
+      requestedTier: opts.serviceTier,
       resumeId: opts.resumeId,
       systemPrompt: opts.systemPrompt,
       toolPolicy: opts.toolPolicy,
@@ -1246,6 +1249,11 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   /** The tier this thread asks for (hosted: the fast tier, unless switched off or the model does not offer it). */
   private serviceTierFor(session: CodexSession): string | undefined {
     if (session.tierRefused) return undefined;
+    if (session.requestedTier) {
+      // Asked for by the spawner (Chat's fast mode): sent unless model/list says the model does not offer it.
+      const offered = session.model ? this.effortCache?.tiers?.[session.model] : undefined;
+      return offered && !offered.includes(session.requestedTier) ? undefined : session.requestedTier;
+    }
     return codexServiceTier(session.model, (m) => this.effortCache?.tiers?.[m] ?? null);
   }
 

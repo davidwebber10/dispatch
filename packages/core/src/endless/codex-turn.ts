@@ -19,6 +19,7 @@ import type { McpServerSpec } from '../mcp/injection.js';
 import type { StructuredSpawnOpts } from '../structured/manager.js';
 import type { ChatMcpServer } from './service.js';
 import { CODEX_THREAD_UNLOAD_DELAY_SECS } from '../providers/codex.js';
+import { CODEX_FAST_TIER } from '../structured/codex-fast.js';
 
 export type ChatHarness = 'claude' | 'codex';
 export const CHAT_HARNESSES: readonly ChatHarness[] = ['claude', 'codex'];
@@ -97,7 +98,9 @@ export function codexServersConfig(memory: ChatMcpServer, specs: McpServerSpec[]
 /**
  * The spawn options of one Codex Chat turn. `reportTurn`: the SEC-07 lock (see the file comment).
  * A turn the user starts runs like a Pretty Codex thread: the manager's sandbox and approvals, the
- * user's own servers and apps, and the Dispatch servers.
+ * user's own servers and apps, and the Dispatch servers. `fast`: the Chat fast mode setting asks for Codex's fast
+ * service tier (`priority`): it uses the plan's limits faster and costs nothing extra. A refused tier falls back to
+ * standard speed (codex-manager.ts withTier).
  */
 export function codexTurnSpawn(o: {
   workDir: string;
@@ -108,6 +111,7 @@ export function codexTurnSpawn(o: {
   specs: McpServerSpec[];
   key: string | null;
   reportTurn: boolean;
+  fast?: boolean;
 }): StructuredSpawnOpts {
   const servers = codexServersConfig(o.memory, o.reportTurn ? [] : o.specs, o.key);
   return {
@@ -118,6 +122,7 @@ export function codexTurnSpawn(o: {
     systemPrompt: o.systemPrompt,
     ...(o.model ? { model: o.model } : {}),
     ...(o.effort ? { effort: o.effort } : {}),
+    ...(o.fast ? { serviceTier: CODEX_FAST_TIER } : {}),
     threadConfig: o.reportTurn ? { ...REPORT_TURN_CODEX_CONFIG, ...servers } : servers,
     ...(o.reportTurn
       ? { sandbox: 'read-only' as const, approvalPolicy: 'untrusted' as const, onlyMcpServers: [MEMORY_SERVER], toolPolicy: (name: string) => reportTurnToolPolicy(name) }

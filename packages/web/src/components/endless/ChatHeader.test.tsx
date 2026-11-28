@@ -43,6 +43,21 @@ describe('the header row', () => {
     expect(usePickerRequest.getState().owner).toBe('chat');
   });
 
+  it('shows a Fast mark only while fast mode is on for a model that has it', () => {
+    useEndless.setState({ settings: { model: null, effort: null, defaultModel: 'opus', accountId: null, fast: true, fastAvailable: true } } as never);
+    const { unmount } = render(<ChatHeader threadsOpen={false} {...handlers()} />);
+    expect(screen.getByTestId('chat-fast')).toHaveTextContent('Fast');
+    expect(screen.getByTestId('chat-title')).toHaveAccessibleName(/fast mode on$/);
+    unmount();
+    useEndless.setState({ settings: { model: 'sonnet', effort: null, defaultModel: 'opus', accountId: null, fast: true, fastAvailable: false } } as never);
+    const second = render(<ChatHeader threadsOpen={false} {...handlers()} />);
+    expect(screen.queryByTestId('chat-fast')).toBeNull();
+    second.unmount();
+    useEndless.setState({ settings: { model: null, effort: null, defaultModel: 'opus', accountId: null, fast: false, fastAvailable: true } } as never);
+    render(<ChatHeader threadsOpen={false} {...handlers()} />);
+    expect(screen.queryByTestId('chat-fast')).toBeNull();
+  });
+
   it('shows the dot and "Working" only while a turn runs', () => {
     useEndless.setState({ turn: { status: 'running', error: null } } as never);
     render(<ChatHeader threadsOpen={false} {...handlers()} />);
