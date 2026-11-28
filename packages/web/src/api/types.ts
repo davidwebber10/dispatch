@@ -494,7 +494,15 @@ export type EndlessTurnStatus = 'idle' | 'waiting' | 'running' | 'failed' | 'int
 /** Chat's one model and effort. null = the default; `defaultModel` is what null runs. */
 /** `accountId`: the Claude account that Chat is pinned to; null follows the default account. Absent on an older daemon. */
 /** Chat's settings. `harness`: who runs the turns (absent on an older daemon: Claude); `model` and `effort` are that harness's own. */
-export interface ChatSettings { harness?: 'claude' | 'codex'; harnesses?: ('claude' | 'codex')[]; model: string | null; effort: string | null; defaultModel: string; accountId?: string | null }
+export interface ChatSettings {
+  harness?: 'claude' | 'codex'; harnesses?: ('claude' | 'codex')[]; model: string | null; effort: string | null; defaultModel: string; accountId?: string | null;
+  /** Fast mode (Settings > Chat, Off by default). Absent: a daemon from before the setting. */
+  fast?: boolean;
+  /** Whether the model in use has fast mode (Claude: Opus 5.5 and Fable 5.2 only; Codex: every model). */
+  fastAvailable?: boolean;
+  /** Why fast mode is not available (only when `fastAvailable` is false). */
+  fastReason?: string;
+}
 export interface EndlessState { turn: { status: EndlessTurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number } }
 export interface EndlessSearchHit { i: number; kind: EndlessKind; project: string | null; projectName: string | null; createdAt: number; snippet: string }
 export interface EndlessViewLine { name: string; l: number; i: number; text: string | null }

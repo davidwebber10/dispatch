@@ -49,7 +49,7 @@ interface EndlessStoreState {
   refreshState: () => Promise<void>;
   loadSettings: () => Promise<void>;
   /** Save Chat's model/effort (PUT). Resolves with what the daemon holds; the store takes it unless something newer arrived meanwhile. */
-  saveSettings: (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null; accountId?: string | null }) => Promise<ChatSettings>;
+  saveSettings: (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null; accountId?: string | null; fast?: boolean }) => Promise<ChatSettings>;
   loadProjects: () => Promise<void>;
   /** Errors are ignored: the old counts stay. */
   loadDocCounts: (ids: string[]) => Promise<void>;

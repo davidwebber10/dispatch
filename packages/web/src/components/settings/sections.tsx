@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, type ComponentType } from 'react';
 import { usePluginRegistry, type PluginSettingsSection } from '../../plugins/registry';
 import { pluginIcon } from '../../plugins/sdk';
 import { PluginBoundary } from '../../plugins/PluginBoundary';
-import { PaintBrush, Bell, Microphone, Robot, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap } from '@phosphor-icons/react';
+import { PaintBrush, Bell, Microphone, Robot, ChatCircle, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
 import { Spinner } from '../common/Spinner';
 import { can, type Feature } from '../../lib/profile';
@@ -31,6 +31,7 @@ const AppearanceSection = lazySection('AppearanceSection');
 const NotificationsSection = lazySection('NotificationsSection');
 const DictationSection = lazySection('DictationSection');
 const AgentsSection = lazySection('AgentsSection');
+const ChatSection = lazySection('ChatSection');
 const AccountsSection = lazySection('AccountsSection');
 const UsageLimitsSection = lazySection('UsageLimitsSection');
 const IntegrationsSection = lazySection('IntegrationsSection');
@@ -54,7 +55,7 @@ const AboutSection = lazySection('AboutSection');
  */
 export type SettingsSectionKey =
   | 'appearance' | 'notifications' | 'dictation'
-  | 'agents' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
+  | 'agents' | 'chat' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
   | 'devices' | 'servers' | 'plugins' | 'skills' | 'about';
 
 export type SettingsGroup = 'YOU' | 'AGENTS' | 'THIS MAC' | 'PLUGINS';
@@ -78,6 +79,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: 'notifications', group: 'YOU', label: 'Notifications', blurb: 'Push alerts and which ones', icon: Bell, Component: NotificationsSection, feature: 'settings.notifications' },
   { key: 'dictation', group: 'YOU', label: 'Dictation', blurb: 'Speech-to-text provider', icon: Microphone, Component: DictationSection, feature: 'settings.dictation' },
   { key: 'agents', group: 'AGENTS', label: 'Agents', blurb: 'Defaults for each harness', icon: Robot, Component: AgentsSection, feature: 'settings.agents' },
+  { key: 'chat', group: 'AGENTS', label: 'Chat', blurb: 'Fast mode for Chat replies', icon: ChatCircle, Component: ChatSection, feature: 'endless' },
   { key: 'accounts', group: 'AGENTS', label: 'Accounts', blurb: 'Signed-in accounts', icon: UserCircle, Component: AccountsSection, feature: 'accounts' },
   { key: 'usage', group: 'AGENTS', label: 'Usage limits', blurb: 'Warnings and current use', icon: Gauge, Component: UsageLimitsSection, feature: 'settings.usage' },
   { key: 'integrations', group: 'AGENTS', label: 'Integrations', blurb: 'MCP tools for your agents', icon: PlugsConnected, Component: IntegrationsSection, feature: 'settings.integrations' },
