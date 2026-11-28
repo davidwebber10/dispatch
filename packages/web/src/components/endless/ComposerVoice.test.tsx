@@ -92,9 +92,14 @@ describe('Chat composer: voice mode', () => {
     const requestSettings = vi.spyOn(useUI.getState(), 'requestSettings').mockImplementation(() => {});
     voice.current = mkVoice({ state: 'no_key' });
     render(<Composer />);
-    expect(screen.getByRole('note')).toHaveTextContent('Voice key not set.');
-    // The composer stays usable.
-    expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent('Pick a voice key in Settings.');
+    // The composer stays usable: the text field, dictation and Talk are all there, and no voice bar.
+    const box = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'typed while the notice shows' } });
+    expect(box.value).toBe('typed while the notice shows');
+    expect(screen.getByRole('button', { name: 'Dictate' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Talk' })).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-bar')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
     expect(requestSettings).toHaveBeenCalledWith('voice');
   });

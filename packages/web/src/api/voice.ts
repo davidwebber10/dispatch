@@ -19,9 +19,12 @@ export type VoiceEndReason = 'user' | 'idle' | 'lost' | 'error' | 'replaced' | '
 export interface VoiceSettings {
   provider: string;
   model: string;
-  /** The voice says one sentence and waits for a yes before it sends work to Chat. */
-  confirm: boolean;
+  /** The name of the secret that holds the OpenAI key. Empty: no secret is picked. Only the name is here, never the value. */
+  secretName: string;
 }
+
+/** `none`: no secret is picked. `missing`: the picked secret has no value, or Doppler is not connected. `ok`: voice can start. */
+export type VoiceKeyState = 'ok' | 'none' | 'missing';
 
 export interface VoiceProviderInfo { id: string; label: string; models: string[] }
 
@@ -34,9 +37,9 @@ export interface VoiceUsage {
 
 /** GET /api/voice/status */
 export interface VoiceStatus {
+  keyState: VoiceKeyState;
+  /** The same as `keyState === 'ok'`. */
   keySet: boolean;
-  /** The name of the Doppler secret that holds the key. */
-  keySecret: string;
   settings: VoiceSettings;
   providers: VoiceProviderInfo[];
   /** The daemon ends a silent session after this many seconds. */

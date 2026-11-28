@@ -140,10 +140,11 @@ describe('useVoiceSession: start', () => {
   });
 
   it('409: the state is no_key, and the microphone is released', async () => {
-    answers['POST /api/voice/session'] = () => json(409, { error: 'The voice key is not set.', code: 'no_key' });
+    answers['POST /api/voice/session'] = () => json(409, { error: 'Pick a voice key in Settings.', code: 'no_key' });
     const { result } = await started();
     expect(result.current.state).toBe('no_key');
     expect(result.current.live).toBe(false);
+    expect(result.current.message).toBeNull();
     expect(micTrack.stop).toHaveBeenCalled();
     expect(FakePeer.made[0].closed).toBe(true);
     act(() => { result.current.dismiss(); });
@@ -163,7 +164,7 @@ describe('useVoiceSession: start', () => {
     const { result } = await started();
     expect(result.current.state).toBe('error');
     expect(result.current.message).toBe('Voice needs the HTTPS address of Dispatch.');
-    expect(calls).toHaveLength(0);
+    expect(callsTo('/api/voice/session')).toHaveLength(0);
     expect(FakePeer.made).toHaveLength(0);
   });
 
@@ -197,6 +198,129 @@ describe('useVoiceSession: start', () => {
     await act(async () => { answer(undefined); await run; });
     await waitFor(() => expect(callsTo('/api/voice/session/v1/end')).toHaveLength(1));
     expect(result.current.state).toBe('idle');
+  });
+});
+
+describe('useVoiceSession: the voice key', () => {
+  const status = (keyState: string) => () => json(200, { idleEndSeconds: 240, keyState, keySet: keyState === 'ok' });
+  /** Let the status request of the mount be answered. */
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  async function mounted() {
+    const hook = renderHook(() => useVoiceSession());
+    await settle();
+    expect(callsTo('/api/voice/status', 'GET')).toHaveLength(1);
+    return hook;
+  }
+
+  it('reads the status when Chat opens, before any tap', async () => {
+    await mounted();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(FakePeer.made).toHaveLength(0);
+  });
+
+  for (const keyState of ['none', 'missing']) {
+    it(`key state "${keyState}": Talk shows the notice, asks for no microphone and starts nothing`, async () => {
+      answers['GET /api/voice/status'] = status(keyState);
+      const { result } = await mounted();
+      await act(async () => { await result.current.start('p1'); });
+      expect(result.current.state).toBe('no_key');
+      expect(result.current.live).toBe(false);
+      expect(result.current.message).toBeNull();
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(FakePeer.made).toHaveLength(0);
+      expect(callsTo('/api/voice/session')).toHaveLength(0);
+      expect(wakeRequest).not.toHaveBeenCalled();
+      // The notice goes away, and the next tap is still held.
+      act(() => { result.current.dismiss(); });
+      expect(result.current.state).toBe('idle');
+      await act(async () => { await result.current.start('p1'); });
+      expect(result.current.state).toBe('no_key');
+      expect(getUserMedia).not.toHaveBeenCalled();
+    });
+  }
+
+  it('the notice shows at once: before the daemon answers the new status request', async () => {
+    answers['GET /api/voice/status'] = status('none');
+    const { result } = await mounted();
+    let run!: Promise<void>;
+    act(() => { run = result.current.start(null); });
+    expect(result.current.state).toBe('no_key');
+    await act(async () => { await run; });
+    expect(result.current.state).toBe('no_key');
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('key state "ok": Talk asks for the microphone and starts the session', async () => {
+    answers['GET /api/voice/status'] = status('ok');
+    const { result } = await mounted();
+    await act(async () => { await result.current.start('p1'); });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(callsTo('/api/voice/session')).toHaveLength(1);
+    expect(result.current.live).toBe(true);
+  });
+
+  it('a key that the owner picked after the last status: the next tap starts voice', async () => {
+    answers['GET /api/voice/status'] = status('none');
+    const { result } = await mounted();
+    await act(async () => { await result.current.start(null); });
+    expect(result.current.state).toBe('no_key');
+    // The owner picks a secret in Settings > Voice. This hook is still mounted and knows nothing of it.
+    answers['GET /api/voice/status'] = status('ok');
+    await act(async () => { await result.current.start(null); });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(callsTo('/api/voice/session')).toHaveLength(1);
+    expect(result.current.state).toBe('connecting');
+    expect(result.current.live).toBe(true);
+    expect(wakeRequest).toHaveBeenCalledWith('screen');
+  });
+
+  it('a status of "ok" that is no longer true: the 409 shows the notice, and the next tap asks for no microphone', async () => {
+    answers['GET /api/voice/status'] = status('ok');
+    answers['POST /api/voice/session'] = () => json(409, { error: 'Pick a voice key in Settings.', code: 'no_key' });
+    const { result } = await mounted();
+    await act(async () => { await result.current.start(null); });
+    expect(result.current.state).toBe('no_key');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(micTrack.stop).toHaveBeenCalled();
+    answers['GET /api/voice/status'] = status('missing');
+    await act(async () => { await result.current.start(null); });
+    expect(result.current.state).toBe('no_key');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(callsTo('/api/voice/session')).toHaveLength(1);
+  });
+
+  it('Dismiss while the key is checked stops that start', async () => {
+    answers['GET /api/voice/status'] = status('none');
+    const { result } = await mounted();
+    answers['GET /api/voice/status'] = status('ok');
+    let run!: Promise<void>;
+    act(() => { run = result.current.start(null); });
+    expect(result.current.state).toBe('no_key');
+    act(() => { result.current.dismiss(); });
+    await act(async () => { await run; });
+    expect(result.current.state).toBe('idle');
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(callsTo('/api/voice/session')).toHaveLength(0);
+  });
+
+  it('a daemon that gives no key state: Talk goes on as before', async () => {
+    answers['GET /api/voice/status'] = () => { throw new TypeError('Failed to fetch'); };
+    const { result } = await mounted();
+    await act(async () => { await result.current.start(null); });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(callsTo('/api/voice/session')).toHaveLength(1);
+    expect(result.current.live).toBe(true);
+  });
+
+  it('no usable key breaks nothing else: no audio plays, no call is open, and the page keeps no microphone', async () => {
+    answers['GET /api/voice/status'] = status('none');
+    const { result, unmount } = await mounted();
+    await act(async () => { await result.current.start(null); });
+    expect(micTrack.stop).not.toHaveBeenCalled(); // there was no track to stop
+    expect(result.current.muted).toBe(false);
+    unmount();
+    expect(callsTo('/api/voice/session/v1/end')).toHaveLength(0);
+    for (const c of calls) expect(c.url).toBe('/api/voice/status');
   });
 });
 

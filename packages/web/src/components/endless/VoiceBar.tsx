@@ -134,14 +134,15 @@ export function VoiceBar({ voice, mobile = false, turnBusy = false, onStopTurn }
 const linkBtn: CSSProperties = { flex: 'none', padding: 0, background: 'none', border: 'none', cursor: 'pointer', fontSize: fontVar(13) };
 
 /**
- * The line above the composer when voice is not live: the voice key is missing, voice did not
- * start, or the session ended by itself. It draws nothing when there is nothing to say.
+ * The line above the composer when voice is not live: there is no usable voice key, voice did not
+ * start, or the session ended by itself. It draws nothing when there is nothing to say. The
+ * composer under it stays as it is.
  */
 export function VoiceNotice({ voice }: { voice: VoiceSession }) {
   if (voice.state === 'no_key') {
     return (
       <div role="note" data-testid="voice-notice" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '0 6px', fontSize: fontVar(13) }}>
-        <span style={{ flex: 1, minWidth: 0, color: 'var(--color-text-secondary)' }}>Voice key not set.</span>
+        <span style={{ flex: 1, minWidth: 0, color: 'var(--color-text-secondary)' }}>Pick a voice key in Settings.</span>
         <button type="button" onClick={() => { voice.dismiss(); useUI.getState().requestSettings('voice'); }} style={{ ...linkBtn, color: 'var(--color-accent)' }}>Open Settings</button>
         <button type="button" onClick={voice.dismiss} style={{ ...linkBtn, color: 'var(--color-text-secondary)' }}>Dismiss</button>
       </div>

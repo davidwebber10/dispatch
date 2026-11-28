@@ -10,7 +10,8 @@
 //              project (ChatProse).
 //   frame    — every message gets its scroll id `m<key>` (search jumps, MemorySearch, the report
 //              card's own scroll), the search focus outline, and, on a user message, the project
-//              label and the voice mark above the bubble and the file chips under it.
+//              label and the voice mark above the bubble and the file chips under it. A voice
+//              work request has its talk folded under the bubble (VoiceTalk).
 
 import { useMemo, useRef, type ReactNode } from 'react';
 import { MessageScroller } from '@shadcn/react/message-scroller';
@@ -21,7 +22,7 @@ import type { ConvItem, EndlessMessage } from '../../api/types';
 import { toConvItems, chatIndexOf, pairEchoes, isImageMedia, ZOOM_TOOL, REPORT_TOOL, NOTE_TOOL } from './convItems';
 import { SPAWN_TOOL } from './spawn';
 import { StartedItem } from './StartedItem';
-import { CardOpenContext, ChatProse, FileChip, NoteCard, ProjectLabel, RecallLine, VoiceMark, WorkCard, isVoiceMessage, mediaDisplayName } from './EndlessMessageRow';
+import { CardOpenContext, ChatProse, FileChip, NoteCard, ProjectLabel, RecallLine, VoiceMark, VoiceTalk, WorkCard, isVoiceMessage, mediaDisplayName } from './EndlessMessageRow';
 
 /** One drawn unit: an anchor per message it shows, the focus outline, and a user message's label and files. */
 function ChatFrame({ keys, focused, user, children }: { keys: number[]; focused: boolean; user: EndlessMessage | null; children: ReactNode }) {
@@ -37,6 +38,8 @@ function ChatFrame({ keys, focused, user, children }: { keys: number[]; focused:
         </div>
       ) : user?.projectName && <ProjectLabel name={user.projectName} />}
       {children}
+      {/* A voice work request: the bubble above is the brief, and the talk is folded here. */}
+      {user && isVoiceMessage(user) && <VoiceTalk m={user} />}
       {files.length > 0 && (
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {files.map((name) => <FileChip key={name} name={mediaDisplayName(name)} href={endlessMediaUrl(name)} />)}

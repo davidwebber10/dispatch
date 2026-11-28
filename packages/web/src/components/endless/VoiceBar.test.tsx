@@ -116,7 +116,8 @@ describe('VoiceNotice', () => {
     const requestSettings = vi.spyOn(useUI.getState(), 'requestSettings').mockImplementation(() => {});
     const v = mk({ state: 'no_key', live: false });
     render(<VoiceNotice voice={v} />);
-    expect(screen.getByRole('note')).toHaveTextContent('Voice key not set.');
+    expect(screen.getByRole('note')).toHaveTextContent('Pick a voice key in Settings.');
+    expect(screen.getByRole('note')).not.toHaveTextContent(/not set/);
     fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
     expect(requestSettings).toHaveBeenCalledWith('voice');
     expect(v.dismiss).toHaveBeenCalled();

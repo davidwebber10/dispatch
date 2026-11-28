@@ -13,7 +13,7 @@ import type { VoiceSessionAnswer, VoiceState, VoiceStatus } from '../api/voice';
  * from the daemon's `voice:state` events.
  */
 
-/** `idle`: no session. `no_key`: the daemon has no voice key. `error`: voice did not start. The rest: a live session. */
+/** `idle`: no session. `no_key`: no usable voice key (no secret is picked, or the picked secret has no value). `error`: voice did not start. The rest: a live session. */
 export type VoicePhase = 'idle' | Exclude<VoiceState, 'ended'> | 'no_key' | 'error';
 
 export interface VoiceSession {
@@ -29,7 +29,7 @@ export interface VoiceSession {
   /** Stop the voice in the middle of a sentence. */
   interrupt(): void;
   setMuted(muted: boolean): void;
-  /** Clear the message, and leave the `no_key` and `error` states. */
+  /** Clear the message, and leave the `no_key` and `error` states. It also stops a start that still checks the key. */
   dismiss(): void;
   /** For the waveform: the user's microphone, or the voice that answers. Null when there is none. */
   getAnalyser(source: 'mic' | 'voice'): AnalyserNode | null;
@@ -111,6 +111,8 @@ export function useVoiceSession(): VoiceSession {
   /** Events that arrive before the POST answers with the session id. */
   const earlyRef = useRef<EarlyEvent[]>([]);
   const idleSecondsRef = useRef(DEFAULT_IDLE_SECONDS);
+  /** The state of the voice key in the daemon's last status answer. Null: not known (no answer yet, or an answer with no key state). */
+  const keyStateRef = useRef<string | null>(null);
   const mutedRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -143,6 +145,18 @@ export function useVoiceSession(): VoiceSession {
   const post = useCallback((id: string, action: 'interrupt' | 'end') => {
     void (async () => { try { await apiRequest<unknown>(sessionPath(id, action), { method: 'POST' }); } catch { /* see above */ } })();
   }, []);
+
+  /** Read the daemon's status: the idle limit, and the state of the voice key. Null: no answer, or an answer with no key state. */
+  const readStatus = useCallback(async (): Promise<string | null> => {
+    try {
+      const s = await apiRequest<VoiceStatus>('/api/voice/status');
+      if (typeof s?.idleEndSeconds === 'number') idleSecondsRef.current = s.idleEndSeconds;
+      if (typeof s?.keyState === 'string') { keyStateRef.current = s.keyState; return s.keyState; }
+    } catch { /* what was known stays */ }
+    return null;
+  }, []);
+  // Read it when Chat opens, so the first tap on Talk already knows if a key is there.
+  useEffect(() => { void readStatus(); }, [readStatus]);
 
   /** Close everything this browser holds for the session. It sends nothing to the daemon. */
   const teardown = useCallback(() => {
@@ -209,15 +223,20 @@ export function useVoiceSession(): VoiceSession {
     }
     const run = ++runRef.current;
     const stale = () => runRef.current !== run;
-    liveRef.current = true;
-    mutedRef.current = false; setMutedState(false);
-    setState('connecting');
-    void lockScreen();
-    // The idle limit, for the line of a silent session. Not awaited: the microphone request stays in the tap.
-    void (async () => {
-      try { const s = await apiRequest<VoiceStatus>('/api/voice/status'); if (typeof s?.idleEndSeconds === 'number') idleSecondsRef.current = s.idleEndSeconds; }
-      catch { /* the default stays */ }
-    })();
+    // The last status said that there is no usable key: show the notice at once and do not ask for the
+    // microphone. The status is read again first, because the owner can have picked a key since then.
+    // When a key is there now, the start goes on. A last status of "ok" that is no longer true is the 409 below.
+    const known = keyStateRef.current;
+    const checkKey = known !== null && known !== 'ok';
+    if (checkKey) setState('no_key');
+    else {
+      liveRef.current = true;
+      mutedRef.current = false; setMutedState(false);
+      setState('connecting');
+      void lockScreen();
+      // The idle limit, for the line of a silent session. Not awaited: the microphone request stays in the tap.
+      void readStatus();
+    }
     // The element and the audio context are made in the tap, so iOS lets them play later.
     if (!audioRef.current) {
       const el = document.createElement('audio');
@@ -227,6 +246,8 @@ export function useVoiceSession(): VoiceSession {
       document.body.appendChild(el);
       audioRef.current = el;
     }
+    // A start that still checks the key can have made a context: this tap takes its place.
+    try { void audioCtxRef.current?.close(); } catch { /* already closed */ }
     try {
       const Ctx = (globalThis as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext
         ?? (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -234,6 +255,18 @@ export function useVoiceSession(): VoiceSession {
       // Safari can make it suspended: the tap lets it run.
       void audioCtxRef.current?.resume?.()?.catch(() => { /* the waveform stays flat */ });
     } catch { audioCtxRef.current = null; }
+
+    if (checkKey) {
+      const now = await readStatus();
+      // Dismissed, or a newer tap took over: that one owns the audio context now.
+      if (stale()) return;
+      // Still no usable key: the notice stays. No answer at all: go on, and the session request says what is wrong.
+      if (now !== null && now !== 'ok') { teardown(); return; }
+      liveRef.current = true;
+      mutedRef.current = false; setMutedState(false);
+      setState('connecting');
+      void lockScreen();
+    }
 
     let stream: MediaStream;
     try {
@@ -321,11 +354,11 @@ export function useVoiceSession(): VoiceSession {
       const id = idRef.current;
       teardown();
       if (id) post(id, 'end');
-      // 409: the daemon has no voice key.
-      if (err instanceof ApiError && err.status === 409) { setState('no_key'); return; }
+      // 409: no usable voice key. The next tap reads the status before it asks for the microphone.
+      if (err instanceof ApiError && err.status === 409) { keyStateRef.current = 'none'; setState('no_key'); return; }
       setState('error'); setMessage(startErrorText(err));
     }
-  }, [applyState, finish, lockScreen, post, tap, teardown]);
+  }, [applyState, finish, lockScreen, post, readStatus, tap, teardown]);
 
   const end = useCallback(() => {
     const id = idRef.current;
@@ -354,9 +387,11 @@ export function useVoiceSession(): VoiceSession {
   }, []);
 
   const dismiss = useCallback(() => {
+    // A start that still checks the key holds no session: it stops here and closes its audio context.
+    if (!liveRef.current) teardown();
     setMessage(null);
     setState((s) => (s === 'no_key' || s === 'error' ? 'idle' : s));
-  }, []);
+  }, [teardown]);
 
   const getAnalyser = useCallback((source: 'mic' | 'voice') => (source === 'mic' ? micAnalyserRef.current : voiceAnalyserRef.current), []);
 
