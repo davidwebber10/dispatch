@@ -1,0 +1,138 @@
+// Tool-call look directions (toolLook.ts) and the Inbox card direction: the default look is the
+// shipped one, each direction draws the same calls in its own rows, names read as words, and a call
+// that posts an Inbox card draws the card it sent (a failed post stays a tool row).
+import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { MessageScroller } from '@shadcn/react/message-scroller';
+import type { ConvItem } from '../../../../api/types';
+import { renderTimeline } from './renderTimeline';
+import { setFoldsOpenForTest } from './activityFold';
+import { TOOL_LOOKS, argPairs, friendlyServer, isInboxSend, mcpParts, resultSize, setInboxCardForTest, setToolLookForTest, toolLook, type ToolLook } from './toolLook';
+import { describeCall } from './toolLookViews';
+import { inboxSendOf } from './InboxSentCard';
+import { useUI } from '../../../../stores/ui';
+import { INBOX_VIEW } from '../../../../lib/profile';
+
+beforeAll(() => {
+  class Noop { observe() {} unobserve() {} disconnect() {} }
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = Noop;
+  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = Noop;
+  Element.prototype.scrollTo = Element.prototype.scrollTo || (() => {});
+});
+afterEach(() => { cleanup(); setToolLookForTest(null); setInboxCardForTest(null); setFoldsOpenForTest(false); });
+
+let n = 0;
+const call = (toolName: string, args: Record<string, unknown> = {}, toolId = `tl-${++n}`): ConvItem => ({ kind: 'tool', toolId, toolName, toolInput: JSON.stringify(args) });
+const res = (toolId: string, text = 'ok', isError = false): ConvItem => ({ kind: 'tool-result', toolId, text, ...(isError ? { isError } : {}) });
+const say = (text: string): ConvItem => ({ kind: 'assistant', text, uuid: `a-${text}-${++n}` });
+function View({ items }: { items: ConvItem[] }) {
+  return (
+    <MessageScroller.Provider><MessageScroller.Root><MessageScroller.Viewport><MessageScroller.Content>
+      {renderTimeline(items, () => {}, new Set())}
+    </MessageScroller.Content></MessageScroller.Viewport></MessageScroller.Root></MessageScroller.Provider>
+  );
+}
+const GA = 'mcp__GoogleAnalytics__ga_run_report';
+
+describe('the switch', () => {
+  it('is the shipped look when nothing picks one', () => {
+    setToolLookForTest(null);
+    try { localStorage.removeItem('dispatch.toolLook'); } catch { /* none */ }
+    expect(toolLook()).toBe('current');
+  });
+  it('reads a stored pick, and ignores an unknown one', () => {
+    setToolLookForTest(null); localStorage.setItem('dispatch.toolLook', 'rail');
+    expect(toolLook()).toBe('rail');
+    setToolLookForTest(null); localStorage.setItem('dispatch.toolLook', 'neon');
+    expect(toolLook()).toBe('current');
+    localStorage.removeItem('dispatch.toolLook');
+  });
+});
+
+describe('names and summaries in words', () => {
+  it('names an MCP call by its server and action, for Claude and Codex', () => {
+    expect(mcpParts(GA)).toEqual({ server: 'Google Analytics', action: 'Run report' });
+    expect(mcpParts('mcp:GoogleTagManager/gtm_list_tags')).toEqual({ server: 'Google Tag Manager', action: 'List tags' });
+    expect(friendlyServer('claude_ai_Gmail')).toBe('Gmail');
+    expect(mcpParts('mcp__plugin-previews__preview')).toEqual({ server: 'Inbox', action: 'Send a card' });
+  });
+  it('puts args as words, a date range as one', () => {
+    expect(argPairs(JSON.stringify({ property: 'properties/1', dateRanges: [{ startDate: '7daysAgo', endDate: 'today' }] }))).toEqual([
+      { key: 'Property', value: 'properties/1' }, { key: 'Date ranges', value: '7daysAgo to today' },
+    ]);
+  });
+  it('sizes a result in its own unit', () => {
+    expect(resultSize('mcp', JSON.stringify({ rowCount: 7, rows: [] }))).toBe('7 rows');
+    expect(resultSize('mcp', JSON.stringify({ threads: [1, 2, 3] }))).toBe('3 threads');
+    expect(resultSize('search', 'a\nb')).toBe('2 matches');
+    expect(resultSize('run', '')).toBe('No output');
+  });
+  it('describes a failed shell call with its error and exit code', () => {
+    const t = call('Bash', { command: 'pnpm test', description: 'Run the tests' });
+    const v = describeCall(t, res(t.toolId!, 'Exit code 2\nFAIL x', true));
+    expect(v.title).toBe('Run the tests');
+    expect(v.state).toBe('error');
+    expect(v.chips.map((c) => c.text)).toEqual(['Failed', 'exit 2']);
+    expect(v.error).toBe('Exit code 2');
+  });
+});
+
+describe('every direction draws the same calls', () => {
+  for (const look of TOOL_LOOKS.filter((l) => l !== 'current') as ToolLook[]) {
+    it(`${look}: one row per call, the fold opens, a failure stays in sight`, () => {
+      setToolLookForTest(look);
+      const a = call(GA, { property: 'p/1' }); const b = call('Bash', { command: 'ls' }); const c = call('Grep', { pattern: 'x' });
+      render(<View items={[say('Start'), a, res(a.toolId!, '{"rowCount":3}'), b, res(b.toolId!, 'x'), c, res(c.toolId!, 'boom', true), say('End')]} />);
+      const fold = screen.getByTestId('activity-fold');
+      expect(fold.getAttribute('data-look')).toBe(look);
+      // Closed: only the failed call is drawn.
+      expect(screen.getAllByTestId('tool-row')).toHaveLength(1);
+      fireEvent.click(screen.getByTestId('activity-fold-row'));
+      expect(screen.getAllByTestId('tool-row').length).toBe(3);
+      expect(screen.getByText('Run report')).toBeTruthy();
+    });
+  }
+  it('current: no direction markup at all', () => {
+    setToolLookForTest('current'); setFoldsOpenForTest(true);
+    const a = call(GA, { property: 'p/1' });
+    render(<View items={[a, res(a.toolId!, 'ok')]} />);
+    expect(screen.queryByTestId('tool-row')).toBeNull();
+    expect(screen.getByText(GA)).toBeTruthy();
+  });
+});
+
+describe('the Inbox card direction', () => {
+  const post = (args: Record<string, unknown>) => call('mcp__plugin-previews__preview', args);
+  it('knows the post tool under each harness name', () => {
+    for (const nm of ['mcp__plugin-previews__preview', 'mcp:plugin-previews/preview', 'plugin-previews_preview', 'plugin-previews/preview']) expect(isInboxSend(nm)).toBe(true);
+    expect(isInboxSend('x', 'Put in Inbox')).toBe(true);
+    expect(isInboxSend('mcp__plugin-previews__inbox_secret')).toBe(false);
+  });
+  it('reads the card from the call: kind, title, note and body', () => {
+    const t = post({ kind: 'command', commands: ['a', 'b'], title: 'Restart', note: 'Run it' });
+    expect(inboxSendOf(t, res(t.toolId!, JSON.stringify({ ok: true, id: 'p1', title: 'Restart' })))).toMatchObject({ kind: 'command', title: 'Restart', note: 'Run it', body: 'a\nb', id: 'p1' });
+    expect(inboxSendOf(post({ paths: ['s/a.png'] })).kind).toBe('images');
+    expect(inboxSendOf(post({ kind: 'secret', text: 'sk-123' })).body).not.toContain('sk-123');
+  });
+  it('draws the card, off the strip, and a tap opens the Inbox', () => {
+    setInboxCardForTest(true);
+    const t = post({ kind: 'link', url: 'https://example.com', title: 'The page' });
+    render(<View items={[say('Here'), t, res(t.toolId!, JSON.stringify({ ok: true, id: 'p2', title: 'The page' }))]} />);
+    const card = screen.getByTestId('inbox-sent-card');
+    expect(card.getAttribute('data-kind')).toBe('link');
+    expect(screen.queryByTestId('activity-fold')).toBeNull();
+    fireEvent.click(card);
+    expect(useUI.getState().view).toBe(INBOX_VIEW);
+  });
+  it('keeps a failed post as a tool row, and is off by default', () => {
+    setInboxCardForTest(true);
+    const t = post({ title: 'X', text: 'y' });
+    render(<View items={[t, res(t.toolId!, 'Error: disabled', true)]} />);
+    expect(screen.queryByTestId('inbox-sent-card')).toBeNull();
+    cleanup();
+    setInboxCardForTest(false);
+    const u = post({ title: 'X', text: 'y' });
+    render(<View items={[u, res(u.toolId!, '{"ok":true,"id":"p3"}')]} />);
+    expect(screen.queryByTestId('inbox-sent-card')).toBeNull();
+  });
+});

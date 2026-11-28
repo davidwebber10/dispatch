@@ -56,6 +56,8 @@ export function mcpParts(name?: string): { server: string; action: string } | nu
   if (name.startsWith('mcp__')) { const p = name.split('__'); server = p[1]; fn = p.slice(2).join('__'); }
   else if (name.startsWith('mcp:')) { const p = name.slice(4).split('/'); server = p[0]; fn = p.slice(1).join('/'); }
   if (!server) return null;
+  // Dispatch's own Inbox plugin reads as what it is.
+  if (server === 'plugin-previews' || server === 'plugin_previews') return { server: 'Inbox', action: fn === 'inbox_secret' ? 'Use a secret' : 'Send a card' };
   const friendly = friendlyServer(server);
   return { server: friendly, action: friendlyAction(fn || server, friendly) };
 }
@@ -127,6 +129,9 @@ export function resultSize(kind: string, text?: string): string | null {
         const a = o[k];
         if (Array.isArray(a)) return `${a.length} ${k === 'data' || k === 'items' || k === 'results' ? 'item' : k.replace(/s$/, '')}${a.length !== 1 ? 's' : ''}`;
       }
+      // One list field of another name ("threads"): count it in its own word.
+      const lists = Object.entries(o).filter(([, a]) => Array.isArray(a)) as [string, unknown[]][];
+      if (lists.length === 1) { const [k, a] = lists[0]; const w = k.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); return `${a.length} ${a.length === 1 ? w.replace(/s$/, '') : w}`; }
       return `${Object.keys(o).length} field${Object.keys(o).length !== 1 ? 's' : ''}`;
     }
   } catch { /* not JSON */ }

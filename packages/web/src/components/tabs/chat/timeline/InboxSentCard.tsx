@@ -98,7 +98,7 @@ export function InboxSentCard({ tool, result }: { tool: ConvItem; result?: ConvI
       data-kind={s.kind}
       onClick={open}
       aria-label={`Open in Inbox: ${s.title}`}
-      style={{ width: '100%', maxWidth: 520, textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 0, padding: 0, overflow: 'hidden', borderRadius: 12, border: '1px solid var(--color-border)', background: 'var(--color-elevated)', color: 'inherit' }}
+      style={{ width: '100%', maxWidth: 520, textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 0, padding: 0, overflow: 'hidden', borderRadius: 'var(--radius-xl)', border: '1px solid var(--color-border)', background: 'var(--color-elevated)', color: 'inherit' }}
     >
       <span style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '8px 12px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 70%, transparent)', font: `500 ${fontVar(11)} var(--font-sans)`, color: 'var(--color-text-tertiary)' }}>
         {sending ? <Spinner size={11} /> : <Tray size={13} weight="bold" color="var(--color-accent)" />}
@@ -112,14 +112,14 @@ export function InboxSentCard({ tool, result }: { tool: ConvItem; result?: ConvI
           <span style={{ font: `600 ${fontVar(14)} var(--font-sans)`, color: 'var(--color-text-primary)', overflowWrap: 'anywhere' }}>{s.title}</span>
           {s.note && <span style={{ font: `400 ${fontVar(12.5)}/1.45 var(--font-sans)`, color: 'var(--color-text-secondary)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{s.note}</span>}
           {s.body && (
-            <span style={{ marginTop: 2, padding: s.mono ? '6px 8px' : 0, borderRadius: 6, background: s.mono ? 'var(--color-code-bg, var(--color-pane))' : 'none', font: s.mono ? `400 ${fontVar(11.5)}/1.5 var(--font-mono)` : `400 ${fontVar(12.5)}/1.5 var(--font-sans)`, color: 'var(--color-text-tertiary)', whiteSpace: 'pre-wrap', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'break-word' }}>{s.body}</span>
+            <span style={{ marginTop: 2, padding: s.mono ? '6px 8px' : 0, borderRadius: 'var(--radius-sm)', background: s.mono ? 'var(--color-code-bg, var(--color-pane))' : 'none', font: s.mono ? `400 ${fontVar(11.5)}/1.5 var(--font-mono)` : `400 ${fontVar(12.5)}/1.5 var(--font-sans)`, color: 'var(--color-text-tertiary)', whiteSpace: 'pre-wrap', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'break-word' }}>{s.body}</span>
           )}
           <span style={{ marginTop: 4, display: 'inline-flex', alignItems: 'center', gap: 5, font: `500 ${fontVar(12)} var(--font-sans)`, color: 'var(--color-accent)' }}>
             Open in Inbox <ArrowSquareOut size={12} weight="bold" />
           </span>
         </span>
         {hasPicture && (
-          <span style={{ width: 84, height: 84, flexShrink: 0, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--color-border)', background: 'var(--color-pane)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <span style={{ width: 84, height: 84, flexShrink: 0, borderRadius: 'var(--radius-md)', overflow: 'hidden', border: '1px solid var(--color-border)', background: 'var(--color-pane)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             {thumb ? <img src={thumb} alt="" decoding="async" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} /> : <ImageIcon size={22} color="var(--color-text-tertiary)" />}
           </span>
         )}
