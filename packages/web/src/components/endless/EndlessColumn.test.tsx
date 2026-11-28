@@ -64,7 +64,8 @@ beforeEach(() => {
 });
 
 describe('EndlessColumn', () => {
-  it('shows Chat\'s sign-in pill above the messages while an account is signed out for Chat, and none otherwise', () => {
+  // At the bottom, between the messages and the composer (owner, 2026-11-28: "should be at the bottom not the top").
+  it('shows Chat\'s sign-in pill under the messages, above the composer, while an account is signed out for Chat', () => {
     const { container, unmount } = render(<EndlessColumn />);
     expect(screen.queryByTestId('chat-signin-pill')).toBeNull();
     unmount();
@@ -72,7 +73,9 @@ describe('EndlessColumn', () => {
     const second = render(<EndlessColumn />);
     const pill = screen.getByTestId('chat-signin-pill');
     const viewport = second.container.querySelector('[data-chat-viewport]')!;
-    expect(pill.compareDocumentPosition(viewport) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(viewport.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const composer = second.container.querySelector('[data-testid="pill-composer"]')!;
+    expect(pill.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container).toBeDefined();
     useEndless.setState({ signedOut: [] });
   });

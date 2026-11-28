@@ -111,7 +111,7 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
   const signedIn = !entry.signedOut;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, padding: mobile ? '8px 16px 0' : '8px 20px 0' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, padding: mobile ? '8px 16px 4px' : '8px 20px 4px' }}>
       <div data-testid="chat-signin-pill" role="group" aria-label={signedIn ? 'Signed in' : `${who} is signed out`} title={signedIn ? undefined : entry.reason}
         style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, maxWidth: '100%', padding: '4px 4px 4px 12px', borderRadius: mobile ? 'var(--radius-lg)' : 'var(--radius-pill)', border: '1px solid var(--color-border-strong)', background: 'var(--color-elevated)', color: 'var(--color-text-primary)', fontSize: fontVar(13.5) }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
