@@ -201,6 +201,9 @@ const qs = (o: QueryParams): string => {
 
 /** A saved Endless Chat image (`EndlessMessage.media` holds file names). */
 export const endlessMediaUrl = (name: string): string => apiPath(`/api/endless/media/${encodeURIComponent(name)}`);
+/** Settings > Inbox (GET/PUT /api/settings/inbox). Off by default; the period is 30 days until changed. */
+export interface InboxSettings { autoDelete: { enabled: boolean; days: number }; periods: number[] }
+
 export const api = {
   // Endless Chat (spec 2026-10-13).
   endlessMessages: (p: { before?: number; around?: number; limit?: number; project?: string | null } = {}) => {
@@ -365,6 +368,9 @@ export const api = {
   getCoordinatorSettings: () => req<CoordinatorSettings>('/api/settings/coordinator'),
   putCoordinatorSettings: (patch: { name: string | null }) =>
     req<CoordinatorSettings>('/api/settings/coordinator', { method: 'PUT', body: body(patch) }),
+  getInboxSettings: () => req<InboxSettings>('/api/settings/inbox'),
+  putInboxSettings: (autoDelete: { enabled?: boolean; days?: number }) =>
+    req<InboxSettings>('/api/settings/inbox', { method: 'PUT', body: body({ autoDelete }) }),
   getTelemetrySetting: () => req<{ enabled: boolean }>('/api/settings/telemetry'),
   setTelemetrySetting: (enabled: boolean) => req<{ enabled: boolean }>('/api/settings/telemetry', { method: 'PUT', body: body({ enabled }) }),
   putHarnessSettings: (patch: Record<string, Partial<Record<'defaultModel' | 'defaultMode' | 'keySecret', string | null>> & { models?: OpencodeModel[] | null; skipAgentSummaries?: boolean | null; autoArchiveMs?: number | null; spinnerVerbs?: SpinnerVerbs | null; spinnerSets?: SpinnerSet[] | null }>) =>
