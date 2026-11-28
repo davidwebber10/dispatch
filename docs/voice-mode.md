@@ -133,3 +133,39 @@ estimate from list prices (`voiceCostUsd`); the OpenAI usage page is the bill.
 Voice needs the HTTPS address of Dispatch, because a browser gives the microphone only to a
 secure page. The bar holds a screen wake lock while a session is open. When the phone locks, iOS
 stops the audio; the daemon then ends the session after 90 seconds without a heartbeat.
+
+## Measurements (2026-11-28)
+
+Real calls from a Mac through the full path: a browser (headless Chrome), WebRTC to OpenAI, the
+daemon's SDP exchange and control connection. The input was speech clips made with text-to-speech.
+All times are from the end of the owner's speech. For the Realtime models they include the 0.5 s
+of silence that the server waits for before it decides that the speech is over. The phone was not
+measured.
+
+| Model | First sound, small talk | Tool call reaches the daemon | First sound of an answer that needs a tool | Runs |
+|---|---|---|---|---|
+| `gpt-realtime-2.1-mini` | 1.19 s (1.19 to 1.30) | 1.05 s (0.97 to 1.98) | 1.7 s (1.3 to 2.0) | 4 talk, 12 tool |
+| `gpt-realtime-2.1` | 1.75 s (1.69 to 2.07) | 1.17 s (1.07 to 1.34) | 1.9 s (1.7 to 2.3) | 3 talk, 7 tool |
+| `gpt-live-1.1` | 1.43 s (1.16 to 1.48) | 2.3 s (1.47 to 2.98) | 2.1 s for a short "one moment", the answer at 2.4 to 3.2 s | 3 talk, 12 tool |
+
+The figures are medians with the range. Session start: the SDP exchange through the daemon took
+0.18 to 0.49 s, and the connection was up 0.38 to 0.69 s after the request.
+
+Estimated cost of one short session (15 to 35 s, one or two exchanges): `gpt-realtime-2.1-mini`
+$0.004 to $0.008, `gpt-realtime-2.1` $0.013 to $0.033, `gpt-live-1.1` $0.013 to $0.030 (GPT-Live
+bills at least 15 seconds for each session).
+
+**Default: `gpt-realtime-2.1-mini`.** It gave the first sound soonest, it cost least, and its tool
+calls were as fast as those of the full model. Settings > Voice switches the model.
+
+What the runs showed about behavior:
+
+- All three models completed the full work flow: question, spoken yes, one voice row with the
+  owner's exact words, and the spoken result when the Chat turn ended.
+- GPT-Live, before its own prompt was written, once answered a status question with invented
+  content and no backend call, and once said "Chat has it" while the request still waited. With
+  its own prompt, 3 of 3 status runs used the backend and 5 of 6 work runs sent correctly (the one
+  miss was a daemon fault, now fixed). In each case the gate held: nothing was sent to Chat
+  without a counted yes.
+- The mini model sometimes speaks a short lead-in ("let me check") before a tool call, and
+  sometimes adds "The details are in Chat." after a status answer. The prompt tells it not to.
