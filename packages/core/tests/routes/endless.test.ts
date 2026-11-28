@@ -88,7 +88,7 @@ describe('endless routes', () => {
   it('two concurrent sends from two tabs start exactly one turn and log both', async () => {
     const arrived: string[] = [];
     const send = svc.send.bind(svc);
-    svc.send = (body) => { arrived.push(body.text); send(body); };
+    svc.send = (body) => { arrived.push(body.text); return send(body); };
     const [a, b] = await Promise.all([
       request(app).post('/api/endless/send').send({ text: 'tab A' }),
       request(app).post('/api/endless/send').send({ text: 'tab B' }),

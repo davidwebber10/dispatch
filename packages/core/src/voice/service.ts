@@ -19,7 +19,7 @@ import type { EndlessService } from '../endless/service.js';
 import { voiceCostUsd } from '../analytics/pricing.js';
 import { VoiceSession, IDLE_END_MS, type ChatPort } from './session.js';
 import { VoiceProviderError, type VoiceEndReason, type VoiceProvider, type VoiceProviderId, type VoiceState, type VoiceUsage } from './types.js';
-import { VOICE_TOOLS, backendInstructions, voiceInstructions } from './prompt.js';
+import { VOICE_TOOLS, backendInstructions } from './prompt.js';
 import { createRealtimeProvider, REALTIME_TRANSCRIBE_MODEL } from './realtime.js';
 import { createLiveProvider, LIVE_BACKEND_MODEL } from './live.js';
 
@@ -189,7 +189,7 @@ export class VoiceService {
 
     let call: Awaited<ReturnType<VoiceProvider['createCall']>>;
     try {
-      call = await provider.createCall({ key, model: settings.model, offerSdp: sdp, instructions: voiceInstructions({ confirm: settings.confirm }), tools: VOICE_TOOLS });
+      call = await provider.createCall({ key, model: settings.model, offerSdp: sdp, instructions: provider.instructions({ confirm: settings.confirm }), tools: VOICE_TOOLS });
     } catch (err) {
       if (err instanceof VoiceProviderError) {
         console.warn(`[voice] the provider refused the call (${err.status}): ${err.message}`);

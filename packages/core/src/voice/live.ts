@@ -17,6 +17,7 @@
 import WebSocket from 'ws';
 import { emptyUsage, VoiceProviderError, type CreateCallInput, type VoiceControl, type VoiceEvent, type VoiceProvider, type VoiceUsage } from './types.js';
 import { providerMessage } from './realtime.js';
+import { liveInstructions } from './prompt.js';
 
 const API = 'https://api.openai.com/v1';
 const WSS = 'wss://api.openai.com/v1';
@@ -211,6 +212,7 @@ export function createLiveProvider(deps: LiveDeps): VoiceProvider {
     id: 'live',
     label: 'GPT-Live',
     models: ['gpt-live-1.1'],
+    instructions: liveInstructions,
     async createCall(input) {
       const r = await doFetch(`${API}/live/sessions`, {
         method: 'POST',

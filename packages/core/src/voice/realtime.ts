@@ -11,6 +11,7 @@
  * costs nothing. The idle limit in session.ts still ends it.
  */
 import WebSocket from 'ws';
+import { voiceInstructions } from './prompt.js';
 import { emptyUsage, VoiceProviderError, type CreateCallInput, type VoiceControl, type VoiceEvent, type VoiceProvider, type VoiceUsage } from './types.js';
 
 const API = 'https://api.openai.com/v1';
@@ -240,6 +241,7 @@ export function createRealtimeProvider(deps: RealtimeDeps = {}): VoiceProvider {
     id: 'realtime',
     label: 'OpenAI Realtime',
     models: ['gpt-realtime-2.1', 'gpt-realtime-2.1-mini'],
+    instructions: voiceInstructions,
     async createCall(input) {
       const form = new FormData();
       form.set('sdp', input.offerSdp);

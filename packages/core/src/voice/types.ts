@@ -81,6 +81,8 @@ export interface VoiceProvider {
   id: VoiceProviderId;
   label: string;
   models: string[];
+  /** The prompt of the voice model for this provider. */
+  instructions(opts: { confirm: boolean }): string;
   /** Make the call with the browser's offer and attach the control connection. The key never leaves the daemon. */
   createCall(input: CreateCallInput): Promise<{ answerSdp: string; callId: string; control: VoiceControl }>;
 }

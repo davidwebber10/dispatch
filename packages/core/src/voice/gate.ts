@@ -9,9 +9,9 @@
  *     added (more scope) can therefore never reach Chat.
  *
  *  2. CONFIRM. With the setting on, the first call of a request sends nothing. The voice asks one
- *     sentence. The request goes only when a NEW utterance of the owner, heard after the question,
- *     is a plain yes. The gate reads the transcript itself: a model that claims "the user said yes"
- *     changes nothing.
+ *     sentence. The request goes only when a NEW utterance of the owner, heard after the voice
+ *     started to ask, is a plain yes. The gate reads the transcript itself: a model that claims
+ *     "the user said yes" changes nothing. A no at any time drops the request.
  *
  * A side effect that matters for safety: a thread report cannot start work through the voice. Its
  * text is never an utterance, so it can never be the text that is sent.
@@ -79,7 +79,7 @@ export function exactWords(request: string, heard: readonly Utterance[]): string
 }
 
 export class ConfirmGate {
-  private wait: { text: string; at: number } | null = null;
+  private wait: { text: string; at: number; askedAt: number | null } | null = null;
   /** Utterances at or before this time belong to a request that is over (sent or declined). */
   private floor = -Infinity;
   private readonly now: () => number;
@@ -91,12 +91,47 @@ export class ConfirmGate {
   }
 
   /** The request that waits for a yes, or null. */
-  get pending(): { text: string; at: number } | null {
+  get pending(): { text: string; at: number; askedAt: number | null } | null {
     if (this.wait && this.now() - this.wait.at > this.ttlMs) this.wait = null;
     return this.wait;
   }
 
   cancel(): void { this.wait = null; }
+
+  /**
+   * The voice started to speak while a request waits: that is the question. A yes counts only from
+   * now on, so a yes that was said before the owner could hear what will be sent confirms nothing.
+   */
+  asked(): void {
+    const w = this.pending;
+    if (w && w.askedAt == null) w.askedAt = this.now();
+  }
+
+  /** What the owner's words since the request began to wait mean for it. */
+  private answer(open: readonly Utterance[], waiting: { at: number; askedAt: number | null }): 'none' | 'yes' | 'no' | 'changed' {
+    const after = open.filter((x) => x.at > waiting.at);
+    if (after.some((x) => isNo(x.text))) return 'no';
+    // A yes from before the question is not an answer to it: it is left out.
+    const counted = after.filter((x) => !isYes(x.text) || (waiting.askedAt != null && x.at > waiting.askedAt));
+    if (!counted.length) return 'none';
+    return counted.every((x) => isYes(x.text)) ? 'yes' : 'changed';
+  }
+
+  /**
+   * A new utterance came while a request waits. A plain yes sends the request and a no drops it,
+   * with no second call of the voice model: the owner's own answer is enough. Other words (a
+   * changed request) and no answer give null: the request keeps waiting.
+   */
+  resolve(heard: readonly Utterance[]): GateResult | null {
+    const waiting = this.pending;
+    if (!waiting) return null;
+    const open = heard.filter((x) => x.at > this.floor);
+    const a = this.answer(open, waiting);
+    if (a !== 'yes' && a !== 'no') return null;
+    this.wait = null;
+    this.floor = Math.max(this.floor, ...open.map((x) => x.at));
+    return a === 'yes' ? { action: 'send', text: waiting.text } : { action: 'refused', reason: 'declined' };
+  }
 
   /** One `send_to_chat` call of the voice model. `heard` is every utterance of the owner so far, oldest first. */
   request(request: string, heard: readonly Utterance[]): GateResult {
@@ -104,19 +139,9 @@ export class ConfirmGate {
     const open = heard.filter((x) => x.at > this.floor);
     const waiting = this.pending;
     if (waiting) {
-      const after = open.filter((x) => x.at > waiting.at);
-      if (!after.length) return { action: 'refused', reason: 'not_confirmed' };
-      const lastAt = after[after.length - 1].at;
-      if (after.some((x) => isNo(x.text))) {
-        this.wait = null;
-        this.floor = lastAt;
-        return { action: 'refused', reason: 'declined' };
-      }
-      if (after.every((x) => isYes(x.text))) {
-        this.wait = null;
-        this.floor = lastAt;
-        return { action: 'send', text: waiting.text };
-      }
+      const a = this.answer(open, waiting);
+      if (a === 'none') return { action: 'refused', reason: 'not_confirmed' };
+      if (a === 'yes' || a === 'no') return this.resolve(heard)!;
       // New words that are not an answer: the request changed. Ask again, about all of it.
     }
     const said = open.filter((x) => !isAnswer(x.text));
@@ -127,7 +152,7 @@ export class ConfirmGate {
       this.floor = Math.max(this.floor, ...open.map((x) => x.at));
       return { action: 'send', text };
     }
-    this.wait = { text, at: now };
+    this.wait = { text, at: now, askedAt: null };
     return { action: 'confirm', text };
   }
 }

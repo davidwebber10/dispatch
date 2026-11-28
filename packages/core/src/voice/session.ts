@@ -50,6 +50,10 @@ export const MAX_SESSION_MS = 30 * 60_000;
 const SETTLE_MS = 3000;
 const CHECK_MS = 5000;
 const MAX_UTTERANCES = 50;
+/** After the owner's answer settled a request, the model's call about it within this time gets the same result. */
+const SETTLED_REPLY_MS = 30_000;
+const SENT = { status: 'sent', say: 'Tell the user in a few words that Chat has it. You get the result later.' };
+const DECLINED = { status: 'declined', say: 'Tell the user that you did not send it.' };
 const NAME_MAX = 80;
 const LIST_MAX = 8;
 
@@ -106,6 +110,8 @@ export class VoiceSession {
   private userSpeaking = false;
   private assistantSpeaking = false;
   private working = 0;
+  /** The owner's answer just settled a waiting request: the model's next call about it gets the same result. */
+  private settledAt: { status: 'sent' | 'declined'; at: number } | null = null;
 
   constructor(private readonly o: VoiceSessionOptions) {
     this.now = o.now ?? Date.now;
@@ -174,10 +180,19 @@ export class VoiceSession {
         this.touch();
         this.heard.push({ at: this.now(), text: e.text });
         if (this.heard.length > MAX_UTTERANCES) this.heard.shift();
+        this.settledAt = null; // new words: an older answer is over
+        // The owner's own yes or no settles a waiting request at once. No second call of the voice model is needed.
+        if (this.gate.pending) {
+          const r = this.gate.resolve(this.heard);
+          if (r?.action === 'send') this.deliver(r.text);
+          else if (r) this.settledAt = { status: 'declined', at: this.now() };
+          if (r) this.rest();
+        }
         break;
       case 'assistant_speech':
         this.touch();
         this.assistantSpeaking = e.speaking;
+        if (e.speaking) this.gate.asked(); // while a request waits, this speech is the question
         if (e.speaking) this.setState('speaking'); else this.rest();
         break;
       case 'tool_call':
@@ -221,19 +236,32 @@ export class VoiceSession {
     // the transcript, so wait for it (a short, bounded time).
     await this.o.control.settle(this.o.settleMs ?? SETTLE_MS);
     if (this.ended) return { status: 'failed' };
+    // The owner's answer came first and settled the request: this call is the model catching up.
+    const settled = this.settledAt;
+    if (settled && this.now() - settled.at < SETTLED_REPLY_MS) {
+      this.settledAt = null;
+      return settled.status === 'sent' ? SENT : DECLINED;
+    }
     const r = this.gate.request(request, this.heard);
     if (r.action === 'confirm') {
       return { status: 'confirm_first', heard: r.text, say: 'Ask one short sentence that repeats "heard" and asks for a yes. Then wait for the answer. Nothing was sent yet.' };
     }
     if (r.action === 'refused') {
-      if (r.reason === 'declined') return { status: 'declined', say: 'Tell the user that you did not send it.' };
+      if (r.reason === 'declined') return DECLINED;
       if (r.reason === 'not_heard') return { status: 'not_heard', say: 'Ask the user to say the request again.' };
       return { status: 'confirm_first', heard: this.gate.pending?.text ?? '', say: 'The user has not answered yet. Ask for a yes or a no and wait. Nothing was sent.' };
     }
-    const disposition = this.o.chat.send(r.text, this.o.project);
+    this.deliver(r.text);
+    this.settledAt = null;
+    return SENT;
+  }
+
+  /** The one place where voice writes to Chat: the owner's words, after the gate. */
+  private deliver(text: string): void {
+    const disposition = this.o.chat.send(text, this.o.project);
     // The answer comes at the end of the turn that takes the message: the second end when it waits behind a report turn.
     this.awaiting = { ends: disposition === 'deferred' ? 2 : 1, reply: null };
-    return { status: 'sent', say: 'Tell the user in a few words that Chat has it. You get the result later.' };
+    this.settledAt = { status: 'sent', at: this.now() };
   }
 
   private onChat(e: ChatFeed): void {

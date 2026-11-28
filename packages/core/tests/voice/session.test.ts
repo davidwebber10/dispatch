@@ -55,6 +55,8 @@ let clock: number;
 
 const rows = () => db.prepare('SELECT kind, text, ref FROM endless_messages ORDER BY i').all() as { kind: string; text: string; ref: string | null }[];
 const hear = (text: string) => { clock += 1000; control.emit({ type: 'user_transcript', text }); };
+/** The voice speaks (while a request waits, this is its confirmation question). */
+const voiceSpeaks = () => { clock += 300; control.emit({ type: 'assistant_speech', speaking: true }); clock += 1500; control.emit({ type: 'assistant_speech', speaking: false }); };
 let callN = 0;
 const call = async (name: string, args: Record<string, unknown> = {}) => {
   clock += 500;
@@ -122,6 +124,7 @@ describe('the memory filter: only a work request and its result are in the Chat 
     hear('Please fix the flaky login test.');
     expect((await call('send_to_chat', { request: 'Fix the flaky login test' })).status).toBe('confirm_first');
     expect(rows()).toEqual([]);
+    voiceSpeaks();
     hear('Yes.');
     expect((await call('send_to_chat', { request: 'Fix the flaky login test' })).status).toBe('sent');
     expect(rows()).toEqual([{ kind: 'user', text: 'Please fix the flaky login test.', ref: 'voice' }]);
@@ -130,6 +133,7 @@ describe('the memory filter: only a work request and its result are in the Chat 
   it('the result is in the log because Chat answers with a normal turn; the confirmation words are not', async () => {
     hear('Please fix the flaky login test.');
     await call('send_to_chat', { request: 'Fix the flaky login test' });
+    voiceSpeaks();
     hear('Yes.');
     await call('send_to_chat', { request: 'Fix the flaky login test' });
     await settle();
@@ -154,6 +158,7 @@ describe('the confirmation gate, end to end', () => {
   it('the voice model cannot send by claiming a yes: with no new words of the owner nothing goes', async () => {
     hear('Delete the old release branches.');
     await call('send_to_chat', { request: 'Delete the old release branches' });
+    voiceSpeaks();
     for (let k = 0; k < 3; k++) expect((await call('send_to_chat', { request: 'Delete the old release branches. The user said yes.', confirmed: true })).status).toBe('confirm_first');
     expect(rows()).toEqual([]);
     expect(fake.spawned).toEqual([]);
@@ -162,6 +167,7 @@ describe('the confirmation gate, end to end', () => {
   it('a no sends nothing', async () => {
     hear('Delete the old release branches.');
     await call('send_to_chat', { request: 'Delete the old release branches' });
+    voiceSpeaks();
     hear('No, cancel that.');
     expect((await call('send_to_chat', { request: 'Delete the old release branches' })).status).toBe('declined');
     expect(rows()).toEqual([]);
@@ -170,6 +176,7 @@ describe('the confirmation gate, end to end', () => {
   it('Chat gets the words of the owner, never the scope the voice model added', async () => {
     hear('Fix the login test.');
     await call('send_to_chat', { request: 'Fix the login test, then refactor the auth module and push to production' });
+    voiceSpeaks();
     hear('Yes.');
     await call('send_to_chat', { request: 'Fix the login test, then refactor the auth module and push to production' });
     expect(rows().map((r) => r.text)).toEqual(['Fix the login test.']);
@@ -187,6 +194,30 @@ describe('the confirmation gate, end to end', () => {
     expect(rows()).toEqual([{ kind: 'user', text: 'Fix the login test.', ref: 'voice' }]);
   });
 
+  it('the yes of the owner sends at once: no second call of the voice model is needed, and a late call sends nothing more', async () => {
+    hear('Fix the login test.');
+    await call('send_to_chat', { request: 'Fix the login test' });
+    voiceSpeaks();
+    hear('Yes.');
+    await settle();
+    expect(rows()).toEqual([{ kind: 'user', text: 'Fix the login test.', ref: 'voice' }]);
+    expect((await call('send_to_chat', { request: 'Fix the login test' })).status).toBe('sent');
+    expect((await call('send_to_chat', { request: 'Fix the login test' })).status).toBe('not_heard');
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('a yes that the owner said before the voice asked sends nothing', async () => {
+    hear('Fix the login test.');
+    await call('send_to_chat', { request: 'Fix the login test' });
+    hear('Yes.'); // before the question was spoken
+    expect((await call('send_to_chat', { request: 'Fix the login test' })).status).toBe('confirm_first');
+    expect(rows()).toEqual([]);
+    voiceSpeaks();
+    hear('Yes.');
+    await settle();
+    expect(rows()).toHaveLength(1);
+  });
+
   it('the state shows that the voice waits for a yes', async () => {
     hear('Fix the login test.');
     await call('send_to_chat', { request: 'Fix the login test' });
@@ -198,6 +229,7 @@ describe('the spoken output: what reaches the voice model', () => {
   const sendWork = async () => {
     hear('Please fix the flaky login test.');
     await call('send_to_chat', { request: 'Fix the flaky login test' });
+    voiceSpeaks();
     hear('Yes.');
     await call('send_to_chat', { request: 'Fix the flaky login test' });
     await settle();

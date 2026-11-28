@@ -56,7 +56,8 @@ describe('ConfirmGate: a work request goes to Chat only after the owner says yes
   const make = (confirm = true) => {
     let t = 1000;
     const gate = new ConfirmGate({ confirm: () => confirm, now: () => t });
-    return { gate, tick: (ms: number) => { t += ms; }, at: () => t };
+    // tick(): time passes, and the voice asks its question at the start of it.
+    return { gate, tick: (ms: number) => { t += 100; gate.asked(); t += ms - 100; }, at: () => t };
   };
 
   it('the first call sends nothing: it asks for the confirmation', () => {
@@ -144,6 +145,47 @@ describe('ConfirmGate: a work request goes to Chat only after the owner says yes
   it('with the confirmation turned off, the exact words go at once', () => {
     const { gate } = make(false);
     expect(gate.request('Fix the login test with extras', [u(900, 'Fix the login test.')])).toEqual({ action: 'send', text: 'Fix the login test.' });
+  });
+
+  it('a yes that was said before the voice asked its question does not count', () => {
+    let t = 1000;
+    const gate = new ConfirmGate({ confirm: () => true, now: () => t });
+    const heard = [u(900, 'Fix the login test.')];
+    gate.request('Fix the login test', heard);
+    t += 500; heard.push(u(t, 'Yes.')); // the owner spoke before the question
+    expect(gate.request('Fix the login test', heard)).toMatchObject({ action: 'refused', reason: 'not_confirmed' });
+    expect(gate.resolve(heard)).toBeNull();
+    t += 500; gate.asked();
+    t += 1500; heard.push(u(t, 'Yes.'));
+    expect(gate.resolve(heard)).toEqual({ action: 'send', text: 'Fix the login test.' });
+  });
+
+  it('a no counts at any time, also before the question', () => {
+    let t = 1000;
+    const gate = new ConfirmGate({ confirm: () => true, now: () => t });
+    const heard = [u(900, 'Delete the branches.')];
+    gate.request('Delete the branches', heard);
+    t += 300; heard.push(u(t, 'No, cancel.'));
+    expect(gate.resolve(heard)).toMatchObject({ action: 'refused', reason: 'declined' });
+    expect(gate.pending).toBeNull();
+  });
+
+  it('resolve(): the owner\'s yes sends with no second call of the model; other words leave the request waiting', () => {
+    const { gate, tick, at } = make();
+    const heard = [u(900, 'Fix the login test.')];
+    expect(gate.resolve(heard)).toBeNull(); // nothing waits
+    gate.request('Fix the login test', heard);
+    expect(gate.resolve(heard)).toBeNull(); // no answer yet
+    tick(1500);
+    heard.push(u(at(), 'In the dispatch project.'));
+    expect(gate.resolve(heard)).toBeNull(); // a changed request: the model asks again
+    expect(gate.pending).not.toBeNull();
+    expect(gate.request('Fix the login test in dispatch', heard)).toEqual({ action: 'confirm', text: 'Fix the login test. In the dispatch project.' });
+    tick(1500);
+    heard.push(u(at(), 'Yes, go ahead.'));
+    expect(gate.resolve(heard)).toEqual({ action: 'send', text: 'Fix the login test. In the dispatch project.' });
+    expect(gate.resolve(heard)).toBeNull(); // once
+    expect(gate.request('Fix the login test in dispatch', heard)).toMatchObject({ action: 'refused', reason: 'not_heard' }); // and never twice
   });
 
   it('cancel() drops a pending request', () => {

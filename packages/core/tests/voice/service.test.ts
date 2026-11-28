@@ -12,6 +12,7 @@ import { VoiceService, VoiceError, VOICE_KEY_SECRET, DEFAULT_VOICE } from '../..
 import { createVoiceRouter } from '../../src/routes/voice.js';
 import { emptyUsage, VoiceProviderError, type VoiceControl, type VoiceEvent, type VoiceProvider, type VoiceUsage } from '../../src/voice/types.js';
 import { voiceCostUsd } from '../../src/analytics/pricing.js';
+import { liveInstructions, voiceInstructions } from '../../src/voice/prompt.js';
 import { FakeSummarizer } from '../endless/fake-summarizer.js';
 import { FakeManager } from '../endless/fake-manager.js';
 
@@ -32,6 +33,7 @@ let secret: string | null; let calls: any[]; let controls: FakeControl[]; let ev
 
 const provider = (id: 'realtime' | 'live', models: string[]): VoiceProvider => ({
   id, label: id, models,
+  instructions: id === 'live' ? liveInstructions : voiceInstructions,
   async createCall(input) {
     if (refuse) throw refuse;
     calls.push({ provider: id, ...input });
@@ -114,6 +116,14 @@ describe('a voice session', () => {
     expect(calls[0].instructions).toMatch(/The details are in Chat/);
     expect(events[0]).toEqual({ type: 'voice:state', id: r.id, state: 'connecting' });
     expect((await svc.status()).session).toMatchObject({ id: r.id, provider: 'realtime' });
+  });
+  it('GPT-Live gets its own prompt: it must hand over to its backend and never guess', async () => {
+    const svc = make();
+    svc.setSettings({ provider: 'live' });
+    await svc.start({ sdp: OFFER, project: null });
+    expect(calls[0].instructions).toMatch(/Never guess/);
+    expect(calls[0].instructions).toMatch(/Hand these to your backend/);
+    expect(calls[0].instructions).not.toMatch(/call chat_status/i);
   });
   it('refuses a missing offer, an oversize offer and an unknown project', async () => {
     const svc = make();
