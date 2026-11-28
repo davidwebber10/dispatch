@@ -719,7 +719,9 @@ export class SessionService {
    */
   async handoffTerminal(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number; config?: Record<string, unknown> } = {}): Promise<{ terminal: terminalsDb.Terminal; handoff: HandoffStats }> {
     const prep = await this.prepareHandoff(sourceTerminalId, targetType, opts);
-    const terminal = this.createTerminal(prep.sessionId, targetType as TerminalType, prep.label, undefined, prep.workingDir, undefined, { ...(opts.config ?? {}), ...prep.config });
+    // No label: the thread gets the normal title of a new thread. Its only handoff marker is the link
+    // back to the source (config.handoffFrom), as the owner asked (2026-11-28: "just show link back").
+    const terminal = this.createTerminal(prep.sessionId, targetType as TerminalType, undefined, undefined, prep.workingDir, undefined, { ...(opts.config ?? {}), ...prep.config });
     return { terminal, handoff: prep.stats };
   }
 
@@ -729,7 +731,7 @@ export class SessionService {
    * handoff takes the same model, account and harness checks as any new thread.
    */
   async prepareHandoff(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number } = {}): Promise<{
-    sessionId: string; workingDir: string; label: string; text: string; stats: HandoffStats;
+    sessionId: string; workingDir: string; text: string; stats: HandoffStats;
     /** The config keys the new thread must have: Pretty, the link to the source, and the replay (its system prompt). */
     config: { transport: 'structured'; handoffFrom: { terminalId: string; type: string; label: string }; handoffReplay: string };
   }> {
@@ -757,7 +759,6 @@ export class SessionService {
     return {
       sessionId: source.session_id,
       workingDir: dir,
-      label: `${source.label} (→ ${harnessName(targetType)})`,
       text: built.text,
       stats: { included: built.included, omitted: built.omitted, estTokens: built.estTokens },
       // The replay is the new thread's context, not a message: it starts no turn, and the thread

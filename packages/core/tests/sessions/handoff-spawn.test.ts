@@ -107,6 +107,18 @@ describe('a handoff thread waits for the first message', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  // Owner, 2026-11-28: "just show link back". No "(→ Codex)" or any other harness label: the thread
+  // gets the title any new thread of its harness gets, and auto-naming may rename it as usual.
+  it('keeps the normal title of a new thread: no handoff or harness label, no source name', async () => {
+    const { terminal } = await svc.handoffTerminal('srcA', 'codex');
+    const row = terminalsDb.getById(db, terminal.id)!;
+    // What a plain new Codex thread is called here: the project has one Codex thread (srcB) already.
+    expect(terminal.label).toBe('Codex #2');
+    expect(row.label_source).toBe('default');
+    expect(terminal.label).not.toMatch(/→|->|handoff|hand off|\(/i);
+    expect(terminal.label).not.toContain('Source claude-code');
+  });
+
   it('keeps the link to the source, and never gives a client the replay text', async () => {
     const { terminal } = await svc.handoffTerminal('srcA', 'codex');
     expect(terminal.config).toMatchObject({ handoffFrom: { terminalId: 'srcA', type: 'claude-code', label: 'Source claude-code' } });

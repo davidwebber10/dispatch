@@ -74,10 +74,11 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   router.post('/sessions/:id/terminals', keyRoute({ thread: createBodyRule('thread'), chat: createBodyRule('chat') }), requireOwnerProof, async (req, res) => {
     try {
       // A `skipPermissions` field in the body is ignored: it was stored and never read. Agents run with approvals off by design.
-      const { type, externalId, queued, task } = req.body;
-      let { config, label, workingDir } = req.body;
+      const { type, label, externalId, queued, task } = req.body;
+      let { config, workingDir } = req.body;
       // "Hand off to" through the New Thread dialog (2026-11-28): `handoffFrom` names the source thread.
-      // The new thread gets the source's folder, a linked label, Pretty, and the replay in its system
+      // The new thread gets the source's folder, the normal title of a new thread (the link to the
+      // source is its only handoff marker), Pretty, and the replay in its system
       // prompt (no message: it waits for the user's first one); the model, account and harness checks below are the ones of any new thread.
       let handoff: Awaited<ReturnType<typeof sessionService.prepareHandoff>> | null = null;
       if (req.body.handoffFrom !== undefined) {
@@ -95,7 +96,6 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
         const base = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
         config = { ...base, ...handoff.config };
         workingDir = handoff.workingDir;
-        label = typeof label === 'string' && label.trim() ? label : handoff.label;
       }
       // Company models (os/company-model.ts): which login a new Claude Code thread runs on. Without the
       // platform's modelAccess nothing changes; a company model it does not grant is refused.
