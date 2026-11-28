@@ -19,8 +19,8 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { hostCopy } from '../../lib/hostCopy';
 import { Button, IconButton } from '../ui';
 import { fontVar } from '../../lib/fontSize';
-import { CliInstall } from '../setup/CliInstall';
-import { CliAppSignIn } from '../setup/CliAppSignIn';
+import { CliInstall } from '../setup/LazyCliSetup';
+import { CliAppSignIn } from '../setup/LazyCliSetup';
 import { IN_APP_SIGN_IN } from '../../lib/harnesses';
 import { can } from '../../lib/profile';
 

@@ -15,7 +15,7 @@ import { signInKey, useSignInRecovered } from '../../../stores/signInRecovered';
 
 type Phase = 'idle' | 'signing-in' | 'cli-thread' | 'signed-in';
 
-import { CliAppSignIn } from '../../setup/CliAppSignIn';
+import { CliAppSignIn } from '../../setup/LazyCliSetup';
 /**
  * The Pretty card for a signed-out or expired login (system/auth_required), shown in place of the
  * raw error. "<Account> is signed out", then one primary action, Sign in, and a secondary one,
