@@ -203,7 +203,11 @@ export function MobileApp() {
           onPick: (tab) => setPluginSheet({ key: p.key, terminalId: tab.id, sessionId: tab.sessionId }),
         }))} />
       <PluginTabSheet tabKey={pluginSheet?.key ?? null} terminalId={pluginSheet?.terminalId ?? null} sessionId={pluginSheet?.sessionId ?? null} onClose={() => setPluginSheet(null)} />
-      <header style={{ position: 'relative', height: `calc(${PHONE_HEADER_H} + env(safe-area-inset-top))`, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', paddingTop: 'env(safe-area-inset-top)', background: 'var(--color-pane)' }}>
+      {/* Sticky, not relative (owner, 2026-11-28: "fix the gradient at the top"). iOS 26 lays a soft
+          dark scroll-edge band over the top of a web app and dims the header under it, unless a
+          fixed or sticky element with an opaque background touches the top edge: then WebKit draws a
+          hard edge in that element's color. The header stays in flow, so nothing moves. */}
+      <header data-testid="phone-app-header" style={{ position: 'sticky', top: 0, zIndex: 'var(--z-sticky)', height: `calc(${PHONE_HEADER_H} + env(safe-area-inset-top))`, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', paddingTop: 'env(safe-area-inset-top)', background: 'var(--color-pane)' }}>
         {level === 0 ? (
           <>
             <BrandSwitcher variant="header" />
