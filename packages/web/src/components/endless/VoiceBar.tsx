@@ -97,7 +97,7 @@ export function VoiceBar({ voice, mobile = false, turnBusy = false, onStopTurn }
         <Microphone size={mobile ? 21 : 18} />
         {/* Muted: a slash over the microphone. Phosphor's MicrophoneSlash would be one more icon in the
             entry chunk (the build puts every Phosphor icon there), and the first-paint budget has no room. */}
-        {voice.muted && <span aria-hidden="true" data-testid="voice-muted-slash" style={{ position: 'absolute', width: 2, height: mobile ? 26 : 22, borderRadius: 1, background: 'currentColor', boxShadow: '0 0 0 1.5px var(--color-hover)', transform: 'rotate(-45deg)' }} />}
+        {voice.muted && <span aria-hidden="true" data-testid="voice-muted-slash" style={{ position: 'absolute', width: 2, height: mobile ? 26 : 22, borderRadius: 'var(--radius-xs)', background: 'currentColor', boxShadow: '0 0 0 1.5px var(--color-hover)', transform: 'rotate(-45deg)' }} />}
       </button>
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: mobile ? 'column' : 'row', alignItems: mobile ? 'stretch' : 'center', gap: mobile ? 2 : 10 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flex: 'none', padding: mobile ? '0 2px' : '0 0 0 2px' }}>
