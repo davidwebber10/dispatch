@@ -40,7 +40,21 @@ let pendingQuestion = null;
 rl.on('line', (line) => {
   let msg; try { msg = JSON.parse(line); } catch { return; }
   if (msg.type === 'user') {
-    const text = msg.message?.content ?? '';
+    const raw = msg.message?.content ?? '';
+    // FAKE_CHAT_LINE=1: a Chat turn sends blocks (view, status, then `user: <message>`): the trigger is the message of the last text block.
+    const text = process.env.FAKE_CHAT_LINE && Array.isArray(raw)
+      ? String(raw.filter((b) => b?.type === 'text').at(-1)?.text ?? '').replace(/^\w+(?: \([^)]*\))?: /, '')
+      : raw;
+    if (typeof text === 'string' && text.startsWith('TRIGGER_TOOL:')) {
+      // Any tool asking permission: `TRIGGER_TOOL:<name> <JSON input>`. AskUserQuestion is a question (answered by a deny's message).
+      const body = text.slice('TRIGGER_TOOL:'.length);
+      const cut = body.indexOf(' ');
+      const name = cut < 0 ? body : body.slice(0, cut);
+      const input = cut < 0 ? {} : JSON.parse(body.slice(cut + 1));
+      if (name === 'AskUserQuestion') pendingQuestion = { request_id: 'req-tool', tool_use_id: 'tu-1' };
+      send({ type: 'control_request', request_id: 'req-tool', request: { subtype: 'can_use_tool', tool_name: name, input, tool_use_id: 'tu-1' } });
+      return;
+    }
     if (text === 'TRIGGER_PERMISSION') {
       // ask permission; wait for the control_response, then report it
       send({ type: 'control_request', request_id: 'req-1', request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'x.txt', content: 'hi' }, tool_use_id: 'tu-1' } });

@@ -213,6 +213,8 @@ interface CodexSession {
   ephemeral?: boolean;
   /** StructuredSpawnOpts.onlyMcpServers: the only servers whose tools the thread may have (fail closed). */
   onlyMcpServers?: readonly string[];
+  /** StructuredSpawnOpts.approvalsReviewer: requests go to Dispatch, never to Codex's own reviewer. */
+  reviewerUser?: boolean;
   /** toolUseId → the policy reason a governed thread's approval was declined with, until Codex's
    *  own completion of that item arrives (see declineWithReason / withDenyReason). */
   deniedReasons: Map<string, string>;
@@ -338,6 +340,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       threadConfig: opts.threadConfig,
       ephemeral: opts.ephemeral,
       onlyMcpServers: opts.onlyMcpServers,
+      reviewerUser: opts.approvalsReviewer === 'user',
       deniedReasons: new Map(),
       startGen: 0,
       ready: Promise.resolve(),
@@ -1502,7 +1505,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
  * 0.156.1: thread/start accepts `approvalsReviewer: 'user'` and echoes it back.
  */
 function governedReviewer(session: CodexSession): { approvalsReviewer?: 'user' } {
-  return session.toolPolicy ? { approvalsReviewer: 'user' } : {};
+  return session.toolPolicy || session.reviewerUser ? { approvalsReviewer: 'user' } : {};
 }
 
 /**
@@ -1514,7 +1517,7 @@ function governedReviewer(session: CodexSession): { approvalsReviewer?: 'user' }
 function approvalParams(session: CodexSession, policy: string, sandbox: string): Record<string, unknown> {
   // On a hosted box the box is the sandbox (hostedSandbox(), owner decision 2026-11-13): Codex's own
   // sandbox cannot start there, so asking for it would fail every shell call.
-  if (session.smart && !session.toolPolicy) return { approvalPolicy: 'on-request', sandbox: hostedSandbox() ?? 'workspace-write', approvalsReviewer: 'auto_review' };
+  if (session.smart && !session.toolPolicy && !session.reviewerUser) return { approvalPolicy: 'on-request', sandbox: hostedSandbox() ?? 'workspace-write', approvalsReviewer: 'auto_review' };
   return { approvalPolicy: session.approvalPolicy ?? policy, sandbox: session.sandbox ?? sandbox, ...governedReviewer(session) };
 }
 
