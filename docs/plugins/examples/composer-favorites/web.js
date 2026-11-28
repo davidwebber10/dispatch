@@ -1,12 +1,11 @@
-// Composer favorites: a row of your own buttons above every composer, edited on the plugin's page
-// in Settings → Plugins.
+// Composer favorites: a row of your own buttons above every composer, edited on the plugin's own
+// screen: Plugins → Composer favorites on a phone, the star in the desktop rail.
 // A button holds a message of any length and one of three actions: send it at once, add it to
 // what is typed, or replace what is typed. The row slides sideways when the buttons do not fit.
 // Shows a plugin changing an existing screen (the composer) through its actions row.
 //
-// The page is one list: drag a row by its handle to move it, tap a row to open it and change it.
-// Each change is saved at once. An app before Dispatch 4.16.0 has no plugin page (no
-// `d.plugin.openPage`): there the same list is a section of Settings, as in 0.2.0.
+// The screen is one list: drag a row by its handle to move it, tap a row to open it and change it.
+// Each change is saved at once. Nothing of this plugin is in Settings.
 // SDK version 2 (plugin.json says "sdk": 2): `d` is bound to this plugin, so no call names the plugin id.
 export default function activate(d) {
   const { h, hooks: { useState, useEffect, useRef, useDoc }, ui, icons, docs } = d;
@@ -53,16 +52,13 @@ export default function activate(d) {
     return typed ? ctx.insert(f.text) : ctx.set(f.text);
   };
 
-  const hasPage = !!(d.plugin && typeof d.plugin.openPage === 'function');
   // The list lives on the daemon; register again after a change so the composer shows the new buttons.
   const register = (favorites) => d.register({
     composerActions: favorites.filter(complete).map((f) => {
       const fav = { ...f, label: f.label.trim(), text: f.text.trim() };
       return { id: fav.id, label: fav.label, onClick: (ctx) => run(fav, ctx) };
     }),
-    ...(hasPage
-      ? { page: { icon: 'star', Component: Manage }, commands: [{ id: 'edit', label: 'Edit composer favorites', run: () => d.plugin.openPage() }] }
-      : { settings: [{ id: 'favorites', label: 'Composer favorites', blurb: 'The buttons above the composer', icon: 'star', Component: Manage }] }),
+    views: [{ id: 'favorites', label: 'Composer favorites', icon: 'star', Component: Screen }],
   });
 
   const HAIRLINE = '1px solid var(--color-border)';
@@ -125,7 +121,14 @@ export default function activate(d) {
         h('button', { type: 'button', style: { ...ui.styles.solidBtn(true), height: 34 }, onClick: onDone }, 'Done')));
   }
 
-  // The list: the plugin's page (or, on an older app, its Settings section).
+  // The plugin's screen: the list, with room around it, no wider than a page of text.
+  function Screen() {
+    return h('div', { 'data-testid': 'favorites-screen', style: { padding: '18px 16px 40px', maxWidth: 720, width: '100%', margin: '0 auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 14 } },
+      h('div', { style: { ...small, fontSize: '0.875rem', color: 'var(--color-text-secondary)' } }, 'Your own buttons above the composer: a tap sends a message, adds it or replaces what you typed.'),
+      h(Manage));
+  }
+
+  // The list.
   function Manage() {
     const [saved, setSaved] = useDoc('favorites', DEFAULTS);
     // The list as edited here. Typing changes it; a write to the daemon follows at the end of an edit.

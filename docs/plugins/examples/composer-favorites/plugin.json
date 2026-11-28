@@ -3,10 +3,10 @@
   "name": "Composer favorites",
   "version": "0.3.0",
   "sdk": 2,
-  "description": "Your own buttons above the composer: a tap sends a message, adds it or replaces what you typed.",
+  "description": "Your own buttons above the composer: a tap sends a message, adds it or replaces what you typed. Edit them under Plugins.",
   "web": "web.js",
   "contributes": {
     "composerActions": true,
-    "page": true
+    "views": [{ "id": "favorites", "label": "Composer favorites", "icon": "star" }]
   }
 }
