@@ -221,6 +221,55 @@ describe('analytics routes', () => {
     }
   });
 
+  // The Usage view: one payload for each refresh, with the filters and the surface rule of the other routes.
+  describe('GET /usage', () => {
+    const get = async (q = '') => (await api(d)).get(`/api/analytics/usage${q ? `?${q}` : ''}`);
+    beforeEach(() => {
+      // A second harness, on a terminal, with no usage; and a voice session with dollars.
+      usageDb.openTurn(d, { id: 'b', terminalId: 'term2', projectId: 'proj2', provider: 'codex', model: 'gpt-6-codex', role: 'agent', startedAt: '2026-08-10T11:00:00.000Z', transport: 'pty' });
+      usageDb.closeTurn(d, 'b', '2026-08-10T11:05:00.000Z', 'needs_help');
+      recordSurfaceTurn(d, { surface: 'voice', key: 'v1', terminalId: 'voice', provider: 'openai', model: 'gpt-realtime-2.1', endedAt: '2026-08-10T12:20:00.000Z', durationMs: 1_200_000,
+        tokens: { input: 3000, output: 2000, cacheRead: 0, cacheCreate: 0 }, reportedCostUsd: 0.42 });
+    });
+
+    it('returns the Usage payload of the thread turns', async () => {
+      const res = await get();
+      expect(res.status).toBe(200);
+      expect(Object.keys(res.body).sort()).toEqual(['costByModel', 'costByProject', 'coverage', 'fast', 'outcomes', 'toolCallsPerTurn', 'turnLength']);
+      expect(res.body.coverage).toEqual([
+        { provider: 'claude-code', transport: 'legacy', measured: 0, partial: 1, noUsage: 0 },
+        { provider: 'codex', transport: 'pty', measured: 0, partial: 0, noUsage: 1 },
+      ]);
+      expect(res.body.outcomes).toEqual({ finished: 1, asked: 1, error: 0, interrupted: 0 });
+      expect(res.body.turnLength).toEqual({ turns: 2, medianSeconds: 165, buckets: [1, 1, 0, 0, 0] });
+      expect(res.body.costByModel.map((row: { key: string }) => row.key)).toEqual(['claude-opus-5']);
+      expect(res.body.costByProject).toEqual([{ key: 'proj1', label: 'proj1', costUsd: expect.any(Number), noPrice: false }]);
+    });
+
+    it('applies the filters as bound values', async () => {
+      const turns = async (q: string) => Object.values((await get(q)).body.outcomes as Record<string, number>).reduce((n, x) => n + x, 0);
+      expect(await turns('provider=codex')).toBe(1);
+      expect(await turns('projectId=proj1')).toBe(1);
+      expect(await turns('from=2026-08-10T10:30:00.000Z')).toBe(1);
+      expect(await turns('to=2026-08-10T10:30:00.000Z')).toBe(1);
+      expect(await turns('from=2026-08-11T00:00:00.000Z')).toBe(0);
+      expect(await turns("provider=x'%20OR%20'1'='1")).toBe(0);
+    });
+
+    it('follows the surface rule: no surface is threads, `all` is every surface, and a value that is not known is refused', async () => {
+      expect((await get()).body.costByModel.some((row: { key: string }) => row.key === 'gpt-realtime-2.1')).toBe(false);
+      const all = (await get('surface=all')).body;
+      expect(all.costByModel.find((row: { key: string }) => row.key === 'gpt-realtime-2.1')).toEqual({ key: 'gpt-realtime-2.1', label: 'gpt-realtime-2.1', costUsd: 0.42, noPrice: false });
+      expect(all.outcomes.finished).toBe(2);
+      expect((await get('surface=voice')).body.turnLength).toEqual({ turns: 1, medianSeconds: 1200, buckets: [0, 0, 1, 0, 0] });
+      for (const surface of ['bogus', 'ALL', "x'%20OR%20'1'='1"]) {
+        const res = await get(`surface=${surface}`);
+        expect(res.status, surface).toBe(400);
+        expect(res.body.error, surface).toMatch(/^unknown surface/);
+      }
+    });
+  });
+
   it('GET /records returns all-time facts', async () => {
     const res = await (await api(d)).get('/api/analytics/records');
     expect(res.status).toBe(200);

@@ -6,6 +6,7 @@ import { summary, series, top, records, ALL_SURFACES } from '../analytics/querie
 import { SURFACES } from '../db/usage.js';
 import { controlPlaneAnalytics } from '../analytics/control-plane.js';
 import { overview } from '../analytics/overview.js';
+import { usageView } from '../analytics/usage-view.js';
 import { resumeRepairStatus } from '../analytics/repair-resume.js';
 import type { Metric, GroupBy, Dimension } from '../analytics/queries.js';
 
@@ -109,6 +110,15 @@ export function createAnalyticsRouter(db: Database.Database): Router {
   router.get('/overview', readAnalytics, (req, res) => {
     const { surface: _surface, ...filters } = range(req.query);
     res.json(overview(db, filters));
+  });
+
+  // The Usage view (spec 2026-11-28-analytics-redesign-design.md, section 3): one payload per
+  // refresh, for what summary, series and top do not give (analytics/usage-view.ts states the rule
+  // of each figure). The filters and the surface rule of those routes; every value is a bound parameter.
+  router.get('/usage', readAnalytics, (req, res) => {
+    const badSurface = surfaceError(req.query);
+    if (badSurface) { res.status(400).json({ error: badSurface }); return; }
+    res.json(usageView(db, range(req.query)));
   });
 
   // When measurement began — the honest floor under every chart. The old

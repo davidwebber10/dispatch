@@ -441,6 +441,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/analytics/top': analytics,
   'GET /api/analytics/records': analytics,
   'GET /api/analytics/control-plane': analytics,
+  'GET /api/analytics/overview': analytics,
+  'GET /api/analytics/usage': analytics,
   'GET /api/analytics/tracking': analytics,
 
   // ── Chat ("Endless"): its turns run a harness with every tool allowed, so it stays off ──────────
