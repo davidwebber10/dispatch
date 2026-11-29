@@ -32,6 +32,8 @@ export interface JournalStatements {
   setKey: Database.Statement;
   setNative: Database.Statement;
   lastSeq: Database.Statement;
+  turnRow: Database.Statement;
+  oldestAt: Database.Statement;
   firstSeqAbove: Database.Statement;
   floor: Database.Statement;
   newest: Database.Statement;
@@ -82,6 +84,8 @@ export function prepareJournal(db: Database.Database): JournalStatements {
     setKey: db.prepare('UPDATE thread_journal SET idem_key = ? WHERE terminal_id = ? AND seq = ? AND idem_key IS NULL'),
     setNative: db.prepare('UPDATE thread_journal SET native_id = ?, payload = ?, bytes = ? WHERE terminal_id = ? AND seq = ? AND native_id IS NULL'),
     lastSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM thread_journal WHERE terminal_id = ?'),
+    turnRow: db.prepare("SELECT 1 AS n FROM thread_journal WHERE terminal_id = ? AND kind IN ('assistant', 'result') LIMIT 1"),
+    oldestAt: db.prepare('SELECT MIN(at) AS at FROM thread_journal'),
     firstSeqAbove: db.prepare('SELECT COALESCE(MIN(seq), 0) AS seq FROM thread_journal WHERE terminal_id = ? AND seq > ?'),
     floor: db.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq FROM thread_journal WHERE terminal_id = ? AND native_id >= '${GAP_PREFIX}' AND native_id < '${GAP_END}'`),
     newest: db.prepare('SELECT * FROM thread_journal WHERE terminal_id = ? AND seq > ? ORDER BY seq DESC LIMIT ?'),

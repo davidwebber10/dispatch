@@ -229,6 +229,11 @@ export interface StructuredSpawnOpts {
    * coordinator offers to start a fresh thread with its persona instead of failing.
    */
   coordinator?: boolean;
+  /**
+   * No turn of the thread is on record. Only the Codex manager reads it: Codex writes no rollout until a
+   * thread's first turn, so a resume that finds none lost nothing, and the thread starts fresh silently.
+   */
+  neverRan?: boolean;
   model?: string;
   /** Codex only: the effort the owner picked earlier (config.effort), sent with each turn. Claude carries it in argv. */
   effort?: string;

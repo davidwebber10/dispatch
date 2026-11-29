@@ -5,6 +5,7 @@ import * as messageSourceDb from '../db/message-source.js';
 import { getProvider } from '../providers/registry.js';
 import { findNewestUnresolvedUserUuid } from './cc-sessions.js';
 import { resolveTranscriptPath } from './transcript-path.js';
+import { boxLog } from '../os/box-log.js';
 import type { ThreadConfigStore } from './thread-config.js';
 import type { SessionWiring } from './session-wiring.js';
 
@@ -154,9 +155,14 @@ export class HarnessRegistry {
         const t = terminalsDb.getById(this.db, terminalId);
         if (!t || t.type !== type || !sessionId || t.external_id === sessionId) return;
         // A fresh thread that takes the place of a lost one (a Codex resume found no rollout): the
-        // stored id is the lost one, so the new id replaces it and the next restart resumes it.
+        // stored id is the lost one, so the new id replaces it and the next restart resumes it. The
+        // lost id is kept in config first, as the Claude path does (forgetLostConversations).
         if (t.external_id && detail?.replaces === t.external_id) {
+          const lostId = t.external_id;
+          this.configStore.patch(terminalId, { lostConversation: { externalId: lostId, at: new Date().toISOString() } });
           terminalsDb.updateExternalId(this.db, terminalId, sessionId);
+          console.warn(`[structured] thread ${terminalId}: conversation ${lostId} is gone; ${sessionId} takes its place`);
+          boxLog('thread.conversation_lost', { thread: terminalId, harness: t.type, session: lostId, replacedBy: sessionId, when: 'resume' }, 'warn');
           return;
         }
         if (t.external_id) {

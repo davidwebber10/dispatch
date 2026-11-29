@@ -62,6 +62,15 @@ describe('the Codex manager on a hosted box', () => {
     return until(() => m.getEvents('t1').some((e: any) => e.type === 'system' && e.subtype === 'init'), 'init');
   };
 
+  it('a resume that finds no rollout is not a tier refusal: one thread/resume, no thread.fast.refused', async () => {
+    let failed = false;
+    m.on('failed', (id: string) => { if (id === 't1') failed = true; });
+    m.spawn('t1', { command: process.execPath, args: [fake], workDir: process.cwd(), model: 'gpt-6.1-sol', resumeId: 'gone', env: { CODEX_FAKE_LOG: logPath, CODEX_FAKE_RESUME_NO_ROLLOUT: '1' } });
+    await until(() => failed, 'failed');
+    expect(logged('thread/resume')).toHaveLength(1);
+    expect(lines.some((l) => l.event === 'thread.fast.refused')).toBe(false);
+  });
+
   it('thread/start carries serviceTier priority, and the box log names the tier the app-server REPORTS', async () => {
     await start();
     expect(logged('thread/start')[0].params).toMatchObject({ model: 'gpt-6.1-sol', serviceTier: 'priority' });

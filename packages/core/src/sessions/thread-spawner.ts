@@ -707,6 +707,7 @@ export class ThreadSpawner {
       // ignores these); shared on the interface so this one call drives either manager.
       resumeId: resumeSessionId,
       ...(codexCoordinator ? { coordinator: true } : {}),
+      ...(terminal.type === 'codex' && resumeSessionId && this.codexNeverRan(terminal) ? { neverRan: true } : {}),
       model: resolvedModel,
       effort: terminal.type === 'codex' ? this.codexEffortFor(config, resolvedModel) : undefined,
       // Named on a system/auth_required event, so the chat can say WHICH login is signed out.
@@ -767,6 +768,15 @@ export class ThreadSpawner {
     if (sk) this.wiring.threadKeys?.bindStructured(terminal.id, sk.handle);
     terminalsDb.updatePid(this.db, terminal.id, pid);
     if (lostNotice) manager.postEvent?.(terminal.id, { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: lostNotice });
+  }
+
+  /**
+   * The journal shows this Codex thread never ran a turn. Codex writes no rollout until the first turn,
+   * so its resume answers "no rollout found" with nothing lost (CodexSession.neverRan). False when unsure.
+   */
+  private codexNeverRan(terminal: terminalsDb.TerminalRow): boolean {
+    try { return (this.journal ??= new MessageJournal(this.db)).neverRanTurn(terminal.id, terminal.created_at); }
+    catch { return false; }
   }
 
   /** Text of the messages being sent again to a new conversation (so the recap leaves them out). */

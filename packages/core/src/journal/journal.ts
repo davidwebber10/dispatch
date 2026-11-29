@@ -260,6 +260,17 @@ export class MessageJournal {
     return (this.q.lastSeq.get(terminalId) as { seq: number }).seq;
   }
 
+  /**
+   * True when the journal shows this thread never ran a turn: it has no assistant or result row, and
+   * the journal was already recording when the thread was made (`createdAt`, ISO). False when unsure:
+   * a thread older than the journal may have run turns that were never recorded.
+   */
+  neverRanTurn(terminalId: string, createdAt: string): boolean {
+    if (this.q.turnRow.get(terminalId)) return false;
+    const since = (this.q.oldestAt.get() as { at: string | null }).at;
+    return !!since && since <= createdAt;
+  }
+
   /** Remove every row of the thread (the thread was deleted). The trigger of the migration does the same. */
   removeThread(terminalId: string): void {
     this.q.deleteThread.run(terminalId);
