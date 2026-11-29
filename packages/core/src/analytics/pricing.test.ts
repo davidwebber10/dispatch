@@ -11,7 +11,7 @@ describe('pricing', () => {
   });
 
   it('adds every token class', () => {
-    const v = notionalValueUsd({ model: 'claude-sonnet-5', input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheCreate: 1_000_000 })!;
+    const v = notionalValueUsd({ model: 'claude-sonnet-4-6', input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheCreate: 1_000_000 })!;
     expect(v).toBeCloseTo(3 + 15 + 0.3 + 3.75, 5);
   });
 
@@ -187,8 +187,46 @@ describe('the verified prices of the current models', () => {
     expect(priceFor('claude-opus-5')).toEqual({ input: 5, output: 25, cacheRead: 0.5, cacheCreate: 6.25 });
     expect(priceFor('claude-opus-5[1m]')).toEqual(priceFor('claude-opus-5'));
     expect(priceFor('claude-fable-5')).toEqual({ input: 10, output: 50, cacheRead: 1, cacheCreate: 12.5 });
-    expect(priceFor('claude-fable-5-1')).toEqual(priceFor('claude-fable-5'));
-    expect(priceFor('claude-sonnet-5')).toEqual({ input: 3, output: 15, cacheRead: 0.30000000000000004, cacheCreate: 3.75 });
+    expect(priceFor('claude-mythos-5')).toEqual(priceFor('claude-fable-5'));
+    expect(priceFor('claude-sonnet-4-6')).toEqual({ input: 3, output: 15, cacheRead: 0.30000000000000004, cacheCreate: 3.75 });
+    expect(priceFor('claude-sonnet-4-6[1m]')).toEqual(priceFor('claude-sonnet-4-6'));
+  });
+
+  describe('claude-sonnet-5 and claude-fable-5-1 (owner decision AN-13: correct in Analytics only)', () => {
+    // Source: https://platform.claude.com/docs/en/about-claude/pricing (read 2026-11-28).
+    const SONNET_5 = { input: 2, output: 10, cacheRead: 0.2, cacheCreate: 2.5, cacheCreate1h: 4 };
+    const FABLE_5_1 = { input: 10, output: 50, cacheRead: 0.25, cacheCreate: 12.5, cacheCreate1h: 20 };
+    const OLD_SONNET = { input: 3, output: 15, cacheRead: 0.30000000000000004, cacheCreate: 3.75 };
+    const OLD_FABLE = { input: 10, output: 50, cacheRead: 1, cacheCreate: 12.5 };
+
+    it('claude-sonnet-5 is $2 input and $10 output, with a $0.20 cache read', () => {
+      expect(priceFor('claude-sonnet-5')).toEqual(SONNET_5);
+      expect(priceFor('claude-sonnet-5[1m]')).toEqual(SONNET_5);
+      expect(priceFor('claude-sonnet-5-20260601')).toEqual(SONNET_5); // a dated id
+      expect(notionalValueUsd({ model: 'claude-sonnet-5', input: 1e6, output: 1e6, cacheRead: 1e6, cacheCreate: 1e6 })).toBeCloseTo(2 + 10 + 0.2 + 2.5, 9);
+    });
+
+    it('claude-fable-5-1 reads the cache at $0.25, not at $1.00', () => {
+      expect(priceFor('claude-fable-5-1')).toEqual(FABLE_5_1);
+      expect(priceFor('claude-fable-5-1[1m]')).toEqual(FABLE_5_1);
+      expect(notionalValueUsd({ model: 'claude-fable-5-1', input: 0, output: 0, cacheRead: 1e6, cacheCreate: 0 })).toBeCloseTo(0.25, 9);
+    });
+
+    it('does not change the rows beside them', () => {
+      expect(priceFor('claude-sonnet-5-5')).toEqual({ input: 2, output: 10, cacheRead: 0.1, cacheCreate: 2.5, cacheCreate1h: 4 });
+      expect(priceFor('claude-sonnet-4-6')).toEqual(OLD_SONNET);
+      expect(priceFor('claude-fable-5')).toEqual(OLD_FABLE);
+      expect(priceFor('claude-fable-5-2')).toEqual({ input: 8, output: 40, cacheRead: 0.2, cacheCreate: 10, cacheCreate1h: 16 });
+      expect(priceFor('claude-mythos-5-1')).toEqual(OLD_FABLE);
+    });
+
+    it('keeps the old weight for plugin budgets', () => {
+      expect(budgetPriceFor('claude-sonnet-5')).toEqual(OLD_SONNET);
+      expect(budgetPriceFor('claude-sonnet-5[1m]')).toEqual(OLD_SONNET);
+      expect(budgetPriceFor('claude-fable-5-1')).toEqual(OLD_FABLE);
+      expect(budgetValueUsd({ model: 'claude-fable-5-1', input: 0, output: 0, cacheRead: 1e6, cacheCreate: 0 })).toBeCloseTo(1, 9);
+      expect(budgetValueUsd({ model: 'claude-sonnet-5', input: 1e6, output: 1e6, cacheRead: 0, cacheCreate: 0 })).toBeCloseTo(18, 9);
+    });
   });
 
   describe('claude-haiku-5-5 (owner decision AN-11: correct in Analytics only)', () => {

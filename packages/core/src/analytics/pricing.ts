@@ -89,6 +89,22 @@ const OPUS_5_5: ModelPrice = { input: 4, output: 20, cacheRead: 0.2, cacheCreate
 const FABLE_5_2: ModelPrice = { input: 8, output: 40, cacheRead: 0.2, cacheCreate: 10, cacheCreate1h: 16 };
 const SONNET_5_5: ModelPrice = { input: 2, output: 10, cacheRead: 0.1, cacheCreate: 2.5, cacheCreate1h: 4 };
 /**
+ * claude-sonnet-5 and claude-fable-5-1 (owner decision AN-13, 2026-11-29: correct in Analytics only).
+ *
+ * Source: Anthropic's pricing page, https://platform.claude.com/docs/en/about-claude/pricing
+ * (read 2026-11-28).
+ *   - "Claude Sonnet 5": $2 base input, $2.50 and $4 cache writes, $0.20 cache hits, $10 output.
+ *     The page says the $2/$10 launch price is now the standard price. This row had the
+ *     claude-sonnet-4-6 rates ($3/$15).
+ *   - "Claude Fable 5.1": $10 input, $12.50 and $20 cache writes, $50 output, and cache hits at
+ *     0.025x the input price: $0.25. This id fell to the `claude-fable-5` prefix, whose cache hit
+ *     is $1.00 (correct for Claude Fable 5, four times too high for 5.1). Cache reads are most of
+ *     the tokens of a thread, so this was most of the error of an estimate.
+ * Not verified against CLI dollars: no real `model_usage_since_last_result` row names these models.
+ */
+const SONNET_5: ModelPrice = { input: 2, output: 10, cacheRead: 0.2, cacheCreate: 2.5, cacheCreate1h: 4 };
+const FABLE_5_1: ModelPrice = { input: 10, output: 50, cacheRead: 0.25, cacheCreate: 12.5, cacheCreate1h: 20 };
+/**
  * claude-haiku-5-5 (owner decision AN-11, 2026-11-28).
  *
  * Until now this id fell to the `claude-haiku-5` prefix and carried the rates of claude-haiku-4-5
@@ -124,13 +140,14 @@ const PREFIXES: ReadonlyArray<readonly [string, ModelPrice]> = [
   ['claude-fable-5-2', FABLE_5_2],
   ['claude-opus-5-5', OPUS_5_5],
   ['claude-sonnet-5-5', SONNET_5_5],
+  ['claude-fable-5-1', FABLE_5_1],
   ['claude-fable-5', FABLE],
   ['claude-mythos-5', FABLE],
   ['claude-opus-5', OPUS],
   ['claude-opus-4-8', OPUS],
   ['claude-opus-4-7', OPUS],
   ['claude-opus-4-6', OPUS],
-  ['claude-sonnet-5', SONNET],
+  ['claude-sonnet-5', SONNET_5],
   ['claude-sonnet-4-6', SONNET],
   ['claude-haiku-5-5', HAIKU_5_5],
   ['claude-haiku-5', HAIKU],
@@ -164,7 +181,7 @@ const EXACT: ReadonlyMap<string, ModelPrice> = new Map([
   ['claude-opus-5[1m]', OPUS],
   ['claude-opus-4-8[1m]', OPUS],
   ['claude-opus-4-7[1m]', OPUS],
-  ['claude-sonnet-5[1m]', SONNET],
+  ['claude-sonnet-5[1m]', SONNET_5],
   ['claude-sonnet-4-6[1m]', SONNET],
 ]);
 
@@ -279,7 +296,9 @@ export function voiceCostUsd(s: { model: string; usage: VoiceUsageFigures; trans
  */
 export function budgetPriceFor(model: string): ModelPrice | null {
   const p = priceFor(model);
-  return p === HAIKU_5_5 ? HAIKU : p;
+  // Each row that Analytics corrected keeps the weight it had before (AN-11: claude-haiku-5-5;
+  // AN-13: claude-sonnet-5 and claude-fable-5-1).
+  return p === HAIKU_5_5 ? HAIKU : p === SONNET_5 ? SONNET : p === FABLE_5_1 ? FABLE : p;
 }
 
 /** `notionalValueUsd` at the budget price: what a plugin call counts toward a plugin budget. */
