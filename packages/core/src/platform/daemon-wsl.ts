@@ -47,6 +47,22 @@ export const defaultWslDaemonDeps: WslDaemonDeps = {
   env: process.env,
 };
 
+/**
+ * Variables a restart does not take from the shell that ran it. The logon task starts the daemon
+ * with `wsl.exe --exec`, which reads no rc file, so these are unset after a reboot. A restart from
+ * an interactive shell used to carry them in, and every self-update restart since kept them: the
+ * daemon then ran Codex against a different folder than the one its threads were made in, and
+ * their resumes failed with "no rollout found". Dropping them makes a restart start the daemon as
+ * the logon task does. A value recorded in daemon.json still applies.
+ */
+export const SHELL_ONLY_ENV = ['CODEX_HOME', 'CODEX_SQLITE_HOME'] as const;
+
+function restartEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const k of SHELL_ONLY_ENV) delete out[k];
+  return out;
+}
+
 export function createWslDaemon(d: WslDaemonDeps): DaemonController {
   const pidFile = () => path.join(d.dataDir(), 'daemon.pid');
   const optsFile = () => path.join(d.dataDir(), 'daemon.json');
@@ -161,7 +177,7 @@ export function createWslDaemon(d: WslDaemonDeps): DaemonController {
       // it's unsafe to signal a pid we can't identify. We still proceed to spawn the new
       // instance; the persisted install options (env/port) always win via the PORT override.
       const opts = JSON.parse(d.readFile(optsFile())) as DaemonInstallOptions;
-      d.spawnDetached(opts.nodePath, [opts.entry], { env: { ...d.env, ...opts.env, PORT: String(opts.port) }, logDir: opts.logDir });
+      d.spawnDetached(opts.nodePath, [opts.entry], { env: { ...restartEnv(d.env), ...opts.env, PORT: String(opts.port) }, logDir: opts.logDir });
     },
     installedNode() {
       try { return (JSON.parse(d.readFile(optsFile())) as DaemonInstallOptions).nodePath || null; } catch { return null; }
