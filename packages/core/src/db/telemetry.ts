@@ -78,13 +78,19 @@ const keys = ['input', 'output', 'cacheRead', 'cacheCreate'] as const;
 /** Facts are authoritative. Turn totals are a transactionally maintained compatibility projection. */
 export function recordMeasurement(db: Database.Database, turnId: string | null, context: {
   terminalId: string; provider: string; sessionId: string; now: string;
+  /**
+   * Allow a fact on a CLOSED turn. Only for a measurement that the provider wrote after the
+   * turn end and that belongs to that turn (the PTY late sweep, analytics/pty-capture.ts).
+   * The dedupe is the same, and the turn projection is refreshed.
+   */
+  late?: boolean;
 }, measurement: Measurement): boolean {
   return db.transaction(() => {
     if (keys.some((key) => !valid(measurement[key]))) throw new Error('Invalid token measurement');
     if (measurement.reportedCostUsd != null && !valid(measurement.reportedCostUsd)) throw new Error('Invalid reported cost');
     if (turnId) {
       const turn = db.prepare('SELECT ended_at FROM usage_turns WHERE id=?').get(turnId) as { ended_at: string | null } | undefined;
-      if (!turn || turn.ended_at !== null) return false;
+      if (!turn || (turn.ended_at !== null && !context.late)) return false;
     }
     let m = { ...measurement };
     const session = m.sessionId || context.sessionId;
@@ -117,7 +123,7 @@ export function recordMeasurement(db: Database.Database, turnId: string | null, 
     }
     if (!turnId) return false;
     const turn = db.prepare('SELECT ended_at FROM usage_turns WHERE id=?').get(turnId) as { ended_at: string | null } | undefined;
-    if (!turn || turn.ended_at !== null) return false;
+    if (!turn || (turn.ended_at !== null && !context.late)) return false;
     const eventId = m.eventId || randomUUID();
     const kind = m.kind ?? 'usage';
     const prior = db.prepare(`SELECT id, turn_id FROM usage_facts WHERE terminal_id=? AND provider=? AND external_session_id=? AND event_id=? AND kind=?`)

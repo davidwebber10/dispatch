@@ -23,6 +23,16 @@ describe('durable telemetry ledger', () => {
     recordMeasurement(db, 'turn', ctx, m({ output: 5 })); recordMeasurement(db, 'turn', ctx, m({ output: 3 }));
     expect(db.prepare('SELECT input_tokens,output_tokens FROM usage_turns').get()).toEqual({ input_tokens: 10, output_tokens: 5 });
   });
+  it('refuses a closed turn, except for an explicit late fact, which also refreshes the turn', () => {
+    closeTurn(db, 'turn', at, 'idle');
+    expect(recordMeasurement(db, 'turn', ctx, m())).toBe(false);
+    expect(db.prepare('SELECT coverage, messages FROM usage_turns').get()).toEqual({ coverage: 'missing', messages: 0 });
+    expect(recordMeasurement(db, 'turn', { ...ctx, late: true }, m())).toBe(true);
+    expect(recordMeasurement(db, 'turn', { ...ctx, late: true }, m())).toBe(true); // a replay merges, it does not add
+    expect(db.prepare('SELECT coverage, messages, input_tokens, ended_at FROM usage_turns').get())
+      .toEqual({ coverage: 'reported', messages: 1, input_tokens: 10, ended_at: at });
+    expect(recordMeasurement(db, 'no-such-turn', { ...ctx, late: true }, m({ eventId: 'other' }))).toBe(false);
+  });
   it('rejects a replay belonging to a previous turn', () => {
     recordMeasurement(db, 'turn', ctx, m()); closeTurn(db, 'turn', at, 'idle'); open('next');
     expect(recordMeasurement(db, 'next', ctx, m())).toBe(false);

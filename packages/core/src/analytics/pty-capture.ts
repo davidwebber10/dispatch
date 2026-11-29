@@ -10,7 +10,7 @@ import { readClaudeTail } from './pty-claude.js';
 import { locateCodexTranscript } from './codex-locate.js';
 import { readCodexTail } from './codex-frames.js';
 import { resolveTranscriptPath } from '../sessions/transcript-path.js';
-import type { TurnBoundaryListener } from '../status/service.js';
+import type { TurnBoundary, TurnBoundaryListener } from '../status/service.js';
 import { AGENT_TYPES, isAgentType } from '../providers/agent-types.js';
 import { getProvider } from '../providers/registry.js';
 
@@ -19,14 +19,22 @@ export interface PtyCaptureDeps {
   isStructured: (terminalId: string) => boolean;
   now?: () => string;
   onTurnClosed?: () => void;
+  /**
+   * Runs the ONE late sweep that follows a turn end. The default is one unref'd timer of
+   * LATE_SWEEP_MS; a test injects a manual one. There is no periodic timer.
+   */
+  defer?: (fn: () => void) => void;
 }
+/** Claude writes the last assistant line of a turn after the Stop hook; this is the wait before the late sweep. */
+export const LATE_SWEEP_MS = 3000;
 export const PTY_CAPTURE_STRATEGY = Object.fromEntries(AGENT_TYPES.map((type) => [type, getProvider(type).telemetry.ptyCapture]));
 
 /** Explicit turn boundaries, independent of display status and permission pauses. */
 export function attachPtyCapture(deps: PtyCaptureDeps): TurnBoundaryListener {
   const { db } = deps;
   const now = deps.now ?? (() => new Date().toISOString());
-  return ({ terminalId, phase, threadStatus, nativeTurnId }) => {
+  const defer = deps.defer ?? ((fn: () => void) => { setTimeout(fn, LATE_SWEEP_MS).unref?.(); });
+  const boundary = ({ terminalId, phase, threadStatus, nativeTurnId }: Omit<TurnBoundary, 'phase' | 'sessionId'> & { phase: TurnBoundary['phase'] | 'late' }): void => {
     if (deps.isStructured(terminalId)) { ptyDb.deleteState(db, terminalId); return; }
     const terminal = terminalsDb.getById(db, terminalId);
     if (!terminal || !isAgentType(terminal.type)) return;
@@ -48,11 +56,44 @@ export function attachPtyCapture(deps: PtyCaptureDeps): TurnBoundaryListener {
         last_total_input: totals?.input ?? 0, last_total_output: totals?.output ?? 0,
         last_total_cached: totals?.cached ?? 0, updated_at: at });
     };
-    if (phase === 'baseline') { if (!open) seed(); return; }
+    /*
+     * The late sweep. Claude writes the final assistant line of a turn AFTER the Stop hook, so
+     * the settle read misses it. A seed at the next turn start then moved the cursor past that
+     * line and it was lost (165 of 168 lost messages in real data; 46 short turns lost all).
+     * Read from the stored cursor and book the lines on the most recent closed turn: that is
+     * the turn they belong to, because no turn is open. The fact and the cursor move in one
+     * transaction (db/usage-pty.ts), and the event id is the message id, so a line can never
+     * count twice. Returns false when the stored cursor does not apply; the caller then seeds.
+     */
+    const lateSweep = (): { booked: boolean } | false => {
+      if (strategy !== 'claude-transcript' || !file) return false;
+      const prior = ptyDb.getState(db, terminalId);
+      if (!prior || prior.transcript_path !== file) return false; // first sighting, or the transcript moved
+      const tail = readClaudeTail(file, prior.byte_offset);
+      if (!tail || tail.nextOffset < prior.byte_offset) return false; // unreadable, or rewritten: never book it
+      const turn = db.prepare(`SELECT id, transport, telemetry_version FROM usage_turns
+        WHERE terminal_id=? AND ended_at IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1`)
+        .get(terminalId) as { id: string; transport: string; telemetry_version: number } | undefined;
+      let booked = false;
+      if (turn && turn.telemetry_version === 1 && turn.transport === 'pty') {
+        const context = { terminalId, provider: terminal.type, sessionId, now: at, late: true };
+        for (const measurement of tail.measurements) booked = recordMeasurement(db, turn.id, context, measurement) || booked;
+      }
+      if (tail.nextOffset !== prior.byte_offset) ptyDb.putState(db, { ...prior, byte_offset: tail.nextOffset, updated_at: at });
+      return { booked };
+    };
+    if (phase === 'late') {
+      // A new turn is open: its start made the sweep, and the tail now belongs to that turn.
+      if (open) return;
+      const swept = db.transaction(() => lateSweep())();
+      if (swept && swept.booked) deps.onTurnClosed?.();
+      return;
+    }
+    if (phase === 'baseline') { if (!open) db.transaction(() => { if (!lateSweep()) seed(); })(); return; }
     if (phase === 'start') {
       if (open) return; // duplicate prompt/busy, or answering an in-turn permission
       db.transaction(() => {
-        seed();
+        if (!lateSweep()) seed();
         usageDb.openTurn(db, { id: randomUUID(), terminalId, projectId: terminal.session_id,
           provider: terminal.type, model: cfg.model ?? '', role: cfg.role ?? '', startedAt: at,
           transport: 'pty', sessionId, coverage: strategy ? 'missing' : 'unsupported' });
@@ -92,5 +133,10 @@ export function attachPtyCapture(deps: PtyCaptureDeps): TurnBoundaryListener {
       db.prepare('UPDATE usage_turns SET native_turn_id=? WHERE id=?').run(nativeTurnId ?? null, open.id);
     })();
     deps.onTurnClosed?.();
+    if (strategy === 'claude-transcript') defer(() => {
+      try { if (db.open) boundary({ terminalId, phase: 'late', threadStatus }); }
+      catch (err) { console.warn('Late usage sweep failed:', err instanceof Error ? err.message : String(err)); }
+    });
   };
+  return boundary;
 }
