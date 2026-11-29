@@ -7,9 +7,9 @@ import { controlPlaneAnalytics } from '../analytics/control-plane.js';
 import { resumeRepairStatus } from '../analytics/repair-resume.js';
 import type { Metric, GroupBy, Dimension } from '../analytics/queries.js';
 
-const METRICS: ReadonlySet<string> = new Set(['tokens', 'outputTokens', 'turns', 'duration']);
-const GROUPS: ReadonlySet<string> = new Set(['model', 'provider', 'project', 'outcome', 'none']);
-const DIMENSIONS: ReadonlySet<string> = new Set(['project', 'thread', 'model']);
+const METRICS: ReadonlySet<string> = new Set(['tokens', 'outputTokens', 'turns', 'duration', 'cost', 'workSeconds', 'toolCalls']);
+const GROUPS: ReadonlySet<string> = new Set(['model', 'provider', 'project', 'outcome', 'surface', 'none']);
+const DIMENSIONS: ReadonlySet<string> = new Set(['project', 'thread', 'model', 'tool', 'surface']);
 
 export const TRACKING_KEY = 'analytics_tracking_started_at';
 
@@ -47,6 +47,9 @@ export function createAnalyticsRouter(db: Database.Database): Router {
     // parameter (see where() in analytics/queries.ts), so there is nothing for
     // an allow-list to protect against.
     provider: typeof q.provider === 'string' ? q.provider : undefined,
+    // The surface of the turns (thread, scheduled, chat, voice, assist). Like the provider it is
+    // only a bound parameter: an unknown value matches nothing.
+    surface: typeof q.surface === 'string' && q.surface ? q.surface : undefined,
   });
 
   router.get('/summary', readAnalytics, (req, res) => {
@@ -74,7 +77,9 @@ export function createAnalyticsRouter(db: Database.Database): Router {
   // The Control Plane view (spec 2026-09-29-control-plane-analytics-design.md): one payload per
   // refresh. The same filters as the Usage routes; every value is a bound parameter.
   router.get('/control-plane', readAnalytics, (req, res) => {
-    res.json(controlPlaneAnalytics(db, range(req.query)));
+    // The Control Plane view reads coordinator and agent turns only: it takes no surface filter.
+    const { surface: _surface, ...cpRange } = range(req.query);
+    res.json(controlPlaneAnalytics(db, cpRange));
   });
 
   // When measurement began — the honest floor under every chart. The old

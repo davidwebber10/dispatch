@@ -2,11 +2,19 @@ import type Database from 'better-sqlite3';
 import { notionalValueUsd } from './pricing.js';
 import { THREAD_SURFACES_SQL } from '../db/usage.js';
 
-export type Metric = 'tokens' | 'outputTokens' | 'turns' | 'duration';
-export type GroupBy = 'model' | 'provider' | 'project' | 'outcome' | 'none';
-export type Dimension = 'project' | 'thread' | 'model';
+/**
+ * `cost`: the blended dollars (the rule of `Summary.costUsd`). `workSeconds`: the sum of the turn
+ * durations, each one capped at 6 hours. `toolCalls`: the number of tool calls.
+ */
+export type Metric = 'tokens' | 'outputTokens' | 'turns' | 'duration' | 'cost' | 'workSeconds' | 'toolCalls';
+export type GroupBy = 'model' | 'provider' | 'project' | 'outcome' | 'surface' | 'none';
+/** `tool`: the number of tool calls by tool name. `surface`: the tokens by surface. */
+export type Dimension = 'project' | 'thread' | 'model' | 'tool' | 'surface';
 
-export interface Range { from?: string; to?: string; projectId?: string; provider?: string; terminalId?: string }
+/** `surface`: one of db/usage.ts Surface. An unknown value matches nothing. */
+export interface Range { from?: string; to?: string; projectId?: string; provider?: string; terminalId?: string; surface?: string }
+/** The figures of one surface in a range. `costUsd` is the blended dollars. */
+export interface SurfaceTotals { turns: number; tokens: number; costUsd: number }
 
 export interface Summary {
   /** Closed turns of every surface (threads, runs of schedules, Chat, voice, plugin assist). */
@@ -35,6 +43,12 @@ export interface Summary {
   reportedCostUsd: number | null;
   coverage: { reported: number; partial: number; missing: number; unsupported: number };
   pricingVersion: string;
+  /** Compactions of the context of a thread (facts of kind `compaction`). */
+  compactions: number;
+  /** Turns that ran in fast mode. A turn whose speed is not known is not counted. */
+  fastTurns: number;
+  /** Per surface that has a turn in the range. The parts add up to `turns`, `totalTokens` and `costUsd`. */
+  bySurface: Record<string, SurfaceTotals>;
 }
 
 export interface SeriesPoint { day: string; key: string; value: number }
@@ -67,7 +81,53 @@ function where(r: Range, alias?: string): { sql: string; params: unknown[] } {
   if (r.projectId) { parts.push(`${col('project_id')} = ?`); params.push(r.projectId); }
   if (r.terminalId) { parts.push(`${col('terminal_id')} = ?`); params.push(r.terminalId); }
   if (r.provider) { parts.push(`${col('provider')} = ?`); params.push(r.provider); }
+  if (r.surface) { parts.push(`${col('surface')} = ?`); params.push(r.surface); }
   return { sql: parts.join(' AND '), params };
+}
+
+/** A turn that someone left open must not count as days of work. */
+export const WORK_CAP_SECONDS = 6 * 3600;
+
+/**
+ * The blended dollars of a range, split by an optional day and a key: for each turn and model,
+ * the dollars the harness reported when it reported them, and the list-price estimate when it
+ * did not. This is the rule of `summary().costUsd`, with a GROUP BY: the parts add up to it.
+ *
+ * `key.view` is a column of `usage_measurements`. `key.turn` and `key.fact` are the same key for
+ * a legacy turn row (alias `t`) and for the facts of a turn (aliases `t` and `f`).
+ */
+function blendedCost(db: Database.Database, r: Range, key: { view: string; turn: string; fact: string }, byDay: boolean): { day: string; key: string; value: number }[] {
+  const w = where(r);
+  const wt = where(r, 't');
+  const day = (alias?: string) => (byDay ? `date(${alias ? `${alias}.` : ''}started_at, 'localtime')` : `''`);
+  const out = new Map<string, { day: string; key: string; value: number }>();
+  const add = (d: string, k: string | null, usd: number) => {
+    const id = `${d}\u0000${k ?? ''}`;
+    const row = out.get(id) ?? { day: d, key: k ?? '', value: 0 };
+    row.value += usd;
+    out.set(id, row);
+  };
+  // Every turn of the range has a row, also a turn that cost nothing.
+  for (const row of db.prepare(`SELECT ${day()} AS day, ${key.view} AS key, SUM(reported_cost_usd) AS reported
+    FROM usage_measurements WHERE ${w.sql} GROUP BY 1, 2`).all(...w.params) as { day: string; key: string | null; reported: number | null }[]) add(row.day, row.key, row.reported ?? 0);
+  const unreported = db.prepare(`
+    WITH g AS (
+      SELECT f.turn_id AS turn_id, f.model AS model, ${day('t')} AS day, ${key.fact} AS key, SUM(f.input_tokens) AS input, SUM(f.output_tokens) AS output,
+        SUM(f.cache_read_tokens) AS cache_read, SUM(f.cache_create_tokens) AS cache_create, SUM(f.reported_cost_usd) AS reported
+      FROM usage_facts f JOIN usage_turns t ON t.id = f.turn_id
+      WHERE ${wt.sql} AND f.kind = 'usage' GROUP BY f.turn_id, f.model
+      UNION ALL
+      SELECT t.id, t.model, ${day('t')}, ${key.turn}, t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_create_tokens,
+        CASE WHEN t.cost_usd > 0 THEN t.cost_usd ELSE NULL END
+      FROM usage_turns t WHERE ${wt.sql} AND t.telemetry_version = 0
+    )
+    SELECT day, key, model, SUM(input) AS input, SUM(output) AS output, SUM(cache_read) AS cache_read, SUM(cache_create) AS cache_create
+    FROM g WHERE reported IS NULL
+      AND NOT EXISTS (SELECT 1 FROM usage_facts c WHERE c.turn_id = g.turn_id AND c.kind = 'cost' AND c.reported_cost_usd IS NOT NULL)
+    GROUP BY day, key, model
+  `).all(...wt.params, ...wt.params) as { day: string; key: string | null; model: string; input: number; output: number; cache_read: number; cache_create: number }[];
+  for (const g of unreported) add(g.day, g.key, notionalValueUsd({ model: g.model, input: g.input, output: g.output, cacheRead: g.cache_read, cacheCreate: g.cache_create }) ?? 0);
+  return [...out.values()].sort((a, b) => a.day.localeCompare(b.day) || a.key.localeCompare(b.key));
 }
 
 /** The date of the last change to the price table (analytics/pricing.ts). */
@@ -81,7 +141,8 @@ export function summary(db: Database.Database, r: Range): Summary {
            COALESCE(SUM(input_tokens), 0)        AS input_tokens,
            COALESCE(SUM(output_tokens), 0)       AS output_tokens,
            COALESCE(SUM(cache_read_tokens), 0)   AS cache_read_tokens,
-           COALESCE(SUM(cache_create_tokens), 0) AS cache_create_tokens
+           COALESCE(SUM(cache_create_tokens), 0) AS cache_create_tokens,
+           COALESCE(SUM(CASE WHEN fast = 1 THEN 1 ELSE 0 END), 0) AS fast_turns
     FROM usage_turns WHERE ${w.sql}
   `).get(...w.params) as Record<string, number>;
 
@@ -128,6 +189,18 @@ export function summary(db: Database.Database, r: Range): Summary {
     costEstimatedUsd += notionalValueUsd({ model: g.model, input: g.input, output: g.output, cacheRead: g.cache_read, cacheCreate: g.cache_create }) ?? 0;
   }
 
+  const compactions = (db.prepare(`SELECT COUNT(*) AS n FROM usage_facts f JOIN usage_turns t ON t.id = f.turn_id
+    WHERE ${wt.sql} AND f.kind = 'compaction'`).get(...wt.params) as { n: number }).n;
+  const bySurface: Record<string, SurfaceTotals> = {};
+  for (const row of db.prepare(`SELECT surface, COUNT(*) AS turns,
+      COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens), 0) AS tokens
+    FROM usage_turns WHERE ${w.sql} GROUP BY surface`).all(...w.params) as { surface: string; turns: number; tokens: number }[]) {
+    bySurface[row.surface] = { turns: row.turns, tokens: row.tokens, costUsd: 0 };
+  }
+  for (const row of blendedCost(db, r, { view: 'surface', turn: 't.surface', fact: 't.surface' }, false)) {
+    if (bySurface[row.key]) bySurface[row.key].costUsd = row.value;
+  }
+
   return {
     turns: agg.turns,
     threads: agg.threads,
@@ -142,11 +215,12 @@ export function summary(db: Database.Database, r: Range): Summary {
     apiValueUsd,
     valueIsPartial,
     reportedCostUsd, coverage, pricingVersion: PRICING_VERSION,
+    compactions, fastTurns: agg.fast_turns, bySurface,
   };
 }
 
 const GROUP_COLUMN: Record<Exclude<GroupBy, 'none'>, string> = {
-  model: 'model', provider: 'provider', project: 'project_id', outcome: 'outcome',
+  model: 'model', provider: 'provider', project: 'project_id', outcome: 'outcome', surface: 'surface',
 };
 
 export function series(
@@ -162,7 +236,8 @@ export function series(
 
   if (r.metric === 'duration') {
     // MEDIAN seconds per bucket, over THREAD turns that actually have a duration (a voice session
-    // or a plugin call is not a turn of a thread, and would move the median). Real data has
+    // or a plugin call is not a turn of a thread, and would move the median). A surface filter
+    // asks for the turns of that surface instead. Real data has
     // turns left open for days, and one of them moved a daily mean by hours; the median
     // shows the typical turn. An interrupted row has ended_at == started_at and is excluded.
     // SQLite has no median aggregate, so the rows are reduced here.
@@ -173,7 +248,7 @@ export function series(
              CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END AS seconds
       FROM ${durationSource}
       WHERE ${w.sql} AND ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
-        AND surface IN ${THREAD_SURFACES_SQL}
+        ${r.surface ? '' : `AND surface IN ${THREAD_SURFACES_SQL}`}
       ORDER BY day, key, seconds
     `).all(...w.params) as { day: string; key: string; seconds: number }[];
     const out: SeriesPoint[] = [];
@@ -187,6 +262,25 @@ export function series(
       i = j;
     }
     return out;
+  }
+
+  if (r.metric === 'cost') {
+    const column = r.groupBy === 'none' ? null : GROUP_COLUMN[r.groupBy];
+    return blendedCost(db, r, {
+      view: column ?? `''`,
+      turn: column ? `t.${column}` : `''`,
+      // By model, the key of a fact is the model of the fact: one turn can use two models.
+      fact: !column ? `''` : r.groupBy === 'model' ? 'f.model' : `t.${column}`,
+    }, true);
+  }
+
+  // Turn figures. By model they take the model of the turn (its last one).
+  if (r.metric === 'workSeconds' || r.metric === 'toolCalls') {
+    const seconds = `MIN(${WORK_CAP_SECONDS}.0, MAX(0, CASE WHEN telemetry_version=1 THEN COALESCE(duration_ms, 0)/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END))`;
+    const turnValue = r.metric === 'toolCalls' ? 'COALESCE(SUM(tool_calls), 0)' : `CAST(ROUND(COALESCE(SUM(${seconds}), 0)) AS INTEGER)`;
+    return db.prepare(`
+      SELECT ${day} AS day, ${key} AS key, ${turnValue} AS value FROM usage_turns WHERE ${w.sql}
+      GROUP BY day, key ORDER BY day, key`).all(...w.params) as SeriesPoint[];
   }
 
   if (r.metric === 'turns' && r.groupBy !== 'model') return db.prepare(`
@@ -213,6 +307,26 @@ export function top(db: Database.Database, r: Range & { dimension: Dimension; li
       SELECT model AS key, model AS label,
              SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens) AS value
       FROM usage_measurements WHERE ${w.sql} GROUP BY model ORDER BY value DESC LIMIT ?
+    `).all(...w.params, limit) as TopRow[];
+  }
+
+  if (r.dimension === 'tool') {
+    // The number of tool facts by tool NAME. A fact with no name (a turn from before the names) is left out.
+    const w = where(r, 't');
+    return db.prepare(`
+      SELECT f.tool_name AS key, f.tool_name AS label, COUNT(*) AS value
+      FROM usage_facts f JOIN usage_turns t ON t.id = f.turn_id
+      WHERE ${w.sql} AND f.kind = 'tool' AND f.tool_name IS NOT NULL
+      GROUP BY f.tool_name ORDER BY value DESC, key LIMIT ?
+    `).all(...w.params, limit) as TopRow[];
+  }
+
+  if (r.dimension === 'surface') {
+    const w = where(r);
+    return db.prepare(`
+      SELECT surface AS key, surface AS label,
+             SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens) AS value
+      FROM usage_turns WHERE ${w.sql} GROUP BY surface ORDER BY value DESC, key LIMIT ?
     `).all(...w.params, limit) as TopRow[];
   }
 

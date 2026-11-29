@@ -71,6 +71,35 @@ describe('analytics routes', () => {
     expect(res.body[0].value).toBe(30);
   });
 
+  // Analytics tracking (2026-11-28): the surface filter, the new metrics, group and dimensions.
+  it('the surface filter narrows summary, series and top; an unknown surface is empty, not an error', async () => {
+    d.prepare("UPDATE usage_turns SET surface = 'scheduled' WHERE id = 'a'").run();
+    expect((await request(app(d)).get('/api/analytics/summary?surface=scheduled')).body).toMatchObject({ turns: 1, compactions: 0, fastTurns: 0, bySurface: { scheduled: { turns: 1, tokens: 150 } } });
+    expect((await request(app(d)).get('/api/analytics/summary?surface=chat')).body).toMatchObject({ turns: 0, bySurface: {} });
+    expect((await request(app(d)).get("/api/analytics/summary?surface=x'%20OR%20'1'='1")).body.turns).toBe(0);
+    expect((await request(app(d)).get('/api/analytics/series?metric=turns&groupBy=surface')).body).toEqual([{ day: '2026-08-10', key: 'scheduled', value: 1 }]);
+    expect((await request(app(d)).get('/api/analytics/top?dimension=surface&surface=scheduled')).body).toEqual([{ key: 'scheduled', label: 'scheduled', value: 150 }]);
+  });
+
+  it('GET /series takes the metrics cost, workSeconds and toolCalls; GET /top takes the dimensions tool and surface', async () => {
+    for (const metric of ['cost', 'workSeconds', 'toolCalls']) {
+      const res = await request(app(d)).get(`/api/analytics/series?metric=${metric}&groupBy=none`);
+      expect(res.status, metric).toBe(200);
+      expect(res.body, metric).toHaveLength(1);
+    }
+    expect((await request(app(d)).get('/api/analytics/series?metric=workSeconds&groupBy=none')).body[0].value).toBe(30);
+    expect((await request(app(d)).get('/api/analytics/top?dimension=tool')).status).toBe(200);
+    expect((await request(app(d)).get('/api/analytics/top?dimension=tool')).body).toEqual([]);
+    expect((await request(app(d)).get('/api/analytics/top?dimension=DROP')).status).toBe(400);
+    expect((await request(app(d)).get('/api/analytics/series?metric=tokens&groupBy=DROP')).status).toBe(400);
+  });
+
+  it('the Control Plane view takes no surface filter', async () => {
+    const plain = (await request(app(d)).get('/api/analytics/control-plane')).body;
+    const filtered = (await request(app(d)).get('/api/analytics/control-plane?surface=chat')).body;
+    expect({ ...filtered, settlingSince: '' }).toEqual({ ...plain, settlingSince: '' });
+  });
+
   it('GET /records returns all-time facts', async () => {
     const res = await request(app(d)).get('/api/analytics/records');
     expect(res.status).toBe(200);
