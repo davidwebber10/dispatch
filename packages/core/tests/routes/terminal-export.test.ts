@@ -24,7 +24,7 @@ describe('GET /api/terminals/:id/export', () => {
   // 25 messages, read in pages of the reader's own size: the export must hold all of them, oldest first.
   const fakePages = () => {
     const lines = Array.from({ length: 25 }, (_, i) => ({ kind: i % 2 ? 'assistant' : 'user', text: `message ${i}` }));
-    return vi.spyOn(app._sessionService, 'getConversation').mockImplementation(async (_id: string, o: any = {}) => {
+    return vi.spyOn(app._sessionService, 'getConversation').mockImplementation(async (_id: unknown, o: any = {}) => {
       const end = o.before ?? 25; const start = Math.max(0, end - (o.limit ?? 10));
       return { items: lines.slice(start, end), cursor: 25, startLine: start, hasMore: start > 0 } as any;
     });

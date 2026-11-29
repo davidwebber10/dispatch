@@ -13,6 +13,7 @@ import { EndlessService, type EndlessServiceOptions } from '../../src/endless/se
 import { createEndlessRouter } from '../../src/routes/endless.js';
 import { appendLogged } from '../../src/endless/log.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
+import type { McpServerSpec } from '../../src/mcp/injection.js';
 import { CODEX_REPORT_TURN_NOTE, REPORT_TURN_CODEX_CONFIG } from '../../src/endless/codex-turn.js';
 import { SUMMARY_MODEL } from '../../src/endless/claude-args.js';
 import { FakeSummarizer, settle } from './fake-summarizer.js';
@@ -27,7 +28,7 @@ let svc: EndlessService;
 let app: express.Express;
 let events: Record<string, unknown>[];
 
-const DOPPLER = { name: 'doppler', command: 'node', args: ['doppler.js'], authEnv: true } as const;
+const DOPPLER: McpServerSpec = { name: 'doppler', command: 'node', args: ['doppler.js'], authEnv: true };
 function make(over: Partial<EndlessServiceOptions> = {}): EndlessService {
   const s = new EndlessService({
     db, broadcaster: { broadcast: (e) => events.push(e) }, manager: claude.asManager(), codexManager: codex.asManager(),

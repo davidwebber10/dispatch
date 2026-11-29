@@ -34,6 +34,7 @@ beforeEach(() => {
       isStructuredTerminal: (row) => row.id === 'coord',
       sendStructuredMessage: (...a) => { facadeSends.push(a); },
       noteThreadTouched: (...a) => { touched.push(a); },
+      stopTerminal: () => {},
     },
   });
 });
