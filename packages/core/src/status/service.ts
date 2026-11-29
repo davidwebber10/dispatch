@@ -238,14 +238,21 @@ export class StatusService {
         else if (previous?.generation === event.generation && event.sequence <= previous.sequence) rejection = 'duplicate-or-out-of-order';
         else if (event.turnId && previous?.turn_id && event.type !== 'turn.started' && event.type !== 'process.started' && event.turnId !== previous.turn_id) rejection = 'stale-turn';
         else if (['turn.completed','turn.failed','permission.requested','permission.resolved'].includes(event.type) && !previous?.turn_open) rejection = 'turn-already-closed';
-        if (event.type === 'usage.observed' && event.turnId && !previous?.turn_open && !event.measurements.every(m => m.counter?.baselineOnly)) rejection ??= 'turn-already-closed';
+        // Usage for a closed turn books nothing. Its baselines still count: without them a resumed
+        // Claude CLI whose first result lost its turn books its whole lifetime at the next result.
+        let usageEvent = event;
+        if (event.type === 'usage.observed' && event.turnId && !previous?.turn_open && !event.measurements.every(m => m.counter?.baselineOnly)) {
+          const baselines = event.measurements.filter(m => m.counter?.baselineOnly);
+          if (baselines.length) usageEvent = { ...event, measurements: baselines };
+          else rejection ??= 'turn-already-closed';
+        }
         if (rejection) { logLifecycle(this.db, event, rejection); return; }
         if (event.type === 'process.started' && previous?.generation && previous.generation !== event.generation) {
           this.db.prepare("UPDATE usage_turns SET ended_at=started_at,outcome='interrupted',duration_ms=NULL,coverage='partial' WHERE terminal_id=? AND ended_at IS NULL").run(event.terminalId);
         }
         if (event.type === 'process.started') this.db.prepare('INSERT OR IGNORE INTO harness_generations VALUES (?,?,?)').run(event.terminalId,event.generation,event.observedAt);
         this.currentEvent = event;
-        const closed = recordHarnessUsage(this.db, event);
+        const closed = recordHarnessUsage(this.db, usageEvent);
         switch (event.type) {
           case 'capture.failed': recordCaptureFailure(this.db,event.terminalId,event.type,new Error(event.reason)); break;
           case 'turn.started': this.markWorking(event.terminalId, 'Working…'); break;

@@ -121,3 +121,16 @@ it('a completion-triggered next turn cannot be overwritten by delayed idle broad
   expect(terminals.getById(db,'t')!.status).toBe('working');
   expect(turn().ended_at).toBeNull();
 });
+it('a first result that arrives after its turn closed still sets the baselines and books no usage', () => {
+  const { manager, status, events } = setup('claude-code'); manager.emit('busy','t');
+  const start = events.at(-1)!; manager.emit('idle','t');
+  const totals = { input: 0, output: 25_159_573, cacheRead: 0, cacheCreate: 0 };
+  const event: HarnessEvent = { ...start, type: 'usage.observed', eventId: 'late', sequence: events.at(-1)!.sequence + 1, measurements: [
+    { ...totals, model: 'claude-opus-5-5', source: 'structured', counter: { key: 'claude:scope:claude-opus-5-5', totals, baselineOnly: true, initialIsDelta: true, final: true } },
+    { input: 3, output: 40, cacheRead: 0, cacheCreate: 0, model: '', source: 'structured', eventId: 'u-1', coverage: 'partial' },
+  ] };
+  expect(status.accept(event)).toBe(true);
+  expect((db.prepare('SELECT COUNT(*) n FROM usage_checkpoints').get() as any).n).toBe(1);
+  expect((db.prepare('SELECT COUNT(*) n FROM usage_facts').get() as any).n).toBe(0);
+  expect(turn().output_tokens).toBe(0);
+});

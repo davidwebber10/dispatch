@@ -1010,3 +1010,22 @@ it('mcpExpected: every init frame is checked; a later connector, a connector too
     m.kill('t3');
   }
 });
+
+// A resumed CLI reports its whole session lifetime in the first result. The mark lets the
+// usage normalizer treat that frame as a baseline (analytics/normalize.ts).
+it('marks only the first result frame of each CLI process as firstResult', async () => {
+  const results: any[] = [];
+  m.on('event', (id, ev) => { if (id === 't1' && ev.type === 'result') results.push(ev); });
+  const turn = async () => { const settled = waitForManagerEvent(m, 'idle', 't1'); m.sendMessage('t1', 'hello'); await settled; };
+  spawnFake(m, 't1');
+  await waitForEvent(m, 't1', (e) => e.type === 'system');
+  await turn(); await turn();
+  expect(results.map((r) => r.telemetry?.firstResult === true)).toEqual([true, false]);
+  expect(results[0].telemetry.counterScope).toBe(results[1].telemetry.counterScope);
+  spawnFake(m, 't1'); // a restart: the new process has its own first result
+  await waitForEvent(m, 't1', (e) => e.type === 'system');
+  await turn();
+  expect(results).toHaveLength(3);
+  expect(results[2].telemetry?.firstResult).toBe(true);
+  expect(results[2].telemetry.counterScope).not.toBe(results[0].telemetry.counterScope);
+});

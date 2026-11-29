@@ -1452,6 +1452,7 @@ exports[`fake-claude.mjs through ClaudeStructuredSessionManager > a closing ques
       "subtype": "success",
       "telemetry": {
         "counterScope": "<scope>",
+        "firstResult": true,
       },
       "type": "result",
     },
@@ -1531,6 +1532,7 @@ exports[`fake-claude.mjs through ClaudeStructuredSessionManager > a declared out
       "subtype": "success",
       "telemetry": {
         "counterScope": "<scope>",
+        "firstResult": true,
       },
       "type": "result",
     },
@@ -1722,6 +1724,7 @@ exports[`fake-claude.mjs through ClaudeStructuredSessionManager > a plain turn: 
       "subtype": "success",
       "telemetry": {
         "counterScope": "<scope>",
+        "firstResult": true,
       },
       "type": "result",
     },
@@ -1845,6 +1848,7 @@ exports[`fake-claude.mjs through ClaudeStructuredSessionManager > a supervised t
       "subtype": "success",
       "telemetry": {
         "counterScope": "<scope>",
+        "firstResult": true,
       },
       "type": "result",
     },
@@ -2048,6 +2052,7 @@ exports[`fake-claude.mjs through ClaudeStructuredSessionManager > an auto-allowe
       "subtype": "success",
       "telemetry": {
         "counterScope": "<scope>",
+        "firstResult": true,
       },
       "type": "result",
     },
@@ -2186,6 +2191,7 @@ exports[`fake-claude.mjs through ClaudeStructuredSessionManager > an error turn,
       "subtype": "success",
       "telemetry": {
         "counterScope": "<scope>",
+        "firstResult": true,
       },
       "type": "result",
     },
