@@ -88,6 +88,10 @@ const HAIKU = price(1, 5);
 const OPUS_5_5: ModelPrice = { input: 4, output: 20, cacheRead: 0.2, cacheCreate: 5, cacheCreate1h: 8 };
 const FABLE_5_2: ModelPrice = { input: 8, output: 40, cacheRead: 0.2, cacheCreate: 10, cacheCreate1h: 16 };
 const SONNET_5_5: ModelPrice = { input: 2, output: 10, cacheRead: 0.1, cacheCreate: 2.5, cacheCreate1h: 4 };
+// NOT changed here: claude-haiku-5-5. Real CLI `costUSD` values give 0.1 input and 0.5 output per
+// million (26,130 input + 3,089 output = $0.0041575, plus $0.01 for each web search), a tenth of
+// HAIKU below. plugins/assist-share.ts weighs a plugin's share of a usage limit with this table,
+// so a tenth of the weight lets a plugin budget stop ten times later: that is an owner decision.
 
 /**
  * Prefix entries, family by family. The current generation and the prior one are
@@ -119,7 +123,9 @@ const PREFIXES: ReadonlyArray<readonly [string, ModelPrice]> = [
  * bare CLI alias (`overseer/prompts.ts` MODEL_FOR_TYPE, and the New Thread modal's
  * model select). The recorder replaces it the moment a frame names a real id, but a
  * turn that settles without a usage-bearing frame keeps the alias, and it must
- * still price. Each alias resolves to the model the CLI resolves it to today.
+ * still price. Each alias resolves to the model the CLI resolves it to today: real
+ * terminal turns of November 2026 show `fable` as claude-fable-5-2 and `opus` as
+ * claude-opus-5-5, so an alias carries the verified rates of that model.
  *
  * **The long-context variants.** `claude-opus-4-8[1m]` is a distinct id, and it is
  * listed explicitly so a future divergence from the base rate cannot be silently
@@ -127,9 +133,9 @@ const PREFIXES: ReadonlyArray<readonly [string, ModelPrice]> = [
  * because that is what the repo's own fixture bills it at (see the header).
  */
 const EXACT: ReadonlyMap<string, ModelPrice> = new Map([
-  ['fable', FABLE],
-  ['opus', OPUS],
-  ['sonnet', SONNET],
+  ['fable', FABLE_5_2],
+  ['opus', OPUS_5_5],
+  ['sonnet', SONNET_5_5],
   ['haiku', HAIKU],
   ['claude-opus-5-5[1m]', OPUS_5_5],
   ['claude-fable-5-2[1m]', FABLE_5_2],

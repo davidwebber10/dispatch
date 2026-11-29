@@ -174,13 +174,22 @@ describe('the verified prices of the current models', () => {
     }
   });
 
+  it('prices each tier alias as the model the CLI resolves it to today', () => {
+    // Real terminal turns of November 2026: `fable` ran claude-fable-5-2 and `opus` ran claude-opus-5-5.
+    expect(priceFor('opus')).toEqual(priceFor('claude-opus-5-5'));
+    expect(priceFor('fable')).toEqual(priceFor('claude-fable-5-2'));
+    expect(priceFor('sonnet')).toEqual(priceFor('claude-sonnet-5-5'));
+    expect(priceFor('haiku')).toEqual(priceFor('claude-haiku-5-5'));
+  });
+
   it('does not change the models that are not verified', () => {
     expect(priceFor('claude-opus-5')).toEqual({ input: 5, output: 25, cacheRead: 0.5, cacheCreate: 6.25 });
     expect(priceFor('claude-opus-5[1m]')).toEqual(priceFor('claude-opus-5'));
     expect(priceFor('claude-fable-5')).toEqual({ input: 10, output: 50, cacheRead: 1, cacheCreate: 12.5 });
     expect(priceFor('claude-fable-5-1')).toEqual(priceFor('claude-fable-5'));
     expect(priceFor('claude-sonnet-5')).toEqual({ input: 3, output: 15, cacheRead: 0.30000000000000004, cacheCreate: 3.75 });
-    expect(priceFor('claude-haiku-5')).toEqual({ input: 1, output: 5, cacheRead: 0.1, cacheCreate: 1.25 });
+    // Haiku also weighs a plugin's share of a usage limit (plugins/assist-share.ts): its rate is an owner decision.
+    expect(priceFor('claude-haiku-5-5')).toEqual({ input: 1, output: 5, cacheRead: 0.1, cacheCreate: 1.25 });
   });
 });
 
