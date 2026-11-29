@@ -280,4 +280,41 @@ describe('PTY capture of subagent transcripts', () => {
     start(); end();
     expect(rows()[0]).toMatchObject({ surface: 'thread', effort: '', account_id: '', fast: null });
   });
+
+  const toolLine = (id: string, tools: [string, string][], input = 10) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-5',
+    usage: { input_tokens: input, output_tokens: 2 }, content: [{ type: 'text', text: 'private words' }, ...tools.map(([toolId, name]) => ({ type: 'tool_use', id: toolId, name, input: { command: 'private command' } }))] } }) + '\n';
+  const transcript = () => toolLine('m1', [['tu1', 'Read'], ['tu2', 'Bash']]) + toolLine('m2', [['tu3', 'mcp__dispatch__report_status']]) + frame('m3', 'claude-sonnet-5');
+
+  it('the tool calls of a terminal turn are the same number as before the named tool facts', () => {
+    // Before: the tool count was on the usage fact of each message (2 + 1 + 0). Now: one tool fact per call.
+    start(); fs.appendFileSync(fixture.file, transcript()); end();
+    expect(rows()[0]).toMatchObject({ tool_calls: 3, messages: 3, input_tokens: 30, output_tokens: 6, coverage: 'reported' });
+  });
+
+  it('a terminal turn has one named tool fact for each call, the usage facts hold no tool count, and a replay adds nothing', () => {
+    start(); fs.appendFileSync(fixture.file, transcript() + transcript()); end();
+    const tools = db.prepare("SELECT event_id, tool_name, tool_calls, input_tokens + output_tokens AS tokens FROM usage_facts WHERE kind='tool' ORDER BY event_id").all();
+    expect(tools).toEqual([
+      { event_id: 'tu1', tool_name: 'Read', tool_calls: 1, tokens: 0 },
+      { event_id: 'tu2', tool_name: 'Bash', tool_calls: 1, tokens: 0 },
+      { event_id: 'tu3', tool_name: 'mcp__dispatch__report_status', tool_calls: 1, tokens: 0 },
+    ]);
+    expect(db.prepare("SELECT SUM(tool_calls) AS n, COUNT(*) AS facts FROM usage_facts WHERE kind='usage'").get()).toEqual({ n: 0, facts: 3 });
+    expect(rows()[0]).toMatchObject({ tool_calls: 3, messages: 3, input_tokens: 30 });
+    expect(JSON.stringify(db.prepare('SELECT * FROM usage_facts').all())).not.toMatch(/private/);
+  });
+
+  it('a message that Claude wrote over two lines counts both of its tool calls', () => {
+    // Claude Code writes one line per content block; the lines of one message share the message id and its usage.
+    start(); fs.appendFileSync(fixture.file, toolLine('m1', [['tu1', 'Read']]) + toolLine('m1', [['tu2', 'Grep']])); end();
+    expect(rows()[0]).toMatchObject({ tool_calls: 2, messages: 1, input_tokens: 10 });
+  });
+
+  it('the late sweep books a tool call written after the turn end on that turn, one time', () => {
+    start(); fs.appendFileSync(fixture.file, toolLine('m1', [['tu1', 'Read']])); end();
+    fs.appendFileSync(fixture.file, toolLine('m2', [['tu2', 'Edit']]));
+    runDeferred(); runDeferred();
+    expect(rows()[0]).toMatchObject({ tool_calls: 2, messages: 2 });
+    expect(db.prepare("SELECT tool_name FROM usage_facts WHERE kind='tool' ORDER BY event_id").all()).toEqual([{ tool_name: 'Read' }, { tool_name: 'Edit' }]);
+  });
 });

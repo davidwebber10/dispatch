@@ -15,6 +15,8 @@ export interface Measurement extends Tokens {
    */
   kind?: 'usage' | 'tool' | 'cost' | 'compaction';
   toolCalls?: number;
+  /** The NAME of the tool of a `tool` measurement (an MCP tool as `mcp__server__tool`). Never its input or output. */
+  toolName?: string;
   reportedCostUsd?: number | null;
   /** Cumulative counters are checkpointed atomically with their derived facts. */
   counter?: { key: string; totals: Tokens; baselineOnly?: boolean; initialIsDelta?: boolean; final?: boolean; unit?: 'tokens' | 'usd' };
@@ -178,15 +180,17 @@ export function recordMeasurement(db: Database.Database, turnId: string | null, 
     if (prior && prior.turn_id !== turnId) return false;
     db.prepare(`INSERT INTO usage_facts (id, turn_id, terminal_id, provider, external_session_id, event_id, kind, model,
         source, parser_version, coverage, observed_at, input_tokens, output_tokens, cache_read_tokens, cache_create_tokens,
-        tool_calls, reported_cost_usd)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+        tool_calls, reported_cost_usd, tool_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(terminal_id, provider, external_session_id, event_id, kind) DO UPDATE SET
         input_tokens=MAX(input_tokens,excluded.input_tokens), output_tokens=MAX(output_tokens,excluded.output_tokens),
         cache_read_tokens=MAX(cache_read_tokens,excluded.cache_read_tokens), cache_create_tokens=MAX(cache_create_tokens,excluded.cache_create_tokens),
-        tool_calls=MAX(tool_calls,excluded.tool_calls), reported_cost_usd=COALESCE(excluded.reported_cost_usd,reported_cost_usd)
+        tool_calls=MAX(tool_calls,excluded.tool_calls), reported_cost_usd=COALESCE(excluded.reported_cost_usd,reported_cost_usd),
+        tool_name=COALESCE(excluded.tool_name,tool_name)
     `).run(prior?.id ?? randomUUID(), turnId, context.terminalId, context.provider, session, eventId, kind, m.model,
       m.source, m.coverage ?? (m.eventId ? 'reported' : 'partial'), context.now,
-      m.input, m.output, m.cacheRead, m.cacheCreate, m.toolCalls ?? 0, m.reportedCostUsd ?? null);
+      m.input, m.output, m.cacheRead, m.cacheCreate, m.toolCalls ?? 0, m.reportedCostUsd ?? null,
+      kind === 'tool' && typeof m.toolName === 'string' && m.toolName ? m.toolName : null);
     refreshTurn(db, turnId);
     return true;
   })();

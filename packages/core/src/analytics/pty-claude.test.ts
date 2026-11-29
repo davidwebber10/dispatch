@@ -64,4 +64,29 @@ describe('readClaudeTail', () => {
     const r = readClaudeTail(file, 0)!;
     expect(r.output).toBe(5);
   });
+
+  it('gives one named tool measurement for each tool_use block, and the usage measurement holds no tool count', () => {
+    fs.writeFileSync(file, JSON.stringify({
+      type: 'assistant', uuid: 'u1',
+      message: {
+        id: 'msg_1', model: 'claude-opus-5',
+        content: [
+          { type: 'text', text: 'private words' },
+          { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: '/private/path' } },
+          { type: 'tool_use', id: 'toolu_2', name: 'mcp__dispatch__report_status', input: { summary: 'private words' } },
+        ],
+        usage: { input_tokens: 10, output_tokens: 20 },
+      },
+    }) + '\n');
+    const r = readClaudeTail(file, 0)!;
+    expect(r.toolCalls).toBe(2);
+    expect(r.messages).toBe(1);
+    const usage = r.measurements.filter((m) => (m.kind ?? 'usage') === 'usage');
+    expect(usage.map((m) => [m.eventId, m.toolCalls ?? 0, m.output])).toEqual([['msg_1', 0, 20]]);
+    const tools = r.measurements.filter((m) => m.kind === 'tool');
+    expect(tools.map((m) => [m.eventId, m.toolName, m.toolCalls, m.source, m.input + m.output])).toEqual([
+      ['toolu_1', 'Read', 1, 'pty', 0], ['toolu_2', 'mcp__dispatch__report_status', 1, 'pty', 0],
+    ]);
+    expect(JSON.stringify(r.measurements)).not.toMatch(/private/);
+  });
 });

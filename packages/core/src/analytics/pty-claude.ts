@@ -1,6 +1,6 @@
 import fs from 'fs';
 import type { Measurement } from '../db/telemetry.js';
-import { usageFromFrame, toolCallsInFrame } from './frames.js';
+import { usageFromFrame, SYNTHETIC_MODEL } from './frames.js';
 
 export interface TailResult {
   input: number; output: number; cacheRead: number; cacheCreate: number;
@@ -52,11 +52,25 @@ export function readClaudeTail(file: string, fromOffset: number): TailResult | n
     if (!ln.trim()) continue;
     let ev: unknown;
     try { ev = JSON.parse(ln); } catch { out.incomplete = true; continue; }
-    out.toolCalls += toolCallsInFrame(ev);
+    const native = (ev && typeof ev === 'object' ? ev : {}) as any;
+    const lineId = native.message?.id ?? native.uuid ?? `byte:${offset}`;
+    // One tool fact per tool_use block, with the NAME of the tool (never its input). The event id
+    // is the block id, so the lines of one message (Claude writes one line per content block, each
+    // with the message id and its usage) and a second read of a line never count a call twice.
+    const content = Array.isArray(native?.message?.content) ? native.message.content : [];
+    content.forEach((block: any, index: number) => {
+      if (block?.type !== 'tool_use') return;
+      out.toolCalls += 1;
+      out.measurements.push({ input: 0, output: 0, cacheRead: 0, cacheCreate: 0,
+        model: typeof native.message?.model === 'string' && native.message.model !== SYNTHETIC_MODEL ? native.message.model : '',
+        eventId: typeof block.id === 'string' && block.id ? block.id : `${lineId}:tool:${index}`,
+        source: 'pty', kind: 'tool', toolCalls: 1, coverage: 'reported',
+        ...(typeof block.name === 'string' && block.name ? { toolName: block.name } : {}) });
+    });
     const usage = usageFromFrame(ev);
     if (!usage) continue;
-    const native = ev as any;
-    out.measurements.push({ ...usage, eventId: native.message?.id ?? native.uuid ?? `byte:${offset}`, source: 'pty', toolCalls: toolCallsInFrame(ev), coverage: native.message?.id || native.uuid ? 'reported' : 'partial' });
+    // The usage fact holds no tool count: the tool facts above do, and the turn sums its facts.
+    out.measurements.push({ ...usage, eventId: lineId, source: 'pty', coverage: native.message?.id || native.uuid ? 'reported' : 'partial' });
     out.input += usage.input;
     out.output += usage.output;
     out.cacheRead += usage.cacheRead;
