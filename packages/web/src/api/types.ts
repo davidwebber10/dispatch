@@ -432,8 +432,12 @@ export interface IntegrationsExport { version: 1; integrations: Omit<Integration
  * turn or memory summary. `voice`: a voice session. `assist`: a plugin model call.
  */
 export type AnalyticsSurface = 'thread' | 'scheduled' | 'chat' | 'voice' | 'assist';
-/** `surface` narrows summary, series and top to one surface. Absent: every surface. */
-export interface AnalyticsRange { from?: string; to?: string; projectId?: string; provider?: string; surface?: AnalyticsSurface }
+/**
+ * `surface`: which turns summary, series and top read. Absent: the turns of threads only (`thread`
+ * and `scheduled`). `'all'`: every surface. A surface name: that surface only. The daemon refuses
+ * any other value with 400.
+ */
+export interface AnalyticsRange { from?: string; to?: string; projectId?: string; provider?: string; surface?: AnalyticsSurface | 'all' }
 /**
  * `cost`: the blended dollars (the rule of `AnalyticsSummary.costUsd`). `workSeconds`: the sum of the
  * turn durations, each one capped at 6 hours. `toolCalls`: the number of tool calls.
@@ -446,7 +450,7 @@ export type AnalyticsDimension = 'project' | 'thread' | 'model' | 'tool' | 'surf
 export interface AnalyticsSurfaceTotals { turns: number; tokens: number; costUsd: number }
 
 export interface AnalyticsSummary {
-  /** Closed turns of every surface (threads, runs of schedules, Chat, voice, plugin assist). */
+  /** Closed turns of the surfaces of the request: thread turns when it names no surface. */
   turns: number;
   /** Threads only: a Chat, voice or assist row has no thread. */
   threads: number;
@@ -483,7 +487,11 @@ export interface AnalyticsSummary {
   compactions?: number;
   /** Turns that ran in fast mode; a turn whose speed is not known is not counted. Absent from an older daemon. */
   fastTurns?: number;
-  /** Per surface that has a turn in the range; the parts add up to `turns`, `totalTokens` and `costUsd`. Absent from an older daemon. */
+  /**
+   * The view across the surfaces: each surface that has a turn in the range, whatever `surface` the
+   * request names. With no surface, the `thread` and `scheduled` parts add up to `turns`, `totalTokens`
+   * and `costUsd`; with `'all'`, all the parts do. Absent from an older daemon.
+   */
   bySurface?: Partial<Record<AnalyticsSurface, AnalyticsSurfaceTotals>>;
 }
 

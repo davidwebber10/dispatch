@@ -29,9 +29,12 @@ export interface TurnRow {
  * `chat`: Chat's own turn or memory summary. `voice`: a voice session. `assist`: a plugin model call.
  * Only `thread` and `scheduled` rows have a real thread behind `terminal_id`.
  */
-export type Surface = 'thread' | 'scheduled' | 'chat' | 'voice' | 'assist';
+export const SURFACES = ['thread', 'scheduled', 'chat', 'voice', 'assist'] as const;
+export type Surface = typeof SURFACES[number];
 /** The surfaces whose `terminal_id` is a real thread. A reader that means "threads" uses this. */
-export const THREAD_SURFACES_SQL = "('thread','scheduled')";
+export const THREAD_SURFACES: readonly Surface[] = ['thread', 'scheduled'];
+/** THREAD_SURFACES as an SQL list: `('thread','scheduled')`. Fixed text, never a value from a request. */
+export const THREAD_SURFACES_SQL = `(${THREAD_SURFACES.map((surface) => `'${surface}'`).join(',')})`;
 
 export interface OpenTurnInput {
   id: string;

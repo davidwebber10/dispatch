@@ -16,7 +16,11 @@ import { summary, series, top } from './queries.js';
  * The analytics API for the tracking data: the surface filter and group, the cost, work-time and
  * tool-call series, the top tools and surfaces, and the compactions, fast turns and surfaces of
  * the summary.
+ *
+ * A query with no surface is about threads only (`thread` and `scheduled`); `surface: 'all'` asks
+ * for every surface (surface-default.test.ts). A test here that reads across the surfaces says `ALL`.
  */
+const ALL = { surface: 'all' } as const;
 const D1 = '2026-11-20';
 const D2 = '2026-11-21';
 const OPUS = 'claude-opus-5';
@@ -58,7 +62,8 @@ describe('analytics queries for the tracking data', () => {
 
   describe('the surface filter', () => {
     it('summary, series and top take a surface, as a bound value', () => {
-      expect(summary(d, {}).turns).toBe(5);
+      expect(summary(d, {}).turns).toBe(2);   // the thread turn and the run of the schedule
+      expect(summary(d, ALL).turns).toBe(5);
       expect(summary(d, { surface: 'chat' })).toMatchObject({ turns: 1, threads: 0, totalTokens: 500_000 });
       expect(summary(d, { surface: 'scheduled' })).toMatchObject({ turns: 1, threads: 1, reportedCostUsd: 1.5 });
       expect(summary(d, { surface: "chat' OR '1'='1" }).turns).toBe(0);
@@ -76,20 +81,27 @@ describe('analytics queries for the tracking data', () => {
 
   describe('series', () => {
     it('groups by surface', () => {
-      expect(series(d, { metric: 'turns', groupBy: 'surface' })).toEqual([
+      expect(series(d, { ...ALL, metric: 'turns', groupBy: 'surface' })).toEqual([
         { day: D1, key: 'scheduled', value: 1 }, { day: D1, key: 'thread', value: 1 },
         { day: D2, key: 'assist', value: 1 }, { day: D2, key: 'chat', value: 1 }, { day: D2, key: 'voice', value: 1 },
       ]);
-      expect(series(d, { metric: 'tokens', groupBy: 'surface' }).find((p) => p.key === 'chat')).toEqual({ day: D2, key: 'chat', value: 500_000 });
+      expect(series(d, { ...ALL, metric: 'tokens', groupBy: 'surface' }).find((p) => p.key === 'chat')).toEqual({ day: D2, key: 'chat', value: 500_000 });
+      // With no surface, the groups are the two thread surfaces.
+      expect(series(d, { metric: 'turns', groupBy: 'surface' })).toEqual([{ day: D1, key: 'scheduled', value: 1 }, { day: D1, key: 'thread', value: 1 }]);
     });
     it('cost is the blended dollars: reported dollars first, the list estimate otherwise', () => {
-      const byDay = series(d, { metric: 'cost', groupBy: 'none' });
+      const byDay = series(d, { ...ALL, metric: 'cost', groupBy: 'none' });
       expect(byDay.map((p) => p.day)).toEqual([D1, D2]);
       expect(byDay[0].value).toBeCloseTo(price(1_000_000, 100_000) + 1.5, 9);   // a: estimate; b: its reported dollars, no estimate for its tokens
       expect(byDay[1].value).toBeCloseTo(price(500_000) + 0.42 + 0.25, 9);      // chat: estimate; voice and assist: reported
       // The same rule as the summary: the days add up to its cost.
-      expect(byDay.reduce((n, p) => n + p.value, 0)).toBeCloseTo(summary(d, {}).costUsd, 9);
-      const bySurface = Object.fromEntries(series(d, { metric: 'cost', groupBy: 'surface' }).map((p) => [p.key, p.value]));
+      expect(byDay.reduce((n, p) => n + p.value, 0)).toBeCloseTo(summary(d, ALL).costUsd, 9);
+      // With no surface: the dollars of the thread turns, and the same rule.
+      const threadDays = series(d, { metric: 'cost', groupBy: 'none' });
+      expect(threadDays.map((p) => p.day)).toEqual([D1]);
+      expect(threadDays[0].value).toBeCloseTo(byDay[0].value, 9);
+      expect(threadDays[0].value).toBeCloseTo(summary(d, {}).costUsd, 9);
+      const bySurface = Object.fromEntries(series(d, { ...ALL, metric: 'cost', groupBy: 'surface' }).map((p) => [p.key, p.value]));
       expect(bySurface.thread).toBeCloseTo(price(1_000_000, 100_000), 9);
       expect(bySurface.scheduled).toBeCloseTo(1.5, 9);
       expect(bySurface.chat).toBeCloseTo(price(500_000), 9);
@@ -98,14 +110,16 @@ describe('analytics queries for the tracking data', () => {
       expect(series(d, { metric: 'cost', groupBy: 'none', surface: 'voice' })).toEqual([{ day: D2, key: '', value: 0.42 }]);
     });
     it('workSeconds is the sum of the turn durations, each one capped at 6 hours', () => {
-      expect(series(d, { metric: 'workSeconds', groupBy: 'none' })).toEqual([
+      expect(series(d, { ...ALL, metric: 'workSeconds', groupBy: 'none' })).toEqual([
         { day: D1, key: '', value: 100 + 6 * 3600 }, // the 9-hour turn counts 6 hours
         { day: D2, key: '', value: 10 + 1200 + 2 },
       ]);
+      expect(series(d, { metric: 'workSeconds', groupBy: 'none' })).toEqual([{ day: D1, key: '', value: 100 + 6 * 3600 }]); // thread turns
       expect(series(d, { metric: 'workSeconds', groupBy: 'surface' }).find((p) => p.key === 'scheduled')).toEqual({ day: D1, key: 'scheduled', value: 6 * 3600 });
     });
     it('toolCalls is the number of tool calls', () => {
-      expect(series(d, { metric: 'toolCalls', groupBy: 'none' })).toEqual([{ day: D1, key: '', value: 5 }, { day: D2, key: '', value: 0 }]);
+      expect(series(d, { ...ALL, metric: 'toolCalls', groupBy: 'none' })).toEqual([{ day: D1, key: '', value: 5 }, { day: D2, key: '', value: 0 }]);
+      expect(series(d, { metric: 'toolCalls', groupBy: 'none' })).toEqual([{ day: D1, key: '', value: 5 }]); // thread turns
       expect(series(d, { metric: 'toolCalls', groupBy: 'surface' }).filter((p) => p.value > 0)).toEqual([{ day: D1, key: 'scheduled', value: 1 }, { day: D1, key: 'thread', value: 4 }]);
     });
   });
@@ -122,12 +136,15 @@ describe('analytics queries for the tracking data', () => {
       expect(top(d, { dimension: 'tool', limit: 1 })).toHaveLength(1);
     });
     it('dimension surface gives the tokens of each surface', () => {
-      expect(top(d, { dimension: 'surface' })).toEqual([
+      expect(top(d, { ...ALL, dimension: 'surface' })).toEqual([
         { key: 'scheduled', label: 'scheduled', value: 2_000_000 },
         { key: 'thread', label: 'thread', value: 1_100_000 },
         { key: 'chat', label: 'chat', value: 500_000 },
         { key: 'voice', label: 'voice', value: 500 },
         { key: 'assist', label: 'assist', value: 60 },
+      ]);
+      expect(top(d, { dimension: 'surface' })).toEqual([
+        { key: 'scheduled', label: 'scheduled', value: 2_000_000 }, { key: 'thread', label: 'thread', value: 1_100_000 },
       ]);
     });
   });
@@ -139,7 +156,7 @@ describe('analytics queries for the tracking data', () => {
       expect(summary(d, { from: `${D2}T00:00:00.000Z` })).toMatchObject({ compactions: 0, fastTurns: 0 });
     });
     it('bySurface gives the turns, tokens and blended dollars of each surface, and they add up to the totals', () => {
-      const s = summary(d, {});
+      const s = summary(d, ALL);
       expect(Object.keys(s.bySurface).sort()).toEqual(['assist', 'chat', 'scheduled', 'thread', 'voice']);
       expect(s.bySurface.thread).toMatchObject({ turns: 1, tokens: 1_100_000 });
       expect(s.bySurface.thread.costUsd).toBeCloseTo(price(1_000_000, 100_000), 9);
@@ -151,17 +168,29 @@ describe('analytics queries for the tracking data', () => {
       expect(all.reduce((n, v) => n + v.turns, 0)).toBe(s.turns);
       expect(all.reduce((n, v) => n + v.tokens, 0)).toBe(s.totalTokens);
       expect(all.reduce((n, v) => n + v.costUsd, 0)).toBeCloseTo(s.costUsd, 9);
-      expect(summary(d, { surface: 'voice' }).bySurface).toEqual({ voice: { turns: 1, tokens: 500, costUsd: 0.42 } });
+      // bySurface is the view across the surfaces: it does not follow the surface of the range.
+      expect(summary(d, { surface: 'voice' }).bySurface).toEqual(s.bySurface);
+      expect(summary(d, {}).bySurface).toEqual(s.bySurface);
+      // With no surface, the totals are the thread and scheduled parts.
+      const threads = summary(d, {});
+      expect(threads.turns).toBe(s.bySurface.thread.turns + s.bySurface.scheduled.turns);
+      expect(threads.totalTokens).toBe(s.bySurface.thread.tokens + s.bySurface.scheduled.tokens);
+      expect(threads.costUsd).toBeCloseTo(s.bySurface.thread.costUsd + s.bySurface.scheduled.costUsd, 9);
     });
     it('a legacy turn (from before the ledger) is a thread turn, and its dollars follow the same rule in the series', () => {
       usageDb.insertClosed(d, { id: 'old-1', terminalId: 't1', projectId: 'proj1', provider: 'opencode', model: 'unpriced-model', role: 'agent',
         startedAt: `${D1}T08:00:00.000Z`, endedAt: `${D1}T08:00:30.000Z`, outcome: 'idle', input: 10, output: 5, cacheRead: 0, cacheCreate: 0, messages: 1, toolCalls: 2, backfilled: false, costUsd: 0.07 });
       usageDb.insertClosed(d, { id: 'old-2', terminalId: 't1', projectId: 'proj1', provider: 'claude-code', model: OPUS, role: 'agent',
         startedAt: `${D1}T08:10:00.000Z`, endedAt: `${D1}T08:10:30.000Z`, outcome: 'idle', input: 1_000_000, output: 0, cacheRead: 0, cacheCreate: 0, messages: 1, toolCalls: 0, backfilled: false });
-      const s = summary(d, {});
+      const s = summary(d, ALL);
       expect(s.bySurface.thread.turns).toBe(3);
-      expect(series(d, { metric: 'cost', groupBy: 'none' }).reduce((n, p) => n + p.value, 0)).toBeCloseTo(s.costUsd, 9);
+      expect(series(d, { ...ALL, metric: 'cost', groupBy: 'none' }).reduce((n, p) => n + p.value, 0)).toBeCloseTo(s.costUsd, 9);
       expect(Object.values(s.bySurface).reduce((n, v) => n + v.costUsd, 0)).toBeCloseTo(s.costUsd, 9);
+      // The same with no surface: the legacy turns are thread turns.
+      const threads = summary(d, {});
+      expect(threads.turns).toBe(4);
+      expect(series(d, { metric: 'cost', groupBy: 'none' }).reduce((n, p) => n + p.value, 0)).toBeCloseTo(threads.costUsd, 9);
+      expect(threads.costUsd).toBeCloseTo(s.bySurface.thread.costUsd + s.bySurface.scheduled.costUsd, 9);
       expect(series(d, { metric: 'toolCalls', groupBy: 'none' })[0]).toEqual({ day: D1, key: '', value: 7 });
     });
   });

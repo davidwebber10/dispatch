@@ -44,13 +44,16 @@ describe('recordSurfaceTurn', () => {
     record({ surface: 'voice', terminalId: 'voice', provider: 'openai', model: 'gpt-realtime-2.1', reportedCostUsd: 0.42, durationMs: 90_000 });
     expect(facts(d).map((f) => [f.kind, f.reported_cost_usd])).toEqual([['usage', null], ['cost', 0.42]]);
     expect(rows(d)[0]).toMatchObject({ surface: 'voice', reported_cost_usd: 0.42, cost_usd: 0.42, messages: 1, duration_ms: 90_000 });
-    expect(summary(d, {})).toMatchObject({ turns: 1, threads: 0, reportedCostUsd: 0.42, costUsd: 0.42, costEstimatedUsd: 0 });
+    expect(summary(d, { surface: 'voice' })).toMatchObject({ turns: 1, threads: 0, reportedCostUsd: 0.42, costUsd: 0.42, costEstimatedUsd: 0 });
+    expect(summary(d, { surface: 'all' })).toMatchObject({ turns: 1, threads: 0, reportedCostUsd: 0.42, costUsd: 0.42, costEstimatedUsd: 0 });
+    // A voice session is not a thread turn: a summary with no surface does not count it, and bySurface shows it.
+    expect(summary(d, {})).toMatchObject({ turns: 0, reportedCostUsd: null, costUsd: 0, bySurface: { voice: { turns: 1, costUsd: 0.42 } } });
   });
 
   it('a turn with no reported dollars has no cost fact, and its cost is the list price estimate', () => {
     record({ tokens: { input: 1_000_000, output: 0, cacheRead: 0, cacheCreate: 0 }, reportedCostUsd: null });
     expect(facts(d).map((f) => f.kind)).toEqual(['usage']);
-    const s = summary(d, {});
+    const s = summary(d, { surface: 'all' });
     expect(s.reportedCostUsd).toBeNull();
     expect(s.costUsd).toBeGreaterThan(0);
     expect(s.costUsd).toBe(s.costEstimatedUsd);

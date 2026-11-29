@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
 import * as usageDb from '../db/usage.js';
 import { createAnalyticsRouter } from './analytics.js';
+import { recordSurfaceTurn } from '../analytics/surfaces.js';
 
 function app(d: Database.Database) {
   const a = express();
@@ -72,13 +73,67 @@ describe('analytics routes', () => {
   });
 
   // Analytics tracking (2026-11-28): the surface filter, the new metrics, group and dimensions.
-  it('the surface filter narrows summary, series and top; an unknown surface is empty, not an error', async () => {
+  it('the surface filter narrows summary, series and top; a surface with no turn is empty, and bySurface still shows every surface', async () => {
     d.prepare("UPDATE usage_turns SET surface = 'scheduled' WHERE id = 'a'").run();
     expect((await request(app(d)).get('/api/analytics/summary?surface=scheduled')).body).toMatchObject({ turns: 1, compactions: 0, fastTurns: 0, bySurface: { scheduled: { turns: 1, tokens: 150 } } });
-    expect((await request(app(d)).get('/api/analytics/summary?surface=chat')).body).toMatchObject({ turns: 0, bySurface: {} });
-    expect((await request(app(d)).get("/api/analytics/summary?surface=x'%20OR%20'1'='1")).body.turns).toBe(0);
+    const chat = (await request(app(d)).get('/api/analytics/summary?surface=chat')).body;
+    expect(chat).toMatchObject({ turns: 0, totalTokens: 0 });
+    expect(chat.bySurface).toEqual({ scheduled: { turns: 1, tokens: 150, costUsd: expect.any(Number) } });
+    // A value that is not a surface is refused: it is never a part of a statement, and never an empty answer.
+    expect((await request(app(d)).get("/api/analytics/summary?surface=x'%20OR%20'1'='1")).status).toBe(400);
     expect((await request(app(d)).get('/api/analytics/series?metric=turns&groupBy=surface')).body).toEqual([{ day: '2026-08-10', key: 'scheduled', value: 1 }]);
     expect((await request(app(d)).get('/api/analytics/top?dimension=surface&surface=scheduled')).body).toEqual([{ key: 'scheduled', label: 'scheduled', value: 150 }]);
+  });
+
+  // The existing API keeps its meaning: no surface = the turns of threads. The other surfaces are asked for.
+  describe('the surface of a request', () => {
+    const get = async (path: string) => request(app(d)).get(`/api/analytics/${path}`);
+    beforeEach(() => {
+      // A voice session with more tokens than the thread turn, and a failed plugin assist call.
+      recordSurfaceTurn(d, { surface: 'voice', key: 'v1', terminalId: 'voice', provider: 'openai', model: 'gpt-realtime-2.1', endedAt: '2026-08-10T12:20:00.000Z', durationMs: 1_200_000,
+        tokens: { input: 3000, output: 2000, cacheRead: 0, cacheCreate: 0 }, reportedCostUsd: 0.42 });
+      recordSurfaceTurn(d, { surface: 'assist', terminalId: 'assist:coach', provider: 'claude-code', model: '', endedAt: '2026-08-10T13:00:00.000Z', durationMs: 400, outcome: 'error',
+        tokens: { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 } });
+    });
+
+    it('no surface: summary, series, top and records are about threads only', async () => {
+      expect((await get('summary')).body).toMatchObject({ turns: 1, threads: 1, totalTokens: 150, reportedCostUsd: null });
+      expect((await get('series?metric=turns&groupBy=outcome')).body).toEqual([{ day: '2026-08-10', key: 'idle', value: 1 }]);
+      expect((await get('series?metric=tokens&groupBy=model')).body).toEqual([{ day: '2026-08-10', key: 'claude-opus-5', value: 150 }]);
+      expect((await get('top?dimension=model')).body).toEqual([{ key: 'claude-opus-5', label: 'claude-opus-5', value: 150 }]);
+      expect((await get('records')).body).toMatchObject({ totalTurns: 1, totalTokens: 150, topModel: 'claude-opus-5' });
+      // An empty value is no surface.
+      expect((await get('summary?surface=')).body).toMatchObject({ turns: 1, totalTokens: 150 });
+    });
+
+    it('surface=all gives every surface, and one surface name gives that surface', async () => {
+      expect((await get('summary?surface=all')).body).toMatchObject({ turns: 3, threads: 1, totalTokens: 5150, reportedCostUsd: 0.42 });
+      expect((await get('series?metric=turns&groupBy=outcome&surface=all')).body).toEqual([{ day: '2026-08-10', key: 'error', value: 1 }, { day: '2026-08-10', key: 'idle', value: 2 }]);
+      expect((await get('top?dimension=model&surface=all')).body.map((row: { key: string }) => row.key)).toEqual(['gpt-realtime-2.1', 'claude-opus-5', '']);
+      expect((await get('summary?surface=voice')).body).toMatchObject({ turns: 1, threads: 0, totalTokens: 5000, reportedCostUsd: 0.42 });
+      expect((await get('series?metric=tokens&groupBy=none&surface=voice')).body).toEqual([{ day: '2026-08-10', key: '', value: 5000 }]);
+      for (const surface of ['thread', 'scheduled', 'chat', 'voice', 'assist', 'all']) {
+        for (const path of ['summary?', 'series?metric=turns&groupBy=none&', 'top?dimension=model&']) expect((await get(`${path}surface=${surface}`)).status, `${path}${surface}`).toBe(200);
+      }
+    });
+
+    it('bySurface of the summary is the same for each surface value', async () => {
+      const plain = (await get('summary')).body.bySurface;
+      expect(plain).toEqual({ thread: { turns: 1, tokens: 150, costUsd: expect.any(Number) }, voice: { turns: 1, tokens: 5000, costUsd: 0.42 }, assist: { turns: 1, tokens: 0, costUsd: 0 } });
+      for (const surface of ['all', 'voice', 'chat']) expect((await get(`summary?surface=${surface}`)).body.bySurface, surface).toEqual(plain);
+    });
+
+    it('a surface that is not known is refused with 400', async () => {
+      for (const path of ['summary?', 'series?metric=turns&groupBy=none&', 'top?dimension=model&']) {
+        for (const surface of ['bogus', 'ALL', 'Thread', "x'%20OR%20'1'='1", 'thread,voice']) {
+          const res = await get(`${path}surface=${surface}`);
+          expect(res.status, `${path}${surface}`).toBe(400);
+          expect(res.body.error, `${path}${surface}`).toMatch(/^unknown surface/);
+        }
+        // A value that is given two times is not one surface.
+        expect((await get(`${path}surface=voice&surface=chat`)).status, path).toBe(400);
+      }
+    });
   });
 
   it('GET /series takes the metrics cost, workSeconds and toolCalls; GET /top takes the dimensions tool and surface', async () => {

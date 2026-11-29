@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { notionalValueUsd } from './pricing.js';
-import { THREAD_SURFACES_SQL } from '../db/usage.js';
+import { THREAD_SURFACES, THREAD_SURFACES_SQL } from '../db/usage.js';
 
 /**
  * `cost`: the blended dollars (the rule of `Summary.costUsd`). `workSeconds`: the sum of the turn
@@ -11,13 +11,24 @@ export type GroupBy = 'model' | 'provider' | 'project' | 'outcome' | 'surface' |
 /** `tool`: the number of tool calls by tool name. `surface`: the tokens by surface. */
 export type Dimension = 'project' | 'thread' | 'model' | 'tool' | 'surface';
 
-/** `surface`: one of db/usage.ts Surface. An unknown value matches nothing. */
+/** The value of `Range.surface` that asks for every surface. */
+export const ALL_SURFACES = 'all';
+/**
+ * `surface`: which turns a query reads.
+ *  - absent (or ''): the turns of THREADS only, `thread` and `scheduled`. This is the meaning
+ *    that each answer had before the ledger held other surfaces: a caller that sends no surface
+ *    (the Usage page, a plugin) gets the same answers with and without Chat, voice and assist rows.
+ *  - `'all'` (ALL_SURFACES): every surface.
+ *  - one of db/usage.ts Surface: that surface only. A value that is not known matches nothing
+ *    (the route refuses it with 400).
+ * `summary().bySurface` is the one figure that does not follow it: see Summary.
+ */
 export interface Range { from?: string; to?: string; projectId?: string; provider?: string; terminalId?: string; surface?: string }
 /** The figures of one surface in a range. `costUsd` is the blended dollars. */
 export interface SurfaceTotals { turns: number; tokens: number; costUsd: number }
 
 export interface Summary {
-  /** Closed turns of every surface (threads, runs of schedules, Chat, voice, plugin assist). */
+  /** Closed turns of the surfaces of the range (`Range.surface`): thread turns when no surface is given. */
   turns: number;
   /** Threads only: a Chat, voice or assist row has no thread. */
   threads: number;
@@ -47,7 +58,12 @@ export interface Summary {
   compactions: number;
   /** Turns that ran in fast mode. A turn whose speed is not known is not counted. */
   fastTurns: number;
-  /** Per surface that has a turn in the range. The parts add up to `turns`, `totalTokens` and `costUsd`. */
+  /**
+   * The view across the surfaces: each surface that has a turn in the dates, project, provider and
+   * thread of the range, whatever `Range.surface` says. Every other figure of the summary follows
+   * `Range.surface`. So with no surface, the `thread` and `scheduled` parts add up to `turns`,
+   * `totalTokens` and `costUsd`; with `'all'`, all the parts do; with one surface, its part does.
+   */
   bySurface: Record<string, SurfaceTotals>;
 }
 
@@ -63,8 +79,22 @@ export interface Records {
   longestTurnSeconds: number;
 }
 
+/** True for a surface that a range reads. The rule of `Range.surface`, for rows that were read with no surface filter. */
+function surfacePicker(r: Range): (surface: string) => boolean {
+  if (!r.surface) return (surface) => (THREAD_SURFACES as readonly string[]).includes(surface);
+  if (r.surface === ALL_SURFACES) return () => true;
+  return (surface) => surface === r.surface;
+}
+
 /**
  * Build the shared WHERE clause. Every query filters identically.
+ *
+ * The surface follows the rule of `Range.surface`. `everySurface` leaves the surface out: for
+ * the reads of `summary()`, which also gives the view across the surfaces (`bySurface`) and
+ * picks the rows of its totals with `surfacePicker`.
+ * The default is written `+surface IN (...)`: the `+` keeps SQLite from the surface index for
+ * it. Nearly every turn is a thread turn, so that index would read the table in a slower order;
+ * with the `+`, a query with no surface has the plan that it had before the surfaces.
  *
  * `alias`, when given, prefixes the filtered columns with a table alias (e.g.
  * `u.`) so the clause can be reused in a query that joins usage_turns against
@@ -72,7 +102,7 @@ export interface Records {
  * known column names), not textual rewriting of arbitrary SQL, so there is no
  * risk of an unintended substring match elsewhere in the query.
  */
-function where(r: Range, alias?: string): { sql: string; params: unknown[] } {
+function where(r: Range, alias?: string, everySurface = false): { sql: string; params: unknown[] } {
   const col = (name: string) => (alias ? `${alias}.${name}` : name);
   const parts = [`${col('ended_at')} IS NOT NULL`];
   const params: unknown[] = [];
@@ -81,7 +111,10 @@ function where(r: Range, alias?: string): { sql: string; params: unknown[] } {
   if (r.projectId) { parts.push(`${col('project_id')} = ?`); params.push(r.projectId); }
   if (r.terminalId) { parts.push(`${col('terminal_id')} = ?`); params.push(r.terminalId); }
   if (r.provider) { parts.push(`${col('provider')} = ?`); params.push(r.provider); }
-  if (r.surface) { parts.push(`${col('surface')} = ?`); params.push(r.surface); }
+  if (!everySurface) {
+    if (!r.surface) parts.push(`+${col('surface')} IN ${THREAD_SURFACES_SQL}`);
+    else if (r.surface !== ALL_SURFACES) { parts.push(`${col('surface')} = ?`); params.push(r.surface); }
+  }
   return { sql: parts.join(' AND '), params };
 }
 
@@ -159,7 +192,8 @@ const coveredByCostFact = (turnId: string): string =>
 
 /**
  * The ONE read of the facts of a range. Each figure of `summary()` that comes from the facts comes
- * from this statement.
+ * from this statement. It reads every surface of the range (the groups carry the surface):
+ * `measure` then picks the surfaces of the totals, and `bySurface` gets them all.
  *
  * The inner query adds up the facts of each turn, kind and model. Its join order is fixed
  * (CROSS JOIN): the turns of the range first, then the facts of each turn through the summary
@@ -172,7 +206,7 @@ const coveredByCostFact = (turnId: string): string =>
  * The same statement is correct, and slower, on a database that does not have the index.
  */
 function factPassSql(r: Range): { sql: string; params: unknown[] } {
-  const wt = where(r, 't');
+  const wt = where(r, 't', true);
   return { params: wt.params, sql: `
     SELECT g.surface AS surface, g.model AS model, g.kind AS kind,
       (g.kind = 'usage' AND g.reported IS NULL AND NOT ${coveredByCostFact('g.turn_id')}) AS estimated,
@@ -196,7 +230,11 @@ export function summaryFactPlan(db: Database.Database, r: Range): string[] {
   return (db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...q.params) as { detail: string }[]).map((row) => row.detail);
 }
 
-/** What the facts and the legacy turns of a range hold. `summary()` and `records()` read it. */
+/**
+ * What the facts and the legacy turns of a range hold. `summary()` and `records()` read it.
+ * The figures "by surface" hold every surface of the range. The other figures hold the surfaces
+ * that `Range.surface` picks.
+ */
 interface Measured {
   /** The tokens of the usage and cost facts and of the legacy turns, by model: the rows of `usage_measurements`. */
   byModel: Map<string, TokenSums>;
@@ -211,24 +249,26 @@ interface Measured {
 
 function measure(db: Database.Database, r: Range): Measured {
   const out: Measured = { byModel: new Map(), unreported: new Map(), reportedBySurface: new Map(), reportedCostUsd: null, compactions: 0 };
+  const picked = surfacePicker(r);
   type Row = TokenSums & { surface: string; model: string; estimated: number; reported: number | null };
   const book = (row: Row): void => {
-    addTokens(entry(out.byModel, row.model, newTokens), row);
-    if (row.reported !== null) out.reportedCostUsd = (out.reportedCostUsd ?? 0) + row.reported;
     out.reportedBySurface.set(row.surface, (out.reportedBySurface.get(row.surface) ?? 0) + (row.reported ?? 0));
     if (row.estimated) addTokens(entry(entry(out.unreported, row.surface, () => new Map<string, TokenSums>()), row.model, newTokens), row);
+    if (!picked(row.surface)) return;
+    addTokens(entry(out.byModel, row.model, newTokens), row);
+    if (row.reported !== null) out.reportedCostUsd = (out.reportedCostUsd ?? 0) + row.reported;
   };
 
   const facts = factPassSql(r);
   for (const row of db.prepare(facts.sql).all(...facts.params) as (Row & { kind: string; n: number })[]) {
-    if (row.kind === 'compaction') out.compactions += row.n;
+    if (row.kind === 'compaction') { if (picked(row.surface)) out.compactions += row.n; }
     // A measurement is a usage fact or a cost fact (the view `usage_measurements`).
     else if (row.kind === 'usage' || row.kind === 'cost') book(row);
   }
 
   // A turn from before the ledger has no facts: its figures are on the turn row, with the model
   // of the turn, and `cost_usd` > 0 is its reported dollars.
-  const wt = where(r, 't');
+  const wt = where(r, 't', true);
   for (const row of db.prepare(`
     SELECT t.surface AS surface, t.model AS model,
       CASE WHEN t.cost_usd > 0 THEN 0 ELSE NOT ${coveredByCostFact('t.id')} END AS estimated,
@@ -246,9 +286,14 @@ function measure(db: Database.Database, r: Range): Measured {
  * is synchronous, so the daemon answered nothing else in that time. The answers are the same:
  * summary-equivalence.test.ts holds the old statements and compares each field.
  * scripts/bench-analytics-summary.mjs gives the times.
+ *
+ * The reads take every surface of the range, with no surface filter: `bySurface` needs them all.
+ * The totals are added up from the same rows, for the surfaces that `Range.surface` picks
+ * (threads when it is absent). So the rule of the surface adds no read.
  */
 export function summary(db: Database.Database, r: Range): Summary {
-  const w = where(r);
+  const w = where(r, undefined, true);
+  const picked = surfacePicker(r);
   const total = { turns: 0, unreported: 0, fast: 0, ...newTokens() };
   const coverage: Record<string, number> = { reported: 0, partial: 0, missing: 0, unsupported: 0 };
   const bySurface: Record<string, SurfaceTotals> = {};
@@ -265,15 +310,18 @@ export function summary(db: Database.Database, r: Range): Summary {
       SUM(CASE WHEN fast = 1 THEN 1 ELSE 0 END) AS fast
     FROM usage_turns WHERE ${w.sql} GROUP BY +surface, 2
   `).all(...w.params) as (TokenSums & { surface: string; coverage: string; turns: number; unreported: number; fast: number })[]) {
-    total.turns += row.turns; total.unreported += row.unreported; total.fast += row.fast;
-    addTokens(total, row);
-    coverage[row.coverage] = (coverage[row.coverage] ?? 0) + row.turns;
     const surface = (bySurface[row.surface] ??= { turns: 0, tokens: 0, costUsd: 0 });
     surface.turns += row.turns;
     surface.tokens += row.input + row.output + row.cache_read + row.cache_create;
+    if (!picked(row.surface)) continue;
+    total.turns += row.turns; total.unreported += row.unreported; total.fast += row.fast;
+    addTokens(total, row);
+    coverage[row.coverage] = (coverage[row.coverage] ?? 0) + row.turns;
   }
+  // The threads of the surfaces of the range: this read has the surface filter.
+  const ws = where(r);
   const threads = (db.prepare(`SELECT COUNT(DISTINCT CASE WHEN surface IN ${THREAD_SURFACES_SQL} THEN terminal_id END) AS n
-    FROM usage_turns WHERE ${w.sql}`).get(...w.params) as { n: number }).n;
+    FROM usage_turns WHERE ${ws.sql}`).get(...ws.params) as { n: number }).n;
 
   const measured = measure(db, r);
   let apiValueUsd = 0;
@@ -287,15 +335,16 @@ export function summary(db: Database.Database, r: Range): Summary {
   valueIsPartial ||= coverage.partial + coverage.missing + coverage.unsupported > 0;
 
   // The estimated part of the blended cost: the tokens of each turn+model that has NO reported
-  // dollars, at the list price. For the range it is priced by model; for a surface, by the
-  // models of that surface (the rule of blendedCost, so the surfaces add up to `costUsd`).
+  // dollars, at the list price. For the range it is priced by model, over the surfaces of the
+  // range; for a surface, by the models of that surface (the rule of blendedCost, so the
+  // surfaces of the range add up to `costUsd`).
   const unreportedByModel = new Map<string, TokenSums>();
   for (const [name, surface] of Object.entries(bySurface)) {
     let usd = measured.reportedBySurface.get(name) ?? 0;
     const models = measured.unreported.get(name) ?? new Map<string, TokenSums>();
     for (const model of [...models.keys()].sort(ascending)) {
       usd += listValueUsd(model, models.get(model)!) ?? 0;
-      addTokens(entry(unreportedByModel, model, newTokens), models.get(model)!);
+      if (picked(name)) addTokens(entry(unreportedByModel, model, newTokens), models.get(model)!);
     }
     surface.costUsd = usd;
   }
@@ -336,9 +385,9 @@ export function series(
   const day = `date(started_at, 'localtime')`;
 
   if (r.metric === 'duration') {
-    // MEDIAN seconds per bucket, over THREAD turns that actually have a duration (a voice session
-    // or a plugin call is not a turn of a thread, and would move the median). A surface filter
-    // asks for the turns of that surface instead. Real data has
+    // MEDIAN seconds per bucket, over the turns that actually have a duration. With no surface
+    // they are THREAD turns (a voice session or a plugin call is not a turn of a thread, and
+    // would move the median): the rule of `Range.surface`, in `where`. Real data has
     // turns left open for days, and one of them moved a daily mean by hours; the median
     // shows the typical turn. An interrupted row has ended_at == started_at and is excluded.
     // SQLite has no median aggregate, so the rows are reduced here.
@@ -349,7 +398,6 @@ export function series(
              CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END AS seconds
       FROM ${durationSource}
       WHERE ${w.sql} AND ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
-        ${r.surface ? '' : `AND surface IN ${THREAD_SURFACES_SQL}`}
       ORDER BY day, key, seconds
     `).all(...w.params) as { day: string; key: string; seconds: number }[];
     const out: SeriesPoint[] = [];
@@ -457,19 +505,23 @@ export function top(db: Database.Database, r: Range & { dimension: Dimension; li
 /**
  * One read of the turns (by local day) and one read of the facts. It ran `summary({})` and four
  * more whole-table statements. The answers are the same (summary-equivalence.test.ts).
+ *
+ * The records are about THREADS only (`thread` and `scheduled` turns), each figure of them: it
+ * takes no range, so it has the meaning of a range with no surface. A voice session or a failed
+ * plugin call is not a turn of the total, not a busy day, and its model is not the top model.
  */
 export function records(db: Database.Database): Records {
-  // A record is a turn of a THREAD that did work and came to an end by itself (a voice session of
-  // 20 minutes is not the longest turn). A turn that reported no
+  // The longest turn is a turn that did work and came to an end by itself (a voice session of
+  // 20 minutes is not a turn of a thread at all). A turn that reported no
   // usage, or that an exit, an error or a restart closed, can be a thread left open for days
   // (real data: 109.5 hours, 0 output tokens, outcome `exit`).
   const days = db.prepare(`
     SELECT date(started_at, 'localtime') AS day, COUNT(*) AS turns,
            SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens) AS value,
            MAX(CASE WHEN ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
-               AND messages > 0 AND outcome IN ('idle', 'needs_help', 'scheduled') AND surface IN ${THREAD_SURFACES_SQL}
+               AND messages > 0 AND outcome IN ('idle', 'needs_help', 'scheduled')
              THEN CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END END) AS longest
-    FROM usage_turns WHERE ended_at IS NOT NULL
+    FROM usage_turns WHERE ended_at IS NOT NULL AND +surface IN ${THREAD_SURFACES_SQL}
     GROUP BY 1 ORDER BY 1
   `).all() as { day: string | null; turns: number; value: number; longest: number | null }[];
 
@@ -492,7 +544,7 @@ export function records(db: Database.Database): Records {
   // rising order (the same rule, for the same reason).
   let topModel: string | null = null;
   let topValue = 0;
-  const byModel = measure(db, {}).byModel;
+  const byModel = measure(db, {}).byModel; // no surface: the models of thread turns
   for (const model of [...byModel.keys()].sort(ascending)) {
     const tokens = byModel.get(model)!;
     const value = tokens.input + tokens.output + tokens.cache_read + tokens.cache_create;

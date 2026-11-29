@@ -16,8 +16,9 @@ import { buildReport } from '../telemetry/payload.js';
 
 /*
  * The ledger also holds turns that are not thread turns (Chat, voice, plugin assist). Each
- * reader of `usage_turns` must keep its meaning: totals count every surface, and a reader
- * that means "threads" must not see the other rows.
+ * reader of `usage_turns` must keep its meaning: a reader that had no surface in its request
+ * was about threads, and it must not see the other rows. The other surfaces are asked for
+ * (`surface: 'all'`, or one surface). See surface-default.test.ts.
  */
 interface Seed {
   id: string; terminalId: string; projectId: string; provider: string; model: string; role?: string;
@@ -57,9 +58,13 @@ describe('readers of the ledger with turns that are not thread turns', () => {
   });
   const addOthers = () => { for (const s of OTHERS) seed(d, s); };
 
-  it('summary: totals count every surface, and threads counts threads only', () => {
+  it('summary: with no surface the totals are of threads; with every surface they count each one, and threads counts threads only', () => {
+    const before = summary(d, {});
+    expect(before).toMatchObject({ turns: 2, threads: 2, totalTokens: 165, reportedCostUsd: null });
     addOthers();
-    const s = summary(d, {});
+    // The same answer as before the other rows (bySurface apart: it is the view across the surfaces).
+    expect({ ...summary(d, {}), bySurface: before.bySurface }).toEqual(before);
+    const s = summary(d, { surface: 'all' });
     expect(s.turns).toBe(6);
     expect(s.totalTokens).toBe(165 + 1500 + 300 + 500 + 60);
     expect(s.reportedCostUsd).toBeCloseTo(0.42, 6);
@@ -74,16 +79,20 @@ describe('readers of the ledger with turns that are not thread turns', () => {
       { key: 't1', label: 'Thread one', value: 150 }, { key: 't2', label: 'Nightly run', value: 15 },
     ]);
     expect(top(d, { dimension: 'project' })).toEqual([{ key: 'proj1', label: 'Project One', value: 165 }]);
-    // By model is a total: every surface counts.
-    expect(top(d, { dimension: 'model' }).find((r) => r.key === 'claude-opus-5')!.value).toBe(165 + 1500 + 300 + 60);
+    // By model follows the surface: thread turns with no surface, every surface when asked.
+    expect(top(d, { dimension: 'model' })).toEqual([{ key: 'claude-opus-5', label: 'claude-opus-5', value: 165 }]);
+    expect(top(d, { dimension: 'model', surface: 'all' }).find((r) => r.key === 'claude-opus-5')!.value).toBe(165 + 1500 + 300 + 60);
+    // A row that is not a thread is never a thread or a project, also with every surface.
+    expect(top(d, { dimension: 'thread', surface: 'all' }).map((r) => r.key)).toEqual(['t1', 't2']);
+    expect(top(d, { dimension: 'project', surface: 'all' })).toEqual([{ key: 'proj1', label: 'Project One', value: 165 }]);
   });
 
-  it('records: the longest turn is a thread turn, and the totals count every surface', () => {
+  it('records: each figure is about threads, the same as before the other rows', () => {
+    const before = records(d);
+    expect(before).toMatchObject({ totalTurns: 2, totalTokens: 165, topModel: 'claude-opus-5', longestTurnSeconds: 30 });
     addOthers();
-    const r = records(d);
-    expect(r.longestTurnSeconds).toBe(30); // not the 1,200 seconds of the voice session
-    expect(r.totalTurns).toBe(6);
-    expect(r.totalTokens).toBe(165 + 1500 + 300 + 500 + 60);
+    // Not 6 turns, not the 1,200 seconds of the voice session, not 2,525 tokens.
+    expect(records(d)).toEqual(before);
   });
 
   it('the turn duration chart keeps showing the median of thread turns', () => {

@@ -21,6 +21,15 @@ import { summary, records, PRICING_VERSION, type Range, type Summary, type Surfa
  *
  * Each test builds a seeded pseudo-random ledger and asserts that the live function gives the
  * same answer as the frozen one, for each kind of range.
+ *
+ * ONE change of meaning since the copy (2026-11-29, the rule of `Range.surface`): a range with no
+ * surface reads the turns of threads only, `surface: 'all'` reads every surface, and `bySurface`
+ * always holds every surface. Three places of the reference changed for it, and no other one.
+ * Each has a note that starts with "SURFACE RULE":
+ *   1. `refWhere`: the surface line.
+ *   2. `referenceSummary`: `bySurface` is read with every surface.
+ *   3. `referenceRecords`: the busiest day, the top model and the active days are of thread turns
+ *      (its totals come from `referenceSummary(db, {})`, which place 1 changed).
  */
 
 // ── The frozen reference ─────────────────────────────────────────────────────────────────────
@@ -34,7 +43,10 @@ function refWhere(r: Range, alias?: string): { sql: string; params: unknown[] } 
   if (r.projectId) { parts.push(`${col('project_id')} = ?`); params.push(r.projectId); }
   if (r.terminalId) { parts.push(`${col('terminal_id')} = ?`); params.push(r.terminalId); }
   if (r.provider) { parts.push(`${col('provider')} = ?`); params.push(r.provider); }
-  if (r.surface) { parts.push(`${col('surface')} = ?`); params.push(r.surface); }
+  // SURFACE RULE 1. It was: `if (r.surface) { parts.push(`${col('surface')} = ?`); params.push(r.surface); }`
+  // (no surface = every surface). Now: no surface = threads only, 'all' = every surface.
+  if (!r.surface) parts.push(`${col('surface')} IN ${THREAD_SURFACES_SQL}`);
+  else if (r.surface !== 'all') { parts.push(`${col('surface')} = ?`); params.push(r.surface); }
   return { sql: parts.join(' AND '), params };
 }
 
@@ -127,13 +139,17 @@ function referenceSummary(db: Database.Database, r: Range): Summary {
 
   const compactions = (db.prepare(`SELECT COUNT(*) AS n FROM usage_facts f JOIN usage_turns t ON t.id = f.turn_id
     WHERE ${wt.sql} AND f.kind = 'compaction'`).get(...wt.params) as { n: number }).n;
+  // SURFACE RULE 2. `bySurface` is the view across the surfaces: it is read with every surface,
+  // whatever the surface of the range. It was read with `w` and `r` (the surface of the range).
+  const everySurface: Range = { ...r, surface: 'all' };
+  const wAll = refWhere(everySurface);
   const bySurface: Record<string, SurfaceTotals> = {};
   for (const row of db.prepare(`SELECT surface, COUNT(*) AS turns,
       COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens), 0) AS tokens
-    FROM usage_turns WHERE ${w.sql} GROUP BY surface`).all(...w.params) as { surface: string; turns: number; tokens: number }[]) {
+    FROM usage_turns WHERE ${wAll.sql} GROUP BY surface`).all(...wAll.params) as { surface: string; turns: number; tokens: number }[]) {
     bySurface[row.surface] = { turns: row.turns, tokens: row.tokens, costUsd: 0 };
   }
-  for (const row of refBlendedCost(db, r, { view: 'surface', turn: 't.surface', fact: 't.surface' }, false)) {
+  for (const row of refBlendedCost(db, everySurface, { view: 'surface', turn: 't.surface', fact: 't.surface' }, false)) {
     if (bySurface[row.key]) bySurface[row.key].costUsd = row.value;
   }
 
@@ -157,23 +173,26 @@ function referenceSummary(db: Database.Database, r: Range): Summary {
 
 /** FROZEN: records() as it was before the speed work (with the top-model query of top() inline). */
 function referenceRecords(db: Database.Database): Records {
+  // SURFACE RULE 3. The records are about threads only. `referenceSummary(db, {})` is of thread
+  // turns by place 1. The three statements below each got `AND surface IN ${THREAD_SURFACES_SQL}`;
+  // they had no surface condition. (`longest` had it before.)
   const s = referenceSummary(db, {});
   const busiest = db.prepare(`
     SELECT date(started_at, 'localtime') AS day,
            SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens) AS value
-    FROM usage_turns WHERE ended_at IS NOT NULL
+    FROM usage_turns WHERE ended_at IS NOT NULL AND surface IN ${THREAD_SURFACES_SQL}
     GROUP BY day ORDER BY value DESC LIMIT 1
   `).get() as { day: string; value: number } | undefined;
 
   const topModel = (db.prepare(`
     SELECT model AS key, model AS label,
            SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens) AS value
-    FROM usage_measurements WHERE ended_at IS NOT NULL GROUP BY model ORDER BY value DESC LIMIT ?
+    FROM usage_measurements WHERE ended_at IS NOT NULL AND surface IN ${THREAD_SURFACES_SQL} GROUP BY model ORDER BY value DESC LIMIT ?
   `).all(1) as { key: string }[])[0]?.key ?? null;
 
   const activeDays = (db.prepare(`
     SELECT COUNT(DISTINCT date(started_at, 'localtime')) AS n
-    FROM usage_turns WHERE ended_at IS NOT NULL
+    FROM usage_turns WHERE ended_at IS NOT NULL AND surface IN ${THREAD_SURFACES_SQL}
   `).get() as { n: number }).n;
 
   const longest = (db.prepare(`
@@ -364,6 +383,10 @@ const RANGES: [string, Range][] = [
   ['a thread', { terminalId: 'term-3' }],
   ['a thread that has no turn', { terminalId: 'no-such-thread' }],
   ...SURFACES.map((surface): [string, Range] => [`the surface ${surface}`, { surface }]),
+  ['every surface', { surface: 'all' }],
+  ['every surface, with a from and a to', { surface: 'all', from: iso(T0 + 8 * DAY), to: iso(T0 + 21 * DAY + 7 * 3_600_000) }],
+  ['every surface, with a project and a provider', { surface: 'all', projectId: 'proj-c', provider: 'opencode' }],
+  ['a surface that is not a thread surface, with a project', { surface: 'chat', projectId: 'proj-a' }],
   ['a surface that is not known', { surface: 'no-such-surface' }],
   ['a from, a project, a provider and a surface', { from: iso(T0 + 5 * DAY), projectId: 'proj-a', provider: 'claude-code', surface: 'thread' }],
 ];
@@ -398,6 +421,12 @@ describe('summary() and records() give the answers of the frozen reference', () 
     expect(one(`SELECT COUNT(*) AS n FROM (SELECT turn_id FROM usage_facts WHERE kind='usage' GROUP BY turn_id HAVING COUNT(DISTINCT model) > 1)`)).toBeGreaterThan(0);
     expect(one(`SELECT COUNT(*) AS n FROM usage_turns WHERE telemetry_version=1 AND messages=0 AND ended_at IS NOT NULL`)).toBeGreaterThan(0);
     // The reference is not empty on this ledger: an estimate, reported dollars, compactions, fast turns.
+    // With no surface it is about threads, and it is less than the reference of every surface.
+    const everything = referenceSummary(db, { surface: 'all' });
+    expect(everything.turns).toBeGreaterThan(referenceSummary(db, {}).turns);
+    expect(everything.turns).toBe(one('SELECT COUNT(*) AS n FROM usage_turns WHERE ended_at IS NOT NULL'));
+    expect(referenceSummary(db, {}).turns).toBe(one(`SELECT COUNT(*) AS n FROM usage_turns WHERE ended_at IS NOT NULL AND surface IN ('thread','scheduled')`));
+    expect(referenceSummary(db, {}).bySurface).toEqual(everything.bySurface);
     const s = referenceSummary(db, {});
     expect(s.costEstimatedUsd).toBeGreaterThan(0);
     expect(s.reportedCostUsd).toBeGreaterThan(0);

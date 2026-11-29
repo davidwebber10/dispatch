@@ -2,7 +2,8 @@ import type { Router } from 'express';
 import { policyRouter, keyRoute, needs } from '../auth/route-policy.js';
 import type Database from 'better-sqlite3';
 import * as appState from '../db/app-state.js';
-import { summary, series, top, records } from '../analytics/queries.js';
+import { summary, series, top, records, ALL_SURFACES } from '../analytics/queries.js';
+import { SURFACES } from '../db/usage.js';
 import { controlPlaneAnalytics } from '../analytics/control-plane.js';
 import { resumeRepairStatus } from '../analytics/repair-resume.js';
 import type { Metric, GroupBy, Dimension } from '../analytics/queries.js';
@@ -10,6 +11,8 @@ import type { Metric, GroupBy, Dimension } from '../analytics/queries.js';
 const METRICS: ReadonlySet<string> = new Set(['tokens', 'outputTokens', 'turns', 'duration', 'cost', 'workSeconds', 'toolCalls']);
 const GROUPS: ReadonlySet<string> = new Set(['model', 'provider', 'project', 'outcome', 'surface', 'none']);
 const DIMENSIONS: ReadonlySet<string> = new Set(['project', 'thread', 'model', 'tool', 'surface']);
+/** The values of `?surface=`: one surface, or `all`. With no value, a request is about threads only. */
+const SURFACE_VALUES: ReadonlySet<string> = new Set<string>([...SURFACES, ALL_SURFACES]);
 
 export const TRACKING_KEY = 'analytics_tracking_started_at';
 
@@ -47,12 +50,23 @@ export function createAnalyticsRouter(db: Database.Database): Router {
     // parameter (see where() in analytics/queries.ts), so there is nothing for
     // an allow-list to protect against.
     provider: typeof q.provider === 'string' ? q.provider : undefined,
-    // The surface of the turns (thread, scheduled, chat, voice, assist). Like the provider it is
-    // only a bound parameter: an unknown value matches nothing.
+    // The surface of the turns: absent = threads only (`thread` and `scheduled`), `all` = every
+    // surface, or one of thread, scheduled, chat, voice, assist (analytics/queries.ts Range).
+    // `surfaceError` refuses every other value before this is read.
     surface: typeof q.surface === 'string' && q.surface ? q.surface : undefined,
   });
+  /**
+   * The error of a `surface` that is not one of the allowed values, or null. An unknown value is
+   * refused: with "matches nothing" a wrong name read as a real, empty answer.
+   */
+  const surfaceError = (q: Record<string, any>): string | null => {
+    if (q.surface === undefined || q.surface === '') return null;
+    return typeof q.surface === 'string' && SURFACE_VALUES.has(q.surface) ? null : `unknown surface: ${String(q.surface).slice(0, 64)}`;
+  };
 
   router.get('/summary', readAnalytics, (req, res) => {
+    const badSurface = surfaceError(req.query);
+    if (badSurface) { res.status(400).json({ error: badSurface }); return; }
     res.json(summary(db, range(req.query)));
   });
 
@@ -61,15 +75,20 @@ export function createAnalyticsRouter(db: Database.Database): Router {
     const groupBy = String(req.query.groupBy ?? 'none');
     if (!METRICS.has(metric)) { res.status(400).json({ error: `unknown metric: ${metric}` }); return; }
     if (!GROUPS.has(groupBy)) { res.status(400).json({ error: `unknown groupBy: ${groupBy}` }); return; }
+    const badSurface = surfaceError(req.query);
+    if (badSurface) { res.status(400).json({ error: badSurface }); return; }
     res.json(series(db, { ...range(req.query), metric: metric as Metric, groupBy: groupBy as GroupBy }));
   });
 
   router.get('/top', readAnalytics, (req, res) => {
     const dimension = String(req.query.dimension ?? 'project');
     if (!DIMENSIONS.has(dimension)) { res.status(400).json({ error: `unknown dimension: ${dimension}` }); return; }
+    const badSurface = surfaceError(req.query);
+    if (badSurface) { res.status(400).json({ error: badSurface }); return; }
     res.json(top(db, { ...range(req.query), dimension: dimension as Dimension }));
   });
 
+  // The records take no range and no surface: they are about threads only (analytics/queries.ts records).
   router.get('/records', readAnalytics, (_req, res) => {
     res.json(records(db));
   });
