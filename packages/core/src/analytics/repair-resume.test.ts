@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -261,6 +261,112 @@ describe('the one-time repair of resumed Claude turns', () => {
     expect(turnOf('m1')).toMatchObject({ output_tokens: 40_900, coverage: 'reported' });
     // The first scopes were true first turns of new threads: they stay.
     expect(turnOf('o1')).toMatchObject({ output_tokens: 40_000, coverage: 'reported' });
+  });
+
+  it('in a resumed process, only the first turn can hold terminal work: a model first used later keeps its figure', () => {
+    const L1 = '77777777-0000-4000-8000-00000000000d';
+    const L2 = '88888888-0000-4000-8000-00000000000e';
+    const HAIKU = 'claude-haiku-5-5';
+    terminal('later');
+    turn('l1', 'later', '2026-10-09T10:00:00.000Z', 600);
+    usage('l1', L1, OPUS, 1, t(100, 40_000, 900_000, 50_000));
+    checkpoint('later', L1, OPUS, t(100, 40_000, 900_000, 50_000), 1);
+    turn('lp', 'later', '2026-10-10T10:00:00.000Z', 300, 'pty');
+    turn('l2', 'later', '2026-10-11T10:00:00.000Z', 60);
+    usage('l2', L2, OPUS, 1, t(300, 90_000, 2_000_000, 90_000)); // holds the terminal turn's work: unknown
+    turn('l3', 'later', '2026-10-11T11:00:00.000Z', 1800);
+    usage('l3', L2, OPUS, 2, t(10, 2_000, 50_000, 1_000));
+    usage('l3', L2, HAIKU, 1, t(10, 60_000, 0, 0)); // the process used this model for the first time here
+    checkpoint('later', L2, OPUS, t(310, 92_000, 2_050_000, 91_000), 2);
+    checkpoint('later', L2, HAIKU, t(10, 60_000, 0, 0), 1);
+
+    repairDone();
+    expect(turnOf('l2')).toMatchObject({ output_tokens: 0, coverage: 'partial' });
+    expect(factOf('l3', L2, HAIKU)).toMatchObject({ input: 10, output: 60_000 });
+    expect(turnOf('l3')).toMatchObject({ output_tokens: 62_000, coverage: 'reported' });
+  });
+
+  it('a turn with no duration is measured by the time to its facts, not by zero seconds', () => {
+    // A new thread whose first turn was still open when the old daemon stopped: the start closes
+    // it as interrupted, with no duration. Its first result came 30 minutes after the turn start.
+    const I1 = '99999999-0000-4000-8000-00000000000f';
+    terminal('intr');
+    turn('i1', 'intr', '2026-11-27T10:00:00.000Z', 1);
+    usage('i1', I1, OPUS, 1, t(500, 250_000, 9_000_000, 300_000));
+    cost('i1', I1, 1, 40);
+    checkpoint('intr', I1, OPUS, t(500, 250_000, 9_000_000, 300_000), 1);
+    checkpoint('intr', I1, 'cost', usd(40), 1);
+    db.prepare("UPDATE usage_facts SET observed_at='2026-11-27T10:30:00.000Z' WHERE turn_id='i1'").run();
+    db.prepare("UPDATE usage_turns SET ended_at=started_at, outcome='interrupted', duration_ms=NULL WHERE id='i1'").run();
+    // The same shape with a figure that is not possible in 30 minutes still goes.
+    const I2 = 'aaaaaaaa-1111-4000-8000-000000000010';
+    terminal('intr2');
+    turn('j1', 'intr2', '2026-11-27T10:00:00.000Z', 1);
+    usage('j1', I2, OPUS, 1, t(500, 28_095_889, 9_000_000, 300_000));
+    checkpoint('intr2', I2, OPUS, t(500, 28_095_889, 9_000_000, 300_000), 1);
+    db.prepare("UPDATE usage_facts SET observed_at='2026-11-27T10:30:00.000Z' WHERE turn_id='j1'").run();
+    db.prepare("UPDATE usage_turns SET ended_at=started_at, outcome='interrupted', duration_ms=NULL WHERE id='j1'").run();
+
+    repairDone();
+    expect(factOf('i1', I1, OPUS)).toMatchObject({ output: 250_000 });
+    expect(factOf('i1', I1, 'cost').cost).toBe(40);
+    expect(factOf('j1', I2, OPUS)).toMatchObject({ output: 0 });
+  });
+
+  it('a new conversation on the same thread keeps its own figures: only the same session is a resume', () => {
+    const N1 = 'bbbbbbbb-1111-4000-8000-000000000011';
+    const N2 = 'cccccccc-1111-4000-8000-000000000012';
+    terminal('newconv');
+    turn('n1', 'newconv', '2026-11-20T10:00:00.000Z', 30);
+    usage('n1', N1, OPUS, 1, t(5, 150, 1000, 100));
+    cost('n1', N1, 1, 0.05);
+    checkpoint('newconv', N1, OPUS, t(5, 150, 1000, 100), 1);
+    checkpoint('newconv', N1, 'cost', usd(0.05), 1);
+    turn('n2', 'newconv', '2026-11-21T10:00:00.000Z', 120);
+    usage('n2', N2, OPUS, 1, t(50, 4_000, 20_000, 3_000));
+    cost('n2', N2, 1, 0.9);
+    checkpoint('newconv', N2, OPUS, t(50, 4_000, 20_000, 3_000), 1);
+    checkpoint('newconv', N2, 'cost', usd(0.9), 1);
+    // The conversation was lost: the second process has a session of its own and started at zero.
+    db.prepare("UPDATE usage_facts SET external_session_id='conversation-2' WHERE turn_id='n2'").run();
+    db.prepare("UPDATE usage_checkpoints SET external_session_id='conversation-2' WHERE counter_key LIKE ?").run(`claude:${N2}:%`);
+    // The real-shaped thread is here too, so there is something to repair.
+    realShapedHistory();
+
+    repairDone();
+    expect(factOf('n2', N2, OPUS)).toMatchObject({ input: 50, output: 4_000, cacheRead: 20_000, cacheCreate: 3_000 });
+    expect(factOf('n2', N2, 'cost').cost).toBe(0.9);
+    expect(turnOf('n2')).toMatchObject({ output_tokens: 4_000, coverage: 'reported' });
+    expect(factOf('b1', B, FABLE)).toMatchObject({ output: 9080 }); // the same session: still a resume
+  });
+
+  it('two daemons on one database: one repairs, the other changes nothing, and the backup holds each row one time', () => {
+    const file = path.join(dir, 'two.db');
+    db.close();
+    db = new Database(file); initSchema(db);
+    sessions.create(db, { id: 'p', provider: 'claude-code', name: 'P', workingDir: dir });
+    realShapedHistory();
+    const before = snapshot();
+    const other = new Database(file, { timeout: 50 });
+    // The second daemon gets its turn at the moment the first one writes its backup file.
+    const write = fs.writeFileSync;
+    let otherResult: ReturnType<typeof repairResumedClaudeTurns> | undefined;
+    const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation(((...args: Parameters<typeof fs.writeFileSync>) => {
+      spy.mockRestore();
+      write(...args);
+      otherResult = repairResumedClaudeTurns(other, { backupDir, now: NOW });
+    }) as typeof fs.writeFileSync);
+    const first = repairResumedClaudeTurns(db, { backupDir, now: NOW });
+    const again = repairResumedClaudeTurns(other, { backupDir, now: NOW });
+    other.close();
+
+    expect([first.state, otherResult?.state].filter((state) => state === 'done')).toHaveLength(1);
+    expect(again.state).toBe('skipped');
+    const changed = (db.prepare('SELECT COUNT(DISTINCT id) AS ids, COUNT(*) AS n FROM usage_facts_repair_v1_backup').get() as { ids: number; n: number });
+    expect(changed.n).toBe(changed.ids);
+    expect(factOf('b1', B, FABLE)).toMatchObject({ output: 9080 });
+    restoreResumeRepair(db);
+    expect(snapshot()).toEqual(before);
   });
 
   it('a fork is inherited in its first turn only; a restart and a possible first turn stay', () => {

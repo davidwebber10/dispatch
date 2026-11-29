@@ -32,12 +32,13 @@ import { refreshTurn, type Tokens } from '../db/telemetry.js';
  *  - An earlier scope of the terminal has this counter. When the revision-1 fact is at or
  *    above that scope's final totals on every component, the process was a resume and the
  *    true figure is `fact - earlier totals`. Otherwise the counter started again at zero
- *    (a fresh process) and the fact is correct.
+ *    (a fresh process) and the fact is correct. Only an earlier scope of the SAME session
+ *    counts: a resume keeps its session, and a new conversation starts from zero.
  *    A difference is this turn's work only when the thread did nothing else in between.
  *    When the thread had a turn that was not a Pretty turn between the two scopes (the
- *    terminal capture counted that work), or the difference is not possible in the turn's
- *    time (the rate test below), the turn's revision-1 facts go to zero, the cost to NULL
- *    and the coverage to `partial`.
+ *    terminal capture counted that work; this applies to the first turn of the process
+ *    only), or the difference is not possible in the turn's time (the rate test below),
+ *    the turn's revision-1 facts go to zero, the cost to NULL and the coverage to `partial`.
  *  - Earlier scopes exist, but none has this counter (a model first used later): correct,
  *    with the same two tests (a model that only the terminal turns used is not this turn's).
  *  - The first scope of the terminal. What it inherited cannot be known. It is inherited
@@ -51,9 +52,9 @@ import { refreshTurn, type Tokens } from '../db/telemetry.js';
  * ## Safety
  *
  * The repair runs one time, at the first daemon start with this code. Before any change
- * it writes the original rows to a JSON file. In ONE transaction it copies the original
- * rows to two backup tables, changes the facts, refreshes the turn projections and sets
- * the marker. An error rolls all of that back, is recorded, and never reaches the caller:
+ * it writes the original rows to a JSON file. ONE transaction, which holds the write lock
+ * from its start, tests the marker, makes the plan, copies the original rows to two backup
+ * tables, changes the facts, refreshes the turn projections and sets the marker. An error rolls all of that back, is recorded, and never reaches the caller:
  * a later start tries again. `restoreResumeRepair` puts the original rows back.
  */
 export const RESUME_REPAIR_KEY = 'analytics_repair_resume_v1';
@@ -80,7 +81,7 @@ export interface ResumeRepairStatus {
 }
 
 interface FactRow {
-  id: string; turn_id: string; terminal_id: string; event_id: string; kind: 'usage' | 'cost'; observed_at: string;
+  id: string; turn_id: string; terminal_id: string; external_session_id: string; event_id: string; kind: 'usage' | 'cost'; observed_at: string;
   input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_create_tokens: number;
   reported_cost_usd: number | null;
 }
@@ -99,28 +100,30 @@ function parseJson(raw: string | null): Record<string, any> | null {
 
 /** Read only: the facts to change, and the turns that become partial. */
 function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<string> } {
-  const facts = db.prepare(`SELECT id, turn_id, terminal_id, event_id, kind, observed_at, input_tokens, output_tokens,
+  const facts = db.prepare(`SELECT id, turn_id, terminal_id, external_session_id, event_id, kind, observed_at, input_tokens, output_tokens,
       cache_read_tokens, cache_create_tokens, reported_cost_usd
     FROM usage_facts WHERE provider='claude-code' AND kind IN ('usage','cost') AND event_id LIKE 'claude:%'
     ORDER BY terminal_id, observed_at, rowid`).all() as FactRow[];
   // The final totals of each counter of each scope, per terminal. The revision breaks a tie between sessions.
-  const finals = new Map<string, { totals: Tokens; revision: number }>();
-  for (const row of db.prepare(`SELECT terminal_id, counter_key, totals, revision FROM usage_checkpoints
-      WHERE provider='claude-code' AND counter_key LIKE 'claude:%'`).all() as { terminal_id: string; counter_key: string; totals: string; revision: number }[]) {
+  const finals = new Map<string, { totals: Tokens; revision: number; session: string }>();
+  for (const row of db.prepare(`SELECT terminal_id, external_session_id, counter_key, totals, revision FROM usage_checkpoints
+      WHERE provider='claude-code' AND counter_key LIKE 'claude:%'`).all() as { terminal_id: string; external_session_id: string; counter_key: string; totals: string; revision: number }[]) {
     const totals = parseJson(row.totals) as Tokens | null;
     if (!totals || KEYS.some((k) => typeof totals[k] !== 'number' || !Number.isFinite(totals[k]))) continue;
     const key = `${row.terminal_id}\u0000${row.counter_key}`;
     const known = finals.get(key);
-    if (!known || row.revision > known.revision) finals.set(key, { totals, revision: row.revision });
+    if (!known || row.revision > known.revision) finals.set(key, { totals, revision: row.revision, session: row.external_session_id });
   }
 
   // terminal -> its scopes in the order of their first fact -> the revision-1 facts of each scope
   const terminals = new Map<string, Map<string, { fact: FactRow; counter: string }[]>>();
   const lastSeen = new Map<string, string>(); // scope -> the time of its last fact
+  const firstTurnOf = new Map<string, string>(); // scope -> the turn of its first fact
   for (const fact of facts) {
     const m = SCOPED.exec(fact.event_id);
     if (!m) continue;
     lastSeen.set(m[1], fact.observed_at); // the facts are in time order
+    if (!firstTurnOf.has(m[1])) firstTurnOf.set(m[1], fact.turn_id);
     let scopes = terminals.get(fact.terminal_id);
     if (!scopes) terminals.set(fact.terminal_id, scopes = new Map());
     let first = scopes.get(m[1]);
@@ -136,7 +139,20 @@ function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<str
   const turnOf = db.prepare('SELECT started_at, duration_ms FROM usage_turns WHERE id=?');
   const earlierOtherTurn = db.prepare("SELECT 1 FROM usage_turns WHERE terminal_id=? AND transport != 'structured' AND started_at < ? LIMIT 1");
   const otherTurnBetween = db.prepare("SELECT 1 FROM usage_turns WHERE terminal_id=? AND transport != 'structured' AND started_at > ? AND started_at < ? LIMIT 1");
-  const tooFastFor = (output: number, turn: { duration_ms: number | null }) => output > Math.max(200_000, 2000 * ((turn.duration_ms ?? 0) / 1000));
+  /**
+   * The rate test. The time a turn had is its duration, or the time from its start to its
+   * latest fact when that is longer: a turn that the start closed as interrupted has no
+   * duration, and zero seconds would call every figure above 200,000 not possible.
+   */
+  const tooFastFor = (output: number, turn: { started_at: string; duration_ms: number | null }, group: FactRow[]) => {
+    const start = Date.parse(turn.started_at);
+    let seconds = (turn.duration_ms ?? 0) / 1000;
+    for (const f of group) {
+      const elapsed = (Date.parse(f.observed_at) - start) / 1000;
+      if (Number.isFinite(elapsed) && elapsed > seconds) seconds = elapsed;
+    }
+    return output > Math.max(200_000, 2000 * seconds);
+  };
   const configOf = db.prepare('SELECT config FROM terminals WHERE id=?');
   const change = (fact: FactRow, tokens: Tokens, cost: number | null): boolean => {
     const now = tokensOf(fact);
@@ -160,7 +176,7 @@ function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<str
           const turn = turnOf.get(turnId) as { started_at: string; duration_ms: number | null } | undefined;
           if (!turn) continue;
           const output = group.reduce((n, f) => n + (f.kind === 'usage' ? f.output_tokens : 0), 0);
-          const tooFast = tooFastFor(output, turn);
+          const tooFast = tooFastFor(output, turn, group);
           const inherited = tooFast || (turnId === firstTurn && (fork || !!earlierOtherTurn.get(terminalId, turn.started_at)));
           if (!inherited) continue;
           let changed = false;
@@ -176,15 +192,20 @@ function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<str
       // from outside Dispatch. In both cases the true figure of the turn cannot be known.
       const byTurn = new Map<string, { fact: FactRow; tokens: Tokens; cost: number | null; since: string }[]>();
       for (const { fact, counter } of first) {
+        // A resume keeps its session. An earlier process of ANOTHER session is not the lifetime
+        // before this one: the thread started a new conversation (from zero), or moved to a
+        // session with a history of its own.
         let earlier: Tokens | undefined;
         let since = '';
         for (let j = index - 1; j >= 0 && !earlier; j--) {
-          earlier = finals.get(`${terminalId}\u0000claude:${order[j]}:${counter}`)?.totals;
-          if (earlier) since = lastSeen.get(order[j]) ?? '';
+          const known = finals.get(`${terminalId}\u0000claude:${order[j]}:${counter}`);
+          if (!known || known.session !== fact.external_session_id) continue;
+          earlier = known.totals;
+          since = lastSeen.get(order[j]) ?? '';
         }
-        // The figure stays as it is when no earlier Pretty process had this counter (a model
-        // first used later), or when the counter is below the earlier total (it started again,
-        // or the process is on a different session). The two tests below still apply to it.
+        // The figure stays as it is when no earlier process of this session had this counter (a
+        // model first used later, a new conversation), or when the counter is below the earlier
+        // total (it started again). The two tests below still apply to it.
         let tokens: Tokens = tokensOf(fact);
         let cost: number | null = fact.reported_cost_usd;
         if (!earlier) since = lastSeen.get(order[index - 1]) ?? '';
@@ -203,7 +224,10 @@ function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<str
         const turn = turnOf.get(turnId) as { started_at: string; duration_ms: number | null } | undefined;
         const output = group.reduce((n, g) => n + g.tokens.output, 0);
         const since = group.reduce((min, g) => (g.since && (!min || g.since < min) ? g.since : min), '');
-        const unknown = !!turn && (tooFastFor(output, turn) || (!!since && !!otherTurnBetween.get(terminalId, since, turn.started_at)));
+        // Work from terminal mode can only be in the FIRST turn of the process: a model that the
+        // process first used in a later turn has a true first figure.
+        const terminalWork = turnId === firstTurnOf.get(scope) && !!since && !!turn && !!otherTurnBetween.get(terminalId, since, turn.started_at);
+        const unknown = !!turn && (terminalWork || tooFastFor(output, turn, group.map((g) => g.fact)));
         let changed = false;
         for (const g of group) changed = (unknown ? change(g.fact, ZERO, null) : change(g.fact, g.tokens, g.cost)) || changed;
         if (unknown && changed) partialTurns.add(turnId);
@@ -219,41 +243,48 @@ function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<str
  */
 export function repairResumedClaudeTurns(db: Database.Database, deps: ResumeRepairDeps): ResumeRepairResult {
   const at = (deps.now ?? (() => new Date()))();
+  let written: string | null = null; // the backup file of this run, until its transaction commits
   try {
-    if (parseJson(appState.get(db, RESUME_REPAIR_KEY))?.state) return { state: 'skipped' };
-    if (hasRows(db, FACTS_BACKUP) || hasRows(db, TURNS_BACKUP)) return { state: 'skipped' };
+    /*
+     * ONE transaction that takes the write lock at its start (IMMEDIATE). The tests, the plan,
+     * the backup and the changes all see the same data, and a second daemon on this database
+     * waits, then finds the marker. With the tests outside, two starts could both plan on the
+     * original rows: the backup tables then held each row two times, or the second run
+     * subtracted again.
+     */
+    const result = db.transaction((): ResumeRepairResult => {
+      if (parseJson(appState.get(db, RESUME_REPAIR_KEY))?.state) return { state: 'skipped' };
+      if (hasRows(db, FACTS_BACKUP) || hasRows(db, TURNS_BACKUP)) return { state: 'skipped' };
 
-    const { changes, partialTurns } = plan(db);
-    if (!changes.length) {
-      db.transaction(() => {
+      const { changes, partialTurns } = plan(db);
+      if (!changes.length) {
         appState.set(db, RESUME_REPAIR_KEY, JSON.stringify({ state: 'none', ranAt: at.toISOString() }));
         db.prepare('DELETE FROM app_state WHERE key=?').run(RESUME_REPAIR_ERROR_KEY);
-      })();
-      return { state: 'none' };
-    }
+        return { state: 'none' };
+      }
 
-    const factIds = [...new Set(changes.map((c) => c.fact.id))].sort();
-    const turnIds = [...new Set(changes.map((c) => c.fact.turn_id))].sort();
-    const fullFact = db.prepare('SELECT * FROM usage_facts WHERE id=?');
-    const fullTurn = db.prepare('SELECT * FROM usage_turns WHERE id=?');
-    // The backup file comes first: when it cannot be written, nothing changes.
-    fs.mkdirSync(deps.backupDir, { recursive: true, mode: 0o700 });
-    const backupFile = path.join(deps.backupDir, `analytics-repair-resume-v1-${at.toISOString().replace(/:/g, '-')}.json`);
-    fs.writeFileSync(backupFile, JSON.stringify({
-      repair: RESUME_REPAIR_KEY, createdAt: at.toISOString(),
-      note: 'The original usage_facts and usage_turns rows that the repair of resumed Claude turns changed.',
-      facts: factIds.map((id) => fullFact.get(id)), turns: turnIds.map((id) => fullTurn.get(id)),
-    }, null, 1), { mode: 0o600 });
+      const factIds = [...new Set(changes.map((c) => c.fact.id))].sort();
+      const turnIds = [...new Set(changes.map((c) => c.fact.turn_id))].sort();
+      const fullFact = db.prepare('SELECT * FROM usage_facts WHERE id=?');
+      const fullTurn = db.prepare('SELECT * FROM usage_turns WHERE id=?');
+      // The backup file comes before any change: when it cannot be written, nothing changes.
+      fs.mkdirSync(deps.backupDir, { recursive: true, mode: 0o700 });
+      const backupFile = path.join(deps.backupDir, `analytics-repair-resume-v1-${at.toISOString().replace(/:/g, '-')}.json`);
+      written = backupFile;
+      fs.writeFileSync(backupFile, JSON.stringify({
+        repair: RESUME_REPAIR_KEY, createdAt: at.toISOString(),
+        note: 'The original usage_facts and usage_turns rows that the repair of resumed Claude turns changed.',
+        facts: factIds.map((id) => fullFact.get(id)), turns: turnIds.map((id) => fullTurn.get(id)),
+      }, null, 1), { mode: 0o600 });
 
-    let outputTokensRemoved = 0;
-    let costUsdRemoved = 0;
-    for (const c of changes) {
-      outputTokensRemoved += c.fact.output_tokens - c.tokens.output;
-      costUsdRemoved += (c.fact.reported_cost_usd ?? 0) - (c.cost ?? 0);
-    }
-    const marker = { state: 'done', ranAt: at.toISOString(), turns: turnIds.length, facts: factIds.length, outputTokensRemoved, costUsdRemoved, backupFile };
+      let outputTokensRemoved = 0;
+      let costUsdRemoved = 0;
+      for (const c of changes) {
+        outputTokensRemoved += c.fact.output_tokens - c.tokens.output;
+        costUsdRemoved += (c.fact.reported_cost_usd ?? 0) - (c.cost ?? 0);
+      }
+      const marker = { state: 'done', ranAt: at.toISOString(), turns: turnIds.length, facts: factIds.length, outputTokensRemoved, costUsdRemoved, backupFile };
 
-    db.transaction(() => {
       db.exec(`CREATE TABLE IF NOT EXISTS ${FACTS_BACKUP} AS SELECT * FROM usage_facts WHERE 0;
         CREATE TABLE IF NOT EXISTS ${TURNS_BACKUP} AS SELECT * FROM usage_turns WHERE 0;`);
       const keepFact = db.prepare(`INSERT INTO ${FACTS_BACKUP} SELECT * FROM usage_facts WHERE id=?`);
@@ -268,12 +299,18 @@ export function repairResumedClaudeTurns(db: Database.Database, deps: ResumeRepa
       appState.set(db, RESUME_REPAIR_KEY, JSON.stringify(marker));
       db.prepare('DELETE FROM app_state WHERE key=?').run(RESUME_REPAIR_ERROR_KEY);
       deps.beforeCommit?.();
-    })();
-    console.log(`Analytics repair: corrected ${turnIds.length} turns that counted a resumed Claude thread more than one time (${outputTokensRemoved.toLocaleString()} output tokens, $${costUsdRemoved.toFixed(2)}). Backup: ${backupFile}`);
-    return { state: 'done', turns: turnIds.length, facts: factIds.length, outputTokensRemoved, costUsdRemoved, backupFile };
+      return { state: 'done', turns: turnIds.length, facts: factIds.length, outputTokensRemoved, costUsdRemoved, backupFile };
+    }).immediate();
+    written = null; // committed: the file is the backup of record
+    if (result.state === 'done') {
+      console.log(`Analytics repair: corrected ${result.turns} turns that counted a resumed Claude thread more than one time (${result.outputTokensRemoved.toLocaleString()} output tokens, $${result.costUsdRemoved.toFixed(2)}). Backup: ${result.backupFile}`);
+    }
+    return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.warn('Analytics repair failed; the data is not changed and the next start tries again:', message);
+    // Nothing changed, so the file of this run backs up nothing: a start that fails every time must not leave one file each.
+    if (written) { try { fs.rmSync(written, { force: true }); } catch { /* the folder is gone or read-only */ } }
     try { appState.set(db, RESUME_REPAIR_ERROR_KEY, JSON.stringify({ at: at.toISOString(), message })); } catch { /* the database itself is unavailable */ }
     return { state: 'failed', error: message };
   }
