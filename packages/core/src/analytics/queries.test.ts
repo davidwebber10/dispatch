@@ -369,3 +369,22 @@ describe('analytics queries', () => {
     expect(r.activeDays).toBe(2);
   });
 });
+
+describe('claude-haiku-5-5 in Analytics (owner decision AN-11)', () => {
+  it('values Haiku 5.5 tokens at $0.10 and $0.50 per million, in the API value and in the estimated cost', () => {
+    const d = new Database(':memory:');
+    initSchema(d);
+    turn(d, { id: 'h', startedAt: '2026-11-20T10:00:00.000Z', endedAt: '2026-11-20T10:00:30.000Z', model: 'claude-haiku-5-5', input: 1_000_000, output: 1_000_000 });
+    const s = summary(d, {});
+    expect(s.apiValueUsd).toBeCloseTo(0.6, 9); // $6.00 at the claude-haiku-4-5 rates the row held before
+    expect(s.costEstimatedUsd).toBeCloseTo(0.6, 9);
+    expect(s.costUsd).toBeCloseTo(0.6, 9);
+  });
+
+  it('keeps the value of claude-haiku-4-5 tokens', () => {
+    const d = new Database(':memory:');
+    initSchema(d);
+    turn(d, { id: 'h4', startedAt: '2026-11-20T10:00:00.000Z', endedAt: '2026-11-20T10:00:30.000Z', model: 'claude-haiku-4-5-20251001', input: 1_000_000, output: 1_000_000 });
+    expect(summary(d, {}).apiValueUsd).toBeCloseTo(6, 9);
+  });
+});

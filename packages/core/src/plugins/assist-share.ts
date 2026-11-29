@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { priceFor, type ModelPrice } from '../analytics/pricing.js';
+import { budgetPriceFor, type ModelPrice } from '../analytics/pricing.js';
 import type { UsageSummary, SummaryProvider } from '../limits/gauge.js';
 import type { AssistHarness, AssistPick } from '../assist/run.js';
 
@@ -43,7 +43,7 @@ export const WEEKLY_TOKENS_PER_PERCENT = 50_000;
 /** Never take the last 10% of a 5-hour window (section 9a.2). */
 export const FIVE_HOUR_FLOOR_PERCENT = 90;
 /** A model with no known price weighs as Sonnet does: a middle price, the same for the plugin and the threads. */
-const FALLBACK_PRICE: ModelPrice = priceFor('sonnet')!;
+const FALLBACK_PRICE: ModelPrice = budgetPriceFor('sonnet')!;
 
 /** The usage-summary provider for a harness. OpenRouter has no limits. */
 export const summaryProviderOf = (harness: AssistHarness): string | null => (harness === 'claude' ? 'claude-code' : harness === 'codex' ? 'codex' : null);
@@ -52,7 +52,8 @@ const threadProviderOf = (harness: AssistHarness): string | null => summaryProvi
 
 interface TokenRow { model: string | null; i: number; o: number; cr: number; cc: number }
 const weightOf = (r: TokenRow): number => {
-  const p = priceFor(r.model ?? '') ?? FALLBACK_PRICE;
+  // The budget price, not the Analytics price: see budgetPriceFor (claude-haiku-5-5 keeps its old weight).
+  const p = budgetPriceFor(r.model ?? '') ?? FALLBACK_PRICE;
   return r.i * p.input + r.o * p.output + r.cr * p.cacheRead + r.cc * p.cacheCreate;
 };
 const tokensOf = (r: TokenRow): number => r.i + r.o + r.cr + r.cc;

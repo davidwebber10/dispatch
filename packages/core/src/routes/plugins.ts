@@ -24,7 +24,7 @@ import { boxLog } from '../os/box-log.js';
 import { SNAPSHOT_MAX_BYTES, takeSnapshot, snapshotPath, removeSnapshot, removeAllSnapshots } from '../plugins/snapshots.js';
 import type { PluginRegistry } from '../plugins/registry.js';
 import { ASSIST_HARNESSES, ASSIST_CLAUDE_MODEL, ASSIST_OPENROUTER_MODEL, type AssistRunner, type AssistHarness, type AssistResult } from '../assist/run.js';
-import { notionalValueUsd } from '../analytics/pricing.js';
+import { budgetValueUsd } from '../analytics/pricing.js';
 import { estimateShare, tokenWeight, FIVE_HOUR_FLOOR_PERCENT, WEEKLY_TOKENS_PER_PERCENT } from '../plugins/assist-share.js';
 import type { UsageSummary } from '../limits/gauge.js';
 import type { PluginWorkers } from '../plugins/workers.js';
@@ -97,7 +97,7 @@ function meterOf(result: AssistResult, asked: string, started: number, account?:
   const cacheReadTokens = u.cacheReadTokens ?? 0;
   const cacheCreateTokens = u.cacheCreateTokens ?? 0;
   let costUsd = typeof result.costUsd === 'number' ? result.costUsd
-    : notionalValueUsd({ model: result.model, input: u.inputTokens, output: u.outputTokens, cacheRead: cacheReadTokens, cacheCreate: cacheCreateTokens });
+    : budgetValueUsd({ model: result.model, input: u.inputTokens, output: u.outputTokens, cacheRead: cacheReadTokens, cacheCreate: cacheCreateTokens });
   // OpenRouter's cap is dollars: a call with no cost must still count, at a conservative estimate.
   let costEstimated = false;
   if (costUsd === null && (result.harness ?? asked) === 'openrouter') {

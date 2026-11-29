@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { HARNESSES } from '../providers/catalog.js';
-import { priceFor, notionalValueUsd } from './pricing.js';
+import { priceFor, notionalValueUsd, budgetPriceFor, budgetValueUsd } from './pricing.js';
 import { MODEL_FOR_TYPE } from '../overseer/prompts.js';
 import { OPENCODE_DEFAULT_MODELS } from '../providers/opencode.js';
 
@@ -179,7 +179,8 @@ describe('the verified prices of the current models', () => {
     expect(priceFor('opus')).toEqual(priceFor('claude-opus-5-5'));
     expect(priceFor('fable')).toEqual(priceFor('claude-fable-5-2'));
     expect(priceFor('sonnet')).toEqual(priceFor('claude-sonnet-5-5'));
-    expect(priceFor('haiku')).toEqual(priceFor('claude-haiku-5-5'));
+    // The `haiku` alias row is not changed by AN-11 (only the claude-haiku-5-5 row is): it keeps the claude-haiku-4-5 rates.
+    expect(priceFor('haiku')).toEqual(priceFor('claude-haiku-4-5'));
   });
 
   it('does not change the models that are not verified', () => {
@@ -188,8 +189,45 @@ describe('the verified prices of the current models', () => {
     expect(priceFor('claude-fable-5')).toEqual({ input: 10, output: 50, cacheRead: 1, cacheCreate: 12.5 });
     expect(priceFor('claude-fable-5-1')).toEqual(priceFor('claude-fable-5'));
     expect(priceFor('claude-sonnet-5')).toEqual({ input: 3, output: 15, cacheRead: 0.30000000000000004, cacheCreate: 3.75 });
-    // Haiku also weighs a plugin's share of a usage limit (plugins/assist-share.ts): its rate is an owner decision.
-    expect(priceFor('claude-haiku-5-5')).toEqual({ input: 1, output: 5, cacheRead: 0.1, cacheCreate: 1.25 });
+  });
+
+  describe('claude-haiku-5-5 (owner decision AN-11: correct in Analytics only)', () => {
+    it('has the verified base rates, not the rates of claude-haiku-4-5', () => {
+      // https://platform.claude.com/docs/en/about-claude/pricing, "Claude Haiku 5.5 (for prompts up to 100,000 tokens)".
+      expect(priceFor('claude-haiku-5-5')).toEqual({ input: 0.1, output: 0.5, cacheRead: 0.01, cacheCreate: 0.125, cacheCreate1h: 0.2 });
+      expect(priceFor('claude-haiku-5-5-20261001')).toEqual(priceFor('claude-haiku-5-5')); // a dated id
+    });
+
+    it('reproduces real CLI figures, with and without cache tokens', () => {
+      // model_usage_since_last_result rows of Claude Code 2.1.332; a web search is $0.01 and is not a token.
+      const v = (input: number, output: number, cacheRead = 0, cacheCreate = 0) =>
+        notionalValueUsd({ model: 'claude-haiku-5-5', input, output, cacheRead, cacheCreate });
+      expect(v(26_130, 3089)).toBeCloseTo(0.0141575 - 1 * 0.01, 10);
+      expect(v(1_318_692, 160_304)).toBeCloseTo(0.5920212 - 38 * 0.01, 10);
+      expect(v(4, 1530, 4767, 22_955)).toBeCloseTo(0.003682445, 10); // 5-minute cache write, no web search
+    });
+
+    it('does not change a claude-haiku-4-5 row or the other Haiku generations', () => {
+      const old = { input: 1, output: 5, cacheRead: 0.1, cacheCreate: 1.25 };
+      expect(priceFor('claude-haiku-4-5')).toEqual(old);
+      expect(priceFor('claude-haiku-4-5-20251001')).toEqual(old);
+      expect(priceFor('claude-haiku-5')).toEqual(old);
+      expect(priceFor('haiku')).toEqual(old);
+    });
+
+    it('keeps the old weight for plugin budgets: budgetPriceFor and budgetValueUsd', () => {
+      const old = { input: 1, output: 5, cacheRead: 0.1, cacheCreate: 1.25 };
+      expect(budgetPriceFor('claude-haiku-5-5')).toEqual(old);
+      expect(budgetPriceFor('claude-haiku-5-5-20261001')).toEqual(old);
+      expect(budgetPriceFor('haiku')).toEqual(old);
+      expect(budgetValueUsd({ model: 'claude-haiku-5-5', input: 1e6, output: 1e6, cacheRead: 0, cacheCreate: 0 })).toBeCloseTo(6, 10);
+      // Every other model weighs a budget at its Analytics price.
+      for (const model of ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-4-5', 'opus', 'sonnet', 'claude-opus-5']) {
+        expect(budgetPriceFor(model)).toEqual(priceFor(model));
+      }
+      expect(budgetPriceFor('no-such-model')).toBeNull();
+      expect(budgetValueUsd({ model: 'no-such-model', input: 1, output: 1, cacheRead: 0, cacheCreate: 0 })).toBeNull();
+    });
   });
 });
 
