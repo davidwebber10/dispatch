@@ -56,7 +56,8 @@ export interface PushSubscriptionInfo {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  /** `code`: the server's machine-readable `{ code }`, when its answer had one. */
+  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
 }
 
 export interface DictationSettings { provider?: string; model?: string; secretName?: string; /** Missing means on. */ cleanFillers?: boolean; saved: boolean }
@@ -88,9 +89,10 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     // Carry the server's { error } text when there is one: a bare "failed: 404" cannot tell
     // a deleted file from a directory or a refused path.
     let detail = '';
-    try { const b = await res.json(); if (typeof b?.error === 'string') detail = b.error; } catch { /* not JSON */ }
+    let code: string | undefined;
+    try { const b = await res.json(); if (typeof b?.error === 'string') detail = b.error; if (typeof b?.code === 'string') code = b.code; } catch { /* not JSON */ }
     if (res.status === 401 && detail === 'auth_required') reloadForSignIn();
-    throw new ApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status}${detail ? ` — ${detail}` : ''}`, res.status);
+    throw new ApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status}${detail ? ` — ${detail}` : ''}`, res.status, code);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

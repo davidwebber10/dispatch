@@ -167,8 +167,15 @@ the OpenAI key. Dispatch saves the name of the secret, never its value. The daem
 value at each session start and gives it to OpenAI only. The value is not in an answer of the
 daemon, not in an event and not in a log line.
 
-- No secret picked, or the picked secret has no value: Talk shows "Pick a voice key in
-  Settings." and starts nothing. Nothing else changes.
+- Talk is always on screen. When voice cannot work, a tap on Talk opens a modal (the shared
+  `Modal`: a card on a desktop, a bottom sheet on a phone) that says what is wrong and how to fix
+  it, and starts nothing. The cases: no secret picked, the picked secret has no value, the
+  provider refused the key (the daemon's 502 code `key_refused`), no HTTPS, no WebRTC, the
+  microphone blocked, absent or in use, and the voice service unavailable or failing. The three
+  key cases have an Open Settings button that opens Settings > Voice. A session that ends as
+  `lost` or `error` opens the same modal. A normal end (silence, the time limit, a newer session)
+  stays one line above the composer. The browser gets the name of the secret and a state word,
+  never the value.
 - Without Doppler, the daemon reads an environment variable with the picked name.
 
 Use a key from its own OpenAI project with a monthly limit. That limit is the one cost

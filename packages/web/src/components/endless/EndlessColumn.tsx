@@ -28,7 +28,7 @@ import { useChatSettings } from './useChatSettings';
 import { chatActiveModel, chatModelOptions, modelChange, slashHarnessOf } from './chatHarness';
 import { useDictation } from '../../hooks/useDictation';
 import { useVoiceSession } from '../../hooks/useVoiceSession';
-import { VoiceBar, VoiceNotice } from './VoiceBar';
+import { VoiceBar, VoiceNotice, VoiceProblemModal } from './VoiceBar';
 import { useSettings } from '../../stores/settings';
 import type { EndlessImage, EndlessFile } from '../../api/types';
 import { hostCopy } from '../../lib/hostCopy';
@@ -428,6 +428,8 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
         {/* The shared composer (composer/PillComposer.tsx). The + holds Project and Add file. */}
         <input ref={fileRef} type="file" accept={CHAT_ACCEPT} multiple hidden onChange={(e) => void onFiles(e)} />
         <VoiceNotice voice={voice} />
+        {/* Talk always shows. When voice cannot work, a tap opens this modal: what is wrong and how to fix it. */}
+        <VoiceProblemModal voice={voice} />
         {/* Voice mode: the bar is here in place of the composer. It keeps a Stop for a running turn. */}
         {voice.live ? <VoiceBar voice={voice} mobile={mobile} turnBusy={busy} onStopTurn={stop} /> : (
         <PillComposer
