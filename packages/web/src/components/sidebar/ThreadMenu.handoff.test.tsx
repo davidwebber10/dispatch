@@ -39,8 +39,10 @@ const stripNames = () => strip().map((b) => b.getAttribute('aria-label') ?? b.te
 
 describe('handoffHarnesses', () => {
   it('keeps only chat agents, never the plain shell, never the source harness', () => {
-    expect(handoffHarnesses(HARNESSES, 'claude-code').map((h) => h.type)).toEqual(['codex', 'grok', 'opencode']);
-    expect(handoffHarnesses(HARNESSES, 'codex').map((h) => h.type)).toEqual(['claude-code', 'grok', 'opencode']);
+    expect(handoffHarnesses(HARNESSES, 'claude-code').map((h) => h.type)).toEqual(['codex', 'grok', 'opencode', 'antigravity']);
+    expect(handoffHarnesses(HARNESSES, 'codex').map((h) => h.type)).toEqual(['claude-code', 'grok', 'opencode', 'antigravity']);
+    // Antigravity is chat-only, so it takes a handoff and gives one; it is never its own target.
+    expect(handoffHarnesses(HARNESSES, 'antigravity').map((h) => h.type)).toEqual(['claude-code', 'codex', 'grok', 'opencode']);
     expect(handoffHarnesses(HARNESSES, 'grok').some((h) => h.type === 'shell')).toBe(false);
   });
 });

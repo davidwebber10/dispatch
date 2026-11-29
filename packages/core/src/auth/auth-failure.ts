@@ -11,8 +11,10 @@
  *                 "Not logged in".
  *   Grok / ACP  — "Authentication required" (the ACP auth_required error), OpenCode's
  *                 "ProviderAuthError" / "No API key found".
+ *   Antigravity — "authentication failed or timed out", "authentication_required": agy's rules only
+ *                 (PROVIDER_RULES), never another harness's.
  */
-export type AuthProvider = 'claude' | 'codex' | 'grok' | 'opencode';
+export type AuthProvider = 'claude' | 'codex' | 'grok' | 'opencode' | 'antigravity';
 
 const RULES: Array<[RegExp, string]> = [
   [/token (?:has )?expired|session expired|could not be refreshed|refresh[_ ]token[_ ](?:expired|reused|invalidated|was already used)/i, 'The login expired'],
@@ -22,10 +24,21 @@ const RULES: Array<[RegExp, string]> = [
   [/please run \/login|run `?(?:claude|codex|grok|opencode)(?: auth)? login/i, 'Not signed in'],
 ];
 
-/** The short reason when `text` reports a signed-out or expired login, else null. */
-export function detectAuthFailure(text: string): string | null {
+/**
+ * Rules for one harness only: its own words for a signed-out login. agy 1.5.18 writes
+ * "authentication failed or timed out" and "authentication_required"; in the output of another CLI
+ * these words are not its sign-in state (a tool, a proxy or a model's text in an error).
+ */
+const PROVIDER_RULES: Partial<Record<AuthProvider, Array<[RegExp, string]>>> = {
+  antigravity: [[/authentication_required|authentication failed or timed out/i, 'Not signed in']],
+};
+
+/** The short reason when `text` reports a signed-out or expired login, else null. `provider` adds
+ *  that harness's own rules; without it only the shared rules apply. */
+export function detectAuthFailure(text: string, provider?: AuthProvider): string | null {
   if (!text) return null;
   for (const [re, reason] of RULES) if (re.test(text)) return reason;
+  for (const [re, reason] of (provider && PROVIDER_RULES[provider]) || []) if (re.test(text)) return reason;
   return null;
 }
 
@@ -62,7 +75,7 @@ function errorText(e: any): string | null {
 export function authRequiredFrame(event: unknown, provider: AuthProvider, accountId: string | undefined, now: number = Date.now()): AuthRequiredFrame | null {
   const text = errorText(event);
   if (!text) return null;
-  const reason = detectAuthFailure(text);
+  const reason = detectAuthFailure(text, provider);
   if (!reason) return null;
   return { type: 'system', subtype: 'auth_required', provider, ...(accountId ? { accountId } : {}), reason, detail: text.slice(0, 500), at: now };
 }

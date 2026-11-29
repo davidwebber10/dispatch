@@ -43,9 +43,11 @@ import { writeGrokHome } from '../providers/grok-home.js';
 import { writeOpencodeConfig } from '../providers/opencode-config.js';
 import { modelSupportsToolsCached } from '../settings/model-capabilities.js';
 import { OPENCODE_DEFAULT_MODEL } from '../providers/opencode.js';
+import { antigravityHomesDir, writeAntigravityHome } from '../providers/antigravity-home.js';
 import { readHarnessSettings } from '../settings/harness-settings.js';
 import { TERMINAL_ID_ENV_VAR } from '../auth/shim.js';
 import { LOGIN_ARGV, isProviderName } from '../setup/install.js';
+import { agyCommand } from '../setup/agy-path.js';
 import { reportsStatus, ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import type { SessionWiring } from './session-wiring.js';
 import { AGENCY_MCP_SERVER, type SpawnInjection } from './spawn-injection.js';
@@ -283,7 +285,7 @@ export class ThreadSpawner {
       // whose output Dispatch is watching for a sign-in URL.
       const signIn = typeof config.signIn === 'string' && isProviderName(config.signIn) ? LOGIN_ARGV[config.signIn] : null;
       if (signIn) {
-        command = signIn.command;
+        command = signIn.command === 'agy' ? agyCommand() : signIn.command;
         args = signIn.args;
       } else {
         const shell = platform.defaultShell();
@@ -590,6 +592,19 @@ export class ThreadSpawner {
     const approvals = approvalsFor(config, currentProfile());
     const smart = approvals === 'smart' && !config.role;
     const smartForCommand = smart && terminal.type === 'claude-code';
+    let antigravityDir: string | undefined;
+    if (terminal.type === 'antigravity' && this.wiring.statusContext) {
+      try {
+        antigravityDir = writeAntigravityHome({
+          dir: path.join(antigravityHomesDir(this.wiring.statusContext.hooksDir), terminal.id),
+          workDir,
+          systemPrompt: [persona, structuredMcp?.systemPrompt].filter(Boolean).join('\n\n') || undefined,
+          // The key reference is dropped by the writer: the CLI's own environment has the key.
+          mcpServers: this.mcpEntries(specs, ''),
+        });
+      } catch { /* best-effort: a thread without injections still runs */ }
+    }
+
     let sc: { command: string; args: string[] };
     if (this.wiring.structuredCommandOverride) {
       // Test seam: spawn the fake instead of real claude. Still surface `-r <id>` on
@@ -603,7 +618,7 @@ export class ThreadSpawner {
       // toolset is the enforcement; the policy deny remains as a backstop.
       // A Claude overseer loads only its own memory folder (overseer memory scope spec, Unit 1).
       const autoMemoryDirectory = this.overseerMemoryFor(terminal, config, workDir, coordinatorFolders);
-      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules(), claudeSmartAllowRules(specs)) } } : {}) });
+      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, antigravityDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules(), claudeSmartAllowRules(specs)) } } : {}) });
       if (!built) throw new Error('structured transport not supported for this provider');
       sc = built;
     }

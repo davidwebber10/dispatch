@@ -48,3 +48,31 @@ describe('authRequiredFrame — the typed chat event', () => {
     expect(authRequiredFrame({ type: 'assistant', message: { content: [] } }, 'claude', 'cli')).toBeNull();
   });
 });
+
+// agy 1.5.18 writes these two phrases when it is signed out. They are agy's own words: another
+// CLI's error with them (a tool, a proxy, a model's text in an error) must not show a sign-in card.
+describe('the Antigravity sign-out phrases are for agy only', () => {
+  const AGY_ONLY = ['authentication failed or timed out', 'Error: authentication_required (code 16)'];
+
+  it('flag agy output as signed out', () => {
+    for (const text of AGY_ONLY) {
+      expect(detectAuthFailure(text, 'antigravity')).toBe('Not signed in');
+      expect(authRequiredFrame({ type: 'result', is_error: true, result: text }, 'antigravity', undefined)?.reason).toBe('Not signed in');
+    }
+  });
+
+  it('do not flag the output of any other harness', () => {
+    for (const text of AGY_ONLY) {
+      expect(detectAuthFailure(text)).toBeNull();
+      for (const provider of ['claude', 'codex', 'grok', 'opencode'] as const) {
+        expect(detectAuthFailure(text, provider)).toBeNull();
+        expect(authRequiredFrame({ type: 'result', is_error: true, result: text }, provider, undefined)).toBeNull();
+      }
+    }
+  });
+
+  it('agy still gets the shared rules', () => {
+    expect(detectAuthFailure('Authentication required', 'antigravity')).toBe('Not signed in');
+    expect(detectAuthFailure('Process exited (1)', 'antigravity')).toBeNull();
+  });
+});

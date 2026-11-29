@@ -43,6 +43,7 @@ const code = (f: string): string => fs.readFileSync(f, 'utf8').replace(/\/\*[\s\
  */
 const SPAWN_SITES = [
   'assist/run.ts',
+  'auth/agy-login.ts', // `agy acp --login` (child_process.spawn)
   'auth/claude-cli-login.ts',
   'auth/claude-login.ts',
   'auth/codex-login.ts',
@@ -75,8 +76,10 @@ const SPAWN_SITES = [
   'routes/files.ts',
   'routes/git.ts',
   'sessions/cli-namer.ts',
+  'setup/agy-install.ts', // tar, codesign, the new binary's --version (child_process.execFile)
   'setup/detect.ts',
   'setup/install.ts',
+  'structured/agy-manager.ts', // `agy` (child_process.spawn)
   'structured/manager.ts',
   'structured/shared/jsonrpc-client.ts',
   'tools/auth-probe.ts',

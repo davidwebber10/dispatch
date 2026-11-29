@@ -11,7 +11,7 @@ import { resolveCredential, keyAllowedFor } from '../auth/credential.js';
 
 export const AGENT_TYPES = ['planner', 'implementer', 'researcher', 'reviewer', 'design-reviewer', 'code-reviewer'] as const;
 export type AgentType = (typeof AGENT_TYPES)[number];
-export const HARNESSES = ['claude-code', 'codex', 'grok', 'opencode'] as const;
+export const HARNESSES = ['claude-code', 'codex', 'grok', 'opencode', 'antigravity'] as const;
 
 /** spawn_agent/queue_agent `harness` arg. It must say that `model` never picks the harness: a
  *  coordinator that passed model "gpt-6-astra" alone got claude-code workers that could not run. */

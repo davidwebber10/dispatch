@@ -213,3 +213,114 @@ payloads already match.
 > had no hooks and no MCP injection because it was written from `--help` alone — and the
 > first fix then used a flag read from the wrong subcommand's help. Check which command a
 > flag belongs to, and verify by launching the thing.
+
+---
+
+## Antigravity
+
+Google's **Antigravity CLI** (`agy`). Dispatch drives it over its headless stream, so Antigravity
+threads always use the chat (Pretty) view.
+
+> **Status: no signed-in turn has run yet.** Install, sign-in screens, the sign-in check and a
+> signed-out thread were run against the real `agy` 1.5.18 (2026-11-27). Turns, tools, Stop, resume
+> and model switch were tested only against a fake CLI
+> (`packages/core/tests/fixtures/fake-agy.cjs`). Do the checks at the end of this section first.
+
+### Install from the app
+
+The setup wizard, the New Thread window and Settings, Agents show **Install Antigravity** when
+`agy` is missing. Only the owner can tap it: a thread key, a Chat key and a script with no
+credential are refused. Dispatch runs no remote script. It does this itself
+(`packages/core/src/setup/agy-install.ts`):
+
+1. Reads `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<platform>.json`.
+2. Downloads the one file, only from under `https://storage.googleapis.com/antigravity-public/antigravity-cli/`, with no redirect.
+3. Checks the SHA-512 from the manifest.
+4. On macOS, checks that Google signed the program (Apple team `EQHXZ8M8AV`).
+5. Puts it at `~/.dispatch/tools/bin/agy`. No shell profile changes.
+
+Dispatch starts `agy` by its full path: `~/.dispatch/tools/bin/agy`, else `~/.local/bin/agy`, else
+the one on `PATH` (`packages/core/src/setup/agy-path.ts`). It needs no `PATH` line.
+
+Google's install page lists `--skip-path` and `--skip-aliases` for the install scripts, but the
+`install.sh` served on 2026-11-27 refuses them (`Unknown parameter`). Dispatch runs neither that
+script nor `agy install`, so it edits no shell file. Running `agy` itself creates `~/.gemini`.
+
+Linux has no signature check: the checksum and the fixed addresses are the checks there. A box with
+privilege separation refuses the install.
+
+For a person at a terminal, Google's own installer is
+`curl -fsSL https://antigravity.google/cli/install.sh | bash`. It installs `~/.local/bin/agy` and
+adds a `PATH` line to `.zshrc`, `.zprofile` and `.bashrc`.
+
+### Sign in from the app
+
+Tap **Sign in with Google**, open the link, allow access, and paste the code (or the address of the
+page you land on). Dispatch runs `agy acp --login` over pipes for this
+(`packages/core/src/auth/agy-login.ts`) and never reads a token. This covers a personal Google
+login. For Gemini Enterprise or an API key, set it up with `agy` itself.
+
+**Verify:**
+
+```bash
+agy --version
+agy models        # one line per model: slug and label
+```
+
+Docs: <https://antigravity.google/docs/cli/headless/>
+
+### Not used yet: `agy acp`
+
+The program also has an Agent Client Protocol server (`agy acp`), which the public documents do
+not list. Its handshake reports session resume, image input, a system prompt, and sign-in methods.
+Grok and OpenCode already run on this protocol in Dispatch, so a later change can move Antigravity
+to it and get approval requests and a real Stop. It needs a signed-in session to confirm.
+
+### What Dispatch runs
+
+```bash
+agy --input-format stream-json --output-format stream-json --add-dir <thread folder> \
+  [--dangerously-skip-permissions] [--model <slug>] [--conversation <id>]
+```
+
+One process takes many turns. The thread folder (`<data dir>/hooks/antigravity-homes/<thread id>`)
+holds `AGENTS.md` (the system prompt), `.agents/rules/dispatch-N.md` (the rest of a long prompt,
+with `trigger: always_on`) and `.agents/mcp_config.json` (Dispatch's MCP servers). The CLI reads at
+most 24,000 bytes of one rule file, and a Hand off replay alone is about 64 KB, so a long prompt
+goes into more than one file.
+Dispatch writes nothing into `~/.gemini` or into the project. Your own global Antigravity rules,
+MCP servers and allow rules still apply.
+
+### What it does not have
+
+| Not available | What Dispatch does |
+| --- | --- |
+| A terminal (CLI) view | Not built. The thread has the chat view only. |
+| Approval requests in headless mode | An autonomous thread runs with `--dangerously-skip-permissions`. A supervised or smart thread runs without it: the CLI refuses a tool that needs approval, and the thread says so. |
+| An interrupt message | Stop ends the process. The next message resumes with `--conversation`. |
+| A model switch message | The next process runs the new model, in the same conversation. |
+| Image input | The model gets a line that says an image was attached. |
+| Effort control, compact, branch | Not offered. Pick the effort in the model slug. |
+| Coordinator, business profile, scheduled runs | Not offered. |
+| Cost and usage limits | Token counts only. Dispatch has no Gemini price table and no limit detection. |
+| Context window size | The context percent uses Dispatch's default window for an unknown model. |
+
+Models in the New Thread list are fixed slugs from the documents. Google adds and removes models
+often. `agy models` is the real list.
+
+### Checks before a release
+
+`agy --help` of 1.5.18 shows every flag that Dispatch passes. Run these on a signed-in machine:
+
+1. The sign-in from the app ends with "Signed in".
+2. A new thread answers. A second message in the same thread answers.
+3. The thread can call a Dispatch peer tool (`list_threads`). This proves two things the documents
+   do not say: the MCP file in the `--add-dir` folder loads, and the MCP server inherits
+   `DISPATCH_AUTH` from the CLI's environment.
+4. The thread follows its system prompt (ask it for its own thread id). Then hand off a long
+   thread to Antigravity and ask about its newest message: this proves the rule files load.
+5. Stop during a turn, then send a message. The conversation continues.
+6. Restart the daemon, then send a message. The conversation continues.
+7. `agy models` signed in lists the models. Signed out it was checked: it says "Please sign in",
+   exits 1 and opens no browser.
+8. The token counts of the second turn are those of one turn, not of the whole thread.

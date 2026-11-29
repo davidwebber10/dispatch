@@ -4,12 +4,14 @@ import { claudeCodeProvider } from './claude-code.js';
 import { codexProvider } from './codex.js';
 import { grokProvider } from './grok.js';
 import { opencodeProvider } from './opencode.js';
+import { antigravityProvider } from './antigravity.js';
 
 const providers: Record<AgentType, SessionProvider> = {
   'claude-code': claudeCodeProvider,
   'codex': codexProvider,
   'grok': grokProvider,
   'opencode': opencodeProvider,
+  'antigravity': antigravityProvider,
 };
 
 export function getProvider(name: string): SessionProvider {

@@ -191,7 +191,7 @@ export function IntegrationsSection() {
   );
 
   return (
-    <SettingsPage intro="MCP integrations add tools to every agent thread (Claude Code, Codex, Grok, OpenCode), the same on every device.">
+    <SettingsPage intro="MCP integrations add tools to every agent thread (Claude Code, Codex, Grok, OpenCode, Antigravity), the same on every device.">
       {!loaded ? null : list.length === 0 ? (
         <EmptyState action={addButton('Add an integration…')}>No integrations yet. Add one to give every agent thread its tools.</EmptyState>
       ) : (

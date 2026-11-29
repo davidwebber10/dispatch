@@ -24,7 +24,7 @@ export function ApprovalsControl({ terminalId, floating = false }: { terminalId:
   const [mode, setMode] = useState<Mode | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const role = (tab?.config as { role?: string } | undefined)?.role;
-  const chat = !!tab && (tab.type === 'claude-code' || tab.type === 'codex' || tab.type === 'grok' || tab.type === 'opencode')
+  const chat = !!tab && (tab.type === 'claude-code' || tab.type === 'codex' || tab.type === 'grok' || tab.type === 'opencode' || tab.type === 'antigravity')
     && (tab.config as { transport?: string } | undefined)?.transport === 'structured' && role !== 'coordinator';
   useEffect(() => {
     if (!chat) return;

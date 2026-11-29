@@ -45,8 +45,13 @@ export const BUDGETS = {
    * before). Voice (the Talk key's icon, the Voice entry of the Settings list, the voice event) took the
    * paths to 295_054 and 365_248 on the 4.16.0 tip 38fbc08a (294_555 and 364_628 without it); the owner
    * said to raise each limit to the measured size, rounded up to the next 1_000, with no lazy load.
+   * 2026-11-28, Antigravity in 4.16.0: phone 297_000 (296_000 before) and desktop 367_000 (366_000
+   * before). The Antigravity harness (its New Thread entry, model list and sign-in card rule) took the
+   * paths to 296_248 and 366_472 on the 4.16.0 tip 71dfd101 (294_8xx and 364_9xx brotli without it, per the check), with the
+   * install and sign-in controls already loading on demand; the owner's rule: the measured size,
+   * rounded up to the next 1_000.
    */
-  firstPaintBrotli: { phone: 296_000, desktop: 366_000 },
+  firstPaintBrotli: { phone: 297_000, desktop: 367_000 },
   /**
    * JS files of a first-paint path. The daemon serves HTTP/1.1: a browser has six connections, and
    * theme-boot.js and the stylesheet use two. A fifth JS file waits one round trip for a free connection.

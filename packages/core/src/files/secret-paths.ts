@@ -56,6 +56,8 @@ const DB_FILE = /\.db(-wal|-shm|-journal)?$/;
 const HOME_DIRS = [
   '.ssh', '.aws', '.gnupg', '.config/gcloud', '.cloudflared', '.kube', 'library/keychains',
   '.azure', '.password-store', '.zsh_sessions',
+  // The Antigravity CLI: MCP OAuth tokens, a file token store when the keychain is locked, conversations.
+  '.gemini/antigravity', '.gemini/antigravity-cli',
 ];
 /** Single files in the home folder. */
 const HOME_FILES = [

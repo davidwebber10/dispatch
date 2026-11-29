@@ -13,6 +13,7 @@ import type { DeliverResult } from '../delivery/outbox.js';
 import { ClaudeStructuredSessionManager, type IStructuredManager } from '../structured/manager.js';
 import { CodexStructuredSessionManager } from '../structured/codex-manager.js';
 import { AcpStructuredSessionManager } from '../structured/acp-manager.js';
+import { AgyStructuredSessionManager } from '../structured/agy-manager.js';
 
 type Setter<K extends keyof SessionService> = SessionService[K] extends (...args: infer A) => unknown ? A : never;
 
@@ -50,7 +51,7 @@ export interface HarnessInputs {
   threadEvents: ThreadEvents;
   env: NodeJS.ProcessEnv;
   /**
-   * Structured managers by provider name, in place of the real Claude, Codex, Grok and opencode
+   * Structured managers by provider name, in place of the real Claude, Codex, Grok, opencode and Antigravity
    * managers (test seam: no CLI runs). Must include `claude-code`.
    */
   injected?: Partial<Record<string, IStructuredManager>>;
@@ -81,6 +82,7 @@ export function wireHarnesses(i: HarnessInputs): HarnessServices {
       if (provider.structured.disabledBy && i.env[provider.structured.disabledBy] === '0') continue;
       add(provider.name, provider.structured.protocol === 'claude-json' ? new ClaudeStructuredSessionManager()
         : provider.structured.protocol === 'acp' ? new AcpStructuredSessionManager(provider.structured.dialect)
+        : provider.structured.protocol === 'agy-json' ? new AgyStructuredSessionManager()
         : new CodexStructuredSessionManager());
     }
   }

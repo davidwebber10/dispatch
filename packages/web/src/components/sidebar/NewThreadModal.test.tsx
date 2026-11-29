@@ -18,6 +18,11 @@ vi.mock('../../api/client', () => ({
       { name: 'opencode', installed: true, signedIn: true },
     ]),
     installProvider: vi.fn(),
+    installProgress: vi.fn(),
+    cliSignInStart: vi.fn(),
+    cliSignInStatus: vi.fn(),
+    cliSignInCode: vi.fn(),
+    cliSignInCancel: vi.fn(),
     getHarnessSettings: vi.fn().mockResolvedValue({
       settings: {},
       opencodeKey: { secret: 'OPENROUTER_API_KEY', present: true },
@@ -788,5 +793,94 @@ describe('NewThreadModal with a project picker', () => {
   it('has no Project picker without the option', () => {
     render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
     expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull();
+  });
+});
+
+describe('NewThreadModal: Antigravity installs and signs in like the other harnesses', () => {
+  const idle = { state: 'idle', step: null, percent: null, version: null, error: null };
+  const others = [{ name: 'claude', installed: true, signedIn: true }, { name: 'codex', installed: true, signedIn: true }, { name: 'grok', installed: false, signedIn: false }];
+  const agy = (installed: boolean, signedIn: boolean) => ({ name: 'agy', installed, signedIn, ...(installed ? { version: '1.5.18' } : {}) });
+  const open = async (status: ReturnType<typeof agy>) => {
+    (api.recheckProviders as any).mockResolvedValue([...others, status]);
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: status.installed ? 'Antigravity' : 'Antigravity Install' }));
+  };
+  const noStart = () => expect(screen.queryByRole('button', { name: /start new thread/i })).not.toBeInTheDocument();
+  beforeEach(() => {
+    (api.installProgress as any).mockResolvedValue(idle);
+    (api.cliSignInStatus as any).mockResolvedValue({ session: null });
+  });
+
+  it('not installed: the same card and words as another harness, with an Install button', async () => {
+    await open(agy(false, false));
+    expect(screen.getByText(/Antigravity isn't installed/)).toBeInTheDocument();
+    expect(screen.getByText(/Dispatch can install it here/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Install Antigravity' })).toBeEnabled();
+    noStart();
+    fireEvent.click(screen.getByRole('button', { name: 'Grok Install' }));
+    expect(await screen.findByText(/Grok isn't installed/)).toBeInTheDocument();
+    expect(screen.getByText(/Dispatch can install it here/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Install Grok' })).toBeEnabled();
+  });
+
+  it('not installed: no project field; it comes back after the install', async () => {
+    (api.installProvider as any).mockResolvedValue({ ok: true, output: '', status: agy(true, false), loginCommand: 'agy' });
+    (api.recheckProviders as any).mockResolvedValue([...others, agy(false, false)]);
+    render(<NewThreadModal sessionId="s1" pickProject onClose={() => {}} onCreated={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Antigravity Install' }));
+    expect(screen.queryByRole('combobox', { name: 'Project' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Install Antigravity' }));
+    expect(await screen.findByText(/Antigravity isn't signed in/)).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Project' })).toBeInTheDocument();
+  });
+
+  it('installing: the button is busy and nothing can start', async () => {
+    (api.installProvider as any).mockReturnValue(new Promise(() => {}));
+    await open(agy(false, false));
+    fireEvent.click(screen.getByRole('button', { name: 'Install Antigravity' }));
+    expect(screen.getByRole('button', { name: /Installing Antigravity/ })).toBeDisabled();
+    noStart();
+  });
+
+  it('failed: shows the reason, and Retry leads to the signed-out card', async () => {
+    (api.installProvider as any)
+      .mockResolvedValueOnce({ ok: false, output: 'The checksum does not match.', status: agy(false, false), loginCommand: 'agy' })
+      .mockResolvedValueOnce({ ok: true, output: '', status: agy(true, false), loginCommand: 'agy' });
+    await open(agy(false, false));
+    fireEvent.click(screen.getByRole('button', { name: 'Install Antigravity' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The checksum does not match.');
+    expect(screen.getByText(/Antigravity isn't installed/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText(/Antigravity isn't signed in/)).toBeInTheDocument();
+    expect(screen.getByText(/Antigravity is installed \(version 1\.5\.18\)/)).toBeInTheDocument();
+  });
+
+  it('signed out: the same card and button as the others, and no command or sign-in thread', async () => {
+    (api.cliSignInStart as any).mockResolvedValue({ id: 's', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/x', error: null });
+    (api.cliSignInStatus as any).mockResolvedValue({ session: { id: 's', status: 'awaiting_code', url: 'x', error: null } });
+    await open(agy(true, false));
+    expect(screen.getByText(/Antigravity isn't signed in/)).toBeInTheDocument();
+    expect(screen.getByText(/Dispatch can run the sign-in for you and hand you the link/)).toBeInTheDocument();
+    expect(screen.queryByText('agy')).not.toBeInTheDocument();
+    noStart();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in to Antigravity' }));
+    expect(await screen.findByRole('link', { name: /Open Google sign-in/ })).toBeInTheDocument();
+    expect(api.createTerminal).not.toHaveBeenCalled();
+  });
+
+  it('after the sign-in the options come back and the thread starts', async () => {
+    (api.cliSignInStart as any).mockResolvedValue({ id: 's', status: 'complete', url: null, error: null });
+    await open(agy(true, false));
+    (api.recheckProviders as any).mockResolvedValue([...others, agy(true, true)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in to Antigravity' }));
+    fireEvent.click(await screen.findByRole('button', { name: /start new thread/i }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect((api.createTerminal as any).mock.calls[0]).toEqual(['s1', expect.objectContaining({ type: 'antigravity' })]);
+  });
+
+  it('ready: installed and signed in shows the normal options', async () => {
+    await open(agy(true, true));
+    expect(screen.queryByText(/isn't (installed|signed in)/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /start new thread/i })).toBeInTheDocument();
   });
 });

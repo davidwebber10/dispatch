@@ -10,12 +10,13 @@ export function isClaudeTierAlias(model: string): boolean {
 }
 
 /** The harness that runs a model id the claude CLI cannot (gpt-* / o3-style → codex, grok-* →
- *  grok), or undefined for anything else — a Claude alias, a full Claude id, or an id we cannot
+ *  grok, gemini-* → antigravity), or undefined for anything else: a Claude alias, a full Claude id, or an id we cannot
  *  place. Case-insensitive: a coordinator once wrote "GPT-6-Astra". */
-export function nonClaudeModelHarness(model: string): 'codex' | 'grok' | undefined {
+export function nonClaudeModelHarness(model: string): 'codex' | 'grok' | 'antigravity' | undefined {
   const m = model.trim().toLowerCase();
   if (/^(gpt-|o\d)/.test(m)) return 'codex';
   if (m.startsWith('grok-')) return 'grok';
+  if (m.startsWith('gemini-')) return 'antigravity';
   return undefined;
 }
 
