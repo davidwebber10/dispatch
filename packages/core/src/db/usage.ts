@@ -24,6 +24,15 @@ export interface TurnRow {
   telemetry_version?: number;
 }
 
+/**
+ * What made a turn. `thread`: a turn of a thread. `scheduled`: a run of a schedule (the runner).
+ * `chat`: Chat's own turn or memory summary. `voice`: a voice session. `assist`: a plugin model call.
+ * Only `thread` and `scheduled` rows have a real thread behind `terminal_id`.
+ */
+export type Surface = 'thread' | 'scheduled' | 'chat' | 'voice' | 'assist';
+/** The surfaces whose `terminal_id` is a real thread. A reader that means "threads" uses this. */
+export const THREAD_SURFACES_SQL = "('thread','scheduled')";
+
 export interface OpenTurnInput {
   id: string;
   terminalId: string;
@@ -35,6 +44,18 @@ export interface OpenTurnInput {
   transport?: 'structured' | 'pty' | 'runner';
   sessionId?: string;
   coverage?: import('./telemetry.js').Coverage;
+  /** Default `thread`. */
+  surface?: Surface;
+  /** The reasoning effort the thread was set to; '' when none was picked. */
+  effort?: string;
+  /** The account the thread is pinned to (`config.accountId`); '' when it runs on the default account. */
+  accountId?: string;
+}
+
+/** The effort and the pinned account of a thread config, as the ledger stores them ('' = not set). */
+export function turnSettings(config: Record<string, unknown>): { effort: string; accountId: string } {
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
+  return { effort: text(config.effort), accountId: text(config.accountId) };
 }
 
 export interface UsageDelta {
@@ -55,9 +76,10 @@ export interface ClosedTurnInput extends OpenTurnInput, UsageDelta {
 
 export function openTurn(db: Database.Database, input: OpenTurnInput): void {
   db.prepare(`
-    INSERT INTO usage_turns (id, terminal_id, project_id, provider, model, role, started_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(input.id, input.terminalId, input.projectId, input.provider, input.model, input.role, input.startedAt);
+    INSERT INTO usage_turns (id, terminal_id, project_id, provider, model, role, started_at, surface, effort, account_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(input.id, input.terminalId, input.projectId, input.provider, input.model, input.role, input.startedAt,
+    input.surface ?? 'thread', input.effort ?? '', input.accountId ?? '');
   if (input.transport) db.prepare(`UPDATE usage_turns SET telemetry_version=1, transport=?, external_session_id=?, coverage=? WHERE id=?`)
     .run(input.transport, input.sessionId ?? '', input.coverage ?? 'missing', input.id);
 }

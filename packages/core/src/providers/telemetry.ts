@@ -14,6 +14,18 @@ export interface ProviderTelemetry {
   costCounter: (frame: unknown) => number | null;
   /** Per-turn dollars reported by the harness; may themselves be estimates. */
   reportedCost: (frame: unknown) => number | null;
+  /** The speed of the turn as the frame states it: true = fast mode, false = standard, null = the frame does not say. */
+  reportedFast: (frame: unknown) => boolean | null;
+}
+
+/**
+ * Claude Code's result frame carries `fast_mode_state`: "on" or "off". Any other value (a
+ * cooldown, a value of a later CLI) is not known, and is not guessed.
+ */
+export function claudeReportedFast(frame: unknown): boolean | null {
+  const f = frame as any;
+  if (f?.type !== 'result') return null;
+  return f.fast_mode_state === 'on' ? true : f.fast_mode_state === 'off' ? false : null;
 }
 
 export const DEFAULT_TELEMETRY: ProviderTelemetry = {
@@ -24,6 +36,7 @@ export const DEFAULT_TELEMETRY: ProviderTelemetry = {
   ptyCapture: null,
   reportedCost: () => null,
   costCounter: () => null,
+  reportedFast: () => null,
 };
 
 /** ACP's translator has already converted cumulative cost into a turn delta. */

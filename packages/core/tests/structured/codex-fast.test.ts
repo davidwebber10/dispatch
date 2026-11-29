@@ -68,6 +68,29 @@ describe('the Codex manager on a hosted box', () => {
     expect(lines.find((l) => l.event === 'thread.model')).toMatchObject({ harness: 'codex', serviceTier: 'priority', serviceTierAsked: 'priority' });
   });
 
+  // Analytics (usage_turns.fast): the manager says the speed of a session from the tier the app-server REPORTED.
+  const speedOf = (id: string): unknown => (m as unknown as { reportedFastOf?: (id: string) => unknown }).reportedFastOf?.(id);
+  it('the session is fast when the app-server reported the fast tier', async () => {
+    await start();
+    expect(speedOf('t1')).toBe(true);
+    expect(speedOf('no-such-thread')).toBeNull();
+  });
+  it('the session is not fast when the app-server reported no tier in effect', async () => {
+    await start({ CODEX_FAKE_NO_TIER: '1' });
+    expect(speedOf('t1')).toBe(false);
+  });
+  it('the speed is not known when the answer had no tier field', async () => {
+    await start({ CODEX_FAKE_OMIT_TIER: '1' });
+    expect(speedOf('t1')).toBeNull();
+  });
+  it('the speed is not known for a tier that is neither the fast tier nor the standard tier', async () => {
+    for (const k of Object.keys(HOSTED)) delete process.env[k]; // a local install: a resume keeps the tier saved with the thread
+    m.spawn('t1', { command: process.execPath, args: [fake], workDir: process.cwd(), model: 'gpt-6.1-sol', resumeId: 'cx-thread-1', env: { CODEX_FAKE_LOG: logPath, CODEX_FAKE_SAVED_TIER: 'ultrafast' } });
+    await until(() => lines.some((l) => l.event === 'thread.model'), 'thread.model');
+    expect(lines.find((l) => l.event === 'thread.model')).toMatchObject({ serviceTier: 'ultrafast' });
+    expect(speedOf('t1')).toBeNull();
+  });
+
   it('a tier the account does not offer is dropped by Codex without an error: logged as refused, reported null', async () => {
     await start({ CODEX_FAKE_NO_TIER: '1' });
     expect(lines.find((l) => l.event === 'thread.fast.refused')).toMatchObject({ level: 'warn', tier: 'priority', reported: null });

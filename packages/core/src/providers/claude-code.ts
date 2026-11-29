@@ -1,7 +1,7 @@
 import { currentProfile } from '../os/profile.js';
 import { claudeMeasurements } from '../analytics/normalize.js';
 import { normalizeClaude } from '../status/events.js';
-import { DEFAULT_TELEMETRY } from './telemetry.js';
+import { DEFAULT_TELEMETRY, claudeReportedFast } from './telemetry.js';
 import fs from 'fs';
 import path from 'path';
 import type { SessionProvider, SecretsMcpInjection, StatusHooksInjection } from './types.js';
@@ -110,7 +110,7 @@ export function dispatchClaudeSettings(env: NodeJS.ProcessEnv = process.env, pro
 export const claudeCodeProvider: SessionProvider = {
   name: 'claude-code',
   structured: { protocol: 'claude-json' },
-  telemetry: { ...DEFAULT_TELEMETRY, normalizeUsage: claudeMeasurements, hookNames: ['claude', 'claude-code'], normalizeHook: normalizeClaude, ptyCapture: 'claude-transcript' },
+  telemetry: { ...DEFAULT_TELEMETRY, normalizeUsage: claudeMeasurements, reportedFast: claudeReportedFast, hookNames: ['claude', 'claude-code'], normalizeHook: normalizeClaude, ptyCapture: 'claude-transcript' },
   displayName: 'Claude Code',
   statusStrategy: 'hooks',
 

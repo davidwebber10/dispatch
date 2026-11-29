@@ -145,7 +145,8 @@ export function attachPtyCapture(deps: PtyCaptureDeps): TurnBoundaryListener {
         if (!lateSweep()) seed();
         usageDb.openTurn(db, { id: randomUUID(), terminalId, projectId: terminal.session_id,
           provider: terminal.type, model: cfg.model ?? '', role: cfg.role ?? '', startedAt: at,
-          transport: 'pty', sessionId, coverage: strategy ? 'missing' : 'unsupported' });
+          transport: 'pty', sessionId, coverage: strategy ? 'missing' : 'unsupported',
+          surface: 'thread', ...usageDb.turnSettings(cfg) });
       })();
       return;
     }

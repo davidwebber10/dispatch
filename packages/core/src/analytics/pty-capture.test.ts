@@ -269,4 +269,15 @@ describe('PTY capture of subagent transcripts', () => {
     at = '2026-09-18T10:01:00Z'; start();
     expect(rows().map(r => r.input_tokens)).toEqual([71, 0]);
   });
+
+  it('a terminal turn stores the effort and the account of the thread, and surface thread', () => {
+    terminals.writeConfigRaw(db, 't', { effort: 'xhigh', accountId: 'acct-9', model: 'opus' });
+    start(); fs.appendFileSync(fixture.file, frame('new', 'claude-sonnet-5')); end();
+    expect(rows()[0]).toMatchObject({ surface: 'thread', effort: 'xhigh', account_id: 'acct-9', fast: null, transport: 'pty' });
+  });
+
+  it('a terminal turn with no effort and no pinned account stores empty text', () => {
+    start(); end();
+    expect(rows()[0]).toMatchObject({ surface: 'thread', effort: '', account_id: '', fast: null });
+  });
 });

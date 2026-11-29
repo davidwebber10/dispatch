@@ -29,7 +29,9 @@ export function recordHarnessUsage(db: Database.Database, event: HarnessEvent): 
     const id = event.turnId ?? randomUUID();
     usageDb.openTurn(db, { id, terminalId: terminal.id, projectId: terminal.session_id, provider: terminal.type,
       model: typeof cfg.model === 'string' ? cfg.model : '', role: cfg.role ?? '', startedAt: event.observedAt,
-      transport: event.transport, sessionId: event.sessionId ?? terminal.external_id ?? '' });
+      transport: event.transport, sessionId: event.sessionId ?? terminal.external_id ?? '',
+      // A runner turn is a run of a schedule (AgentService; every run has a schedule).
+      surface: event.transport === 'runner' || cfg.runner ? 'scheduled' : 'thread', ...usageDb.turnSettings(cfg) });
     if (event.nativeTurnId) db.prepare('UPDATE usage_turns SET native_turn_id=? WHERE id=?').run(event.nativeTurnId, id);
   } else if (event.type === 'usage.observed') {
     if (active?.native_turn_id && event.nativeTurnId && active.native_turn_id !== event.nativeTurnId) return false;
@@ -41,6 +43,8 @@ export function recordHarnessUsage(db: Database.Database, event: HarnessEvent): 
           sessionId: event.sessionId ?? terminal.external_id ?? '', now: event.observedAt }, measurement);
         if (active && measurement.model) usageDb.setModel(db, active.id, measurement.model);
       }
+      // The harness stated the speed of this turn (Claude's result frame, Codex's reported tier).
+      if (active && typeof event.fast === 'boolean') db.prepare('UPDATE usage_turns SET fast=? WHERE id=?').run(event.fast ? 1 : 0, active.id);
     })();
   } else if (active && ['turn.completed', 'turn.failed', 'process.exited'].includes(event.type)) {
     const outcome = event.type === 'turn.completed' ? event.outcome : event.type === 'turn.failed' || event.type === 'process.exited' && event.exitCode !== 0 ? 'error' : 'exit';
