@@ -794,6 +794,11 @@ export const api = {
   // Refused by the daemon when the worktree has uncommitted work or a live thread. The branch stays.
   removeWorktree: (sessionId: string, path: string) =>
     req<{ removed: true; path: string; branch: string }>(`/api/sessions/${sessionId}/worktrees/remove`, { method: 'POST', body: body({ path }) }),
+
+  // The Threads view of Analytics (core analytics/threads.ts): the threads of a range, and one thread.
+  analyticsThreads: (o: AnalyticsThreadsQuery) => req<import('./types').ThreadsAnalytics>(`/api/analytics/threads${qs(o)}`),
+  analyticsThread: (terminalId: string, r: AnalyticsRange) =>
+    req<import('./types').ThreadAnalytics>(`/api/analytics/threads/${encodeURIComponent(terminalId)}${qs(r)}`),
 };
 
 /** What OS last said about the person's company connections (GET /api/os/connections). No secrets. */
@@ -821,3 +826,6 @@ export interface OsToolsList {
 /** An action the harness blocked by itself (Claude's classifier, Codex's reviewer). */
 export interface BlockedAction { id: string; toolName: string; title: string; detail: string | null; reason: string | null; riskLevel?: string | null; at: number }
 export interface ThreadApprovals { mode: 'auto' | 'ask' | 'smart'; blocked: BlockedAction[]; pending: import('./types').PendingPermission | null }
+
+/** The request of the Threads list: the shared filters, an order and a page (the daemon gives 50 rows by default, 200 at most). */
+export type AnalyticsThreadsQuery = AnalyticsRange & { sort?: import('./types').ThreadsSort; limit?: number; offset?: number };

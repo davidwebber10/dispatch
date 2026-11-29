@@ -1,0 +1,462 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowSquareOut } from '@phosphor-icons/react';
+import { api } from '../../api/client';
+import { useAnalyticsFeed } from '../../stores/analytics';
+import { useNavigation } from '../../stores/navigation';
+import { useIsMobile } from '../../hooks/useIsMobile';
+import { fontVar } from '../../lib/fontSize';
+import { HARNESSES } from '../../lib/harnesses';
+import { Modal } from '../common/Modal';
+import { Button } from '../ui/Button';
+import { makeSeriesScale } from './chartTheme';
+import {
+  ChangeMark, FactRow, Kpi, changeOf, fmtCount, fmtMoney, fmtPercent, fmtSeconds, fmtWork, labelStyle, muted, panel, plural,
+} from './parts';
+import type {
+  AnalyticsRange, ThreadAnalytics as Detail, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics as Payload, ThreadsSort,
+} from '../../api/types';
+
+/*
+ * The Threads view of the Analytics screen (docs/superpowers/specs/2026-11-28-analytics-redesign-design.md,
+ * sections 4 and 5): where the work went. One row for each thread of the range, and the turns of
+ * one thread. The daemon sends the two payloads (core analytics/threads.ts, which states the rule
+ * behind each figure) and sorts the list; this view draws. The shell (AnalyticsView) owns the filters.
+ */
+
+/** The rows of one page, and the most rows that the daemon gives for one request. */
+const PAGE = 50;
+const MAX_REQUEST = 200;
+
+const SORTS: { id: ThreadsSort; label: string }[] = [
+  { id: 'cost', label: 'Cost' },
+  { id: 'turns', label: 'Turns' },
+  { id: 'workSeconds', label: 'Work time' },
+  { id: 'asked', label: 'Asked you' },
+  { id: 'waited', label: 'Waited for you' },
+  { id: 'lastAt', label: 'Last active' },
+];
+
+/**
+ * How a turn ended, in the order of the legend. A finished turn wears a series colour, not a
+ * status colour: only a question and an error are states that the owner must see. A turn that
+ * ended in another way (an exit, a scheduled wake) is an outline.
+ */
+interface Outcome { id: ThreadMarkOutcome; label: string; fill: string }
+const OUTCOMES: Outcome[] = [
+  { id: 'idle', label: 'finished', fill: 'var(--color-chart-1)' },
+  { id: 'needs_help', label: 'asked you', fill: 'var(--color-status-yellow)' },
+  { id: 'error', label: 'error', fill: 'var(--color-status-red)' },
+  { id: 'interrupted', label: 'interrupted', fill: 'var(--color-chart-other)' },
+  { id: 'other', label: 'other', fill: 'transparent' },
+];
+const OUTCOME = Object.fromEntries(OUTCOMES.map((o) => [o.id, o])) as Record<ThreadMarkOutcome, Outcome>;
+const markStyle = (outcome: Outcome): React.CSSProperties => ({
+  background: outcome.fill, borderRadius: 'var(--radius-xs)', boxSizing: 'border-box',
+  border: outcome.id === 'other' ? '1px solid var(--color-chart-other)' : undefined,
+});
+
+/* ------------------------------------------------------------- formatting */
+
+const shortDate = (iso: string | null): string => (iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '—');
+const dateAndTime = (iso: string): string => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const harnessName = (provider: string): string => HARNESSES.find((h) => h.type === provider)?.label ?? provider;
+const costText = (usd: number | null): string => (usd === null ? 'no price' : fmtMoney(usd));
+const waitText = (seconds: number | null): string => (seconds === null ? 'none' : fmtSeconds(seconds));
+const mono = (size: number): string => `400 ${fontVar(size)} var(--font-mono)`;
+/** The tint of the open row, the open card and the detail blocks: one accent, so the three read as one thing. */
+const SELECTED = 'color-mix(in srgb, var(--color-accent) 8%, transparent)';
+const SELECTED_BORDER = 'color-mix(in srgb, var(--color-accent) 35%, var(--color-border))';
+
+/* --------------------------------------------------------------- the list */
+
+/**
+ * The first `count` rows of the list. The daemon gives 200 rows at most for one request, so a
+ * longer list takes one more request for each 200 rows. The tiles and the totals are those of
+ * the first answer.
+ */
+async function loadThreads(query: AnalyticsRange & { sort: ThreadsSort }, count: number): Promise<Payload> {
+  let asked = Math.min(count, MAX_REQUEST);
+  const first = await api.analyticsThreads({ ...query, limit: asked });
+  const rows = [...first.rows];
+  let got = first.rows.length;
+  // A page that came back full can have more rows after it.
+  while (got === asked && rows.length < count && rows.length < first.total) {
+    asked = Math.min(count - rows.length, MAX_REQUEST);
+    const next = await api.analyticsThreads({ ...query, limit: asked, offset: rows.length });
+    got = next.rows.length;
+    rows.push(...next.rows);
+  }
+  return { ...first, rows };
+}
+
+const TH: React.CSSProperties = {
+  font: `500 ${fontVar(10.5)} var(--font-mono)`, letterSpacing: '.6px', textTransform: 'uppercase', color: 'var(--color-text-tertiary)',
+  textAlign: 'right', padding: '6px 8px', borderBottom: '1px solid var(--color-border)', whiteSpace: 'nowrap',
+};
+const TD: React.CSSProperties = {
+  font: mono(11.5), color: 'var(--color-text-secondary)', textAlign: 'right', padding: 8,
+  borderBottom: '1px solid var(--color-border)', whiteSpace: 'nowrap',
+};
+const COLUMNS = ['Thread', 'Harness', 'Cost', 'Turns', 'Tools', 'Work', 'Asked you', 'Median wait', 'Last'];
+
+function HarnessDot({ color }: { color: string }) {
+  return <span data-harness-dot={color} aria-hidden style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 'var(--radius-pill)', background: color, marginRight: 6 }} />;
+}
+
+interface ListProps { rows: ThreadRow[]; selected: string | null; colorOf: (provider: string) => string; onPick: (terminalId: string) => void }
+
+/** The desktop list: a table. A row opens the thread; it takes the focus, and Enter or Space opens it. */
+function ThreadsTable({ rows, selected, colorOf, onPick }: ListProps) {
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>{COLUMNS.map((name, i) => <th key={name} scope="col" style={{ ...TH, textAlign: i === 0 ? 'left' : 'right' }}>{name}</th>)}</tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const open = row.terminalId === selected;
+            return (
+              <tr
+                key={row.terminalId} data-thread={row.terminalId} tabIndex={0} aria-selected={open}
+                onClick={() => onPick(row.terminalId)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(row.terminalId); } }}
+                style={{ cursor: 'pointer', background: open ? SELECTED : undefined, boxShadow: open ? 'inset 2px 0 0 var(--color-accent)' : undefined }}
+              >
+                <td style={{ ...TD, textAlign: 'left', fontFamily: 'inherit', fontSize: fontVar(12.5), color: 'var(--color-text-primary)', whiteSpace: 'normal', minWidth: 140 }}>
+                  {row.label}
+                  <span style={{ display: 'block', fontSize: fontVar(11), color: 'var(--color-text-tertiary)' }}>{row.projectName}</span>
+                </td>
+                <td style={TD}><HarnessDot color={colorOf(row.provider)} />{harnessName(row.provider)}</td>
+                <td style={TD}>{costText(row.costUsd)}</td>
+                <td style={TD}>{fmtCount(row.turns)}</td>
+                <td style={TD}>{fmtCount(row.toolCalls)}</td>
+                <td style={TD}>{fmtWork(row.workSeconds)}</td>
+                <td style={TD} title={`${fmtCount(row.asked)} of ${plural(row.turns, 'turn')} ended with a question for you.`}>{`${fmtCount(row.asked)} · ${fmtPercent(row.askedShare)}`}</td>
+                <td style={TD}>{waitText(row.medianWaitSeconds)}</td>
+                <td style={TD}>{shortDate(row.lastAt)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** The phone list: one card for each thread. A tap opens the thread as a sheet. */
+function ThreadCards({ rows, selected, colorOf, onPick }: ListProps) {
+  return (
+    <div data-testid="threads-cards" style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 8 }}>
+      {rows.map((row) => {
+        const open = row.terminalId === selected;
+        return (
+          <button
+            key={row.terminalId} type="button" data-thread={row.terminalId} aria-pressed={open} onClick={() => onPick(row.terminalId)}
+            style={{
+              display: 'block', width: '100%', minWidth: 0, textAlign: 'left', fontFamily: 'inherit', cursor: 'pointer', padding: 12,
+              background: open ? SELECTED : 'var(--color-pane)', color: 'var(--color-text-primary)',
+              border: `1px solid ${open ? SELECTED_BORDER : 'var(--color-border)'}`, borderRadius: 'var(--radius-md)',
+            }}
+          >
+            <span data-line style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+              <span style={{ fontSize: fontVar(13), fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
+              <span style={{ font: mono(12), flex: 'none' }}>{costText(row.costUsd)}</span>
+            </span>
+            <span data-line style={{ display: 'block', ...muted, fontSize: fontVar(11), marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <HarnessDot color={colorOf(row.provider)} />{`${harnessName(row.provider)} · ${row.projectName} · ${shortDate(row.lastAt)}`}
+            </span>
+            <span data-line style={{ display: 'flex', gap: 14, marginTop: 8, font: mono(11.5), color: 'var(--color-text-secondary)' }}>
+              <span>{plural(row.turns, 'turn')}</span>
+              <span>{fmtWork(row.workSeconds)}</span>
+              <span>{`asked ${fmtPercent(row.askedShare)}`}</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------- one thread */
+
+/** One small mark for each turn, in the order of time. Plain elements that wrap: the block has no fixed width. */
+function Marks({ detail }: { detail: Detail }) {
+  const counts = new Map<ThreadMarkOutcome, number>();
+  for (const mark of detail.marks) counts.set(mark.outcome, (counts.get(mark.outcome) ?? 0) + 1);
+  const present = OUTCOMES.filter((o) => o.id !== 'other' || counts.has('other'));
+  const label = `${plural(detail.marks.length, 'turn')}: ${present.map((o) => `${fmtCount(counts.get(o.id) ?? 0)} ${o.label}`).join(', ')}.`;
+  return (
+    <>
+      <div data-testid="thread-marks" role="img" aria-label={label} style={{ display: 'flex', flexWrap: 'wrap', gap: 2, marginTop: 10 }}>
+        {detail.marks.map((mark, i) => (
+          <span
+            key={`${mark.startedAt}-${i}`} data-mark={mark.outcome}
+            title={`${dateAndTime(mark.startedAt)} · ${OUTCOME[mark.outcome].label}${mark.seconds === null ? '' : ` · ${fmtSeconds(mark.seconds)}`}`}
+            style={{ width: 6, height: 16, ...markStyle(OUTCOME[mark.outcome]) }}
+          />
+        ))}
+      </div>
+      <div data-testid="thread-legend" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 10, ...muted, fontSize: fontVar(11) }}>
+        {present.map((o) => (
+          <span key={o.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span aria-hidden style={{ width: 9, height: 9, ...markStyle(o) }} />{o.label}
+          </span>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/**
+ * The detail of one thread: the turn marks, and the facts. `row` is the row of the list, so the
+ * name is there before the detail arrives. On a desktop the two blocks stand side by side under
+ * the list; in the sheet of a phone they are one column.
+ */
+function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
+  row: ThreadRow; detail: Detail | null; error: string | null;
+  /** In the sheet of a phone: one column, and the sheet has the name of the thread as its title. */
+  inSheet: boolean;
+  onOpen: (thread: ThreadRow) => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  // Under a long list the detail is below the fold: bring it into view when a thread opens.
+  useEffect(() => { box.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); }, [row.terminalId]);
+  const block: React.CSSProperties = { ...panel, borderColor: SELECTED_BORDER };
+  const thread = detail?.thread ?? row;
+  const coverage = detail?.coverage;
+  const coveredTurns = coverage ? coverage.reported + coverage.partial + coverage.missing + coverage.unsupported : 0;
+  return (
+    <div ref={box} data-testid="thread-detail" style={{ display: 'grid', gridTemplateColumns: inSheet ? '1fr' : '2fr 1fr', gap: 12, marginTop: inSheet ? 0 : 12 }}>
+      <div style={block}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          {inSheet
+            ? <span style={labelStyle}>TURNS</span>
+            : <span style={{ fontSize: fontVar(13), fontWeight: 600, color: 'var(--color-text-primary)', minWidth: 0, overflowWrap: 'anywhere' }}>{thread.label}</span>}
+          {thread.archived
+            ? <span style={{ ...muted, fontSize: fontVar(11.5) }}>This thread is archived or deleted.</span>
+            : <Button variant="ghost" size="sm" icon={<ArrowSquareOut size={14} />} onClick={() => onOpen(thread)}>Open the thread</Button>}
+        </div>
+        {!detail && (error
+          ? <div style={{ color: 'var(--color-status-red)', marginTop: 10 }}>Thread unavailable: {error}</div>
+          : <div style={{ ...muted, marginTop: 10 }}>Loading the thread…</div>)}
+        {detail && (
+          <>
+            {error && <div style={{ ...muted, color: 'var(--color-status-red)', marginTop: 6 }}>{error}</div>}
+            <div data-testid="thread-note" style={{ ...muted, fontSize: fontVar(11), marginTop: 4 }}>
+              {`${plural(thread.turns, 'turn')} · ${shortDate(thread.firstAt)} to ${shortDate(thread.lastAt)} · each mark is one turn`}
+              {detail.marksTruncated ? ` · the newest ${plural(detail.marks.length, 'turn')}` : ''}
+            </div>
+            <Marks detail={detail} />
+          </>
+        )}
+      </div>
+      {detail && (
+        <div style={block}>
+          <div style={labelStyle}>THIS THREAD</div>
+          <div style={{ marginTop: 8 }}>
+            <FactRow label="Cost" value={thread.costUsd === null ? 'no price' : [
+              fmtMoney(thread.costUsd),
+              ...(detail.rangeShare === null ? [] : [`${fmtPercent(detail.rangeShare)} of range`]),
+              ...(thread.costEstimatedUsd > 0 ? [`${fmtMoney(thread.costEstimatedUsd)} estimated`] : []),
+            ].join(' · ')} />
+            <FactRow label="Agent work" value={fmtWork(thread.workSeconds)} />
+            <FactRow label="Tool calls" value={fmtCount(thread.toolCalls)} />
+            <FactRow label="Asked you" value={`${plural(thread.asked, 'time')} · ${fmtPercent(thread.askedShare)}`} />
+            <FactRow label="Median wait for you" value={waitText(thread.medianWaitSeconds)} />
+            <FactRow label="Models" value={detail.models.length > 0 ? detail.models.join(' · ') : 'none'} />
+            <FactRow label="Coverage" value={coverage && coveredTurns > 0 ? `${fmtPercent(coverage.reported / coveredTurns)} measured` : '—'} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------- the view */
+
+export function ThreadsAnalytics({ from, projectId, provider, filtered }: {
+  from?: string; projectId: string; provider: string; filtered: boolean;
+}) {
+  const isMobile = useIsMobile();
+  const [sort, setSort] = useState<ThreadsSort>('cost');
+  const [data, setData] = useState<Payload | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [trackingStartedAt, setTrackingStartedAt] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  /** The error of the read of one thread, with the thread that it is about. */
+  const [detailError, setDetailError] = useState<{ terminalId: string; message: string } | null>(null);
+  // The daemon bumps this through the single events socket each time a turn closes, so an open
+  // page follows the work. No timer, no polling.
+  const rev = useAnalyticsFeed((s) => s.rev);
+
+  const range = useMemo(
+    (): AnalyticsRange => ({ ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) }),
+    [from, projectId, provider],
+  );
+  // The rows to show. "Show more" adds a page; a new filter or a new order starts at the first page.
+  const listKey = `${from ?? ''}|${projectId}|${provider}|${sort}`;
+  const [more, setMore] = useState({ key: listKey, count: PAGE });
+  const count = more.key === listKey ? more.count : PAGE;
+  /** The number of rows that the list on screen was asked for: under `count` while the next page loads. */
+  const [loaded, setLoaded] = useState({ key: '', count: 0 });
+
+  // When recording began: only the empty state reads it, so it never holds the view back.
+  useEffect(() => {
+    let cancelled = false;
+    api.analyticsTracking()
+      .then((tracking) => { if (!cancelled) setTrackingStartedAt(tracking.trackingStartedAt); })
+      .catch(() => { /* the empty state then gives no date */ });
+    return () => { cancelled = true; };
+  }, []);
+
+  // The list. The last payload stays on screen until the next one arrives.
+  useEffect(() => {
+    let cancelled = false;
+    loadThreads({ ...range, sort }, count)
+      .then((payload) => {
+        if (cancelled) return;
+        setData(payload);
+        setLoaded({ key: listKey, count });
+        setError(null);
+        // A thread that is no longer in the list has no row to stand under: its detail closes.
+        setSelected((current) => (current !== null && !payload.rows.some((row) => row.terminalId === current) ? null : current));
+      })
+      .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { cancelled = true; };
+    // `listKey` is `range` and `sort` as one text.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range, sort, count, rev]);
+
+  // The open thread, with the same filters. Its last payload stays on screen during a refresh.
+  useEffect(() => {
+    if (selected === null) { setDetail(null); setDetailError(null); return; }
+    let cancelled = false;
+    api.analyticsThread(selected, range)
+      .then((payload) => { if (!cancelled) { setDetail(payload); setDetailError(null); } })
+      .catch((e: unknown) => { if (!cancelled) setDetailError({ terminalId: selected, message: e instanceof Error ? e.message : String(e) }); });
+    return () => { cancelled = true; };
+  }, [selected, range, rev]);
+
+  const colorOf = useMemo(() => makeSeriesScale(data?.providers ?? []), [data?.providers]);
+
+  if (error && !data) {
+    return <div style={{ padding: '12px 0', color: 'var(--color-status-red)' }}>Analytics unavailable: {error}</div>;
+  }
+  if (!data) {
+    return <div style={{ ...muted, padding: '12px 0' }}>Loading analytics…</div>;
+  }
+
+  const failed = error && <div style={{ ...muted, color: 'var(--color-status-red)', marginBottom: 12 }}>{error}</div>;
+
+  if (data.total === 0) {
+    const started = trackingStartedAt
+      ? ` — analytics started ${new Date(trackingStartedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}`
+      : '';
+    return (
+      <>
+        {failed}
+        <div style={{ ...panel, padding: 24 }}>
+          <div style={{ fontSize: fontVar(15), color: 'var(--color-text-primary)' }}>
+            {filtered ? `No turns match these filters${started}.` : `No turns recorded yet${started}.`}
+          </div>
+          <div style={{ ...muted, marginTop: 8, maxWidth: 620 }}>
+            Dispatch records one row per turn as you work, from that moment on. Earlier work is not recorded.
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  const { tiles } = data;
+  const active = tiles.active.previous === null ? null : changeOf(tiles.active.value, tiles.active.previous);
+  const activeCaption = active === null ? undefined
+    : active === 'new' ? 'no threads in the period before'
+      : active === 'same' ? 'no change against the period before'
+        : <><ChangeMark up={active.up} moreIsGood />{` ${active.percent}% against the period before`}</>;
+  const medianTurns = tiles.median ? Number(tiles.median.turns.toFixed(1)) : null;
+
+  const pick = (terminalId: string) => setSelected((current) => (current === terminalId ? null : terminalId));
+  const close = () => setSelected(null);
+  const openThread = (thread: ThreadRow) => {
+    if (isMobile) close(); // the sheet must not stay over the thread
+    useNavigation.getState().navigate({ view: 'workspace', projectId: thread.projectId, threadId: thread.terminalId });
+  };
+
+  const selectedRow = selected === null ? undefined : data.rows.find((row) => row.terminalId === selected);
+  // The detail of the thread that was open before is not the detail of this one.
+  const shownDetail = detail && detail.thread.terminalId === selected ? detail : null;
+  const shownError = detailError && detailError.terminalId === selected ? detailError.message : null;
+  const loadingMore = loaded.key === listKey && loaded.count < count;
+  const topShare = data.topShare && data.total > data.topShare.threads ? data.topShare : null;
+
+  return (
+    <>
+      {failed}
+
+      {/* 1. Four tiles. "Waiting for you now" is a number: the view has no control that answers a thread. */}
+      <div data-testid="threads-tiles" style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: 12 }}>
+        <Kpi label="THREADS ACTIVE" value={fmtCount(tiles.active.value)} caption={activeCaption}
+          title="Threads with a turn in this range." />
+        <Kpi label="NEW THREADS" value={fmtCount(tiles.started)} caption={`${fmtCount(tiles.continued)} continued`}
+          title="Threads whose first turn is in this range. A continued thread started before the range." />
+        <Kpi label="MEDIAN THREAD" value={medianTurns === null ? '—' : `${fmtCount(medianTurns)} turn${medianTurns === 1 ? '' : 's'}`}
+          caption={tiles.median ? `${fmtWork(tiles.median.workSeconds)} of agent work` : undefined}
+          title="One half of the threads of this range has more turns, and one half has fewer." />
+        <Kpi label="WAITING FOR YOU NOW" value={fmtCount(tiles.waitingNow.count)}
+          caption={tiles.waitingNow.longestSeconds === null ? undefined : `longest: ${fmtSeconds(tiles.waitingNow.longestSeconds)}`}
+          title="Threads whose last turn ended with a question for you. All time, with the project and provider filters." />
+      </div>
+
+      {/* 2. The list. A chip sorts on the daemon. */}
+      <div style={{ ...panel, marginTop: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <div style={labelStyle}>THREADS</div>
+          <div role="group" aria-label="Sort the threads" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {SORTS.map((option) => {
+              const on = option.id === sort;
+              return (
+                <button
+                  key={option.id} type="button" aria-pressed={on} onClick={() => setSort(option.id)}
+                  style={{
+                    fontFamily: 'inherit', fontSize: fontVar(11.5), padding: '3px 10px', cursor: 'pointer', whiteSpace: 'nowrap', borderRadius: 'var(--radius-pill)',
+                    border: `1px solid ${on ? 'var(--color-hover)' : 'var(--color-border)'}`,
+                    background: on ? 'var(--color-hover)' : 'transparent',
+                    color: on ? 'var(--color-text-primary)' : 'var(--color-text-secondary)', fontWeight: on ? 600 : 400,
+                  }}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div style={{ marginTop: 12 }}>
+          {isMobile
+            ? <ThreadCards rows={data.rows} selected={selected} colorOf={colorOf} onPick={pick} />
+            : <ThreadsTable rows={data.rows} selected={selected} colorOf={colorOf} onPick={pick} />}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
+          <div data-testid="threads-summary" style={{ ...muted, fontSize: fontVar(11.5) }}>
+            {`${plural(data.total, 'thread')} in this range.`}
+            {topShare ? ` The top ${fmtCount(topShare.threads)} used ${fmtPercent(topShare.share)} of the cost.` : ''}
+          </div>
+          {data.total > data.rows.length && (
+            <Button variant="ghost" size="sm" loading={loadingMore} onClick={() => setMore({ key: listKey, count: count + PAGE })}>Show more</Button>
+          )}
+        </div>
+      </div>
+
+      {/* 3. One thread: under the list on a desktop, a sheet from the bottom on a phone. */}
+      {selectedRow && !isMobile && (
+        <ThreadDetail row={selectedRow} detail={shownDetail} error={shownError} inSheet={false} onOpen={openThread} />
+      )}
+      {isMobile && (
+        <Modal open={Boolean(selectedRow)} onClose={close} title={selectedRow?.label} sheet>
+          {selectedRow && <ThreadDetail row={selectedRow} detail={shownDetail} error={shownError} inSheet onOpen={openThread} />}
+        </Modal>
+      )}
+    </>
+  );
+}

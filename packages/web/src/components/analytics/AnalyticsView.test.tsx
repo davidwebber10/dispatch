@@ -5,6 +5,7 @@ import { api } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
 import { CP_FIXTURE } from './controlPlaneFixture';
 import { overviewFixture } from './overviewFixture';
+import { threadsFixture } from './threadsFixture';
 import { pickOption, selectedText } from '../../test/select';
 
 // The Project and Provider filters are the shared FilterBar (2026-11-07): open Filters, wait for
@@ -398,7 +399,7 @@ describe('AnalyticsView · the view switch', () => {
   const pressed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed');
 
   // W1-G (2026-11-09): the view of the coordinator carries the coordinator name from Settings.
-  it('the third view is named by the coordinator name setting', async () => {
+  it('the view of the coordinator is named by the coordinator name setting', async () => {
     const { useSettings } = await import('../../stores/settings');
     const before = useSettings.getState().coordinatorName;
     useSettings.setState({ coordinatorName: 'Houston' });
@@ -411,13 +412,63 @@ describe('AnalyticsView · the view switch', () => {
     useSettings.setState({ coordinatorName: before });
   });
 
-  it('has three choices in the order Overview, Usage, Control Plane', async () => {
+  it('has four choices in the order Overview, Usage, Threads, Control Plane', async () => {
     stub();
     stubOverview();
     render(<AnalyticsView />);
     await screen.findByTestId('overview-headline');
     const group = screen.getByRole('group', { name: 'Analytics view' });
-    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Usage', 'Control Plane']);
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Usage', 'Threads', 'Control Plane']);
+  });
+
+  it('keeps a stored Threads choice, and shows the Threads view', async () => {
+    localStorage.setItem('dispatch:analytics-view', 'threads');
+    stub({ ...EMPTY, turns: 3, totalTokens: 10 });
+    const overview = stubOverview();
+    const threads = vi.spyOn(api, 'analyticsThreads').mockResolvedValue(threadsFixture());
+    render(<AnalyticsView />);
+    await screen.findByText('THREADS ACTIVE');
+    expect(pressed('Threads')).toBe('true');
+    expect(pressed('Usage')).toBe('false');
+    expect(pressed('Overview')).toBe('false');
+    expect(screen.queryByTestId('overview-headline')).toBeNull();
+    expect(screen.queryByText('TOTAL TOKENS')).toBeNull();
+    expect(overview).not.toHaveBeenCalled();
+    // The default range of the page reaches the daemon.
+    expect(threads).toHaveBeenCalledWith({ from: expect.any(String), sort: 'cost', limit: 50 });
+    expect(localStorage.getItem('dispatch:analytics-view')).toBe('threads');
+  });
+
+  it('stores the Threads choice, and a change of view to Threads and back does not reset a filter', async () => {
+    localStorage.setItem('dispatch:analytics-view', 'usage');
+    stub({ ...EMPTY, turns: 3, totalTokens: 10 }, [{ day: localDay(), key: 'codex', value: 5 }]);
+    const threads = vi.spyOn(api, 'analyticsThreads').mockResolvedValue(threadsFixture());
+    const summary = vi.mocked(api.analyticsSummary);
+    render(<AnalyticsView />);
+    await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
+
+    await pickProvider('codex');
+    pickOption('Range', 'Last 7 days');
+    await waitFor(() => expect(summary).toHaveBeenLastCalledWith({ from: expect.any(String), provider: 'codex' }));
+    const sevenDays = (summary.mock.lastCall![0] as { from: string }).from;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Threads' }));
+    await screen.findByText('THREADS ACTIVE');
+    expect(localStorage.getItem('dispatch:analytics-view')).toBe('threads');
+    expect(threads).toHaveBeenLastCalledWith({ from: sevenDays, provider: 'codex', sort: 'cost', limit: 50 });
+    expect(providerPill()).toContain('Providercodex');
+    expect(selectedText('Range')).toBe('Last 7 days');
+    expect(screen.queryByText('TOTAL TOKENS')).toBeNull();
+
+    // A filter change in the Threads view reaches the daemon.
+    pickOption('Range', 'All time');
+    await waitFor(() => expect(threads).toHaveBeenLastCalledWith({ provider: 'codex', sort: 'cost', limit: 50 }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
+    expect(summary).toHaveBeenLastCalledWith({ provider: 'codex' });
+    expect(providerPill()).toContain('Providercodex');
+    expect(selectedText('Range')).toBe('All time');
   });
 
   it('opens Overview on a first visit', async () => {
@@ -521,7 +572,7 @@ describe('AnalyticsView · the view switch', () => {
     expect(loadAnalyticsTab()).toBe('overview');
     localStorage.setItem('dispatch:analytics-view', 'nonsense');
     expect(loadAnalyticsTab()).toBe('overview');
-    for (const view of ['overview', 'usage', 'control-plane']) {
+    for (const view of ['overview', 'usage', 'threads', 'control-plane']) {
       localStorage.setItem('dispatch:analytics-view', view);
       expect(loadAnalyticsTab()).toBe(view);
     }
