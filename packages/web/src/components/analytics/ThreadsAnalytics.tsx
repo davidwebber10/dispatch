@@ -11,6 +11,7 @@ import { Button } from '../ui/Button';
 import { makeSeriesScale } from './chartTheme';
 import {
   ChangeMark, FactRow, Kpi, changeOf, fmtCount, fmtDateTime, fmtMoney, fmtPercent, fmtSeconds, fmtShortDate, fmtWork, labelStyle, muted, panel, plural,
+  type AnalyticsHandoff,
 } from './parts';
 import type {
   AnalyticsRange, ThreadAnalytics as Detail, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics as Payload, ThreadsSort,
@@ -275,15 +276,17 @@ function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
 
 /* -------------------------------------------------------------- the view */
 
-export function ThreadsAnalytics({ from, projectId, provider, filtered }: {
+export function ThreadsAnalytics({ from, projectId, provider, filtered, handoff }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
+  /** The link that opened this view (parts.tsx): the order of the list, and the thread whose detail opens. */
+  handoff?: AnalyticsHandoff | null;
 }) {
   const isMobile = useIsMobile();
-  const [sort, setSort] = useState<ThreadsSort>('cost');
+  const [sort, setSort] = useState<ThreadsSort>(handoff?.threadSort ?? 'cost');
   const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trackingStartedAt, setTrackingStartedAt] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(handoff?.openThreadId ?? null);
   const [detail, setDetail] = useState<Detail | null>(null);
   /** The error of the read of one thread, with the thread that it is about. */
   const [detailError, setDetailError] = useState<{ terminalId: string; message: string } | null>(null);
@@ -297,6 +300,33 @@ export function ThreadsAnalytics({ from, projectId, provider, filtered }: {
   );
   // The rows to show. "Show more" adds a page; a new filter or a new order starts at the first page.
   const listKey = `${from ?? ''}|${projectId}|${provider}|${sort}`;
+
+  /*
+   * The thread that a link opened, with the list that the link opened it in. Its row can be past
+   * the page of the list (the longest run is not the most expensive thread), so the detail gives
+   * its row, and a refresh of that list does not close it. A pick of the reader, or a new filter
+   * or order, ends this: the open thread then follows the rule of each other thread.
+   */
+  const [linked, setLinked] = useState<{ id: string; listKey: string } | null>(
+    () => (handoff?.openThreadId ? { id: handoff.openThreadId, listKey } : null),
+  );
+  const linkedHere = linked !== null && linked.listKey === listKey ? linked.id : null;
+  const keep = useRef(linkedHere);
+  keep.current = linkedHere;
+  // A new link while the view is open. The link that opened the view is in the first state.
+  const applied = useRef(handoff?.id ?? null);
+  useEffect(() => {
+    if (!handoff || handoff.id === applied.current) return;
+    applied.current = handoff.id;
+    const nextSort = handoff.threadSort ?? sort;
+    if (handoff.threadSort) setSort(handoff.threadSort);
+    if (handoff.openThreadId) {
+      setSelected(handoff.openThreadId);
+      setLinked({ id: handoff.openThreadId, listKey: `${from ?? ''}|${projectId}|${provider}|${nextSort}` });
+    }
+    // Only a new link runs this: the filters and the order are read as they are at that time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff]);
   const [more, setMore] = useState({ key: listKey, count: PAGE });
   const count = more.key === listKey ? more.count : PAGE;
   /** The number of rows that the list on screen was asked for: under `count` while the next page loads. */
@@ -321,7 +351,8 @@ export function ThreadsAnalytics({ from, projectId, provider, filtered }: {
         setLoaded({ key: listKey, count });
         setError(null);
         // A thread that is no longer in the list has no row to stand under: its detail closes.
-        setSelected((current) => (current !== null && !payload.rows.some((row) => row.terminalId === current) ? null : current));
+        // The thread of a link stays (see `linked`).
+        setSelected((current) => (current !== null && current !== keep.current && !payload.rows.some((row) => row.terminalId === current) ? null : current));
       })
       .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
     return () => { cancelled = true; };
@@ -377,17 +408,21 @@ export function ThreadsAnalytics({ from, projectId, provider, filtered }: {
         : <><ChangeMark up={active.up} moreIsGood />{` ${active.percent}% against the period before`}</>;
   const medianTurns = tiles.median ? Number(tiles.median.turns.toFixed(1)) : null;
 
-  const pick = (terminalId: string) => setSelected((current) => (current === terminalId ? null : terminalId));
-  const close = () => setSelected(null);
+  const pick = (terminalId: string) => { setLinked(null); setSelected((current) => (current === terminalId ? null : terminalId)); };
+  const close = () => { setLinked(null); setSelected(null); };
   const openThread = (thread: ThreadRow) => {
     if (isMobile) close(); // the sheet must not stay over the thread
     useNavigation.getState().navigate({ view: 'workspace', projectId: thread.projectId, threadId: thread.terminalId });
   };
 
-  const selectedRow = selected === null ? undefined : data.rows.find((row) => row.terminalId === selected);
   // The detail of the thread that was open before is not the detail of this one.
   const shownDetail = detail && detail.thread.terminalId === selected ? detail : null;
   const shownError = detailError && detailError.terminalId === selected ? detailError.message : null;
+  // The row of the open thread: from the list, or from its detail for the thread of a link that the page of the list does not hold.
+  const selectedRow = selected === null ? undefined
+    : data.rows.find((row) => row.terminalId === selected) ?? (selected === linkedHere ? shownDetail?.thread : undefined);
+  // The thread of a link has no turn in this range (or the read failed): there is no row and no detail to show.
+  const missing = selected !== null && !selectedRow && selected === linkedHere ? shownError : null;
   const loadingMore = loaded.key === listKey && loaded.count < count;
   const topShare = data.topShare && data.total > data.topShare.threads ? data.topShare : null;
 
@@ -447,6 +482,10 @@ export function ThreadsAnalytics({ from, projectId, provider, filtered }: {
           )}
         </div>
       </div>
+
+      {missing && (
+        <div data-testid="thread-missing" style={{ ...panel, marginTop: 12, color: 'var(--color-status-red)' }}>Thread unavailable: {missing}</div>
+      )}
 
       {/* 3. One thread: under the list on a desktop, a sheet from the bottom on a phone. */}
       {selectedRow && !isMobile && (

@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
 import { useProjects } from '../../stores/projects';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { muted, normKey, startOfLocalDay } from './parts';
+import { coverageOf, linkReset, muted, normKey, startOfLocalDay, type AnalyticsHandoff, type AnalyticsViewId, type GoTo } from './parts';
 import { OverviewAnalytics } from './OverviewAnalytics';
 import { UsageAnalytics } from './UsageAnalytics';
 import { ThreadsAnalytics } from './ThreadsAnalytics';
 import { ControlPlaneAnalytics } from './ControlPlaneAnalytics';
-import type { AnalyticsPoint } from '../../api/types';
+import type { AnalyticsPoint, AnalyticsRange, AnalyticsSummary } from '../../api/types';
 import { FilterBar } from '../common/FilterBar';
 import { Select } from '../common/Select';
 import { useDispatchName } from '../../stores/settings';
@@ -26,7 +26,7 @@ const RANGES: { id: RangeId; label: string; days: number | null }[] = [
  * The views of one screen, in the order of the switch (spec 2026-11-28-analytics-redesign-design.md,
  * section 1; the Control Plane view: spec 2026-09-29-control-plane-analytics-design.md, section 3).
  */
-export type AnalyticsTab = 'overview' | 'usage' | 'threads' | 'control-plane';
+export type AnalyticsTab = AnalyticsViewId;
 const TABS: readonly AnalyticsTab[] = ['overview', 'usage', 'threads', 'control-plane'];
 export const ANALYTICS_TAB_KEY = 'dispatch:analytics-view';
 
@@ -47,6 +47,10 @@ function saveAnalyticsTab(tab: AnalyticsTab): void {
 /**
  * The Analytics screen: the title, the view switch, and the filter row, which all the views share.
  * A change of view never moves or resets a filter, because the filters live here, above the views.
+ *
+ * The views link to each other through `goTo`, which lives here for the same reason: it changes
+ * the view (and stores it), sets a shared filter when the link gives one, and hands the rest of
+ * the link (an order, a thread to open, a block to bring into view) to the view that it opens.
  */
 export function AnalyticsView() {
   const isMobile = useIsMobile();
@@ -77,7 +81,19 @@ export function AnalyticsView() {
     [providerOptions],
   );
 
-  const choose = (next: AnalyticsTab) => { saveAnalyticsTab(next); setTab(next); };
+  // The link that opened the view on screen. A choice in the view switch is not a link: the view then opens as it does by default.
+  const [handoff, setHandoff] = useState<AnalyticsHandoff | null>(null);
+  const links = useRef(0);
+  const choose = (next: AnalyticsTab) => { saveAnalyticsTab(next); setTab(next); setHandoff(null); };
+  const goTo = useCallback<GoTo>((target) => {
+    saveAnalyticsTab(target.view);
+    setTab(target.view);
+    // A filter of a link is a filter of the row: the reader sees it there, and can change it or remove it.
+    if (target.projectId !== undefined) setProjectId(target.projectId);
+    if (target.provider !== undefined) setProvider(target.provider);
+    links.current += 1;
+    setHandoff({ ...target, id: links.current });
+  }, []);
   const filtered = Boolean(projectId) || Boolean(provider) || rangeId !== '30';
 
   return (
@@ -86,6 +102,10 @@ export function AnalyticsView() {
         <span style={{ fontSize: fontVar(20), fontWeight: 600 }}>Analytics</span>
         {!isMobile && <ViewSwitch value={tab} onChange={choose} />}
         <span style={{ ...muted, font: `400 ${fontVar(11)} var(--font-mono)` }}>days are local time</span>
+        {/* The coverage figure is in the header on a desktop (design, section 1). The Usage view has the strip, on each size. */}
+        {!isMobile && tab === 'overview' && (
+          <CoverageChip from={from} projectId={projectId} provider={provider} onOpen={() => goTo({ view: 'usage', anchor: 'coverage' })} />
+        )}
       </div>
       {isMobile && (
         <div style={{ marginTop: 12 }}>
@@ -106,13 +126,53 @@ export function AnalyticsView() {
         ]} />
 
       {tab === 'overview'
-        ? <OverviewAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} />
+        ? <OverviewAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} />
         : tab === 'usage'
-          ? <UsageAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} />
+          ? <UsageAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} handoff={handoff} />
           : tab === 'threads'
-            ? <ThreadsAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} />
+            ? <ThreadsAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} handoff={handoff} />
             : <ControlPlaneAnalytics from={from} projectId={projectId} provider={provider} />}
     </div>
+  );
+}
+
+/**
+ * The share of the thread turns of the range that have measured usage, as a small control in the
+ * header: it opens the coverage strip of the Usage view. It reads `coverage` of the summary, as
+ * that strip does (parts.tsx coverageOf), so the two show one number. No turn, or no answer: no chip.
+ */
+function CoverageChip({ from, projectId, provider, onOpen }: {
+  from?: string; projectId: string; provider: string; onOpen: () => void;
+}) {
+  const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
+  const rev = useAnalyticsFeed((s) => s.rev);
+  useEffect(() => {
+    let cancelled = false;
+    const range: AnalyticsRange = { ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) };
+    api.analyticsSummary(range)
+      .then((next) => { if (!cancelled) setSummary(next); })
+      .catch(() => { if (!cancelled) setSummary(null); });
+    return () => { cancelled = true; };
+  }, [from, projectId, provider, rev]);
+  if (!summary || summary.turns === 0) return null;
+  const [measured, partial] = coverageOf(summary).percents;
+  return (
+    <button
+      type="button" data-testid="coverage-chip" onClick={onOpen}
+      aria-label={`${measured}% measured. See the coverage in Usage.`}
+      title="The share of turns with measured usage. See the coverage in Usage."
+      style={{
+        ...linkReset, display: 'inline-flex', alignItems: 'center', gap: 8, padding: '3px 10px', whiteSpace: 'nowrap',
+        font: `400 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-secondary)',
+        border: '1px solid var(--color-border)', borderRadius: 'var(--radius-pill)', background: 'var(--color-pane)',
+      }}
+    >
+      <span aria-hidden style={{ display: 'inline-flex', width: 54, height: 6, borderRadius: 'var(--radius-xs)', overflow: 'hidden', background: 'var(--color-elevated)' }}>
+        <span style={{ width: `${measured}%`, background: 'var(--color-status-green)' }} />
+        <span style={{ width: `${partial}%`, background: 'var(--color-status-yellow)' }} />
+      </span>
+      {`${measured}% measured`}
+    </button>
   );
 }
 

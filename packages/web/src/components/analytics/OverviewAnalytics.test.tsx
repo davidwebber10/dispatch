@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { OverviewAnalytics } from './OverviewAnalytics';
 import { api } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
@@ -196,7 +196,8 @@ describe('OverviewAnalytics', () => {
       ]);
     });
 
-    it('shows the cards in the order of the daemon, each with an icon, and no link', async () => {
+    // The view with no `goTo` has nowhere to go: it shows no control that does nothing.
+    it('shows the cards in the order of the daemon, each with an icon, and no link when there is nowhere to go', async () => {
       stub();
       show();
       const grid = await screen.findByTestId('overview-insights');
@@ -205,6 +206,55 @@ describe('OverviewAnalytics', () => {
       for (const el of grid.querySelectorAll('[data-testid^="insight-"]')) expect(el.querySelector('svg')).toBeTruthy();
       expect(grid.querySelector('a')).toBeNull();
       expect(grid.querySelector('button')).toBeNull();
+    });
+
+    /*
+     * Each insight has one link to the place that explains it (design, section 1): a sorted list
+     * of Threads, one thread, or a block of Usage. The shell (AnalyticsView) does the move.
+     */
+    describe('the links', () => {
+      const link = (id: string, name: string) => within(card(id)).getByRole('button', { name });
+
+      it('each insight goes to the place that explains it', async () => {
+        const goTo = vi.fn();
+        stub();
+        show({ goTo });
+        await screen.findByTestId('overview-insights');
+        fireEvent.click(link('waits', 'See the threads that waited'));
+        expect(goTo).toHaveBeenLastCalledWith({ view: 'threads', threadSort: 'waited' });
+        fireEvent.click(link('asked', 'See how turns end'));
+        expect(goTo).toHaveBeenLastCalledWith({ view: 'usage', anchor: 'ends' });
+        fireEvent.click(link('longestRun', 'Open this thread in Threads'));
+        expect(goTo).toHaveBeenLastCalledWith({ view: 'threads', openThreadId: 't4' });
+        fireEvent.click(link('costShare', 'See where the cost went'));
+        expect(goTo).toHaveBeenLastCalledWith({ view: 'threads', threadSort: 'cost', openThreadId: 't1' });
+        expect(goTo).toHaveBeenCalledTimes(4);
+      });
+
+      it('the tool insight goes to the tools of Usage, and the busy hour has no link', async () => {
+        const goTo = vi.fn();
+        stub(withInsights('topTool', 'busyHour'));
+        show({ goTo });
+        await screen.findByTestId('overview-insights');
+        fireEvent.click(link('topTool', 'See the tools'));
+        expect(goTo).toHaveBeenLastCalledWith({ view: 'usage', anchor: 'tools' });
+        expect(card('busyHour').querySelector('button')).toBeNull();
+        expect(card('busyHour').querySelector('a')).toBeNull();
+      });
+
+      it('a link is a real button: the keyboard reaches it, and each card has one at most', async () => {
+        stub();
+        show({ goTo: vi.fn() });
+        const grid = await screen.findByTestId('overview-insights');
+        for (const el of grid.querySelectorAll('[data-testid^="insight-"]')) {
+          const buttons = el.querySelectorAll('button');
+          expect(buttons).toHaveLength(1);
+          expect(buttons[0].getAttribute('type')).toBe('button');
+          expect(buttons[0].tabIndex).toBe(0);
+          expect(buttons[0].textContent).not.toBe('');
+        }
+        expect(grid.querySelector('a')).toBeNull();
+      });
     });
 
     it('has no grid when there is no insight', async () => {

@@ -621,6 +621,93 @@ describe('ThreadsAnalytics', () => {
     });
   });
 
+  /*
+   * The views link to each other (design, section 1). A link of the Overview or of Usage opens
+   * this view in an order, and it can open one thread. The shell (AnalyticsView) hands the link over.
+   */
+  describe('a link from another view', () => {
+    it('opens in the order of the link, and the reader can change the order after', async () => {
+      const { list } = stub();
+      show({ handoff: { id: 1, view: 'threads', threadSort: 'waited' } });
+      await ready();
+      expect(list).toHaveBeenCalledWith({ from: FROM, sort: 'waited', limit: 50 });
+      expect(list).not.toHaveBeenCalledWith(expect.objectContaining({ sort: 'cost' }));
+      expect(sortChip('Waited for you').getAttribute('aria-pressed')).toBe('true');
+      expect(sortChip('Cost').getAttribute('aria-pressed')).toBe('false');
+      fireEvent.click(sortChip('Turns'));
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort: 'turns', limit: 50 }));
+    });
+
+    it('opens the detail of the thread of the link, and keeps the "Open the thread" control', async () => {
+      const { list, detail } = stub();
+      show({ handoff: { id: 1, view: 'threads', threadSort: 'cost', openThreadId: 't1' } });
+      const box = await screen.findByTestId('thread-detail');
+      expect(list).toHaveBeenCalledWith({ from: FROM, sort: 'cost', limit: 50 });
+      expect(detail).toHaveBeenCalledWith('t1', { from: FROM });
+      await within(box).findByText('THIS THREAD');
+      expect(thread('t1').getAttribute('aria-selected')).toBe('true');
+      fireEvent.click(within(box).getByRole('button', { name: 'Open the thread' }));
+      expect(navigate).toHaveBeenCalledWith({ view: 'workspace', projectId: 'p1', threadId: 't1' });
+    });
+
+    it('shows the thread of the link also when its row is not on the page of the list', async () => {
+      const deep = { ...THREAD_ROWS[0], terminalId: 't99', label: 'Deep thread' };
+      const { detail } = stub(threadsFixture(), threadFixture({ thread: deep }));
+      show({ handoff: { id: 1, view: 'threads', openThreadId: 't99' } });
+      const box = await screen.findByTestId('thread-detail');
+      expect(detail).toHaveBeenCalledWith('t99', { from: FROM });
+      expect(within(box).getByText('Deep thread')).toBeTruthy();
+      await within(box).findByText('THIS THREAD');
+      expect(thread('t99')).toBeNull();
+      // A refresh of the list does not close it.
+      act(() => { useAnalyticsFeed.setState({ rev: 1 }); });
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(2));
+      expect(screen.getByTestId('thread-detail')).toBeTruthy();
+      // A pick of a row takes its place.
+      detail.mockResolvedValue(threadFixture({ thread: THREAD_ROWS[1] }));
+      fireEvent.click(thread('t2'));
+      await waitFor(() => expect(detail).toHaveBeenLastCalledWith('t2', { from: FROM }));
+      await waitFor(() => expect(within(screen.getByTestId('thread-detail')).getByText('Ops general')).toBeTruthy());
+    });
+
+    it('says so when the thread of the link has no turn in the range', async () => {
+      const { detail } = stub();
+      detail.mockRejectedValue(new Error('no turns for this thread'));
+      show({ handoff: { id: 1, view: 'threads', openThreadId: 't99' } });
+      await ready();
+      expect((await screen.findByTestId('thread-missing')).textContent).toBe('Thread unavailable: no turns for this thread');
+      expect(screen.queryByTestId('thread-detail')).toBeNull();
+    });
+
+    it('a filter change closes the thread of the link when the list does not hold it', async () => {
+      const deep = { ...THREAD_ROWS[0], terminalId: 't99', label: 'Deep thread' };
+      const handoff = { id: 1, view: 'threads' as const, openThreadId: 't99' };
+      stub(threadsFixture(), threadFixture({ thread: deep }));
+      const view = show({ handoff });
+      await screen.findByTestId('thread-detail');
+      view.rerender(<ThreadsAnalytics from={FROM} projectId="p1" provider="" filtered handoff={handoff} />);
+      await waitFor(() => expect(screen.queryByTestId('thread-detail')).toBeNull());
+    });
+
+    it('a new link while the view is open moves the order and the open thread', async () => {
+      const { list, detail } = stub();
+      const view = show({ handoff: { id: 1, view: 'threads', threadSort: 'waited' } });
+      await ready();
+      view.rerender(<ThreadsAnalytics from={FROM} projectId="" provider="" filtered={false} handoff={{ id: 2, view: 'threads', threadSort: 'turns', openThreadId: 't3' }} />);
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort: 'turns', limit: 50 }));
+      await waitFor(() => expect(detail).toHaveBeenLastCalledWith('t3', { from: FROM }));
+      expect(sortChip('Turns').getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('with no link the view opens in the order of the cost, with no thread open', async () => {
+      const { list, detail } = stub();
+      show({ handoff: null });
+      await ready();
+      expect(list).toHaveBeenCalledWith({ from: FROM, sort: 'cost', limit: 50 });
+      expect(detail).not.toHaveBeenCalled();
+    });
+  });
+
   describe('the layout on a desktop', () => {
     it('has four tiles in a row', async () => {
       window.innerWidth = 1280;

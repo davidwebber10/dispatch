@@ -6,8 +6,8 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar } from '../../lib/fontSize';
 import {
   Block, CalendarGrid, ChangeMark, FactRow, HEAT, HEAT_EMPTY, Kpi, changeOf, dayRange, fmtCount, fmtDateTime, fmtMoney, fmtPercent, fmtSeconds, fmtShortDate,
-  fmtWork, heatStep, localDayString, muted, panel, plural,
-  type CalendarCell,
+  fmtWork, heatStep, localDayString, muted, panel, plural, LinkButton,
+  type AnalyticsTarget, type CalendarCell, type GoTo,
 } from './parts';
 import type {
   OverviewAnalytics as Payload, OverviewInsight, OverviewVersusKey, OverviewVersusRow,
@@ -92,9 +92,26 @@ function insightText(i: OverviewInsight): [string, string] {
   }
 }
 
-function InsightCard({ insight }: { insight: OverviewInsight }) {
+/**
+ * The place that explains an insight, and the words of its link (design, section 1): a sorted
+ * list of Threads, one thread, or a block of Usage. The busy hour has no such place: the block
+ * "When the work happens" of this view shows it.
+ */
+function insightLink(i: OverviewInsight): { label: string; target: AnalyticsTarget } | null {
+  switch (i.id) {
+    case 'waits': return { label: 'See the threads that waited', target: { view: 'threads', threadSort: 'waited' } };
+    case 'asked': return { label: 'See how turns end', target: { view: 'usage', anchor: 'ends' } };
+    case 'longestRun': return { label: 'Open this thread in Threads', target: { view: 'threads', openThreadId: i.terminalId } };
+    case 'costShare': return { label: 'See where the cost went', target: { view: 'threads', threadSort: 'cost', openThreadId: i.terminalId } };
+    case 'topTool': return { label: 'See the tools', target: { view: 'usage', anchor: 'tools' } };
+    case 'busyHour': return null;
+  }
+}
+
+function InsightCard({ insight, goTo }: { insight: OverviewInsight; goTo?: GoTo }) {
   const Glyph = INSIGHT_ICON[insight.id];
   const [sentence, detail] = insightText(insight);
+  const link = goTo ? insightLink(insight) : null;
   return (
     <div data-testid={`insight-${insight.id}`} style={{ ...panel, display: 'flex', gap: 12, alignItems: 'flex-start' }}>
       <div style={{ flex: 'none', width: 30, height: 30, borderRadius: 'var(--radius-md)', background: 'var(--color-hover)', display: 'grid', placeItems: 'center', color: 'var(--color-accent)' }}>
@@ -103,6 +120,7 @@ function InsightCard({ insight }: { insight: OverviewInsight }) {
       <div style={{ minWidth: 0 }}>
         <div data-line style={{ fontSize: fontVar(13.5), color: 'var(--color-text-primary)' }}>{sentence}</div>
         <div data-line style={{ ...muted, fontSize: fontVar(11.5), marginTop: 3 }}>{detail}</div>
+        {link && goTo && <div style={{ marginTop: 2 }}><LinkButton onClick={() => goTo(link.target)}>{link.label}</LinkButton></div>}
       </div>
     </div>
   );
@@ -210,8 +228,10 @@ function Records({ records }: { records: Payload['records'] }) {
 
 const accent: React.CSSProperties = { fontStyle: 'normal', color: 'var(--color-accent)' };
 
-export function OverviewAnalytics({ from, projectId, provider, filtered }: {
+export function OverviewAnalytics({ from, projectId, provider, filtered, goTo }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
+  /** The move to another view (the shell does it). Absent: the insights have no link. */
+  goTo?: GoTo;
 }) {
   const isMobile = useIsMobile();
   const [data, setData] = useState<Payload | null>(null);
@@ -331,7 +351,7 @@ export function OverviewAnalytics({ from, projectId, provider, filtered }: {
       {/* 3. The insights the daemon selected. No insight: no grid. */}
       {insights.length > 0 && (
         <div data-testid="overview-insights" style={{ display: 'grid', gridTemplateColumns: isMobile ? one : '1fr 1fr', gap: 12, marginTop: 12 }}>
-          {insights.map((insight) => <InsightCard key={insight.id} insight={insight} />)}
+          {insights.map((insight) => <InsightCard key={insight.id} insight={insight} goTo={goTo} />)}
         </div>
       )}
 

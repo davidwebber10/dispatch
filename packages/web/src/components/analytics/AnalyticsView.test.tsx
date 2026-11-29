@@ -5,9 +5,10 @@ import { api, usageApi } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
 import { CP_FIXTURE } from './controlPlaneFixture';
 import { overviewFixture } from './overviewFixture';
-import { EMPTY_USAGE, usageView } from './usageFixture';
+import { EMPTY_USAGE, usageSummary, usageView } from './usageFixture';
 import { resetUsageChartChoice } from './UsageAnalytics';
-import { threadsFixture } from './threadsFixture';
+import { threadFixture, threadsFixture } from './threadsFixture';
+import { useProjects } from '../../stores/projects';
 import { pickOption, selectedText } from '../../test/select';
 
 // The Project and Provider filters are the shared FilterBar (2026-11-07): open Filters, wait for
@@ -563,5 +564,204 @@ describe('AnalyticsView · the view switch', () => {
     }
     // The page does not scroll sideways.
     expect((group.closest('[data-analytics-page]') as HTMLElement).style.overflowX).toBe('hidden');
+  });
+});
+
+/*
+ * The views are one design (spec 2026-11-28-analytics-redesign-design.md, section 1): an insight of
+ * the Overview goes to the place that explains it, and a row of Usage opens Threads with that
+ * filter set. The shell owns the view and the filters, so it does the move: `goTo`.
+ */
+describe('AnalyticsView · the links between the views', () => {
+  const realScroll = Element.prototype.scrollIntoView;
+  const realSessions = useProjects.getState().sessions;
+  let scrolled: Element[] = [];
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAnalyticsFeed.setState({ rev: 0 });
+    resetUsageChartChoice();
+    localStorage.removeItem('dispatch:analytics-view');
+    scrolled = [];
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); };
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.innerWidth = 1024;
+    Element.prototype.scrollIntoView = realScroll;
+    useProjects.setState({ sessions: realSessions });
+  });
+
+  const pressed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed');
+  const sortChip = (name: string) => within(screen.getByRole('group', { name: 'Sort the threads' })).getByRole('button', { name });
+  /** Each view has data: the Overview of the design mock, the Usage view of 2,534 turns, six threads. */
+  function stubAll() {
+    stub(usageSummary() as any, [{ day: localDay(), key: 'claude-code', value: 5 }, { day: localDay(), key: 'codex', value: 3 }]);
+    vi.spyOn(usageApi, 'analyticsUsage').mockResolvedValue(usageView());
+    return {
+      overview: vi.spyOn(api, 'analyticsOverview').mockResolvedValue(overviewFixture()),
+      threads: vi.spyOn(api, 'analyticsThreads').mockResolvedValue(threadsFixture()),
+      thread: vi.spyOn(api, 'analyticsThread').mockResolvedValue(threadFixture()),
+      summary: vi.mocked(api.analyticsSummary),
+    };
+  }
+
+  it('the waits insight opens Threads in the order of the waits, and stores the view', async () => {
+    const { threads, thread } = stubAll();
+    render(<AnalyticsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'See the threads that waited' }));
+    await screen.findByText('THREADS ACTIVE');
+    expect(pressed('Threads')).toBe('true');
+    expect(pressed('Overview')).toBe('false');
+    expect(localStorage.getItem('dispatch:analytics-view')).toBe('threads');
+    expect(threads).toHaveBeenCalledWith({ from: expect.any(String), sort: 'waited', limit: 50 });
+    expect(threads).not.toHaveBeenCalledWith(expect.objectContaining({ sort: 'cost' }));
+    expect(sortChip('Waited for you').getAttribute('aria-pressed')).toBe('true');
+    expect(thread).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('applied-filters')).toBeNull();
+  });
+
+  it('the cost insight opens Threads in the order of the cost, with the detail of that thread open', async () => {
+    const { threads, thread } = stubAll();
+    render(<AnalyticsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'See where the cost went' }));
+    const box = await screen.findByTestId('thread-detail');
+    expect(threads).toHaveBeenCalledWith({ from: expect.any(String), sort: 'cost', limit: 50 });
+    expect(thread).toHaveBeenCalledWith('t1', { from: expect.any(String) });
+    expect(within(box).getByRole('button', { name: 'Open the thread' })).toBeTruthy();
+  });
+
+  it('the longest run opens its thread in Threads', async () => {
+    const { thread } = stubAll();
+    thread.mockResolvedValue(threadFixture({ thread: threadsFixture().rows[3] }));
+    render(<AnalyticsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open this thread in Threads' }));
+    await screen.findByTestId('thread-detail');
+    expect(thread).toHaveBeenCalledWith('t4', { from: expect.any(String) });
+    expect(sortChip('Cost').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('a link is used one time: a later visit to Threads opens in the order of the cost, with no thread open', async () => {
+    const { threads, thread } = stubAll();
+    render(<AnalyticsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'See where the cost went' }));
+    await screen.findByTestId('thread-detail');
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'See the threads that waited' }));
+    await screen.findByText('THREADS ACTIVE');
+    expect(sortChip('Waited for you').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByTestId('thread-detail')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    await screen.findByText('OUTPUT TOKENS');
+    const calls = threads.mock.calls.length;
+    const details = thread.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Threads' }));
+    await screen.findByText('THREADS ACTIVE');
+    await waitFor(() => expect(threads.mock.calls.length).toBeGreaterThan(calls));
+    expect(threads).toHaveBeenLastCalledWith({ from: expect.any(String), sort: 'cost', limit: 50 });
+    expect(sortChip('Cost').getAttribute('aria-pressed')).toBe('true');
+    expect(thread.mock.calls.length).toBe(details);
+    expect(screen.queryByTestId('thread-detail')).toBeNull();
+  });
+
+  it('the asked insight opens Usage and brings "How turns end" into view', async () => {
+    stubAll();
+    render(<AnalyticsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'See how turns end' }));
+    await screen.findByText('HOW TURNS END');
+    expect(pressed('Usage')).toBe('true');
+    expect(localStorage.getItem('dispatch:analytics-view')).toBe('usage');
+    await waitFor(() => expect(scrolled).toHaveLength(1));
+    expect(scrolled[0].getAttribute('data-anchor')).toBe('ends');
+    expect(scrolled[0].textContent).toContain('HOW TURNS END');
+    // A later manual visit to Usage does not move the page.
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    await screen.findByTestId('overview-headline');
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    await screen.findByText('HOW TURNS END');
+    expect(scrolled).toHaveLength(1);
+  });
+
+  it('a project row of Usage sets the Project filter, opens Threads, and a later filter change still works', async () => {
+    localStorage.setItem('dispatch:analytics-view', 'usage');
+    useProjects.setState({ sessions: [{ id: 'p-store', name: 'Storefront' }, { id: 'p-ops', name: 'Ops console' }] as any });
+    const { threads, summary } = stubAll();
+    render(<AnalyticsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Storefront. See its threads.' }));
+    await screen.findByText('THREADS ACTIVE');
+    expect(pressed('Threads')).toBe('true');
+    expect(localStorage.getItem('dispatch:analytics-view')).toBe('threads');
+    expect(threads).toHaveBeenLastCalledWith({ from: expect.any(String), projectId: 'p-store', sort: 'cost', limit: 50 });
+    // The filter of the link is in the filter row, as a filter that the reader set.
+    expect(screen.getByTestId('applied-filters').textContent).toContain('ProjectStorefront');
+
+    // The reader changes the filters after: each change reaches the daemon.
+    pickOption('Range', 'All time');
+    await waitFor(() => expect(threads).toHaveBeenLastCalledWith({ projectId: 'p-store', sort: 'cost', limit: 50 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Project filter' }));
+    await waitFor(() => expect(threads).toHaveBeenLastCalledWith({ sort: 'cost', limit: 50 }));
+    expect(screen.queryByTestId('applied-filters')).toBeNull();
+
+    // The filter does not come back with a change of view.
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    await screen.findByText('OUTPUT TOKENS');
+    expect(summary).toHaveBeenLastCalledWith({});
+    expect(selectedText('Range')).toBe('All time');
+  });
+
+  it('a harness row of Usage sets the Provider filter and opens Threads; the project filter stays', async () => {
+    localStorage.setItem('dispatch:analytics-view', 'usage');
+    useProjects.setState({ sessions: [{ id: 'p-store', name: 'Storefront' }] as any });
+    const { threads } = stubAll();
+    render(<AnalyticsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Storefront. See its threads.' }));
+    await screen.findByText('THREADS ACTIVE');
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Codex · Pretty. See its threads.' }));
+    await screen.findByText('THREADS ACTIVE');
+    await waitFor(() => expect(threads).toHaveBeenLastCalledWith({ from: expect.any(String), projectId: 'p-store', provider: 'codex', sort: 'cost', limit: 50 }));
+    const pills = screen.getByTestId('applied-filters').textContent;
+    expect(pills).toContain('ProjectStorefront');
+    expect(pills).toContain('Providercodex');
+  });
+
+  it('on a desktop the header has a coverage chip that opens the coverage strip of Usage', async () => {
+    window.innerWidth = 1280;
+    const { summary } = stubAll();
+    render(<AnalyticsView />);
+    // The fixture: 1,698 of 2,534 turns measured.
+    const chip = await screen.findByRole('button', { name: '67% measured. See the coverage in Usage.' });
+    expect(chip.textContent).toBe('67% measured');
+    expect(summary).toHaveBeenCalledWith({ from: expect.any(String) });
+    fireEvent.click(chip);
+    await screen.findByTestId('usage-coverage');
+    expect(pressed('Usage')).toBe('true');
+    await waitFor(() => expect(scrolled).toHaveLength(1));
+    expect(scrolled[0]).toBe(screen.getByTestId('usage-coverage'));
+    // The chip is of the Overview: the Usage view has the strip.
+    expect(screen.queryByRole('button', { name: /measured\. See the coverage in Usage\./ })).toBeNull();
+  });
+
+  it('the coverage chip follows the filters, and is absent with no turn', async () => {
+    window.innerWidth = 1280;
+    const { summary } = stubAll();
+    render(<AnalyticsView />);
+    await screen.findByRole('button', { name: '67% measured. See the coverage in Usage.' });
+    summary.mockResolvedValue(usageSummary({ turns: 4, coverage: { reported: 1, partial: 1, missing: 2, unsupported: 0 } }) as any);
+    await pickProvider('codex');
+    await waitFor(() => expect(summary).toHaveBeenLastCalledWith({ from: expect.any(String), provider: 'codex' }));
+    await screen.findByRole('button', { name: '25% measured. See the coverage in Usage.' });
+    summary.mockResolvedValue({ ...EMPTY } as any);
+    pickOption('Range', 'Last 7 days');
+    await waitFor(() => expect(screen.queryByRole('button', { name: /See the coverage in Usage/ })).toBeNull());
+  });
+
+  it('on a phone there is no coverage chip, and no request for it', async () => {
+    window.innerWidth = 390;
+    const { summary } = stubAll();
+    render(<AnalyticsView />);
+    await screen.findByTestId('overview-headline');
+    expect(screen.queryByRole('button', { name: /See the coverage in Usage/ })).toBeNull();
+    expect(summary).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef } from 'react';
+import { ArrowRight } from '@phosphor-icons/react';
 import { Tooltip } from 'recharts';
 import { fontVar } from '../../lib/fontSize';
+import type { AnalyticsSummary, ThreadsSort } from '../../api/types';
 
 /*
  * The parts the Analytics views share: styles, number and day formatters, the KPI tile, the
@@ -116,11 +118,13 @@ export function Kpi({ label, value, title, badge, badgeTitle, caption, info }: {
   );
 }
 
-export function Block({ title, note, children, style }: {
+export function Block({ title, note, children, style, anchor }: {
   title: string; note?: string; children: React.ReactNode; style?: React.CSSProperties;
+  /** A stable name for a link from another view (`data-anchor`). */
+  anchor?: string;
 }) {
   return (
-    <div style={{ ...panel, ...style }}>
+    <div data-anchor={anchor} style={{ ...panel, ...style }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
         <div style={labelStyle}>{title}</div>
         {note && <div style={{ font: `400 ${fontVar(10)} var(--font-mono)`, color: 'var(--color-text-tertiary)' }}>{note}</div>}
@@ -285,6 +289,78 @@ export function FactRow({ label, value, title }: { label: string; value: string;
   );
 }
 
+/* ------------------------------------------------- links between the views */
+
+/*
+ * The views are one design: an insight of the Overview goes to the place that explains it, and a
+ * row of Usage opens Threads with that filter set. A view does not change the view or a filter
+ * by itself: it calls `goTo`, and the shell (AnalyticsView), which owns the two, does the move.
+ */
+
+export type AnalyticsViewId = 'overview' | 'usage' | 'threads' | 'control-plane';
+/** The blocks of the Usage view that a link can name: the `data-anchor` of each. */
+export type UsageAnchor = 'coverage' | 'ends' | 'tools';
+
+export interface AnalyticsTarget {
+  view: AnalyticsViewId;
+  /** A shared filter to set. Absent: the filter stays as it is. */
+  projectId?: string;
+  provider?: string;
+  /** Threads: the order of the list. */
+  threadSort?: ThreadsSort;
+  /** Threads: the thread whose detail opens. */
+  openThreadId?: string;
+  /** Usage: the block to bring into view. */
+  anchor?: UsageAnchor;
+}
+export type GoTo = (target: AnalyticsTarget) => void;
+/** A target that the shell hands to the view it opened. `id` is new for each link, so the same link works two times. */
+export type AnalyticsHandoff = AnalyticsTarget & { id: number };
+
+/** A button with no box of its own: the reset under a link. The focus ring is the one of the app (ui.css). */
+export const linkReset: React.CSSProperties = {
+  padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left',
+};
+
+/** A link to another view: a real button, so the keyboard reaches it. The text says where it goes. */
+export function LinkButton({ children, onClick, title }: { children: string; onClick: () => void; title?: string }) {
+  return (
+    <button
+      type="button" data-link onClick={onClick} title={title}
+      style={{ ...linkReset, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 0', fontSize: fontVar(11.5), color: 'var(--color-accent)' }}
+    >
+      {children}<ArrowRight size={12} aria-hidden />
+    </button>
+  );
+}
+
+/* ---------------------------------------------------------------- coverage */
+
+/** Whole percents that add up to 100: each share rounded down, and the rest to the largest remainders. */
+export function wholePercents(parts: number[]): number[] {
+  const total = parts.reduce((n, x) => n + x, 0);
+  if (total <= 0) return parts.map(() => 0);
+  const exact = parts.map((x) => (x / total) * 100);
+  const out = exact.map(Math.floor);
+  const order = exact.map((x, i) => ({ i, rest: x - Math.floor(x) })).sort((a, b) => b.rest - a.rest || a.i - b.i);
+  for (let k = 0, left = 100 - out.reduce((n, x) => n + x, 0); k < left; k++) out[order[k % order.length].i] += 1;
+  return out;
+}
+
+/**
+ * The usage coverage of the thread turns of a summary: the turns that are measured, partial, and
+ * with no usage, and the three as whole percents. The coverage strip of Usage and the coverage
+ * chip of the header read it, so the two show one number. A daemon from before the coverage sends
+ * only the turns with no reported usage.
+ */
+export function coverageOf(summary: AnalyticsSummary): { measured: number; partial: number; noUsage: number; percents: number[] } {
+  const unreported = Number(summary.unreportedTurns ?? 0);
+  const turns = summary.coverage
+    ? { measured: summary.coverage.reported, partial: summary.coverage.partial, noUsage: summary.coverage.missing + summary.coverage.unsupported }
+    : { measured: Math.max(0, summary.turns - unreported), partial: 0, noUsage: unreported };
+  return { ...turns, percents: wholePercents([turns.measured, turns.partial, turns.noUsage]) };
+}
+
 /* ------------------------------------------------------------ ranked bars */
 
 export interface RankRow {
@@ -296,7 +372,11 @@ export interface RankRow {
   text: string;
   color: string;
   title?: string;
+  /** The name of the row is then a link: `label` is its accessible name, `title` says where it goes. */
+  action?: { label: string; title: string; onClick: () => void };
 }
+
+const rankLabel: React.CSSProperties = { color: 'var(--color-text-secondary)', fontSize: fontVar(12), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 };
 
 /**
  * Ranked bars: one row for each entry, with its name, a bar and its value. Plain elements in one
@@ -309,7 +389,12 @@ export function RankRows({ rows, empty = 'No turns in this range.' }: { rows: Ra
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(84px, 36%) minmax(0, 1fr) auto', gap: '8px 10px', alignItems: 'center' }}>
       {rows.map((row) => (
         <div key={row.key} data-rank-row={row.key} title={row.title} style={{ display: 'contents' }}>
-          <span data-part="label" style={{ color: 'var(--color-text-secondary)', fontSize: fontVar(12), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
+          {row.action ? (
+            <button
+              type="button" data-part="label" aria-label={row.action.label} title={row.action.title} onClick={row.action.onClick}
+              style={{ ...rankLabel, ...linkReset, textDecoration: 'underline', textDecorationColor: 'var(--color-border)', textUnderlineOffset: 3 }}
+            >{row.label}</button>
+          ) : <span data-part="label" style={rankLabel}>{row.label}</span>}
           <div style={{ height: 10, borderRadius: 'var(--radius-xs)', background: 'var(--color-pane)', overflow: 'hidden' }}>
             <div data-part="bar" style={{ width: `${largest > 0 ? Math.round((row.value / largest) * 1000) / 10 : 0}%`, height: '100%', borderRadius: 'var(--radius-xs)', background: row.color }} />
           </div>

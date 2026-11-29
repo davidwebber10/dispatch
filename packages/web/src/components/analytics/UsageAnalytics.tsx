@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, XAxis, YAxis } from 'recharts';
 import { api, usageApi } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
@@ -8,8 +8,8 @@ import { HARNESSES } from '../../lib/harnesses';
 import { makeSeriesScale, OTHER, resolveChartTheme } from './chartTheme';
 import { useActiveTheme } from '../../themes/apply';
 import {
-  Block, ChangeMark, FactRow, Kpi, NoData, RankRows, changeOf, chartTooltip, dayRange, fmtCount, fmtDay, fmtMoney, fmtPercent, fmtSeconds, fmtTokens, fmtWork,
-  labelStyle, localDayString, muted, normKey, panel, type RankRow,
+  Block, ChangeMark, FactRow, Kpi, NoData, RankRows, changeOf, chartTooltip, coverageOf, dayRange, fmtCount, fmtDay, fmtMoney, fmtPercent, fmtSeconds, fmtTokens, fmtWork,
+  labelStyle, localDayString, muted, normKey, panel, type AnalyticsHandoff, type GoTo, type RankRow,
 } from './parts';
 import type {
   AnalyticsMetric, AnalyticsPoint, AnalyticsRange, AnalyticsSummary, AnalyticsSurface, AnalyticsTopRow, AnalyticsTracking,
@@ -123,17 +123,6 @@ export function pivot(points: AnalyticsPoint[], keyOf: (p: AnalyticsPoint) => st
   return { rows, keys: sortedKeys };
 }
 
-/** Three whole percents that add up to 100: each share rounded down, and the rest to the largest remainders. */
-function wholePercents(parts: number[]): number[] {
-  const total = parts.reduce((n, x) => n + x, 0);
-  if (total <= 0) return parts.map(() => 0);
-  const exact = parts.map((x) => (x / total) * 100);
-  const out = exact.map(Math.floor);
-  const order = exact.map((x, i) => ({ i, rest: x - Math.floor(x) })).sort((a, b) => b.rest - a.rest || a.i - b.i);
-  for (let k = 0, left = 100 - out.reduce((n, x) => n + x, 0); k < left; k++) out[order[k % order.length].i] += 1;
-  return out;
-}
-
 /** The compare period: the period of the same length that ends at `from`. */
 function compareRange(from: string, now = Date.now()): { from: string; to: string } {
   const start = Date.parse(from);
@@ -188,8 +177,12 @@ const METRIC_TEXT: Record<MetricId, { axis: (v: number) => string; value: (v: nu
 
 /* -------------------------------------------------------------- the view */
 
-export function UsageAnalytics({ from, projectId, provider, filtered }: {
+export function UsageAnalytics({ from, projectId, provider, filtered, goTo, handoff }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
+  /** The move to another view (the shell does it). Absent: the rows are not links. */
+  goTo?: GoTo;
+  /** The link that opened this view: its `anchor` names the block to bring into view. */
+  handoff?: AnalyticsHandoff | null;
 }) {
   const isMobile = useIsMobile();
   // Recharts cannot read `var(--color-*)`, so the theme resolves to literals once.
@@ -327,6 +320,16 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
     return { rows, series, text: METRIC_TEXT[chart.metric] };
   }, [chart, providerScale, modelScale, projectScale, surfaceScale, projectName]);
 
+  // A link from another view names a block: bring it into view when the blocks are on screen.
+  // One time for each link: a refresh, or a filter change after it, does not move the page.
+  const ready = Boolean(data && domain && tracking);
+  const moved = useRef<number | null>(null);
+  useEffect(() => {
+    if (!ready || !handoff?.anchor || moved.current === handoff.id) return;
+    moved.current = handoff.id;
+    document.querySelector(`[data-anchor="${handoff.anchor}"]`)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+  }, [ready, handoff]);
+
   if (error && (!data || !domain || !tracking)) {
     return <div style={{ padding: '12px 0', color: 'var(--color-status-red)' }}>Analytics unavailable: {error}</div>;
   }
@@ -365,10 +368,8 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
   const noUsageTitle = 'No usage was ever reported for these turns, so there is nothing to count. This is not a measured zero.';
 
   // The coverage of the thread turns. A daemon from before the coverage sends the turns with no reported usage only.
-  const coverage = summary.coverage
-    ? { measured: summary.coverage.reported, partial: summary.coverage.partial, noUsage: summary.coverage.missing + summary.coverage.unsupported }
-    : { measured: Math.max(0, summary.turns - unreported), partial: 0, noUsage: unreported };
-  const [measuredPct, partialPct, noUsagePct] = wholePercents([coverage.measured, coverage.partial, coverage.noUsage]);
+  const coverage = coverageOf(summary);
+  const [measuredPct, partialPct, noUsagePct] = coverage.percents;
   // Some turns reported no usage, or a part of it: a figure that is made from usage does not hold them.
   const usageIsPartial = !nothingReported && coverage.partial + coverage.noUsage > 0;
   const partialTitle = 'Some turns reported no usage, or a part of it. This figure counts only the usage that was reported.';
@@ -380,10 +381,21 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
   const chartH = isMobile ? 200 : 240;
   const axisTick = { fill: theme.muted, fontSize: 11 * textScale };
 
+  // A row of a harness or of a project is a link: it sets that filter and opens Threads.
+  const threadsOf = (label: string, name: string, filter: { projectId: string } | { provider: string }): RankRow['action'] => (
+    goTo ? { label: `${label}. See its threads.`, title: `See the threads of ${name}`, onClick: () => goTo({ view: 'threads', ...filter }) } : undefined
+  );
   const harnessRows = withRest(usage.coverage.map((row): RankRow => {
     const turns = row.measured + row.partial + row.noUsage;
-    return { key: `${row.provider} ${row.transport}`, label: `${harnessName(row.provider)} · ${TRANSPORT_LABEL[row.transport] ?? row.transport}`, value: turns, text: fmtCount(turns), color: providerScale(normKey(row.provider)) };
+    const label = `${harnessName(row.provider)} · ${TRANSPORT_LABEL[row.transport] ?? row.transport}`;
+    return {
+      key: `${row.provider} ${row.transport}`, label, value: turns, text: fmtCount(turns), color: providerScale(normKey(row.provider)),
+      action: row.provider ? threadsOf(label, harnessName(row.provider), { provider: row.provider }) : undefined,
+    };
   }), fmtCount);
+  // The row for the rest is more than one project, and a row with no project id names no filter: neither is a link.
+  const projectRows = costRows(usage.costByProject, projectScale, (row) => row.label)
+    .map((row): RankRow => (row.key === FOLDED || !row.key ? row : { ...row, action: threadsOf(row.label, row.label, { projectId: row.key }) }));
   const ends = usage.outcomes;
   const endTotal = ends.finished + ends.asked + ends.error + ends.interrupted;
   const endRow = (key: string, label: string, n: number, color: string): RankRow => ({
@@ -412,7 +424,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
         <>
           {/* 1. Coverage: how much of the turns has measured usage. Turns with no usage are NOT a measured zero. */}
           {summary.turns > 0 && (
-            <div data-testid="usage-coverage" style={{ ...panel, marginBottom: 12 }}>
+            <div data-testid="usage-coverage" data-anchor="coverage" style={{ ...panel, marginBottom: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px 14px', flexWrap: 'wrap' }}>
                 <span style={labelStyle}>COVERAGE</span>
                 <div
@@ -552,7 +564,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
               <RankRows rows={costRows(usage.costByModel, (key) => modelScale(normKey(key)), (row) => normKey(row.label))} empty="No usage in this range." />
             </Block>
             <Block title="BY PROJECT · COST">
-              <RankRows rows={costRows(usage.costByProject, projectScale, (row) => row.label)} empty="No usage in this range." />
+              <RankRows rows={projectRows} empty="No usage in this range." />
             </Block>
           </div>
 
@@ -570,7 +582,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
                 <div style={{ ...muted, fontSize: fontVar(11.5), marginTop: 10 }}>Voice is real API spend. The other rows are plan usage at list price.</div>
               )}
             </Block>
-            <Block title="HOW TURNS END">
+            <Block title="HOW TURNS END" anchor="ends">
               <RankRows rows={[
                 endRow('finished', 'Finished', ends.finished, 'var(--color-status-green)'),
                 endRow('asked', 'Asked you', ends.asked, 'var(--color-status-yellow)'),
@@ -591,7 +603,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
 
           {/* 6. The tools, and the efficiency figures. */}
           <div data-testid="usage-tools" style={{ display: 'grid', gridTemplateColumns: columns(2), gap: 12, marginTop: 12 }}>
-            <Block title="TOOLS YOUR AGENTS USE MOST">
+            <Block title="TOOLS YOUR AGENTS USE MOST" anchor="tools">
               <RankRows
                 rows={tools.map((row): RankRow => ({ key: row.key, label: row.label, value: row.value, text: fmtCount(row.value), color: 'var(--color-chart-1)' }))}
                 empty="Dispatch records the names of tools from release 4.16.0 on."

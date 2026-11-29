@@ -512,6 +512,99 @@ describe('UsageAnalytics', () => {
     });
   });
 
+  /*
+   * The views link to each other (design, section 1). A project row and a harness row of Usage
+   * open Threads with that filter set; the shell (AnalyticsView) does the move. A link from the
+   * Overview names a block of this view by its `data-anchor`.
+   */
+  describe('the links', () => {
+    const rowLink = (title: string, name: string) => within(block(title)).getByRole('button', { name });
+    const realScroll = Element.prototype.scrollIntoView;
+    afterEach(() => { Element.prototype.scrollIntoView = realScroll; });
+
+    it('a project row sets the Project filter and goes to Threads', async () => {
+      const goTo = vi.fn();
+      stub();
+      show({ goTo });
+      await ready();
+      const link = rowLink('BY PROJECT · COST', 'Storefront. See its threads.');
+      expect(link.tagName).toBe('BUTTON');
+      expect(link.tabIndex).toBe(0);
+      // The row reads as before: the link is the name of the row.
+      expect(rankRows('BY PROJECT · COST')[0]).toEqual(['Storefront', '$1,575']);
+      fireEvent.click(link);
+      expect(goTo).toHaveBeenLastCalledWith({ view: 'threads', projectId: 'p-store' });
+    });
+
+    it('a harness row sets the Provider filter and goes to Threads', async () => {
+      const goTo = vi.fn();
+      stub();
+      show({ goTo });
+      await ready();
+      fireEvent.click(rowLink('BY HARNESS · TURNS', 'Claude Code · terminal. See its threads.'));
+      expect(goTo).toHaveBeenLastCalledWith({ view: 'threads', provider: 'claude-code' });
+      fireEvent.click(rowLink('BY HARNESS · TURNS', 'Codex · Pretty. See its threads.'));
+      expect(goTo).toHaveBeenLastCalledWith({ view: 'threads', provider: 'codex' });
+    });
+
+    it('the row for the rest has no link, and no other block has one', async () => {
+      const goTo = vi.fn();
+      const projects = Array.from({ length: 8 }, (_, i) => ({ key: `p${i}`, label: `Project ${i}`, costUsd: 80 - i, noPrice: false }));
+      stub({ usage: usageView({ costByProject: projects }) });
+      show({ goTo });
+      await ready();
+      expect(block('BY PROJECT · COST').querySelectorAll('button')).toHaveLength(5);
+      expect(block('BY PROJECT · COST').querySelector('[data-rank-row="__other__"] button')).toBeNull();
+      for (const title of ['BY MODEL · COST', 'BY SURFACE · COST', 'HOW TURNS END', 'TURN LENGTH', 'TOOLS YOUR AGENTS USE MOST']) {
+        expect(block(title).querySelector('button'), title).toBeNull();
+      }
+    });
+
+    it('with nowhere to go, a row is plain text', async () => {
+      stub();
+      show();
+      await ready();
+      expect(block('BY PROJECT · COST').querySelector('button')).toBeNull();
+      expect(block('BY HARNESS · TURNS').querySelector('button')).toBeNull();
+    });
+
+    it('has a stable anchor for the coverage strip, for how turns end and for the tools', async () => {
+      stub();
+      show();
+      await ready();
+      expect(document.querySelector('[data-anchor="coverage"]')).toBe(screen.getByTestId('usage-coverage'));
+      expect(document.querySelector('[data-anchor="ends"]')).toBe(block('HOW TURNS END'));
+      expect(document.querySelector('[data-anchor="tools"]')).toBe(block('TOOLS YOUR AGENTS USE MOST'));
+    });
+
+    it('a link from another view brings its block into view one time: a refresh does not move the page', async () => {
+      const seen: Element[] = [];
+      Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { seen.push(this); };
+      const { summary } = stub();
+      const view = show({ handoff: { id: 1, view: 'usage', anchor: 'ends' } });
+      await ready();
+      await waitFor(() => expect(seen).toHaveLength(1));
+      expect(seen[0]).toBe(block('HOW TURNS END'));
+      const calls = summary.mock.calls.length;
+      act(() => { useAnalyticsFeed.setState({ rev: 1 }); });
+      await waitFor(() => expect(summary.mock.calls.length).toBeGreaterThan(calls));
+      expect(seen).toHaveLength(1);
+      // A new link moves the page again.
+      view.rerender(<UsageAnalytics from={FROM} projectId="" provider="" filtered={false} handoff={{ id: 2, view: 'usage', anchor: 'tools' }} />);
+      await waitFor(() => expect(seen).toHaveLength(2));
+      expect(seen[1]).toBe(block('TOOLS YOUR AGENTS USE MOST'));
+    });
+
+    it('opens with no move of the page when no link names a block', async () => {
+      const seen: Element[] = [];
+      Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { seen.push(this); };
+      stub();
+      show();
+      await ready();
+      expect(seen).toHaveLength(0);
+    });
+  });
+
   describe('the layout', () => {
     const columns = (testId: string) => screen.getByTestId(testId).style.gridTemplateColumns;
 
