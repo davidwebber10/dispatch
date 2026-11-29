@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { getInstallId } from './install-id.js';
+import { THREAD_SURFACES_SQL } from '../db/usage.js';
 
 export const PROVIDER_KEYS = ['claude', 'codex', 'opencode', 'grok', 'other'] as const;
 export type ProviderKey = (typeof PROVIDER_KEYS)[number];
@@ -19,7 +20,11 @@ function providerKey(raw: string): ProviderKey {
   return 'other';
 }
 
-/** `since` (ISO): the switch was turned on again at this moment; earlier usage is never counted. */
+/**
+ * `since` (ISO): the switch was turned on again at this moment; earlier usage is never counted.
+ * The turns and threads are THREAD turns only. The ledger also holds Chat, voice and plugin
+ * assist rows now; they are not in this report (Chat has its own count, `chatTurns`).
+ */
 function dayTotals(db: Database.Database, day: string, since?: string): DayTotals {
   const dayStart = `${day}T00:00:00.000Z`;
   const next = new Date(Date.parse(dayStart) + 86_400_000).toISOString();
@@ -27,7 +32,7 @@ function dayTotals(db: Database.Database, day: string, since?: string): DayTotal
   const rows = db.prepare(`
     SELECT provider, COUNT(*) AS turns, SUM(input_tokens) AS input, SUM(output_tokens) AS output,
            SUM(cache_read_tokens) AS cacheRead, SUM(cache_create_tokens) AS cacheWrite
-    FROM usage_turns WHERE started_at >= ? AND started_at < ? GROUP BY provider`).all(from, next) as
+    FROM usage_turns WHERE started_at >= ? AND started_at < ? AND surface IN ${THREAD_SURFACES_SQL} GROUP BY provider`).all(from, next) as
     { provider: string; turns: number; input: number; output: number; cacheRead: number; cacheWrite: number }[];
   const providers: DayTotals['providers'] = {};
   for (const r of rows) {
@@ -36,7 +41,7 @@ function dayTotals(db: Database.Database, day: string, since?: string): DayTotal
     t.turns += r.turns; t.input += r.input ?? 0; t.output += r.output ?? 0; t.cacheRead += r.cacheRead ?? 0; t.cacheWrite += r.cacheWrite ?? 0;
     providers[k] = t;
   }
-  const threads = (db.prepare('SELECT COUNT(DISTINCT terminal_id) AS n FROM usage_turns WHERE started_at >= ? AND started_at < ?').get(from, next) as { n: number }).n;
+  const threads = (db.prepare(`SELECT COUNT(DISTINCT terminal_id) AS n FROM usage_turns WHERE started_at >= ? AND started_at < ? AND surface IN ${THREAD_SURFACES_SQL}`).get(from, next) as { n: number }).n;
   const chatTurns = (db.prepare("SELECT COUNT(*) AS n FROM endless_messages WHERE kind = 'user' AND created_at >= ? AND created_at < ?")
     .get(Date.parse(from), Date.parse(next)) as { n: number }).n;
   return { day, providers, threads, chatTurns };

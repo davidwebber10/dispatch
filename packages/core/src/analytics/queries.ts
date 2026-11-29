@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { notionalValueUsd } from './pricing.js';
+import { THREAD_SURFACES_SQL } from '../db/usage.js';
 
 export type Metric = 'tokens' | 'outputTokens' | 'turns' | 'duration';
 export type GroupBy = 'model' | 'provider' | 'project' | 'outcome' | 'none';
@@ -8,7 +9,9 @@ export type Dimension = 'project' | 'thread' | 'model';
 export interface Range { from?: string; to?: string; projectId?: string; provider?: string; terminalId?: string }
 
 export interface Summary {
+  /** Closed turns of every surface (threads, runs of schedules, Chat, voice, plugin assist). */
   turns: number;
+  /** Threads only: a Chat, voice or assist row has no thread. */
   threads: number;
   inputTokens: number;
   outputTokens: number;
@@ -73,7 +76,7 @@ export const PRICING_VERSION = 'claude-list-2026-11-28';
 export function summary(db: Database.Database, r: Range): Summary {
   const w = where(r);
   const agg = db.prepare(`
-    SELECT COUNT(*) AS turns, COUNT(DISTINCT terminal_id) AS threads,
+    SELECT COUNT(*) AS turns, COUNT(DISTINCT CASE WHEN surface IN ${THREAD_SURFACES_SQL} THEN terminal_id END) AS threads,
            COALESCE(SUM(CASE WHEN (telemetry_version=0 AND messages=0) OR (telemetry_version=1 AND (coverage IN ('missing','unsupported') OR (coverage='partial' AND messages=0))) THEN 1 ELSE 0 END), 0) AS unreported_turns,
            COALESCE(SUM(input_tokens), 0)        AS input_tokens,
            COALESCE(SUM(output_tokens), 0)       AS output_tokens,
@@ -158,7 +161,8 @@ export function series(
   const day = `date(started_at, 'localtime')`;
 
   if (r.metric === 'duration') {
-    // MEDIAN seconds per bucket, over turns that actually have a duration. Real data has
+    // MEDIAN seconds per bucket, over THREAD turns that actually have a duration (a voice session
+    // or a plugin call is not a turn of a thread, and would move the median). Real data has
     // turns left open for days, and one of them moved a daily mean by hours; the median
     // shows the typical turn. An interrupted row has ended_at == started_at and is excluded.
     // SQLite has no median aggregate, so the rows are reduced here.
@@ -169,6 +173,7 @@ export function series(
              CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END AS seconds
       FROM ${durationSource}
       WHERE ${w.sql} AND ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
+        AND surface IN ${THREAD_SURFACES_SQL}
       ORDER BY day, key, seconds
     `).all(...w.params) as { day: string; key: string; seconds: number }[];
     const out: SeriesPoint[] = [];
@@ -217,7 +222,7 @@ export function top(db: Database.Database, r: Range & { dimension: Dimension; li
       SELECT u.terminal_id AS key, COALESCE(t.label, u.terminal_id) AS label,
              SUM(u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_create_tokens) AS value
       FROM usage_turns u LEFT JOIN terminals t ON t.id = u.terminal_id
-      WHERE ${w.sql}
+      WHERE ${w.sql} AND u.surface IN ${THREAD_SURFACES_SQL}
       GROUP BY u.terminal_id ORDER BY value DESC LIMIT ?
     `).all(...w.params, limit) as TopRow[];
   }
@@ -227,7 +232,7 @@ export function top(db: Database.Database, r: Range & { dimension: Dimension; li
     SELECT u.project_id AS key, COALESCE(s.name, u.project_id) AS label,
            SUM(u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_create_tokens) AS value
     FROM usage_turns u LEFT JOIN sessions s ON s.id = u.project_id
-    WHERE ${w.sql}
+    WHERE ${w.sql} AND u.surface IN ${THREAD_SURFACES_SQL}
     GROUP BY u.project_id ORDER BY value DESC LIMIT ?
   `).all(...w.params, limit) as TopRow[];
 }
@@ -248,13 +253,15 @@ export function records(db: Database.Database): Records {
     FROM usage_turns WHERE ended_at IS NOT NULL
   `).get() as { n: number }).n;
 
-  // A record is a turn that did work and came to an end by itself. A turn that reported no
+  // A record is a turn of a THREAD that did work and came to an end by itself (a voice session of
+  // 20 minutes is not the longest turn). A turn that reported no
   // usage, or that an exit, an error or a restart closed, can be a thread left open for days
   // (real data: 109.5 hours, 0 output tokens, outcome `exit`).
   const longest = (db.prepare(`
     SELECT COALESCE(MAX(CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END), 0) AS s
     FROM usage_turns WHERE ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
       AND messages > 0 AND outcome IN ('idle', 'needs_help', 'scheduled')
+      AND surface IN ${THREAD_SURFACES_SQL}
   `).get() as { s: number }).s;
 
   return {
