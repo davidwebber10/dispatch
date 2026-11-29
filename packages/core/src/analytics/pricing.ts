@@ -88,10 +88,30 @@ const HAIKU = price(1, 5);
 const OPUS_5_5: ModelPrice = { input: 4, output: 20, cacheRead: 0.2, cacheCreate: 5, cacheCreate1h: 8 };
 const FABLE_5_2: ModelPrice = { input: 8, output: 40, cacheRead: 0.2, cacheCreate: 10, cacheCreate1h: 16 };
 const SONNET_5_5: ModelPrice = { input: 2, output: 10, cacheRead: 0.1, cacheCreate: 2.5, cacheCreate1h: 4 };
-// NOT changed here: claude-haiku-5-5. Real CLI `costUSD` values give 0.1 input and 0.5 output per
-// million (26,130 input + 3,089 output = $0.0041575, plus $0.01 for each web search), a tenth of
-// HAIKU below. plugins/assist-share.ts weighs a plugin's share of a usage limit with this table,
-// so a tenth of the weight lets a plugin budget stop ten times later: that is an owner decision.
+/**
+ * claude-haiku-5-5 (owner decision AN-11, 2026-11-28).
+ *
+ * Until now this id fell to the `claude-haiku-5` prefix and carried the rates of claude-haiku-4-5
+ * ($1 input, $5 output): ten times too high.
+ *
+ * Source: Anthropic's pricing page, https://platform.claude.com/docs/en/about-claude/pricing
+ * (read 2026-11-28), row "Claude Haiku 5.5 (for prompts up to 100,000 tokens)": $0.10 base input,
+ * $0.125 5-minute cache write, $0.20 1-hour cache write, $0.01 cache hit, $0.50 output, per
+ * million tokens. The same page lists Claude Haiku 4.5 at $1 / $1.25 / $2 / $0.10 / $5.
+ *
+ * Confirmed against 19 real `model_usage_since_last_result` rows of Claude Code 2.1.332: the 17
+ * rows with no cache tokens are exact at 0.10 / 0.50 plus $0.01 for each web search (26,130 input
+ * + 3,089 output + 1 search = $0.0141575), and a row with cache tokens is exact at $0.01 read and
+ * $0.125 write (4 input + 1,530 output + 4,767 read + 22,955 write = $0.003682445).
+ *
+ * NOT applied: the row "for prompts over 100,000 tokens" ($0.50 input, $0.625 and $1 cache write,
+ * $0.05 cache hit, $2.50 output). The page prices each REQUEST on its own prompt length (all
+ * input tokens, cache reads and writes included). A Pretty turn is one sum over many requests
+ * (one real row mixes both rows), and the queries price sums per model, so the cost code cannot
+ * tell. A Pretty turn carries the CLI's own dollars, which already use the right row; only an
+ * estimate (a terminal turn, the API value) uses this base row, and it can only be too low.
+ */
+const HAIKU_5_5: ModelPrice = { input: 0.1, output: 0.5, cacheRead: 0.01, cacheCreate: 0.125, cacheCreate1h: 0.2 };
 
 /**
  * Prefix entries, family by family. The current generation and the prior one are
@@ -112,6 +132,7 @@ const PREFIXES: ReadonlyArray<readonly [string, ModelPrice]> = [
   ['claude-opus-4-6', OPUS],
   ['claude-sonnet-5', SONNET],
   ['claude-sonnet-4-6', SONNET],
+  ['claude-haiku-5-5', HAIKU_5_5],
   ['claude-haiku-5', HAIKU],
   ['claude-haiku-4-5', HAIKU],
 ];
@@ -246,4 +267,29 @@ export function voiceCostUsd(s: { model: string; usage: VoiceUsageFigures; trans
   const b = s.backendModel ? VOICE_BACKEND[s.backendModel] : undefined;
   if (b) usd += (u.backendIn * b.input + u.backendCachedIn * b.cached + u.backendOut * b.output) / 1e6;
   return usd;
+}
+
+/**
+ * The price that WEIGHS A PLUGIN BUDGET (plugins/assist-share.ts, and the meter of a plugin call
+ * in routes/plugins.ts). It is the Analytics price, with one exception: claude-haiku-5-5 keeps the
+ * weight it had before its Analytics price was corrected (the claude-haiku-4-5 rates). A budget
+ * built on a share estimate must stop early, never late: a tenth of the weight would let a plugin
+ * on Haiku use about ten times more of a usage limit before its budget stops it. Lowering this
+ * weight is an owner decision of its own (AN-11, option C: Analytics only).
+ */
+export function budgetPriceFor(model: string): ModelPrice | null {
+  const p = priceFor(model);
+  return p === HAIKU_5_5 ? HAIKU : p;
+}
+
+/** `notionalValueUsd` at the budget price: what a plugin call counts toward a plugin budget. */
+export function budgetValueUsd(t: {
+  model: string; input: number; output: number; cacheRead: number; cacheCreate: number;
+}): number | null {
+  const p = budgetPriceFor(t.model);
+  if (!p) return null;
+  return (t.input / 1e6) * p.input
+       + (t.output / 1e6) * p.output
+       + (t.cacheRead / 1e6) * p.cacheRead
+       + (t.cacheCreate / 1e6) * p.cacheCreate;
 }
