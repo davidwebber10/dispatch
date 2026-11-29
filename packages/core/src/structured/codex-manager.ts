@@ -487,6 +487,8 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       }));
       const threadId = res?.thread?.id ?? session.resumeId;
       if (this.endedWhileStarting(session, conn, threadId)) return;
+      // A rollout that resumes proves a turn ran, whatever the journal said.
+      session.neverRan = false;
       this.bindThread(session, threadId, res?.model);
       await this.backfill(session, conn, res?.thread?.turns).catch(() => { /* backfill is best-effort */ });
     } else {
@@ -703,7 +705,8 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     const eventTurnId = params?.turnId ?? params?.turn?.id;
     if (method !== 'turn/started' && eventTurnId && session.currentTurnId && eventTurnId !== session.currentTurnId) return;
     // Track turn liveness for interrupt/steer BEFORE translating (the translator only emits UI).
-    if (method === 'turn/started') { session.turnActive = true; session.currentTurnId = params?.turn?.id; session.delivering = false; }
+    // A turn has run: the thread now has history, so a later lost rollout is a real loss (N37), not a never-ran thread.
+    if (method === 'turn/started') { session.turnActive = true; session.currentTurnId = params?.turn?.id; session.delivering = false; session.neverRan = false; }
     else if (method === 'turn/completed') { session.turnActive = false; }
     if (method === 'item/autoApprovalReview/completed') this.onReviewCompleted(session, params);
     if (method === 'item/started' || method === 'item/completed') this.observeAgentItem(session, session.threadId ?? null, params?.item);

@@ -277,3 +277,38 @@ it('a message that woke a thread that never ran goes to its fresh thread', async
   expect(logged('turn/start')[0].params.threadId).toBe('thread-fake-1');
   expect(JSON.stringify(logged('turn/start')[0].params.input)).toContain('wake up');
 });
+
+it('N37: a thread that ran a turn after a silent replacement gets the offer on a later lost rollout', async () => {
+  const marker = path.join(path.dirname(logPath), 'lost');
+  fs.writeFileSync(marker, '1'); // the stored rollout is gone from the start
+  const first = waitFor('session', 'c1');
+  const pid = m.spawn('c1', {
+    command: process.execPath, args: [fake], workDir: process.cwd(), coordinator: true, systemPrompt: 'PERSONA',
+    resumeId: 'thread-gone-1', neverRan: true,
+    env: { CODEX_HOME: FOLDER, CODEX_FAKE_LOG: logPath, CODEX_FAKE_NO_ROLLOUT_AFTER: marker },
+  });
+  // 1. the never-ran thread is replaced silently
+  const [replacedId, detail] = await first;
+  expect(replacedId).toBe('thread-fake-2');
+  expect(detail).toEqual({ replaces: 'thread-gone-1' });
+  // 2. a turn completes
+  const idle = waitFor('idle', 'c1');
+  m.sendMessage('c1', 'first real message', 'user');
+  await idle;
+  // 3. the app-server crashes and the resume succeeds
+  fs.rmSync(marker);
+  const restarted = waitFor('process-restarted', 'c1');
+  process.kill(pid, 'SIGKILL');
+  await restarted;
+  await new Promise((r) => setTimeout(r, 300));
+  expect(logged('thread/resume').length).toBeGreaterThan(0);
+  // 4. the rollout is lost and the app-server crashes again
+  fs.writeFileSync(marker, '1');
+  const help = waitFor('needs-help', 'c1');
+  const startsBefore = logged('thread/start').length;
+  process.kill((m as any).conn.pid as number, 'SIGKILL');
+  // 5. the thread has history: it must get the owner offer, not a silent replacement
+  const [offer] = await help;
+  expect(offer.ask).toContain(FOLDER);
+  expect(logged('thread/start')).toHaveLength(startsBefore);
+});
