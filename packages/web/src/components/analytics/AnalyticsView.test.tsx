@@ -326,6 +326,53 @@ describe('AnalyticsView', () => {
     expect(screen.queryByRole('button', { name: /Remove imported history/i })).toBeNull();
   });
 
+  /*
+   * The notice of the one-time correction of older numbers (core analytics/repair-resume.ts):
+   * one muted line in the HISTORY panel. Nothing when there was nothing to correct.
+   */
+  describe('the repair notice in the HISTORY panel', () => {
+    const withRepair = (repair: unknown) => {
+      stub({ ...EMPTY, turns: 3, totalTokens: 10 });
+      vi.spyOn(api, 'analyticsTracking').mockResolvedValue({ trackingStartedAt: '2026-08-13T00:00:00.000Z', repair } as any);
+    };
+    const historyPanel = () => screen.getByText('HISTORY').parentElement!;
+
+    it('says what Dispatch corrected, and when', async () => {
+      withRepair({ state: 'done', ranAt: '2026-11-28T12:00:00.000Z', turns: 5, outputTokensRemoved: 90_000_000, costUsdRemoved: 20_000 });
+      render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      const date = new Date('2026-11-28T12:00:00.000Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+      const line = within(historyPanel()).getByText(/corrected/);
+      expect(line.textContent).toBe(`On ${date} Dispatch corrected 5 turns that counted a resumed thread more than one time. Totals before that date are now lower.`);
+    });
+
+    it('says one turn for one turn', async () => {
+      withRepair({ state: 'done', ranAt: '2026-11-28T12:00:00.000Z', turns: 1 });
+      render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      expect(within(historyPanel()).getByText(/corrected/).textContent).toContain('corrected 1 turn that counted');
+    });
+
+    it('says that older numbers can be too high when the correction failed', async () => {
+      withRepair({ state: 'failed', error: 'disk failed' });
+      render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      expect(within(historyPanel()).getByText('Dispatch could not correct older numbers. Totals before this update can be too high.')).toBeTruthy();
+    });
+
+    it('shows nothing when there was nothing to correct, or the daemon sends no state', async () => {
+      withRepair({ state: 'none' });
+      const first = render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      expect(historyPanel().textContent).not.toMatch(/correct/i);
+      first.unmount();
+      withRepair(undefined);
+      render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      expect(historyPanel().textContent).not.toMatch(/correct/i);
+    });
+  });
+
   it('charts turn duration as its own chart, in seconds, and names it a median', async () => {
     stub({ ...EMPTY, turns: 3, totalTokens: 400 }, [{ day: localDay(), key: '', value: 42 }]);
     render(<AnalyticsView />);

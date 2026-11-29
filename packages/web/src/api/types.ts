@@ -482,6 +482,14 @@ export interface AnalyticsRecords {
 /** When analytics recording began. Live recording only — the history importer is gone. */
 export interface AnalyticsTracking {
   trackingStartedAt: string;
+  /**
+   * The one-time correction of turns that counted a resumed Claude thread more than one time.
+   * `none`: nothing to correct. Absent from a daemon older than the correction.
+   */
+  repair?: {
+    state: 'none' | 'done' | 'failed';
+    ranAt?: string; turns?: number; outputTokensRemoved?: number; costUsdRemoved?: number; error?: string;
+  };
 }
 
 // Control Plane analytics. The payload type lives in core, in a file with no imports, so the

@@ -14,7 +14,7 @@ import {
   dayRange, localDayString, muted, normKey, panel, startOfLocalDay, type ChartTheme,
 } from './parts';
 import type {
-  AnalyticsPoint, AnalyticsRecords, AnalyticsSummary, AnalyticsTopRow,
+  AnalyticsPoint, AnalyticsRecords, AnalyticsSummary, AnalyticsTopRow, AnalyticsTracking,
 } from '../../api/types';
 import { fontVar } from '../../lib/fontSize';
 import { useSettings } from '../../stores/settings';
@@ -56,7 +56,7 @@ interface Domain {
 /** The two routes that take no range at all, so no filter can change them. */
 interface Stats {
   records: AnalyticsRecords;
-  tracking: { trackingStartedAt: string };
+  tracking: AnalyticsTracking;
 }
 
 /**
@@ -275,6 +275,14 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
   const trackingDate = tracking.trackingStartedAt
     ? new Date(tracking.trackingStartedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
     : 'recently';
+  // The notice of the one-time correction of older numbers (core analytics/repair-resume.ts).
+  const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const repair = tracking.repair;
+  const repairNote = repair?.state === 'done' && repair.ranAt
+    ? `On ${day(repair.ranAt)} Dispatch corrected ${repair.turns ?? 0} ${repair.turns === 1 ? 'turn' : 'turns'} that counted a resumed thread more than one time. Totals before that date are now lower.`
+    : repair?.state === 'failed'
+      ? 'Dispatch could not correct older numbers. Totals before this update can be too high.'
+      : null;
   const isEmpty = summary.turns === 0;
 
   const unreported = Number(summary.unreportedTurns ?? 0);
@@ -499,6 +507,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
               Analytics started {trackingDate}. Dispatch records turns live from that moment on;
               earlier work is not recorded.
             </div>
+            {repairNote && <div style={{ ...muted, marginTop: 6 }}>{repairNote}</div>}
           </div>
         </>
       )}
