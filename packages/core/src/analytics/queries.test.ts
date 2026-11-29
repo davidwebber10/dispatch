@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
 import * as usageDb from '../db/usage.js';
+import { recordMeasurement, type Measurement } from '../db/telemetry.js';
 import { summary, series, top, records } from './queries.js';
 
 function turn(d: Database.Database, o: Partial<usageDb.ClosedTurnInput> & { id: string; startedAt: string }) {
@@ -238,6 +239,77 @@ describe('analytics queries', () => {
     expect(s.apiValueUsd).toBe(0);
     expect(s.reportedCostUsd).toBeCloseTo(0.0024469632, 9);
     expect(s.valueIsPartial).toBe(true);
+  });
+
+  /*
+   * COST: for each turn and model, the dollars the harness reported when it reported
+   * them, and the list-price estimate when it did not. `costEstimatedUsd` is the
+   * estimated part.
+   */
+  describe('the blended cost', () => {
+    const OPUS = 'claude-opus-5-5';
+    let e: Database.Database;
+    const ledgerTurn = (id: string, at: string) => {
+      usageDb.openTurn(e, { id, terminalId: 'term1', projectId: 'proj1', provider: 'claude-code', model: 'opus', role: '', startedAt: at, transport: 'structured' });
+      return (m: Partial<Measurement>) => recordMeasurement(e, id, { terminalId: 'term1', provider: 'claude-code', sessionId: 's', now: at },
+        { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, model: OPUS, source: 'structured', ...m });
+    };
+    beforeEach(() => { e = new Database(':memory:'); initSchema(e); });
+
+    it('uses the reported dollars of a measurement and estimates a measurement that has none', () => {
+      // Turn 1: the CLI reported dollars per model (the list price would be $20).
+      ledgerTurn('reported', '2026-08-10T10:00:00.000Z')({ eventId: 'r1', output: 1_000_000, reportedCostUsd: 7.01 });
+      usageDb.closeTurn(e, 'reported', '2026-08-10T10:00:30.000Z', 'idle');
+      // Turn 2: a terminal thread, tokens only: 1M output of claude-opus-5-5 = $20 at list price.
+      ledgerTurn('estimated', '2026-08-10T11:00:00.000Z')({ eventId: 'e1', output: 1_000_000 });
+      usageDb.closeTurn(e, 'estimated', '2026-08-10T11:00:30.000Z', 'idle');
+      const s = summary(e, {});
+      expect(s.reportedCostUsd).toBeCloseTo(7.01, 9);
+      expect(s.costEstimatedUsd).toBeCloseTo(20, 9);
+      expect(s.costUsd).toBeCloseTo(27.01, 9);
+      expect(s.apiValueUsd).toBeCloseTo(40, 9); // unchanged: every token at list price
+    });
+
+    it('does not count a turn two times when it has tokens and a turn-level reported cost', () => {
+      // The counter path: usage facts with no dollars, and one cost fact for the turn.
+      const add = ledgerTurn('both', '2026-08-10T10:00:00.000Z');
+      add({ eventId: 'u1', output: 1_000_000 });
+      add({ eventId: 'u2', model: 'claude-fable-5-2', output: 1_000_000 });
+      add({ eventId: 'c1', kind: 'cost', model: 'opus', reportedCostUsd: 3 });
+      usageDb.closeTurn(e, 'both', '2026-08-10T10:00:30.000Z', 'idle');
+      const s = summary(e, {});
+      expect(s.costUsd).toBeCloseTo(3, 9);
+      expect(s.costEstimatedUsd).toBe(0);
+      expect(s.reportedCostUsd).toBeCloseTo(3, 9);
+    });
+
+    it('estimates only the model of a turn that has no reported dollars', () => {
+      const add = ledgerTurn('mixed', '2026-08-10T10:00:00.000Z');
+      add({ eventId: 'm1', output: 1_000_000, reportedCostUsd: 5 });
+      add({ eventId: 'm2', model: 'claude-sonnet-5-5', output: 1_000_000 }); // $10 at list price
+      add({ eventId: 'm3', model: 'some-future-model', output: 1_000_000 }); // no price: not valued
+      usageDb.closeTurn(e, 'mixed', '2026-08-10T10:00:30.000Z', 'idle');
+      const s = summary(e, {});
+      expect(s.costUsd).toBeCloseTo(15, 9);
+      expect(s.costEstimatedUsd).toBeCloseTo(10, 9);
+      expect(s.valueIsPartial).toBe(true);
+    });
+
+    it('covers turns from before the ledger and obeys the filters', () => {
+      turn(e, { id: 'old-priced', startedAt: '2026-08-10T10:00:00.000Z', endedAt: '2026-08-10T10:00:30.000Z', model: OPUS, output: 1_000_000 });
+      turn(e, { id: 'old-reported', startedAt: '2026-08-12T10:00:00.000Z', endedAt: '2026-08-12T10:00:10.000Z',
+        provider: 'opencode', model: 'openrouter/z-ai/glm-5.2', input: 100, output: 5, costUsd: 0.002 });
+      const s = summary(e, {});
+      expect(s.costEstimatedUsd).toBeCloseTo(20, 9);
+      expect(s.costUsd).toBeCloseTo(20.002, 9);
+      expect(summary(e, { provider: 'opencode' })).toMatchObject({ costEstimatedUsd: 0 });
+      expect(summary(e, { provider: 'opencode' }).costUsd).toBeCloseTo(0.002, 9);
+      expect(summary(e, { from: '2026-09-01T00:00:00.000Z' })).toMatchObject({ costUsd: 0, costEstimatedUsd: 0 });
+    });
+
+    it('names the price table version of this change', () => {
+      expect(summary(e, {}).pricingVersion).toBe('claude-list-2026-11-28');
+    });
   });
 
   /*

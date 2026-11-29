@@ -450,6 +450,13 @@ export interface AnalyticsSummary {
    * reported no usage".
    */
   unreportedTurns: number;
+  /**
+   * The blended dollars: for each turn and model, the dollars the harness reported when it
+   * reported them, and the list-price estimate when it did not. Absent from an older daemon.
+   */
+  costUsd?: number;
+  /** The part of `costUsd` that is a list-price estimate. */
+  costEstimatedUsd?: number;
   /** Estimated API list-price value only; provider-reported dollars are separate. */
   apiValueUsd: number;
   reportedCostUsd?: number | null;

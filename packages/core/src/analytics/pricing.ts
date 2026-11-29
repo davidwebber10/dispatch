@@ -19,6 +19,27 @@
  * cache-create tokens. At $5 / $25 / $0.5 (0.1x) and a 1-hour cache write of $10
  * (2x) that is 0.064325 + 0.021925 + 0.0314115 + 0.13787 = 0.2555315 exactly.
  *
+ * ## The current models: verified against the CLI (2026-11-28)
+ *
+ * `claude-opus-5-5`, `claude-fable-5-2` and `claude-sonnet-5-5` have their own entries
+ * with explicit cache rates. An exact solve on 423 real per-model `costUSD` values from
+ * Claude Code result frames (`costBasis: "list"`) gives these rates per million tokens,
+ * with a maximum error of $0.00000:
+ *
+ *   | model             | input | output | cache read | cache write 5m | cache write 1h |
+ *   | claude-opus-5-5   |   4   |   20   |    0.2     |       5        |       8        |
+ *   | claude-fable-5-2  |   8   |   40   |    0.2     |      10        |      16        |
+ *   | claude-sonnet-5-5 |   2   |   10   |    0.1     |       2.5      |       4        |
+ *
+ * One of those frames: claude-opus-5-5, 170 input / 49,709 output / 12,456,265 cache
+ * read / 172,761 cache write (1h) was `costUSD: 4.868201`, and
+ * 0.00068 + 0.99418 + 2.491253 + 1.382088 = 4.868201 exactly.
+ *
+ * Before these entries the three models matched their family prefix (Fable 10/50, Opus
+ * 5/25, Sonnet 3/15, cache read at 0.1x input), which is 1.7x to 2.0x too high. Note
+ * that the cache read rate of these models is NOT 0.1x the input rate. The other
+ * entries of the table are not verified in the same way and keep their rates.
+ *
  * ## The one known under-count
  *
  * `usage_turns.cache_create_tokens` sums `cache_creation_input_tokens`, which
@@ -45,7 +66,10 @@ export interface ModelPrice {
   input: number;
   output: number;
   cacheRead: number;
+  /** The 5-minute cache write rate. Every merged cache write is valued at this rate (see above). */
   cacheCreate: number;
+  /** The 1-hour cache write rate, where it is verified. Evidence only: no total uses it. */
+  cacheCreate1h?: number;
 }
 
 /** Build the two cache rates from the input rate, so they can never drift apart. */
@@ -60,6 +84,10 @@ const FABLE = price(10, 50);
 const OPUS = price(5, 25);
 const SONNET = price(3, 15);
 const HAIKU = price(1, 5);
+// Verified against real CLI `costUSD` values (see the header). The cache rates are explicit.
+const OPUS_5_5: ModelPrice = { input: 4, output: 20, cacheRead: 0.2, cacheCreate: 5, cacheCreate1h: 8 };
+const FABLE_5_2: ModelPrice = { input: 8, output: 40, cacheRead: 0.2, cacheCreate: 10, cacheCreate1h: 16 };
+const SONNET_5_5: ModelPrice = { input: 2, output: 10, cacheRead: 0.1, cacheCreate: 2.5, cacheCreate1h: 4 };
 
 /**
  * Prefix entries, family by family. The current generation and the prior one are
@@ -69,6 +97,9 @@ const HAIKU = price(1, 5);
  * (tests/fixtures/claude-stream.jsonl, tests/sessions/token-usage.test.ts).
  */
 const PREFIXES: ReadonlyArray<readonly [string, ModelPrice]> = [
+  ['claude-fable-5-2', FABLE_5_2],
+  ['claude-opus-5-5', OPUS_5_5],
+  ['claude-sonnet-5-5', SONNET_5_5],
   ['claude-fable-5', FABLE],
   ['claude-mythos-5', FABLE],
   ['claude-opus-5', OPUS],
@@ -100,6 +131,9 @@ const EXACT: ReadonlyMap<string, ModelPrice> = new Map([
   ['opus', OPUS],
   ['sonnet', SONNET],
   ['haiku', HAIKU],
+  ['claude-opus-5-5[1m]', OPUS_5_5],
+  ['claude-fable-5-2[1m]', FABLE_5_2],
+  ['claude-sonnet-5-5[1m]', SONNET_5_5],
   ['claude-opus-5[1m]', OPUS],
   ['claude-opus-4-8[1m]', OPUS],
   ['claude-opus-4-7[1m]', OPUS],

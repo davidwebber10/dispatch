@@ -285,6 +285,9 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
    * This is the shape a PTY-ish provider takes once the filter reaches the daemon.
    */
   const nothingReported = summary.turns > 0 && unreported >= summary.turns;
+  // The blended dollars. A daemon from before this figure sends only the reported dollars.
+  const costUsd = summary.costUsd ?? summary.reportedCostUsd ?? null;
+  const costEstimated = summary.costEstimatedUsd ?? 0;
   const noUsageTitle = 'No usage was ever reported for these turns, so there is nothing to count. This is not a measured zero.';
 
   const chartH = isMobile ? 200 : 240;
@@ -315,11 +318,21 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
         </div>
       ) : (
         <>
-          {/* 2. Headline totals. Tokens are the headline metric; the dollar tile is
-              secondary and NOTIONAL — value, never cost (spec section 4). */}
+          {/* 2. Headline totals. Tokens are the headline metric. COST is the dollars the
+              harnesses reported, plus a marked list-price estimate for usage with no reported
+              dollars. EQUIV API VALUE stays NOTIONAL: every token at list price. */}
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(6, 1fr)', gap: 12 }}>
             <Kpi label="TOTAL TOKENS" value={nothingReported ? '—' : fmtTokens(summary.totalTokens)} title={nothingReported ? noUsageTitle : undefined} />
             <Kpi label="OUTPUT TOKENS" value={nothingReported ? '—' : fmtTokens(summary.outputTokens)} title={nothingReported ? noUsageTitle : undefined} />
+            <Kpi
+              label="COST"
+              value={costUsd == null || (nothingReported && costUsd === 0) ? '—' : formatCost(costUsd)}
+              title={costEstimated > 0
+                ? `Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. Includes ${formatCost(costEstimated)} estimated (${formatCost(summary.reportedCostUsd ?? 0)} reported). Not an account invoice.`
+                : 'Dollars that the harnesses reported for this usage. Not an account invoice.'}
+              badge={costEstimated > 0 ? 'est.' : undefined}
+              badgeTitle={`Includes ${formatCost(costEstimated)} estimated at API list prices, for usage that has no reported dollars.`}
+            />
             <Kpi
               label="EQUIV API VALUE"
               value={nothingReported ? '—' : formatCost(Number(summary.apiValueUsd ?? 0))}
@@ -327,7 +340,6 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
               badge={!nothingReported && summary.valueIsPartial ? 'partial' : undefined}
               badgeTitle="Some usage is missing, partial, or has no known list price. This estimate covers only the usage we can value."
             />
-            <Kpi label="REPORTED COST" value={summary.reportedCostUsd == null ? '—' : formatCost(summary.reportedCostUsd)} title="Dollars reported by harnesses that supply cost. Separate from estimated API value; not a complete account invoice." />
             <Kpi label="TURNS" value={summary.turns.toLocaleString()} />
             <Kpi label="THREADS" value={summary.threads.toLocaleString()} />
           </div>

@@ -124,6 +124,43 @@ describe('AnalyticsView', () => {
     expect(tile.textContent).not.toContain('partial');
   });
 
+  /*
+   * COST is the first dollar tile: the dollars the harnesses reported, plus a list-price
+   * estimate for usage that has no reported dollars. The estimated part is marked.
+   */
+  it('shows COST as the first dollar tile, and marks the estimated part', async () => {
+    stub({ ...EMPTY, turns: 3, totalTokens: 900, apiValueUsd: 40, costUsd: 27.01, costEstimatedUsd: 20, reportedCostUsd: 7.01 } as any);
+    render(<AnalyticsView />);
+    await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
+    const tile = screen.getByText('COST').parentElement!;
+    expect(tile.textContent).toContain('$27.01');
+    const mark = within(tile).getByText('est.');
+    expect(mark.getAttribute('title')).toMatch(/includes \$20\.00 estimated/i);
+    expect(tile.getAttribute('title')).toMatch(/includes \$20\.00 estimated/i);
+    // The order of the two dollar tiles.
+    const cost = screen.getByText('COST');
+    const value = screen.getByText('EQUIV API VALUE');
+    expect(cost.compareDocumentPosition(value) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(value.parentElement!.textContent).toContain('$40.00');
+  });
+
+  it('shows COST with no estimate mark when the harnesses reported every dollar', async () => {
+    stub({ ...EMPTY, turns: 3, totalTokens: 900, apiValueUsd: 40, costUsd: 7.01, costEstimatedUsd: 0, reportedCostUsd: 7.01 } as any);
+    render(<AnalyticsView />);
+    await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
+    const tile = screen.getByText('COST').parentElement!;
+    expect(tile.textContent).toContain('$7.01');
+    expect(within(tile).queryByText('est.')).toBeNull();
+    expect(tile.getAttribute('title')).not.toMatch(/estimated \(/i);
+  });
+
+  it('shows a dash for COST when no turn reported usage', async () => {
+    stub({ ...EMPTY, turns: 2, unreportedTurns: 2, costUsd: 0, costEstimatedUsd: 0, reportedCostUsd: null } as any);
+    render(<AnalyticsView />);
+    await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
+    expect(screen.getByText('COST').parentElement!.textContent).toContain('—');
+  });
+
   // unreportedTurns counts turns where no usage frame was ever seen. Those turns
   // really did consume tokens; we never got a count. It must never read as a
   // measured zero.
