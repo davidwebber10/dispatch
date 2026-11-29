@@ -487,7 +487,7 @@ export function top(db: Database.Database, r: Range & { dimension: Dimension; li
       SELECT u.terminal_id AS key, COALESCE(t.label, u.terminal_id) AS label,
              SUM(u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_create_tokens) AS value
       FROM usage_turns u LEFT JOIN terminals t ON t.id = u.terminal_id
-      WHERE ${w.sql} AND u.surface IN ${THREAD_SURFACES_SQL}
+      WHERE ${w.sql} AND +u.surface IN ${THREAD_SURFACES_SQL}
       GROUP BY u.terminal_id ORDER BY value DESC LIMIT ?
     `).all(...w.params, limit) as TopRow[];
   }
@@ -497,7 +497,7 @@ export function top(db: Database.Database, r: Range & { dimension: Dimension; li
     SELECT u.project_id AS key, COALESCE(s.name, u.project_id) AS label,
            SUM(u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_create_tokens) AS value
     FROM usage_turns u LEFT JOIN sessions s ON s.id = u.project_id
-    WHERE ${w.sql} AND u.surface IN ${THREAD_SURFACES_SQL}
+    WHERE ${w.sql} AND +u.surface IN ${THREAD_SURFACES_SQL}
     GROUP BY u.project_id ORDER BY value DESC LIMIT ?
   `).all(...w.params, limit) as TopRow[];
 }

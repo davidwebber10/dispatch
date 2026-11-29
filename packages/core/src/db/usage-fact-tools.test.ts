@@ -322,3 +322,35 @@ describe('a development database where an earlier form of the tracking step adde
     db.close();
   });
 });
+
+describe('the name of a tool is optional: a fault of the side table never loses the fact', () => {
+  it('writes the tool fact and closes the turn when the name row cannot be written', () => {
+    const db = new Database(':memory:');
+    initSchema(db);
+    openTurn(db, { id: 'turn-1', terminalId: 't', projectId: 'p', provider: 'claude-code', model: 'opus', role: '', startedAt: at, transport: 'structured', sessionId: 's' });
+    db.exec('DROP TABLE usage_fact_tools'); // a state that no schema step leaves: the name must still be optional
+    const fact: Measurement = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, model: 'claude-opus-5-5', source: 'structured', eventId: 'toolu_1', kind: 'tool', toolCalls: 1, toolName: 'Bash' };
+    expect(() => recordMeasurement(db, 'turn-1', ctx, fact)).not.toThrow();
+    expect(count(db, "SELECT COUNT(*) AS n FROM usage_facts WHERE kind='tool'")).toBe(1);
+    closeTurn(db, 'turn-1', '2026-11-28T10:00:30.000Z', 'idle');
+    expect(db.prepare("SELECT tool_calls, outcome FROM usage_turns WHERE id='turn-1'").get()).toEqual({ tool_calls: 1, outcome: 'idle' });
+  });
+});
+
+describe('top by thread and by project read the turns in the plan they had before the surface column', () => {
+  it('does not move to the surface index (a tie keeps the order it had)', () => {
+    const db = new Database(':memory:');
+    initSchema(db);
+    const plans: string[] = [];
+    const prepare = db.prepare.bind(db);
+    // Record the plan of each statement that `top` prepares.
+    (db as unknown as { prepare: (sql: string) => unknown }).prepare = (sql: string) => {
+      if (/FROM usage_turns u/.test(sql)) plans.push((prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array(sql.split('?').length - 1).fill('x')) as { detail: string }[]).map((r) => r.detail).join(' | '));
+      return prepare(sql);
+    };
+    top(db, { dimension: 'thread' });
+    top(db, { dimension: 'project' });
+    expect(plans).toHaveLength(2);
+    for (const plan of plans) expect(plan).not.toContain('idx_usage_turns_surface');
+  });
+});

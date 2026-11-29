@@ -278,7 +278,12 @@ export function recordMeasurement(db: Database.Database, turnId: string | null, 
     // no name gets the name that arrives later; a name that is there is never changed.
     // `toolNameOf` again, for a writer that did not use it: free text is never stored as a name.
     const toolName = kind === 'tool' ? toolNameOf(m.toolName) : null;
-    if (toolName) db.prepare('INSERT INTO usage_fact_tools (fact_id, tool_name) VALUES (?, ?) ON CONFLICT(fact_id) DO NOTHING').run(factId, toolName);
+    // The name is optional. A fault of the side table must never roll back the fact: for a
+    // terminal thread that would also roll back the end of its turn.
+    if (toolName) {
+      try { db.prepare('INSERT INTO usage_fact_tools (fact_id, tool_name) VALUES (?, ?) ON CONFLICT(fact_id) DO NOTHING').run(factId, toolName); }
+      catch (err) { console.warn('Tool name not stored:', err instanceof Error ? err.message : String(err)); }
+    }
     refreshTurn(db, turnId);
     return true;
   })();
