@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3';
 import * as appState from '../db/app-state.js';
 import { summary, series, top, records } from '../analytics/queries.js';
 import { controlPlaneAnalytics } from '../analytics/control-plane.js';
+import { resumeRepairStatus } from '../analytics/repair-resume.js';
 import type { Metric, GroupBy, Dimension } from '../analytics/queries.js';
 
 const METRICS: ReadonlySet<string> = new Set(['tokens', 'outputTokens', 'turns', 'duration']);
@@ -79,8 +80,10 @@ export function createAnalyticsRouter(db: Database.Database): Router {
   // When measurement began — the honest floor under every chart. The old
   // /backfill routes are gone with the history importer; nothing may write
   // turns for the time before this stamp.
+  // `repair` is the notice of the one-time correction of older numbers
+  // (analytics/repair-resume.ts): none, done with its figures, or failed.
   router.get('/tracking', readAnalytics, (_req, res) => {
-    res.json({ trackingStartedAt: trackingStartedAt(db) });
+    res.json({ trackingStartedAt: trackingStartedAt(db), repair: resumeRepairStatus(db) });
   });
 
   return router;

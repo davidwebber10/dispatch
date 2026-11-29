@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Measurement, Tokens } from '../db/telemetry.js';
 import { usageFromFrame } from './frames.js';
 
@@ -38,9 +39,23 @@ export function codexRunnerFrame(frame: unknown): unknown {
 }
 
 /**
- * Claude's streaming result modelUsage is cumulative within one CLI invocation,
- * including subagents. Assistant output_tokens is a placeholder, so use final
- * per-model counters for usage and retain assistant frames only for tool counts.
+ * Claude's streaming result frame, per model and with subagents included.
+ *
+ * Assistant output_tokens is a placeholder, so usage comes from the result frame and
+ * assistant frames are kept only for tool counts.
+ *
+ * `modelUsage` and `total_cost_usd` are CUMULATIVE, and after `claude --resume` (and
+ * after a fork) they hold the WHOLE SESSION LIFETIME, not the life of this process.
+ * One 21-second turn of a resumed thread was booked as 28,095,889 output tokens and
+ * $4,734.37 because the first result of a process was taken as a delta.
+ *
+ * Claude Code 2.1.x also sends `model_usage_since_last_result`: the true per-turn
+ * figure per model. It stays small right after a restart (9,080 and 1,693 output
+ * tokens while the cumulative figure was above 25 million). That field is the source
+ * when it is present. An older CLI has only the cumulative counters: then the first
+ * result of a RESUMED process (`telemetry.firstResult`, set by the manager) only sets
+ * the baselines, and the per-turn `usage` (main agent only, no model split) is booked
+ * as partial. A new conversation starts at zero, so its first result is a true figure.
  * https://code.claude.com/docs/en/agent-sdk/cost-tracking#track-costs-in-streaming-input-mode
  */
 export function claudeMeasurements(frame: unknown): Measurement[] {
@@ -49,24 +64,59 @@ export function claudeMeasurements(frame: unknown): Measurement[] {
   if (!scope) return measurementsFromFrame(frame);
   if (f.type !== 'result') return measurementsFromFrame(frame).filter(m => m.kind === 'tool');
   const sessionId = f.session_id;
+  const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+  const tokens = (u: any): Tokens => ({ input: count(u.inputTokens), output: count(u.outputTokens),
+    cacheRead: count(u.cacheReadInputTokens), cacheCreate: count(u.cacheCreationInputTokens) });
   const out: Measurement[] = [];
-  for (const [model, raw] of Object.entries(f.modelUsage ?? {})) {
-    const u = raw as any;
-    if (!u || typeof u !== 'object') continue;
-    const totals = { input: u.inputTokens ?? 0, output: u.outputTokens ?? 0,
-      cacheRead: u.cacheReadInputTokens ?? 0, cacheCreate: u.cacheCreationInputTokens ?? 0 };
-    out.push({ ...totals, model, sessionId, source: 'structured', coverage: 'reported',
-      counter: { key: `claude:${scope}:${model}`, totals, initialIsDelta: true, final: true } });
+  /** The cumulative counters of the frame. `baselineOnly`: keep the checkpoint, book nothing. */
+  const counters = (baselineOnly: boolean): Measurement[] => {
+    const list: Measurement[] = [];
+    for (const [model, raw] of Object.entries(f.modelUsage ?? {})) {
+      const u = raw as any;
+      if (!u || typeof u !== 'object') continue;
+      const totals = tokens(u);
+      list.push({ ...totals, model, sessionId, source: 'structured', coverage: 'reported',
+        counter: { key: `claude:${scope}:${model}`, totals, initialIsDelta: true, final: true, ...(baselineOnly ? { baselineOnly } : {}) } });
+    }
+    return list;
+  };
+  const costCounter = (baselineOnly: boolean): Measurement[] =>
+    typeof f.total_cost_usd === 'number' && Number.isFinite(f.total_cost_usd) && f.total_cost_usd >= 0
+      ? [{ ...zero, model: '', sessionId, source: 'structured', kind: 'cost', reportedCostUsd: f.total_cost_usd,
+        counter: { key: `claude:${scope}:cost`, totals: { ...zero, input: f.total_cost_usd }, unit: 'usd', initialIsDelta: true, final: true, ...(baselineOnly ? { baselineOnly } : {}) } }]
+      : [];
+
+  const since = f.model_usage_since_last_result;
+  if (since && typeof since === 'object' && !Array.isArray(since)) {
+    // A replay of one result must give the same ids. Without a uuid, the cumulative
+    // figures of the frame identify it inside its process.
+    const id = typeof f.uuid === 'string' && f.uuid ? f.uuid
+      : `${scope}:${createHash('sha1').update(JSON.stringify([f.total_cost_usd ?? null, f.num_turns ?? null, f.modelUsage ?? since])).digest('hex').slice(0, 16)}`;
+    for (const [model, raw] of Object.entries(since)) {
+      const u = raw as any;
+      if (!u || typeof u !== 'object') continue;
+      const t = tokens(u);
+      const cost = typeof u.costUSD === 'number' && Number.isFinite(u.costUSD) && u.costUSD >= 0 ? u.costUSD : null;
+      if (!t.input && !t.output && !t.cacheRead && !t.cacheCreate && !cost) continue;
+      out.push({ ...t, model, sessionId, source: 'structured', coverage: 'reported',
+        eventId: `claude-result:${id}:${model}`, ...(cost !== null ? { reportedCostUsd: cost } : {}) });
+    }
+    // The cumulative counters book nothing here, but their checkpoints stay current: a later
+    // result of this process that lacks the delta field (an error result) then books the
+    // difference from this one, not the lifetime. They come first, so the last measurement
+    // names a model of this turn (the recorder takes the last model).
+    return [...counters(true), ...costCounter(true), ...out];
   }
-  // Older CLI versions may omit modelUsage. The turn total excludes subagents
-  // and has no trustworthy per-model attribution; expose that loss as partial.
-  if (!out.length && f.usage && Object.values(f.usage).some(v => typeof v === 'number')) {
+
+  const baselineOnly = f.telemetry?.firstResult === true;
+  out.push(...counters(baselineOnly));
+  // The turn total excludes subagents and has no trustworthy per-model attribution;
+  // expose that loss as partial. It is the only usage of a baseline result, and of a
+  // CLI that omits modelUsage.
+  if ((baselineOnly || !out.length) && f.usage && Object.values(f.usage).some(v => typeof v === 'number')) {
     const usage = usageFromFrame({ message: { usage: f.usage } });
     if (usage) out.push({ ...usage, sessionId, source: 'structured', eventId: f.uuid, coverage: 'partial' });
   }
-  if (typeof f.total_cost_usd === 'number' && Number.isFinite(f.total_cost_usd) && f.total_cost_usd >= 0) {
-    out.push({ ...zero, model: '', sessionId, source: 'structured', kind: 'cost', reportedCostUsd: f.total_cost_usd,
-      counter: { key: `claude:${scope}:cost`, totals: { ...zero, input: f.total_cost_usd }, unit: 'usd', initialIsDelta: true, final: true } });
-  }
+  out.push(...costCounter(baselineOnly));
   return out;
 }

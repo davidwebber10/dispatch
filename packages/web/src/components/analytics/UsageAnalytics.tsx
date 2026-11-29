@@ -14,7 +14,7 @@ import {
   dayRange, localDayString, muted, normKey, panel, startOfLocalDay, type ChartTheme,
 } from './parts';
 import type {
-  AnalyticsPoint, AnalyticsRecords, AnalyticsSummary, AnalyticsTopRow,
+  AnalyticsPoint, AnalyticsRecords, AnalyticsSummary, AnalyticsTopRow, AnalyticsTracking,
 } from '../../api/types';
 import { fontVar } from '../../lib/fontSize';
 import { useSettings } from '../../stores/settings';
@@ -56,7 +56,7 @@ interface Domain {
 /** The two routes that take no range at all, so no filter can change them. */
 interface Stats {
   records: AnalyticsRecords;
-  tracking: { trackingStartedAt: string };
+  tracking: AnalyticsTracking;
 }
 
 /**
@@ -275,6 +275,14 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
   const trackingDate = tracking.trackingStartedAt
     ? new Date(tracking.trackingStartedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
     : 'recently';
+  // The notice of the one-time correction of older numbers (core analytics/repair-resume.ts).
+  const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const repair = tracking.repair;
+  const repairNote = repair?.state === 'done' && repair.ranAt
+    ? `On ${day(repair.ranAt)} Dispatch corrected ${repair.turns ?? 0} ${repair.turns === 1 ? 'turn' : 'turns'} that counted a resumed thread more than one time. Totals before that date are now lower.`
+    : repair?.state === 'failed'
+      ? 'Dispatch could not correct older numbers. Totals before this update can be too high.'
+      : null;
   const isEmpty = summary.turns === 0;
 
   const unreported = Number(summary.unreportedTurns ?? 0);
@@ -285,6 +293,9 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
    * This is the shape a PTY-ish provider takes once the filter reaches the daemon.
    */
   const nothingReported = summary.turns > 0 && unreported >= summary.turns;
+  // The blended dollars. A daemon from before this figure sends only the reported dollars.
+  const costUsd = summary.costUsd ?? summary.reportedCostUsd ?? null;
+  const costEstimated = summary.costEstimatedUsd ?? 0;
   const noUsageTitle = 'No usage was ever reported for these turns, so there is nothing to count. This is not a measured zero.';
 
   const chartH = isMobile ? 200 : 240;
@@ -315,11 +326,21 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
         </div>
       ) : (
         <>
-          {/* 2. Headline totals. Tokens are the headline metric; the dollar tile is
-              secondary and NOTIONAL — value, never cost (spec section 4). */}
+          {/* 2. Headline totals. Tokens are the headline metric. COST is the dollars the
+              harnesses reported, plus a marked list-price estimate for usage with no reported
+              dollars. EQUIV API VALUE stays NOTIONAL: every token at list price. */}
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(6, 1fr)', gap: 12 }}>
             <Kpi label="TOTAL TOKENS" value={nothingReported ? '—' : fmtTokens(summary.totalTokens)} title={nothingReported ? noUsageTitle : undefined} />
             <Kpi label="OUTPUT TOKENS" value={nothingReported ? '—' : fmtTokens(summary.outputTokens)} title={nothingReported ? noUsageTitle : undefined} />
+            <Kpi
+              label="COST"
+              value={costUsd == null || (nothingReported && costUsd === 0) ? '—' : formatCost(costUsd)}
+              title={costEstimated > 0
+                ? `Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. Includes ${formatCost(costEstimated)} estimated (${formatCost(summary.reportedCostUsd ?? 0)} reported). Not an account invoice.`
+                : 'Dollars that the harnesses reported for this usage. Not an account invoice.'}
+              badge={costEstimated > 0 ? 'est.' : undefined}
+              badgeTitle={`Includes ${formatCost(costEstimated)} estimated at API list prices, for usage that has no reported dollars.`}
+            />
             <Kpi
               label="EQUIV API VALUE"
               value={nothingReported ? '—' : formatCost(Number(summary.apiValueUsd ?? 0))}
@@ -327,7 +348,6 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
               badge={!nothingReported && summary.valueIsPartial ? 'partial' : undefined}
               badgeTitle="Some usage is missing, partial, or has no known list price. This estimate covers only the usage we can value."
             />
-            <Kpi label="REPORTED COST" value={summary.reportedCostUsd == null ? '—' : formatCost(summary.reportedCostUsd)} title="Dollars reported by harnesses that supply cost. Separate from estimated API value; not a complete account invoice." />
             <Kpi label="TURNS" value={summary.turns.toLocaleString()} />
             <Kpi label="THREADS" value={summary.threads.toLocaleString()} />
           </div>
@@ -416,20 +436,21 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
           {/*
             * 6. Turn duration. Seconds share no scale with tokens or with turn
             * counts, so this is a chart of its own and never a second axis on one
-            * of the charts above. The query layer already drops zero-length rows,
-            * so a restart-interrupted turn cannot pull the mean toward zero.
+            * of the charts above. The value is the MEDIAN of the day: a turn left
+            * open for days does not move it. The query layer also drops zero-length
+            * rows (a restart-interrupted turn).
             */}
           <div style={{ marginTop: 12 }}>
-            <Block title="AVG TURN DURATION · SECONDS" note="mean per day, interrupted turns excluded">
+            <Block title="MEDIAN TURN DURATION · SECONDS" note="median per day, interrupted turns excluded">
               {durationChart.rows.length === 0 ? <NoData height={chartH} message="No durations recorded in this range." /> : (
                 <ResponsiveContainer width="100%" height={chartH} minHeight={chartH}>
                   <BarChart data={durationChart.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                     <CartesianGrid stroke={theme.grid} vertical={false} />
                     <XAxis dataKey="day" tickFormatter={fmtDay} tick={axisTick} tickLine={false} axisLine={{ stroke: theme.grid }} />
                     <YAxis tickFormatter={(v: number) => fmtSeconds(v)} tick={axisTick} tickLine={false} axisLine={false} width={Math.round(48 * textScale)} />
-                    {chartTooltip(theme, (v) => [fmtSeconds(Number(v)), 'avg turn'])}
+                    {chartTooltip(theme, (v) => [fmtSeconds(Number(v)), 'median turn'])}
                     {/* One series, so the title names it and no legend is needed. */}
-                    <Bar dataKey="seconds" name="avg turn duration" fill={SERIES[0]} radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="seconds" name="median turn duration" fill={SERIES[0]} radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
               )}
@@ -486,6 +507,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
               Analytics started {trackingDate}. Dispatch records turns live from that moment on;
               earlier work is not recorded.
             </div>
+            {repairNote && <div style={{ ...muted, marginTop: 6 }}>{repairNote}</div>}
           </div>
         </>
       )}

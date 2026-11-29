@@ -9,6 +9,13 @@ export interface PtyStateRow {
   last_total_output: number;
   last_total_cached: number;
   updated_at: string;
+  /**
+   * JSON `{ "<file name>": <byte offset> }`: one cursor per subagent transcript of a Claude
+   * session (`<session>/subagents/*.jsonl`). A put that omits it keeps the stored value: a
+   * lost cursor would book the history of those files. NULL (a row made before this column)
+   * means "not seeded": the capture records the current sizes and books nothing.
+   */
+  aux_offsets?: string | null;
 }
 
 export function getState(db: Database.Database, terminalId: string): PtyStateRow | null {
@@ -30,16 +37,18 @@ export function deleteState(db: Database.Database, terminalId: string): void {
 export function putState(db: Database.Database, s: PtyStateRow): void {
   db.prepare(`
     INSERT INTO usage_pty_state
-      (terminal_id, transcript_path, byte_offset, last_total_input, last_total_output, last_total_cached, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+      (terminal_id, transcript_path, byte_offset, last_total_input, last_total_output, last_total_cached, updated_at, aux_offsets)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(terminal_id) DO UPDATE SET
       transcript_path   = excluded.transcript_path,
       byte_offset       = excluded.byte_offset,
       last_total_input  = excluded.last_total_input,
       last_total_output = excluded.last_total_output,
       last_total_cached = excluded.last_total_cached,
-      updated_at        = excluded.updated_at
-  `).run(s.terminal_id, s.transcript_path, s.byte_offset, s.last_total_input, s.last_total_output, s.last_total_cached, s.updated_at);
+      updated_at        = excluded.updated_at,
+      aux_offsets       = COALESCE(?, usage_pty_state.aux_offsets)
+  `).run(s.terminal_id, s.transcript_path, s.byte_offset, s.last_total_input, s.last_total_output, s.last_total_cached, s.updated_at,
+    s.aux_offsets ?? null, s.aux_offsets ?? null);
 }
 
 /**

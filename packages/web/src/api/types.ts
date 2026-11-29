@@ -450,6 +450,13 @@ export interface AnalyticsSummary {
    * reported no usage".
    */
   unreportedTurns: number;
+  /**
+   * The blended dollars: for each turn and model, the dollars the harness reported when it
+   * reported them, and the list-price estimate when it did not. Absent from an older daemon.
+   */
+  costUsd?: number;
+  /** The part of `costUsd` that is a list-price estimate. */
+  costEstimatedUsd?: number;
   /** Estimated API list-price value only; provider-reported dollars are separate. */
   apiValueUsd: number;
   reportedCostUsd?: number | null;
@@ -475,6 +482,14 @@ export interface AnalyticsRecords {
 /** When analytics recording began. Live recording only — the history importer is gone. */
 export interface AnalyticsTracking {
   trackingStartedAt: string;
+  /**
+   * The one-time correction of turns that counted a resumed Claude thread more than one time.
+   * `none`: nothing to correct. Absent from a daemon older than the correction.
+   */
+  repair?: {
+    state: 'none' | 'done' | 'failed';
+    ranAt?: string; turns?: number; outputTokensRemoved?: number; costUsdRemoved?: number; error?: string;
+  };
 }
 
 // Control Plane analytics. The payload type lives in core, in a file with no imports, so the

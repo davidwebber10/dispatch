@@ -124,6 +124,43 @@ describe('AnalyticsView', () => {
     expect(tile.textContent).not.toContain('partial');
   });
 
+  /*
+   * COST is the first dollar tile: the dollars the harnesses reported, plus a list-price
+   * estimate for usage that has no reported dollars. The estimated part is marked.
+   */
+  it('shows COST as the first dollar tile, and marks the estimated part', async () => {
+    stub({ ...EMPTY, turns: 3, totalTokens: 900, apiValueUsd: 40, costUsd: 27.01, costEstimatedUsd: 20, reportedCostUsd: 7.01 } as any);
+    render(<AnalyticsView />);
+    await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
+    const tile = screen.getByText('COST').parentElement!;
+    expect(tile.textContent).toContain('$27.01');
+    const mark = within(tile).getByText('est.');
+    expect(mark.getAttribute('title')).toMatch(/includes \$20\.00 estimated/i);
+    expect(tile.getAttribute('title')).toMatch(/includes \$20\.00 estimated/i);
+    // The order of the two dollar tiles.
+    const cost = screen.getByText('COST');
+    const value = screen.getByText('EQUIV API VALUE');
+    expect(cost.compareDocumentPosition(value) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(value.parentElement!.textContent).toContain('$40.00');
+  });
+
+  it('shows COST with no estimate mark when the harnesses reported every dollar', async () => {
+    stub({ ...EMPTY, turns: 3, totalTokens: 900, apiValueUsd: 40, costUsd: 7.01, costEstimatedUsd: 0, reportedCostUsd: 7.01 } as any);
+    render(<AnalyticsView />);
+    await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
+    const tile = screen.getByText('COST').parentElement!;
+    expect(tile.textContent).toContain('$7.01');
+    expect(within(tile).queryByText('est.')).toBeNull();
+    expect(tile.getAttribute('title')).not.toMatch(/estimated \(/i);
+  });
+
+  it('shows a dash for COST when no turn reported usage', async () => {
+    stub({ ...EMPTY, turns: 2, unreportedTurns: 2, costUsd: 0, costEstimatedUsd: 0, reportedCostUsd: null } as any);
+    render(<AnalyticsView />);
+    await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
+    expect(screen.getByText('COST').parentElement!.textContent).toContain('—');
+  });
+
   // unreportedTurns counts turns where no usage frame was ever seen. Those turns
   // really did consume tokens; we never got a count. It must never read as a
   // measured zero.
@@ -289,10 +326,60 @@ describe('AnalyticsView', () => {
     expect(screen.queryByRole('button', { name: /Remove imported history/i })).toBeNull();
   });
 
-  it('charts turn duration as its own chart, in seconds', async () => {
+  /*
+   * The notice of the one-time correction of older numbers (core analytics/repair-resume.ts):
+   * one muted line in the HISTORY panel. Nothing when there was nothing to correct.
+   */
+  describe('the repair notice in the HISTORY panel', () => {
+    const withRepair = (repair: unknown) => {
+      stub({ ...EMPTY, turns: 3, totalTokens: 10 });
+      vi.spyOn(api, 'analyticsTracking').mockResolvedValue({ trackingStartedAt: '2026-08-13T00:00:00.000Z', repair } as any);
+    };
+    const historyPanel = () => screen.getByText('HISTORY').parentElement!;
+
+    it('says what Dispatch corrected, and when', async () => {
+      withRepair({ state: 'done', ranAt: '2026-11-28T12:00:00.000Z', turns: 5, outputTokensRemoved: 90_000_000, costUsdRemoved: 20_000 });
+      render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      const date = new Date('2026-11-28T12:00:00.000Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+      const line = within(historyPanel()).getByText(/corrected/);
+      expect(line.textContent).toBe(`On ${date} Dispatch corrected 5 turns that counted a resumed thread more than one time. Totals before that date are now lower.`);
+    });
+
+    it('says one turn for one turn', async () => {
+      withRepair({ state: 'done', ranAt: '2026-11-28T12:00:00.000Z', turns: 1 });
+      render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      expect(within(historyPanel()).getByText(/corrected/).textContent).toContain('corrected 1 turn that counted');
+    });
+
+    it('says that older numbers can be too high when the correction failed', async () => {
+      withRepair({ state: 'failed', error: 'disk failed' });
+      render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      expect(within(historyPanel()).getByText('Dispatch could not correct older numbers. Totals before this update can be too high.')).toBeTruthy();
+    });
+
+    it('shows nothing when there was nothing to correct, or the daemon sends no state', async () => {
+      withRepair({ state: 'none' });
+      const first = render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      expect(historyPanel().textContent).not.toMatch(/correct/i);
+      first.unmount();
+      withRepair(undefined);
+      render(<AnalyticsView />);
+      await waitFor(() => expect(screen.getByText(/Analytics started/i)).toBeTruthy());
+      expect(historyPanel().textContent).not.toMatch(/correct/i);
+    });
+  });
+
+  it('charts turn duration as its own chart, in seconds, and names it a median', async () => {
     stub({ ...EMPTY, turns: 3, totalTokens: 400 }, [{ day: localDay(), key: '', value: 42 }]);
     render(<AnalyticsView />);
-    await waitFor(() => expect(screen.getByText(/AVG TURN DURATION · SECONDS/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/MEDIAN TURN DURATION · SECONDS/i)).toBeTruthy());
+    expect(screen.getByText(/median per day/i)).toBeTruthy();
+    expect(screen.queryByText(/AVG TURN DURATION/i)).toBeNull();
+    expect(screen.queryByText(/mean per day/i)).toBeNull();
   });
 });
 

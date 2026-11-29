@@ -137,6 +137,62 @@ const UNPRICED: Record<string, string> = {
   'gemini-3.8-flash-low': 'no Gemini price table; the Antigravity CLI reports no cost',
 };
 
+/*
+ * The three current models, verified by an exact solve on 423 real per-model `costUSD`
+ * values from the CLI (`costBasis: "list"`, maximum error $0.00000). The family prefix
+ * rates (Fable 10/50, Opus 5/25, Sonnet 3/15, cache read 0.1x input) priced them 1.7x
+ * to 2.0x too high.
+ */
+describe('the verified prices of the current models', () => {
+  // One real result frame of claude-opus-5-5. The CLI reported costUSD 4.868200999999998.
+  const REAL = { model: 'claude-opus-5-5', input: 170, output: 49_709, cacheRead: 12_456_265, cacheCreate: 172_761 };
+  const REAL_COST_USD = 4.868201;
+
+  it('reproduces a real CLI figure for claude-opus-5-5 at the 1-hour cache write rate', () => {
+    const p = priceFor(REAL.model)!;
+    const atOneHour = (REAL.input * p.input + REAL.output * p.output + REAL.cacheRead * p.cacheRead + REAL.cacheCreate * p.cacheCreate1h!) / 1e6;
+    expect(atOneHour).toBeCloseTo(REAL_COST_USD, 9);
+  });
+
+  it('values the same frame at the 5-minute cache write rate, which never overstates', () => {
+    const v = notionalValueUsd(REAL)!;
+    // 0.00068 + 0.99418 + 2.491253 + 0.863805
+    expect(v).toBeCloseTo(4.349918, 9);
+    expect(v).toBeLessThanOrEqual(REAL_COST_USD);
+  });
+
+  it('prices each of the three models at its verified rates', () => {
+    expect(priceFor('claude-opus-5-5')).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheCreate: 5, cacheCreate1h: 8 });
+    expect(priceFor('claude-fable-5-2')).toEqual({ input: 8, output: 40, cacheRead: 0.2, cacheCreate: 10, cacheCreate1h: 16 });
+    expect(priceFor('claude-sonnet-5-5')).toEqual({ input: 2, output: 10, cacheRead: 0.1, cacheCreate: 2.5, cacheCreate1h: 4 });
+  });
+
+  it('prices the [1m] variants and a dated id the same as the base id', () => {
+    for (const id of ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5']) {
+      expect(priceFor(`${id}[1m]`), id).toEqual(priceFor(id));
+      expect(priceFor(`${id}-20261101`), id).toEqual(priceFor(id));
+    }
+  });
+
+  it('prices each tier alias as the model the CLI resolves it to today', () => {
+    // Real terminal turns of November 2026: `fable` ran claude-fable-5-2 and `opus` ran claude-opus-5-5.
+    expect(priceFor('opus')).toEqual(priceFor('claude-opus-5-5'));
+    expect(priceFor('fable')).toEqual(priceFor('claude-fable-5-2'));
+    expect(priceFor('sonnet')).toEqual(priceFor('claude-sonnet-5-5'));
+    expect(priceFor('haiku')).toEqual(priceFor('claude-haiku-5-5'));
+  });
+
+  it('does not change the models that are not verified', () => {
+    expect(priceFor('claude-opus-5')).toEqual({ input: 5, output: 25, cacheRead: 0.5, cacheCreate: 6.25 });
+    expect(priceFor('claude-opus-5[1m]')).toEqual(priceFor('claude-opus-5'));
+    expect(priceFor('claude-fable-5')).toEqual({ input: 10, output: 50, cacheRead: 1, cacheCreate: 12.5 });
+    expect(priceFor('claude-fable-5-1')).toEqual(priceFor('claude-fable-5'));
+    expect(priceFor('claude-sonnet-5')).toEqual({ input: 3, output: 15, cacheRead: 0.30000000000000004, cacheCreate: 3.75 });
+    // Haiku also weighs a plugin's share of a usage limit (plugins/assist-share.ts): its rate is an owner decision.
+    expect(priceFor('claude-haiku-5-5')).toEqual({ input: 1, output: 5, cacheRead: 0.1, cacheCreate: 1.25 });
+  });
+});
+
 describe('every model Dispatch can spawn either prices or is a documented exclusion', () => {
   it('covers the New Thread modal', async () => {
     const spawnable = await spawnableFromHarnesses();

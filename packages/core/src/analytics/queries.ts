@@ -17,6 +17,14 @@ export interface Summary {
   totalTokens: number;
   /** Closed turns with missing/unsupported usage, including partial turns with no usage facts. */
   unreportedTurns: number;
+  /**
+   * The blended dollars: for each turn and model, the dollars the harness reported when it
+   * reported them, and the list-price estimate when it did not. A turn is never counted
+   * two times.
+   */
+  costUsd: number;
+  /** The part of `costUsd` that is a list-price estimate. 0 when every dollar was reported. */
+  costEstimatedUsd: number;
   /** Estimated API list-price value only; provider-reported dollars are separate. */
   apiValueUsd: number;
   /** True when usage coverage or list-price coverage is incomplete. */
@@ -59,6 +67,9 @@ function where(r: Range, alias?: string): { sql: string; params: unknown[] } {
   return { sql: parts.join(' AND '), params };
 }
 
+/** The date of the last change to the price table (analytics/pricing.ts). */
+export const PRICING_VERSION = 'claude-list-2026-11-28';
+
 export function summary(db: Database.Database, r: Range): Summary {
   const w = where(r);
   const agg = db.prepare(`
@@ -89,6 +100,31 @@ export function summary(db: Database.Database, r: Range): Summary {
   valueIsPartial ||= coverage.partial + coverage.missing + coverage.unsupported > 0;
   const reportedCostUsd = (db.prepare(`SELECT SUM(reported_cost_usd) AS value FROM usage_measurements WHERE ${w.sql}`).get(...w.params) as { value: number | null }).value;
 
+  // The estimated part of the blended cost: the tokens of each turn+model that has NO reported
+  // dollars. A cost fact holds the dollars of its whole turn (the cumulative counter path, and
+  // OpenCode), so a turn that has one is covered and none of its tokens is estimated.
+  const wt = where(r, 't');
+  const unreported = db.prepare(`
+    WITH g AS (
+      SELECT f.turn_id AS turn_id, f.model AS model, SUM(f.input_tokens) AS input, SUM(f.output_tokens) AS output,
+        SUM(f.cache_read_tokens) AS cache_read, SUM(f.cache_create_tokens) AS cache_create, SUM(f.reported_cost_usd) AS reported
+      FROM usage_facts f JOIN usage_turns t ON t.id = f.turn_id
+      WHERE ${wt.sql} AND f.kind = 'usage' GROUP BY f.turn_id, f.model
+      UNION ALL
+      SELECT t.id, t.model, t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_create_tokens,
+        CASE WHEN t.cost_usd > 0 THEN t.cost_usd ELSE NULL END
+      FROM usage_turns t WHERE ${wt.sql} AND t.telemetry_version = 0
+    )
+    SELECT model, SUM(input) AS input, SUM(output) AS output, SUM(cache_read) AS cache_read, SUM(cache_create) AS cache_create
+    FROM g WHERE reported IS NULL
+      AND NOT EXISTS (SELECT 1 FROM usage_facts c WHERE c.turn_id = g.turn_id AND c.kind = 'cost' AND c.reported_cost_usd IS NOT NULL)
+    GROUP BY model
+  `).all(...wt.params, ...wt.params) as typeof measured;
+  let costEstimatedUsd = 0;
+  for (const g of unreported) {
+    costEstimatedUsd += notionalValueUsd({ model: g.model, input: g.input, output: g.output, cacheRead: g.cache_read, cacheCreate: g.cache_create }) ?? 0;
+  }
+
   return {
     turns: agg.turns,
     threads: agg.threads,
@@ -98,9 +134,11 @@ export function summary(db: Database.Database, r: Range): Summary {
     cacheCreateTokens: agg.cache_create_tokens,
     totalTokens: agg.input_tokens + agg.output_tokens + agg.cache_read_tokens + agg.cache_create_tokens,
     unreportedTurns: agg.unreported_turns,
+    costUsd: (reportedCostUsd ?? 0) + costEstimatedUsd,
+    costEstimatedUsd,
     apiValueUsd,
     valueIsPartial,
-    reportedCostUsd, coverage, pricingVersion: 'claude-list-2026-06-24',
+    reportedCostUsd, coverage, pricingVersion: PRICING_VERSION,
   };
 }
 
@@ -120,18 +158,30 @@ export function series(
   const day = `date(started_at, 'localtime')`;
 
   if (r.metric === 'duration') {
-    // Mean seconds per bucket, over turns that actually have a duration. An
-    // interrupted row has ended_at == started_at and is excluded, so a restart
-    // cannot drag the average down.
+    // MEDIAN seconds per bucket, over turns that actually have a duration. Real data has
+    // turns left open for days, and one of them moved a daily mean by hours; the median
+    // shows the typical turn. An interrupted row has ended_at == started_at and is excluded.
+    // SQLite has no median aggregate, so the rows are reduced here.
     const durationSource = r.groupBy === 'model' ? `(SELECT DISTINCT t.*, COALESCE(m.model,t.model) AS usage_model FROM usage_turns t LEFT JOIN usage_measurements m ON m.turn_id=t.id)` : 'usage_turns';
     const durationKey = r.groupBy === 'model' ? 'usage_model' : key;
-    return db.prepare(`
+    const rows = db.prepare(`
       SELECT ${day} AS day, ${durationKey} AS key,
-             CAST(ROUND(AVG(CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END)) AS INTEGER) AS value
+             CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END AS seconds
       FROM ${durationSource}
       WHERE ${w.sql} AND ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
-      GROUP BY day, key ORDER BY day
-    `).all(...w.params) as SeriesPoint[];
+      ORDER BY day, key, seconds
+    `).all(...w.params) as { day: string; key: string; seconds: number }[];
+    const out: SeriesPoint[] = [];
+    for (let i = 0; i < rows.length;) {
+      let j = i;
+      while (j < rows.length && rows[j].day === rows[i].day && rows[j].key === rows[i].key) j++;
+      const n = j - i; // the rows of one bucket, in rising order
+      const mid = i + (n >> 1);
+      const median = n % 2 ? rows[mid].seconds : (rows[mid - 1].seconds + rows[mid].seconds) / 2;
+      out.push({ day: rows[i].day, key: rows[i].key, value: Math.round(median) });
+      i = j;
+    }
+    return out;
   }
 
   if (r.metric === 'turns' && r.groupBy !== 'model') return db.prepare(`
@@ -198,9 +248,13 @@ export function records(db: Database.Database): Records {
     FROM usage_turns WHERE ended_at IS NOT NULL
   `).get() as { n: number }).n;
 
+  // A record is a turn that did work and came to an end by itself. A turn that reported no
+  // usage, or that an exit, an error or a restart closed, can be a thread left open for days
+  // (real data: 109.5 hours, 0 output tokens, outcome `exit`).
   const longest = (db.prepare(`
     SELECT COALESCE(MAX(CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END), 0) AS s
     FROM usage_turns WHERE ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
+      AND messages > 0 AND outcome IN ('idle', 'needs_help', 'scheduled')
   `).get() as { s: number }).s;
 
   return {

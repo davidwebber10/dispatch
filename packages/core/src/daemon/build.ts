@@ -77,6 +77,7 @@ import { platform } from '../platform/index.js';
 import { UsageRecorder } from '../usage/recorder.js';
 import { closeInterruptedTurns } from '../analytics/recorder.js';
 import { attachPtyCapture } from '../analytics/pty-capture.js';
+import { repairResumedClaudeTurns } from '../analytics/repair-resume.js';
 import { trackingStartedAt } from '../routes/analytics.js';
 import { opencodeKeySecretName } from '../settings/harness-settings.js';
 import { toolStatuses, awarenessNote } from '../tools/status.js';
@@ -297,7 +298,7 @@ function integrationLauncher(secretsDir: string): IntegrationLauncher | null {
  * stamped lazily on first read, it would record "the first time someone opened
  * the Analytics view", not the instant recording actually began.
  */
-function bootAnalytics(db: Database.Database): void {
+function bootAnalytics(db: Database.Database, dataDir: string): void {
   // A daemon that died mid-turn left rows open; close them before anything reads them.
   closeInterruptedTurns(db);
   // The history importer was removed by decision: analytics is live recording
@@ -310,6 +311,11 @@ function bootAnalytics(db: Database.Database): void {
   // Stamp the recording start at the instant recording begins. Written once;
   // every later boot reads back the original value.
   trackingStartedAt(db);
+  // The one-time correction of turns that counted a resumed Claude thread more than one
+  // time. It backs up first, runs one time, and records a failure instead of throwing;
+  // the guard here is the second line of defence: analytics history must never stop a start.
+  try { repairResumedClaudeTurns(db, { backupDir: path.join(dataDir, 'backups') }); }
+  catch (err) { console.warn('Analytics repair failed:', err instanceof Error ? err.message : String(err)); }
 }
 
 /**
@@ -808,7 +814,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     createApprovalsRouter(db, sessionService),
     createContinuityRouter(db, sessionService),
   ];
-  bootAnalytics(db);
+  bootAnalytics(db, dataDir);
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
