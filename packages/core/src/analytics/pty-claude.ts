@@ -12,6 +12,8 @@ export interface TailResult {
 /**
  * Sum the usage in a Claude transcript from `fromOffset` to the end. `measurements` also holds
  * one tool fact for each tool call and one compaction fact for each compaction of the context.
+ * The reader does not know which file it reads: for a subagent transcript, the caller leaves the
+ * compaction measurements out (analytics/pty-capture.ts readSubagents).
  *
  * A Claude transcript carries per-message usage and no running total, so a turn's
  * usage is the sum of the messages written since the previous read — which is why

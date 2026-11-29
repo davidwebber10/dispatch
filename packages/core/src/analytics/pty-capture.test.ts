@@ -405,19 +405,45 @@ describe('PTY capture of compactions', () => {
     expect([figures(before).messages, figures(after).messages]).toEqual([1, 1]);
   });
 
-  it('a compaction line in a subagent transcript is one fact on the turn, at the settle read and at the late sweep', () => {
+  // A subagent has a context of its own. A compaction of it is not a compaction of the thread: a
+  // Pretty thread counts only the compactions of the thread itself, and a terminal thread does the same.
+  it('a compaction line in a subagent transcript is not a compaction of the thread: it books nothing, at the settle read and at the late sweep', () => {
     const sub = (name: string) => path.join(dir, 'transcript', 'subagents', name);
     const writeSub = (name: string, content: string) => { fs.mkdirSync(path.dirname(sub(name)), { recursive: true }); fs.appendFileSync(sub(name), content); };
+    const subTool = JSON.stringify({ type: 'assistant', message: { id: 'sub-2', model: 'claude-haiku-5', usage: { input_tokens: 5, output_tokens: 2 },
+      content: [{ type: 'tool_use', id: 'tu-sub', name: 'Grep', input: { pattern: 'private pattern' } }] } }) + '\n';
     start(); fs.appendFileSync(fixture.file, frame('main', 'claude-opus-5'));
-    writeSub('agent-a1.jsonl', frame('sub-1', 'claude-haiku-5', 30) + compactLine('c-sub'));
+    writeSub('agent-a1.jsonl', frame('sub-1', 'claude-haiku-5', 30) + compactLine('c-sub') + subTool);
     end(); end();
-    expect(compactions().map((c) => c.event_id)).toEqual(['compaction:c-sub']);
-    writeSub('agent-a1.jsonl', compactLine('c-sub-late'));
+    expect(compactions()).toEqual([]);
+    writeSub('agent-a1.jsonl', compactLine('c-sub-late') + frame('sub-3', 'claude-haiku-5', 7));
     runDeferred(); runDeferred();
     const [turn] = turns();
-    expect(compactions().map((c) => [c.turn_id, c.event_id])).toEqual([[turn.id, 'compaction:c-sub'], [turn.id, 'compaction:c-sub-late']]);
-    expect(figures(turn)).toMatchObject({ input: 40, messages: 2, coverage: 'reported' });
+    expect(compactions()).toEqual([]);
+    expect(summary(db, {}).compactions).toBe(0);
+    // The usage and the tool call of the subagent stay on the turn: the lines before and after each compaction line.
+    expect(figures(turn)).toMatchObject({ input: 10 + 30 + 5 + 7, messages: 4, toolCalls: 1, coverage: 'reported' });
+    expect(db.prepare(`SELECT f.event_id, n.tool_name FROM usage_facts f LEFT JOIN usage_fact_tools n ON n.fact_id = f.id WHERE f.kind='tool'`).all())
+      .toEqual([{ event_id: 'tu-sub', tool_name: 'Grep' }]);
+    // The cursor of the subagent file is at its end: the compaction lines are read, and not read again.
+    const cursors = JSON.parse((db.prepare("SELECT aux_offsets FROM usage_pty_state WHERE terminal_id='t'").get() as { aux_offsets: string }).aux_offsets);
+    expect(cursors).toEqual({ 'agent-a1.jsonl': fs.statSync(sub('agent-a1.jsonl')).size });
+  });
+
+  it('a compaction of the thread itself is still counted when a subagent file has compaction lines too', () => {
+    const sub = (name: string) => path.join(dir, 'transcript', 'subagents', name);
+    const writeSub = (name: string, content: string) => { fs.mkdirSync(path.dirname(sub(name)), { recursive: true }); fs.appendFileSync(sub(name), content); };
+    start(); fs.appendFileSync(fixture.file, frame('main', 'claude-opus-5') + compactLine('c-main'));
+    // A subagent line can have the uuid of a line of the thread (a fork copies lines): it is still not a compaction of the thread.
+    writeSub('agent-a1.jsonl', compactLine('c-sub') + compactLine('c-main') + frame('sub-1', 'claude-haiku-5', 30));
+    end();
+    writeSub('agent-a1.jsonl', compactLine('c-sub-late'));
+    fs.appendFileSync(fixture.file, compactLine('c-main-late', 'manual'));
+    runDeferred();
+    const [turn] = turns();
+    expect(compactions().map((c) => [c.turn_id, c.event_id])).toEqual([[turn.id, 'compaction:c-main'], [turn.id, 'compaction:c-main-late']]);
     expect(summary(db, {}).compactions).toBe(2);
+    expect(figures(turn)).toMatchObject({ input: 40, messages: 2, coverage: 'reported' });
   });
 
   it('stores nothing from the text or the metadata of the line', () => {

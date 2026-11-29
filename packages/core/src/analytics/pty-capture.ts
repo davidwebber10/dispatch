@@ -85,6 +85,12 @@ export function attachPtyCapture(deps: PtyCaptureDeps): TurnBoundaryListener {
      * Read each subagent transcript from its stored offset (0 for a file that is new since the
      * seed) and book the lines on `turnId`. The caller stores the returned offsets in the same
      * transaction as the facts.
+     *
+     * The usage and the tool calls of a subagent are booked. A `compact_boundary` line of a
+     * subagent file is NOT: a subagent has a context of its own, and a compaction of it is not a
+     * compaction of the thread. A Pretty thread counts only the compactions of the thread itself
+     * (analytics/normalize.ts claudeCompaction); a terminal thread counts the same thing, from
+     * its main transcript only. The cursor still moves past the line.
      */
     const readSubagents = (turnId: string | null, context: Parameters<typeof recordMeasurement>[2], raw: string | null | undefined): { offsets: string; booked: boolean } => {
       const offsets = parseOffsets(raw);
@@ -99,7 +105,10 @@ export function attachPtyCapture(deps: PtyCaptureDeps): TurnBoundaryListener {
           try { offsets[f.name] = fs.statSync(f.path).size; } catch { /* gone again */ }
           continue;
         }
-        if (turnId) for (const measurement of tail.measurements) booked = recordMeasurement(db, turnId, context, measurement) || booked;
+        if (turnId) for (const measurement of tail.measurements) {
+          if (measurement.kind === 'compaction') continue;
+          booked = recordMeasurement(db, turnId, context, measurement) || booked;
+        }
         offsets[f.name] = tail.nextOffset;
       }
       return { offsets: JSON.stringify(offsets), booked };
