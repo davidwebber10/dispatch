@@ -8,7 +8,7 @@ import { initSchema } from '../db/schema.js';
 import { refreshTurn } from '../db/telemetry.js';
 import { THREAD_SURFACES_SQL } from '../db/usage.js';
 import { notionalValueUsd } from './pricing.js';
-import { summary, records, PRICING_VERSION, type Range, type Summary, type SurfaceTotals, type Records } from './queries.js';
+import { summary, records, series, PRICING_VERSION, type GroupBy, type Range, type Summary, type SurfaceTotals, type Records } from './queries.js';
 
 /*
  * A GUARD for the speed work on summary() and records() (analytics/queries.ts).
@@ -21,6 +21,10 @@ import { summary, records, PRICING_VERSION, type Range, type Summary, type Surfa
  *
  * Each test builds a seeded pseudo-random ledger and asserts that the live function gives the
  * same answer as the frozen one, for each kind of range.
+ *
+ * TWO NEW FIELDS since the copy (2026-11-29, the Usage view): `workSeconds` and `toolCalls`. The
+ * reference got one new column for each in its first statement (the note "NEW FIELDS"), written
+ * out in full, and no other change.
  *
  * ONE change of meaning since the copy (2026-11-29, the rule of `Range.surface`): a range with no
  * surface reads the turns of threads only, `surface: 'all'` reads every surface, and `bySurface`
@@ -93,7 +97,11 @@ function referenceSummary(db: Database.Database, r: Range): Summary {
            COALESCE(SUM(output_tokens), 0)       AS output_tokens,
            COALESCE(SUM(cache_read_tokens), 0)   AS cache_read_tokens,
            COALESCE(SUM(cache_create_tokens), 0) AS cache_create_tokens,
-           COALESCE(SUM(CASE WHEN fast = 1 THEN 1 ELSE 0 END), 0) AS fast_turns
+           COALESCE(SUM(CASE WHEN fast = 1 THEN 1 ELSE 0 END), 0) AS fast_turns,
+           -- NEW FIELDS (2026-11-29). The agent work: the length of each turn, at least 0 and at most 6 hours;
+           -- a turn with no length counts 0. The tool calls: the sum of the column.
+           COALESCE(SUM(MIN(21600.0, MAX(0, CASE WHEN telemetry_version=1 THEN COALESCE(duration_ms, 0)/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END))), 0) AS work_seconds,
+           COALESCE(SUM(tool_calls), 0) AS tool_calls
     FROM usage_turns WHERE ${w.sql}
   `).get(...w.params) as Record<string, number>;
 
@@ -168,6 +176,7 @@ function referenceSummary(db: Database.Database, r: Range): Summary {
     valueIsPartial,
     reportedCostUsd, coverage, pricingVersion: PRICING_VERSION,
     compactions, fastTurns: agg.fast_turns, bySurface,
+    workSeconds: Math.round(agg.work_seconds), toolCalls: agg.tool_calls,
   };
 }
 
@@ -432,6 +441,10 @@ describe('summary() and records() give the answers of the frozen reference', () 
     expect(s.reportedCostUsd).toBeGreaterThan(0);
     expect(s.compactions).toBeGreaterThan(0);
     expect(s.fastTurns).toBeGreaterThan(0);
+    expect(s.workSeconds).toBeGreaterThan(0);
+    expect(s.toolCalls).toBeGreaterThan(0);
+    // A turn of 9 hours is in the ledger: the cap of 6 hours has work to do.
+    expect(one(`SELECT COUNT(*) AS n FROM usage_turns WHERE duration_ms > 21600000 AND surface IN ('thread','scheduled')`)).toBeGreaterThan(0);
     expect(s.valueIsPartial).toBe(true);
     expect(Object.keys(s.bySurface).sort()).toEqual([...SURFACES].sort());
     db.close();
@@ -446,6 +459,46 @@ describe('summary() and records() give the answers of the frozen reference', () 
       it('records', () => expect(records(db)).toEqual(referenceRecords(db)));
     });
   }
+
+  /*
+   * The `cost` metric of series() reads the facts one time, as summary() does (2026-11-29). It
+   * read them through `refBlendedCost`, which is its frozen form: the answers are the same for
+   * each split but one. By model, a cost fact that names no model now belongs to the model of its
+   * turn (it was a row of the model ''), so the days are compared, and the rule has its own test
+   * in tracking-queries.test.ts.
+   */
+  describe('series(cost) gives the answers of the frozen blended cost', () => {
+    const COLUMN: Record<Exclude<GroupBy, 'none' | 'model'>, string> = { provider: 'provider', project: 'project_id', outcome: 'outcome', surface: 'surface' };
+    const SERIES_RANGES = RANGES.filter(([label]) => !label.includes('thread'));
+    for (const [name, seed, options] of [LEDGERS[0], LEDGERS[2], LEDGERS[4], LEDGERS[6]]) {
+      const db = buildLedger(seed, options);
+      for (const groupBy of ['none', 'provider', 'project', 'outcome', 'surface'] as const) {
+        it(`${name}: by ${groupBy}, for each range`, () => {
+          for (const [label, range] of SERIES_RANGES) {
+            const column = groupBy === 'none' ? null : COLUMN[groupBy];
+            const expected = refBlendedCost(db, range, { view: column ?? `''`, turn: column ? `t.${column}` : `''`, fact: column ? `t.${column}` : `''` }, true);
+            const actual = series(db, { ...range, metric: 'cost', groupBy });
+            expect(actual.map((p) => `${p.day} ${p.key}`), label).toEqual(expected.map((p) => `${p.day} ${p.key}`));
+            actual.forEach((p, i) => expect(p.value, `${label} ${p.day} ${p.key}`).toBeCloseTo(expected[i].value, 7));
+          }
+        });
+      }
+      it(`${name}: by model, each day has the dollars of the frozen form, and no cost fact makes a row of the model ''`, () => {
+        for (const [label, range] of SERIES_RANGES) {
+          const expected = new Map(refBlendedCost(db, range, { view: `''`, turn: `''`, fact: `''` }, true).map((p) => [p.day, p.value]));
+          const days = new Map<string, number>();
+          const actual = series(db, { ...range, metric: 'cost', groupBy: 'model' });
+          for (const p of actual) days.set(p.day, (days.get(p.day) ?? 0) + p.value);
+          expect([...days.keys()], label).toEqual([...expected.keys()]);
+          for (const [day, value] of expected) expect(days.get(day), `${label} ${day}`).toBeCloseTo(value, 7);
+          // The frozen form, by the model of the fact: the two forms have the same rows but for the model ''.
+          const frozen = refBlendedCost(db, range, { view: 'model', turn: 't.model', fact: 'f.model' }, true);
+          const named = (rows: { day: string; key: string }[]) => new Set(rows.filter((p) => p.key !== '').map((p) => `${p.day} ${p.key}`));
+          for (const id of named(frozen)) expect(named(actual).has(id), `${label} ${id}`).toBe(true);
+        }
+      });
+    }
+  });
 
   it('summary: each thread of a ledger, one by one', () => {
     const db = buildLedger(8, { turns: 500 });
