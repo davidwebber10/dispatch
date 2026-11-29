@@ -146,6 +146,13 @@ rl.on('line', (line) => {
     // CODEX_FAKE_START_HANG_ONCE=<marker file>: same as the resume variant below, for a fresh start.
     const startMarker = process.env.CODEX_FAKE_START_HANG_ONCE;
     if (startMarker && !fs.existsSync(startMarker)) { fs.writeFileSync(startMarker, '1'); return; }
+    // CODEX_FAKE_START_FAIL_ONCE=<marker file>: the first thread/start is refused; a later one finds the marker and starts.
+    const failMarker = process.env.CODEX_FAKE_START_FAIL_ONCE;
+    if (failMarker && !fs.existsSync(failMarker)) {
+      fs.writeFileSync(failMarker, '1');
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'thread/start failed for a test' } });
+      return;
+    }
     // CODEX_FAKE_REJECT_TIER=1: thread/start answers an error to any request with a service tier.
     if (process.env.CODEX_FAKE_REJECT_TIER && msg.params?.serviceTier) {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32600, message: 'request rejected' } });
@@ -160,8 +167,10 @@ rl.on('line', (line) => {
     // account does not offer is dropped silently (no error), as live.
     const tier = process.env.CODEX_FAKE_NO_TIER ? null : (msg.params?.serviceTier ?? null);
     // CODEX_FAKE_OMIT_TIER=1: an answer with no serviceTier field at all.
-    respond(msg.id, { thread: { id: THREAD, turns: [] }, model: msg.params?.model ?? 'gpt-5.6-sol', ...(process.env.CODEX_FAKE_OMIT_TIER ? {} : { serviceTier: tier }) });
-    notify('thread/started', { thread: { id: THREAD, sessionId: THREAD, turns: [] } });
+    // CODEX_FAKE_NO_ROLLOUT_AFTER=<marker file>: once the marker exists, a fresh start gets a new id (the lost one stays lost).
+    const fresh = process.env.CODEX_FAKE_NO_ROLLOUT_AFTER && fs.existsSync(process.env.CODEX_FAKE_NO_ROLLOUT_AFTER) ? 'thread-fake-2' : THREAD;
+    respond(msg.id, { thread: { id: fresh, turns: [] }, model: msg.params?.model ?? 'gpt-5.6-sol', ...(process.env.CODEX_FAKE_OMIT_TIER ? {} : { serviceTier: tier }) });
+    notify('thread/started', { thread: { id: fresh, sessionId: fresh, turns: [] } });
     return;
   }
 
@@ -174,6 +183,12 @@ rl.on('line', (line) => {
     }
     // CODEX_FAKE_RESUME_HANG_ONCE=<marker file>: the first process to see a resume never answers
     // (the test then kills it mid-flight); a respawned process finds the marker and answers.
+    // CODEX_FAKE_RESUME_NO_ROLLOUT=1: the thread has no rollout in this CODEX_HOME, as codex-cli answers it.
+    // CODEX_FAKE_NO_ROLLOUT_AFTER=<marker file>: the same, once the marker exists (a folder that changed while the daemon ran).
+    if (process.env.CODEX_FAKE_RESUME_NO_ROLLOUT || (process.env.CODEX_FAKE_NO_ROLLOUT_AFTER && fs.existsSync(process.env.CODEX_FAKE_NO_ROLLOUT_AFTER))) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32600, message: `no rollout found for thread id ${msg.params?.threadId}` } });
+      return;
+    }
     const hangMarker = process.env.CODEX_FAKE_RESUME_HANG_ONCE;
     if (hangMarker && !fs.existsSync(hangMarker)) { fs.writeFileSync(hangMarker, '1'); return; }
     const tid = msg.params?.threadId ?? THREAD;

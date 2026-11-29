@@ -17,6 +17,18 @@ describe('MessageJournal', () => {
     expect(j.lastSeq('a')).toBe(3);
   });
 
+  it('neverRanTurn: true only with no turn row and a journal that was recording when the thread was made', () => {
+    const j = new MessageJournal(open());
+    expect(j.neverRanTurn('t', '2026-11-20T00:00:00.000Z')).toBe(false); // an empty journal says nothing
+    j.append('other', { kind: 'user', payload: user('x'), at: '2026-11-10T00:00:00.000Z' });
+    expect(j.neverRanTurn('t', '2026-11-20T00:00:00.000Z')).toBe(true);
+    expect(j.neverRanTurn('t', '2026-11-01T00:00:00.000Z')).toBe(false); // older than the journal
+    j.append('t', { kind: 'user', payload: user('hi') });
+    expect(j.neverRanTurn('t', '2026-11-20T00:00:00.000Z')).toBe(true); // a message alone is not a turn
+    j.append('t', { kind: 'assistant', payload: { type: 'assistant', message: { content: [] } } });
+    expect(j.neverRanTurn('t', '2026-11-20T00:00:00.000Z')).toBe(false);
+  });
+
   it('two threads have independent sequences', () => {
     const j = new MessageJournal(open());
     expect(j.append('a', { kind: 'user', payload: user('1') })).toBe(1);

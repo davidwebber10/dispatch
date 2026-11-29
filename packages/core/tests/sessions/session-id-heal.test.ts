@@ -8,6 +8,7 @@ import { initSchema } from '../../src/db/schema.js';
 import * as sessionsDb from '../../src/db/sessions.js';
 import * as terminalsDb from '../../src/db/terminals.js';
 import { PTYManager } from '../../src/pty/manager.js';
+import { setBoxLogForTest } from '../../src/os/box-log.js';
 
 vi.mock('../../src/sessions/transcript-path.js', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../src/sessions/transcript-path.js')>();
@@ -54,5 +55,50 @@ describe('structured session-id capture heals ghosts', () => {
     terminalsDb.create(db, { id: 'tC', sessionId: 'proj', type: 'claude-code', label: 'c', skipPermissions: true, externalId: 'ghost-1' });
     manager.emit('session', 'tC', 'real-3');
     expect(terminalsDb.getById(db, 'tC')?.external_id).toBe('real-3');
+  });
+});
+
+describe('a fresh Codex thread that replaces a lost one', () => {
+  let db: Database.Database;
+  let codex: EventEmitter;
+
+  beforeEach(() => {
+    db = new Database(':memory:');
+    initSchema(db);
+    sessionsDb.create(db, { id: 'proj', provider: 'codex', name: 'p', workingDir: '/x' });
+    codex = new EventEmitter();
+    const service = new SessionService(db, new PTYManager(), '/tmp/dispatch-session-id-heal-test-mcp.json');
+    service.setCodexStructuredManager(codex as any);
+  });
+
+  it('keeps a stored Codex id when the event names no replacement', () => {
+    terminalsDb.create(db, { id: 'x1', sessionId: 'proj', type: 'codex', label: 'x', skipPermissions: true, externalId: 'old' });
+    codex.emit('session', 'x1', 'new');
+    expect(terminalsDb.getById(db, 'x1')?.external_id).toBe('old');
+  });
+
+  it('stores the new id when it replaces the stored one', () => {
+    terminalsDb.create(db, { id: 'x2', sessionId: 'proj', type: 'codex', label: 'x', skipPermissions: true, externalId: 'lost' });
+    codex.emit('session', 'x2', 'fresh', { replaces: 'lost' });
+    expect(terminalsDb.getById(db, 'x2')?.external_id).toBe('fresh');
+  });
+
+  it('keeps the lost id in config and logs thread.conversation_lost before the new id replaces it', () => {
+    const lines: Record<string, unknown>[] = [];
+    setBoxLogForTest({ enabled: true, sink: (l) => lines.push(JSON.parse(l)) });
+    try {
+      terminalsDb.create(db, { id: 'x4', sessionId: 'proj', type: 'codex', label: 'x', skipPermissions: true, externalId: 'lost-4' });
+      codex.emit('session', 'x4', 'fresh-4', { replaces: 'lost-4' });
+      const row = terminalsDb.getById(db, 'x4')!;
+      expect(row.external_id).toBe('fresh-4');
+      expect(JSON.parse(row.config || '{}').lostConversation).toMatchObject({ externalId: 'lost-4' });
+      expect(lines.find((l) => l.event === 'thread.conversation_lost')).toMatchObject({ level: 'warn', thread: 'x4', harness: 'codex', session: 'lost-4' });
+    } finally { setBoxLogForTest(); }
+  });
+
+  it('ignores a replacement that names another id', () => {
+    terminalsDb.create(db, { id: 'x3', sessionId: 'proj', type: 'codex', label: 'x', skipPermissions: true, externalId: 'kept' });
+    codex.emit('session', 'x3', 'fresh', { replaces: 'someone-else' });
+    expect(terminalsDb.getById(db, 'x3')?.external_id).toBe('kept');
   });
 });
