@@ -322,3 +322,101 @@ describe('analytics routes', () => {
     expect(await get('to=2026-08-01T00:00:00.000Z')).toBe(0);
   });
 });
+
+/*
+ * The Threads view (analytics/threads.ts): the list of the threads of a range, and one thread.
+ * analytics/threads.test.ts holds the rule of each figure; these tests hold the routes.
+ */
+describe('analytics routes: the Threads view', () => {
+  let d: Database.Database;
+  const closed = (id: string, terminalId: string, startedAt: string, extra: Partial<Parameters<typeof usageDb.insertClosed>[1]> = {}) =>
+    usageDb.insertClosed(d, {
+      id, terminalId, projectId: 'proj1', provider: 'claude-code', model: 'claude-opus-5', role: 'agent',
+      startedAt, endedAt: new Date(Date.parse(startedAt) + 30_000).toISOString(), outcome: 'idle',
+      // No tokens: the cost of a thread is then its reported dollars, with no list estimate.
+      input: 0, output: 0, cacheRead: 0, cacheCreate: 0, messages: 1, toolCalls: 2, backfilled: false, ...extra,
+    });
+  beforeEach(() => {
+    d = new Database(':memory:');
+    initSchema(d);
+    closed('a1', 'term1', '2026-08-10T10:00:00.000Z', { costUsd: 3 });
+    closed('b1', 'term2', '2026-08-11T10:00:00.000Z', { projectId: 'proj2', provider: 'codex', costUsd: 1 });
+    closed('b2', 'term2', '2026-08-11T11:00:00.000Z', { projectId: 'proj2', provider: 'codex', outcome: 'needs_help' });
+    closed('c1', 'term3', '2026-08-12T10:00:00.000Z');
+  });
+  const ids = (body: { rows: { terminalId: string }[] }) => body.rows.map((row) => row.terminalId);
+
+  it('GET /threads returns the payload, in the order of the cost by default', async () => {
+    const res = await (await api(d)).get('/api/analytics/threads');
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual(['providers', 'rows', 'tiles', 'topShare', 'total']);
+    expect(Object.keys(res.body.tiles).sort()).toEqual(['active', 'continued', 'median', 'started', 'waitingNow']);
+    expect(res.body.total).toBe(3);
+    expect(ids(res.body)).toEqual(['term1', 'term2', 'term3']);
+    expect(res.body.rows[1]).toMatchObject({ terminalId: 'term2', turns: 2, toolCalls: 4, asked: 1, askedShare: 0.5, provider: 'codex', projectId: 'proj2', costUsd: 1, archived: true });
+    expect(res.body.providers).toEqual(['claude-code', 'codex']);
+    // With no `from` there is no compare period.
+    expect(res.body.tiles.active).toEqual({ value: 3, previous: null });
+  });
+
+  it('GET /threads takes each sort, and refuses an unknown sort with 400', async () => {
+    expect(ids((await (await api(d)).get('/api/analytics/threads?sort=turns')).body)).toEqual(['term2', 'term3', 'term1']);
+    expect(ids((await (await api(d)).get('/api/analytics/threads?sort=lastAt')).body)).toEqual(['term3', 'term2', 'term1']);
+    for (const sort of ['cost', 'turns', 'workSeconds', 'asked', 'waited', 'lastAt']) {
+      expect((await (await api(d)).get(`/api/analytics/threads?sort=${sort}`)).status).toBe(200);
+    }
+    const bad = await (await api(d)).get('/api/analytics/threads?sort=DROP%20TABLE');
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: 'unknown sort: DROP TABLE' });
+    // An empty value is no value: the default order.
+    expect(ids((await (await api(d)).get('/api/analytics/threads?sort=')).body)).toEqual(['term1', 'term2', 'term3']);
+  });
+
+  it('GET /threads takes limit and offset; a value that is not a number is the default', async () => {
+    const page = await (await api(d)).get('/api/analytics/threads?sort=lastAt&limit=1&offset=1');
+    expect(ids(page.body)).toEqual(['term2']);
+    expect(page.body.total).toBe(3);
+    expect(ids((await (await api(d)).get('/api/analytics/threads?sort=lastAt&limit=abc&offset=x')).body)).toEqual(['term3', 'term2', 'term1']);
+    expect(ids((await (await api(d)).get('/api/analytics/threads?sort=lastAt&limit=0')).body)).toEqual(['term3']);
+  });
+
+  it('GET /threads applies the range, project and provider filters, as bound values', async () => {
+    const get = async (q: string) => ids((await (await api(d)).get(`/api/analytics/threads?sort=lastAt&${q}`)).body);
+    expect(await get('provider=codex')).toEqual(['term2']);
+    expect(await get('projectId=proj1')).toEqual(['term3', 'term1']);
+    expect(await get('from=2026-08-11T10:30:00.000Z')).toEqual(['term3', 'term2']);
+    expect(await get('from=2026-08-10T00:00:00.000Z&to=2026-08-11T00:00:00.000Z')).toEqual(['term1']);
+    expect(await get(`provider=${encodeURIComponent("x' OR '1'='1")}`)).toEqual([]);
+    // The view is about threads: a `surface` value does not change it.
+    expect(await get('surface=chat')).toEqual(['term3', 'term2', 'term1']);
+  });
+
+  it('GET /threads never lists a turn of another surface', async () => {
+    recordSurfaceTurn(d, { surface: 'chat', terminalId: 'chat', provider: 'claude-code', model: 'claude-opus-5', endedAt: '2026-08-12T12:00:00.000Z', durationMs: 5000, tokens: { input: 10, output: 5, cacheRead: 0, cacheCreate: 0 }, reportedCostUsd: 50 });
+    const res = await (await api(d)).get('/api/analytics/threads');
+    expect(ids(res.body)).toEqual(['term1', 'term2', 'term3']);
+    expect(res.body.topShare).toEqual({ threads: 3, share: 1 });
+  });
+
+  it('GET /threads/:terminalId returns one thread, with the filters', async () => {
+    const res = await (await api(d)).get('/api/analytics/threads/term2');
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual(['coverage', 'marks', 'marksTruncated', 'models', 'rangeShare', 'thread']);
+    expect(res.body.thread).toMatchObject({ terminalId: 'term2', turns: 2, costUsd: 1 });
+    expect(res.body.rangeShare).toBe(0.25);
+    expect(res.body.models).toEqual(['claude-opus-5']);
+    expect(res.body.marks.map((mark: { outcome: string }) => mark.outcome)).toEqual(['idle', 'needs_help']);
+    expect(res.body.marksTruncated).toBe(false);
+    const later = await (await api(d)).get('/api/analytics/threads/term2?from=2026-08-11T10:30:00.000Z');
+    expect(later.body.thread).toMatchObject({ turns: 1, costUsd: 0 });
+    expect(later.body.marks).toHaveLength(1);
+  });
+
+  it('GET /threads/:terminalId is 404 with a JSON error for a thread that has no turn', async () => {
+    const res = await (await api(d)).get('/api/analytics/threads/nope');
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'no turns for this thread' });
+    // An id is a bound value.
+    expect((await (await api(d)).get(`/api/analytics/threads/${encodeURIComponent("x' OR '1'='1")}`)).status).toBe(404);
+  });
+});

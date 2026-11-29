@@ -302,3 +302,53 @@ export function RankRows({ rows, empty = 'No turns in this range.' }: { rows: Ra
     </div>
   );
 }
+
+/* ------------------------------------------------ counts, words and changes */
+
+/*
+ * The names that the Threads view reads. They are the same rules as `count`, `percent`,
+ * `workShort`, `change`, `Mark` and `RecordRow` above (the merge of the two branches keeps the
+ * two sets; the next commit leaves one).
+ */
+
+/** A whole number with a thousands separator: "2,534". */
+export const fmtCount = (n: number): string => n.toLocaleString();
+/** A share as a whole percent: "14%". */
+export const fmtPercent = (share: number): string => `${Math.round(share * 100)}%`;
+
+/** Agent work for a tile or a row: "175 h", "4.5 h", "45 min". */
+export function fmtWork(seconds: number): string {
+  const hours = seconds / 3600;
+  if (hours >= 10) return `${fmtCount(Math.round(hours))} h`;
+  if (hours >= 1) return `${Number(hours.toFixed(1))} h`;
+  return `${Math.round(seconds / 60)} min`;
+}
+
+/** The change of a value against the period before: a direction and a whole percent, `new` (the period before had nothing) or `same`. */
+export function changeOf(value: number, previous: number): { up: boolean; percent: number } | 'new' | 'same' {
+  if (previous === 0) return value > 0 ? 'new' : 'same';
+  const percent = Math.round((Math.abs(value - previous) / previous) * 100);
+  return percent === 0 ? 'same' : { up: value > previous, percent };
+}
+
+/**
+ * A text mark with a direction. It is text, so it also reads without the colour. An increase of
+ * a good thing wears the accent; an increase of a thing that costs the owner attention wears the
+ * warning colour. A decrease is a plain fact, not a failure: it never takes the error colour.
+ */
+export function ChangeMark({ up, moreIsGood }: { up: boolean; moreIsGood: boolean }) {
+  const color = up
+    ? (moreIsGood ? 'var(--color-accent)' : 'var(--color-status-yellow)')
+    : (moreIsGood ? 'var(--color-text-tertiary)' : 'var(--color-accent)');
+  return <span style={{ color }}>{up ? '▲' : '▼'}</span>;
+}
+
+/** One fact: a label on the left, its value on the right, a rule under it. */
+export function FactRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div data-fact={label} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
+      <span style={muted}>{label}</span>
+      <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right' }}>{value}</span>
+    </div>
+  );
+}

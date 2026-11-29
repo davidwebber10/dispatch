@@ -1,0 +1,633 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { ThreadsAnalytics } from './ThreadsAnalytics';
+import { api } from '../../api/client';
+import { useAnalyticsFeed } from '../../stores/analytics';
+import { useNavigation } from '../../stores/navigation';
+import { makeSeriesScale } from './chartTheme';
+import type { ThreadAnalytics as Detail, ThreadsAnalytics as Payload } from '../../api/types';
+import { THREAD_MARKS, THREAD_ROWS, emptyThreads, threadFixture, threadsFixture } from './threadsFixture';
+
+const FROM = '2026-10-30T00:00:00.000Z';
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+function stub(payload: Payload = threadsFixture(), one: Detail = threadFixture()) {
+  vi.spyOn(api, 'analyticsTracking').mockResolvedValue({ trackingStartedAt: '2026-08-13T00:00:00.000Z' });
+  return {
+    list: vi.spyOn(api, 'analyticsThreads').mockResolvedValue(payload),
+    detail: vi.spyOn(api, 'analyticsThread').mockResolvedValue(one),
+  };
+}
+const show = (props: Partial<Parameters<typeof ThreadsAnalytics>[0]> = {}) =>
+  render(<ThreadsAnalytics from={FROM} projectId="" provider="" filtered={false} {...props} />);
+const tile = (label: string) => screen.getByText(label).parentElement!;
+const ready = () => screen.findByText('THREADS ACTIVE');
+/** The row (desktop) or the card (phone) of a thread. */
+const thread = (id: string) => document.querySelector<HTMLElement>(`[data-thread="${id}"]`)!;
+const cells = (id: string) => [...thread(id).querySelectorAll('td')].map((td) => td.textContent);
+const fact = (label: string) => document.querySelector<HTMLElement>(`[data-fact="${label}"]`)!.lastElementChild!.textContent;
+const sortChip = (name: string) => within(screen.getByRole('group', { name: 'Sort the threads' })).getByRole('button', { name });
+
+describe('ThreadsAnalytics', () => {
+  const navigate = vi.fn();
+  const realNavigate = useNavigation.getState().navigate;
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    navigate.mockReset();
+    useAnalyticsFeed.setState({ rev: 0 });
+    useNavigation.setState({ navigate });
+  });
+  afterEach(() => { window.innerWidth = 1024; useNavigation.setState({ navigate: realNavigate }); });
+
+  describe('the four tiles', () => {
+    it('show the threads that were active, with the change against the period before', async () => {
+      stub();
+      show();
+      await ready();
+      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79▲ 23% against the period before');
+    });
+
+    it('with no compare period the active tile has no change line; a period before with no thread says so', async () => {
+      const base = threadsFixture();
+      stub({ ...base, tiles: { ...base.tiles, active: { value: 79, previous: null } } });
+      const first = show({ from: undefined });
+      await ready();
+      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79');
+      first.unmount();
+      stub({ ...base, tiles: { ...base.tiles, active: { value: 79, previous: 0 } } });
+      const second = show();
+      await ready();
+      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79no threads in the period before');
+      second.unmount();
+      stub({ ...base, tiles: { ...base.tiles, active: { value: 79, previous: 79 } } });
+      show();
+      await ready();
+      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79no change against the period before');
+    });
+
+    it('show the new threads, with the threads that continued', async () => {
+      stub();
+      show();
+      await ready();
+      expect(tile('NEW THREADS').textContent).toBe('NEW THREADS5227 continued');
+    });
+
+    it('show the median thread: its turns, and the median agent work', async () => {
+      stub();
+      const first = show();
+      await ready();
+      expect(tile('MEDIAN THREAD').textContent).toBe('MEDIAN THREAD9 turns1.1 h of agent work');
+      first.unmount();
+      const base = threadsFixture();
+      stub({ ...base, tiles: { ...base.tiles, median: { turns: 1, workSeconds: 1500 } } });
+      const second = show();
+      await ready();
+      expect(tile('MEDIAN THREAD').textContent).toBe('MEDIAN THREAD1 turn25 min of agent work');
+      second.unmount();
+      stub({ ...base, tiles: { ...base.tiles, median: { turns: 3.5, workSeconds: 7200 } } });
+      show();
+      await ready();
+      expect(tile('MEDIAN THREAD').textContent).toBe('MEDIAN THREAD3.5 turns2 h of agent work');
+    });
+
+    it('show the threads that wait for you now as a plain number, with the longest wait', async () => {
+      stub();
+      const first = show();
+      await ready();
+      expect(tile('WAITING FOR YOU NOW').textContent).toBe('WAITING FOR YOU NOW3longest: 2h 10m');
+      // A number tile: no strip, no popup, no Answer control.
+      expect(screen.queryByRole('button', { name: /answer/i })).toBeNull();
+      expect(tile('WAITING FOR YOU NOW').querySelector('button, a')).toBeNull();
+      first.unmount();
+      const base = threadsFixture();
+      stub({ ...base, tiles: { ...base.tiles, waitingNow: { count: 0, longestSeconds: null } } });
+      show();
+      await ready();
+      expect(tile('WAITING FOR YOU NOW').textContent).toBe('WAITING FOR YOU NOW0');
+    });
+  });
+
+  describe('the sort chips', () => {
+    it('are six, in the order of the design, and Cost is active first', async () => {
+      const { list } = stub();
+      show();
+      await ready();
+      const group = screen.getByRole('group', { name: 'Sort the threads' });
+      const chips = within(group).getAllByRole('button');
+      expect(chips.map((chip) => chip.textContent)).toEqual(['Cost', 'Turns', 'Work time', 'Asked you', 'Waited for you', 'Last active']);
+      expect(chips.map((chip) => chip.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false', 'false', 'false']);
+      expect(list).toHaveBeenCalledWith({ from: FROM, sort: 'cost', limit: 50 });
+    });
+
+    it.each([
+      ['Turns', 'turns'], ['Work time', 'workSeconds'], ['Asked you', 'asked'], ['Waited for you', 'waited'], ['Last active', 'lastAt'], ['Cost', 'cost'],
+    ])('a click on "%s" asks the daemon for sort=%s, and marks that chip', async (name, sort) => {
+      const { list } = stub();
+      show();
+      await ready();
+      if (sort === 'cost') fireEvent.click(sortChip('Turns')); // away first: Cost is the first order
+      fireEvent.click(sortChip(name));
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort, limit: 50 }));
+      expect(sortChip(name).getAttribute('aria-pressed')).toBe('true');
+      const pressed = within(screen.getByRole('group', { name: 'Sort the threads' })).getAllByRole('button').filter((chip) => chip.getAttribute('aria-pressed') === 'true');
+      expect(pressed).toHaveLength(1);
+    });
+
+    it('shows the rows in the order of the daemon: the view does not sort', async () => {
+      const { list } = stub();
+      show();
+      await ready();
+      list.mockResolvedValue(threadsFixture({ rows: [...THREAD_ROWS].reverse() }));
+      fireEvent.click(sortChip('Last active'));
+      await waitFor(() => expect([...document.querySelectorAll('[data-thread]')].map((el) => el.getAttribute('data-thread'))).toEqual(['t6', 't5', 't4', 't3', 't2', 't1']));
+    });
+  });
+
+  describe('the table on a desktop', () => {
+    it('has one column for each figure, and one row for each thread', async () => {
+      stub();
+      show();
+      await ready();
+      const table = screen.getByRole('table');
+      expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Thread', 'Harness', 'Cost', 'Turns', 'Tools', 'Work', 'Asked you', 'Median wait', 'Last']);
+      expect(table.querySelectorAll('tbody tr')).toHaveLength(6);
+      expect(cells('t1')).toEqual(['Storefront rebuildStorefront', 'Claude Code', '$1,120', '1,474', '7,076', '45 h', '212 · 14%', '1m 24s', shortDate('2026-10-27T15:00:00.000Z')]);
+      expect(cells('t6')).toEqual(['Local model testDispatch', 'OpenCode', '$9.15', '34', '61', '24 min', '0 · 0%', 'none', shortDate('2026-11-07T15:00:00.000Z')]);
+      // No card list on a desktop.
+      expect(screen.queryByTestId('threads-cards')).toBeNull();
+    });
+
+    it('says "no price" for a thread with no cost figure', async () => {
+      stub();
+      show();
+      await ready();
+      expect(cells('t4')[2]).toBe('no price');
+      expect(cells('t4')[1]).toBe('Codex');
+    });
+
+    it('gives each harness a dot from the series scale: the colour follows the harness, not the row', async () => {
+      stub();
+      show();
+      await ready();
+      const scale = makeSeriesScale(['claude-code', 'codex', 'opencode']);
+      const dot = (id: string) => thread(id).querySelector<HTMLElement>('[data-harness-dot]')!;
+      expect(dot('t1').getAttribute('data-harness-dot')).toBe(scale('claude-code'));
+      expect(dot('t2').getAttribute('data-harness-dot')).toBe(scale('claude-code'));
+      expect(dot('t4').getAttribute('data-harness-dot')).toBe(scale('codex'));
+      expect(dot('t6').getAttribute('data-harness-dot')).toBe(scale('opencode'));
+      expect(new Set([scale('claude-code'), scale('codex'), scale('opencode')]).size).toBe(3);
+    });
+
+    it('scrolls a wide table inside its own box', async () => {
+      stub();
+      show();
+      await ready();
+      expect(screen.getByRole('table').parentElement!.style.overflowX).toBe('auto');
+    });
+  });
+
+  describe('the cards on a phone', () => {
+    it('shows one card for each thread, and no table', async () => {
+      window.innerWidth = 390;
+      stub();
+      show();
+      await ready();
+      expect(screen.queryByRole('table')).toBeNull();
+      const cards = screen.getByTestId('threads-cards');
+      expect(cards.querySelectorAll('[data-thread]')).toHaveLength(6);
+      const lines = (id: string) => [...thread(id).querySelectorAll('[data-line]')].map((line) => line.textContent);
+      expect(lines('t1')).toEqual([
+        'Storefront rebuild$1,120',
+        `Claude Code · Storefront · ${shortDate('2026-10-27T15:00:00.000Z')}`,
+        '1,474 turns45 hasked 14%',
+      ]);
+      expect(lines('t4')[0]).toBe('Forecast modelno price');
+      expect(lines('t4')[1]).toBe(`Codex · Forecasts · ${shortDate('2026-11-15T15:00:00.000Z')}`);
+    });
+
+    it('has two columns of tiles, and the list in one column', async () => {
+      window.innerWidth = 390;
+      stub();
+      show();
+      await ready();
+      expect(screen.getByTestId('threads-tiles').style.gridTemplateColumns).toBe('repeat(2, 1fr)');
+      expect(screen.getByTestId('threads-cards').style.gridTemplateColumns).toBe('1fr');
+    });
+  });
+
+  describe('the sentence under the list', () => {
+    const sentence = () => screen.getByTestId('threads-summary').textContent;
+
+    it('states the threads of the range and the share of the top threads', async () => {
+      stub();
+      show();
+      await ready();
+      expect(sentence()).toBe('79 threads in this range. The top 3 used 80% of the cost.');
+    });
+
+    it('uses the singular, and leaves the share out when there is no cost or no thread below the top', async () => {
+      stub(threadsFixture({ total: 1, rows: THREAD_ROWS.slice(0, 1), topShare: { threads: 1, share: 1 } }));
+      const first = show();
+      await ready();
+      expect(sentence()).toBe('1 thread in this range.');
+      first.unmount();
+      stub(threadsFixture({ topShare: null }));
+      const second = show();
+      await ready();
+      expect(sentence()).toBe('79 threads in this range.');
+      second.unmount();
+      stub(threadsFixture({ total: 3, rows: THREAD_ROWS.slice(0, 3), topShare: { threads: 3, share: 1 } }));
+      show();
+      await ready();
+      expect(sentence()).toBe('3 threads in this range.');
+    });
+  });
+
+  describe('"Show more"', () => {
+    it('is there when the range has more threads than the rows shown, and loads the next page', async () => {
+      const { list } = stub();
+      show();
+      await ready();
+      const more = screen.getByRole('button', { name: 'Show more' });
+      const next = THREAD_ROWS.map((row) => ({ ...row, terminalId: `${row.terminalId}-b`, label: `${row.label} B` }));
+      let finish: (payload: Payload) => void = () => { /* set below */ };
+      list.mockReturnValue(new Promise<Payload>((resolve) => { finish = resolve; }));
+      fireEvent.click(more);
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort: 'cost', limit: 100 }));
+      // The rows that are shown stay on screen while the next page loads.
+      expect(document.querySelectorAll('[data-thread]')).toHaveLength(6);
+      await act(async () => { finish(threadsFixture({ total: 12, rows: [...THREAD_ROWS, ...next] })); });
+      await waitFor(() => expect(document.querySelectorAll('[data-thread]')).toHaveLength(12));
+      expect(thread('t1')).toBeTruthy();
+      expect(thread('t6-b')).toBeTruthy();
+      // Each thread is shown: no button.
+      expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+    });
+
+    it('is absent when each thread is shown', async () => {
+      stub(threadsFixture({ total: 6 }));
+      show();
+      await ready();
+      expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+    });
+
+    it('a new order starts at the first page again', async () => {
+      const { list } = stub();
+      show();
+      await ready();
+      fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort: 'cost', limit: 100 }));
+      fireEvent.click(sortChip('Turns'));
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort: 'turns', limit: 50 }));
+    });
+
+    it('asks for the rows past 200 in a second request', async () => {
+      const big = (n: number, start = 0) => Array.from({ length: n }, (_, i) => ({ ...THREAD_ROWS[0], terminalId: `b${start + i}`, label: `Thread ${start + i}` }));
+      const { list } = stub(threadsFixture({ total: 400, rows: big(50) }));
+      show();
+      await ready();
+      for (const [limit, rows] of [[100, 100], [150, 150], [200, 200]] as const) {
+        list.mockResolvedValue(threadsFixture({ total: 400, rows: big(rows) }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+        await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort: 'cost', limit }));
+        await waitFor(() => expect(document.querySelectorAll('[data-thread]')).toHaveLength(rows));
+      }
+      list.mockImplementation(async (query) => threadsFixture({ total: 400, rows: query.offset ? big(50, 200) : big(200) }));
+      fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort: 'cost', limit: 50, offset: 200 }));
+      await waitFor(() => expect(document.querySelectorAll('[data-thread]')).toHaveLength(250));
+    });
+  });
+
+  describe('the detail of one thread', () => {
+    const open = async (id = 't1') => {
+      fireEvent.click(thread(id));
+      return screen.findByTestId('thread-detail');
+    };
+
+    it('opens on a click: the turn marks with a legend, and the facts of the thread', async () => {
+      const { detail } = stub();
+      show();
+      await ready();
+      expect(screen.queryByTestId('thread-detail')).toBeNull();
+      const box = await open();
+      expect(detail).toHaveBeenCalledWith('t1', { from: FROM });
+      await within(box).findByText('THIS THREAD');
+      expect(box.style.gridTemplateColumns).toBe('2fr 1fr');
+      // One mark for each turn, with its outcome.
+      const marks = within(box).getByTestId('thread-marks');
+      expect(marks.querySelectorAll('[data-mark]')).toHaveLength(THREAD_MARKS.length);
+      expect(marks.querySelectorAll('[data-mark="idle"]')).toHaveLength(25);
+      expect(marks.querySelectorAll('[data-mark="needs_help"]')).toHaveLength(3);
+      expect(marks.querySelectorAll('[data-mark="error"]')).toHaveLength(1);
+      expect(marks.querySelectorAll('[data-mark="interrupted"]')).toHaveLength(1);
+      expect(marks.getAttribute('aria-label')).toBe('30 turns: 25 finished, 3 asked you, 1 error, 1 interrupted.');
+      expect([...within(box).getByTestId('thread-legend').children].map((item) => item.textContent)).toEqual(['finished', 'asked you', 'error', 'interrupted']);
+      expect(within(box).getByTestId('thread-note').textContent).toBe(`1,474 turns · ${shortDate('2026-10-09T15:00:00.000Z')} to ${shortDate('2026-10-27T15:00:00.000Z')} · each mark is one turn`);
+      // The facts.
+      expect([...box.querySelectorAll('[data-fact]')].map((row) => row.getAttribute('data-fact'))).toEqual(['Cost', 'Agent work', 'Tool calls', 'Asked you', 'Median wait for you', 'Models', 'Coverage']);
+      expect(fact('Cost')).toBe('$1,120 · 44% of range · $300 estimated');
+      expect(fact('Agent work')).toBe('45 h');
+      expect(fact('Tool calls')).toBe('7,076');
+      expect(fact('Asked you')).toBe('212 times · 14%');
+      expect(fact('Median wait for you')).toBe('1m 24s');
+      expect(fact('Models')).toBe('claude-opus-5-5 · claude-fable-5-1');
+      expect(fact('Coverage')).toBe('94% measured');
+    });
+
+    it('paints a mark by its outcome: status colours for a question and an error, never for a finished turn', async () => {
+      stub();
+      show();
+      await ready();
+      const box = await open();
+      await within(box).findByText('THIS THREAD');
+      const color = (outcome: string) => box.querySelector<HTMLElement>(`[data-mark="${outcome}"]`)!.style.background;
+      expect(color('idle')).toBe('var(--color-chart-1)');
+      expect(color('needs_help')).toBe('var(--color-status-yellow)');
+      expect(color('error')).toBe('var(--color-status-red)');
+      expect(color('interrupted')).toBe('var(--color-chart-other)');
+    });
+
+    it('a row is focusable, and Enter or Space opens it; the open row has a selected state', async () => {
+      stub();
+      show();
+      await ready();
+      expect(thread('t2').tabIndex).toBe(0);
+      expect(thread('t2').getAttribute('aria-selected')).toBe('false');
+      fireEvent.keyDown(thread('t2'), { key: 'Enter' });
+      await screen.findByTestId('thread-detail');
+      expect(thread('t2').getAttribute('aria-selected')).toBe('true');
+      expect(thread('t2').style.background).not.toBe('');
+      expect(thread('t1').getAttribute('aria-selected')).toBe('false');
+      expect(thread('t1').style.background).toBe('');
+      fireEvent.keyDown(thread('t3'), { key: ' ' });
+      await waitFor(() => expect(thread('t3').getAttribute('aria-selected')).toBe('true'));
+      expect(thread('t2').getAttribute('aria-selected')).toBe('false');
+      // Another key does nothing.
+      fireEvent.keyDown(thread('t1'), { key: 'a' });
+      expect(thread('t1').getAttribute('aria-selected')).toBe('false');
+    });
+
+    it('a second click on the open row closes the detail', async () => {
+      stub();
+      show();
+      await ready();
+      await open();
+      fireEvent.click(thread('t1'));
+      await waitFor(() => expect(screen.queryByTestId('thread-detail')).toBeNull());
+      expect(thread('t1').getAttribute('aria-selected')).toBe('false');
+    });
+
+    it('says when the marks are not all the turns', async () => {
+      stub(threadsFixture(), threadFixture({ marksTruncated: true }));
+      show();
+      await ready();
+      const box = await open();
+      await within(box).findByText('THIS THREAD');
+      expect(within(box).getByTestId('thread-note').textContent).toContain('each mark is one turn · the newest 30 turns');
+    });
+
+    it('adds "other" to the legend only for a turn that ended in another way', async () => {
+      stub(threadsFixture(), threadFixture({ marks: [...THREAD_MARKS, { startedAt: '2026-10-27T15:00:00.000Z', outcome: 'other', seconds: 5 }] }));
+      show();
+      await ready();
+      const box = await open();
+      await within(box).findByText('THIS THREAD');
+      expect([...within(box).getByTestId('thread-legend').children].map((item) => item.textContent)).toEqual(['finished', 'asked you', 'error', 'interrupted', 'other']);
+      expect(within(box).getByTestId('thread-marks').getAttribute('aria-label')).toBe('31 turns: 25 finished, 3 asked you, 1 error, 1 interrupted, 1 other.');
+    });
+
+    it('writes the facts of a thread with no price, no wait, no model and no turn', async () => {
+      stub(threadsFixture(), threadFixture({
+        thread: { ...THREAD_ROWS[3], asked: 1, askedShare: 0.25, turns: 4, medianWaitSeconds: null }, rangeShare: null, models: [],
+        coverage: { reported: 0, partial: 0, missing: 0, unsupported: 0 },
+      }));
+      show();
+      await ready();
+      const box = await open('t4');
+      await within(box).findByText('THIS THREAD');
+      expect(fact('Cost')).toBe('no price');
+      expect(fact('Asked you')).toBe('1 time · 25%');
+      expect(fact('Median wait for you')).toBe('none');
+      expect(fact('Models')).toBe('none');
+      expect(fact('Coverage')).toBe('—');
+    });
+
+    it('has an "Open the thread" control that goes to the thread with the router', async () => {
+      stub();
+      show();
+      await ready();
+      const box = await open();
+      fireEvent.click(await within(box).findByRole('button', { name: 'Open the thread' }));
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith({ view: 'workspace', projectId: 'p1', threadId: 't1' });
+    });
+
+    it('has no "Open the thread" control for a thread that is archived or gone', async () => {
+      stub(threadsFixture(), threadFixture({ thread: THREAD_ROWS[4] }));
+      show();
+      await ready();
+      const box = await open('t5');
+      await within(box).findByText('THIS THREAD');
+      expect(within(box).queryByRole('button', { name: 'Open the thread' })).toBeNull();
+      expect(within(box).getByText('This thread is archived or deleted.')).toBeTruthy();
+    });
+
+    it('says that it loads, and says why it has no data', async () => {
+      const { detail } = stub();
+      detail.mockReturnValue(new Promise(() => { /* never */ }));
+      const first = show();
+      await ready();
+      const box = await open();
+      expect(within(box).getByText('Loading the thread…')).toBeTruthy();
+      expect(within(box).getByText('Storefront rebuild')).toBeTruthy();
+      expect(within(box).queryByText('THIS THREAD')).toBeNull();
+      first.unmount();
+      stub().detail.mockRejectedValue(new Error('HTTP 500'));
+      show();
+      await ready();
+      expect(await within(await open()).findByText('Thread unavailable: HTTP 500')).toBeTruthy();
+    });
+
+    // Under a list of 50 rows the detail is below the fold.
+    it('comes into view when it opens and when its payload arrives, and a refresh does not move the page', async () => {
+      const scroll = vi.fn();
+      const real = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = scroll;
+      try {
+        const { detail } = stub();
+        let finish: (payload: Detail) => void = () => { /* set below */ };
+        detail.mockReturnValue(new Promise<Detail>((resolve) => { finish = resolve; }));
+        show();
+        await ready();
+        const box = await open();
+        expect(scroll).toHaveBeenCalledTimes(1);
+        expect(scroll.mock.contexts[0]).toBe(box);
+        expect(scroll).toHaveBeenLastCalledWith({ block: 'nearest', behavior: 'smooth' });
+        await act(async () => { finish(threadFixture()); });
+        await within(box).findByText('THIS THREAD');
+        expect(scroll).toHaveBeenCalledTimes(2); // the blocks are taller now
+        detail.mockResolvedValue(threadFixture({ rangeShare: 0.5 }));
+        act(() => { useAnalyticsFeed.setState({ rev: 1 }); });
+        await waitFor(() => expect(fact('Cost')).toContain('50% of range'));
+        expect(scroll).toHaveBeenCalledTimes(2);
+      } finally {
+        Element.prototype.scrollIntoView = real;
+      }
+    });
+
+    it('closes when a filter change removes the thread from the list', async () => {
+      const { list } = stub();
+      const view = show();
+      await ready();
+      await open('t2');
+      list.mockResolvedValue(threadsFixture({ total: 2, rows: [THREAD_ROWS[0], THREAD_ROWS[2]] }));
+      view.rerender(<ThreadsAnalytics from={FROM} projectId="p1" provider="" filtered />);
+      await waitFor(() => expect(screen.queryByTestId('thread-detail')).toBeNull());
+      expect(thread('t2')).toBeNull();
+      expect(thread('t1').getAttribute('aria-selected')).toBe('false');
+    });
+
+    it('stays open, and reads the thread again, when a filter change keeps the thread in the list', async () => {
+      const { detail } = stub();
+      const view = show();
+      await ready();
+      await open();
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(1));
+      view.rerender(<ThreadsAnalytics from={FROM} projectId="p1" provider="" filtered />);
+      await waitFor(() => expect(detail).toHaveBeenLastCalledWith('t1', { from: FROM, projectId: 'p1' }));
+      expect(screen.getByTestId('thread-detail')).toBeTruthy();
+      act(() => { useAnalyticsFeed.setState({ rev: 1 }); });
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(3));
+      expect(screen.getByTestId('thread-detail')).toBeTruthy();
+    });
+  });
+
+  describe('the detail on a phone', () => {
+    it('opens as a sheet from the bottom with a close button, and holds the same content', async () => {
+      window.innerWidth = 390;
+      stub();
+      show();
+      await ready();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      fireEvent.click(thread('t1'));
+      const sheet = await screen.findByRole('dialog', { name: 'Storefront rebuild' });
+      expect(sheet.getAttribute('data-testid')).toBe('sheet-panel');
+      await within(sheet).findByText('THIS THREAD');
+      expect(within(sheet).getByTestId('thread-marks').querySelectorAll('[data-mark]')).toHaveLength(THREAD_MARKS.length);
+      expect(within(sheet).getByTestId('thread-legend')).toBeTruthy();
+      expect(fact('Cost')).toBe('$1,120 · 44% of range · $300 estimated');
+      // The blocks are in one column inside the sheet.
+      expect(within(sheet).getByTestId('thread-detail').style.gridTemplateColumns).toBe('1fr');
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(thread('t1').getAttribute('aria-pressed')).toBe('false');
+    });
+
+    it('"Open the thread" goes to the thread and closes the sheet', async () => {
+      window.innerWidth = 390;
+      stub();
+      show();
+      await ready();
+      fireEvent.click(thread('t1'));
+      const sheet = await screen.findByRole('dialog', { name: 'Storefront rebuild' });
+      fireEvent.click(await within(sheet).findByRole('button', { name: 'Open the thread' }));
+      expect(navigate).toHaveBeenCalledWith({ view: 'workspace', projectId: 'p1', threadId: 't1' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+  });
+
+  describe('loading, error and empty states', () => {
+    it('says that it loads', async () => {
+      vi.spyOn(api, 'analyticsTracking').mockResolvedValue({ trackingStartedAt: '2026-08-13T00:00:00.000Z' });
+      vi.spyOn(api, 'analyticsThreads').mockReturnValue(new Promise(() => { /* never */ }));
+      show();
+      expect(screen.getByText('Loading analytics…')).toBeTruthy();
+      await act(async () => { /* the read of the tracking start settles */ });
+    });
+
+    it('says why it has no data', async () => {
+      vi.spyOn(api, 'analyticsTracking').mockResolvedValue({ trackingStartedAt: '2026-08-13T00:00:00.000Z' });
+      vi.spyOn(api, 'analyticsThreads').mockRejectedValue(new Error('HTTP 500'));
+      show();
+      expect(await screen.findByText('Analytics unavailable: HTTP 500')).toBeTruthy();
+    });
+
+    it('explains an empty ledger, and an empty filter result', async () => {
+      stub(emptyThreads());
+      const first = show();
+      const date = new Date('2026-08-13T00:00:00.000Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+      expect(await screen.findByText(`No turns recorded yet — analytics started ${date}.`)).toBeTruthy();
+      expect(screen.queryByText('THREADS ACTIVE')).toBeNull();
+      expect(screen.queryByRole('table')).toBeNull();
+      first.unmount();
+      stub(emptyThreads());
+      show({ filtered: true, projectId: 'p1' });
+      expect(await screen.findByText(`No turns match these filters — analytics started ${date}.`)).toBeTruthy();
+    });
+  });
+
+  describe('the fetch', () => {
+    it('sends the filters to the daemon', async () => {
+      const { list } = stub();
+      show({ projectId: 'p1', provider: 'codex' });
+      await waitFor(() => expect(list).toHaveBeenCalledWith({ from: FROM, projectId: 'p1', provider: 'codex', sort: 'cost', limit: 50 }));
+    });
+
+    it('sends no empty filter', async () => {
+      const { list } = stub();
+      show({ from: undefined });
+      await waitFor(() => expect(list).toHaveBeenCalledWith({ sort: 'cost', limit: 50 }));
+    });
+
+    it('fetches again when a filter changes, and keeps the order', async () => {
+      const { list } = stub();
+      const view = show();
+      await ready();
+      fireEvent.click(sortChip('Turns'));
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      view.rerender(<ThreadsAnalytics from={FROM} projectId="p2" provider="" filtered />);
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      expect(list).toHaveBeenLastCalledWith({ from: FROM, projectId: 'p2', sort: 'turns', limit: 50 });
+      view.rerender(<ThreadsAnalytics from={undefined} projectId="p2" provider="grok" filtered />);
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+      expect(list).toHaveBeenLastCalledWith({ projectId: 'p2', provider: 'grok', sort: 'turns', limit: 50 });
+    });
+
+    it('fetches again when the daemon reports new data, and keeps the last data on screen in that time', async () => {
+      const { list } = stub();
+      show();
+      await ready();
+      let finish: (payload: Payload) => void = () => { /* set below */ };
+      list.mockReturnValue(new Promise<Payload>((resolve) => { finish = resolve; }));
+      act(() => { useAnalyticsFeed.setState({ rev: 1 }); });
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      // The refresh is in flight: the last payload is still on screen, and there is no loading line.
+      expect(tile('THREADS ACTIVE').textContent).toContain('79');
+      expect(screen.queryByText('Loading analytics…')).toBeNull();
+      const base = threadsFixture();
+      await act(async () => { finish({ ...base, tiles: { ...base.tiles, active: { value: 80, previous: 64 } } }); });
+      await waitFor(() => expect(tile('THREADS ACTIVE').textContent).toContain('80'));
+    });
+
+    it('keeps the last data, with the error above it, when a refresh fails', async () => {
+      const { list } = stub();
+      show();
+      await ready();
+      list.mockRejectedValue(new Error('HTTP 502'));
+      act(() => { useAnalyticsFeed.setState({ rev: 1 }); });
+      expect(await screen.findByText('HTTP 502')).toBeTruthy();
+      expect(screen.getByRole('table')).toBeTruthy();
+    });
+  });
+
+  describe('the layout on a desktop', () => {
+    it('has four tiles in a row', async () => {
+      window.innerWidth = 1280;
+      stub();
+      show();
+      await ready();
+      expect(screen.getByTestId('threads-tiles').style.gridTemplateColumns).toBe('repeat(4, 1fr)');
+    });
+  });
+});

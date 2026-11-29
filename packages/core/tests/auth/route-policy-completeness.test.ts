@@ -38,6 +38,8 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'GET /api/analytics/control-plane',
   'GET /api/analytics/overview',
   'GET /api/analytics/usage',
+  'GET /api/analytics/threads',
+  'GET /api/analytics/threads/:terminalId',
   'GET /api/analytics/tracking',
   'GET /api/plugins/:id/data',
   'GET /api/plugins/:id/data/:key',

@@ -320,35 +320,55 @@ export function measure(db: Database.Database, r: Range, pass: FactPass = BY_SUR
  * no reported dollars at the list price of each model. `costEstimatedUsd`: the tokens with no
  * reported dollars of the keys that `picked` takes (the surfaces of the range), priced by model:
  * the parts of those keys add up to it.
+ * `estimatedByKey`: the part of `byKey` that is a list-price estimate. `unpricedKeys`: the keys
+ * that hold tokens with no reported dollars for a model that has no list price ("no price").
  */
-export function blendedTotals(measured: Measured, keys: Iterable<string>, picked: (key: string) => boolean): { costUsd: number; costEstimatedUsd: number; byKey: Map<string, number> } {
+export function blendedTotals(measured: Measured, keys: Iterable<string>, picked: (key: string) => boolean): {
+  costUsd: number; costEstimatedUsd: number; byKey: Map<string, number>; estimatedByKey: Map<string, number>; unpricedKeys: Set<string>;
+} {
   const byKey = new Map<string, number>();
+  const estimatedByKey = new Map<string, number>();
+  const unpricedKeys = new Set<string>();
   const unreportedByModel = new Map<string, TokenSums>();
   for (const name of keys) {
     let usd = measured.reportedBySurface.get(name) ?? 0;
+    let estimated = 0;
     const models = measured.unreported.get(name) ?? new Map<string, TokenSums>();
     for (const model of [...models.keys()].sort(ascending)) {
-      usd += listValueUsd(model, models.get(model)!) ?? 0;
-      if (picked(name)) addTokens(entry(unreportedByModel, model, newTokens), models.get(model)!);
+      const tokens = models.get(model)!;
+      const value = listValueUsd(model, tokens);
+      usd += value ?? 0;
+      estimated += value ?? 0;
+      if (value === null && tokens.input + tokens.output + tokens.cache_read + tokens.cache_create > 0) unpricedKeys.add(name);
+      if (picked(name)) addTokens(entry(unreportedByModel, model, newTokens), tokens);
     }
     byKey.set(name, usd);
+    estimatedByKey.set(name, estimated);
   }
   let costEstimatedUsd = 0;
   for (const model of [...unreportedByModel.keys()].sort(ascending)) costEstimatedUsd += listValueUsd(model, unreportedByModel.get(model)!) ?? 0;
-  return { costUsd: (measured.reportedCostUsd ?? 0) + costEstimatedUsd, costEstimatedUsd, byKey };
+  return { costUsd: (measured.reportedCostUsd ?? 0) + costEstimatedUsd, costEstimatedUsd, byKey, estimatedByKey, unpricedKeys };
 }
 
 /**
  * The blended dollars of a range (the figures of `summary()`), and of each of its threads, from
  * ONE read of the facts. `costUsd` and `costEstimatedUsd` hold every surface. `byThread` holds
  * the threads only: a Chat, voice or assist turn has no thread, and its dollars are in the total.
+ * `estimatedByThread` is the part of `byThread` that is a list-price estimate, and
+ * `unpricedThreads` names the threads that hold tokens with no reported dollars and no list
+ * price (the Threads view, analytics/threads.ts, reads the two).
  */
-export function blendedCostByThread(db: Database.Database, r: Pick<Range, 'from' | 'to' | 'projectId' | 'provider'>): { costUsd: number; costEstimatedUsd: number; byThread: Map<string, number> } {
+export function blendedCostByThread(db: Database.Database, r: Pick<Range, 'from' | 'to' | 'projectId' | 'provider'>): {
+  costUsd: number; costEstimatedUsd: number; byThread: Map<string, number>; estimatedByThread: Map<string, number>; unpricedThreads: Set<string>;
+} {
   // Every surface (`surface: 'all'`): the total holds Chat, voice and plugin assist. Then each key of the read is picked.
   const measured = measure(db, { ...r, surface: ALL_SURFACES }, BY_THREAD);
-  const { costUsd, costEstimatedUsd, byKey } = blendedTotals(measured, [...measured.reportedBySurface.keys()].sort(ascending), () => true);
+  const { costUsd, costEstimatedUsd, byKey, estimatedByKey, unpricedKeys } = blendedTotals(measured, [...measured.reportedBySurface.keys()].sort(ascending), () => true);
+  // The key '' holds the turns with no thread.
   byKey.delete('');
-  return { costUsd, costEstimatedUsd, byThread: byKey };
+  estimatedByKey.delete('');
+  unpricedKeys.delete('');
+  return { costUsd, costEstimatedUsd, byThread: byKey, estimatedByThread: estimatedByKey, unpricedThreads: unpricedKeys };
 }
 
 /**

@@ -127,6 +127,41 @@ function peakOf(starts: number[], ends: number[]): { value: number; at: number |
   return { value, at };
 }
 
+/**
+ * The compare period of a range: the period of the same length that ends at `from`. null with
+ * no `from`, and for a range that has no length.
+ */
+export function comparePeriod(from: string | null, to: string): { from: string; to: string } | null {
+  if (from === null) return null;
+  const fromMs = Date.parse(from);
+  const toMs = Date.parse(to);
+  return toMs > fromMs ? { from: new Date(fromMs - (toMs - fromMs)).toISOString(), to: from } : null;
+}
+
+/**
+ * One turn of a thread, for the wait rule. `start`: its start in milliseconds. `askedUntil`: the
+ * end of a turn that ended `needs_help`, else null. `asks`: the turn asked the owner and it is a
+ * turn of the range (its `askedUntil` is then not null).
+ */
+export interface WaitTurn { start: number; askedUntil: string | null; asks: boolean }
+
+/**
+ * The waits for the owner of one thread, in seconds, in the order of time: the wait rule at the
+ * top of this module. `list` holds EVERY thread turn of the thread, closed or open, in any order
+ * (the next turn of a question can be out of the range, or open); it is sorted in place.
+ * analytics/threads.ts reads the same rule for each row of the Threads view.
+ */
+export function waitsOfThread(list: WaitTurn[]): number[] {
+  const waits: number[] = [];
+  list.sort((a, b) => a.start - b.start);
+  for (let i = 0; i + 1 < list.length; i++) {
+    if (!list[i].asks) continue;
+    const wait = Math.max(0, (list[i + 1].start - Date.parse(list[i].askedUntil!)) / 1000);
+    if (wait <= WAIT_LIMIT_SECONDS) waits.push(wait);
+  }
+  return waits;
+}
+
 /** The lengths of the runs of consecutive days. `days`: a set of day counts. */
 function streaks(days: Set<number>, today: number): { current: number; best: number } {
   const sorted = [...days].sort((a, b) => a - b);
@@ -147,9 +182,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
   const to = query.to ?? nowIso;
   const fromMs = from === null ? NaN : Date.parse(from);
   const toMs = Date.parse(to);
-  const compare = from !== null && toMs > fromMs
-    ? { from: new Date(fromMs - (toMs - fromMs)).toISOString(), to: from }
-    : null;
+  const compare = comparePeriod(from, to);
   const heatFrom = Number.isFinite(toMs) ? new Date(toMs - HEATMAP_DAYS * DAY_MS).toISOString() : null;
 
   // The local days of now and of the two ends of the range. The last instant of the range is 1 ms before `to`.
@@ -173,7 +206,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
   const allStarts: number[] = [];
   const allEnds: number[] = [];
   const turnsByDay = new Map<number, number>();
-  const threads = new Map<string, { turns: number; first: number; last: number; list: { start: number; askedUntil: string | null; asks: boolean }[] }>();
+  const threads = new Map<string, { turns: number; first: number; last: number; list: WaitTurn[] }>();
   const all = { work: 0, tools: 0, mostTools: 0, longest: 0 };
   let sameSet = true; // each thread turn of all time is also a turn of the range: one peak serves the two figures
 
@@ -263,14 +296,9 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
       longestThread = { terminalId, turns: thread.turns, first: thread.first, last: thread.last };
     }
     if (!thread.list.some((t) => t.asks)) continue;
-    const list = thread.list.sort((a, b) => a.start - b.start);
-    for (let i = 0; i + 1 < list.length; i++) {
-      if (!list[i].asks) continue;
-      const wait = Math.max(0, (list[i + 1].start - Date.parse(list[i].askedUntil!)) / 1000);
-      if (!(wait <= WAIT_LIMIT_SECONDS)) continue;
-      waits.push(wait);
-      waitsByThread.set(terminalId, (waitsByThread.get(terminalId) ?? 0) + 1);
-    }
+    const own = waitsOfThread(thread.list);
+    for (const wait of own) waits.push(wait);
+    if (own.length > 0) waitsByThread.set(terminalId, own.length);
   }
 
   const label = db.prepare('SELECT label FROM terminals WHERE id = ?').pluck();

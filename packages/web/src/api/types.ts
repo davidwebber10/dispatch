@@ -864,3 +864,9 @@ export interface ThreadWorktreeState extends ThreadWorktree { dirty: boolean; in
 export type {
   UsageCostRow, UsageCoverageRow, UsageOutcomes, UsageTurnLength, UsageView,
 } from '../../../core/src/analytics/usage-view-types';
+
+// Threads analytics (GET /api/analytics/threads and /api/analytics/threads/:terminalId). The payload
+// types live in core, in a file with no imports, as the Overview types do.
+export type {
+  ThreadAnalytics, ThreadMark, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics, ThreadsSort, ThreadsTiles,
+} from '../../../core/src/analytics/threads-types';

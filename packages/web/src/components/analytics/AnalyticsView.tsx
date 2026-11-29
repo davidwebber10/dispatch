@@ -6,6 +6,7 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { muted, normKey, startOfLocalDay } from './parts';
 import { OverviewAnalytics } from './OverviewAnalytics';
 import { UsageAnalytics } from './UsageAnalytics';
+import { ThreadsAnalytics } from './ThreadsAnalytics';
 import { ControlPlaneAnalytics } from './ControlPlaneAnalytics';
 import type { AnalyticsPoint } from '../../api/types';
 import { FilterBar } from '../common/FilterBar';
@@ -25,8 +26,8 @@ const RANGES: { id: RangeId; label: string; days: number | null }[] = [
  * The views of one screen, in the order of the switch (spec 2026-11-28-analytics-redesign-design.md,
  * section 1; the Control Plane view: spec 2026-09-29-control-plane-analytics-design.md, section 3).
  */
-export type AnalyticsTab = 'overview' | 'usage' | 'control-plane';
-const TABS: readonly AnalyticsTab[] = ['overview', 'usage', 'control-plane'];
+export type AnalyticsTab = 'overview' | 'usage' | 'threads' | 'control-plane';
+const TABS: readonly AnalyticsTab[] = ['overview', 'usage', 'threads', 'control-plane'];
 export const ANALYTICS_TAB_KEY = 'dispatch:analytics-view';
 
 /** The view the reader chose last. A first visit, or an unknown stored value, opens Overview. */
@@ -108,23 +109,26 @@ export function AnalyticsView() {
         ? <OverviewAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} />
         : tab === 'usage'
           ? <UsageAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} />
-          : <ControlPlaneAnalytics from={from} projectId={projectId} provider={provider} />}
+          : tab === 'threads'
+            ? <ThreadsAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} />
+            : <ControlPlaneAnalytics from={from} projectId={projectId} provider={provider} />}
     </div>
   );
 }
 
 /**
- * A segmented control, not document tabs: one screen with three views. On a phone it has the full
+ * A segmented control, not document tabs: one screen with four views. On a phone it has the full
  * width, and it scrolls sideways when the names do not fit (the coordinator name can be long).
  */
 function ViewSwitch({ value, onChange, fullWidth }: {
   value: AnalyticsTab; onChange: (tab: AnalyticsTab) => void; fullWidth?: boolean;
 }) {
-  // The third view is the coordinator's: it carries the name from Settings.
+  // The last view is the coordinator's: it carries the name from Settings.
   const dispatchName = useDispatchName();
   const options: { id: AnalyticsTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'usage', label: 'Usage' },
+    { id: 'threads', label: 'Threads' },
     { id: 'control-plane', label: dispatchName },
   ];
   return (
