@@ -449,6 +449,33 @@ describe('ThreadsAnalytics', () => {
       expect(await within(await open()).findByText('Thread unavailable: HTTP 500')).toBeTruthy();
     });
 
+    // Under a list of 50 rows the detail is below the fold.
+    it('comes into view when it opens and when its payload arrives, and a refresh does not move the page', async () => {
+      const scroll = vi.fn();
+      const real = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = scroll;
+      try {
+        const { detail } = stub();
+        let finish: (payload: Detail) => void = () => { /* set below */ };
+        detail.mockReturnValue(new Promise<Detail>((resolve) => { finish = resolve; }));
+        show();
+        await ready();
+        const box = await open();
+        expect(scroll).toHaveBeenCalledTimes(1);
+        expect(scroll.mock.contexts[0]).toBe(box);
+        expect(scroll).toHaveBeenLastCalledWith({ block: 'nearest', behavior: 'smooth' });
+        await act(async () => { finish(threadFixture()); });
+        await within(box).findByText('THIS THREAD');
+        expect(scroll).toHaveBeenCalledTimes(2); // the blocks are taller now
+        detail.mockResolvedValue(threadFixture({ rangeShare: 0.5 }));
+        act(() => { useAnalyticsFeed.setState({ rev: 1 }); });
+        await waitFor(() => expect(fact('Cost')).toContain('50% of range'));
+        expect(scroll).toHaveBeenCalledTimes(2);
+      } finally {
+        Element.prototype.scrollIntoView = real;
+      }
+    });
+
     it('closes when a filter change removes the thread from the list', async () => {
       const { list } = stub();
       const view = show();

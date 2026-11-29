@@ -220,8 +220,10 @@ function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
   onOpen: (thread: ThreadRow) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  // Under a long list the detail is below the fold: bring it into view when a thread opens.
-  useEffect(() => { box.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); }, [row.terminalId]);
+  // Under a long list the detail is below the fold: bring it into view when a thread opens, and
+  // again when its payload arrives (the blocks are then taller). A refresh does not move the page.
+  const arrived = detail !== null;
+  useEffect(() => { box.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); }, [row.terminalId, arrived]);
   const block: React.CSSProperties = { ...panel, borderColor: SELECTED_BORDER };
   const thread = detail?.thread ?? row;
   const coverage = detail?.coverage;
