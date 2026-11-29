@@ -134,14 +134,14 @@ const AUTH_PROBES: Record<ProviderName, { args: string[]; read(stdout: string): 
     },
   },
   agy: {
-    // No status subcommand is documented. `models` lists "<slug>   <label>" lines, and an
-    // unauthenticated run without a terminal ends with "authentication required". Not yet
-    // checked against the real CLI.
+    // No status subcommand. Measured on agy 1.5.19 (2026-11-28): signed in, `models` exits 0 with
+    // "<slug>\t<label>" lines on stdout; signed out, it exits 1 with "Error: Please sign in to view
+    // available models." on stderr. Both take under a second.
     args: ['models'],
     read(stdout) {
       const t = stdout.toLowerCase();
       if (/authentication required|not authenticated|not logged in|not signed in|please (log|sign) in/.test(t)) return false;
-      if (/^[a-z0-9][a-z0-9.-]*-[a-z0-9.-]+ {2,}\S/m.test(t)) return true;
+      if (/^[a-z0-9][a-z0-9.-]*-[a-z0-9.-]+(?:\t| {2,})\S/m.test(t)) return true;
       return 'unknown';
     },
   },

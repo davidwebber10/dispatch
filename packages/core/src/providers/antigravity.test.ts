@@ -42,6 +42,15 @@ describe('the antigravity harness', () => {
     expect(nonClaudeModelHarness('Gemini-4-Neon-High')).toBe('antigravity');
   });
 
+  // Recorded from the real CLI on 2026-11-28 (agy 1.5.19): stdout of `agy models`, signed in and signed out.
+  it('reads the real agy 1.5.19 output of `agy models`', () => {
+    const signedIn = 'Fetching available models...\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n';
+    const signedOut = 'Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.\n';
+    expect(_AUTH_PROBES.agy.read(signedIn)).toBe(true);
+    expect(_AUTH_PROBES.agy.read(signedOut)).toBe(false);
+    expect(_AUTH_PROBES.agy.read('Fetching available models...\n')).toBe('unknown');
+  });
+
   it('reads the sign-in probe without guessing', () => {
     expect(_AUTH_PROBES.agy.read('gemini-4-neon-high             Gemini 4 Neon (High)\n')).toBe(true);
     expect(_AUTH_PROBES.agy.read('Error: authentication required\n')).toBe(false);
