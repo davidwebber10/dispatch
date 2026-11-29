@@ -42,7 +42,8 @@ describe('the OS look of the Pretty thread', () => {
     expect(screen.getByText('2 lines')).toBeTruthy();
     cleanup();
     render(<UserBubble text="hello" />);
-    expect(screen.getByText('YOU')).toBeTruthy();
+    // No label above the owner's own bubble (owner 2026-11-29), in either look.
+    expect(screen.queryByText('YOU')).toBeNull();
     expect(screen.getByTestId('user-bubble').style.borderRadius).toBe('var(--radius-md)');
     cleanup();
     render(composer());
@@ -69,10 +70,10 @@ describe('the OS look of the Pretty thread', () => {
     expect(screen.queryByRole('button', { name: 'Input' })).toBeNull();
   });
 
-  it('business preview: the bubble keeps its label and takes OS type; the composer is an OS input', () => {
+  it('business preview: the bubble has no label and takes OS type; the composer is an OS input', () => {
     setHostContextForTest({}, true);
     render(<UserBubble text="hello" />);
-    expect(screen.getByText('YOU')).toBeTruthy();
+    expect(screen.queryByText('YOU')).toBeNull();
     const b = screen.getByTestId('user-bubble');
     expect(b.style.borderRadius).toBe('var(--radius-lg)');
     // 14px text on a 20px line at 100%; both are text-scale variables, so the lines grow with the text.
