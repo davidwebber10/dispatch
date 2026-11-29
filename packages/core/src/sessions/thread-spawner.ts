@@ -706,6 +706,7 @@ export class ThreadSpawner {
       // Codex resumes/pins-model out-of-band over JSON-RPC (Claude encodes both in `args` and
       // ignores these); shared on the interface so this one call drives either manager.
       resumeId: resumeSessionId,
+      ...(codexCoordinator ? { coordinator: true } : {}),
       model: resolvedModel,
       effort: terminal.type === 'codex' ? this.codexEffortFor(config, resolvedModel) : undefined,
       // Named on a system/auth_required event, so the chat can say WHICH login is signed out.

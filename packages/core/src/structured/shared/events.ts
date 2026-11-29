@@ -45,7 +45,8 @@ export interface StructuredManagerEvents {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- an untyped wire payload; see above
   event: [terminalId: string, event: any];
   /** The external session or thread id to persist. */
-  session: [terminalId: string, sessionId: string];
+  /** `replaces`: the thread id this one takes the place of (a fresh start after a lost Codex rollout). */
+  session: [terminalId: string, sessionId: string, detail?: { replaces: string }];
   /** A gated tool or a question waits for a decision. */
   permission: [terminalId: string, pending: PendingPermission];
   /** A pending permission went away (answered, cancelled, stale at a turn end). Claude only. */

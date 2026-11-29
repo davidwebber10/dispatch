@@ -174,6 +174,11 @@ rl.on('line', (line) => {
     }
     // CODEX_FAKE_RESUME_HANG_ONCE=<marker file>: the first process to see a resume never answers
     // (the test then kills it mid-flight); a respawned process finds the marker and answers.
+    // CODEX_FAKE_RESUME_NO_ROLLOUT=1: the thread has no rollout in this CODEX_HOME, as codex-cli answers it.
+    if (process.env.CODEX_FAKE_RESUME_NO_ROLLOUT) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32600, message: `no rollout found for thread id ${msg.params?.threadId}` } });
+      return;
+    }
     const hangMarker = process.env.CODEX_FAKE_RESUME_HANG_ONCE;
     if (hangMarker && !fs.existsSync(hangMarker)) { fs.writeFileSync(hangMarker, '1'); return; }
     const tid = msg.params?.threadId ?? THREAD;

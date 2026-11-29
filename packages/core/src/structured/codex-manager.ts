@@ -28,6 +28,7 @@ import type {
 import { CodexTranslator, buildApprovalResponse, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
 import { adaptForPolicy } from '../overseer/policy-adapter.js';
 import { childEnv } from '../platform/inherited-env.js';
+import { codexHome } from '../platform/codex-home.js';
 import { randomUUID } from 'node:crypto';
 import { blockedEvent, blockedResolvedEvent, approvalTitle, type BlockedAction, type Approvals } from '../os/approvals.js';
 import { EventRing } from './shared/event-ring.js';
@@ -65,6 +66,24 @@ export function hostedSandbox(env: NodeJS.ProcessEnv = process.env): 'danger-ful
 /** A refusal said in plain words for the person: shown as its message alone, with no "Error:" in front. */
 class PlainRefusal extends Error {}
 const shown = (err: unknown): string => (err instanceof PlainRefusal ? err.message : String(err));
+
+/**
+ * thread/resume answered that Codex has no saved conversation (rollout) for the thread. codex-cli says
+ * "no rollout found for thread id <id>". It happens when the daemon runs Codex under a different
+ * folder (CODEX_HOME) than the one the thread was made in, or when the rollout file was removed.
+ */
+export function isNoRollout(err: unknown): boolean {
+  return /no rollout found/i.test(err instanceof Error ? err.message : String(err));
+}
+
+/** The plain sentence for a lost rollout, naming the folder Codex looked in. */
+export function lostRolloutMessage(folder: string, coordinator: boolean): string {
+  const base = `Codex has no saved conversation for this thread in ${folder}. `
+    + 'It may have been made under a different Codex folder (CODEX_HOME), or its file was removed.';
+  return coordinator
+    ? `${base} Send a message to start a fresh Codex thread with this coordinator's instructions. The old conversation does not carry over.`
+    : base;
+}
 
 /**
  * A refusal ANSWER we cannot read further, for the person: "Codex refused this request: <short detail>".
@@ -141,6 +160,12 @@ interface CodexSession {
   serviceTierAsked?: string;
   /** The subagents of this thread (Codex sub-threads), see shared/subagents.ts. */
   subagents: SubagentTracker;
+  /** A coordinator: a lost rollout offers a fresh thread instead of failing (StructuredSpawnOpts.coordinator). */
+  coordinator?: boolean;
+  /** thread/resume found no rollout for `resumeId`: the folder Codex looked in. Cleared by a fresh start. */
+  lostRollout?: { folder: string };
+  /** The lost thread id a fresh start takes the place of, sent with its 'session' event. */
+  replaces?: string;
   /** Approvals that came while another one waited for the person; surfaced one at a time. */
   approvalQueue: QueuedApproval[];
   /** Results of subagents that ended while the main turn ran: delivered in one main turn when it ends. */
@@ -324,6 +349,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       model: opts.model,
       pickedEffort: opts.effort,
       resumeId: opts.resumeId,
+      coordinator: opts.coordinator,
       systemPrompt: opts.systemPrompt,
       toolPolicy: opts.toolPolicy,
       approvalPolicy: opts.approvalPolicy,
@@ -367,9 +393,37 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     const gen = ++session.startGen;
     return this.startThread(session, conn).catch((err) => {
       if (session.startGen !== gen || this.sessions.get(session.terminalId) !== session) return;
+      if (session.resumeId && isNoRollout(err)) { this.onLostRollout(session); return; }
       this.pushEvent(session, { type: 'system', subtype: 'spawn_error', message: shown(err) });
       this.fire('failed', session.terminalId);
     });
+  }
+
+  /**
+   * thread/resume found no rollout. Say so in plain words, naming the folder Codex looked in. A
+   * coordinator waits for the person: their next message starts a fresh thread with its persona
+   * (startTurn). Any other thread fails, as a failed start does.
+   */
+  private onLostRollout(session: CodexSession): void {
+    const folder = codexHome(this.connSpec?.env ?? process.env);
+    session.lostRollout = { folder };
+    const message = lostRolloutMessage(folder, !!session.coordinator);
+    if (session.coordinator) {
+      this.pushEvent(session, { type: 'system', subtype: 'dispatch_notice', level: 'warning', message });
+      this.fire('needs-help', session.terminalId, { ask: message, summary: message, inferred: false });
+      return;
+    }
+    this.pushEvent(session, { type: 'system', subtype: 'spawn_error', message });
+    this.fire('failed', session.terminalId);
+  }
+
+  /** The person answered a coordinator's lost-rollout offer: start a fresh thread with its persona. */
+  private async startFresh(session: CodexSession, conn: JsonRpcStdioClient): Promise<void> {
+    session.replaces = session.resumeId;
+    session.resumeId = undefined;
+    session.lostRollout = undefined;
+    await this.startThread(session, conn);
+    this.pushEvent(session, { type: 'system', subtype: 'dispatch_notice', level: 'info', message: 'Started a fresh Codex thread with this coordinator\'s instructions.' });
   }
 
   /** Start (or resume) the thread for a session, then bind its threadId for routing. */
@@ -523,7 +577,9 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     this.threadToTerminal.set(threadId, session.terminalId);
     if (!session.sessionId) {
       session.sessionId = threadId;
-      this.fire('session', session.terminalId, threadId);
+      if (session.replaces) this.fire('session', session.terminalId, threadId, { replaces: session.replaces });
+      else this.fire('session', session.terminalId, threadId);
+      session.replaces = undefined;
     }
     this.applyActions(session, session.translator.init(session.model));
   }
@@ -567,6 +623,8 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     const conn2 = this.makeConnection(this.connSpec);
     this.conn = conn2;
     for (const session of live) {
+      // A lost rollout has no thread in the dead server. Resuming it again would only fail again, and it waits for the person.
+      if (session.lostRollout) continue;
       session.recorder?.close(); // W3-D: a block that streamed when the app-server died is written
       session.pending = null;
       session.pendingApproval = null;
@@ -1062,14 +1120,27 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     session.lastMainEnd = undefined;
     this.fire('busy', terminalId);
     // Deliver once the thread is started (queued via the ready promise if still starting).
-    session.ready = session.ready.then(() => this.startTurn(session, content)).catch((err) => {
+    session.ready = session.ready.then(() => this.startTurn(session, content, source)).catch((err) => {
       if (this.sessions.get(terminalId) !== session) return;
       this.pushEvent(session, { type: 'result', subtype: 'error', is_error: true, result: shown(err) });
+      // A coordinator still waiting on its lost-rollout offer stays waiting for the person, not failed.
+      if (session.lostRollout && session.coordinator) {
+        const message = shown(err);
+        this.fire('needs-help', terminalId, { ask: message, summary: message, inferred: false });
+        return;
+      }
       this.fire('failed', terminalId);
     });
   }
 
-  private async startTurn(session: CodexSession, content: string | ContentBlock[]): Promise<void> {
+  private async startTurn(session: CodexSession, content: string | ContentBlock[], source?: MessageSource): Promise<void> {
+    if (!session.threadId && session.lostRollout) {
+      // Only the person's own message answers the offer. A peer's message or the daemon's continue prompt does not start a new conversation.
+      if (!session.coordinator || source !== 'user' || !this.conn?.alive) {
+        throw new PlainRefusal(lostRolloutMessage(session.lostRollout.folder, !!session.coordinator));
+      }
+      await this.startFresh(session, this.conn);
+    }
     if (!this.conn?.alive || !session.threadId) throw new Error('Codex thread is not connected');
     const input = toUserInput(content);
     if (session.turnActive && session.currentTurnId) {

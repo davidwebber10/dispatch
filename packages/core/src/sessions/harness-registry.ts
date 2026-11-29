@@ -149,10 +149,16 @@ export class HarnessRegistry {
    * right: a Grok id comes from session/new exactly once and never changes thereafter.
    */
   private persistStructuredSessionIds(m: IStructuredManager, type: string): void {
-    m.on('session', (terminalId: string, sessionId: string) => {
+    m.on('session', (terminalId: string, sessionId: string, detail?: { replaces: string }) => {
       try {
         const t = terminalsDb.getById(this.db, terminalId);
         if (!t || t.type !== type || !sessionId || t.external_id === sessionId) return;
+        // A fresh thread that takes the place of a lost one (a Codex resume found no rollout): the
+        // stored id is the lost one, so the new id replaces it and the next restart resumes it.
+        if (t.external_id && detail?.replaces === t.external_id) {
+          terminalsDb.updateExternalId(this.db, terminalId, sessionId);
+          return;
+        }
         if (t.external_id) {
           if (t.type !== 'claude-code') return;
           const session = sessionsDb.getById(this.db, t.session_id);

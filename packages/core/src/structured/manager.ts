@@ -224,6 +224,11 @@ export interface StructuredSpawnOpts {
    * and ignores these — they're shared on the interface so `spawnStructured` drives either.
    */
   resumeId?: string;
+  /**
+   * The thread is a coordinator. Only the Codex manager reads it: when a resume finds no rollout, a
+   * coordinator offers to start a fresh thread with its persona instead of failing.
+   */
+  coordinator?: boolean;
   model?: string;
   /** Codex only: the effort the owner picked earlier (config.effort), sent with each turn. Claude carries it in argv. */
   effort?: string;

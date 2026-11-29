@@ -56,3 +56,35 @@ describe('structured session-id capture heals ghosts', () => {
     expect(terminalsDb.getById(db, 'tC')?.external_id).toBe('real-3');
   });
 });
+
+describe('a fresh Codex thread that replaces a lost one', () => {
+  let db: Database.Database;
+  let codex: EventEmitter;
+
+  beforeEach(() => {
+    db = new Database(':memory:');
+    initSchema(db);
+    sessionsDb.create(db, { id: 'proj', provider: 'codex', name: 'p', workingDir: '/x' });
+    codex = new EventEmitter();
+    const service = new SessionService(db, new PTYManager(), '/tmp/dispatch-session-id-heal-test-mcp.json');
+    service.setCodexStructuredManager(codex as any);
+  });
+
+  it('keeps a stored Codex id when the event names no replacement', () => {
+    terminalsDb.create(db, { id: 'x1', sessionId: 'proj', type: 'codex', label: 'x', skipPermissions: true, externalId: 'old' });
+    codex.emit('session', 'x1', 'new');
+    expect(terminalsDb.getById(db, 'x1')?.external_id).toBe('old');
+  });
+
+  it('stores the new id when it replaces the stored one', () => {
+    terminalsDb.create(db, { id: 'x2', sessionId: 'proj', type: 'codex', label: 'x', skipPermissions: true, externalId: 'lost' });
+    codex.emit('session', 'x2', 'fresh', { replaces: 'lost' });
+    expect(terminalsDb.getById(db, 'x2')?.external_id).toBe('fresh');
+  });
+
+  it('ignores a replacement that names another id', () => {
+    terminalsDb.create(db, { id: 'x3', sessionId: 'proj', type: 'codex', label: 'x', skipPermissions: true, externalId: 'kept' });
+    codex.emit('session', 'x3', 'fresh', { replaces: 'someone-else' });
+    expect(terminalsDb.getById(db, 'x3')?.external_id).toBe('kept');
+  });
+});
