@@ -1,5 +1,5 @@
 import { migrate, initRuntimeSchema } from './migrations.js';
-import { initTelemetrySchema, initTrackingSchema } from './telemetry.js';
+import { initTelemetrySchema, initTrackingSchema, initSummaryIndex } from './telemetry.js';
 import type Database from 'better-sqlite3';
 
 export function initSchema(db: Database.Database): void {
@@ -676,4 +676,8 @@ function initializeSchema(db: Database.Database): void {
   // name of the tool of a tool fact. The ledger now also holds turns that are not thread turns
   // (Chat, voice, plugin assist): a reader that means "threads" filters on `surface`.
   migrate(db, 'usage-tracking-surfaces', () => initTrackingSchema(db));
+  // The Analytics summary read the facts six times and sorted them each time (128 ms on 63,000
+  // facts, and the daemon answers nothing else in that time). With this index it reads them one
+  // time, in the order of its groups. See db/telemetry.ts initSummaryIndex.
+  migrate(db, 'usage-facts-summary-index', () => initSummaryIndex(db));
 }

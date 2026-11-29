@@ -120,6 +120,23 @@ export function initTrackingSchema(db: Database.Database): void {
   `);
 }
 
+/**
+ * The index that analytics/queries.ts summary() reads the facts through (2026-11-28).
+ *
+ * It starts with the turn, the kind and the model: the facts of one turn come out in the order
+ * of the groups of the summary, so SQLite adds them up with no sort. It also holds each figure
+ * that the summary reads, so the summary reads no row of the table. It holds no tool fact: the
+ * summary reads none, and the tool facts are a large part of the ledger.
+ * SQLite uses a partial index only for a query that says `kind != 'tool'` in these words.
+ *
+ * Guarded: safe on a fresh database, on one with rows, and on one that already has the index.
+ */
+export const SUMMARY_INDEX = 'usage_facts_summary';
+export function initSummaryIndex(db: Database.Database): void {
+  db.exec(`CREATE INDEX IF NOT EXISTS ${SUMMARY_INDEX} ON usage_facts(turn_id, kind, model,
+    input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, reported_cost_usd) WHERE kind != 'tool'`);
+}
+
 const valid = (v: number) => Number.isFinite(v) && v >= 0;
 const keys = ['input', 'output', 'cacheRead', 'cacheCreate'] as const;
 

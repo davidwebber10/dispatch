@@ -133,89 +133,190 @@ function blendedCost(db: Database.Database, r: Range, key: { view: string; turn:
 /** The date of the last change to the price table (analytics/pricing.ts). */
 export const PRICING_VERSION = 'claude-list-2026-11-28';
 
+/** The token figures of a group of rows, with the column names of the queries below. */
+interface TokenSums { input: number; output: number; cache_read: number; cache_create: number }
+const addTokens = (to: TokenSums, row: TokenSums): void => {
+  to.input += row.input; to.output += row.output; to.cache_read += row.cache_read; to.cache_create += row.cache_create;
+};
+const listValueUsd = (model: string, t: TokenSums): number | null =>
+  notionalValueUsd({ model, input: t.input, output: t.output, cacheRead: t.cache_read, cacheCreate: t.cache_create });
+/** The entry of `key`, made when it is not there. */
+function entry<K, V>(map: Map<K, V>, key: K, make: () => V): V {
+  let value = map.get(key);
+  if (value === undefined) { value = make(); map.set(key, value); }
+  return value;
+}
+const newTokens = (): TokenSums => ({ input: 0, output: 0, cache_read: 0, cache_create: 0 });
+const ascending = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * A cost fact holds the dollars of its whole turn (the cumulative counter path, and OpenCode),
+ * so a turn that has one is covered and none of its tokens is estimated. `turnId`: the SQL of
+ * the turn id. `kind != 'tool'` changes nothing in the answer: it lets SQLite use the summary index.
+ */
+const coveredByCostFact = (turnId: string): string =>
+  `EXISTS (SELECT 1 FROM usage_facts c WHERE c.turn_id = ${turnId} AND c.kind = 'cost' AND c.kind != 'tool' AND c.reported_cost_usd IS NOT NULL)`;
+
+/**
+ * The ONE read of the facts of a range. Each figure of `summary()` that comes from the facts comes
+ * from this statement.
+ *
+ * The inner query adds up the facts of each turn, kind and model. Its join order is fixed
+ * (CROSS JOIN): the turns of the range first, then the facts of each turn through the summary
+ * index (db/telemetry.ts initSummaryIndex), which gives them in the order of the groups. So
+ * SQLite sorts nothing and reads no fact row, and a range of one thread reads the facts of that
+ * thread only. The outer query then knows, for each turn and model, if its usage has reported
+ * dollars (`estimated` = 1: it has none, and no cost fact covers the turn), and adds the groups
+ * up by surface and model. It gives a few rows, not one row for each turn.
+ *
+ * The same statement is correct, and slower, on a database that does not have the index.
+ */
+function factPassSql(r: Range): { sql: string; params: unknown[] } {
+  const wt = where(r, 't');
+  return { params: wt.params, sql: `
+    SELECT g.surface AS surface, g.model AS model, g.kind AS kind,
+      (g.kind = 'usage' AND g.reported IS NULL AND NOT ${coveredByCostFact('g.turn_id')}) AS estimated,
+      SUM(g.input) AS input, SUM(g.output) AS output, SUM(g.cache_read) AS cache_read, SUM(g.cache_create) AS cache_create,
+      SUM(g.reported) AS reported, SUM(g.n) AS n
+    FROM (
+      SELECT t.id AS turn_id, t.surface AS surface, f.model AS model, f.kind AS kind,
+        SUM(f.input_tokens) AS input, SUM(f.output_tokens) AS output,
+        SUM(f.cache_read_tokens) AS cache_read, SUM(f.cache_create_tokens) AS cache_create,
+        SUM(f.reported_cost_usd) AS reported, COUNT(*) AS n
+      FROM usage_turns t CROSS JOIN usage_facts f ON f.turn_id = t.id
+      WHERE ${wt.sql} AND f.kind != 'tool'
+      GROUP BY t.rowid, f.kind, f.model
+    ) g
+    GROUP BY 1, 2, 3, 4` };
+}
+
+/** The query plan of the read of the facts, one line for each step. For a test and for the benchmark. */
+export function summaryFactPlan(db: Database.Database, r: Range): string[] {
+  const q = factPassSql(r);
+  return (db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...q.params) as { detail: string }[]).map((row) => row.detail);
+}
+
+/** What the facts and the legacy turns of a range hold. `summary()` and `records()` read it. */
+interface Measured {
+  /** The tokens of the usage and cost facts and of the legacy turns, by model: the rows of `usage_measurements`. */
+  byModel: Map<string, TokenSums>;
+  /** The tokens that have no reported dollars, by surface and by model: the list-price estimate is made from them. */
+  unreported: Map<string, Map<string, TokenSums>>;
+  /** The dollars that the harness reported, by surface. */
+  reportedBySurface: Map<string, number>;
+  /** null when no row of the range reported dollars. */
+  reportedCostUsd: number | null;
+  compactions: number;
+}
+
+function measure(db: Database.Database, r: Range): Measured {
+  const out: Measured = { byModel: new Map(), unreported: new Map(), reportedBySurface: new Map(), reportedCostUsd: null, compactions: 0 };
+  type Row = TokenSums & { surface: string; model: string; estimated: number; reported: number | null };
+  const book = (row: Row): void => {
+    addTokens(entry(out.byModel, row.model, newTokens), row);
+    if (row.reported !== null) out.reportedCostUsd = (out.reportedCostUsd ?? 0) + row.reported;
+    out.reportedBySurface.set(row.surface, (out.reportedBySurface.get(row.surface) ?? 0) + (row.reported ?? 0));
+    if (row.estimated) addTokens(entry(entry(out.unreported, row.surface, () => new Map<string, TokenSums>()), row.model, newTokens), row);
+  };
+
+  const facts = factPassSql(r);
+  for (const row of db.prepare(facts.sql).all(...facts.params) as (Row & { kind: string; n: number })[]) {
+    if (row.kind === 'compaction') out.compactions += row.n;
+    // A measurement is a usage fact or a cost fact (the view `usage_measurements`).
+    else if (row.kind === 'usage' || row.kind === 'cost') book(row);
+  }
+
+  // A turn from before the ledger has no facts: its figures are on the turn row, with the model
+  // of the turn, and `cost_usd` > 0 is its reported dollars.
+  const wt = where(r, 't');
+  for (const row of db.prepare(`
+    SELECT t.surface AS surface, t.model AS model,
+      CASE WHEN t.cost_usd > 0 THEN 0 ELSE NOT ${coveredByCostFact('t.id')} END AS estimated,
+      SUM(t.input_tokens) AS input, SUM(t.output_tokens) AS output,
+      SUM(t.cache_read_tokens) AS cache_read, SUM(t.cache_create_tokens) AS cache_create,
+      SUM(CASE WHEN t.cost_usd > 0 THEN t.cost_usd END) AS reported
+    FROM usage_turns t WHERE ${wt.sql} AND t.telemetry_version = 0
+    GROUP BY +t.surface, 2, 3`).all(...wt.params) as Row[]) book(row);
+  return out;
+}
+
+/**
+ * Three reads of the turns of the range and one read of its facts (`measure`). It ran six reads
+ * of the facts and a sort for each: 128 ms on a real ledger of 63,000 facts, and this function
+ * is synchronous, so the daemon answered nothing else in that time. The answers are the same:
+ * summary-equivalence.test.ts holds the old statements and compares each field.
+ * scripts/bench-analytics-summary.mjs gives the times.
+ */
 export function summary(db: Database.Database, r: Range): Summary {
   const w = where(r);
-  const agg = db.prepare(`
-    SELECT COUNT(*) AS turns, COUNT(DISTINCT CASE WHEN surface IN ${THREAD_SURFACES_SQL} THEN terminal_id END) AS threads,
-           COALESCE(SUM(CASE WHEN (telemetry_version=0 AND messages=0) OR (telemetry_version=1 AND (coverage IN ('missing','unsupported') OR (coverage='partial' AND messages=0))) THEN 1 ELSE 0 END), 0) AS unreported_turns,
-           COALESCE(SUM(input_tokens), 0)        AS input_tokens,
-           COALESCE(SUM(output_tokens), 0)       AS output_tokens,
-           COALESCE(SUM(cache_read_tokens), 0)   AS cache_read_tokens,
-           COALESCE(SUM(cache_create_tokens), 0) AS cache_create_tokens,
-           COALESCE(SUM(CASE WHEN fast = 1 THEN 1 ELSE 0 END), 0) AS fast_turns
-    FROM usage_turns WHERE ${w.sql}
-  `).get(...w.params) as Record<string, number>;
+  const total = { turns: 0, unreported: 0, fast: 0, ...newTokens() };
+  const coverage: Record<string, number> = { reported: 0, partial: 0, missing: 0, unsupported: 0 };
+  const bySurface: Record<string, SurfaceTotals> = {};
+  // The turns, by surface and by coverage. A legacy turn has no coverage of its own.
+  // `+surface`: the group is not a reason to read the turns through the surface index. With no
+  // filter, SQLite then reads the table in its own order (one third faster on a large ledger).
+  for (const row of db.prepare(`
+    SELECT surface,
+      CASE WHEN telemetry_version=0 THEN CASE WHEN messages>0 THEN 'partial' ELSE 'missing' END ELSE coverage END AS coverage,
+      COUNT(*) AS turns,
+      SUM(CASE WHEN (telemetry_version=0 AND messages=0) OR (telemetry_version=1 AND (coverage IN ('missing','unsupported') OR (coverage='partial' AND messages=0))) THEN 1 ELSE 0 END) AS unreported,
+      SUM(input_tokens) AS input, SUM(output_tokens) AS output,
+      SUM(cache_read_tokens) AS cache_read, SUM(cache_create_tokens) AS cache_create,
+      SUM(CASE WHEN fast = 1 THEN 1 ELSE 0 END) AS fast
+    FROM usage_turns WHERE ${w.sql} GROUP BY +surface, 2
+  `).all(...w.params) as (TokenSums & { surface: string; coverage: string; turns: number; unreported: number; fast: number })[]) {
+    total.turns += row.turns; total.unreported += row.unreported; total.fast += row.fast;
+    addTokens(total, row);
+    coverage[row.coverage] = (coverage[row.coverage] ?? 0) + row.turns;
+    const surface = (bySurface[row.surface] ??= { turns: 0, tokens: 0, costUsd: 0 });
+    surface.turns += row.turns;
+    surface.tokens += row.input + row.output + row.cache_read + row.cache_create;
+  }
+  const threads = (db.prepare(`SELECT COUNT(DISTINCT CASE WHEN surface IN ${THREAD_SURFACES_SQL} THEN terminal_id END) AS n
+    FROM usage_turns WHERE ${w.sql}`).get(...w.params) as { n: number }).n;
 
-  const measured = db.prepare(`
-    SELECT model, SUM(input_tokens) AS input, SUM(output_tokens) AS output,
-      SUM(cache_read_tokens) AS cache_read, SUM(cache_create_tokens) AS cache_create
-    FROM usage_measurements WHERE ${w.sql} GROUP BY model
-  `).all(...w.params) as { model: string; input: number; output: number; cache_read: number; cache_create: number }[];
+  const measured = measure(db, r);
   let apiValueUsd = 0;
   let valueIsPartial = false;
-  for (const g of measured) {
-    const value = notionalValueUsd({ model: g.model, input: g.input, output: g.output, cacheRead: g.cache_read, cacheCreate: g.cache_create });
+  for (const model of [...measured.byModel.keys()].sort(ascending)) {
+    const tokens = measured.byModel.get(model)!;
+    const value = listValueUsd(model, tokens);
     if (value !== null) apiValueUsd += value;
-    else if (g.input + g.output + g.cache_read + g.cache_create > 0) valueIsPartial = true;
+    else if (tokens.input + tokens.output + tokens.cache_read + tokens.cache_create > 0) valueIsPartial = true;
   }
-  const coverage = { reported: 0, partial: 0, missing: 0, unsupported: 0 };
-  for (const row of db.prepare(`SELECT CASE WHEN telemetry_version=0 THEN CASE WHEN messages>0 THEN 'partial' ELSE 'missing' END ELSE coverage END AS coverage,
-    COUNT(*) AS n FROM usage_turns WHERE ${w.sql} GROUP BY 1`).all(...w.params) as { coverage: keyof typeof coverage; n: number }[]) coverage[row.coverage] = row.n;
   valueIsPartial ||= coverage.partial + coverage.missing + coverage.unsupported > 0;
-  const reportedCostUsd = (db.prepare(`SELECT SUM(reported_cost_usd) AS value FROM usage_measurements WHERE ${w.sql}`).get(...w.params) as { value: number | null }).value;
 
   // The estimated part of the blended cost: the tokens of each turn+model that has NO reported
-  // dollars. A cost fact holds the dollars of its whole turn (the cumulative counter path, and
-  // OpenCode), so a turn that has one is covered and none of its tokens is estimated.
-  const wt = where(r, 't');
-  const unreported = db.prepare(`
-    WITH g AS (
-      SELECT f.turn_id AS turn_id, f.model AS model, SUM(f.input_tokens) AS input, SUM(f.output_tokens) AS output,
-        SUM(f.cache_read_tokens) AS cache_read, SUM(f.cache_create_tokens) AS cache_create, SUM(f.reported_cost_usd) AS reported
-      FROM usage_facts f JOIN usage_turns t ON t.id = f.turn_id
-      WHERE ${wt.sql} AND f.kind = 'usage' GROUP BY f.turn_id, f.model
-      UNION ALL
-      SELECT t.id, t.model, t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_create_tokens,
-        CASE WHEN t.cost_usd > 0 THEN t.cost_usd ELSE NULL END
-      FROM usage_turns t WHERE ${wt.sql} AND t.telemetry_version = 0
-    )
-    SELECT model, SUM(input) AS input, SUM(output) AS output, SUM(cache_read) AS cache_read, SUM(cache_create) AS cache_create
-    FROM g WHERE reported IS NULL
-      AND NOT EXISTS (SELECT 1 FROM usage_facts c WHERE c.turn_id = g.turn_id AND c.kind = 'cost' AND c.reported_cost_usd IS NOT NULL)
-    GROUP BY model
-  `).all(...wt.params, ...wt.params) as typeof measured;
+  // dollars, at the list price. For the range it is priced by model; for a surface, by the
+  // models of that surface (the rule of blendedCost, so the surfaces add up to `costUsd`).
+  const unreportedByModel = new Map<string, TokenSums>();
+  for (const [name, surface] of Object.entries(bySurface)) {
+    let usd = measured.reportedBySurface.get(name) ?? 0;
+    const models = measured.unreported.get(name) ?? new Map<string, TokenSums>();
+    for (const model of [...models.keys()].sort(ascending)) {
+      usd += listValueUsd(model, models.get(model)!) ?? 0;
+      addTokens(entry(unreportedByModel, model, newTokens), models.get(model)!);
+    }
+    surface.costUsd = usd;
+  }
   let costEstimatedUsd = 0;
-  for (const g of unreported) {
-    costEstimatedUsd += notionalValueUsd({ model: g.model, input: g.input, output: g.output, cacheRead: g.cache_read, cacheCreate: g.cache_create }) ?? 0;
-  }
-
-  const compactions = (db.prepare(`SELECT COUNT(*) AS n FROM usage_facts f JOIN usage_turns t ON t.id = f.turn_id
-    WHERE ${wt.sql} AND f.kind = 'compaction'`).get(...wt.params) as { n: number }).n;
-  const bySurface: Record<string, SurfaceTotals> = {};
-  for (const row of db.prepare(`SELECT surface, COUNT(*) AS turns,
-      COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens), 0) AS tokens
-    FROM usage_turns WHERE ${w.sql} GROUP BY surface`).all(...w.params) as { surface: string; turns: number; tokens: number }[]) {
-    bySurface[row.surface] = { turns: row.turns, tokens: row.tokens, costUsd: 0 };
-  }
-  for (const row of blendedCost(db, r, { view: 'surface', turn: 't.surface', fact: 't.surface' }, false)) {
-    if (bySurface[row.key]) bySurface[row.key].costUsd = row.value;
-  }
+  for (const model of [...unreportedByModel.keys()].sort(ascending)) costEstimatedUsd += listValueUsd(model, unreportedByModel.get(model)!) ?? 0;
 
   return {
-    turns: agg.turns,
-    threads: agg.threads,
-    inputTokens: agg.input_tokens,
-    outputTokens: agg.output_tokens,
-    cacheReadTokens: agg.cache_read_tokens,
-    cacheCreateTokens: agg.cache_create_tokens,
-    totalTokens: agg.input_tokens + agg.output_tokens + agg.cache_read_tokens + agg.cache_create_tokens,
-    unreportedTurns: agg.unreported_turns,
-    costUsd: (reportedCostUsd ?? 0) + costEstimatedUsd,
+    turns: total.turns,
+    threads,
+    inputTokens: total.input,
+    outputTokens: total.output,
+    cacheReadTokens: total.cache_read,
+    cacheCreateTokens: total.cache_create,
+    totalTokens: total.input + total.output + total.cache_read + total.cache_create,
+    unreportedTurns: total.unreported,
+    costUsd: (measured.reportedCostUsd ?? 0) + costEstimatedUsd,
     costEstimatedUsd,
     apiValueUsd,
     valueIsPartial,
-    reportedCostUsd, coverage, pricingVersion: PRICING_VERSION,
-    compactions, fastTurns: agg.fast_turns, bySurface,
+    reportedCostUsd: measured.reportedCostUsd, coverage: coverage as Summary['coverage'], pricingVersion: PRICING_VERSION,
+    compactions: measured.compactions, fastTurns: total.fast, bySurface,
   };
 }
 
@@ -351,40 +452,58 @@ export function top(db: Database.Database, r: Range & { dimension: Dimension; li
   `).all(...w.params, limit) as TopRow[];
 }
 
+/**
+ * One read of the turns (by local day) and one read of the facts. It ran `summary({})` and four
+ * more whole-table statements. The answers are the same (summary-equivalence.test.ts).
+ */
 export function records(db: Database.Database): Records {
-  const s = summary(db, {});
-  const busiest = db.prepare(`
-    SELECT date(started_at, 'localtime') AS day,
-           SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens) AS value
-    FROM usage_turns WHERE ended_at IS NOT NULL
-    GROUP BY day ORDER BY value DESC LIMIT 1
-  `).get() as { day: string; value: number } | undefined;
-
-  const topModel = top(db, { dimension: 'model', limit: 1 })[0]?.key ?? null;
-
-  const activeDays = (db.prepare(`
-    SELECT COUNT(DISTINCT date(started_at, 'localtime')) AS n
-    FROM usage_turns WHERE ended_at IS NOT NULL
-  `).get() as { n: number }).n;
-
   // A record is a turn of a THREAD that did work and came to an end by itself (a voice session of
   // 20 minutes is not the longest turn). A turn that reported no
   // usage, or that an exit, an error or a restart closed, can be a thread left open for days
   // (real data: 109.5 hours, 0 output tokens, outcome `exit`).
-  const longest = (db.prepare(`
-    SELECT COALESCE(MAX(CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END), 0) AS s
-    FROM usage_turns WHERE ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
-      AND messages > 0 AND outcome IN ('idle', 'needs_help', 'scheduled')
-      AND surface IN ${THREAD_SURFACES_SQL}
-  `).get() as { s: number }).s;
+  const days = db.prepare(`
+    SELECT date(started_at, 'localtime') AS day, COUNT(*) AS turns,
+           SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens) AS value,
+           MAX(CASE WHEN ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
+               AND messages > 0 AND outcome IN ('idle', 'needs_help', 'scheduled') AND surface IN ${THREAD_SURFACES_SQL}
+             THEN CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END END) AS longest
+    FROM usage_turns WHERE ended_at IS NOT NULL
+    GROUP BY 1 ORDER BY 1
+  `).all() as { day: string | null; turns: number; value: number; longest: number | null }[];
+
+  let totalTurns = 0;
+  let totalTokens = 0;
+  let activeDays = 0;
+  let longest: number | null = null;
+  // The busiest day. When two days have the same value, the later day: the old statement
+  // (`ORDER BY value DESC LIMIT 1`) gave that one, and the answer must not move.
+  let busiest: { day: string | null; value: number } | undefined;
+  for (const row of days) {
+    totalTurns += row.turns;
+    totalTokens += row.value;
+    if (row.day !== null) activeDays += 1;
+    if (row.longest !== null && (longest === null || row.longest > longest)) longest = row.longest;
+    if (!busiest || row.value >= busiest.value) busiest = row;
+  }
+
+  // The model with the most tokens. When two models have the same value, the last one in
+  // rising order (the same rule, for the same reason).
+  let topModel: string | null = null;
+  let topValue = 0;
+  const byModel = measure(db, {}).byModel;
+  for (const model of [...byModel.keys()].sort(ascending)) {
+    const tokens = byModel.get(model)!;
+    const value = tokens.input + tokens.output + tokens.cache_read + tokens.cache_create;
+    if (value >= topValue) { topModel = model; topValue = value; }
+  }
 
   return {
-    totalTokens: s.totalTokens,
-    totalTurns: s.turns,
+    totalTokens,
+    totalTurns,
     busiestDay: busiest?.day ?? null,
     busiestDayTokens: busiest?.value ?? 0,
     topModel,
     activeDays,
-    longestTurnSeconds: Math.round(longest),
+    longestTurnSeconds: Math.round(longest ?? 0),
   };
 }
