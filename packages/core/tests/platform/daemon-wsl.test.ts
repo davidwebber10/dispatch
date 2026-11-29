@@ -119,6 +119,34 @@ test('restart spawns with ambient env overlaid by baked install env, and PORT fr
   expect(spawnedEnvs[0]?.WSL_DISTRO_NAME).toBe('Ubuntu');
 });
 
+test('restart does not carry CODEX_HOME or CODEX_SQLITE_HOME from the shell, as the logon task does not', () => {
+  const { daemon, spawnedEnvs } = harness(
+    {
+      '/fake/.dispatch/daemon.pid': '4242',
+      '/fake/.dispatch/daemon.json': JSON.stringify(OPTS),
+      '/proc/4242/cmdline': OWN_CMDLINE,
+    },
+    { CODEX_HOME: '/mnt/c/Users/me/.codex', CODEX_SQLITE_HOME: '/mnt/c/Users/me/.codex', FOO: 'kept' },
+  );
+  daemon.restart();
+  expect(spawnedEnvs[0]).not.toHaveProperty('CODEX_HOME');
+  expect(spawnedEnvs[0]).not.toHaveProperty('CODEX_SQLITE_HOME');
+  expect(spawnedEnvs[0]?.FOO).toBe('kept');
+});
+
+test('restart keeps a CODEX_HOME recorded in daemon.json', () => {
+  const { daemon, spawnedEnvs } = harness(
+    {
+      '/fake/.dispatch/daemon.pid': '4242',
+      '/fake/.dispatch/daemon.json': JSON.stringify({ ...OPTS, env: { CODEX_HOME: '/srv/codex' } }),
+      '/proc/4242/cmdline': OWN_CMDLINE,
+    },
+    { CODEX_HOME: '/mnt/c/Users/me/.codex' },
+  );
+  daemon.restart();
+  expect(spawnedEnvs[0]?.CODEX_HOME).toBe('/srv/codex');
+});
+
 test('restart does not kill an unverified (possibly recycled) pid, but still spawns a fresh instance', () => {
   const { daemon, spawned, killed } = harness({
     '/fake/.dispatch/daemon.pid': '4242',
