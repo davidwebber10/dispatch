@@ -15,11 +15,33 @@ export interface Measurement extends Tokens {
    */
   kind?: 'usage' | 'tool' | 'cost' | 'compaction';
   toolCalls?: number;
-  /** The NAME of the tool of a `tool` measurement (an MCP tool as `mcp__server__tool`). Never its input or output. */
+  /**
+   * The NAME of the tool of a `tool` measurement (an MCP tool as `mcp__server__tool`). Never its
+   * input or output. A writer passes it through `toolNameOf`; `recordMeasurement` does it again.
+   */
   toolName?: string;
   reportedCostUsd?: number | null;
   /** Cumulative counters are checkpointed atomically with their derived facts. */
   counter?: { key: string; totals: Tokens; baselineOnly?: boolean; initialIsDelta?: boolean; final?: boolean; unit?: 'tokens' | 'usd' };
+}
+
+/**
+ * What analytics keeps as the NAME of a tool, or null: the value is stored as no name.
+ *
+ * A name starts with a letter and holds letters, digits and `_ . : -` only, 128 characters at
+ * most: `Bash`, `apply_patch`, `mcp__server__tool`. It has no space, no slash and no quote, so
+ * it cannot be a command line, a path or a sentence. Grok and OpenCode (ACP) send some tool
+ * frames with no tool name; the chat then shows the ACP `title` (structured/grok-translate.ts),
+ * and a real title is `echo dispatch-probe-ok` or `Read /Users/me/private/notes.md`. A plugin key
+ * with `read:analytics` reads the stored names (`top?dimension=tool`), so free text must never be
+ * stored as one. The fact of the call and its count stay.
+ *
+ * EVERY writer of a tool name uses this: analytics/normalize.ts, analytics/pty-claude.ts, the
+ * copy in initFactTools, and recordMeasurement itself as the last line of defence.
+ */
+const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/;
+export function toolNameOf(value: unknown): string | null {
+  return typeof value === 'string' && TOOL_NAME.test(value) ? value : null;
 }
 
 export function initTelemetrySchema(db: Database.Database): void {
@@ -137,7 +159,7 @@ export function initTrackingSchema(db: Database.Database): void {
  * a development database that ran an earlier form of the first step. That form added the column
  * `usage_facts.tool_name`. The column stays (nothing here drops it), no code writes it or reads
  * it, and the names that it holds are copied to the side table. A name that the side table
- * already has is kept.
+ * already has is kept. A value of the column that is not a name (`toolNameOf`) is not copied.
  */
 export function initFactTools(db: Database.Database): void {
   db.exec(`
@@ -151,7 +173,10 @@ export function initFactTools(db: Database.Database): void {
   if (!legacyColumn) return;
   const keep = db.prepare('INSERT INTO usage_fact_tools (fact_id, tool_name) VALUES (?, ?) ON CONFLICT(fact_id) DO NOTHING');
   const rows = db.prepare("SELECT id, tool_name AS name FROM usage_facts WHERE kind='tool' AND tool_name IS NOT NULL").all() as { id: string; name: unknown }[];
-  for (const row of rows) if (typeof row.name === 'string' && row.name) keep.run(row.id, row.name);
+  for (const row of rows) {
+    const name = toolNameOf(row.name);
+    if (name) keep.run(row.id, name);
+  }
 }
 
 /**
@@ -245,7 +270,8 @@ export function recordMeasurement(db: Database.Database, turnId: string | null, 
       m.input, m.output, m.cacheRead, m.cacheCreate, m.toolCalls ?? 0, m.reportedCostUsd ?? null);
     // The name of the tool, in the same transaction as its fact. A fact that was first seen with
     // no name gets the name that arrives later; a name that is there is never changed.
-    const toolName = kind === 'tool' && typeof m.toolName === 'string' && m.toolName ? m.toolName : null;
+    // `toolNameOf` again, for a writer that did not use it: free text is never stored as a name.
+    const toolName = kind === 'tool' ? toolNameOf(m.toolName) : null;
     if (toolName) db.prepare('INSERT INTO usage_fact_tools (fact_id, tool_name) VALUES (?, ?) ON CONFLICT(fact_id) DO NOTHING').run(factId, toolName);
     refreshTurn(db, turnId);
     return true;

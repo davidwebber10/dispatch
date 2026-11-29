@@ -1,5 +1,5 @@
 import fs from 'fs';
-import type { Measurement } from '../db/telemetry.js';
+import { toolNameOf, type Measurement } from '../db/telemetry.js';
 import { usageFromFrame, SYNTHETIC_MODEL } from './frames.js';
 
 export interface TailResult {
@@ -67,18 +67,19 @@ export function readClaudeTail(file: string, fromOffset: number): TailResult | n
       continue;
     }
     const lineId = native.message?.id ?? native.uuid ?? `byte:${offset}`;
-    // One tool fact per tool_use block, with the NAME of the tool (never its input). The event id
+    // One tool fact per tool_use block, with the NAME of the tool (never its input, and never a
+    // value that is not a name: db/telemetry.ts toolNameOf). The event id
     // is the block id, so the lines of one message (Claude writes one line per content block, each
     // with the message id and its usage) and a second read of a line never count a call twice.
     const content = Array.isArray(native?.message?.content) ? native.message.content : [];
     content.forEach((block: any, index: number) => {
       if (block?.type !== 'tool_use') return;
       out.toolCalls += 1;
+      const toolName = toolNameOf(block.name);
       out.measurements.push({ input: 0, output: 0, cacheRead: 0, cacheCreate: 0,
         model: typeof native.message?.model === 'string' && native.message.model !== SYNTHETIC_MODEL ? native.message.model : '',
         eventId: typeof block.id === 'string' && block.id ? block.id : `${lineId}:tool:${index}`,
-        source: 'pty', kind: 'tool', toolCalls: 1, coverage: 'reported',
-        ...(typeof block.name === 'string' && block.name ? { toolName: block.name } : {}) });
+        source: 'pty', kind: 'tool', toolCalls: 1, coverage: 'reported', ...(toolName ? { toolName } : {}) });
     });
     const usage = usageFromFrame(ev);
     if (!usage) continue;

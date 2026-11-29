@@ -250,7 +250,7 @@ describe('a development database where an earlier form of the tracking step adde
    * The earlier form: the step `usage-tracking-surfaces` is recorded, `usage_facts` has a 19th
    * column `tool_name` with names in it, and there is no side table.
    */
-  function developmentDatabase(): Database.Database {
+  function developmentDatabase(extra: [id: string, eventId: string, name: string][] = []): Database.Database {
     const db = new Database(':memory:');
     initSchema(db);
     db.exec('DROP TABLE usage_fact_tools');
@@ -264,6 +264,7 @@ describe('a development database where an earlier form of the tracking step adde
     insert.run('dev-2', 'toolu_2', 'tool', at, 1, 'Bash');
     insert.run('dev-3', 'toolu_3', 'tool', at, 1, null);
     insert.run('dev-4', 'msg_1', 'usage', at, 0, null);
+    for (const [id, eventId, name] of extra) insert.run(id, eventId, 'tool', at, 1, name);
     return db;
   }
 
@@ -291,6 +292,17 @@ describe('a development database where an earlier form of the tracking step adde
     expect(top(db, { dimension: 'tool' })).toEqual([
       { key: 'Bash', label: 'Bash', value: 1 }, { key: 'Edit', label: 'Edit', value: 1 }, { key: 'Read', label: 'Read', value: 1 },
     ]);
+    db.close();
+  });
+
+  it('a value of the old column that is free text, and not a name, is not copied', () => {
+    // The earlier form stored the ACP title of a Grok or OpenCode call: a command line, or a sentence with a path.
+    const db = developmentDatabase([['dev-5', 'toolu_5', 'cat /Users/me/secret/.env'], ['dev-6', 'toolu_6', 'Read /Users/me/private/notes.md'], ['dev-7', 'toolu_7', 'run_terminal_command']]);
+    initSchema(db);
+    expect(db.prepare('SELECT fact_id, tool_name FROM usage_fact_tools ORDER BY fact_id').all())
+      .toEqual([{ fact_id: 'dev-1', tool_name: 'Read' }, { fact_id: 'dev-2', tool_name: 'Bash' }, { fact_id: 'dev-7', tool_name: 'run_terminal_command' }]);
+    closeTurn(db, 'turn', '2026-11-28T10:00:05.000Z', 'idle');
+    expect(JSON.stringify(top(db, { dimension: 'tool' }))).not.toMatch(/Users|secret|private/);
     db.close();
   });
 

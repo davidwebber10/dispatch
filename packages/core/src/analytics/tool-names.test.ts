@@ -7,6 +7,8 @@ import * as terminalsDb from '../db/terminals.js';
 import * as sessionsDb from '../db/sessions.js';
 import { attachUsageRecorder } from './recorder.js';
 import { measurementsFromFrame } from './normalize.js';
+import { recordMeasurement, toolNameOf } from '../db/telemetry.js';
+import { openTurn } from '../db/usage.js';
 import { CodexTranslator } from '../structured/codex-translate.js';
 import { GrokTranslator } from '../structured/grok-translate.js';
 import { AgyTranslator } from '../structured/agy-translate.js';
@@ -16,6 +18,33 @@ import * as ocFx from '../structured/opencode-frames.fixture.js';
 
 /** Only the `event` payloads of a translator's actions. */
 const events = (actions: { kind: string }[]): any[] => actions.filter((a) => a.kind === 'event').map((a) => (a as any).event);
+
+/*
+ * A tool name is a NAME, never free text. Grok and OpenCode (ACP) have no tool name on some
+ * frames, and the translator then shows the ACP `title` in the chat: a real fixture shows that the
+ * title can be the command line, or a sentence with a path. A plugin key with `read:analytics`
+ * reads the names (`top?dimension=tool`), so analytics stores a name only when it has the form of
+ * a name. A call with no stored name is still a fact, and it is still counted.
+ */
+const LEAKS = ['cat /Users/me/secret/.env', 'Read /Users/me/private/notes.md'];
+const NAME_128 = `a${'b'.repeat(127)}`;
+
+describe('toolNameOf: what analytics keeps as the name of a tool', () => {
+  it('keeps a name', () => {
+    for (const name of ['Bash', 'Read', 'apply_patch', 'run_terminal_command', 'mcp__dispatch__report_status',
+      'mcp__plugin_playwright_playwright__browser_click', 'Shell', 'bash', 'functions.exec', 'web-search', 'ns:tool', 'A', NAME_128]) {
+      expect(toolNameOf(name), name).toBe(name);
+    }
+    expect(NAME_128).toHaveLength(128);
+  });
+  it('drops free text, a path, a name that is too long, an empty name and a value that is not text', () => {
+    for (const value of [...LEAKS, `${NAME_128}c`, 'Read file', 'a/b', 'a\\b', 'Bash\n', '\nBash', 'Ba\nsh', ' Bash', 'Bash ', '"Bash"', "it's", '', '_private', '9lives', '-x',
+      'echo dispatch-probe-ok', 'naïve', 42, null, undefined, {}, ['Bash'], true]) {
+      expect(toolNameOf(value), JSON.stringify(value)).toBeNull();
+    }
+    expect(`${NAME_128}c`).toHaveLength(129);
+  });
+});
 
 describe('measurementsFromFrame: the name of a tool call', () => {
   const frame = (content: unknown[]) => ({ type: 'assistant', message: { id: 'msg_1', model: 'claude-opus-5', content } });
@@ -32,6 +61,14 @@ describe('measurementsFromFrame: the name of a tool call', () => {
   it('an MCP tool name is kept as it is', () => {
     const out = measurementsFromFrame(frame([{ type: 'tool_use', id: 'toolu_3', name: 'mcp__dispatch__report_status', input: {} }]));
     expect(out[0].toolName).toBe('mcp__dispatch__report_status');
+  });
+  it('a block whose name is free text gives a tool fact with no name: the call is still counted', () => {
+    const out = measurementsFromFrame(frame([
+      { type: 'tool_use', id: 'toolu_6', name: LEAKS[0], input: {} }, { type: 'tool_use', id: 'toolu_7', name: LEAKS[1], input: {} },
+      { type: 'tool_use', id: 'toolu_8', name: 'Read', input: {} },
+    ]));
+    expect(out.map((m) => [m.kind, m.eventId, m.toolCalls, m.toolName])).toEqual([['tool', 'toolu_6', 1, undefined], ['tool', 'toolu_7', 1, undefined], ['tool', 'toolu_8', 1, 'Read']]);
+    expect(JSON.stringify(out)).not.toMatch(/Users|secret|private/);
   });
   it('a block with no text name gives a tool fact with no name', () => {
     const out = measurementsFromFrame(frame([{ type: 'tool_use', id: 'toolu_4' }, { type: 'tool_use', id: 'toolu_5', name: { not: 'text' } }]));
@@ -98,6 +135,51 @@ describe('tool names reach the ledger through the recorder', () => {
     const r = book('opencode', frames);
     expect(r.facts).toEqual([{ event_id: 'call_9cb2dac0', tool_name: 'bash', tool_calls: 1 }]);
     expect(r.all).not.toContain('dispatch-probe-ok');
+  });
+
+  it('OpenCode: a tool_call_update that arrives without its tool_call has only a title, and no name is stored', () => {
+    // The repo fixture: the title of the update is the command line (`echo dispatch-probe-ok`).
+    const t = new GrokTranslator('opencode');
+    const frames = events(t.translate(ocFx.toolCallInProgress as any));
+    // The chat still shows the title: the frame of the translator is not changed.
+    expect(frames).toHaveLength(1);
+    expect(frames[0].message.content[0]).toMatchObject({ type: 'tool_use', id: 'call_9cb2dac0', name: 'echo dispatch-probe-ok' });
+    const r = book('opencode', frames);
+    expect(r.facts).toEqual([{ event_id: 'call_9cb2dac0', tool_name: null, tool_calls: 1 }]);
+    expect(r.turn.tool_calls).toBe(1);
+    expect(r.all).not.toContain('dispatch-probe-ok');
+    expect(r.all).not.toContain('echo');
+  });
+
+  it('Grok: a tool_call with no x.ai/tool meta has only a title, and a title that is a command or a sentence with a path stores no name', () => {
+    LEAKS.forEach((title, i) => {
+      const update = { ...(grokFx.toolCall as any).params.update, toolCallId: `call-leak-${i}`, title, rawInput: {} };
+      delete update._meta;
+      const t = new GrokTranslator();
+      const frames = events(t.translate({ ...(grokFx.toolCall as any), params: { ...(grokFx.toolCall as any).params, update } }));
+      expect(frames[0].message.content[0]).toMatchObject({ type: 'tool_use', name: title }); // the chat is not changed
+      const r = book('grok', frames);
+      expect(r.facts, title).toEqual([{ event_id: `call-leak-${i}`, tool_name: null, tool_calls: 1 }]);
+      expect(r.turn.tool_calls, title).toBe(1);
+      expect(r.all, title).not.toMatch(/Users|secret|private|notes/);
+    });
+  });
+
+  it('recordMeasurement is the last line of defence: a writer that passes free text stores no name, and the call is counted', () => {
+    const at = '2026-11-28T10:00:00.000Z';
+    openTurn(d, { id: 'turn', terminalId: 't', projectId: projectId, provider: 'grok', model: '', role: '', startedAt: at, transport: 'structured' });
+    const context = { terminalId: 't', provider: 'grok', sessionId: 's', now: at };
+    const tool = (eventId: string, toolName: unknown) => recordMeasurement(d, 'turn', context,
+      { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, model: '', source: 'structured', eventId, kind: 'tool', toolCalls: 1, toolName: toolName as string });
+    [...LEAKS, `${NAME_128}c`, 'Read file', 'a/b', 'Bash\n', '', 42].forEach((value, i) => expect(tool(`bad-${i}`, value), JSON.stringify(value)).toBe(true));
+    ['Bash', 'mcp__dispatch__report_status', NAME_128].forEach((value, i) => tool(`good-${i}`, value));
+    expect(d.prepare(`SELECT f.event_id, n.tool_name FROM usage_fact_tools n JOIN usage_facts f ON f.id = n.fact_id ORDER BY f.event_id`).all())
+      .toEqual([{ event_id: 'good-0', tool_name: 'Bash' }, { event_id: 'good-1', tool_name: 'mcp__dispatch__report_status' }, { event_id: 'good-2', tool_name: NAME_128 }]);
+    expect(d.prepare("SELECT COUNT(*) AS facts, SUM(tool_calls) AS calls FROM usage_facts WHERE kind='tool'").get()).toEqual({ facts: 11, calls: 11 });
+    expect(d.prepare("SELECT tool_calls FROM usage_turns WHERE id='turn'").get()).toEqual({ tool_calls: 11 });
+    // A free-text name that arrives later for a call that has no name is not added.
+    tool('bad-0', LEAKS[1]);
+    expect((d.prepare('SELECT COUNT(*) AS n FROM usage_fact_tools').get() as { n: number }).n).toBe(3);
   });
 
   it('Antigravity: the tool name of a tool step arrives', () => {

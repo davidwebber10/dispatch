@@ -100,6 +100,21 @@ describe('readClaudeTail', () => {
     compactMetadata: { trigger: 'auto', preTokens: 230627, postTokens: 18715, durationMs: 57804 }, ...extra,
   });
 
+  it('a tool_use block whose name is free text gives a tool measurement with no name: the call is still counted', () => {
+    const content = [
+      { type: 'tool_use', id: 'tu1', name: 'cat /Users/me/secret/.env', input: {} },
+      { type: 'tool_use', id: 'tu2', name: 'Read /Users/me/private/notes.md', input: {} },
+      { type: 'tool_use', id: 'tu3', name: `a${'b'.repeat(128)}`, input: {} },
+      { type: 'tool_use', id: 'tu4', name: 'mcp__dispatch__report_status', input: {} },
+    ];
+    fs.writeFileSync(file, JSON.stringify({ type: 'assistant', message: { id: 'm1', model: 'claude-opus-5', content, usage: { input_tokens: 1, output_tokens: 1 } } }) + '\n');
+    const tail = readClaudeTail(file, 0)!;
+    expect(tail.toolCalls).toBe(4);
+    expect(tail.measurements.filter((m) => m.kind === 'tool').map((m) => [m.eventId, m.toolCalls, m.toolName]))
+      .toEqual([['tu1', 1, undefined], ['tu2', 1, undefined], ['tu3', 1, undefined], ['tu4', 1, 'mcp__dispatch__report_status']]);
+    expect(JSON.stringify(tail.measurements)).not.toMatch(/Users|secret|private/);
+  });
+
   it('gives one compaction measurement for a compact_boundary line: no tokens, the uuid as its id, nothing of its text', () => {
     fs.writeFileSync(file, compactLine('7d1c9a52-0000-4000-8000-00000000c0de') + '\n');
     const r = readClaudeTail(file, 0)!;

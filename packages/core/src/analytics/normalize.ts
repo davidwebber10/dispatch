@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Measurement, Tokens } from '../db/telemetry.js';
+import { toolNameOf, type Measurement, type Tokens } from '../db/telemetry.js';
 import { usageFromFrame } from './frames.js';
 
 const zero: Tokens = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
@@ -21,10 +21,12 @@ export function measurementsFromFrame(frame: unknown): Measurement[] {
   });
   for (const block of Array.isArray(f.message?.content) ? f.message.content : []) {
     if (block?.type !== 'tool_use') continue;
-    // The NAME of the tool only (an MCP tool as `mcp__server__tool`): never its input.
+    // The NAME of the tool only (an MCP tool as `mcp__server__tool`): never its input. A Grok or
+    // OpenCode block can hold the ACP title in `name` (a command line, a sentence with a path):
+    // `toolNameOf` keeps a name and drops free text. The call is counted in both cases.
+    const toolName = toolNameOf(block.name);
     out.push({ ...zero, model: f.message?.model ?? '', source: 'structured', sessionId,
-      eventId: block.id ?? eventId, kind: 'tool', toolCalls: 1,
-      ...(typeof block.name === 'string' && block.name ? { toolName: block.name } : {}) });
+      eventId: block.id ?? eventId, kind: 'tool', toolCalls: 1, ...(toolName ? { toolName } : {}) });
   }
   return out;
 }
