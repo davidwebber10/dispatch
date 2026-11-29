@@ -93,6 +93,8 @@ const CALENDAR_WEEKS = 26;
 const MAX_INSIGHTS = 4;
 const THRESHOLD = { waits: 20, askedTurns: 20, askedChange: 0.02, runSeconds: 20 * 60, costUsd: 1, costShare: 0.25, busyTurns: 50, toolCalls: 50 };
 const TIER = { attention: 4, work: 2, fact: 0 };
+/** The codes of the two outcomes that a figure reads: a turn that asked the owner, and a turn that came to its end. */
+const OUTCOME = { asked: 1, idle: 2 };
 /** The working day of the `busyHour` insight: 08:00 to 18:00, the end not included. */
 const WORKDAY = { start: 8, end: 18 };
 
@@ -171,33 +173,36 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
   const allStarts: number[] = [];
   const allEnds: number[] = [];
   const turnsByDay = new Map<number, number>();
-  const threads = new Map<string, { turns: number; first: number; last: number; list: { start: number; endedAt: string | null; asks: boolean }[] }>();
+  const threads = new Map<string, { turns: number; first: number; last: number; list: { start: number; askedUntil: string | null; asks: boolean }[] }>();
   const all = { work: 0, tools: 0, mostTools: 0, longest: 0 };
   let sameSet = true; // each thread turn of all time is also a turn of the range: one peak serves the two figures
 
   /*
    * The ONE read of the turns: each turn of each surface, closed or open. `is_thread` states the
    * thread surfaces here, and the loop below states which figure takes which surface.
+   * A text column costs more than a number for each row, so the outcome is a code, and the end
+   * instant comes only for a turn that asked (the one use of it is the start of a wait).
    */
-  const rows = db.prepare(`SELECT terminal_id, project_id, provider, started_at, ended_at, outcome, tool_calls,
+  const rows = db.prepare(`SELECT terminal_id, project_id, provider, started_at, ended_at IS NOT NULL AS closed,
+      CASE outcome WHEN 'needs_help' THEN ${OUTCOME.asked} WHEN 'idle' THEN ${OUTCOME.idle} ELSE 0 END AS outcome,
+      CASE WHEN outcome = 'needs_help' THEN ended_at END AS asked_until, tool_calls,
       surface IN ${THREAD_SURFACES_SQL} AS is_thread,
       ${TURN_SECONDS_SQL} AS seconds, ${WORK_SECONDS_SQL} AS work, ${RECORD_TURN_SECONDS_SQL} AS record
     FROM usage_turns`).raw().all() as
-    [string, string, string, string, string | null, string | null, number, number, number | null, number | null, number | null][];
+    [string, string, string, string, number, number, string | null, number, number, number | null, number | null, number | null][];
 
   const clock = new Date(0);
-  for (const [terminalId, projectId, provider, startedAt, endedAt, outcome, tools, isThread, seconds, workSeconds, record] of rows) {
-    const closed = endedAt !== null;
+  for (const [terminalId, projectId, provider, startedAt, closed, outcome, askedUntil, tools, isThread, seconds, workSeconds, record] of rows) {
     // The ledger writes each instant as an ISO string in UTC.
     const start = Date.parse(startedAt);
     const passes = (!query.projectId || projectId === query.projectId) && (!query.provider || provider === query.provider);
-    const inRange = closed && passes && (from === null || startedAt >= from) && startedAt < to;
+    const inRange = closed === 1 && passes && (from === null || startedAt >= from) && startedAt < to;
 
     // The turns of each thread in the order of time, for the waits. An open turn is the answer to a question.
     let thread = isThread ? threads.get(terminalId) : undefined;
     if (isThread && Number.isFinite(start)) {
       if (!thread) { thread = { turns: 0, first: Infinity, last: -Infinity, list: [] }; threads.set(terminalId, thread); }
-      thread.list.push({ start, endedAt, asks: inRange && outcome === 'needs_help' });
+      thread.list.push({ start, askedUntil, asks: Boolean(inRange) && outcome === OUTCOME.asked && askedUntil !== null });
     }
     if (!closed || !Number.isFinite(start)) continue;
 
@@ -235,7 +240,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
     period.tools += tools;
     period.work += work;
     period.threads.add(terminalId);
-    if (outcome === 'needs_help') period.asked += 1;
+    if (outcome === OUTCOME.asked) period.asked += 1;
     if (period !== range) continue;
 
     projects.add(projectId);
@@ -245,7 +250,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
     rangeEnds.push(end);
     // The longest run: a length of exactly 6 hours is in (the length is a float: compare whole milliseconds).
     const ms = seconds === null ? -1 : Math.round(seconds * 1000);
-    if (outcome === 'idle' && tools >= 1 && ms >= 0 && ms <= WORK_CAP_SECONDS * 1000
+    if (outcome === OUTCOME.idle && tools >= 1 && ms >= 0 && ms <= WORK_CAP_SECONDS * 1000
       && (!run || ms > run.ms || (ms === run.ms && startedAt < run.startedAt))) run = { ms, tools, terminalId, provider, startedAt };
   }
 
@@ -261,7 +266,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
     const list = thread.list.sort((a, b) => a.start - b.start);
     for (let i = 0; i + 1 < list.length; i++) {
       if (!list[i].asks) continue;
-      const wait = Math.max(0, (list[i + 1].start - Date.parse(list[i].endedAt!)) / 1000);
+      const wait = Math.max(0, (list[i + 1].start - Date.parse(list[i].askedUntil!)) / 1000);
       if (!(wait <= WAIT_LIMIT_SECONDS)) continue;
       waits.push(wait);
       waitsByThread.set(terminalId, (waitsByThread.get(terminalId) ?? 0) + 1);
