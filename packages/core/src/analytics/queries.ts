@@ -412,13 +412,15 @@ export function top(db: Database.Database, r: Range & { dimension: Dimension; li
   }
 
   if (r.dimension === 'tool') {
-    // The number of tool facts by tool NAME. A fact with no name (a turn from before the names) is left out.
+    // The number of tool facts by tool NAME. The name is in the side table `usage_fact_tools`
+    // (db/telemetry.ts initFactTools). A fact with no name (a turn from before the names) has no
+    // row there and is left out.
     const w = where(r, 't');
     return db.prepare(`
-      SELECT f.tool_name AS key, f.tool_name AS label, COUNT(*) AS value
-      FROM usage_facts f JOIN usage_turns t ON t.id = f.turn_id
-      WHERE ${w.sql} AND f.kind = 'tool' AND f.tool_name IS NOT NULL
-      GROUP BY f.tool_name ORDER BY value DESC, key LIMIT ?
+      SELECT n.tool_name AS key, n.tool_name AS label, COUNT(*) AS value
+      FROM usage_fact_tools n JOIN usage_facts f ON f.id = n.fact_id JOIN usage_turns t ON t.id = f.turn_id
+      WHERE ${w.sql} AND f.kind = 'tool'
+      GROUP BY n.tool_name ORDER BY value DESC, key LIMIT ?
     `).all(...w.params, limit) as TopRow[];
   }
 

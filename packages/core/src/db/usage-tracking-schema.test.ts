@@ -9,7 +9,7 @@ const columns = (db: Database.Database, table: string) =>
   (db.pragma(`table_info(${table})`) as { name: string; dflt_value: string | null; notnull: number }[]);
 const names = (db: Database.Database, table: string) => columns(db, table).map((c) => c.name);
 
-/** The ledger tables as they were before the tracking step: no surface, effort, account_id, fast, tool_name. */
+/** The ledger tables as they were before the tracking step: no surface, effort, account_id, fast, and no side table for tool names. */
 const OLD_LEDGER = `
   CREATE TABLE usage_turns (
     id TEXT PRIMARY KEY, terminal_id TEXT NOT NULL, project_id TEXT NOT NULL, provider TEXT NOT NULL,
@@ -48,7 +48,9 @@ describe('usage tracking schema step', () => {
     const db = new Database(':memory:');
     initSchema(db);
     expect(names(db, 'usage_turns')).toEqual(expect.arrayContaining(['surface', 'effort', 'account_id', 'fast']));
-    expect(names(db, 'usage_facts')).toContain('tool_name');
+    // The name of a tool is in the side table: the step adds no column to usage_facts (usage-fact-tools.test.ts).
+    expect(names(db, 'usage_facts')).not.toContain('tool_name');
+    expect(names(db, 'usage_fact_tools')).toEqual(['fact_id', 'tool_name']);
     const index = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='usage_turns' AND sql LIKE '%(surface, started_at)%'").get();
     expect(index).toBeTruthy();
     expect(db.prepare('SELECT 1 FROM schema_migrations WHERE id = ?').get(STEP)).toBeTruthy();
@@ -67,7 +69,8 @@ describe('usage tracking schema step', () => {
     expect(() => initSchema(db)).not.toThrow();
     expect(() => initSchema(db)).not.toThrow();
     expect(names(db, 'usage_turns')).toEqual(before);
-    expect(names(db, 'usage_facts').filter((n) => n === 'tool_name')).toHaveLength(1);
+    expect(names(db, 'usage_facts')).toHaveLength(18);
+    expect(names(db, 'usage_fact_tools')).toEqual(['fact_id', 'tool_name']);
     expect((db.prepare('SELECT COUNT(*) n FROM usage_facts').get() as any).n).toBe(1);
     expect((db.prepare('SELECT COUNT(*) n FROM usage_measurements').get() as any).n).toBe(1);
     db.close();
@@ -85,7 +88,9 @@ describe('usage tracking schema step', () => {
     expect(byName.fast).toMatchObject({ dflt_value: null, notnull: 0 });
     expect(db.prepare("SELECT surface, effort, account_id, fast, input_tokens FROM usage_turns WHERE id='old-turn'").get())
       .toEqual({ surface: 'thread', effort: '', account_id: '', fast: null, input_tokens: 10 });
-    expect(db.prepare("SELECT tool_name, input_tokens FROM usage_facts WHERE id='old-fact'").get()).toEqual({ tool_name: null, input_tokens: 10 });
+    // The old fact is as it was: the same 18 columns, and no name in the side table.
+    expect(names(db, 'usage_facts')).toHaveLength(18);
+    expect(db.prepare("SELECT f.input_tokens, n.tool_name FROM usage_facts f LEFT JOIN usage_fact_tools n ON n.fact_id = f.id WHERE f.id='old-fact'").get()).toEqual({ input_tokens: 10, tool_name: null });
     // The view still reads the old row, and it names the surface of the turn.
     expect(db.prepare("SELECT surface, input_tokens FROM usage_measurements WHERE turn_id='old-turn'").get()).toEqual({ surface: 'thread', input_tokens: 10 });
     db.close();

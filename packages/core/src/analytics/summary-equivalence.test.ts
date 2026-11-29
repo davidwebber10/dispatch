@@ -245,21 +245,27 @@ function buildLedger(seed: number, options: LedgerOptions): Database.Database {
      @version, @coverage, @transport, 'sess', @duration_ms, @surface, @fast)`);
   const insertFact = db.prepare(`INSERT INTO usage_facts
     (id, turn_id, terminal_id, provider, external_session_id, event_id, kind, model, source, parser_version, coverage, observed_at,
-     input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, tool_calls, reported_cost_usd, tool_name)
+     input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, tool_calls, reported_cost_usd)
     VALUES (@id, @turn_id, @terminal_id, @provider, 'sess', @id, @kind, @model, 'structured', 1, @coverage, @observed_at,
-     @input, @output, @cache_read, @cache_create, @tool_calls, @reported, @tool_name)`);
+     @input, @output, @cache_read, @cache_create, @tool_calls, @reported)`);
+  // The name of a tool is in the side table (db/telemetry.ts initFactTools).
+  const insertToolName = db.prepare('INSERT INTO usage_fact_tools (fact_id, tool_name) VALUES (?, ?)');
 
   let factSeq = 0;
   const openThreads = new Set<string>();
   const fact = (turn: { id: string; terminal_id: string; provider: string; started_at: string }, f: {
     kind: string; model?: string; input?: number; output?: number; cache_read?: number; cache_create?: number;
     reported?: number | null; coverage?: string; tool_name?: string | null;
-  }) => insertFact.run({
-    id: `f${seed}-${factSeq++}`, turn_id: turn.id, terminal_id: turn.terminal_id, provider: turn.provider,
-    kind: f.kind, model: f.model ?? '', coverage: f.coverage ?? 'reported', observed_at: turn.started_at,
-    input: f.input ?? 0, output: f.output ?? 0, cache_read: f.cache_read ?? 0, cache_create: f.cache_create ?? 0,
-    tool_calls: f.kind === 'tool' ? 1 : 0, reported: f.reported ?? null, tool_name: f.tool_name ?? null,
-  });
+  }) => {
+    const id = `f${seed}-${factSeq++}`;
+    insertFact.run({
+      id, turn_id: turn.id, terminal_id: turn.terminal_id, provider: turn.provider,
+      kind: f.kind, model: f.model ?? '', coverage: f.coverage ?? 'reported', observed_at: turn.started_at,
+      input: f.input ?? 0, output: f.output ?? 0, cache_read: f.cache_read ?? 0, cache_create: f.cache_create ?? 0,
+      tool_calls: f.kind === 'tool' ? 1 : 0, reported: f.reported ?? null,
+    });
+    if (f.tool_name) insertToolName.run(id, f.tool_name);
+  };
 
   db.transaction(() => {
     for (let i = 0; i < options.turns; i++) {

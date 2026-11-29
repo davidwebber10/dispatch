@@ -113,9 +113,11 @@ const insertTurn = db.prepare(`INSERT INTO usage_turns
    @version, @coverage, @transport, @session, @duration_ms, @surface, @fast)`);
 const insertFact = db.prepare(`INSERT INTO usage_facts
   (id, turn_id, terminal_id, provider, external_session_id, event_id, kind, model, source, parser_version, coverage, observed_at,
-   input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, tool_calls, reported_cost_usd, tool_name)
+   input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, tool_calls, reported_cost_usd)
   VALUES (@id, @turn_id, @terminal_id, @provider, @session, @event_id, @kind, @model, 'structured', 1, @coverage, @observed_at,
-   @input, @output, @cache_read, @cache_create, @tool_calls, @reported, @tool_name)`);
+   @input, @output, @cache_read, @cache_create, @tool_calls, @reported)`);
+// The name of a tool is in the side table (db/telemetry.ts initFactTools).
+const insertToolName = db.prepare('INSERT INTO usage_fact_tools (fact_id, tool_name) VALUES (?, ?)');
 const sum = (list, f) => list.reduce((n, x) => n + f(x), 0);
 db.transaction(() => {
   for (const t of turns) {
@@ -137,10 +139,12 @@ db.transaction(() => {
       version: 1, transport: pick(['structured', 'structured', 'pty', 'runner']),
       coverage: !usage.length ? pick(['missing', 'missing', 'unsupported']) : usage.some((f) => f.coverage === 'partial') ? 'partial' : 'reported' });
     for (const f of t.facts) {
-      insertFact.run({ id: uuid(), turn_id: t.id, terminal_id: t.terminal_id, provider: t.provider, session: t.session, event_id: `msg_${uuid()}`,
+      const id = uuid();
+      insertFact.run({ id, turn_id: t.id, terminal_id: t.terminal_id, provider: t.provider, session: t.session, event_id: `msg_${uuid()}`,
         kind: f.kind, model: f.model, coverage: f.coverage ?? 'reported', observed_at: t.started_at,
         input: f.input ?? 0, output: f.output ?? 0, cache_read: f.cache_read ?? 0, cache_create: f.cache_create ?? 0,
-        tool_calls: f.kind === 'tool' ? 1 : 0, reported: f.reported ?? null, tool_name: f.tool_name ?? null });
+        tool_calls: f.kind === 'tool' ? 1 : 0, reported: f.reported ?? null });
+      if (f.tool_name) insertToolName.run(id, f.tool_name);
     }
   }
 })();

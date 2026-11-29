@@ -85,9 +85,10 @@ export function initTelemetrySchema(db: Database.Database): void {
  *    before this step), `scheduled`, `chat`, `voice`, `assist`.
  *  - `usage_turns.effort`, `account_id`: '' when not known or not pinned.
  *  - `usage_turns.fast`: NULL = not known, 0 = standard speed, 1 = fast mode.
- *  - `usage_facts.tool_name`: the NAME of the tool of a `tool` fact. NULL for any other fact.
+ *  - `usage_fact_tools` (initFactTools): the NAME of the tool of a `tool` fact, in a side table.
+ * The step adds NO column to `usage_facts`: see initFactTools.
  * The measurement view is made again so that it names the surface of the turn. It still
- * selects only `usage` and `cost` facts.
+ * selects only `usage` and `cost` facts, and it keeps each column that it had, by name.
  */
 export function initTrackingSchema(db: Database.Database): void {
   const add = (table: string, definitions: Record<string, string>) => {
@@ -100,7 +101,7 @@ export function initTrackingSchema(db: Database.Database): void {
     account_id: "TEXT NOT NULL DEFAULT ''",
     fast: 'INTEGER',
   });
-  add('usage_facts', { tool_name: 'TEXT' });
+  initFactTools(db);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_usage_turns_surface ON usage_turns(surface, started_at);
     DROP VIEW IF EXISTS usage_measurements;
@@ -118,6 +119,39 @@ export function initTrackingSchema(db: Database.Database): void {
         CASE WHEN messages > 0 THEN 'partial' ELSE 'missing' END, 'legacy', surface
       FROM usage_turns WHERE telemetry_version = 0;
   `);
+}
+
+/**
+ * The NAME of the tool of a `tool` fact: one row for each tool fact that has a name.
+ *
+ * It is a side table, and NOT a column of `usage_facts`, for a move back to an older release.
+ * Releases 4.15.0 and 4.16.0 write a fact with a positional statement of 18 values
+ * (`INSERT INTO usage_facts VALUES (?, ...)`). With a 19th column that statement fails on a
+ * database that this code migrated: a Pretty thread then loses all its usage, and a terminal
+ * Claude thread stays "working", because the failed insert rolls back its turn end. An older
+ * release does not know this table, and its statements work as before. The row of a fact goes
+ * with the fact (ON DELETE CASCADE), also when an older release deletes the fact.
+ *
+ * Guarded: safe on a fresh database, on an old one, and on one that already has the table.
+ * It runs in the step `usage-tracking-surfaces`, and again in the step `usage-fact-tools` for
+ * a development database that ran an earlier form of the first step. That form added the column
+ * `usage_facts.tool_name`. The column stays (nothing here drops it), no code writes it or reads
+ * it, and the names that it holds are copied to the side table. A name that the side table
+ * already has is kept.
+ */
+export function initFactTools(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS usage_fact_tools (
+      fact_id TEXT PRIMARY KEY REFERENCES usage_facts(id) ON DELETE CASCADE,
+      tool_name TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS usage_fact_tools_name ON usage_fact_tools(tool_name);
+  `);
+  const legacyColumn = (db.pragma('table_info(usage_facts)') as { name: string }[]).some((c) => c.name === 'tool_name');
+  if (!legacyColumn) return;
+  const keep = db.prepare('INSERT INTO usage_fact_tools (fact_id, tool_name) VALUES (?, ?) ON CONFLICT(fact_id) DO NOTHING');
+  const rows = db.prepare("SELECT id, tool_name AS name FROM usage_facts WHERE kind='tool' AND tool_name IS NOT NULL").all() as { id: string; name: unknown }[];
+  for (const row of rows) if (typeof row.name === 'string' && row.name) keep.run(row.id, row.name);
 }
 
 /**
@@ -196,19 +230,23 @@ export function recordMeasurement(db: Database.Database, turnId: string | null, 
       .get(context.terminalId, context.provider, session, eventId, kind) as { id: string; turn_id: string } | undefined;
     // A replay from a previous turn belongs to that turn, never to the current one.
     if (prior && prior.turn_id !== turnId) return false;
+    // The columns are named: the statement writes the 18 columns of the fact and no other one.
+    const factId = prior?.id ?? randomUUID();
     db.prepare(`INSERT INTO usage_facts (id, turn_id, terminal_id, provider, external_session_id, event_id, kind, model,
         source, parser_version, coverage, observed_at, input_tokens, output_tokens, cache_read_tokens, cache_create_tokens,
-        tool_calls, reported_cost_usd, tool_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        tool_calls, reported_cost_usd)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(terminal_id, provider, external_session_id, event_id, kind) DO UPDATE SET
         input_tokens=MAX(input_tokens,excluded.input_tokens), output_tokens=MAX(output_tokens,excluded.output_tokens),
         cache_read_tokens=MAX(cache_read_tokens,excluded.cache_read_tokens), cache_create_tokens=MAX(cache_create_tokens,excluded.cache_create_tokens),
-        tool_calls=MAX(tool_calls,excluded.tool_calls), reported_cost_usd=COALESCE(excluded.reported_cost_usd,reported_cost_usd),
-        tool_name=COALESCE(excluded.tool_name,tool_name)
-    `).run(prior?.id ?? randomUUID(), turnId, context.terminalId, context.provider, session, eventId, kind, m.model,
+        tool_calls=MAX(tool_calls,excluded.tool_calls), reported_cost_usd=COALESCE(excluded.reported_cost_usd,reported_cost_usd)
+    `).run(factId, turnId, context.terminalId, context.provider, session, eventId, kind, m.model,
       m.source, m.coverage ?? (m.eventId ? 'reported' : 'partial'), context.now,
-      m.input, m.output, m.cacheRead, m.cacheCreate, m.toolCalls ?? 0, m.reportedCostUsd ?? null,
-      kind === 'tool' && typeof m.toolName === 'string' && m.toolName ? m.toolName : null);
+      m.input, m.output, m.cacheRead, m.cacheCreate, m.toolCalls ?? 0, m.reportedCostUsd ?? null);
+    // The name of the tool, in the same transaction as its fact. A fact that was first seen with
+    // no name gets the name that arrives later; a name that is there is never changed.
+    const toolName = kind === 'tool' && typeof m.toolName === 'string' && m.toolName ? m.toolName : null;
+    if (toolName) db.prepare('INSERT INTO usage_fact_tools (fact_id, tool_name) VALUES (?, ?) ON CONFLICT(fact_id) DO NOTHING').run(factId, toolName);
     refreshTurn(db, turnId);
     return true;
   })();

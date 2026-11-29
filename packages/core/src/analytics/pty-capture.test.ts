@@ -294,7 +294,7 @@ describe('PTY capture of subagent transcripts', () => {
 
   it('a terminal turn has one named tool fact for each call, the usage facts hold no tool count, and a replay adds nothing', () => {
     start(); fs.appendFileSync(fixture.file, transcript() + transcript()); end();
-    const tools = db.prepare("SELECT event_id, tool_name, tool_calls, input_tokens + output_tokens AS tokens FROM usage_facts WHERE kind='tool' ORDER BY event_id").all();
+    const tools = db.prepare("SELECT f.event_id, n.tool_name, f.tool_calls, f.input_tokens + f.output_tokens AS tokens FROM usage_facts f LEFT JOIN usage_fact_tools n ON n.fact_id = f.id WHERE f.kind='tool' ORDER BY f.event_id").all();
     expect(tools).toEqual([
       { event_id: 'tu1', tool_name: 'Read', tool_calls: 1, tokens: 0 },
       { event_id: 'tu2', tool_name: 'Bash', tool_calls: 1, tokens: 0 },
@@ -316,7 +316,7 @@ describe('PTY capture of subagent transcripts', () => {
     fs.appendFileSync(fixture.file, toolLine('m2', [['tu2', 'Edit']]));
     runDeferred(); runDeferred();
     expect(rows()[0]).toMatchObject({ tool_calls: 2, messages: 2 });
-    expect(db.prepare("SELECT tool_name FROM usage_facts WHERE kind='tool' ORDER BY event_id").all()).toEqual([{ tool_name: 'Read' }, { tool_name: 'Edit' }]);
+    expect(db.prepare("SELECT n.tool_name FROM usage_facts f LEFT JOIN usage_fact_tools n ON n.fact_id = f.id WHERE f.kind='tool' ORDER BY f.event_id").all()).toEqual([{ tool_name: 'Read' }, { tool_name: 'Edit' }]);
   });
 });
 

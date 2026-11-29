@@ -23,7 +23,7 @@ describe('Antigravity turns in the usage ledger', () => {
   let d: Database.Database;
   let mgr: EventEmitter;
   const turns = () => d.prepare('SELECT provider, model, input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, messages, tool_calls, coverage, outcome, surface FROM usage_turns ORDER BY started_at, rowid').all() as any[];
-  const facts = () => d.prepare("SELECT kind, model, input_tokens, output_tokens, cache_read_tokens, coverage, tool_name FROM usage_facts ORDER BY rowid").all() as any[];
+  const facts = () => d.prepare("SELECT f.kind, f.model, f.input_tokens, f.output_tokens, f.cache_read_tokens, f.coverage, n.tool_name FROM usage_facts f LEFT JOIN usage_fact_tools n ON n.fact_id = f.id ORDER BY f.rowid").all() as any[];
   /** Send the actions of the translator the way the Antigravity manager does: a session id, then each frame. */
   const send = (actions: AgyAction[]) => {
     for (const a of actions) {

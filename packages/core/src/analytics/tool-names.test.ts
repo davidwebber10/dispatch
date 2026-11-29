@@ -58,9 +58,11 @@ describe('tool names reach the ledger through the recorder', () => {
     for (const f of frames) mgr.emit('event', id, f);
     mgr.emit('idle', id);
     return {
-      facts: d.prepare("SELECT event_id, tool_name, tool_calls FROM usage_facts WHERE terminal_id=? AND kind='tool' ORDER BY rowid").all(id) as { event_id: string; tool_name: string | null; tool_calls: number }[],
+      facts: d.prepare("SELECT f.event_id, n.tool_name, f.tool_calls FROM usage_facts f LEFT JOIN usage_fact_tools n ON n.fact_id = f.id WHERE f.terminal_id=? AND f.kind='tool' ORDER BY f.rowid").all(id) as { event_id: string; tool_name: string | null; tool_calls: number }[],
       turn: d.prepare('SELECT tool_calls, messages FROM usage_turns WHERE terminal_id=?').get(id) as { tool_calls: number; messages: number },
-      all: JSON.stringify(d.prepare('SELECT * FROM usage_facts WHERE terminal_id=?').all(id)),
+      // Every stored value of the facts of the thread, with the names of the side table.
+      all: JSON.stringify([d.prepare('SELECT * FROM usage_facts WHERE terminal_id=?').all(id),
+        d.prepare('SELECT n.* FROM usage_fact_tools n JOIN usage_facts f ON f.id = n.fact_id WHERE f.terminal_id=?').all(id)]),
     };
   };
 
@@ -70,7 +72,7 @@ describe('tool names reach the ledger through the recorder', () => {
       usage: { input_tokens: 10, output_tokens: 20 } } }]);
     expect(r.facts).toEqual([{ event_id: 'toolu_1', tool_name: 'Read', tool_calls: 1 }, { event_id: 'toolu_2', tool_name: 'mcp__dispatch__report_status', tool_calls: 1 }]);
     expect(r.turn).toEqual({ tool_calls: 2, messages: 1 });
-    expect(d.prepare("SELECT tool_name FROM usage_facts WHERE kind='usage'").all()).toEqual([{ tool_name: null }]);
+    expect(d.prepare("SELECT n.tool_name FROM usage_facts f LEFT JOIN usage_fact_tools n ON n.fact_id = f.id WHERE f.kind='usage'").all()).toEqual([{ tool_name: null }]);
     expect(r.all).not.toMatch(/private/);
   });
 
