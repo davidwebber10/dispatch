@@ -30,6 +30,16 @@ const LEAKS = ['cat /Users/me/secret/.env', 'Read /Users/me/private/notes.md'];
 const NAME_128 = `a${'b'.repeat(127)}`;
 
 describe('toolNameOf: what analytics keeps as the name of a tool', () => {
+  it('keeps a Codex tool-server call in the form that Claude uses, so one tool is one row', () => {
+    // structured/codex-translate.ts names an MCP call `mcp:<server>/<tool>`; Claude names it `mcp__<server>__<tool>`.
+    expect(toolNameOf('mcp:dispatch/report_status')).toBe('mcp__dispatch__report_status');
+    expect(toolNameOf('mcp:plugin-previews/preview')).toBe('mcp__plugin-previews__preview');
+    // Free text in either part is still dropped, and so is the placeholder of a call with no server or tool.
+    for (const value of ['mcp:dispatch/cat /Users/me/.env', 'mcp:my server/tool', 'mcp:a/b/c', 'mcp:?/?', 'mcp:/tool', 'mcp:server/']) {
+      expect(toolNameOf(value), value).toBeNull();
+    }
+  });
+
   it('keeps a name', () => {
     for (const name of ['Bash', 'Read', 'apply_patch', 'run_terminal_command', 'mcp__dispatch__report_status',
       'mcp__plugin_playwright_playwright__browser_click', 'Shell', 'bash', 'functions.exec', 'web-search', 'ns:tool', 'A', NAME_128]) {

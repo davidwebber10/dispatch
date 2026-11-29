@@ -40,8 +40,14 @@ export interface Measurement extends Tokens {
  * copy in initFactTools, and recordMeasurement itself as the last line of defence.
  */
 const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/;
+/** Codex names a tool-server (MCP) call `mcp:<server>/<tool>` (structured/codex-translate.ts). */
+const CODEX_MCP = /^mcp:([A-Za-z0-9][A-Za-z0-9_.-]{0,59})\/([A-Za-z0-9][A-Za-z0-9_.-]{0,59})$/;
 export function toolNameOf(value: unknown): string | null {
-  return typeof value === 'string' && TOOL_NAME.test(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  // One tool is one name in every harness: the Codex form becomes the form that Claude uses.
+  const codex = CODEX_MCP.exec(value);
+  const name = codex ? `mcp__${codex[1]}__${codex[2]}` : value;
+  return TOOL_NAME.test(name) ? name : null;
 }
 
 export function initTelemetrySchema(db: Database.Database): void {
