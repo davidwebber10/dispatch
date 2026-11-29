@@ -64,7 +64,7 @@ const costText = (usd: number | null): string => (usd === null ? 'no price' : fm
 const waitText = (seconds: number | null): string => (seconds === null ? 'none' : fmtSeconds(seconds));
 const mono = (size: number): string => `400 ${fontVar(size)} var(--font-mono)`;
 /** The tint of the open row, the open card and the detail blocks: one accent, so the three read as one thing. */
-const SELECTED = 'color-mix(in srgb, var(--color-accent) 8%, transparent)';
+const SELECTED = 'color-mix(in srgb, var(--color-accent) 12%, transparent)';
 const SELECTED_BORDER = 'color-mix(in srgb, var(--color-accent) 35%, var(--color-border))';
 
 /* --------------------------------------------------------------- the list */
@@ -121,7 +121,7 @@ function ThreadsTable({ rows, selected, colorOf, onPick }: ListProps) {
                 key={row.terminalId} data-thread={row.terminalId} tabIndex={0} aria-selected={open}
                 onClick={() => onPick(row.terminalId)}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(row.terminalId); } }}
-                style={{ cursor: 'pointer', background: open ? SELECTED : undefined, boxShadow: open ? 'inset 2px 0 0 var(--color-accent)' : undefined }}
+                style={{ cursor: 'pointer', background: open ? SELECTED : undefined }}
               >
                 <td style={{ ...TD, textAlign: 'left', fontFamily: 'inherit', fontSize: fontVar(12.5), color: 'var(--color-text-primary)', whiteSpace: 'normal', minWidth: 140 }}>
                   {row.label}
