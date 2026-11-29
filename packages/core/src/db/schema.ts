@@ -664,5 +664,12 @@ function initializeSchema(db: Database.Database): void {
   // draws a failed call as failed. A tool server (MCP) error has no text sign, only the flag. NULL: worked.
   migrate(db, 'endless-message-error', () => db.exec(`
     ALTER TABLE endless_messages ADD COLUMN is_error INTEGER;
-  `));
+  `));  // A Claude terminal thread also has one transcript per subagent (<session>/subagents/*.jsonl).
+  // The capture keeps a byte offset for each of them, as JSON { "<file name>": <bytes> }.
+  // NULL (a row made before this column) means "not seeded": the capture then records the
+  // current sizes and books nothing, so an update never books the history of those files.
+  migrate(db, 'usage-pty-aux-offsets', () => {
+    const cols = db.pragma('table_info(usage_pty_state)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'aux_offsets')) db.exec('ALTER TABLE usage_pty_state ADD COLUMN aux_offsets TEXT');
+  });
 }

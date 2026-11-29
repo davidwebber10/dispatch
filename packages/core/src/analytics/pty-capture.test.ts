@@ -199,3 +199,74 @@ describe('PTY late sweep: a line written after the Stop hook', () => {
     expect(rows()[0]).toMatchObject({ coverage: 'missing', input_tokens: 0 });
   });
 });
+
+/*
+ * Claude Code writes the usage of a subagent to its own file: for the main transcript
+ * <dir>/<session>.jsonl that is <dir>/<session>/subagents/*.jsonl. The line format is
+ * the same and the message ids are distinct.
+ */
+describe('PTY capture of subagent transcripts', () => {
+  const sub = (name: string) => path.join(dir, 'transcript', 'subagents', name);
+  const writeSub = (name: string, content: string) => { fs.mkdirSync(path.dirname(sub(name)), { recursive: true }); fs.appendFileSync(sub(name), content); };
+  const facts = () => db.prepare("SELECT event_id, model, input_tokens FROM usage_facts WHERE kind='usage' ORDER BY event_id").all();
+  const runDeferred = () => { for (const fn of deferred.splice(0)) fn(); };
+
+  it('books a subagent file created during a turn on that turn', () => {
+    start(); fs.appendFileSync(fixture.file, frame('main', 'claude-opus-5'));
+    writeSub('agent-a1.jsonl', frame('sub-1', 'claude-haiku-5', 30) + frame('sub-2', 'claude-haiku-5', 40));
+    end();
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ input_tokens: 80, output_tokens: 6, messages: 3, coverage: 'reported' });
+    expect(facts()).toEqual([
+      { event_id: 'main', model: 'claude-opus-5', input_tokens: 10 },
+      { event_id: 'sub-1', model: 'claude-haiku-5', input_tokens: 30 },
+      { event_id: 'sub-2', model: 'claude-haiku-5', input_tokens: 40 },
+    ]);
+  });
+
+  it('does not book a subagent file that existed before the first sighting, only its new lines', () => {
+    writeSub('agent-old.jsonl', frame('history', 'claude-haiku-5', 5000));
+    start(); end();
+    expect(rows()[0]).toMatchObject({ input_tokens: 0, coverage: 'missing' });
+    at = '2026-09-18T10:01:00Z'; start();
+    writeSub('agent-old.jsonl', frame('fresh', 'claude-haiku-5', 7));
+    at = '2026-09-18T10:01:30Z'; status.ingest('claude', 't', { hook_event_name: 'Stop', session_id: 's' });
+    expect(rows().map(r => r.input_tokens)).toEqual([0, 7]);
+  });
+
+  it('a second settle does not book a subagent file again', () => {
+    start(); writeSub('agent-a1.jsonl', frame('sub-1', 'claude-haiku-5', 30)); end(); end();
+    runDeferred();
+    at = '2026-09-18T10:01:00Z'; start();
+    at = '2026-09-18T10:01:30Z'; status.ingest('claude', 't', { hook_event_name: 'Stop', session_id: 's' });
+    runDeferred();
+    expect(rows().map(r => r.input_tokens)).toEqual([30, 0]);
+    expect(facts()).toHaveLength(1);
+  });
+
+  it('a capture state from before this column never books the history of the subagent files', () => {
+    writeSub('agent-old.jsonl', frame('history', 'claude-haiku-5', 5000));
+    start(); end();
+    db.prepare('UPDATE usage_pty_state SET aux_offsets=NULL').run(); // the row of an install that updates
+    runDeferred();
+    at = '2026-09-18T10:01:00Z'; start();
+    writeSub('agent-old.jsonl', frame('fresh', 'claude-haiku-5', 7));
+    at = '2026-09-18T10:01:30Z'; status.ingest('claude', 't', { hook_event_name: 'Stop', session_id: 's' });
+    expect(rows().map(r => r.input_tokens)).toEqual([0, 7]);
+    db.prepare('UPDATE usage_pty_state SET aux_offsets=NULL').run();
+    writeSub('agent-old.jsonl', frame('unseen', 'claude-haiku-5', 900));
+    at = '2026-09-18T10:02:00Z'; start();
+    at = '2026-09-18T10:02:30Z'; status.ingest('claude', 't', { hook_event_name: 'Stop', session_id: 's' });
+    expect(rows().map(r => r.input_tokens)).toEqual([0, 7, 0]);
+  });
+
+  it('the late sweep books subagent lines written after the turn end on that turn', () => {
+    start(); writeSub('agent-a1.jsonl', frame('sub-1', 'claude-haiku-5', 30)); end();
+    writeSub('agent-a1.jsonl', frame('sub-2', 'claude-haiku-5', 40));
+    writeSub('agent-b2.jsonl', frame('sub-3', 'claude-haiku-5', 1));
+    runDeferred();
+    expect(rows()[0]).toMatchObject({ input_tokens: 71, messages: 3 });
+    at = '2026-09-18T10:01:00Z'; start();
+    expect(rows().map(r => r.input_tokens)).toEqual([71, 0]);
+  });
+});
