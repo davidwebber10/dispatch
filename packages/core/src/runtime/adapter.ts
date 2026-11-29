@@ -55,7 +55,10 @@ export function subscribeHarnessEvents(manager: EventEmitter, providerFor: (id: 
     emit(id, { type: 'turn.started' }, { turnId, nativeTurnId: detail?.turnId ?? (old?.active ? old.nativeTurnId : undefined) });
   });
   on('event', (id: string, frame: any) => {
-    if (!frame || (!frame.message?.usage && !frame.message?.content && frame.type !== 'result')) return;
+    // Frames with usage, content or a result, and the one system frame that ends a compaction
+    // (analytics/normalize.ts claudeCompaction). No other system frame passes.
+    const compactionEnd = frame?.type === 'system' && frame.subtype === 'status' && typeof frame.compact_result === 'string';
+    if (!frame || (!frame.message?.usage && !frame.message?.content && frame.type !== 'result' && !compactionEnd)) return;
     const type = providerFor(id); if (!type) return;
     const provider = getProvider(type);
     const s = streams.get(id);

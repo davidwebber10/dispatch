@@ -128,7 +128,8 @@ export function recordMeasurement(db: Database.Database, turnId: string | null, 
   terminalId: string; provider: string; sessionId: string; now: string;
   /**
    * Allow a fact on a CLOSED turn. Only for a measurement that the provider wrote after the
-   * turn end and that belongs to that turn (the PTY late sweep, analytics/pty-capture.ts).
+   * turn end and that belongs to that turn (the PTY late sweep, analytics/pty-capture.ts; a
+   * compaction between turns, analytics/recorder.ts).
    * The dedupe is the same, and the turn projection is refreshed.
    */
   late?: boolean;

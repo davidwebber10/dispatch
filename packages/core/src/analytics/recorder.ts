@@ -14,6 +14,13 @@ export interface RecorderDeps {
   onTurnClosed?: () => void;
 }
 
+/** The newest closed ledger turn of a thread, or null. */
+function lastClosedTurn(db: Database.Database, terminalId: string): string | null {
+  const row = db.prepare(`SELECT id FROM usage_turns WHERE terminal_id=? AND ended_at IS NOT NULL AND telemetry_version=1
+    ORDER BY started_at DESC, rowid DESC LIMIT 1`).get(terminalId) as { id: string } | undefined;
+  return row?.id ?? null;
+}
+
 /** Synchronous reducer. The lifecycle owner commits this alongside thread state. */
 export function recordHarnessUsage(db: Database.Database, event: HarnessEvent): boolean {
   const terminal = terminalsDb.getById(db, event.terminalId);
@@ -39,8 +46,12 @@ export function recordHarnessUsage(db: Database.Database, event: HarnessEvent): 
     db.transaction(() => {
       for (const observation of event.measurements) {
         const measurement = { ...observation, model: observation.model || active?.model || '' };
-        recordMeasurement(db, active?.id ?? null, { terminalId: terminal.id, provider: terminal.type,
-          sessionId: event.sessionId ?? terminal.external_id ?? '', now: event.observedAt }, measurement);
+        // A compaction between turns (the Compact button opens no turn) goes on the most recent
+        // closed turn of the thread: that is the turn whose context it summarized.
+        const between = !active && measurement.kind === 'compaction';
+        const turnId = active?.id ?? (between ? lastClosedTurn(db, terminal.id) : null);
+        recordMeasurement(db, turnId, { terminalId: terminal.id, provider: terminal.type,
+          sessionId: event.sessionId ?? terminal.external_id ?? '', now: event.observedAt, ...(between ? { late: true } : {}) }, measurement);
         if (active && measurement.model) usageDb.setModel(db, active.id, measurement.model);
       }
       // The harness stated the speed of this turn (Claude's result frame, Codex's reported tier).

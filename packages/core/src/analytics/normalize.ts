@@ -41,6 +41,21 @@ export function codexRunnerFrame(frame: unknown): unknown {
 }
 
 /**
+ * The end of a Claude Code compaction that worked. The CLI sends a system status pair
+ * (structured/manager.ts compact()): `{status:"compacting"}` while it runs, then
+ * `{status:null, compact_result:"success"}`. Only the second frame is a compaction: the first
+ * is its start, a cleared status with no result is no compaction, and a failed one compacted
+ * nothing. The fact holds no tokens and no text. The event id is the uuid of the frame, so the
+ * same frame seen again is the same fact; a frame with no uuid cannot be recognized again.
+ */
+export function claudeCompaction(frame: unknown): Measurement | null {
+  const f = frame as any;
+  if (!f || typeof f !== 'object' || f.type !== 'system' || f.subtype !== 'status' || f.compact_result !== 'success') return null;
+  return { ...zero, model: '', source: 'structured', sessionId: typeof f.session_id === 'string' ? f.session_id : undefined,
+    kind: 'compaction', coverage: 'reported', ...(typeof f.uuid === 'string' && f.uuid ? { eventId: `compaction:${f.uuid}` } : {}) };
+}
+
+/**
  * Claude's streaming result frame, per model and with subagents included.
  *
  * Assistant output_tokens is a placeholder, so usage comes from the result frame and
@@ -62,6 +77,8 @@ export function codexRunnerFrame(frame: unknown): unknown {
  */
 export function claudeMeasurements(frame: unknown): Measurement[] {
   const f = frame as any;
+  const compaction = claudeCompaction(frame);
+  if (compaction) return [compaction];
   const scope = f?.telemetry?.counterScope;
   if (!scope) return measurementsFromFrame(frame);
   if (f.type !== 'result') return measurementsFromFrame(frame).filter(m => m.kind === 'tool');
