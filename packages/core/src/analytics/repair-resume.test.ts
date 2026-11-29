@@ -58,7 +58,7 @@ function turn(id: string, terminalId: string, startedAt: string, seconds: number
 function fact(turnId: string, scope: string, counter: string, revision: number, tokens: Tokens, costUsd: number | null = null) {
   const row = db.prepare('SELECT terminal_id, started_at FROM usage_turns WHERE id=?').get(turnId) as { terminal_id: string; started_at: string };
   const kind = counter === 'cost' ? 'cost' : 'usage';
-  db.prepare(`INSERT INTO usage_facts VALUES (?, ?, ?, 'claude-code', ?, ?, ?, ?, 'structured', 1, 'reported', ?, ?, ?, ?, ?, 0, ?)`)
+  db.prepare(`INSERT INTO usage_facts VALUES (?, ?, ?, 'claude-code', ?, ?, ?, ?, 'structured', 1, 'reported', ?, ?, ?, ?, ?, 0, ?, NULL)`)
     .run(`fact-${String(++seq).padStart(3, '0')}`, turnId, row.terminal_id, `session-${row.terminal_id}`, `claude:${scope}:${counter}:${revision}`, kind,
       kind === 'cost' ? 'opus' : counter, row.started_at, tokens.input, tokens.output, tokens.cacheRead, tokens.cacheCreate, costUsd);
   refreshTurn(db, turnId);
@@ -441,7 +441,7 @@ describe('the one-time repair of resumed Claude turns', () => {
   it('correct history from the new recorder has nothing to repair', () => {
     terminal('new');
     turn('n1', 'new', '2026-11-28T08:00:00.000Z', 30);
-    db.prepare(`INSERT INTO usage_facts VALUES ('n-fact', 'n1', 'new', 'claude-code', 'session-new', ?, 'usage', ?, 'structured', 1, 'reported', '2026-11-28T08:00:00.000Z', 170, 1693, 12456, 172, 0, 7.01)`)
+    db.prepare(`INSERT INTO usage_facts VALUES ('n-fact', 'n1', 'new', 'claude-code', 'session-new', ?, 'usage', ?, 'structured', 1, 'reported', '2026-11-28T08:00:00.000Z', 170, 1693, 12456, 172, 0, 7.01, NULL)`)
       .run(`claude-result:some-uuid:${OPUS}`, OPUS);
     refreshTurn(db, 'n1');
     const before = snapshot();

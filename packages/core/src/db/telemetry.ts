@@ -9,7 +9,11 @@ export interface Measurement extends Tokens {
   sessionId?: string;
   source: 'structured' | 'pty' | 'runner';
   coverage?: Coverage;
-  kind?: 'usage' | 'tool' | 'cost';
+  /**
+   * `compaction`: the harness summarized the context of the thread. It is an event, not usage:
+   * it is not a message, it holds no tokens for a turn, and `usage_measurements` leaves it out.
+   */
+  kind?: 'usage' | 'tool' | 'cost' | 'compaction';
   toolCalls?: number;
   reportedCostUsd?: number | null;
   /** Cumulative counters are checkpointed atomically with their derived facts. */
@@ -72,6 +76,48 @@ export function initTelemetrySchema(db: Database.Database): void {
   })();
 }
 
+/**
+ * The tracking columns (2026-11-28). Guarded: safe on a fresh database, on an old one, and on
+ * one that already has them.
+ *  - `usage_turns.surface`: what made the turn. `thread` (the default, and every row from
+ *    before this step), `scheduled`, `chat`, `voice`, `assist`.
+ *  - `usage_turns.effort`, `account_id`: '' when not known or not pinned.
+ *  - `usage_turns.fast`: NULL = not known, 0 = standard speed, 1 = fast mode.
+ *  - `usage_facts.tool_name`: the NAME of the tool of a `tool` fact. NULL for any other fact.
+ * The measurement view is made again so that it names the surface of the turn. It still
+ * selects only `usage` and `cost` facts.
+ */
+export function initTrackingSchema(db: Database.Database): void {
+  const add = (table: string, definitions: Record<string, string>) => {
+    const cols = new Set((db.pragma(`table_info(${table})`) as { name: string }[]).map((c) => c.name));
+    for (const [name, definition] of Object.entries(definitions)) if (!cols.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+  };
+  add('usage_turns', {
+    surface: "TEXT NOT NULL DEFAULT 'thread'",
+    effort: "TEXT NOT NULL DEFAULT ''",
+    account_id: "TEXT NOT NULL DEFAULT ''",
+    fast: 'INTEGER',
+  });
+  add('usage_facts', { tool_name: 'TEXT' });
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_usage_turns_surface ON usage_turns(surface, started_at);
+    DROP VIEW IF EXISTS usage_measurements;
+    CREATE VIEW usage_measurements AS
+      SELECT t.id AS turn_id, t.terminal_id, t.project_id, t.provider, f.model,
+        t.started_at, t.ended_at, t.outcome, f.input_tokens, f.output_tokens,
+        f.cache_read_tokens, f.cache_create_tokens, f.reported_cost_usd,
+        f.coverage, f.source, t.surface AS surface
+      FROM usage_facts f JOIN usage_turns t ON t.id = f.turn_id
+      WHERE f.kind = 'usage' OR f.kind = 'cost'
+      UNION ALL
+      SELECT id, terminal_id, project_id, provider, model, started_at, ended_at, outcome,
+        input_tokens, output_tokens, cache_read_tokens, cache_create_tokens,
+        CASE WHEN cost_usd > 0 THEN cost_usd ELSE NULL END,
+        CASE WHEN messages > 0 THEN 'partial' ELSE 'missing' END, 'legacy', surface
+      FROM usage_turns WHERE telemetry_version = 0;
+  `);
+}
+
 const valid = (v: number) => Number.isFinite(v) && v >= 0;
 const keys = ['input', 'output', 'cacheRead', 'cacheCreate'] as const;
 
@@ -130,7 +176,10 @@ export function recordMeasurement(db: Database.Database, turnId: string | null, 
       .get(context.terminalId, context.provider, session, eventId, kind) as { id: string; turn_id: string } | undefined;
     // A replay from a previous turn belongs to that turn, never to the current one.
     if (prior && prior.turn_id !== turnId) return false;
-    db.prepare(`INSERT INTO usage_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+    db.prepare(`INSERT INTO usage_facts (id, turn_id, terminal_id, provider, external_session_id, event_id, kind, model,
+        source, parser_version, coverage, observed_at, input_tokens, output_tokens, cache_read_tokens, cache_create_tokens,
+        tool_calls, reported_cost_usd)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(terminal_id, provider, external_session_id, event_id, kind) DO UPDATE SET
         input_tokens=MAX(input_tokens,excluded.input_tokens), output_tokens=MAX(output_tokens,excluded.output_tokens),
         cache_read_tokens=MAX(cache_read_tokens,excluded.cache_read_tokens), cache_create_tokens=MAX(cache_create_tokens,excluded.cache_create_tokens),
@@ -143,17 +192,18 @@ export function recordMeasurement(db: Database.Database, turnId: string | null, 
   })();
 }
 
+/** A compaction fact is an event: it never adds tokens, tool calls, a message or partial coverage to its turn. */
 export function refreshTurn(db: Database.Database, turnId: string): void {
   db.prepare(`UPDATE usage_turns SET
-    input_tokens=(SELECT COALESCE(SUM(input_tokens),0) FROM usage_facts WHERE turn_id=?),
-    output_tokens=(SELECT COALESCE(SUM(output_tokens),0) FROM usage_facts WHERE turn_id=?),
-    cache_read_tokens=(SELECT COALESCE(SUM(cache_read_tokens),0) FROM usage_facts WHERE turn_id=?),
-    cache_create_tokens=(SELECT COALESCE(SUM(cache_create_tokens),0) FROM usage_facts WHERE turn_id=?),
-    tool_calls=(SELECT COALESCE(SUM(tool_calls),0) FROM usage_facts WHERE turn_id=?),
+    input_tokens=(SELECT COALESCE(SUM(input_tokens),0) FROM usage_facts WHERE turn_id=? AND kind!='compaction'),
+    output_tokens=(SELECT COALESCE(SUM(output_tokens),0) FROM usage_facts WHERE turn_id=? AND kind!='compaction'),
+    cache_read_tokens=(SELECT COALESCE(SUM(cache_read_tokens),0) FROM usage_facts WHERE turn_id=? AND kind!='compaction'),
+    cache_create_tokens=(SELECT COALESCE(SUM(cache_create_tokens),0) FROM usage_facts WHERE turn_id=? AND kind!='compaction'),
+    tool_calls=(SELECT COALESCE(SUM(tool_calls),0) FROM usage_facts WHERE turn_id=? AND kind!='compaction'),
     messages=(SELECT COUNT(*) FROM usage_facts WHERE turn_id=? AND kind='usage'),
-    reported_cost_usd=(SELECT SUM(reported_cost_usd) FROM usage_facts WHERE turn_id=?),
-    cost_usd=COALESCE((SELECT SUM(reported_cost_usd) FROM usage_facts WHERE turn_id=?),0),
-    coverage=CASE WHEN coverage='partial' OR EXISTS(SELECT 1 FROM usage_facts WHERE turn_id=? AND coverage='partial') THEN 'partial'
+    reported_cost_usd=(SELECT SUM(reported_cost_usd) FROM usage_facts WHERE turn_id=? AND kind!='compaction'),
+    cost_usd=COALESCE((SELECT SUM(reported_cost_usd) FROM usage_facts WHERE turn_id=? AND kind!='compaction'),0),
+    coverage=CASE WHEN coverage='partial' OR EXISTS(SELECT 1 FROM usage_facts WHERE turn_id=? AND coverage='partial' AND kind!='compaction') THEN 'partial'
       WHEN EXISTS(SELECT 1 FROM usage_facts WHERE turn_id=? AND kind='usage') THEN 'reported' ELSE coverage END
     WHERE id=?`).run(...Array(11).fill(turnId));
 }

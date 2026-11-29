@@ -1,5 +1,5 @@
 import { migrate, initRuntimeSchema } from './migrations.js';
-import { initTelemetrySchema } from './telemetry.js';
+import { initTelemetrySchema, initTrackingSchema } from './telemetry.js';
 import type Database from 'better-sqlite3';
 
 export function initSchema(db: Database.Database): void {
@@ -672,4 +672,8 @@ function initializeSchema(db: Database.Database): void {
     const cols = db.pragma('table_info(usage_pty_state)') as { name: string }[];
     if (!cols.some((c) => c.name === 'aux_offsets')) db.exec('ALTER TABLE usage_pty_state ADD COLUMN aux_offsets TEXT');
   });
+  // Analytics tracking (2026-11-28): the surface, effort, account and fast mode of a turn, and the
+  // name of the tool of a tool fact. The ledger now also holds turns that are not thread turns
+  // (Chat, voice, plugin assist): a reader that means "threads" filters on `surface`.
+  migrate(db, 'usage-tracking-surfaces', () => initTrackingSchema(db));
 }
