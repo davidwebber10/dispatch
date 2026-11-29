@@ -5,6 +5,7 @@ import * as appState from '../db/app-state.js';
 import { summary, series, top, records, ALL_SURFACES } from '../analytics/queries.js';
 import { SURFACES } from '../db/usage.js';
 import { controlPlaneAnalytics } from '../analytics/control-plane.js';
+import { overview } from '../analytics/overview.js';
 import { resumeRepairStatus } from '../analytics/repair-resume.js';
 import type { Metric, GroupBy, Dimension } from '../analytics/queries.js';
 
@@ -99,6 +100,15 @@ export function createAnalyticsRouter(db: Database.Database): Router {
     // The Control Plane view reads coordinator and agent turns only: it takes no surface filter.
     const { surface: _surface, ...cpRange } = range(req.query);
     res.json(controlPlaneAnalytics(db, cpRange));
+  });
+
+  // The Overview view (spec 2026-11-28-analytics-redesign-design.md, section 2): one payload per
+  // refresh. The range, project and provider filters of the other routes; every value is a bound
+  // parameter or a comparison in the daemon. It takes no surface filter: analytics/overview.ts
+  // states the surface set of each figure.
+  router.get('/overview', readAnalytics, (req, res) => {
+    const { surface: _surface, ...filters } = range(req.query);
+    res.json(overview(db, filters));
   });
 
   // When measurement began — the honest floor under every chart. The old

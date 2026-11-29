@@ -178,6 +178,37 @@ describe('analytics routes', () => {
     expect({ ...filtered, settlingSince: '' }).toEqual({ ...plain, settlingSince: '' });
   });
 
+  // The Overview view: one payload for each refresh, with the filters of the other routes.
+  it('GET /overview returns the Overview payload and applies the filters as bound values', async () => {
+    const all = await request(app(d)).get('/api/analytics/overview');
+    expect(all.status).toBe(200);
+    expect(Object.keys(all.body).sort()).toEqual(['calendar', 'compare', 'headline', 'heatmap', 'insights', 'range', 'records', 'tiles', 'versus']);
+    expect(all.body.headline).toMatchObject({ turns: 1, threads: 1, projects: 1, workSeconds: 30 });
+    expect(all.body.range.from).toBeNull();
+    expect(all.body.compare).toBeNull();
+    expect(all.body.heatmap).toHaveLength(7);
+    expect(all.body.calendar.values).toHaveLength(182);
+    expect(all.body.insights).toEqual([]);
+
+    const turns = async (q: string) => (await request(app(d)).get(`/api/analytics/overview?${q}`)).body.headline.turns;
+    expect(await turns('from=2026-08-01T00:00:00.000Z')).toBe(1);
+    expect(await turns('from=2026-08-11T00:00:00.000Z')).toBe(0);
+    expect(await turns('to=2026-08-01T00:00:00.000Z')).toBe(0);
+    expect(await turns('projectId=proj1')).toBe(1);
+    expect(await turns('projectId=proj2')).toBe(0);
+    expect(await turns('provider=claude-code')).toBe(1);
+    expect(await turns('provider=codex')).toBe(0);
+    expect(await turns("provider=x'%20OR%20'1'='1")).toBe(0);
+
+    const ranged = (await request(app(d)).get('/api/analytics/overview?from=2026-08-01T00:00:00.000Z&to=2026-08-31T00:00:00.000Z')).body;
+    expect(ranged.range).toMatchObject({ from: '2026-08-01T00:00:00.000Z', to: '2026-08-31T00:00:00.000Z' });
+    expect(ranged.compare).toEqual({ from: '2026-07-02T00:00:00.000Z', to: '2026-08-01T00:00:00.000Z' });
+    // The records are of all time: no filter changes them.
+    const filtered = (await request(app(d)).get('/api/analytics/overview?projectId=proj2&provider=codex')).body;
+    expect(filtered.records).toEqual(all.body.records);
+    expect(filtered.records.busiestDay).toEqual({ day: '2026-08-10', turns: 1 });
+  });
+
   it('GET /records returns all-time facts', async () => {
     const res = await (await api(d)).get('/api/analytics/records');
     expect(res.status).toBe(200);

@@ -4,8 +4,9 @@
 // summary() runs on each refresh of the Analytics page and for each thread header, and it is
 // synchronous: its time is time that the daemon answers nothing else. This script builds a
 // GENERATED ledger in a new temporary folder (about the size of a real one: 63,000 facts over
-// 7,600 turns) and prints the mean time of summary({}), summary({from}), summary({terminalId})
-// and records() over 20 runs each.
+// 7,600 turns) and prints the mean time of summary({}), summary({from}), summary({terminalId}),
+// records(), and the Overview payload (src/analytics/overview.ts) for the last 30 days and for all
+// time, over 20 runs each. The Overview payload has a limit of 40 ms on this ledger.
 //
 // It takes no arguments and it never opens a real database: HOME is a temporary folder before
 // the built code loads, and the database file is made inside it and removed at the end.
@@ -24,6 +25,8 @@ process.env.HOME = home; // before the imports: no built module can then resolve
 const { default: Database } = await import('better-sqlite3');
 const { initSchema } = await import('../dist/db/schema.js');
 const { summary, records, summaryFactPlan } = await import('../dist/analytics/queries.js');
+// A build from before the Overview view has no such module.
+const { overview } = await import('../dist/analytics/overview.js').catch(() => ({ overview: null }));
 
 const scale = Math.max(0.01, Number(process.env.BENCH_SCALE) || 1);
 const TURNS = Math.round(7_600 * scale);
@@ -175,11 +178,23 @@ const out = {
   'summary({from}) [the last 30 days]': time(() => summary(db, { from })),
   [`summary({terminalId}) [${busiest.n} turns]`]: time(() => summary(db, { terminalId: busiest.id })),
   'records()': time(() => records(db)),
+  // The clock of the Overview is the end of the generated ledger, so each run reads the same turns.
+  ...(overview ? {
+    'overview({from}) [the last 30 days]': time(() => overview(db, { from }, new Date(END))),
+    'overview({}) [all time]': time(() => overview(db, {}, new Date(END))),
+  } : {}),
   // How SQLite reads the facts for summary({}). A build from before the one-pass summary has no such function.
   factPlan: typeof summaryFactPlan === 'function' ? summaryFactPlan(db, {}) : null,
   // A change of these figures between two runs of this script is a change of the answer, not of the speed.
   check: { turns: all.turns, totalTokens: all.totalTokens, costUsd: +all.costUsd.toFixed(4), costEstimatedUsd: +all.costEstimatedUsd.toFixed(4), compactions: all.compactions, fastTurns: all.fastTurns },
 };
+if (overview) {
+  const o = overview(db, { from }, new Date(END));
+  out.overviewCheck = {
+    headline: o.headline, tiles: { ...o.tiles, cost: { value: +o.tiles.cost.value.toFixed(4), estimatedUsd: +o.tiles.cost.estimatedUsd.toFixed(4), previous: +o.tiles.cost.previous.toFixed(4) } },
+    insights: o.insights.map((i) => `${i.id} ${i.score.toFixed(3)}`), allTimeCostUsd: +overview(db, {}, new Date(END)).tiles.cost.value.toFixed(4),
+  };
+}
 console.log(JSON.stringify(out, null, 2));
 
 db.close();
