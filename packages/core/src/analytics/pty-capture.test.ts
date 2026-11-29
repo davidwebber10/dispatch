@@ -8,6 +8,7 @@ import * as terminals from '../db/terminals.js';
 import * as sessions from '../db/sessions.js';
 import { attachPtyCapture } from './pty-capture.js';
 import { StatusService } from '../status/service.js';
+import { summary } from './queries.js';
 
 const fixture = vi.hoisted(() => ({ file: '', codex: { model: 'gpt-test', totals: { input: 100, output: 10, cached: 20 } } }));
 vi.mock('../sessions/transcript-path.js', () => ({ resolveTranscriptPath: () => fixture.file || undefined }));
@@ -316,5 +317,113 @@ describe('PTY capture of subagent transcripts', () => {
     runDeferred(); runDeferred();
     expect(rows()[0]).toMatchObject({ tool_calls: 2, messages: 2 });
     expect(db.prepare("SELECT tool_name FROM usage_facts WHERE kind='tool' ORDER BY event_id").all()).toEqual([{ tool_name: 'Read' }, { tool_name: 'Edit' }]);
+  });
+});
+
+/*
+ * A Claude terminal thread writes one `compact_boundary` line to its transcript for each
+ * compaction of its context (the shape is from real transcripts). The capture books each one as
+ * one fact of kind `compaction`: the same fact a Claude Pretty thread books (analytics/normalize.ts).
+ */
+describe('PTY capture of compactions', () => {
+  const runDeferred = () => { for (const fn of deferred.splice(0)) fn(); };
+  const compactLine = (uuid?: string, trigger = 'auto') => JSON.stringify({
+    type: 'system', subtype: 'compact_boundary', ...(uuid ? { uuid } : {}), timestamp: '2026-09-18T10:00:10.000Z', isSidechain: false, sessionId: 's',
+    content: 'private summary words', compactMetadata: { trigger, preTokens: 230627, postTokens: 18715, durationMs: 57804 },
+  }) + '\n';
+  const compactions = () => db.prepare(`SELECT turn_id, event_id, source, coverage, model,
+    input_tokens + output_tokens + cache_read_tokens + cache_create_tokens AS tokens, tool_calls, reported_cost_usd
+    FROM usage_facts WHERE kind='compaction' ORDER BY rowid`).all() as any[];
+  const turns = () => db.prepare('SELECT * FROM usage_turns ORDER BY started_at, rowid').all() as any[];
+  const figures = (turn: any) => ({ input: turn.input_tokens, output: turn.output_tokens, cacheRead: turn.cache_read_tokens, cacheCreate: turn.cache_create_tokens,
+    messages: turn.messages, toolCalls: turn.tool_calls, coverage: turn.coverage, costUsd: turn.cost_usd, reportedCostUsd: turn.reported_cost_usd });
+  const stop = (time: string) => { at = time; status.ingest('claude', 't', { hook_event_name: 'Stop', session_id: 's' }); };
+  const startAt = (time: string) => { at = time; start(); };
+
+  it('a turn with one compaction line has the same messages and tokens, and the summary counts the compaction', () => {
+    start(); fs.appendFileSync(fixture.file, frame('a', 'claude-sonnet-5')); end();
+    startAt('2026-09-18T10:01:00Z'); fs.appendFileSync(fixture.file, frame('b', 'claude-sonnet-5') + compactLine('c-1')); stop('2026-09-18T10:01:30Z');
+    const [plain, compacted] = turns();
+    expect(figures(compacted)).toEqual(figures(plain));
+    expect(figures(compacted)).toMatchObject({ input: 10, output: 2, messages: 1, toolCalls: 0, coverage: 'reported' });
+    expect(compactions()).toEqual([{ turn_id: compacted.id, event_id: 'compaction:c-1', source: 'pty', coverage: 'reported', model: '', tokens: 0, tool_calls: 0, reported_cost_usd: null }]);
+    expect(summary(db, {})).toMatchObject({ compactions: 1, turns: 2, inputTokens: 20, outputTokens: 4 });
+    expect(summary(db, { terminalId: 't' }).compactions).toBe(1);
+  });
+
+  it('an auto and a manual compaction in one turn are two facts', () => {
+    start(); fs.appendFileSync(fixture.file, compactLine('c-1') + frame('a', 'claude-sonnet-5') + compactLine('c-2', 'manual')); end();
+    expect(compactions().map((c) => c.event_id)).toEqual(['compaction:c-1', 'compaction:c-2']);
+    expect(figures(turns()[0])).toMatchObject({ input: 10, messages: 1 });
+    expect(summary(db, {}).compactions).toBe(2);
+  });
+
+  it('the same bytes read again are one fact: a line written two times, the cursor moved back, and a replay in a later turn', () => {
+    const before = fs.statSync(fixture.file).size;
+    const rewind = () => db.prepare('UPDATE usage_pty_state SET byte_offset=?').run(before);
+    start(); fs.appendFileSync(fixture.file, frame('a', 'claude-sonnet-5') + compactLine('c-1') + compactLine('c-1')); end();
+    expect(compactions()).toHaveLength(1);
+    const first = turns()[0];
+    // The late sweep reads the same bytes again.
+    rewind(); runDeferred();
+    expect(compactions()).toHaveLength(1);
+    // The settle read of the next turn reads them again: the fact stays on the first turn.
+    startAt('2026-09-18T10:01:00Z'); rewind(); stop('2026-09-18T10:01:30Z');
+    rewind(); runDeferred();
+    expect(compactions()).toEqual([expect.objectContaining({ turn_id: first.id, event_id: 'compaction:c-1' })]);
+    expect(turns().map(figures)).toEqual([figures(first), expect.objectContaining({ input: 0, messages: 0 })]);
+    expect(summary(db, {}).compactions).toBe(1);
+  });
+
+  it('a compaction line with no uuid books nothing, and a turn with only a compaction reported no usage', () => {
+    start(); fs.appendFileSync(fixture.file, compactLine()); end();
+    expect(compactions()).toEqual([]);
+    startAt('2026-09-18T10:01:00Z'); fs.appendFileSync(fixture.file, compactLine('c-1')); stop('2026-09-18T10:01:30Z');
+    expect(compactions()).toHaveLength(1);
+    expect(figures(turns()[1])).toMatchObject({ input: 0, output: 0, messages: 0, toolCalls: 0, coverage: 'missing' });
+    expect(summary(db, {})).toMatchObject({ compactions: 1, unreportedTurns: 2, totalTokens: 0 });
+  });
+
+  it('the late sweep books a compaction line written after the turn end on that turn, one time', () => {
+    start(); fs.appendFileSync(fixture.file, frame('a', 'claude-sonnet-5')); end();
+    const closed = turns()[0];
+    fs.appendFileSync(fixture.file, compactLine('c-late'));
+    runDeferred(); runDeferred();
+    startAt('2026-09-18T10:01:00Z'); runDeferred(); stop('2026-09-18T10:01:30Z'); runDeferred();
+    expect(compactions()).toEqual([expect.objectContaining({ turn_id: closed.id, event_id: 'compaction:c-late', tokens: 0 })]);
+    // The closed turn keeps its end and its figures.
+    expect(turns()[0]).toMatchObject({ ended_at: closed.ended_at, duration_ms: closed.duration_ms });
+    expect(figures(turns()[0])).toEqual(figures(closed));
+  });
+
+  it('a compaction between two turns (no turn is open) goes on the turn before it, at the next start', () => {
+    start(); fs.appendFileSync(fixture.file, frame('a', 'claude-sonnet-5')); end(); runDeferred();
+    fs.appendFileSync(fixture.file, compactLine('c-manual', 'manual'));
+    startAt('2026-09-18T10:05:00Z'); fs.appendFileSync(fixture.file, frame('b', 'claude-sonnet-5')); stop('2026-09-18T10:05:30Z');
+    const [before, after] = turns();
+    expect(compactions()).toEqual([expect.objectContaining({ turn_id: before.id, event_id: 'compaction:c-manual' })]);
+    expect([figures(before).messages, figures(after).messages]).toEqual([1, 1]);
+  });
+
+  it('a compaction line in a subagent transcript is one fact on the turn, at the settle read and at the late sweep', () => {
+    const sub = (name: string) => path.join(dir, 'transcript', 'subagents', name);
+    const writeSub = (name: string, content: string) => { fs.mkdirSync(path.dirname(sub(name)), { recursive: true }); fs.appendFileSync(sub(name), content); };
+    start(); fs.appendFileSync(fixture.file, frame('main', 'claude-opus-5'));
+    writeSub('agent-a1.jsonl', frame('sub-1', 'claude-haiku-5', 30) + compactLine('c-sub'));
+    end(); end();
+    expect(compactions().map((c) => c.event_id)).toEqual(['compaction:c-sub']);
+    writeSub('agent-a1.jsonl', compactLine('c-sub-late'));
+    runDeferred(); runDeferred();
+    const [turn] = turns();
+    expect(compactions().map((c) => [c.turn_id, c.event_id])).toEqual([[turn.id, 'compaction:c-sub'], [turn.id, 'compaction:c-sub-late']]);
+    expect(figures(turn)).toMatchObject({ input: 40, messages: 2, coverage: 'reported' });
+    expect(summary(db, {}).compactions).toBe(2);
+  });
+
+  it('stores nothing from the text or the metadata of the line', () => {
+    start(); fs.appendFileSync(fixture.file, frame('a', 'claude-sonnet-5') + compactLine('c-1', 'manual')); end();
+    expect(compactions()).toHaveLength(1);
+    const stored = JSON.stringify([db.prepare('SELECT * FROM usage_facts').all(), db.prepare('SELECT * FROM usage_turns').all(), db.prepare('SELECT * FROM usage_pty_state').all()]);
+    expect(stored).not.toMatch(/private|230627|18715|57804|manual/);
   });
 });

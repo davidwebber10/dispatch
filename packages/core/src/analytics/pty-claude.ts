@@ -10,7 +10,8 @@ export interface TailResult {
 }
 
 /**
- * Sum the usage in a Claude transcript from `fromOffset` to the end.
+ * Sum the usage in a Claude transcript from `fromOffset` to the end. `measurements` also holds
+ * one tool fact for each tool call and one compaction fact for each compaction of the context.
  *
  * A Claude transcript carries per-message usage and no running total, so a turn's
  * usage is the sum of the messages written since the previous read — which is why
@@ -53,6 +54,18 @@ export function readClaudeTail(file: string, fromOffset: number): TailResult | n
     let ev: unknown;
     try { ev = JSON.parse(ln); } catch { out.incomplete = true; continue; }
     const native = (ev && typeof ev === 'object' ? ev : {}) as any;
+    // One compaction fact per `compact_boundary` line: the harness summarized the context of the
+    // thread (`compactMetadata.trigger` is `auto` or `manual`). The fact holds a count only: no
+    // tokens, and nothing of the text or the metadata of the line. The event id is `compaction:`
+    // and the uuid of the line, the scheme of a Claude Pretty thread (normalize.ts
+    // claudeCompaction), so a second read of the line is the same fact. A line with no uuid
+    // cannot be known again on a second read, and the capture does read lines again (the late
+    // sweep): it is skipped.
+    if (native.type === 'system' && native.subtype === 'compact_boundary') {
+      if (typeof native.uuid === 'string' && native.uuid) out.measurements.push({ input: 0, output: 0, cacheRead: 0, cacheCreate: 0,
+        model: '', eventId: `compaction:${native.uuid}`, source: 'pty', kind: 'compaction', coverage: 'reported' });
+      continue;
+    }
     const lineId = native.message?.id ?? native.uuid ?? `byte:${offset}`;
     // One tool fact per tool_use block, with the NAME of the tool (never its input). The event id
     // is the block id, so the lines of one message (Claude writes one line per content block, each
