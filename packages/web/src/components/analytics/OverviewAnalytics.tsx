@@ -5,8 +5,8 @@ import { useAnalyticsFeed } from '../../stores/analytics';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar } from '../../lib/fontSize';
 import {
-  Block, CalendarGrid, ChangeMark, FactRow, HEAT, HEAT_EMPTY, Kpi, changeOf, dayRange, fmtCount, fmtDateTime, fmtMoney, fmtPercent, fmtSeconds, fmtShortDate,
-  fmtWork, heatStep, localDayString, muted, panel, plural, LinkButton,
+  Block, CalendarGrid, ChangeMark, ChangeNote, FactRow, HEAT, HEAT_EMPTY, Kpi, LinkButton, changeOf, costTitle, dayRange, fmtCount, fmtDateTime, fmtMoney, fmtPercent,
+  fmtSeconds, fmtShortDate, fmtWork, harnessName, heatStep, localDayString, muted, panel, periodBefore, plural, tileChange, toolName,
   type AnalyticsTarget, type CalendarCell, type GoTo,
 } from './parts';
 import type {
@@ -57,7 +57,7 @@ const INSIGHT_ICON: Record<OverviewInsight['id'], Icon> = {
 };
 
 /** The sentence and the detail line of an insight. The numbers come from the daemon as they are. */
-function insightText(i: OverviewInsight): [string, string] {
+function insightText(i: OverviewInsight): [React.ReactNode, string] {
   switch (i.id) {
     case 'waits':
       return [
@@ -72,7 +72,7 @@ function insightText(i: OverviewInsight): [string, string] {
     case 'longestRun':
       return [
         `The longest run without you was ${fmtSeconds(i.seconds)}, with ${plural(i.toolCalls, 'tool call')}.`,
-        `${i.label}, a ${i.provider} thread, on ${fmtShortDate(i.startedAt)}.`,
+        `${i.label}, with ${harnessName(i.provider)}, on ${fmtShortDate(i.startedAt)}.`,
       ];
     case 'costShare':
       return [
@@ -84,11 +84,14 @@ function insightText(i: OverviewInsight): [string, string] {
         `The busiest hour is ${hourWords(i.hour)}, with ${fmtPercent(i.share)} of turns.`,
         `${fmtPercent(i.outsideShare)} of turns start outside 8 AM to 6 PM.`,
       ];
-    case 'topTool':
+    case 'topTool': {
+      // A tool of an MCP server reads "tool (server)"; its raw name is the title.
+      const tool = toolName(i.name);
       return [
-        `The most used tool is ${i.name}, with ${plural(i.calls, 'call')}.`,
+        <>The most used tool is <span title={tool.title}>{tool.text}</span>{`, with ${plural(i.calls, 'call')}.`}</>,
         `${fmtPercent(i.share)} of the ${fmtCount(i.totalCalls)} tool calls that have a name.`,
       ];
+    }
   }
 }
 
@@ -213,7 +216,10 @@ function Records({ records }: { records: Payload['records'] }) {
   return (
     <Block title="RECORDS · ALL TIME" note="every project and provider">
       <FactRow label="Busiest day" value={records.busiestDay ? `${dayWords(records.busiestDay.day)} · ${plural(records.busiestDay.turns, 'turn')}` : none} />
-      <FactRow label="Longest thread" value={records.longestThread ? `${records.longestThread.label} · ${plural(records.longestThread.turns, 'turn')} · ${plural(records.longestThread.days, 'day')}` : none} />
+      {/* The label of a thread can be long: it is cut, and the figures after it stay whole. */}
+      {records.longestThread
+        ? <FactRow label="Longest thread" clip={records.longestThread.label} value={` · ${plural(records.longestThread.turns, 'turn')} · ${plural(records.longestThread.days, 'day')}`} />
+        : <FactRow label="Longest thread" value={none} />}
       <FactRow label="Longest turn with work" value={records.longestTurnSeconds > 0 ? fmtSeconds(records.longestTurnSeconds) : none} />
       <FactRow label="Most tools in one turn" value={fmtCount(records.mostToolsInTurn)} />
       <FactRow label="Best streak" value={plural(records.bestStreak, 'day')} />
@@ -228,8 +234,10 @@ function Records({ records }: { records: Payload['records'] }) {
 
 const accent: React.CSSProperties = { fontStyle: 'normal', color: 'var(--color-accent)' };
 
-export function OverviewAnalytics({ from, projectId, provider, filtered, goTo }: {
+export function OverviewAnalytics({ from, days, projectId, provider, filtered, goTo }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
+  /** The days of the range, for the words of the compare period. null: all time. */
+  days?: number | null;
   /** The move to another view (the shell does it). Absent: the insights have no link. */
   goTo?: GoTo;
 }) {
@@ -303,16 +311,19 @@ export function OverviewAnalytics({ from, projectId, provider, filtered, goTo }:
     : headline.rangeDays === 1 ? 'in the last day' : `in the last ${fmtCount(headline.rangeDays)} days`;
   const activeOn = headline.rangeDays === null ? plural(headline.activeDays, 'day') : `${fmtCount(headline.activeDays)} of ${fmtCount(headline.rangeDays)}`;
 
-  const work = tiles.work.previous === null ? null : changeOf(tiles.work.value, tiles.work.previous);
-  const workCaption = work === null || (work === 'same' && tiles.work.previous === 0) ? undefined
-    : work === 'new' ? 'no work in the period before'
-      : work === 'same' ? 'no change against the period before'
-        : <><ChangeMark up={work.up} moreIsGood />{` ${work.percent}% against the period before`}</>;
+  const workCaption = tileChange(tiles.work.value, tiles.work.previous, days, true);
 
+  // The share of turns that asked, against the share before: the two are percents, so the line gives the share before.
   const { share, previousShare } = tiles.asked;
+  const before = periodBefore(days) ?? 'the period before';
+  const askedUp = share !== null && previousShare !== null && share > previousShare;
   const askedCaption = share === null || previousShare === null ? undefined
-    : fmtPercent(share) === fmtPercent(previousShare) ? 'the same as the period before'
-      : <><ChangeMark up={share > previousShare} moreIsGood={false} />{` from ${fmtPercent(previousShare)}`}</>;
+    : fmtPercent(share) === fmtPercent(previousShare) ? <span title={`No change against ${before}.`}>no change</span>
+      : (
+        <span role="img" aria-label={`${askedUp ? 'Up' : 'Down'} from ${fmtPercent(previousShare)} in ${before}`} title={`${askedUp ? '▲' : '▼'} from ${fmtPercent(previousShare)} in ${before}`}>
+          <ChangeMark up={askedUp} moreIsGood={false} />{` from ${fmtPercent(previousShare)}`}
+        </span>
+      );
 
   const busyHour = insights.find((i): i is Extract<OverviewInsight, { id: 'busyHour' }> => i.id === 'busyHour');
   const activeCalendarDays = calendarCells.filter((c) => c.value > 0).length;
@@ -341,12 +352,13 @@ export function OverviewAnalytics({ from, projectId, provider, filtered, goTo }:
           title="The sum of the lengths of the turns of your threads. One turn counts 6 hours at most." />
         <Kpi label="COST" value={fmtMoney(tiles.cost.value)}
           caption={tiles.cost.estimatedUsd > 0 ? `includes ${fmtMoney(tiles.cost.estimatedUsd)} estimated` : undefined}
-          title="Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. Threads, Chat, voice and plugins. Not an account invoice." />
+          title={costTitle(tiles.cost.estimatedUsd)} />
         <Kpi label="ASKED YOU" value={share === null ? '—' : fmtPercent(share)} caption={askedCaption}
           title={`${fmtCount(tiles.asked.asked)} of ${plural(tiles.asked.turns, 'turn')} ended with a question for you.`} />
         <Kpi label="MOST AGENTS AT ONE TIME" value={fmtCount(tiles.peak.value)} caption={tiles.peak.at ? fmtDateTime(tiles.peak.at) : undefined}
           title="The largest number of turns that were open at the same instant." />
       </div>
+      {data.compare && <ChangeNote days={days} testId="overview-change-note" />}
 
       {/* 3. The insights the daemon selected. No insight: no grid. */}
       {insights.length > 0 && (

@@ -13,7 +13,7 @@ function stub(payload: Payload = overviewFixture()) {
   return vi.spyOn(api, 'analyticsOverview').mockResolvedValue(payload);
 }
 const show = (props: Partial<Parameters<typeof OverviewAnalytics>[0]> = {}) =>
-  render(<OverviewAnalytics from={FROM} projectId="" provider="" filtered={false} {...props} />);
+  render(<OverviewAnalytics from={FROM} days={30} projectId="" provider="" filtered={false} {...props} />);
 /** The panel of a block, found by its visible title. */
 const block = (title: string) => screen.getByText(title).parentElement!.parentElement!;
 const tile = (label: string) => screen.getByText(label).parentElement!;
@@ -57,7 +57,34 @@ describe('OverviewAnalytics', () => {
       stub();
       show();
       await screen.findByText('AGENT WORK');
-      expect(tile('AGENT WORK').textContent).toBe('AGENT WORK175 h▲ 21% against the period before');
+      // The mark and the percent only, as the tiles of Usage and Threads show it.
+      expect(tile('AGENT WORK').textContent).toBe('AGENT WORK175 h▲ 21%');
+      const mark = within(tile('AGENT WORK')).getByRole('img', { name: 'Up 21% against the 30 days before' });
+      expect(mark.getAttribute('title')).toBe('▲ 21% against the 30 days before');
+    });
+
+    it('ONE caption under the row of tiles says what the change is against, and follows the range', async () => {
+      stub();
+      const first = show();
+      await screen.findByText('AGENT WORK');
+      const note = screen.getByTestId('overview-change-note');
+      expect(note.textContent).toBe('Change is against the 30 days before.');
+      expect(note.previousElementSibling).toBe(screen.getByTestId('overview-tiles'));
+      expect(screen.getByTestId('overview-tiles').textContent).not.toContain('before');
+      first.unmount();
+      stub();
+      show({ days: 7 });
+      await screen.findByText('AGENT WORK');
+      expect(screen.getByTestId('overview-change-note').textContent).toBe('Change is against the 7 days before.');
+    });
+
+    it('the asked tile says in its title what the share is against', async () => {
+      stub();
+      show();
+      await screen.findByText('ASKED YOU');
+      const mark = within(tile('ASKED YOU')).getByRole('img', { name: 'Down from 17% in the 30 days before' });
+      expect(mark.textContent).toBe('▼ from 17%');
+      expect(mark.getAttribute('title')).toBe('▼ from 17% in the 30 days before');
     });
 
     it('show the cost, and the estimated part when there is one', async () => {
@@ -97,9 +124,11 @@ describe('OverviewAnalytics', () => {
     it('with no compare period the work tile has no change line', async () => {
       const base = overviewFixture();
       stub({ ...base, compare: null, tiles: { ...base.tiles, work: { value: 630_000, previous: null } } });
-      show({ from: undefined });
+      show({ from: undefined, days: null });
       await screen.findByText('AGENT WORK');
       expect(tile('AGENT WORK').textContent).toBe('AGENT WORK175 h');
+      // All time has no compare period: no caption.
+      expect(screen.queryByTestId('overview-change-note')).toBeNull();
     });
 
     // An increase of agent work is good news; an increase of questions is not. Neither uses the error colour.
@@ -150,8 +179,22 @@ describe('OverviewAnalytics', () => {
       const day = new Date('2026-11-13T15:00:00.000Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
       expect(lines('longestRun')).toEqual([
         'The longest run without you was 4h 59m, with 1,436 tool calls.',
-        `Forecast model, a codex thread, on ${day}.`,
+        `Forecast model, with Codex, on ${day}.`,
       ]);
+    });
+
+    // The display name of the app, for each harness: "a claude-code thread" was the id.
+    it('names the harness of `longestRun` as the app names it', async () => {
+      stub(overviewFixture({ insights: [{ ...INSIGHT.longestRun, provider: 'claude-code' }] }));
+      const first = show();
+      await screen.findByTestId('insight-longestRun');
+      expect(lines('longestRun')[1]).toMatch(/^Forecast model, with Claude Code, on /);
+      first.unmount();
+      stub(overviewFixture({ insights: [{ ...INSIGHT.longestRun, provider: 'opencode' }] }));
+      show();
+      await screen.findByTestId('insight-longestRun');
+      expect(lines('longestRun')[1]).toMatch(/^Forecast model, with OpenCode, on /);
+      expect(card('longestRun').textContent).not.toContain('claude-code');
     });
 
     it('writes `costShare`, with and without a next thread', async () => {
@@ -197,6 +240,14 @@ describe('OverviewAnalytics', () => {
     });
 
     // The view with no `goTo` has nowhere to go: it shows no control that does nothing.
+    it('writes a tool of an MCP server in `topTool` as "tool (server)", with the raw name in a title', async () => {
+      stub(overviewFixture({ insights: [{ ...INSIGHT.topTool, name: 'mcp__dispatch__report_status' }] }));
+      show();
+      await screen.findByTestId('insight-topTool');
+      expect(lines('topTool')[0]).toBe('The most used tool is report_status (dispatch), with 9,518 calls.');
+      expect(within(card('topTool')).getByText('report_status (dispatch)').getAttribute('title')).toBe('mcp__dispatch__report_status');
+    });
+
     it('shows the cards in the order of the daemon, each with an icon, and no link when there is nowhere to go', async () => {
       stub();
       show();
@@ -329,6 +380,20 @@ describe('OverviewAnalytics', () => {
         ['Agent work, total', '368 h'],
         ['Tool calls, total', '48,211'],
       ]);
+    });
+
+    // Found at 1280 px: a long thread label made the row three lines high.
+    it('cut a long thread label with an ellipsis, with the full text in the title, and keep the figures whole', async () => {
+      const label = 'Migrate the storefront checkout to the new payments provider and rebuild the tax tables';
+      const base = overviewFixture();
+      stub({ ...base, records: { ...base.records, longestThread: { terminalId: 't1', label, turns: 1474, days: 18 } } });
+      show();
+      await screen.findByText('RECORDS · ALL TIME');
+      const row = block('RECORDS · ALL TIME').querySelector<HTMLElement>('[data-fact="Longest thread"]')!;
+      expect(row.children[1].textContent).toBe(`${label} · 1,474 turns · 18 days`);
+      expect(row.getAttribute('title')).toBe(`${label} · 1,474 turns · 18 days`);
+      const name = within(row).getByText(label);
+      expect([name.style.overflow, name.style.textOverflow, name.style.whiteSpace]).toEqual(['hidden', 'ellipsis', 'nowrap']);
     });
 
     it('show a dash for a record that does not exist', async () => {

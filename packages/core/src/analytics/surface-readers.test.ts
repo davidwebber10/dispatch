@@ -62,8 +62,13 @@ describe('readers of the ledger with turns that are not thread turns', () => {
     const before = summary(d, {});
     expect(before).toMatchObject({ turns: 2, threads: 2, totalTokens: 165, reportedCostUsd: null });
     addOthers();
-    // The same answer as before the other rows (bySurface apart: it is the view across the surfaces).
-    expect({ ...summary(d, {}), bySurface: before.bySurface }).toEqual(before);
+    // The same answer as before the other rows (bySurface and everySurface apart: they are the view across the surfaces).
+    const after = summary(d, {});
+    expect({ ...after, bySurface: before.bySurface, everySurface: before.everySurface }).toEqual(before);
+    // Before the other rows the cost of every surface is the cost of the threads. After, it also holds their dollars.
+    expect(before.everySurface.costUsd).toBeCloseTo(before.costUsd, 9);
+    expect(after.everySurface.costUsd).toBeGreaterThan(after.costUsd + 0.42 - 1e-9);
+    expect(after.everySurface.costUsd).toBeCloseTo(Object.values(after.bySurface).reduce((n, surface) => n + surface.costUsd, 0), 9);
     const s = summary(d, { surface: 'all' });
     expect(s.turns).toBe(6);
     expect(s.totalTokens).toBe(165 + 1500 + 300 + 500 + 60);

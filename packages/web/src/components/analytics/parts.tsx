@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { ArrowRight } from '@phosphor-icons/react';
 import { Tooltip } from 'recharts';
 import { fontVar } from '../../lib/fontSize';
+import { HARNESSES } from '../../lib/harnesses';
 import type { AnalyticsSummary, ThreadsSort } from '../../api/types';
 
 /*
@@ -82,6 +83,34 @@ export function dayRange(first: string, last: string): string[] {
 
 /** Empty model/outcome keys are real rows with an unknown key, not missing rows. */
 export function normKey(k: string): string { return k === '' ? 'unknown' : k; }
+
+/**
+ * The name of a harness as the app shows it ("Claude Code", "Codex", "OpenCode", "Grok",
+ * "Antigravity"), from the catalog of harnesses (lib/harnesses.ts). The ledger holds the id
+ * (`claude-code`). A provider that the catalog does not know (the provider of a voice turn) keeps its id.
+ */
+export const harnessName = (provider: string): string => HARNESSES.find((h) => h.type === provider)?.label ?? normKey(provider);
+
+/**
+ * The name of a tool as a reader wants it. A tool of an MCP server has the raw name
+ * `mcp__server__tool`: it reads "tool (server)", and the raw name is the `title`. Each other name
+ * is shown as it is.
+ */
+export function toolName(raw: string): { text: string; title?: string } {
+  const match = /^mcp__(.+?)__(.+)$/.exec(raw);
+  return match ? { text: `${match[2]} (${match[1]})`, title: raw } : { text: raw };
+}
+
+/**
+ * The title of the Cost tile. Cost means one thing on the screen: the tile of the Overview and
+ * the tile of Usage hold the blended dollars of every surface, so the two have one explanation.
+ */
+export function costTitle(estimatedUsd: number, reportedUsd?: number | null): string {
+  const surfaces = 'It holds every surface: threads, scheduled runs, Chat, voice and plugin assist.';
+  return estimatedUsd > 0
+    ? `Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. ${surfaces} Includes ${fmtMoney(estimatedUsd)} estimated${reportedUsd == null ? '' : ` (${fmtMoney(reportedUsd)} reported)`}. Not an account invoice.`
+    : `Dollars that the harnesses reported. ${surfaces} Not an account invoice.`;
+}
 
 /* ------------------------------------------------------------- small parts */
 
@@ -276,15 +305,56 @@ export function ChangeMark({ up, moreIsGood }: { up: boolean; moreIsGood?: boole
   return <span style={{ color: markColor(up, moreIsGood) }}>{up ? '▲' : '▼'}</span>;
 }
 
+/** The compare period in words, by the days of the range: "the 30 days before". null: all time has no compare period. */
+export const periodBefore = (days: number | null | undefined): string | null => (
+  days == null ? null : days === 1 ? 'the day before' : `the ${fmtCount(days)} days before`
+);
+
+/**
+ * The change line of a tile against the compare period: the mark and the percent only ("▲ 17%"),
+ * "new" when the period before had none, "no change" for the same value. Its title and its
+ * accessible name say what it is against; the row of tiles has one caption for that (ChangeNote).
+ * Nothing: no compare period (`previous` is null), or zero against zero.
+ */
+export function tileChange(value: number | null | undefined, previous: number | null | undefined, days: number | null | undefined, moreIsGood?: boolean): React.ReactNode {
+  if (value == null || previous == null) return undefined;
+  const period = periodBefore(days) ?? 'the period before';
+  const delta = changeOf(value, previous);
+  if (delta === 'new') return <span title={`None in ${period}.`}>new</span>;
+  if (delta === 'same') return previous === 0 ? undefined : <span title={`No change against ${period}.`}>no change</span>;
+  return (
+    <span role="img" aria-label={`${delta.up ? 'Up' : 'Down'} ${delta.percent}% against ${period}`} title={`${delta.up ? '▲' : '▼'} ${delta.percent}% against ${period}`}>
+      <ChangeMark up={delta.up} moreIsGood={moreIsGood} />{` ${delta.percent}%`}
+    </span>
+  );
+}
+
+/** The one caption under a row of tiles: what the change of each tile is against. All time has no compare period, and no caption. */
+export function ChangeNote({ days, testId }: { days: number | null | undefined; testId?: string }) {
+  const period = periodBefore(days);
+  if (!period) return null;
+  return <div data-testid={testId} style={{ ...muted, fontSize: fontVar(11.5), marginTop: 6 }}>{`Change is against ${period}.`}</div>;
+}
+
 /**
  * One fact: a label on the left, its value on the right, a rule under it. The records of the
  * Overview, the efficiency list of Usage, the facts of one thread.
+ *
+ * `clip` is a name before the value that can be long (the label of a thread): it is cut with an
+ * ellipsis, so the row stays one line, and the label and the figures after the name stay whole.
+ * The title of the row then has the full text.
  */
-export function FactRow({ label, value, title }: { label: string; value: string; title?: string }) {
+export function FactRow({ label, value, title, clip }: { label: string; value: string; title?: string; clip?: string }) {
+  const text: React.CSSProperties = { font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right' };
   return (
-    <div data-fact={label} title={title} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
-      <span style={muted}>{label}</span>
-      <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right' }}>{value}</span>
+    <div data-fact={label} title={title ?? (clip === undefined ? undefined : `${clip}${value}`)} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
+      <span style={clip === undefined ? muted : { ...muted, flex: 'none', whiteSpace: 'nowrap' }}>{label}</span>
+      {clip === undefined ? <span style={text}>{value}</span> : (
+        <span style={{ ...text, display: 'flex', justifyContent: 'flex-end', minWidth: 0 }}>
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{clip}</span>
+          <span style={{ flex: 'none', whiteSpace: 'pre' }}>{value}</span>
+        </span>
+      )}
     </div>
   );
 }
@@ -385,14 +455,15 @@ const rankLabel: React.CSSProperties = { color: 'var(--color-text-secondary)', f
 export function RankRows({ rows, empty = 'No turns in this range.' }: { rows: RankRow[]; empty?: string }) {
   if (rows.length === 0) return <div style={muted}>{empty}</div>;
   const largest = Math.max(0, ...rows.map((row) => row.value));
+  // The name column has 40% of the row: at 390 px "Claude Code · terminal" then fits (it was cut at 36%).
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(84px, 36%) minmax(0, 1fr) auto', gap: '8px 10px', alignItems: 'center' }}>
+    <div data-rank-rows style={{ display: 'grid', gridTemplateColumns: 'minmax(84px, 40%) minmax(0, 1fr) auto', gap: '8px 10px', alignItems: 'center' }}>
       {rows.map((row) => (
         <div key={row.key} data-rank-row={row.key} title={row.title} style={{ display: 'contents' }}>
           {row.action ? (
             <button
               type="button" data-part="label" aria-label={row.action.label} title={row.action.title} onClick={row.action.onClick}
-              style={{ ...rankLabel, ...linkReset, textDecoration: 'underline', textDecorationColor: 'var(--color-border)', textUnderlineOffset: 3 }}
+              style={{ ...rankLabel, ...linkReset, textDecoration: 'underline', textDecorationColor: 'var(--color-text-tertiary)', textUnderlineOffset: 3 }}
             >{row.label}</button>
           ) : <span data-part="label" style={rankLabel}>{row.label}</span>}
           <div style={{ height: 10, borderRadius: 'var(--radius-xs)', background: 'var(--color-pane)', overflow: 'hidden' }}>

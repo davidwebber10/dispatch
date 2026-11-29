@@ -21,7 +21,7 @@ export const ALL_SURFACES = 'all';
  *  - `'all'` (ALL_SURFACES): every surface.
  *  - one of db/usage.ts Surface: that surface only. A value that is not known matches nothing
  *    (the route refuses it with 400).
- * `summary().bySurface` is the one figure that does not follow it: see Summary.
+ * `summary().bySurface` and `summary().everySurface` are the two figures that do not follow it: see Summary.
  */
 export interface Range { from?: string; to?: string; projectId?: string; provider?: string; terminalId?: string; surface?: string }
 /** The figures of one surface in a range. `costUsd` is the blended dollars. */
@@ -64,11 +64,21 @@ export interface Summary {
   toolCalls: number;
   /**
    * The view across the surfaces: each surface that has a turn in the dates, project, provider and
-   * thread of the range, whatever `Range.surface` says. Every other figure of the summary follows
+   * thread of the range, whatever `Range.surface` says. Every other figure of the summary but `everySurface` follows
    * `Range.surface`. So with no surface, the `thread` and `scheduled` parts add up to `turns`,
    * `totalTokens` and `costUsd`; with `'all'`, all the parts do; with one surface, its part does.
    */
   bySurface: Record<string, SurfaceTotals>;
+  /**
+   * The blended dollars of EVERY surface of the dates, project, provider and thread of the range
+   * (threads, runs of a schedule, Chat, voice, plugin assist), whatever `Range.surface` says. The
+   * `bySurface` parts add up to its `costUsd`. It is the ONE cost figure of the Analytics screen:
+   * the Cost tile of the Overview (analytics/overview.ts) and the Cost tile of the Usage view show
+   * it (cost-one-meaning.test.ts holds the two together).
+   * `costIsPartial`: a part of the usage has no cost figure, because a turn has no measured usage
+   * or a part of it only, or because tokens have no reported dollars and no list price.
+   */
+  everySurface: { costUsd: number; costEstimatedUsd: number; reportedCostUsd: number; costIsPartial: boolean };
 }
 
 export interface SeriesPoint { day: string; key: string; value: number }
@@ -388,6 +398,8 @@ export function summary(db: Database.Database, r: Range): Summary {
   const total = { turns: 0, unreported: 0, fast: 0, work: 0, tools: 0, ...newTokens() };
   const coverage: Record<string, number> = { reported: 0, partial: 0, missing: 0, unsupported: 0 };
   const bySurface: Record<string, SurfaceTotals> = {};
+  /** A turn of any surface with no measured usage, or with a part of it only. */
+  let unmeasured = false;
   // The turns, by surface and by coverage. A legacy turn has no coverage of its own.
   // `+surface`: the group is not a reason to read the turns through the surface index. With no
   // filter, SQLite then reads the table in its own order (one third faster on a large ledger).
@@ -405,6 +417,7 @@ export function summary(db: Database.Database, r: Range): Summary {
     const surface = (bySurface[row.surface] ??= { turns: 0, tokens: 0, costUsd: 0 });
     surface.turns += row.turns;
     surface.tokens += row.input + row.output + row.cache_read + row.cache_create;
+    if (row.coverage !== 'reported' && row.turns > 0) unmeasured = true;
     if (!picked(row.surface)) continue;
     total.turns += row.turns; total.unreported += row.unreported; total.fast += row.fast;
     total.work += row.work; total.tools += row.tools;
@@ -435,6 +448,15 @@ export function summary(db: Database.Database, r: Range): Summary {
   for (const [name, surface] of Object.entries(bySurface)) surface.costUsd = blended.byKey.get(name) ?? 0;
   const { costEstimatedUsd } = blended;
 
+  // Every surface: the same read, with each surface picked. The reported dollars of the surfaces add up.
+  const every = blendedTotals(measured, Object.keys(bySurface), () => true);
+  let reportedEvery = 0;
+  for (const name of Object.keys(bySurface)) reportedEvery += measured.reportedBySurface.get(name) ?? 0;
+  const everySurface: Summary['everySurface'] = {
+    costUsd: reportedEvery + every.costEstimatedUsd, costEstimatedUsd: every.costEstimatedUsd, reportedCostUsd: reportedEvery,
+    costIsPartial: unmeasured || every.unpricedKeys.size > 0,
+  };
+
   return {
     turns: total.turns,
     threads,
@@ -449,7 +471,7 @@ export function summary(db: Database.Database, r: Range): Summary {
     apiValueUsd,
     valueIsPartial,
     reportedCostUsd: measured.reportedCostUsd, coverage: coverage as Summary['coverage'], pricingVersion: PRICING_VERSION,
-    compactions: measured.compactions, fastTurns: total.fast, bySurface,
+    compactions: measured.compactions, fastTurns: total.fast, bySurface, everySurface,
     workSeconds: Math.round(total.work), toolCalls: total.tools,
   };
 }

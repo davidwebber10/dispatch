@@ -5,13 +5,12 @@ import { useAnalyticsFeed } from '../../stores/analytics';
 import { useNavigation } from '../../stores/navigation';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar } from '../../lib/fontSize';
-import { HARNESSES } from '../../lib/harnesses';
 import { Modal } from '../common/Modal';
 import { Button } from '../ui/Button';
 import { makeSeriesScale } from './chartTheme';
 import {
-  ChangeMark, FactRow, Kpi, changeOf, fmtCount, fmtDateTime, fmtMoney, fmtPercent, fmtSeconds, fmtShortDate, fmtWork, labelStyle, muted, panel, plural,
-  type AnalyticsHandoff,
+  ChangeNote, FactRow, Kpi, fmtCount, fmtDateTime, fmtMoney, fmtPercent, fmtSeconds, fmtShortDate, fmtWork, harnessName, labelStyle, muted, panel, plural,
+  tileChange, type AnalyticsHandoff,
 } from './parts';
 import type {
   AnalyticsRange, ThreadAnalytics as Detail, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics as Payload, ThreadsSort,
@@ -58,7 +57,6 @@ const markStyle = (outcome: Outcome): React.CSSProperties => ({
 
 /* ------------------------------------------------------------- formatting */
 
-const harnessName = (provider: string): string => HARNESSES.find((h) => h.type === provider)?.label ?? provider;
 const costText = (usd: number | null): string => (usd === null ? 'no price' : fmtMoney(usd));
 const waitText = (seconds: number | null): string => (seconds === null ? 'none' : fmtSeconds(seconds));
 const mono = (size: number): string => `400 ${fontVar(size)} var(--font-mono)`;
@@ -276,8 +274,10 @@ function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
 
 /* -------------------------------------------------------------- the view */
 
-export function ThreadsAnalytics({ from, projectId, provider, filtered, handoff }: {
+export function ThreadsAnalytics({ from, days, projectId, provider, filtered, handoff }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
+  /** The days of the range, for the words of the compare period. null: all time. */
+  days?: number | null;
   /** The link that opened this view (parts.tsx): the order of the list, and the thread whose detail opens. */
   handoff?: AnalyticsHandoff | null;
 }) {
@@ -401,11 +401,7 @@ export function ThreadsAnalytics({ from, projectId, provider, filtered, handoff 
   }
 
   const { tiles } = data;
-  const active = tiles.active.previous === null ? null : changeOf(tiles.active.value, tiles.active.previous);
-  const activeCaption = active === null ? undefined
-    : active === 'new' ? 'no threads in the period before'
-      : active === 'same' ? 'no change against the period before'
-        : <><ChangeMark up={active.up} moreIsGood />{` ${active.percent}% against the period before`}</>;
+  const activeCaption = tileChange(tiles.active.value, tiles.active.previous, days, true);
   const medianTurns = tiles.median ? Number(tiles.median.turns.toFixed(1)) : null;
 
   const pick = (terminalId: string) => { setLinked(null); setSelected((current) => (current === terminalId ? null : terminalId)); };
@@ -443,6 +439,7 @@ export function ThreadsAnalytics({ from, projectId, provider, filtered, handoff 
           caption={tiles.waitingNow.longestSeconds === null ? undefined : `longest: ${fmtSeconds(tiles.waitingNow.longestSeconds)}`}
           title="Threads whose last turn ended with a question for you. All time, with the project and provider filters." />
       </div>
+      {tiles.active.previous !== null && <ChangeNote days={days} testId="threads-change-note" />}
 
       {/* 2. The list. A chip sorts on the daemon. */}
       <div style={{ ...panel, marginTop: 12 }}>

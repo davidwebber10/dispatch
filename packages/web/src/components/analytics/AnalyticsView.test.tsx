@@ -13,11 +13,13 @@ import { pickOption, selectedText } from '../../test/select';
 
 // The Project and Provider filters are the shared FilterBar (2026-11-07): open Filters, wait for
 // the provider to be offered, pick it; the pick then shows as a pill.
-async function pickProvider(name: string) {
+/** The name that the app shows for a harness id: the filter row lists the harnesses by it. */
+const HARNESS_NAME: Record<string, string> = { codex: 'Codex', 'claude-code': 'Claude Code' };
+async function pickProvider(id: string) {
   const filters = screen.getByRole('button', { name: /^Filters/ });
   if (filters.getAttribute('aria-expanded') !== 'true') fireEvent.click(filters);
   const group = await screen.findByRole('group', { name: 'Provider filter' });
-  fireEvent.click(await within(group).findByRole('button', { name }));
+  fireEvent.click(await within(group).findByRole('button', { name: HARNESS_NAME[id] ?? id }));
   fireEvent.click(screen.getByRole('button', { name: /^Filters/ }));
 }
 const providerPill = () => screen.queryByTestId('applied-filters')?.textContent ?? '';
@@ -197,7 +199,7 @@ describe('AnalyticsView', () => {
     render(<AnalyticsView />);
     fireEvent.click(await screen.findByRole('button', { name: 'Filters' }));
     const group = screen.getByRole('group', { name: 'Provider filter' });
-    await waitFor(() => expect(within(group).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['All providers', 'claude-code']));
+    await waitFor(() => expect(within(group).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['All providers', 'Claude Code']));
   });
 
   // The daemon filters by provider itself (routes/analytics.ts reads `provider`
@@ -269,7 +271,7 @@ describe('AnalyticsView', () => {
       expect(after.some((u) => u.startsWith('/api/analytics/usage') && u.includes('provider=codex'))).toBe(true);
       expect(after.some((u) => u.startsWith('/api/analytics/series') && u.includes('metric=turns') && u.includes('from=') && u.includes('provider=codex'))).toBe(true);
     });
-    expect(providerPill()).toContain('Providercodex');
+    expect(providerPill()).toContain('ProviderCodex');
     // The colour-domain queries read the whole table. They are deliberately left
     // out of the live refresh: re-pulling them on every closed turn would cost
     // more than it buys, and a domain that never shrinks is the property at stake.
@@ -424,7 +426,7 @@ describe('AnalyticsView · the view switch', () => {
     await screen.findByText('THREADS ACTIVE');
     expect(localStorage.getItem('dispatch:analytics-view')).toBe('threads');
     expect(threads).toHaveBeenLastCalledWith({ from: sevenDays, provider: 'codex', sort: 'cost', limit: 50 });
-    expect(providerPill()).toContain('Providercodex');
+    expect(providerPill()).toContain('ProviderCodex');
     expect(selectedText('Range')).toBe('Last 7 days');
     expect(screen.queryByText('OUTPUT TOKENS')).toBeNull();
 
@@ -435,7 +437,7 @@ describe('AnalyticsView · the view switch', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
     await waitFor(() => expect(screen.getByText('OUTPUT TOKENS')).toBeTruthy());
     expect(summary).toHaveBeenLastCalledWith({ provider: 'codex' });
-    expect(providerPill()).toContain('Providercodex');
+    expect(providerPill()).toContain('ProviderCodex');
     expect(selectedText('Range')).toBe('All time');
   });
 
@@ -497,7 +499,7 @@ describe('AnalyticsView · the view switch', () => {
     // The Usage view asks for the summary of the range, and for the summary of the compare period after it.
     expect(summary).toHaveBeenCalledWith({ from: sevenDays, provider: 'codex' });
     expect(summary).toHaveBeenLastCalledWith({ from: expect.any(String), to: sevenDays, provider: 'codex' });
-    expect(providerPill()).toContain('Providercodex');
+    expect(providerPill()).toContain('ProviderCodex');
     expect(selectedText('Range')).toBe('Last 7 days');
 
     const before = overview.mock.calls.length;
@@ -505,7 +507,7 @@ describe('AnalyticsView · the view switch', () => {
     await screen.findByTestId('overview-headline');
     await waitFor(() => expect(overview.mock.calls.length).toBeGreaterThan(before));
     expect(overview).toHaveBeenLastCalledWith({ from: sevenDays, provider: 'codex' });
-    expect(providerPill()).toContain('Providercodex');
+    expect(providerPill()).toContain('ProviderCodex');
     expect(selectedText('Range')).toBe('Last 7 days');
   });
 
@@ -523,7 +525,7 @@ describe('AnalyticsView · the view switch', () => {
 
     await waitFor(() => expect(screen.getByText('AGENTS STARTED')).toBeTruthy());
     expect(cp).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', from: expect.any(String) }));
-    expect(providerPill()).toContain('Providercodex');
+    expect(providerPill()).toContain('ProviderCodex');
     expect(selectedText('Range')).toBe('Last 7 days');
     expect(localStorage.getItem('dispatch:analytics-view')).toBe('control-plane');
     expect(screen.queryByText('OUTPUT TOKENS')).toBeNull();
@@ -722,7 +724,7 @@ describe('AnalyticsView · the links between the views', () => {
     await waitFor(() => expect(threads).toHaveBeenLastCalledWith({ from: expect.any(String), projectId: 'p-store', provider: 'codex', sort: 'cost', limit: 50 }));
     const pills = screen.getByTestId('applied-filters').textContent;
     expect(pills).toContain('ProjectStorefront');
-    expect(pills).toContain('Providercodex');
+    expect(pills).toContain('ProviderCodex');
   });
 
   it('on a desktop the header has a coverage chip that opens the coverage strip of Usage', async () => {
@@ -763,5 +765,31 @@ describe('AnalyticsView · the links between the views', () => {
     await screen.findByTestId('overview-headline');
     expect(screen.queryByRole('button', { name: /See the coverage in Usage/ })).toBeNull();
     expect(summary).not.toHaveBeenCalled();
+  });
+
+  it('the caption of the tile change follows the range of the filter row, in each view', async () => {
+    window.innerWidth = 1280;
+    stubAll();
+    render(<AnalyticsView />);
+    expect((await screen.findByTestId('overview-change-note')).textContent).toBe('Change is against the 30 days before.');
+    pickOption('Range', 'Last 7 days');
+    await waitFor(() => expect(screen.getByTestId('overview-change-note').textContent).toBe('Change is against the 7 days before.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    expect((await screen.findByTestId('usage-change-note')).textContent).toBe('Change is against the 7 days before.');
+    fireEvent.click(screen.getByRole('button', { name: 'Threads' }));
+    expect((await screen.findByTestId('threads-change-note')).textContent).toBe('Change is against the 7 days before.');
+    pickOption('Range', 'All time');
+    await waitFor(() => expect(screen.queryByTestId('threads-change-note')).toBeNull());
+  });
+
+  it('the cost tile of the Overview and of Usage hold one explanation: every surface', async () => {
+    stubAll();
+    render(<AnalyticsView />);
+    const overviewTitle = (await screen.findByText('COST')).parentElement!.getAttribute('title')!;
+    expect(overviewTitle).toContain('It holds every surface: threads, scheduled runs, Chat, voice and plugin assist.');
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    await screen.findByText('OUTPUT TOKENS');
+    const usageTitle = screen.getByText('COST').parentElement!.getAttribute('title')!;
+    expect(usageTitle).toContain('It holds every surface: threads, scheduled runs, Chat, voice and plugin assist.');
   });
 });

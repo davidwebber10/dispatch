@@ -3,7 +3,7 @@ import { api } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
 import { useProjects } from '../../stores/projects';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { coverageOf, linkReset, muted, normKey, startOfLocalDay, type AnalyticsHandoff, type AnalyticsViewId, type GoTo } from './parts';
+import { coverageOf, harnessName, linkReset, muted, normKey, startOfLocalDay, type AnalyticsHandoff, type AnalyticsViewId, type GoTo } from './parts';
 import { OverviewAnalytics } from './OverviewAnalytics';
 import { UsageAnalytics } from './UsageAnalytics';
 import { ThreadsAnalytics } from './ThreadsAnalytics';
@@ -122,15 +122,15 @@ export function AnalyticsView() {
           { id: 'project', title: 'Project', allLabel: 'All projects', value: projectId || null, onChange: (v) => setProjectId(v ?? ''),
             options: sessions.map((s) => ({ value: s.id, label: s.name })) },
           { id: 'provider', title: 'Provider', allLabel: 'All providers', value: provider || null, onChange: (v) => setProvider(v ?? ''),
-            options: providerDomain.map((p) => ({ value: p, label: p })) },
+            options: providerDomain.map((p) => ({ value: p, label: harnessName(p) })) },
         ]} />
 
       {tab === 'overview'
-        ? <OverviewAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} />
+        ? <OverviewAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} />
         : tab === 'usage'
-          ? <UsageAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} handoff={handoff} />
+          ? <UsageAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} handoff={handoff} />
           : tab === 'threads'
-            ? <ThreadsAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} handoff={handoff} />
+            ? <ThreadsAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} handoff={handoff} />
             : <ControlPlaneAnalytics from={from} projectId={projectId} provider={provider} />}
     </div>
   );

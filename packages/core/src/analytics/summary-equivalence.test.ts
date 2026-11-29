@@ -26,6 +26,11 @@ import { summary, records, series, PRICING_VERSION, type GroupBy, type Range, ty
  * reference got one new column for each in its first statement (the note "NEW FIELDS"), written
  * out in full, and no other change.
  *
+ * ONE MORE NEW FIELD (2026-11-29, the Cost tile of the Usage view): `everySurface`, the blended
+ * dollars of every surface whatever the surface of the range. The reference has no copy of it: its
+ * dollars are compared with the reference of the same range with `surface: 'all'` (the tests
+ * "summary: the cost of every surface"), and `expectSameSummary` leaves it out.
+ *
  * ONE change of meaning since the copy (2026-11-29, the rule of `Range.surface`): a range with no
  * surface reads the turns of threads only, `surface: 'all'` reads every surface, and `bySurface`
  * always holds every surface. Three places of the reference changed for it, and no other one.
@@ -87,8 +92,11 @@ function refBlendedCost(db: Database.Database, r: Range, key: { view: string; tu
   return [...out.values()].sort((a, b) => a.day.localeCompare(b.day) || a.key.localeCompare(b.key));
 }
 
+/** The summary of the reference: it has no `everySurface` (the note "ONE MORE NEW FIELD" at the top of this file). */
+type ReferenceSummary = Omit<Summary, 'everySurface'>;
+
 /** FROZEN: summary() as it was before the speed work. See the note at the top of this file. */
-function referenceSummary(db: Database.Database, r: Range): Summary {
+function referenceSummary(db: Database.Database, r: Range): ReferenceSummary {
   const w = refWhere(r);
   const agg = db.prepare(`
     SELECT COUNT(*) AS turns, COUNT(DISTINCT CASE WHEN surface IN ${THREAD_SURFACES_SQL} THEN terminal_id END) AS threads,
@@ -363,15 +371,17 @@ function buildLedger(seed: number, options: LedgerOptions): Database.Database {
 // ── The comparison ───────────────────────────────────────────────────────────────────────────
 
 /** The dollar fields are sums of floats: the order of a sum can move the last bits, and no more. */
-function expectSameSummary(actual: Summary, expected: Summary): void {
-  const split = (s: Summary) => {
+function expectSameSummary(actual: Summary, expected: ReferenceSummary): void {
+  const split = (s: ReferenceSummary) => {
     const { costUsd, costEstimatedUsd, apiValueUsd, reportedCostUsd, bySurface, ...exact } = s;
     const surfaces = Object.fromEntries(Object.entries(bySurface).map(([k, v]) => [k, { turns: v.turns, tokens: v.tokens }]));
     const surfaceDollars = Object.fromEntries(Object.entries(bySurface).map(([k, v]) => [k, v.costUsd]));
     const dollars: Record<string, number> = { costUsd, costEstimatedUsd, apiValueUsd, ...Object.fromEntries(Object.entries(surfaceDollars).map(([k, v]) => [`surface ${k}`, v])) };
     return { exact: { ...exact, surfaces }, dollars, reportedCostUsd };
   };
-  const a = split(actual);
+  // `everySurface` is not a field of the reference: the tests "the cost of every surface" compare it.
+  const { everySurface: _everySurface, ...live } = actual;
+  const a = split(live);
   const e = split(expected);
   expect(a.exact).toEqual(e.exact);
   expect(Object.keys(a.dollars).sort()).toEqual(Object.keys(e.dollars).sort());
@@ -455,6 +465,15 @@ describe('summary() and records() give the answers of the frozen reference', () 
       const db = buildLedger(seed, options);
       for (const [label, range] of RANGES) {
         it(`summary: ${label}`, () => expectSameSummary(summary(db, range), referenceSummary(db, range)));
+        // The surface of the range does not change it: it is the cost of the reference that reads every surface.
+        it(`summary: the cost of every surface, ${label}`, () => {
+          const every = summary(db, range).everySurface;
+          const expected = referenceSummary(db, { ...range, surface: 'all' });
+          expect(every.costUsd).toBeCloseTo(expected.costUsd, 7);
+          expect(every.costEstimatedUsd).toBeCloseTo(expected.costEstimatedUsd, 7);
+          expect(every.reportedCostUsd).toBeCloseTo(expected.reportedCostUsd ?? 0, 7);
+          expect(every.reportedCostUsd + every.costEstimatedUsd).toBeCloseTo(every.costUsd, 9);
+        });
       }
       it('records', () => expect(records(db)).toEqual(referenceRecords(db)));
     });

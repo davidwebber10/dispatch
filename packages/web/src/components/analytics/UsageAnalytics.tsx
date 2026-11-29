@@ -4,12 +4,11 @@ import { api, usageApi } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
 import { useProjects } from '../../stores/projects';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { HARNESSES } from '../../lib/harnesses';
 import { makeSeriesScale, OTHER, resolveChartTheme } from './chartTheme';
 import { useActiveTheme } from '../../themes/apply';
 import {
-  Block, ChangeMark, FactRow, Kpi, NoData, RankRows, changeOf, chartTooltip, coverageOf, dayRange, fmtCount, fmtDay, fmtMoney, fmtPercent, fmtSeconds, fmtTokens, fmtWork,
-  labelStyle, localDayString, muted, normKey, panel, type AnalyticsHandoff, type GoTo, type RankRow,
+  Block, ChangeNote, FactRow, Kpi, NoData, RankRows, chartTooltip, costTitle, coverageOf, dayRange, fmtCount, fmtDay, fmtMoney, fmtPercent, fmtSeconds, fmtTokens, fmtWork,
+  harnessName, labelStyle, localDayString, muted, normKey, panel, tileChange, toolName, type AnalyticsHandoff, type GoTo, type RankRow,
 } from './parts';
 import type {
   AnalyticsMetric, AnalyticsPoint, AnalyticsRange, AnalyticsSummary, AnalyticsSurface, AnalyticsTopRow, AnalyticsTracking,
@@ -88,9 +87,6 @@ const LENGTH_LABELS = ['under 1 min', '1 to 10 min', '10 to 60 min', '1 to 6 h',
 const FOLDED = '__other__';
 const NONE = '—';
 
-/** The name of a harness as the app shows it; a harness that the catalog does not know keeps its id. */
-const harnessName = (provider: string): string => HARNESSES.find((h) => h.type === provider)?.label ?? normKey(provider);
-
 /**
  * Pivot the long series the daemon returns into the wide rows Recharts wants:
  * one row per day, one column per key. The key list comes back sorted, so the
@@ -131,15 +127,6 @@ function compareRange(from: string, now = Date.now()): { from: string; to: strin
 
 /* ------------------------------------------------------------- small parts */
 
-/** The change line of a tile against the compare period. `previous` null: there is no compare period. */
-function changeLine(value: number | null | undefined, previous: number | null | undefined, moreIsGood?: boolean): React.ReactNode {
-  if (value == null || previous == null) return undefined;
-  const delta = changeOf(value, previous);
-  if (delta === 'new') return 'none in the period before';
-  if (delta === 'same') return previous === 0 ? undefined : 'no change against the period before';
-  return <><ChangeMark up={delta.up} moreIsGood={moreIsGood} />{` ${delta.percent}% against the period before`}</>;
-}
-
 const MAX_ROWS = 6;
 /** The rows of a ranked list that has a limit: all of them when there are six or fewer, else the first five and one row for the rest. */
 function withRest(rows: RankRow[], text: (value: number) => string): RankRow[] {
@@ -177,8 +164,10 @@ const METRIC_TEXT: Record<MetricId, { axis: (v: number) => string; value: (v: nu
 
 /* -------------------------------------------------------------- the view */
 
-export function UsageAnalytics({ from, projectId, provider, filtered, goTo, handoff }: {
+export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo, handoff }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
+  /** The days of the range, for the words of the compare period. null: all time. */
+  days?: number | null;
   /** The move to another view (the shell does it). Absent: the rows are not links. */
   goTo?: GoTo;
   /** The link that opened this view: its `anchor` names the block to bring into view. */
@@ -361,10 +350,21 @@ export function UsageAnalytics({ from, projectId, provider, filtered, goTo, hand
    * This is the shape a PTY-ish provider takes once the filter reaches the daemon.
    */
   const nothingReported = summary.turns > 0 && unreported >= summary.turns;
-  // The blended dollars. A daemon from before this figure sends only the reported dollars.
-  const costUsd = summary.costUsd ?? summary.reportedCostUsd ?? null;
-  const costEstimated = summary.costEstimatedUsd ?? 0;
+  // The blended dollars of the THREAD turns: the ratio with their agent work, and the blocks by
+  // model and by project. A daemon from before this figure sends only the reported dollars.
+  const threadCostUsd = summary.costUsd ?? summary.reportedCostUsd ?? null;
+  /*
+   * The Cost tile: the blended dollars of EVERY surface (threads, runs of a schedule, Chat, voice,
+   * plugin assist). Cost means one thing on the screen: it is the figure of the Cost tile of the
+   * Overview and the total of the block "By surface · cost". A daemon from before this figure
+   * sends the cost of the thread turns only; the title of the tile then says so.
+   */
+  const every = summary.everySurface;
+  const costUsd = every ? every.costUsd : threadCostUsd;
+  const costEstimated = every ? every.costEstimatedUsd : summary.costEstimatedUsd ?? 0;
+  const costReported = every ? every.reportedCostUsd : summary.reportedCostUsd ?? 0;
   const costKnown = costUsd != null && !(nothingReported && costUsd === 0);
+  const costIsPartial = every ? costKnown && every.costIsPartial : !nothingReported && summary.valueIsPartial;
   const noUsageTitle = 'No usage was ever reported for these turns, so there is nothing to count. This is not a measured zero.';
 
   // The coverage of the thread turns. A daemon from before the coverage sends the turns with no reported usage only.
@@ -375,7 +375,9 @@ export function UsageAnalytics({ from, projectId, provider, filtered, goTo, hand
   const partialTitle = 'Some turns reported no usage, or a part of it. This figure counts only the usage that was reported.';
 
   const before = (pick: (s: AnalyticsSummary) => number | null | undefined) => (previous ? pick(previous) : null);
-  const costChange = costKnown ? changeLine(costUsd, before((s) => s.costUsd ?? s.reportedCostUsd)) : undefined;
+  /** The change line of a tile against the compare period. All time has no compare period. */
+  const changeLine = (value: number | null | undefined, was: number | null | undefined, moreIsGood?: boolean) => tileChange(value, was, days, moreIsGood);
+  const costChange = costKnown ? changeLine(costUsd, before((s) => (every ? s.everySurface?.costUsd : s.costUsd ?? s.reportedCostUsd))) : undefined;
 
   const columns = (n: number) => (isMobile ? 'minmax(0, 1fr)' : `repeat(${n}, minmax(0, 1fr))`);
   const chartH = isMobile ? 200 : 240;
@@ -482,10 +484,12 @@ export function UsageAnalytics({ from, projectId, provider, filtered, goTo, hand
             <Kpi
               label="COST"
               value={costKnown ? fmtMoney(costUsd) : NONE}
-              title={costEstimated > 0
-                ? `Dollars that the harnesses reported for the turns of your threads, plus an estimate at API list prices for usage with no reported dollars. Includes ${fmtMoney(costEstimated)} estimated (${fmtMoney(summary.reportedCostUsd ?? 0)} reported). Not an account invoice.`
-                : 'Dollars that the harnesses reported for the turns of your threads. Not an account invoice.'}
-              badge={!nothingReported && summary.valueIsPartial ? 'partial' : undefined}
+              title={every
+                ? `${costTitle(costEstimated, costReported)} The other tiles of this view count the turns of your threads.`
+                : costEstimated > 0
+                  ? `Dollars that the harnesses reported for the turns of your threads, plus an estimate at API list prices for usage with no reported dollars. Includes ${fmtMoney(costEstimated)} estimated (${fmtMoney(costReported)} reported). Not an account invoice.`
+                  : 'Dollars that the harnesses reported for the turns of your threads. Not an account invoice.'}
+              badge={costIsPartial ? 'partial' : undefined}
               badgeTitle="Some usage is missing, partial, or has no known list price. This figure covers only the usage we can value."
               caption={costChange || costEstimated > 0 ? (
                 <>
@@ -513,6 +517,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered, goTo, hand
             />
             <Kpi label="THREADS" value={fmtCount(summary.threads)} caption={changeLine(summary.threads, before((s) => s.threads), true)} />
           </div>
+          {previous && <ChangeNote days={days} testId="usage-change-note" />}
 
           {/* 3. ONE main chart: one measure for each day, with a metric switch and a split. */}
           <div data-testid="usage-chart" style={{ ...panel, marginTop: 12 }}>
@@ -605,12 +610,18 @@ export function UsageAnalytics({ from, projectId, provider, filtered, goTo, hand
           <div data-testid="usage-tools" style={{ display: 'grid', gridTemplateColumns: columns(2), gap: 12, marginTop: 12 }}>
             <Block title="TOOLS YOUR AGENTS USE MOST" anchor="tools">
               <RankRows
-                rows={tools.map((row): RankRow => ({ key: row.key, label: row.label, value: row.value, text: fmtCount(row.value), color: 'var(--color-chart-1)' }))}
+                rows={tools.map((row): RankRow => {
+                  const name = toolName(row.label);
+                  return { key: row.key, label: name.text, title: name.title, value: row.value, text: fmtCount(row.value), color: 'var(--color-chart-1)' };
+                })}
                 empty="Dispatch records the names of tools from release 4.16.0 on."
               />
             </Block>
             <Block title="EFFICIENCY">
-              <FactRow label="Cost for each hour of agent work" value={costKnown && hours > 0 ? fmtMoney(costUsd / hours) : NONE} />
+              <FactRow
+                label="Cost for each hour of agent work" value={threadCostUsd != null && !(nothingReported && threadCostUsd === 0) && hours > 0 ? fmtMoney(threadCostUsd / hours) : NONE}
+                title="The cost of the turns of your threads, for each hour of their agent work."
+              />
               <FactRow
                 label="Tokens read from cache" value={!nothingReported && summary.totalTokens > 0 ? fmtPercent(summary.cacheReadTokens / summary.totalTokens) : NONE}
                 title="The tokens that the model read from its cache, as a share of all tokens."

@@ -19,7 +19,7 @@ function stub(payload: Payload = threadsFixture(), one: Detail = threadFixture()
   };
 }
 const show = (props: Partial<Parameters<typeof ThreadsAnalytics>[0]> = {}) =>
-  render(<ThreadsAnalytics from={FROM} projectId="" provider="" filtered={false} {...props} />);
+  render(<ThreadsAnalytics from={FROM} days={30} projectId="" provider="" filtered={false} {...props} />);
 const tile = (label: string) => screen.getByText(label).parentElement!;
 const ready = () => screen.findByText('THREADS ACTIVE');
 /** The row (desktop) or the card (phone) of a thread. */
@@ -44,25 +44,33 @@ describe('ThreadsAnalytics', () => {
       stub();
       show();
       await ready();
-      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79▲ 23% against the period before');
+      // The mark and the percent only, as the tiles of the Overview and of Usage show it.
+      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79▲ 23%');
+      const mark = within(tile('THREADS ACTIVE')).getByRole('img', { name: 'Up 23% against the 30 days before' });
+      expect(mark.getAttribute('title')).toBe('▲ 23% against the 30 days before');
+      const note = screen.getByTestId('threads-change-note');
+      expect(note.textContent).toBe('Change is against the 30 days before.');
+      expect(note.previousElementSibling).toBe(screen.getByTestId('threads-tiles'));
     });
 
     it('with no compare period the active tile has no change line; a period before with no thread says so', async () => {
       const base = threadsFixture();
       stub({ ...base, tiles: { ...base.tiles, active: { value: 79, previous: null } } });
-      const first = show({ from: undefined });
+      const first = show({ from: undefined, days: null });
       await ready();
       expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79');
+      expect(screen.queryByTestId('threads-change-note')).toBeNull();
       first.unmount();
       stub({ ...base, tiles: { ...base.tiles, active: { value: 79, previous: 0 } } });
       const second = show();
       await ready();
-      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79no threads in the period before');
+      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79new');
+      expect(within(tile('THREADS ACTIVE')).getByText('new').getAttribute('title')).toBe('None in the 30 days before.');
       second.unmount();
       stub({ ...base, tiles: { ...base.tiles, active: { value: 79, previous: 79 } } });
       show();
       await ready();
-      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79no change against the period before');
+      expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79no change');
     });
 
     it('show the new threads, with the threads that continued', async () => {

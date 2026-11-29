@@ -74,7 +74,7 @@ const rgb = (hex: string) => `rgb(${[1, 3, 5].map((at) => parseInt(hex.slice(at,
 const pickCodex = async () => {
   // The Provider filter is in the shared FilterBar's panel (2026-11-07).
   fireEvent.click(await screen.findByRole('button', { name: 'Filters' }));
-  fireEvent.click(await within(screen.getByRole('group', { name: 'Provider filter' })).findByRole('button', { name: 'codex' }));
+  fireEvent.click(await within(screen.getByRole('group', { name: 'Provider filter' })).findByRole('button', { name: 'Codex' }));
 };
 
 describe('AnalyticsView colour stability', () => {

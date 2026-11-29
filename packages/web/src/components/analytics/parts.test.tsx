@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import * as parts from './parts';
 import { CalendarGrid, Kpi, fmtMoney, type CalendarCell } from './parts';
 
@@ -63,6 +63,132 @@ describe('Kpi', () => {
     expect(screen.getByLabelText('No working or queued agent, and no activity for 7 days.').getAttribute('title'))
       .toBe('No working or queued agent, and no activity for 7 days.');
     expect(screen.getByLabelText('No working or queued agent, and no activity for 7 days.').getAttribute('tabindex')).toBe('0');
+  });
+});
+
+/*
+ * The change of a tile against the period before (found at 1280 px: the words "against the period
+ * before" took three lines in a row of six tiles). The tile shows the mark and the percent; its
+ * title and its accessible name say what it is against; ONE caption under the row says it in words.
+ */
+describe('the change of a tile', () => {
+  const show = (node: React.ReactNode) => render(<div data-testid="box">{node}</div>);
+  const box = () => screen.getByTestId('box');
+
+  it('names the compare period by the days of the range', () => {
+    expect(parts.periodBefore(30)).toBe('the 30 days before');
+    expect(parts.periodBefore(7)).toBe('the 7 days before');
+    expect(parts.periodBefore(1)).toBe('the day before');
+    // All time has no compare period.
+    expect(parts.periodBefore(null)).toBeNull();
+  });
+
+  it('shows the mark and the percent only, with a title and an accessible name that say what it is against', () => {
+    show(parts.tileChange(117, 100, 30, true));
+    expect(box().textContent).toBe('▲ 17%');
+    const mark = screen.getByRole('img', { name: 'Up 17% against the 30 days before' });
+    expect(mark.getAttribute('title')).toBe('▲ 17% against the 30 days before');
+    expect(within(mark).getByText('▲').style.color).toBe('var(--color-accent)');
+  });
+
+  it('a decrease reads "Down", and a change that is neither good nor bad has the colour of the text', () => {
+    show(parts.tileChange(80, 100, 7));
+    expect(box().textContent).toBe('▼ 20%');
+    const mark = screen.getByRole('img', { name: 'Down 20% against the 7 days before' });
+    expect(within(mark).getByText('▼').style.color).toBe('var(--color-text-tertiary)');
+  });
+
+  it('says "new" when the period before had none, and "no change" for the same value', () => {
+    const first = show(parts.tileChange(5, 0, 30, true));
+    expect(box().textContent).toBe('new');
+    expect(screen.getByText('new').getAttribute('title')).toBe('None in the 30 days before.');
+    first.unmount();
+    show(parts.tileChange(79, 79, 30, true));
+    expect(box().textContent).toBe('no change');
+    expect(screen.getByText('no change').getAttribute('title')).toBe('No change against the 30 days before.');
+  });
+
+  it('is nothing with no compare period, and for zero against zero', () => {
+    expect(parts.tileChange(5, null, 30)).toBeUndefined();
+    expect(parts.tileChange(null, 5, 30)).toBeUndefined();
+    expect(parts.tileChange(0, 0, 30)).toBeUndefined();
+  });
+
+  it('the caption under a row of tiles says what the change is against; all time has none', () => {
+    const first = show(<parts.ChangeNote days={30} testId="note" />);
+    expect(screen.getByTestId('note').textContent).toBe('Change is against the 30 days before.');
+    first.unmount();
+    const second = show(<parts.ChangeNote days={1} testId="note" />);
+    expect(screen.getByTestId('note').textContent).toBe('Change is against the day before.');
+    second.unmount();
+    show(<parts.ChangeNote days={null} testId="note" />);
+    expect(screen.queryByTestId('note')).toBeNull();
+  });
+});
+
+describe('the name of a harness', () => {
+  it('is the display name of the app, from the catalog of harnesses', () => {
+    expect(parts.harnessName('claude-code')).toBe('Claude Code');
+    expect(parts.harnessName('codex')).toBe('Codex');
+    expect(parts.harnessName('opencode')).toBe('OpenCode');
+    expect(parts.harnessName('grok')).toBe('Grok');
+    expect(parts.harnessName('antigravity')).toBe('Antigravity');
+  });
+
+  it('keeps the id of a harness that the catalog does not know, and names an empty id', () => {
+    expect(parts.harnessName('openai')).toBe('openai');
+    expect(parts.harnessName('')).toBe('unknown');
+  });
+
+  it('has one copy: no view holds a table of names of its own', () => {
+    const source = (name: string) => fs.readFileSync(path.resolve(__dirname, name), 'utf8');
+    for (const view of ['AnalyticsView.tsx', 'OverviewAnalytics.tsx', 'UsageAnalytics.tsx', 'ThreadsAnalytics.tsx']) {
+      expect(/^(?:export )?(?:const|function) harnessName\b/m.test(source(view)), view).toBe(false);
+      expect(source(view).includes('HARNESSES'), view).toBe(false);
+    }
+  });
+});
+
+describe('the name of a tool', () => {
+  it('writes a tool of an MCP server as "tool (server)", with the raw name for the title', () => {
+    expect(parts.toolName('mcp__dispatch__report_status')).toEqual({ text: 'report_status (dispatch)', title: 'mcp__dispatch__report_status' });
+    expect(parts.toolName('mcp__plugin_playwright_playwright__browser_click')).toEqual({ text: 'browser_click (plugin_playwright_playwright)', title: 'mcp__plugin_playwright_playwright__browser_click' });
+    // The name of the tool can hold the separator.
+    expect(parts.toolName('mcp__db__run__query').text).toBe('run__query (db)');
+  });
+
+  it('leaves each other name as it is, with no title', () => {
+    expect(parts.toolName('Bash')).toEqual({ text: 'Bash' });
+    expect(parts.toolName('Read')).toEqual({ text: 'Read' });
+    expect(parts.toolName('mcp__dispatch')).toEqual({ text: 'mcp__dispatch' });
+    expect(parts.toolName('mcp____x')).toEqual({ text: 'mcp____x' });
+    expect(parts.toolName('')).toEqual({ text: '' });
+  });
+});
+
+describe('FactRow', () => {
+  it('is a label and a value', () => {
+    render(<parts.FactRow label="Best streak" value="20 days" />);
+    const row = document.querySelector('[data-fact="Best streak"]')!;
+    expect([row.children[0].textContent, row.children[1].textContent]).toEqual(['Best streak', '20 days']);
+  });
+
+  // Found at 1280 px: a long thread label made the row of the records three lines high.
+  it('cuts a long name with an ellipsis and keeps the figures after it whole; the title has the full text', () => {
+    const name = 'A thread with a very long label that does not fit the row of the records';
+    render(<parts.FactRow label="Longest thread" clip={name} value=" · 1,474 turns · 18 days" />);
+    const row = document.querySelector<HTMLElement>('[data-fact="Longest thread"]')!;
+    expect(row.children[1].textContent).toBe(`${name} · 1,474 turns · 18 days`);
+    expect(row.getAttribute('title')).toBe(`${name} · 1,474 turns · 18 days`);
+    const cut = within(row).getByText(name);
+    expect(cut.style.overflow).toBe('hidden');
+    expect(cut.style.textOverflow).toBe('ellipsis');
+    expect(cut.style.whiteSpace).toBe('nowrap');
+    // The label and the figures do not wrap and do not shrink: only the name gives way.
+    expect((row.children[0] as HTMLElement).style.whiteSpace).toBe('nowrap');
+    const figures = within(row).getByText('· 1,474 turns · 18 days', { exact: false });
+    expect([figures.style.whiteSpace, figures.style.flex]).toEqual(['pre', '0 0 auto']);
+    expect((row.children[1] as HTMLElement).style.minWidth).toMatch(/^0(px)?$/);
   });
 });
 

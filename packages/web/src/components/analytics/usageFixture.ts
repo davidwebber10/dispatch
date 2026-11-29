@@ -21,13 +21,18 @@ export function usageSummary(over: Partial<AnalyticsSummary> = {}): AnalyticsSum
       voice: { turns: 9, tokens: 400_000, costUsd: 38 },
       assist: { turns: 40, tokens: 900_000, costUsd: 7 },
     },
+    // Every surface: the total of the five rows above. The thread surfaces are $2,610 of it.
+    everySurface: { costUsd: 2819, costEstimatedUsd: 1200, reportedCostUsd: 1619, costIsPartial: true },
     ...over,
   };
 }
 
 /** The summary of the compare period: the period of the same length before the range. */
 export function previousSummary(over: Partial<AnalyticsSummary> = {}): AnalyticsSummary {
-  return usageSummary({ turns: 3128, threads: 64, outputTokens: 36_800_000, costUsd: 2900, costEstimatedUsd: 900, workSeconds: 520_000, toolCalls: 21_664, ...over });
+  return usageSummary({
+    turns: 3128, threads: 64, outputTokens: 36_800_000, costUsd: 2900, costEstimatedUsd: 900, workSeconds: 520_000, toolCalls: 21_664,
+    everySurface: { costUsd: 3100, costEstimatedUsd: 950, reportedCostUsd: 2150, costIsPartial: true }, ...over,
+  });
 }
 
 export function usageView(over: Partial<UsageView> = {}): UsageView {

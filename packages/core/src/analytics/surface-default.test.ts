@@ -63,11 +63,11 @@ const SERIES: [Metric, GroupBy][] = [
   ['duration', 'none'], ['duration', 'model'], ['cost', 'none'], ['cost', 'model'], ['workSeconds', 'none'], ['toolCalls', 'none'],
 ];
 const TOPS: Dimension[] = ['model', 'thread', 'project', 'tool', 'surface'];
-/** Every answer of the API for a range, in one object. `bySurface` is apart: it is the view across the surfaces. */
+/** Every answer of the API for a range, in one object. `bySurface` and `everySurface` are apart: they are the view across the surfaces. */
 function answers(d: Database.Database, r: Range) {
-  const { bySurface, ...totals } = summary(d, r);
+  const { bySurface, everySurface, ...totals } = summary(d, r);
   return {
-    summary: totals, bySurface,
+    summary: totals, bySurface, everySurface,
     series: Object.fromEntries(SERIES.map(([metric, groupBy]) => [`${metric} by ${groupBy}`, series(d, { ...r, metric, groupBy })])),
     top: Object.fromEntries(TOPS.map((dimension) => [dimension, top(d, { ...r, dimension })])),
   };
@@ -94,6 +94,11 @@ describe('the surface of a query: threads by default, every surface when asked',
     expect(only.summary).toMatchObject({ turns: 1, threads: 1, totalTokens: 1500, unreportedTurns: 0, valueIsPartial: false, reportedCostUsd: null,
       coverage: { reported: 1, partial: 0, missing: 0, unsupported: 0 }, compactions: 0, fastTurns: 0 });
     expect(mixed.summary).toEqual(only.summary);
+    // The cost of every surface is the view across the surfaces: the thread only, then also the voice dollars and the Chat estimate.
+    expect(only.everySurface.costUsd).toBeCloseTo(only.summary.costUsd, 9);
+    expect(mixed.everySurface.costUsd).toBeCloseTo(Object.values(mixed.bySurface).reduce((n, surface) => n + surface.costUsd, 0), 9);
+    expect(mixed.everySurface.reportedCostUsd).toBeCloseTo(0.42, 9);
+    expect(mixed.everySurface.costUsd).toBeGreaterThan(only.everySurface.costUsd + 0.42);
     expect(only.series['turns by outcome']).toEqual([{ day: DAY, key: 'idle', value: 1 }]);            // no `error: 5`
     expect(only.series['turns by provider']).toEqual([{ day: DAY, key: 'claude-code', value: 1 }]);     // no `openai`
     expect(only.series['tokens by model']).toEqual([{ day: DAY, key: OPUS, value: 1500 }]);            // no voice model

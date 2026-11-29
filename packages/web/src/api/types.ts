@@ -497,6 +497,13 @@ export interface AnalyticsSummary {
    * and `costUsd`; with `'all'`, all the parts do. Absent from an older daemon.
    */
   bySurface?: Partial<Record<AnalyticsSurface, AnalyticsSurfaceTotals>>;
+  /**
+   * The blended dollars of EVERY surface of the range (threads, runs of a schedule, Chat, voice,
+   * plugin assist), whatever `surface` the request names: the `bySurface` parts add up to its
+   * `costUsd`. The Cost tile of the Usage view shows it, as the Cost tile of the Overview does.
+   * `costIsPartial`: a part of the usage has no cost figure. Absent from an older daemon.
+   */
+  everySurface?: { costUsd: number; costEstimatedUsd: number; reportedCostUsd: number; costIsPartial: boolean };
 }
 
 export interface AnalyticsPoint { day: string; key: string; value: number }

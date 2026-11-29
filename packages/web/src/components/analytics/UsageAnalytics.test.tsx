@@ -36,7 +36,7 @@ function stub({ summary = usageSummary(), previous = previousSummary(), usage = 
   };
 }
 const show = (props: Partial<Parameters<typeof UsageAnalytics>[0]> = {}) =>
-  render(<UsageAnalytics from={FROM} projectId="" provider="" filtered={false} {...props} />);
+  render(<UsageAnalytics from={FROM} days={30} projectId="" provider="" filtered={false} {...props} />);
 const ready = () => screen.findByTestId('usage-tiles');
 /** The panel of a block, found by its visible title. */
 const block = (title: string) => screen.getByText(title).parentElement!.parentElement!;
@@ -127,12 +127,65 @@ describe('UsageAnalytics', () => {
       await ready();
       expect([...screen.getByTestId('usage-tiles').children].map((el) => el.firstElementChild!.textContent))
         .toEqual(['COST', 'OUTPUT TOKENS', 'AGENT WORK', 'TURNS', 'TOOL CALLS', 'THREADS']);
-      expect(tile('COST').textContent).toBe('COST$2,610partial▼ 10% against the period beforeincludes $1,140 estimated');
-      expect(tile('OUTPUT TOKENS').textContent).toBe('OUTPUT TOKENS41.2Mpartial▲ 12% against the period before');
-      expect(tile('AGENT WORK').textContent).toBe('AGENT WORK175 h▲ 21% against the period before');
-      expect(tile('TURNS').textContent).toBe('TURNS2,534▼ 19% against the period before');
-      expect(tile('TOOL CALLS').textContent).toBe('TOOL CALLS22,964partial▲ 6% against the period before');
-      expect(tile('THREADS').textContent).toBe('THREADS79▲ 23% against the period before');
+      // The mark and the percent only: the words "against the period before" took three lines in a row of six tiles.
+      expect(tile('COST').textContent).toBe('COST$2,819partial▼ 9%includes $1,200 estimated');
+      expect(tile('OUTPUT TOKENS').textContent).toBe('OUTPUT TOKENS41.2Mpartial▲ 12%');
+      expect(tile('AGENT WORK').textContent).toBe('AGENT WORK175 h▲ 21%');
+      expect(tile('TURNS').textContent).toBe('TURNS2,534▼ 19%');
+      expect(tile('TOOL CALLS').textContent).toBe('TOOL CALLS22,964partial▲ 6%');
+      expect(tile('THREADS').textContent).toBe('THREADS79▲ 23%');
+    });
+
+    it('the change says what it is against in its title and its accessible name, and ONE caption under the row says it in words', async () => {
+      stub();
+      show();
+      await ready();
+      const turns = within(tile('TURNS')).getByRole('img', { name: 'Down 19% against the 30 days before' });
+      expect(turns.getAttribute('title')).toBe('▼ 19% against the 30 days before');
+      expect(within(tile('AGENT WORK')).getByRole('img', { name: 'Up 21% against the 30 days before' })).toBeTruthy();
+      const note = screen.getByTestId('usage-change-note');
+      expect(note.textContent).toBe('Change is against the 30 days before.');
+      // The caption is under the row of tiles, not in a tile.
+      expect(note.previousElementSibling).toBe(screen.getByTestId('usage-tiles'));
+      expect(screen.getByTestId('usage-tiles').textContent).not.toContain('before');
+    });
+
+    it('the caption follows the range', async () => {
+      stub();
+      show({ days: 7 });
+      await ready();
+      expect(screen.getByTestId('usage-change-note').textContent).toBe('Change is against the 7 days before.');
+      expect(within(tile('TURNS')).getByRole('img', { name: 'Down 19% against the 7 days before' })).toBeTruthy();
+    });
+
+    /*
+     * Cost means one thing on the screen: the Cost tile is the blended cost of EVERY surface, the
+     * figure of the Cost tile of the Overview and the total of "By surface · cost". The daemon
+     * gives it as `everySurface` of the summary (core cost-one-meaning.test.ts holds the two
+     * tiles together). The other five tiles stay thread turns.
+     */
+    it('COST is the cost of every surface: the total of "By surface · cost", and its title says so', async () => {
+      stub();
+      show();
+      await ready();
+      expect(tile('COST').textContent).toContain('$2,819');
+      const rows = usageSummary().bySurface!;
+      expect(Object.values(rows).reduce((n, row) => n + row!.costUsd, 0)).toBe(2819);
+      expect(rankRows('BY SURFACE · COST').map(([, value]) => value)).toEqual(['$2,589', '$21.00', '$164', '$38.00', '$7.00']);
+      expect(tile('COST').getAttribute('title')).toBe(
+        'Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. '
+        + 'It holds every surface: threads, scheduled runs, Chat, voice and plugin assist. Includes $1,200 estimated ($1,619 reported). Not an account invoice. '
+        + 'The other tiles of this view count the turns of your threads.');
+      // The cost of the thread turns ($2,610) stays the figure of the ratio with their work: 175 hours.
+      expect(records('EFFICIENCY')[0]).toEqual(['Cost for each hour of agent work', '$14.91']);
+    });
+
+    it('COST of a daemon from before the figure of every surface is the cost of the thread turns, and its title says so', async () => {
+      stub({ summary: usageSummary({ everySurface: undefined }), previous: previousSummary({ everySurface: undefined }) });
+      show();
+      await ready();
+      expect(tile('COST').textContent).toBe('COST$2,610partial▼ 10%includes $1,140 estimated');
+      expect(tile('COST').getAttribute('title')).toMatch(/^Dollars that the harnesses reported for the turns of your threads, plus an estimate/);
     });
 
     it('ask for the compare period: the period of the same length that ends at the start of the range', async () => {
@@ -152,11 +205,12 @@ describe('UsageAnalytics', () => {
 
     it('all time has no compare period and no change line', async () => {
       const { summary } = stub();
-      show({ from: undefined });
+      show({ from: undefined, days: null });
       await ready();
       expect(summary).toHaveBeenCalledTimes(1);
       expect(summary).toHaveBeenCalledWith({});
-      expect(tile('COST').textContent).toBe('COST$2,610partialincludes $1,140 estimated');
+      expect(tile('COST').textContent).toBe('COST$2,819partialincludes $1,200 estimated');
+      expect(screen.queryByTestId('usage-change-note')).toBeNull();
       expect(tile('OUTPUT TOKENS').textContent).toBe('OUTPUT TOKENS41.2Mpartial');
       expect(tile('AGENT WORK').textContent).toBe('AGENT WORK175 h');
       expect(tile('TURNS').textContent).toBe('TURNS2,534');
@@ -168,25 +222,28 @@ describe('UsageAnalytics', () => {
       stub({ previous: previousSummary({ turns: 0, threads: 79, workSeconds: 0, toolCalls: 0, outputTokens: 0, costUsd: 0, costEstimatedUsd: 0 }) });
       show();
       await ready();
-      expect(tile('TURNS').textContent).toBe('TURNS2,534none in the period before');
-      expect(tile('AGENT WORK').textContent).toBe('AGENT WORK175 hnone in the period before');
-      expect(tile('THREADS').textContent).toBe('THREADS79no change against the period before');
+      expect(tile('TURNS').textContent).toBe('TURNS2,534new');
+      expect(within(tile('TURNS')).getByText('new').getAttribute('title')).toBe('None in the 30 days before.');
+      expect(tile('AGENT WORK').textContent).toBe('AGENT WORK175 hnew');
+      expect(tile('THREADS').textContent).toBe('THREADS79no change');
+      expect(within(tile('THREADS')).getByText('no change').getAttribute('title')).toBe('No change against the 30 days before.');
     });
 
     it('COST has no caption for an estimate when the harnesses reported each dollar, and no partial mark when each token has a value', async () => {
-      stub({ summary: usageSummary({ costUsd: 7.01, costEstimatedUsd: 0, reportedCostUsd: 7.01, valueIsPartial: false, coverage: { reported: 2534, partial: 0, missing: 0, unsupported: 0 }, unreportedTurns: 0 }) });
-      show({ from: undefined });
+      stub({ summary: usageSummary({ costUsd: 7.01, costEstimatedUsd: 0, reportedCostUsd: 7.01, valueIsPartial: false, coverage: { reported: 2534, partial: 0, missing: 0, unsupported: 0 }, unreportedTurns: 0,
+        everySurface: { costUsd: 7.01, costEstimatedUsd: 0, reportedCostUsd: 7.01, costIsPartial: false } }) });
+      show({ from: undefined, days: null });
       await ready();
       expect(tile('COST').textContent).toBe('COST$7.01');
-      expect(tile('COST').getAttribute('title')).toBe('Dollars that the harnesses reported for the turns of your threads. Not an account invoice.');
+      expect(tile('COST').getAttribute('title')).toBe('Dollars that the harnesses reported. It holds every surface: threads, scheduled runs, Chat, voice and plugin assist. Not an account invoice. The other tiles of this view count the turns of your threads.');
       expect(tile('OUTPUT TOKENS').textContent).toBe('OUTPUT TOKENS41.2M');
       expect(tile('TOOL CALLS').textContent).toBe('TOOL CALLS22,964');
     });
 
     it('a range where no turn reported usage shows a dash, not a zero', async () => {
       stub({ summary: usageSummary({ turns: 4, threads: 1, unreportedTurns: 4, outputTokens: 0, totalTokens: 0, costUsd: 0, costEstimatedUsd: 0, reportedCostUsd: null, toolCalls: 0, workSeconds: 120,
-        coverage: { reported: 0, partial: 0, missing: 4, unsupported: 0 } }) });
-      show({ from: undefined });
+        coverage: { reported: 0, partial: 0, missing: 4, unsupported: 0 }, everySurface: { costUsd: 0, costEstimatedUsd: 0, reportedCostUsd: 0, costIsPartial: true } }) });
+      show({ from: undefined, days: null });
       await ready();
       expect(tile('COST').textContent).toBe('COST—');
       expect(tile('OUTPUT TOKENS').textContent).toBe('OUTPUT TOKENS—');
@@ -401,7 +458,11 @@ describe('UsageAnalytics', () => {
       show({ provider: 'codex' });
       await ready();
       expect(top).toHaveBeenCalledWith({ from: FROM, provider: 'codex', dimension: 'tool' });
-      expect(rankRows('TOOLS YOUR AGENTS USE MOST')).toEqual([['Bash', '9,518'], ['Read', '1,290'], ['mcp__dispatch__report_status', '491']]);
+      // A tool of an MCP server reads "tool (server)"; the raw name is the title of its row.
+      expect(rankRows('TOOLS YOUR AGENTS USE MOST')).toEqual([['Bash', '9,518'], ['Read', '1,290'], ['report_status (dispatch)', '491']]);
+      const row = (key: string) => block('TOOLS YOUR AGENTS USE MOST').querySelector(`[data-rank-row="${key}"]`)!;
+      expect(row('mcp__dispatch__report_status').getAttribute('title')).toBe('mcp__dispatch__report_status');
+      expect(row('Bash').getAttribute('title')).toBeNull();
     });
 
     it('says from which release the names are recorded when no name is there', async () => {
@@ -640,6 +701,8 @@ describe('UsageAnalytics', () => {
       }
       expect(within(metricBox).getByRole('radiogroup', { name: 'Metric' })).toBeTruthy();
       expect(within(splitBox).getByRole('radiogroup', { name: 'Split' })).toBeTruthy();
+      // The name column of a ranked block is wide enough for "Claude Code · terminal" at 390 px (it was cut at 36%).
+      expect((block('BY HARNESS · TURNS').querySelector('[data-rank-rows]') as HTMLElement).style.gridTemplateColumns).toBe('minmax(84px, 40%) minmax(0, 1fr) auto');
       // The coverage table scrolls inside its own box.
       fireEvent.click(screen.getByRole('button', { name: 'See what is missing' }));
       expect(screen.getByTestId('usage-coverage-table').parentElement!.style.overflowX).toBe('auto');
