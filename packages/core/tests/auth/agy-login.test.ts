@@ -43,13 +43,24 @@ describe('AgyLogin', () => {
   });
 
   it('reports a refused code with no code and no link in the message', async () => {
-    const { l } = make();
+    // A refused code leaves agy signed out (agy 1.5.19: "token exchange failed: oauth2: invalid_grant", exit 1).
+    const { l } = make({ signedIn: async () => false });
     await l.start();
     const s = await l.submit('bad-code');
     expect(s.status).toBe('error');
     expect(s.error).toContain('login failed');
     expect(s.error).not.toContain('bad-code');
     expect(s.error).not.toContain('secret=1');
+  });
+
+  // The success exit of `agy acp --login` was never seen with a real account. If the exchange worked
+  // and the process still ends non-zero (its ACP side sees the closed input, say), agy's own sign-in
+  // check is the answer: the person is signed in, and the card must not say the sign-in failed.
+  it('completes when the code worked but the process exits non-zero, by the sign-in check', async () => {
+    const script = FAKE.replace("if (got.trim() === 'good-code') process.exit(0);", "if (got.trim() === 'good-code') { console.log('acp: stdin closed'); process.exit(1); }");
+    const { l } = make({}, script);
+    await l.start();
+    expect(await l.submit('good-code')).toMatchObject({ status: 'complete', error: null });
   });
 
   it('does not say complete when the CLI still reads signed out', async () => {

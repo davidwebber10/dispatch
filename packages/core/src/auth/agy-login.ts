@@ -8,8 +8,10 @@
 //   stdout: https://accounts.google.com/o/oauth2/auth?…&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&…
 //   stdout: "Then paste the authorization code, or the full URL of the page you land on, and press Enter:"
 //   closed stdin: "login cancelled: no authorization code was entered", exit 1
-// The success path was NOT seen: it needs a real account. Success is "the process exited 0" and then
-// the sign-in check does not say signed out.
+// agy 1.5.19 (2026-11-28): a wrong code reaches Google and ends with "couldn't log in: token exchange
+// failed: oauth2: "invalid_grant"", exit 1. The success path was NOT seen: it needs a person to sign in.
+// Success is "the sign-in check says signed in", or "the process exited 0 and the check does not say
+// signed out".
 
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -134,8 +136,10 @@ export class AgyLogin {
     clearTimeout(timer);
     if (this.live !== live) return this.status() ?? { ...live.session };
     if (exit === null) return this.fail(live, AGY_LOGIN_MSG.timeout);
-    if (exit !== 0) return this.fail(live, this.reason(live, code, from));
     const signedIn = await this.deps.signedIn().catch(() => 'unknown' as const);
+    // A non-zero exit is a failure unless agy's own check says signed in: the success exit was not
+    // seen with a real account (a refused code, measured on 1.5.19, exits 1 and stays signed out).
+    if (exit !== 0 && signedIn !== true) return this.fail(live, this.reason(live, code, from));
     if (signedIn === false) return this.fail(live, AGY_LOGIN_MSG.notSignedIn);
     live.session.status = 'complete';
     live.session.url = null;
