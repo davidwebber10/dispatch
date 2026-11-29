@@ -73,14 +73,18 @@ export const HARNESSES: Harness[] = [
   },
   {
     // Google Antigravity CLI (`agy`), pretty-only through its headless stream (providers/antigravity.ts).
-    // The model slugs are from the vendor's documents. `agy models` on the machine is the real list.
+    // The Gemini slugs of `agy models` on agy 1.5.19, signed in (2026-11-28). Google changes the list
+    // often; `agy models` on the machine is the real list. Its Claude and GPT-OSS models are left out.
     id: 'antigravity', label: 'Antigravity', type: 'antigravity', provider: 'agy', modes: ['pretty'],
     models: [
       { label: 'Default', model: null },
-      { label: 'Gemini 4 Neon (High)', model: 'gemini-4-neon-high' },
-      { label: 'Gemini 4 Neon (Medium)', model: 'gemini-4-neon-medium' },
-      { label: 'Gemini 4 Carbon (High)', model: 'gemini-4-carbon-high' },
-      { label: 'Gemini 3.1 Pro (High)', model: 'gemini-3.1-pro-high' },
+      { label: 'Gemini 4 Hydrogen (High)', model: 'gemini-4-hydrogen-high' },
+      { label: 'Gemini 4 Hydrogen (XHigh)', model: 'gemini-4-hydrogen-xhigh' },
+      { label: 'Gemini 4 Hydrogen (Medium)', model: 'gemini-4-hydrogen-medium' },
+      { label: 'Gemini 4 Hydrogen (Low)', model: 'gemini-4-hydrogen-low' },
+      { label: 'Gemini 3.8 Flash (High)', model: 'gemini-3.8-flash-high' },
+      { label: 'Gemini 3.8 Flash (Medium)', model: 'gemini-3.8-flash-medium' },
+      { label: 'Gemini 3.8 Flash (Low)', model: 'gemini-3.8-flash-low' },
     ],
   },
   { id: 'terminal', label: 'Terminal', type: 'shell', provider: null, modes: ['cli'], models: [] },

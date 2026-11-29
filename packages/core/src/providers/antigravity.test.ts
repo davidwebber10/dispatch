@@ -24,6 +24,20 @@ describe('the antigravity harness', () => {
     });
   });
 
+  // `agy models` on agy 1.5.19, signed in, 2026-11-28. The earlier slugs (gemini-4-neon-high and the
+  // like) came from the vendor's documents and do not exist: a thread that picked one could not start.
+  it('offers the Gemini models that agy really lists', () => {
+    const real = new Set(['gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
+      'gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low']);
+    const models = HARNESSES.find((h) => h.type === 'antigravity')!.models;
+    expect(models[0]).toEqual({ label: 'Default', model: null });
+    const picked = models.slice(1).map((m) => m.model as string);
+    expect(picked.length).toBeGreaterThan(0);
+    for (const m of picked) expect(real.has(m)).toBe(true);
+    expect(picked).toContain('gemini-4-hydrogen-high');
+    expect(picked).toContain('gemini-3.8-flash-medium');
+  });
+
   it('places a gemini model id on antigravity', () => {
     expect(nonClaudeModelHarness('Gemini-4-Neon-High')).toBe('antigravity');
   });
