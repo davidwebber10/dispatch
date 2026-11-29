@@ -75,7 +75,8 @@ function barFills(container: HTMLElement): string[] {
 }
 
 describe('AnalyticsView colour stability', () => {
-  beforeEach(() => { vi.restoreAllMocks(); });
+  // The colours under test are those of the Usage view: it is the reader's stored choice here.
+  beforeEach(() => { vi.restoreAllMocks(); localStorage.setItem('dispatch:analytics-view', 'usage'); });
   afterEach(() => { vi.unstubAllGlobals(); });
 
   /*

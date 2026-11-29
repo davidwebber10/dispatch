@@ -2,9 +2,9 @@ import { Tooltip } from 'recharts';
 import { fontVar } from '../../lib/fontSize';
 
 /*
- * The parts both Analytics views share: styles, number and day formatters, the KPI tile, the
- * block panel, the empty state, and the one tooltip style. Moved out of AnalyticsView.tsx so the
- * Usage and Control Plane views cannot drift apart.
+ * The parts the Analytics views share: styles, number and day formatters, the KPI tile, the
+ * block panel, the empty state, the day calendar and its heat ramp, and the one tooltip style.
+ * Moved out of AnalyticsView.tsx so the views cannot drift apart.
  */
 
 /* ------------------------------------------------------------------ styles */
@@ -75,11 +75,12 @@ export function normKey(k: string): string { return k === '' ? 'unknown' : k; }
 export type ChartTheme = { text: string; muted: string; grid: string; surface: string };
 
 /**
- * A KPI tile. `caption` adds a line under the value; `info` adds a mark in the label row whose
- * title and accessible name carry the text. With neither, the DOM is exactly the old tile.
+ * A KPI tile. `caption` adds a line under the value (text, or text with a change mark); `info`
+ * adds a mark in the label row whose title and accessible name carry the text. With neither, the
+ * DOM is exactly the old tile.
  */
 export function Kpi({ label, value, title, badge, badgeTitle, caption, info }: {
-  label: string; value: string; title?: string; badge?: string; badgeTitle?: string; caption?: string; info?: string;
+  label: string; value: string; title?: string; badge?: string; badgeTitle?: string; caption?: React.ReactNode; info?: string;
 }) {
   return (
     <div style={panel} title={title}>
@@ -115,6 +116,69 @@ export function Block({ title, note, children, style }: {
       </div>
       <div style={{ marginTop: 12 }}>{children}</div>
     </div>
+  );
+}
+
+/* --------------------------------------------------------- the heat ramp */
+
+/** One hue, monotonic lightness, near-surface to full accent. Step 0 is the lowest value, not "no value". */
+export const HEAT = ['var(--color-elevated)', 'color-mix(in srgb, var(--color-accent) 20%, var(--color-elevated))', 'color-mix(in srgb, var(--color-accent) 45%, var(--color-elevated))', 'color-mix(in srgb, var(--color-accent) 72%, var(--color-elevated))', 'var(--color-accent)'];
+/** The surface of a cell with no value: a day with no turns must look different from a quiet day. */
+export const HEAT_EMPTY = 'var(--color-pane)';
+
+/** The step of the ramp for a value against the largest value. */
+export function heatStep(value: number, max: number): number {
+  const t = max > 0 ? value / max : 0;
+  return t <= 0.05 ? 0 : t <= 0.25 ? 1 : t <= 0.5 ? 2 : t <= 0.75 ? 3 : 4;
+}
+
+/* ------------------------------------------------------- the day calendar */
+
+export interface CalendarCell { day: string; value: number }
+
+/**
+ * A grid of days: one column for each week, one row for each weekday, the first cell a Sunday.
+ * It scrolls inside its own box when the weeks do not fit. A day with no value is painted in the
+ * surface colour and has an empty title. The Usage view (tokens for each day) and the Overview
+ * view (turns for each day) draw the same grid.
+ */
+export function CalendarGrid({ cells, titleOf, label, testId }: {
+  cells: CalendarCell[];
+  /** The title of a cell that has a value. */
+  titleOf: (cell: CalendarCell) => string;
+  /** The accessible name of the grid. */
+  label?: string;
+  testId?: string;
+}) {
+  const max = Math.max(0, ...cells.map((c) => c.value));
+  const quiet = { font: `400 ${fontVar(10)} var(--font-mono)` };
+  return (
+    <>
+      <div style={{ overflowX: 'auto', paddingBottom: 4 }}>
+        <div
+          role={label ? 'img' : undefined} aria-label={label} data-testid={testId}
+          style={{ display: 'grid', gridTemplateRows: 'repeat(7, 11px)', gridAutoFlow: 'column', gridAutoColumns: '11px', gap: 3, width: 'max-content' }}
+        >
+          {cells.map((c) => (
+            <div
+              key={c.day}
+              data-day={c.day}
+              title={c.value > 0 ? titleOf(c) : ''}
+              style={{
+                width: 11, height: 11, borderRadius: 'var(--radius-xs)', boxSizing: 'border-box',
+                background: c.value > 0 ? HEAT[heatStep(c.value, max)] : HEAT_EMPTY,
+                border: c.value > 0 ? 'none' : '1px solid var(--color-border)',
+              }}
+            />
+          ))}
+        </div>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 10, ...muted }}>
+        <span style={quiet}>less</span>
+        {HEAT.map((c) => <span key={c} style={{ width: 11, height: 11, borderRadius: 'var(--radius-xs)', background: c }} />)}
+        <span style={quiet}>more</span>
+      </div>
+    </>
   );
 }
 

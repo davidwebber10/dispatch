@@ -10,8 +10,8 @@ import { formatCost } from '../../lib/agentStats';
 import { makeSeriesScale, OUTCOME_COLOR, OTHER, SERIES, resolveChartTheme } from './chartTheme';
 import { useActiveTheme } from '../../themes/apply';
 import {
-  Block, Kpi, NoData, chartTooltip, fmtDay, fmtSeconds, fmtTokens, labelStyle,
-  dayRange, localDayString, muted, normKey, panel, startOfLocalDay, type ChartTheme,
+  Block, CalendarGrid, Kpi, NoData, chartTooltip, fmtDay, fmtSeconds, fmtTokens, labelStyle,
+  dayRange, localDayString, muted, normKey, panel, startOfLocalDay, type CalendarCell, type ChartTheme,
 } from './parts';
 import type {
   AnalyticsPoint, AnalyticsRecords, AnalyticsSummary, AnalyticsTopRow, AnalyticsTracking,
@@ -23,9 +23,6 @@ import { useSettings } from '../../stores/settings';
 
 const CALENDAR_WEEKS = 26;
 const CALENDAR_DAYS = CALENDAR_WEEKS * 7;
-
-/** The heatmap ramp: one hue, monotonic lightness, near-surface to full accent. */
-const HEAT = ['var(--color-elevated)', 'color-mix(in srgb, var(--color-accent) 20%, var(--color-elevated))', 'color-mix(in srgb, var(--color-accent) 45%, var(--color-elevated))', 'color-mix(in srgb, var(--color-accent) 72%, var(--color-elevated))', 'var(--color-accent)'];
 
 /** Everything a filter changes. Re-fetched whenever a select moves. */
 interface Loaded {
@@ -243,25 +240,12 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
     [data, from],
   );
 
-  const calendarCells = useMemo(() => {
+  // Each day from the first Sunday of the window through today. The grid (parts.tsx CalendarGrid) paints them.
+  const calendarCells = useMemo((): CalendarCell[] => {
     const byDay = new Map<string, number>();
     for (const p of data?.calendar ?? []) byDay.set(p.day, (byDay.get(p.day) ?? 0) + p.value);
-    const max = Math.max(0, ...byDay.values());
-    const cells: { day: string; value: number; color: string }[] = [];
-    const cursor = calendarStart();
-    const today = localDayString(new Date());
-    for (let i = 0; ; i += 1) {
-      const day = localDayString(cursor);
-      if (day > today) break;
-      const value = byDay.get(day) ?? 0;
-      const t = max > 0 ? value / max : 0;
-      const idx = t <= 0.05 ? 0 : t <= 0.25 ? 1 : t <= 0.5 ? 2 : t <= 0.75 ? 3 : 4;
-      cells.push({ day, value, color: value > 0 ? HEAT[idx] : theme.surface });
-      cursor.setDate(cursor.getDate() + 1);
-      if (i > 400) break;
-    }
-    return cells;
-  }, [data?.calendar, theme.surface]);
+    return dayRange(localDayString(calendarStart()), localDayString(new Date())).map((day) => ({ day, value: byDay.get(day) ?? 0 }));
+  }, [data?.calendar]);
 
   if (error && (!data || !domain || !stats)) {
     return <div style={{ padding: '12px 0', color: 'var(--color-status-red)' }}>Analytics unavailable: {error}</div>;
@@ -473,29 +457,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
           {/* 8. Activity calendar */}
           <div style={{ marginTop: 12 }}>
             <Block title={`ACTIVITY · LAST ${CALENDAR_WEEKS} WEEKS`} note="tokens per day">
-              <div style={{ overflowX: 'auto', paddingBottom: 4 }}>
-                <div style={{
-                  display: 'grid', gridTemplateRows: 'repeat(7, 11px)', gridAutoFlow: 'column',
-                  gridAutoColumns: '11px', gap: 3, width: 'max-content',
-                }}>
-                  {calendarCells.map((c) => (
-                    <div
-                      key={c.day}
-                      data-day={c.day}
-                      title={c.value > 0 ? `${c.day} · ${fmtTokens(c.value)} tokens` : ''}
-                      style={{
-                        width: 11, height: 11, borderRadius: 'var(--radius-xs)', background: c.color,
-                        border: c.value > 0 ? 'none' : `1px solid ${theme.grid}`, boxSizing: 'border-box',
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 10, ...muted }}>
-                <span style={{ font: `400 ${fontVar(10)} var(--font-mono)` }}>less</span>
-                {HEAT.map((c) => <span key={c} style={{ width: 11, height: 11, borderRadius: 'var(--radius-xs)', background: c }} />)}
-                <span style={{ font: `400 ${fontVar(10)} var(--font-mono)` }}>more</span>
-              </div>
+              <CalendarGrid cells={calendarCells} titleOf={(c) => `${c.day} · ${fmtTokens(c.value)} tokens`} />
             </Block>
           </div>
 

@@ -4,6 +4,7 @@ import { useAnalyticsFeed } from '../../stores/analytics';
 import { useProjects } from '../../stores/projects';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { muted, normKey, startOfLocalDay } from './parts';
+import { OverviewAnalytics } from './OverviewAnalytics';
 import { UsageAnalytics } from './UsageAnalytics';
 import { ControlPlaneAnalytics } from './ControlPlaneAnalytics';
 import type { AnalyticsPoint } from '../../api/types';
@@ -20,16 +21,21 @@ const RANGES: { id: RangeId; label: string; days: number | null }[] = [
   { id: 'all', label: 'All time', days: null },
 ];
 
-/** The two views of one screen (spec 2026-09-29-control-plane-analytics-design.md, section 3). */
-export type AnalyticsTab = 'usage' | 'control-plane';
+/**
+ * The views of one screen, in the order of the switch (spec 2026-11-28-analytics-redesign-design.md,
+ * section 1; the Control Plane view: spec 2026-09-29-control-plane-analytics-design.md, section 3).
+ */
+export type AnalyticsTab = 'overview' | 'usage' | 'control-plane';
+const TABS: readonly AnalyticsTab[] = ['overview', 'usage', 'control-plane'];
 export const ANALYTICS_TAB_KEY = 'dispatch:analytics-view';
 
-/** The view the reader chose last. A first visit, or an unknown stored value, opens Usage. */
+/** The view the reader chose last. A first visit, or an unknown stored value, opens Overview. */
 export function loadAnalyticsTab(): AnalyticsTab {
   try {
-    return localStorage.getItem(ANALYTICS_TAB_KEY) === 'control-plane' ? 'control-plane' : 'usage';
+    const stored = localStorage.getItem(ANALYTICS_TAB_KEY);
+    return TABS.find((tab) => tab === stored) ?? 'overview';
   } catch {
-    return 'usage';
+    return 'overview';
   }
 }
 
@@ -38,8 +44,8 @@ function saveAnalyticsTab(tab: AnalyticsTab): void {
 }
 
 /**
- * The Analytics screen: the title, the view switch, and the filter row, which both views share.
- * A change of view never moves or resets a filter, because the filters live here, above both views.
+ * The Analytics screen: the title, the view switch, and the filter row, which all the views share.
+ * A change of view never moves or resets a filter, because the filters live here, above the views.
  */
 export function AnalyticsView() {
   const isMobile = useIsMobile();
@@ -74,7 +80,7 @@ export function AnalyticsView() {
   const filtered = Boolean(projectId) || Boolean(provider) || rangeId !== '30';
 
   return (
-    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: isMobile ? 14 : 24 }}>
+    <div data-analytics-page style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: isMobile ? 14 : 24 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <span style={{ fontSize: fontVar(20), fontWeight: 600 }}>Analytics</span>
         {!isMobile && <ViewSwitch value={tab} onChange={choose} />}
@@ -86,7 +92,7 @@ export function AnalyticsView() {
         </div>
       )}
 
-      {/* The filter row: the same controls, in the same place, with the same values in both views.
+      {/* The filter row: the same controls, in the same place, with the same values in each view.
           The range is a field (it always has a value); Project and Provider are the shared FilterBar. */}
       <FilterBar style={{ margin: '14px 0 16px' }}
         leading={<Select ariaLabel="Range" value={rangeId} onChange={(v) => setRangeId(v as RangeId)} style={{ width: 160 }}
@@ -98,20 +104,26 @@ export function AnalyticsView() {
             options: providerDomain.map((p) => ({ value: p, label: p })) },
         ]} />
 
-      {tab === 'usage'
-        ? <UsageAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} />
-        : <ControlPlaneAnalytics from={from} projectId={projectId} provider={provider} />}
+      {tab === 'overview'
+        ? <OverviewAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} />
+        : tab === 'usage'
+          ? <UsageAnalytics from={from} projectId={projectId} provider={provider} filtered={filtered} />
+          : <ControlPlaneAnalytics from={from} projectId={projectId} provider={provider} />}
     </div>
   );
 }
 
-/** A segmented control, not document tabs: one screen with two views (spec section 3). */
+/**
+ * A segmented control, not document tabs: one screen with three views. On a phone it has the full
+ * width, and it scrolls sideways when the names do not fit (the coordinator name can be long).
+ */
 function ViewSwitch({ value, onChange, fullWidth }: {
   value: AnalyticsTab; onChange: (tab: AnalyticsTab) => void; fullWidth?: boolean;
 }) {
-  // The second view is the coordinator's: it carries the name from Settings.
+  // The third view is the coordinator's: it carries the name from Settings.
   const dispatchName = useDispatchName();
   const options: { id: AnalyticsTab; label: string }[] = [
+    { id: 'overview', label: 'Overview' },
     { id: 'usage', label: 'Usage' },
     { id: 'control-plane', label: dispatchName },
   ];
@@ -120,7 +132,7 @@ function ViewSwitch({ value, onChange, fullWidth }: {
       role="group"
       aria-label="Analytics view"
       style={{
-        display: fullWidth ? 'flex' : 'inline-flex', gap: 2, padding: 2,
+        display: fullWidth ? 'flex' : 'inline-flex', gap: 2, padding: 2, overflowX: fullWidth ? 'auto' : undefined,
         background: 'var(--color-base)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)',
       }}
     >
@@ -133,7 +145,7 @@ function ViewSwitch({ value, onChange, fullWidth }: {
             aria-pressed={active}
             onClick={() => onChange(o.id)}
             style={{
-              flex: fullWidth ? 1 : undefined, height: 26, padding: '0 12px', border: 'none', borderRadius: 'var(--radius-sm)',
+              flex: fullWidth ? '1 0 auto' : undefined, whiteSpace: 'nowrap', height: 26, padding: '0 12px', border: 'none', borderRadius: 'var(--radius-sm)',
               cursor: 'pointer', fontSize: fontVar(12), fontWeight: active ? 600 : 400,
               background: active ? 'var(--color-hover)' : 'transparent',
               color: active ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',

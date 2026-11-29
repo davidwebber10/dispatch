@@ -528,6 +528,13 @@ export type {
   ControlPlaneSummary, ControlPlaneTypeRow, MissionStatus,
 } from '../../../core/src/analytics/control-plane-types';
 
+// Overview analytics (GET /api/analytics/overview). The payload type lives in core, in a file with
+// no imports, as above.
+export type {
+  OverviewAnalytics, OverviewHeadline, OverviewInsight, OverviewInsightId, OverviewRange, OverviewRecords,
+  OverviewTiles, OverviewVersusKey, OverviewVersusRow,
+} from '../../../core/src/analytics/overview-types';
+
 // The pinned card (pinned card spec 2026-10-08): the decision ledger of one project, as the daemon
 // computes it. The payload type lives in core, in a file with no imports, as above.
 export type {

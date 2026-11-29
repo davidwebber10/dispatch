@@ -4,6 +4,7 @@ import { AnalyticsView, loadAnalyticsTab } from './AnalyticsView';
 import { api } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
 import { CP_FIXTURE } from './controlPlaneFixture';
+import { overviewFixture } from './overviewFixture';
 import { pickOption, selectedText } from '../../test/select';
 
 // The Project and Provider filters are the shared FilterBar (2026-11-07): open Filters, wait for
@@ -82,7 +83,9 @@ describe('AnalyticsView', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAnalyticsFeed.setState({ rev: 0 });
-    localStorage.removeItem('dispatch:analytics-view');
+    // These tests read the Usage view through the shell. A first visit opens Overview, so the
+    // reader's stored choice is Usage here.
+    localStorage.setItem('dispatch:analytics-view', 'usage');
   });
   afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -389,13 +392,17 @@ describe('AnalyticsView · the view switch', () => {
     useAnalyticsFeed.setState({ rev: 0 });
     localStorage.removeItem('dispatch:analytics-view');
   });
-  afterEach(() => { vi.unstubAllGlobals(); });
+  afterEach(() => { vi.unstubAllGlobals(); window.innerWidth = 1024; });
+
+  const stubOverview = () => vi.spyOn(api, 'analyticsOverview').mockResolvedValue(overviewFixture());
+  const pressed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed');
 
   // W1-G (2026-11-09): the view of the coordinator carries the coordinator name from Settings.
-  it('the second view is named by the coordinator name setting', async () => {
+  it('the third view is named by the coordinator name setting', async () => {
     const { useSettings } = await import('../../stores/settings');
     const before = useSettings.getState().coordinatorName;
     useSettings.setState({ coordinatorName: 'Houston' });
+    localStorage.setItem('dispatch:analytics-view', 'usage');
     stub({ ...EMPTY, turns: 3, totalTokens: 10 });
     render(<AnalyticsView />);
     await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
@@ -404,15 +411,85 @@ describe('AnalyticsView · the view switch', () => {
     useSettings.setState({ coordinatorName: before });
   });
 
-  it('opens Usage on a first visit', async () => {
+  it('has three choices in the order Overview, Usage, Control Plane', async () => {
+    stub();
+    stubOverview();
+    render(<AnalyticsView />);
+    await screen.findByTestId('overview-headline');
+    const group = screen.getByRole('group', { name: 'Analytics view' });
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Usage', 'Control Plane']);
+  });
+
+  it('opens Overview on a first visit', async () => {
     stub({ ...EMPTY, turns: 3, totalTokens: 10 });
+    const overview = stubOverview();
+    render(<AnalyticsView />);
+    await screen.findByTestId('overview-headline');
+    expect(pressed('Overview')).toBe('true');
+    expect(pressed('Usage')).toBe('false');
+    expect(pressed('Control Plane')).toBe('false');
+    expect(screen.queryByText('TOTAL TOKENS')).toBeNull();
+    // The default range of the page reaches the daemon.
+    expect(overview).toHaveBeenCalledWith({ from: expect.any(String) });
+    // A first visit stores nothing: only a choice is stored.
+    expect(localStorage.getItem('dispatch:analytics-view')).toBeNull();
+  });
+
+  it('keeps a stored Usage choice', async () => {
+    localStorage.setItem('dispatch:analytics-view', 'usage');
+    stub({ ...EMPTY, turns: 3, totalTokens: 10 });
+    const overview = stubOverview();
     render(<AnalyticsView />);
     await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
-    expect(screen.getByRole('button', { name: 'Usage' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('button', { name: 'Control Plane' }).getAttribute('aria-pressed')).toBe('false');
+    expect(pressed('Usage')).toBe('true');
+    expect(pressed('Overview')).toBe('false');
+    expect(screen.queryByTestId('overview-headline')).toBeNull();
+    expect(overview).not.toHaveBeenCalled();
+  });
+
+  it('keeps a stored Overview choice, and stores a new choice', async () => {
+    localStorage.setItem('dispatch:analytics-view', 'overview');
+    stub({ ...EMPTY, turns: 3, totalTokens: 10 });
+    stubOverview();
+    render(<AnalyticsView />);
+    await screen.findByTestId('overview-headline');
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
+    expect(localStorage.getItem('dispatch:analytics-view')).toBe('usage');
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    await screen.findByTestId('overview-headline');
+    expect(localStorage.getItem('dispatch:analytics-view')).toBe('overview');
+  });
+
+  it('a change of view does not reset a filter: Overview, then Usage, then Overview again', async () => {
+    stub({ ...EMPTY, turns: 3, totalTokens: 10 }, [{ day: localDay(), key: 'codex', value: 5 }]);
+    const overview = stubOverview();
+    const summary = vi.mocked(api.analyticsSummary);
+    render(<AnalyticsView />);
+    await screen.findByTestId('overview-headline');
+
+    await pickProvider('codex');
+    pickOption('Range', 'Last 7 days');
+    await waitFor(() => expect(overview).toHaveBeenLastCalledWith({ from: expect.any(String), provider: 'codex' }));
+    const sevenDays = (overview.mock.lastCall![0] as { from: string }).from;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
+    expect(summary).toHaveBeenLastCalledWith({ from: sevenDays, provider: 'codex' });
+    expect(providerPill()).toContain('Providercodex');
+    expect(selectedText('Range')).toBe('Last 7 days');
+
+    const before = overview.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    await screen.findByTestId('overview-headline');
+    await waitFor(() => expect(overview.mock.calls.length).toBeGreaterThan(before));
+    expect(overview).toHaveBeenLastCalledWith({ from: sevenDays, provider: 'codex' });
+    expect(providerPill()).toContain('Providercodex');
+    expect(selectedText('Range')).toBe('Last 7 days');
   });
 
   it('switches to Control Plane, keeps every filter, and remembers the choice', async () => {
+    localStorage.setItem('dispatch:analytics-view', 'usage');
     stub({ ...EMPTY, turns: 3, totalTokens: 10 }, [{ day: localDay(), key: 'codex', value: 5 }]);
     const cp = vi.spyOn(api, 'analyticsControlPlane').mockResolvedValue(CP_FIXTURE);
     render(<AnalyticsView />);
@@ -440,8 +517,31 @@ describe('AnalyticsView · the view switch', () => {
     expect(screen.getByRole('button', { name: 'Control Plane' }).getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('falls back to Usage for an unknown stored view', () => {
+  it('opens Overview for no stored view and for an unknown stored view; a stored view wins', () => {
+    expect(loadAnalyticsTab()).toBe('overview');
     localStorage.setItem('dispatch:analytics-view', 'nonsense');
-    expect(loadAnalyticsTab()).toBe('usage');
+    expect(loadAnalyticsTab()).toBe('overview');
+    for (const view of ['overview', 'usage', 'control-plane']) {
+      localStorage.setItem('dispatch:analytics-view', view);
+      expect(loadAnalyticsTab()).toBe(view);
+    }
+  });
+
+  it('on a phone the switch has the full width, and it scrolls sideways when the names do not fit', async () => {
+    window.innerWidth = 390;
+    stub();
+    stubOverview();
+    render(<AnalyticsView />);
+    await screen.findByTestId('overview-headline');
+    const group = screen.getByRole('group', { name: 'Analytics view' });
+    expect(group.style.display).toBe('flex');
+    expect(group.style.overflowX).toBe('auto');
+    // Each name keeps its own width at least: a long coordinator name does not squeeze the others.
+    for (const button of within(group).getAllByRole('button')) {
+      expect(button.style.flex).toBe('1 0 auto');
+      expect(button.style.whiteSpace).toBe('nowrap');
+    }
+    // The page does not scroll sideways.
+    expect((group.closest('[data-analytics-page]') as HTMLElement).style.overflowX).toBe('hidden');
   });
 });
