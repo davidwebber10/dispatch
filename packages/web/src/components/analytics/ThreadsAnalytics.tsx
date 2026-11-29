@@ -10,7 +10,7 @@ import { Modal } from '../common/Modal';
 import { Button } from '../ui/Button';
 import { makeSeriesScale } from './chartTheme';
 import {
-  ChangeMark, FactRow, Kpi, changeOf, fmtCount, fmtMoney, fmtPercent, fmtSeconds, fmtWork, labelStyle, muted, panel, plural,
+  ChangeMark, FactRow, Kpi, changeOf, fmtCount, fmtDateTime, fmtMoney, fmtPercent, fmtSeconds, fmtShortDate, fmtWork, labelStyle, muted, panel, plural,
 } from './parts';
 import type {
   AnalyticsRange, ThreadAnalytics as Detail, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics as Payload, ThreadsSort,
@@ -57,8 +57,6 @@ const markStyle = (outcome: Outcome): React.CSSProperties => ({
 
 /* ------------------------------------------------------------- formatting */
 
-const shortDate = (iso: string | null): string => (iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '—');
-const dateAndTime = (iso: string): string => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const harnessName = (provider: string): string => HARNESSES.find((h) => h.type === provider)?.label ?? provider;
 const costText = (usd: number | null): string => (usd === null ? 'no price' : fmtMoney(usd));
 const waitText = (seconds: number | null): string => (seconds === null ? 'none' : fmtSeconds(seconds));
@@ -134,7 +132,7 @@ function ThreadsTable({ rows, selected, colorOf, onPick }: ListProps) {
                 <td style={TD}>{fmtWork(row.workSeconds)}</td>
                 <td style={TD} title={`${fmtCount(row.asked)} of ${plural(row.turns, 'turn')} ended with a question for you.`}>{`${fmtCount(row.asked)} · ${fmtPercent(row.askedShare)}`}</td>
                 <td style={TD}>{waitText(row.medianWaitSeconds)}</td>
-                <td style={TD}>{shortDate(row.lastAt)}</td>
+                <td style={TD}>{fmtShortDate(row.lastAt)}</td>
               </tr>
             );
           })}
@@ -164,7 +162,7 @@ function ThreadCards({ rows, selected, colorOf, onPick }: ListProps) {
               <span style={{ font: mono(12), flex: 'none' }}>{costText(row.costUsd)}</span>
             </span>
             <span data-line style={{ display: 'block', ...muted, fontSize: fontVar(11), marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              <HarnessDot color={colorOf(row.provider)} />{`${harnessName(row.provider)} · ${row.projectName} · ${shortDate(row.lastAt)}`}
+              <HarnessDot color={colorOf(row.provider)} />{`${harnessName(row.provider)} · ${row.projectName} · ${fmtShortDate(row.lastAt)}`}
             </span>
             <span data-line style={{ display: 'flex', gap: 14, marginTop: 8, font: mono(11.5), color: 'var(--color-text-secondary)' }}>
               <span>{plural(row.turns, 'turn')}</span>
@@ -192,7 +190,7 @@ function Marks({ detail }: { detail: Detail }) {
         {detail.marks.map((mark, i) => (
           <span
             key={`${mark.startedAt}-${i}`} data-mark={mark.outcome}
-            title={`${dateAndTime(mark.startedAt)} · ${OUTCOME[mark.outcome].label}${mark.seconds === null ? '' : ` · ${fmtSeconds(mark.seconds)}`}`}
+            title={`${fmtDateTime(mark.startedAt)} · ${OUTCOME[mark.outcome].label}${mark.seconds === null ? '' : ` · ${fmtSeconds(mark.seconds)}`}`}
             style={{ width: 6, height: 16, ...markStyle(OUTCOME[mark.outcome]) }}
           />
         ))}
@@ -246,7 +244,7 @@ function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
           <>
             {error && <div style={{ ...muted, color: 'var(--color-status-red)', marginTop: 6 }}>{error}</div>}
             <div data-testid="thread-note" style={{ ...muted, fontSize: fontVar(11), marginTop: 4 }}>
-              {`${plural(thread.turns, 'turn')} · ${shortDate(thread.firstAt)} to ${shortDate(thread.lastAt)} · each mark is one turn`}
+              {`${plural(thread.turns, 'turn')} · ${fmtShortDate(thread.firstAt)} to ${fmtShortDate(thread.lastAt)} · each mark is one turn`}
               {detail.marksTruncated ? ` · the newest ${plural(detail.marks.length, 'turn')}` : ''}
             </div>
             <Marks detail={detail} />

@@ -5,8 +5,8 @@ import { useAnalyticsFeed } from '../../stores/analytics';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar } from '../../lib/fontSize';
 import {
-  Block, CalendarGrid, HEAT, HEAT_EMPTY, Kpi, Mark, RecordRow, change, count, dayRange, fmtMoney, fmtSeconds, heatStep, localDayString,
-  muted, panel, percent, plural, workShort,
+  Block, CalendarGrid, ChangeMark, FactRow, HEAT, HEAT_EMPTY, Kpi, changeOf, dayRange, fmtCount, fmtDateTime, fmtMoney, fmtPercent, fmtSeconds, fmtShortDate,
+  fmtWork, heatStep, localDayString, muted, panel, plural,
   type CalendarCell,
 } from './parts';
 import type {
@@ -35,7 +35,7 @@ function spanWords(seconds: number): string {
   const unit = seconds < 5400 ? 'minute' : 'hour';
   const value = seconds / (unit === 'minute' ? 60 : 3600);
   const shown = value < 10 ? Number(value.toFixed(1)) : Math.round(value);
-  return `${count(shown)} ${unit}${shown === 1 ? '' : 's'}`;
+  return `${fmtCount(shown)} ${unit}${shown === 1 ? '' : 's'}`;
 }
 /** An hour of the day in words: "12 AM", "4 PM". */
 const hourWords = (hour: number): string => `${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? 'AM' : 'PM'}`;
@@ -49,8 +49,6 @@ function dayWords(day: string): string {
   const [y, m, d] = day.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
-const shortDate = (iso: string): string => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-const dateAndTime = (iso: string): string => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 /* --------------------------------------------------------------- insights */
 
@@ -68,28 +66,28 @@ function insightText(i: OverviewInsight): [string, string] {
       ];
     case 'asked':
       return [
-        `Agents asked for help in ${percent(i.share)} of turns, ${i.share < i.previousShare ? 'down' : 'up'} from ${percent(i.previousShare)}.`,
-        `${count(i.asked)} of ${plural(i.turns, 'turn')} ended with a question for you.`,
+        `Agents asked for help in ${fmtPercent(i.share)} of turns, ${i.share < i.previousShare ? 'down' : 'up'} from ${fmtPercent(i.previousShare)}.`,
+        `${fmtCount(i.asked)} of ${plural(i.turns, 'turn')} ended with a question for you.`,
       ];
     case 'longestRun':
       return [
         `The longest run without you was ${fmtSeconds(i.seconds)}, with ${plural(i.toolCalls, 'tool call')}.`,
-        `${i.label}, a ${i.provider} thread, on ${shortDate(i.startedAt)}.`,
+        `${i.label}, a ${i.provider} thread, on ${fmtShortDate(i.startedAt)}.`,
       ];
     case 'costShare':
       return [
-        `One thread used ${percent(i.share)} of the cost in this period.`,
-        `${i.label}: ${fmtMoney(i.costUsd)} of ${fmtMoney(i.totalUsd)}.${i.nextShare === null ? '' : ` The next thread used ${percent(i.nextShare)}.`}`,
+        `One thread used ${fmtPercent(i.share)} of the cost in this period.`,
+        `${i.label}: ${fmtMoney(i.costUsd)} of ${fmtMoney(i.totalUsd)}.${i.nextShare === null ? '' : ` The next thread used ${fmtPercent(i.nextShare)}.`}`,
       ];
     case 'busyHour':
       return [
-        `The busiest hour is ${hourWords(i.hour)}, with ${percent(i.share)} of turns.`,
-        `${percent(i.outsideShare)} of turns start outside 8 AM to 6 PM.`,
+        `The busiest hour is ${hourWords(i.hour)}, with ${fmtPercent(i.share)} of turns.`,
+        `${fmtPercent(i.outsideShare)} of turns start outside 8 AM to 6 PM.`,
       ];
     case 'topTool':
       return [
         `The most used tool is ${i.name}, with ${plural(i.calls, 'call')}.`,
-        `${percent(i.share)} of the ${count(i.totalCalls)} tool calls that have a name.`,
+        `${fmtPercent(i.share)} of the ${fmtCount(i.totalCalls)} tool calls that have a name.`,
       ];
   }
 }
@@ -168,7 +166,7 @@ function VersusRow({ row }: { row: OverviewVersusRow }) {
   const previous = row.previous ?? 0;
   const largest = Math.max(row.value, previous);
   const moreIsGood = row.key !== 'asked';
-  const delta = change(row.value, previous);
+  const delta = changeOf(row.value, previous);
   // The upper bar is this period: the accent. It takes the warning colour only for more questions.
   const now = !moreIsGood && row.value > previous ? 'var(--color-status-yellow)' : 'var(--color-accent)';
   const track: React.CSSProperties = { background: 'var(--color-pane)', borderRadius: 'var(--radius-xs)', overflow: 'hidden' };
@@ -180,10 +178,10 @@ function VersusRow({ row }: { row: OverviewVersusRow }) {
         <div style={track}><div data-bar="before" style={{ width: barWidth(previous, largest), height: 4, borderRadius: 'var(--radius-xs)', background: 'var(--color-text-tertiary)' }} /></div>
       </div>
       <span style={{ font: `400 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right', whiteSpace: 'nowrap' }}>
-        <span data-part="value" style={{ color: 'var(--color-text-primary)' }}>{row.key === 'workSeconds' ? workShort(row.value) : count(row.value)}</span>
+        <span data-part="value" style={{ color: 'var(--color-text-primary)' }}>{row.key === 'workSeconds' ? fmtWork(row.value) : fmtCount(row.value)}</span>
         {' '}
         <span data-part="change">
-          {delta === 'new' ? 'new' : delta === 'same' ? 'no change' : <><Mark up={delta.up} moreIsGood={moreIsGood} />{` ${delta.percent}%`}</>}
+          {delta === 'new' ? 'new' : delta === 'same' ? 'no change' : <><ChangeMark up={delta.up} moreIsGood={moreIsGood} />{` ${delta.percent}%`}</>}
         </span>
       </span>
     </div>
@@ -196,14 +194,14 @@ function Records({ records }: { records: Payload['records'] }) {
   const none = '—';
   return (
     <Block title="RECORDS · ALL TIME" note="every project and provider">
-      <RecordRow label="Busiest day" value={records.busiestDay ? `${dayWords(records.busiestDay.day)} · ${plural(records.busiestDay.turns, 'turn')}` : none} />
-      <RecordRow label="Longest thread" value={records.longestThread ? `${records.longestThread.label} · ${plural(records.longestThread.turns, 'turn')} · ${plural(records.longestThread.days, 'day')}` : none} />
-      <RecordRow label="Longest turn with work" value={records.longestTurnSeconds > 0 ? fmtSeconds(records.longestTurnSeconds) : none} />
-      <RecordRow label="Most tools in one turn" value={count(records.mostToolsInTurn)} />
-      <RecordRow label="Best streak" value={plural(records.bestStreak, 'day')} />
-      <RecordRow label="Most agents at one time" value={count(records.peakConcurrency)} />
-      <RecordRow label="Agent work, total" value={workShort(records.workSeconds)} />
-      <RecordRow label="Tool calls, total" value={count(records.toolCalls)} />
+      <FactRow label="Busiest day" value={records.busiestDay ? `${dayWords(records.busiestDay.day)} · ${plural(records.busiestDay.turns, 'turn')}` : none} />
+      <FactRow label="Longest thread" value={records.longestThread ? `${records.longestThread.label} · ${plural(records.longestThread.turns, 'turn')} · ${plural(records.longestThread.days, 'day')}` : none} />
+      <FactRow label="Longest turn with work" value={records.longestTurnSeconds > 0 ? fmtSeconds(records.longestTurnSeconds) : none} />
+      <FactRow label="Most tools in one turn" value={fmtCount(records.mostToolsInTurn)} />
+      <FactRow label="Best streak" value={plural(records.bestStreak, 'day')} />
+      <FactRow label="Most agents at one time" value={fmtCount(records.peakConcurrency)} />
+      <FactRow label="Agent work, total" value={fmtWork(records.workSeconds)} />
+      <FactRow label="Tool calls, total" value={fmtCount(records.toolCalls)} />
     </Block>
   );
 }
@@ -282,19 +280,19 @@ export function OverviewAnalytics({ from, projectId, provider, filtered }: {
 
   const period = headline.rangeDays === null
     ? 'from the start of tracking to now'
-    : headline.rangeDays === 1 ? 'in the last day' : `in the last ${count(headline.rangeDays)} days`;
-  const activeOn = headline.rangeDays === null ? plural(headline.activeDays, 'day') : `${count(headline.activeDays)} of ${count(headline.rangeDays)}`;
+    : headline.rangeDays === 1 ? 'in the last day' : `in the last ${fmtCount(headline.rangeDays)} days`;
+  const activeOn = headline.rangeDays === null ? plural(headline.activeDays, 'day') : `${fmtCount(headline.activeDays)} of ${fmtCount(headline.rangeDays)}`;
 
-  const work = tiles.work.previous === null ? null : change(tiles.work.value, tiles.work.previous);
+  const work = tiles.work.previous === null ? null : changeOf(tiles.work.value, tiles.work.previous);
   const workCaption = work === null || (work === 'same' && tiles.work.previous === 0) ? undefined
     : work === 'new' ? 'no work in the period before'
       : work === 'same' ? 'no change against the period before'
-        : <><Mark up={work.up} moreIsGood />{` ${work.percent}% against the period before`}</>;
+        : <><ChangeMark up={work.up} moreIsGood />{` ${work.percent}% against the period before`}</>;
 
   const { share, previousShare } = tiles.asked;
   const askedCaption = share === null || previousShare === null ? undefined
-    : percent(share) === percent(previousShare) ? 'the same as the period before'
-      : <><Mark up={share > previousShare} moreIsGood={false} />{` from ${percent(previousShare)}`}</>;
+    : fmtPercent(share) === fmtPercent(previousShare) ? 'the same as the period before'
+      : <><ChangeMark up={share > previousShare} moreIsGood={false} />{` from ${fmtPercent(previousShare)}`}</>;
 
   const busyHour = insights.find((i): i is Extract<OverviewInsight, { id: 'busyHour' }> => i.id === 'busyHour');
   const activeCalendarDays = calendarCells.filter((c) => c.value > 0).length;
@@ -319,14 +317,14 @@ export function OverviewAnalytics({ from, projectId, provider, filtered }: {
 
       {/* 2. Four tiles. */}
       <div data-testid="overview-tiles" style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: 12, marginTop: 12 }}>
-        <Kpi label="AGENT WORK" value={workShort(tiles.work.value)} caption={workCaption}
+        <Kpi label="AGENT WORK" value={fmtWork(tiles.work.value)} caption={workCaption}
           title="The sum of the lengths of the turns of your threads. One turn counts 6 hours at most." />
         <Kpi label="COST" value={fmtMoney(tiles.cost.value)}
           caption={tiles.cost.estimatedUsd > 0 ? `includes ${fmtMoney(tiles.cost.estimatedUsd)} estimated` : undefined}
           title="Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. Threads, Chat, voice and plugins. Not an account invoice." />
-        <Kpi label="ASKED YOU" value={share === null ? '—' : percent(share)} caption={askedCaption}
-          title={`${count(tiles.asked.asked)} of ${plural(tiles.asked.turns, 'turn')} ended with a question for you.`} />
-        <Kpi label="MOST AGENTS AT ONE TIME" value={count(tiles.peak.value)} caption={tiles.peak.at ? dateAndTime(tiles.peak.at) : undefined}
+        <Kpi label="ASKED YOU" value={share === null ? '—' : fmtPercent(share)} caption={askedCaption}
+          title={`${fmtCount(tiles.asked.asked)} of ${plural(tiles.asked.turns, 'turn')} ended with a question for you.`} />
+        <Kpi label="MOST AGENTS AT ONE TIME" value={fmtCount(tiles.peak.value)} caption={tiles.peak.at ? fmtDateTime(tiles.peak.at) : undefined}
           title="The largest number of turns that were open at the same instant." />
       </div>
 
@@ -343,7 +341,7 @@ export function OverviewAnalytics({ from, projectId, provider, filtered }: {
           <Heatmap rows={data.heatmap} compact={isMobile} />
           {busyHour && (
             <div style={{ ...muted, fontSize: fontVar(11.5), marginTop: 10 }}>
-              {`Busiest hour: ${hourWords(busyHour.hour)}. ${percent(busyHour.outsideShare)} of turns start outside 8 AM to 6 PM.`}
+              {`Busiest hour: ${hourWords(busyHour.hour)}. ${fmtPercent(busyHour.outsideShare)} of turns start outside 8 AM to 6 PM.`}
             </div>
           )}
         </Block>

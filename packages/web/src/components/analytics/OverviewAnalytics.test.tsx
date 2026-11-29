@@ -267,7 +267,7 @@ describe('OverviewAnalytics', () => {
       stub();
       show();
       await screen.findByText('RECORDS · ALL TIME');
-      const rows = [...block('RECORDS · ALL TIME').querySelectorAll('[data-record]')].map((row) => [row.children[0].textContent, row.children[1].textContent]);
+      const rows = [...block('RECORDS · ALL TIME').querySelectorAll('[data-fact]')].map((row) => [row.children[0].textContent, row.children[1].textContent]);
       const day = new Date(2026, 9, 12).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
       expect(rows).toEqual([
         ['Busiest day', `${day} · 459 turns`],
@@ -286,7 +286,7 @@ describe('OverviewAnalytics', () => {
       stub({ ...base, records: { ...base.records, busiestDay: null, longestThread: null, longestTurnSeconds: 0 } });
       show();
       await screen.findByText('RECORDS · ALL TIME');
-      const rows = [...block('RECORDS · ALL TIME').querySelectorAll('[data-record]')].map((row) => row.children[1].textContent);
+      const rows = [...block('RECORDS · ALL TIME').querySelectorAll('[data-fact]')].map((row) => row.children[1].textContent);
       expect(rows.slice(0, 3)).toEqual(['—', '—', '—']);
     });
   });

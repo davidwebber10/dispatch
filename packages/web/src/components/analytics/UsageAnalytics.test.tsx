@@ -45,7 +45,7 @@ const tile = (label: string) => screen.getByText(label).parentElement!;
 const rankRows = (title: string) => [...block(title).querySelectorAll('[data-rank-row]')]
   .map((row) => [row.querySelector('[data-part="label"]')!.textContent, row.querySelector('[data-part="value"]')!.textContent]);
 const barWidth = (title: string, key: string) => (block(title).querySelector(`[data-rank-row="${key}"] [data-part="bar"]`) as HTMLElement).style.width;
-const records = (title: string) => [...block(title).querySelectorAll('[data-record]')].map((row) => [row.children[0].textContent, row.children[1].textContent]);
+const records = (title: string) => [...block(title).querySelectorAll('[data-fact]')].map((row) => [row.children[0].textContent, row.children[1].textContent]);
 
 describe('UsageAnalytics', () => {
   beforeEach(() => { vi.restoreAllMocks(); useAnalyticsFeed.setState({ rev: 0 }); resetUsageChartChoice(); });

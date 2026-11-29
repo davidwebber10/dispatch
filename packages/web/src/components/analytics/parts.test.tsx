@@ -1,6 +1,55 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { render, screen } from '@testing-library/react';
+import * as parts from './parts';
 import { CalendarGrid, Kpi, fmtMoney, type CalendarCell } from './parts';
+
+/*
+ * The Overview, Usage and Threads views write the same words and marks. There is one copy of each,
+ * in parts.tsx: with a copy in a view, the same number can read in two ways on one screen.
+ */
+describe('one set of shared helpers', () => {
+  const source = (name: string) => fs.readFileSync(path.resolve(__dirname, name), 'utf8');
+  const VIEWS = ['OverviewAnalytics.tsx', 'UsageAnalytics.tsx', 'ThreadsAnalytics.tsx'];
+  const SHARED = ['fmtCount', 'plural', 'fmtPercent', 'fmtWork', 'fmtShortDate', 'fmtDateTime', 'changeOf', 'ChangeMark', 'FactRow'];
+  // The names that the views and the two branches had for the same rules.
+  const OLD = ['count', 'percent', 'workShort', 'change', 'Mark', 'RecordRow', 'shortDate', 'dateAndTime'];
+
+  it('parts.tsx has each helper one time, and no second name for a rule', () => {
+    const text = source('parts.tsx');
+    for (const name of SHARED) {
+      expect(text.match(new RegExp(`^export (?:const|function) ${name}\\b`, 'gm')) ?? [], name).toHaveLength(1);
+      expect(typeof (parts as Record<string, unknown>)[name], name).toBe('function');
+    }
+    for (const name of OLD) expect((parts as Record<string, unknown>)[name], name).toBeUndefined();
+  });
+
+  it('no view holds a private copy of a shared helper', () => {
+    for (const view of VIEWS) {
+      const text = source(view);
+      for (const name of [...SHARED, ...OLD]) {
+        expect(new RegExp(`^(?:export )?(?:const|function) ${name}\\b`, 'm').test(text), `${view} defines ${name}`).toBe(false);
+      }
+    }
+  });
+
+  it('writes a count, a share, agent work and a change in one way', () => {
+    expect(parts.fmtCount(2534)).toBe((2534).toLocaleString());
+    expect(parts.plural(1, 'turn')).toBe('1 turn');
+    expect(parts.plural(3, 'turn')).toBe('3 turns');
+    expect(parts.fmtPercent(0.136)).toBe('14%');
+    expect(parts.fmtWork(175 * 3600)).toBe('175 h');
+    expect(parts.fmtWork(4.5 * 3600)).toBe('4.5 h');
+    expect(parts.fmtWork(45 * 60)).toBe('45 min');
+    expect(parts.fmtShortDate(null)).toBe('—');
+    expect(parts.changeOf(117, 100)).toEqual({ up: true, percent: 17 });
+    expect(parts.changeOf(80, 100)).toEqual({ up: false, percent: 20 });
+    expect(parts.changeOf(5, 0)).toBe('new');
+    expect(parts.changeOf(0, 0)).toBe('same');
+    expect(parts.changeOf(1001, 1000)).toBe('same');
+  });
+});
 
 describe('Kpi', () => {
   it('renders only the label and the value when no caption or info is given', () => {

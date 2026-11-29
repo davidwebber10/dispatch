@@ -222,19 +222,38 @@ export function chartTooltip(
   );
 }
 
-/* ------------------------------------------- shared by Overview and Usage */
+/* ------------------------------------------------ counts, words and changes */
 
-export const count = (n: number): string => n.toLocaleString();
+/*
+ * The words and marks that the Overview, Usage and Threads views write. There is ONE copy, here:
+ * the same number reads the same way in each view.
+ */
+
+/** A whole number with a thousands separator: "2,534". */
+export const fmtCount = (n: number): string => n.toLocaleString();
 /** "1 turn", "2,534 turns". */
-export const plural = (n: number, word: string): string => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
-export const percent = (share: number): string => `${Math.round(share * 100)}%`;
+export const plural = (n: number, word: string): string => `${fmtCount(n)} ${word}${n === 1 ? '' : 's'}`;
+/** A share as a whole percent: "14%". */
+export const fmtPercent = (share: number): string => `${Math.round(share * 100)}%`;
 
 /** Agent work for a tile or a row: "175 h", "4.5 h", "45 min". */
-export function workShort(seconds: number): string {
+export function fmtWork(seconds: number): string {
   const hours = seconds / 3600;
-  if (hours >= 10) return `${count(Math.round(hours))} h`;
+  if (hours >= 10) return `${fmtCount(Math.round(hours))} h`;
   if (hours >= 1) return `${Number(hours.toFixed(1))} h`;
   return `${Math.round(seconds / 60)} min`;
+}
+
+/** A date for a row: "Nov 3". No instant: "—". */
+export const fmtShortDate = (iso: string | null): string => (iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '—');
+/** A date and a time for a caption or a title: "Nov 3, 4:05 PM". */
+export const fmtDateTime = (iso: string): string => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+/** The change of a value against the period before: a direction and a whole percent, `new` (the period before had nothing) or `same`. */
+export function changeOf(value: number, previous: number): { up: boolean; percent: number } | 'new' | 'same' {
+  if (previous === 0) return value > 0 ? 'new' : 'same';
+  const percent = Math.round((Math.abs(value - previous) / previous) * 100);
+  return percent === 0 ? 'same' : { up: value > previous, percent };
 }
 
 /**
@@ -249,26 +268,24 @@ function markColor(up: boolean, moreIsGood?: boolean): string {
   return moreIsGood ? 'var(--color-text-tertiary)' : 'var(--color-accent)';
 }
 /** A text mark with a direction. It is text, so it also reads without the colour. */
-export function Mark({ up, moreIsGood }: { up: boolean; moreIsGood?: boolean }) {
+export function ChangeMark({ up, moreIsGood }: { up: boolean; moreIsGood?: boolean }) {
   return <span style={{ color: markColor(up, moreIsGood) }}>{up ? '▲' : '▼'}</span>;
 }
 
-/** The change of a value against the period before. `new`: the period before had none. `same`: no change. */
-export function change(value: number, previous: number): { up: boolean; percent: number } | 'new' | 'same' {
-  if (previous === 0) return value > 0 ? 'new' : 'same';
-  const percent = Math.round((Math.abs(value - previous) / previous) * 100);
-  return percent === 0 ? 'same' : { up: value > previous, percent };
-}
-
-/** One label and its value on a line: the records of the Overview, the efficiency list of Usage. */
-export function RecordRow({ label, value, title }: { label: string; value: string; title?: string }) {
+/**
+ * One fact: a label on the left, its value on the right, a rule under it. The records of the
+ * Overview, the efficiency list of Usage, the facts of one thread.
+ */
+export function FactRow({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
-    <div data-record title={title} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
+    <div data-fact={label} title={title} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
       <span style={muted}>{label}</span>
       <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right' }}>{value}</span>
     </div>
   );
 }
+
+/* ------------------------------------------------------------ ranked bars */
 
 export interface RankRow {
   key: string;
@@ -299,56 +316,6 @@ export function RankRows({ rows, empty = 'No turns in this range.' }: { rows: Ra
           <span data-part="value" style={{ font: `400 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right', whiteSpace: 'nowrap' }}>{row.text}</span>
         </div>
       ))}
-    </div>
-  );
-}
-
-/* ------------------------------------------------ counts, words and changes */
-
-/*
- * The names that the Threads view reads. They are the same rules as `count`, `percent`,
- * `workShort`, `change`, `Mark` and `RecordRow` above (the merge of the two branches keeps the
- * two sets; the next commit leaves one).
- */
-
-/** A whole number with a thousands separator: "2,534". */
-export const fmtCount = (n: number): string => n.toLocaleString();
-/** A share as a whole percent: "14%". */
-export const fmtPercent = (share: number): string => `${Math.round(share * 100)}%`;
-
-/** Agent work for a tile or a row: "175 h", "4.5 h", "45 min". */
-export function fmtWork(seconds: number): string {
-  const hours = seconds / 3600;
-  if (hours >= 10) return `${fmtCount(Math.round(hours))} h`;
-  if (hours >= 1) return `${Number(hours.toFixed(1))} h`;
-  return `${Math.round(seconds / 60)} min`;
-}
-
-/** The change of a value against the period before: a direction and a whole percent, `new` (the period before had nothing) or `same`. */
-export function changeOf(value: number, previous: number): { up: boolean; percent: number } | 'new' | 'same' {
-  if (previous === 0) return value > 0 ? 'new' : 'same';
-  const percent = Math.round((Math.abs(value - previous) / previous) * 100);
-  return percent === 0 ? 'same' : { up: value > previous, percent };
-}
-
-/**
- * A text mark with a direction. It is text, so it also reads without the colour. An increase of
- * a good thing wears the accent; an increase of a thing that costs the owner attention wears the
- * warning colour. A decrease is a plain fact, not a failure: it never takes the error colour.
- */
-export function ChangeMark({ up, moreIsGood }: { up: boolean; moreIsGood: boolean }) {
-  const color = up
-    ? (moreIsGood ? 'var(--color-accent)' : 'var(--color-status-yellow)')
-    : (moreIsGood ? 'var(--color-text-tertiary)' : 'var(--color-accent)');
-  return <span style={{ color }}>{up ? '▲' : '▼'}</span>;
-}
-
-/** One fact: a label on the left, its value on the right, a rule under it. */
-export function FactRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div data-fact={label} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
-      <span style={muted}>{label}</span>
-      <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right' }}>{value}</span>
     </div>
   );
 }

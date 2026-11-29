@@ -8,8 +8,8 @@ import { HARNESSES } from '../../lib/harnesses';
 import { makeSeriesScale, OTHER, resolveChartTheme } from './chartTheme';
 import { useActiveTheme } from '../../themes/apply';
 import {
-  Block, Kpi, Mark, NoData, RankRows, RecordRow, change, chartTooltip, count, fmtDay, fmtMoney, fmtSeconds, fmtTokens, labelStyle,
-  dayRange, localDayString, muted, normKey, panel, percent, workShort, type RankRow,
+  Block, ChangeMark, FactRow, Kpi, NoData, RankRows, changeOf, chartTooltip, dayRange, fmtCount, fmtDay, fmtMoney, fmtPercent, fmtSeconds, fmtTokens, fmtWork,
+  labelStyle, localDayString, muted, normKey, panel, type RankRow,
 } from './parts';
 import type {
   AnalyticsMetric, AnalyticsPoint, AnalyticsRange, AnalyticsSummary, AnalyticsSurface, AnalyticsTopRow, AnalyticsTracking,
@@ -145,10 +145,10 @@ function compareRange(from: string, now = Date.now()): { from: string; to: strin
 /** The change line of a tile against the compare period. `previous` null: there is no compare period. */
 function changeLine(value: number | null | undefined, previous: number | null | undefined, moreIsGood?: boolean): React.ReactNode {
   if (value == null || previous == null) return undefined;
-  const delta = change(value, previous);
+  const delta = changeOf(value, previous);
   if (delta === 'new') return 'none in the period before';
   if (delta === 'same') return previous === 0 ? undefined : 'no change against the period before';
-  return <><Mark up={delta.up} moreIsGood={moreIsGood} />{` ${delta.percent}% against the period before`}</>;
+  return <><ChangeMark up={delta.up} moreIsGood={moreIsGood} />{` ${delta.percent}% against the period before`}</>;
 }
 
 const MAX_ROWS = 6;
@@ -157,7 +157,7 @@ function withRest(rows: RankRow[], text: (value: number) => string): RankRow[] {
   if (rows.length <= MAX_ROWS) return rows;
   const rest = rows.slice(MAX_ROWS - 1);
   const value = rest.reduce((n, row) => n + row.value, 0);
-  return [...rows.slice(0, MAX_ROWS - 1), { key: FOLDED, label: `${count(rest.length)} more`, value, text: text(value), color: OTHER }];
+  return [...rows.slice(0, MAX_ROWS - 1), { key: FOLDED, label: `${fmtCount(rest.length)} more`, value, text: text(value), color: OTHER }];
 }
 const NO_PRICE_TITLE = 'This usage has no reported dollars and no list price. Its cost is not known.';
 const PART_NO_PRICE_TITLE = 'A part of this usage has no reported dollars and no list price. That part is not in this figure.';
@@ -181,9 +181,9 @@ function costRows(rows: UsageCostRow[], color: (key: string) => string, labelOf:
 const METRIC_TEXT: Record<MetricId, { axis: (v: number) => string; value: (v: number) => string; whole: boolean }> = {
   cost: { axis: (v) => `$${fmtTokens(Number(v.toFixed(2)))}`, value: fmtMoney, whole: false },
   tokens: { axis: (v) => fmtTokens(v), value: (v) => `${fmtTokens(v)} tokens`, whole: true },
-  workSeconds: { axis: (v) => `${Number((v / 3600).toFixed(1))} h`, value: workShort, whole: false },
-  turns: { axis: count, value: count, whole: true },
-  toolCalls: { axis: count, value: count, whole: true },
+  workSeconds: { axis: (v) => `${Number((v / 3600).toFixed(1))} h`, value: fmtWork, whole: false },
+  turns: { axis: fmtCount, value: fmtCount, whole: true },
+  toolCalls: { axis: fmtCount, value: fmtCount, whole: true },
 };
 
 /* -------------------------------------------------------------- the view */
@@ -382,12 +382,12 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
 
   const harnessRows = withRest(usage.coverage.map((row): RankRow => {
     const turns = row.measured + row.partial + row.noUsage;
-    return { key: `${row.provider} ${row.transport}`, label: `${harnessName(row.provider)} · ${TRANSPORT_LABEL[row.transport] ?? row.transport}`, value: turns, text: count(turns), color: providerScale(normKey(row.provider)) };
-  }), count);
+    return { key: `${row.provider} ${row.transport}`, label: `${harnessName(row.provider)} · ${TRANSPORT_LABEL[row.transport] ?? row.transport}`, value: turns, text: fmtCount(turns), color: providerScale(normKey(row.provider)) };
+  }), fmtCount);
   const ends = usage.outcomes;
   const endTotal = ends.finished + ends.asked + ends.error + ends.interrupted;
   const endRow = (key: string, label: string, n: number, color: string): RankRow => ({
-    key, label, value: n, color, text: endTotal > 0 ? `${count(n)} · ${((n / endTotal) * 100).toFixed(1)}%` : count(n),
+    key, label, value: n, color, text: endTotal > 0 ? `${fmtCount(n)} · ${((n / endTotal) * 100).toFixed(1)}%` : fmtCount(n),
   });
   const hours = (summary.workSeconds ?? 0) / 3600;
   const fast = usage.fast;
@@ -447,7 +447,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
                               {`${harnessName(row.provider)} · ${TRANSPORT_LABEL[row.transport] ?? row.transport}`}
                             </td>
                             {[row.measured, row.partial, row.noUsage].map((n, i) => (
-                              <td key={i} style={{ padding: '6px 8px', borderBottom: '1px solid var(--color-border)', textAlign: 'right', font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)' }}>{count(n)}</td>
+                              <td key={i} style={{ padding: '6px 8px', borderBottom: '1px solid var(--color-border)', textAlign: 'right', font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)' }}>{fmtCount(n)}</td>
                             ))}
                           </tr>
                         ))}
@@ -456,7 +456,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
                   </div>
                   {coverage.noUsage > 0 && (
                     <div style={{ ...muted, marginTop: 10 }}>
-                      {`${count(coverage.noUsage)} ${coverage.noUsage === 1 ? 'turn' : 'turns'} reported no usage. Their tokens and cost are not in the totals. They are not turns that used nothing.`}
+                      {`${fmtCount(coverage.noUsage)} ${coverage.noUsage === 1 ? 'turn' : 'turns'} reported no usage. Their tokens and cost are not in the totals. They are not turns that used nothing.`}
                     </div>
                   )}
                 </div>
@@ -488,18 +488,18 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
               caption={nothingReported ? undefined : changeLine(summary.outputTokens, before((s) => s.outputTokens))}
             />
             <Kpi
-              label="AGENT WORK" value={summary.workSeconds == null ? NONE : workShort(summary.workSeconds)}
+              label="AGENT WORK" value={summary.workSeconds == null ? NONE : fmtWork(summary.workSeconds)}
               title="The sum of the lengths of the turns of your threads. One turn counts 6 hours at most."
               caption={changeLine(summary.workSeconds, before((s) => s.workSeconds), true)}
             />
-            <Kpi label="TURNS" value={count(summary.turns)} caption={changeLine(summary.turns, before((s) => s.turns), true)} />
+            <Kpi label="TURNS" value={fmtCount(summary.turns)} caption={changeLine(summary.turns, before((s) => s.turns), true)} />
             <Kpi
-              label="TOOL CALLS" value={summary.toolCalls == null || (nothingReported && summary.toolCalls === 0) ? NONE : count(summary.toolCalls)}
+              label="TOOL CALLS" value={summary.toolCalls == null || (nothingReported && summary.toolCalls === 0) ? NONE : fmtCount(summary.toolCalls)}
               title={nothingReported ? noUsageTitle : undefined}
               badge={usageIsPartial ? 'partial' : undefined} badgeTitle={partialTitle}
               caption={nothingReported ? undefined : changeLine(summary.toolCalls, before((s) => s.toolCalls), true)}
             />
-            <Kpi label="THREADS" value={count(summary.threads)} caption={changeLine(summary.threads, before((s) => s.threads), true)} />
+            <Kpi label="THREADS" value={fmtCount(summary.threads)} caption={changeLine(summary.threads, before((s) => s.threads), true)} />
           </div>
 
           {/* 3. ONE main chart: one measure for each day, with a metric switch and a split. */}
@@ -583,7 +583,7 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
               {usage.turnLength.turns === 0 ? <div style={muted}>No turn in this range has a length.</div> : (
                 <RankRows rows={LENGTH_LABELS.map((label, i): RankRow => {
                   const n = usage.turnLength.buckets[i] ?? 0;
-                  return { key: label, label, value: n, text: count(n), color: 'var(--color-chart-1)' };
+                  return { key: label, label, value: n, text: fmtCount(n), color: 'var(--color-chart-1)' };
                 })} />
               )}
             </Block>
@@ -593,25 +593,25 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
           <div data-testid="usage-tools" style={{ display: 'grid', gridTemplateColumns: columns(2), gap: 12, marginTop: 12 }}>
             <Block title="TOOLS YOUR AGENTS USE MOST">
               <RankRows
-                rows={tools.map((row): RankRow => ({ key: row.key, label: row.label, value: row.value, text: count(row.value), color: 'var(--color-chart-1)' }))}
+                rows={tools.map((row): RankRow => ({ key: row.key, label: row.label, value: row.value, text: fmtCount(row.value), color: 'var(--color-chart-1)' }))}
                 empty="Dispatch records the names of tools from release 4.16.0 on."
               />
             </Block>
             <Block title="EFFICIENCY">
-              <RecordRow label="Cost for each hour of agent work" value={costKnown && hours > 0 ? fmtMoney(costUsd / hours) : NONE} />
-              <RecordRow
-                label="Tokens read from cache" value={!nothingReported && summary.totalTokens > 0 ? percent(summary.cacheReadTokens / summary.totalTokens) : NONE}
+              <FactRow label="Cost for each hour of agent work" value={costKnown && hours > 0 ? fmtMoney(costUsd / hours) : NONE} />
+              <FactRow
+                label="Tokens read from cache" value={!nothingReported && summary.totalTokens > 0 ? fmtPercent(summary.cacheReadTokens / summary.totalTokens) : NONE}
                 title="The tokens that the model read from its cache, as a share of all tokens."
               />
-              <RecordRow
-                label="Tool calls for each turn (median)" value={usage.toolCallsPerTurn.median == null ? NONE : count(usage.toolCallsPerTurn.median)}
+              <FactRow
+                label="Tool calls for each turn (median)" value={usage.toolCallsPerTurn.median == null ? NONE : fmtCount(usage.toolCallsPerTurn.median)}
                 title="The median over the turns that reported usage or a tool call."
               />
-              <RecordRow label="Compactions" value={summary.compactions == null ? NONE : count(summary.compactions)} />
+              <FactRow label="Compactions" value={summary.compactions == null ? NONE : fmtCount(summary.compactions)} />
               {fast.known > 0 && (
-                <RecordRow
-                  label="Turns in fast mode" value={percent(fast.fast / fast.known)}
-                  title={`${count(fast.fast)} of the ${count(fast.known)} turns whose speed is known.`}
+                <FactRow
+                  label="Turns in fast mode" value={fmtPercent(fast.fast / fast.known)}
+                  title={`${fmtCount(fast.fast)} of the ${fmtCount(fast.known)} turns whose speed is known.`}
                 />
               )}
             </Block>
