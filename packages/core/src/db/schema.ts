@@ -1,5 +1,5 @@
 import { migrate, initRuntimeSchema } from './migrations.js';
-import { initTelemetrySchema, initTrackingSchema, initFactTools, initSummaryIndex } from './telemetry.js';
+import { initTelemetrySchema, initTrackingSchema, initFactTools, initSummaryIndex, initToolTurnIndex } from './telemetry.js';
 import type Database from 'better-sqlite3';
 
 export function initSchema(db: Database.Database): void {
@@ -686,4 +686,8 @@ function initializeSchema(db: Database.Database): void {
   // facts, and the daemon answers nothing else in that time). With this index it reads them one
   // time, in the order of its groups. See db/telemetry.ts initSummaryIndex.
   migrate(db, 'usage-facts-summary-index', () => initSummaryIndex(db));
+  // The Overview view counts the tool calls by name on each refresh. With this index the count
+  // finds the tool facts of a turn with no read of a fact row. An index only: no column of
+  // `usage_facts` changes. See db/telemetry.ts initToolTurnIndex.
+  migrate(db, 'usage-facts-tool-turn-index', () => initToolTurnIndex(db));
 }
