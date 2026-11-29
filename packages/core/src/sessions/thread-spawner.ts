@@ -597,6 +597,7 @@ export class ThreadSpawner {
       try {
         antigravityDir = writeAntigravityHome({
           dir: path.join(antigravityHomesDir(this.wiring.statusContext.hooksDir), terminal.id),
+          workDir,
           systemPrompt: [persona, structuredMcp?.systemPrompt].filter(Boolean).join('\n\n') || undefined,
           // The key reference is dropped by the writer: the CLI's own environment has the key.
           mcpServers: this.mcpEntries(specs, ''),

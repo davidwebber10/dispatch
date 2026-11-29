@@ -73,6 +73,21 @@ describe('writeAntigravityHome', () => {
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   });
 
+  // agy 1.5.19 runs commands in the workspace folder whose full path sorts first, not in its own cwd
+  // (measured 2026-11-28). <data dir>/hooks/... sorts before most projects (/Users/x/.dispatch <
+  // /Users/x/Sites), so a live thread ran `ls` in this folder. A first rule line names the real folder;
+  // with it, pwd, ls and a file write all used the project in a live run.
+  it('starts the rules with the working folder, so commands run in the project and not here', () => {
+    const d = writeAntigravityHome({ dir: dir(), workDir: '/Users/x/Sites/app', systemPrompt: 'Use Doppler.' });
+    const text = fs.readFileSync(path.join(d, 'AGENTS.md'), 'utf8');
+    expect(text.startsWith('WORKING FOLDER: your working folder is /Users/x/Sites/app.')).toBe(true);
+    expect(text).toContain(`The folder ${d} holds only Dispatch's settings for this thread: never run commands in it and never write files to it.`);
+    expect(text.endsWith('Use Doppler.')).toBe(true);
+    // With no prompt of its own, the thread still gets the line.
+    const bare = writeAntigravityHome({ dir: dir(), workDir: '/p' });
+    expect(fs.readFileSync(path.join(bare, 'AGENTS.md'), 'utf8')).toContain('your working folder is /p.');
+  });
+
   it('removes the files of an earlier start', () => {
     const d = dir();
     writeAntigravityHome({ dir: d, systemPrompt: 'x', mcpServers: { a: { command: 'a' } } });

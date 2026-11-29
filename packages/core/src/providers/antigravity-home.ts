@@ -27,6 +27,10 @@ import { publishToAgent, publishTreeToAgent } from '../privsep/paths.js';
  */
 export interface AntigravityHomeSpec {
   dir: string;
+  /** The thread's project folder. agy 1.5.19 runs commands in the workspace folder whose full path
+   *  sorts first, and this folder (under the data dir) often sorts before the project: the rules
+   *  start with a line that names the project as the working folder (live-checked 2026-11-28). */
+  workDir?: string;
   systemPrompt?: string;
   mcpServers?: Record<string, McpServerEntry>;
 }
@@ -70,14 +74,22 @@ export function splitRules(text: string, max = RULES_FILE_MAX_BYTES, maxParts = 
   return parts;
 }
 
+/** The first rule line: where to run commands, and that this folder is not the project. */
+function workingFolderRule(spec: AntigravityHomeSpec): string {
+  if (!spec.workDir) return '';
+  return `WORKING FOLDER: your working folder is ${spec.workDir}. Run every shell command in that folder and read and write files there. `
+    + `The folder ${spec.dir} holds only Dispatch's settings for this thread: never run commands in it and never write files to it.`;
+}
+
 /** Write (or rewrite) the folder. Returns its path. */
 export function writeAntigravityHome(spec: AntigravityHomeSpec): string {
   const agents = path.join(spec.dir, '.agents');
   fs.mkdirSync(agents, { recursive: true });
 
   // AGENTS.md takes the first part. Each rule file carries the always_on header inside the byte limit.
-  const head = spec.systemPrompt ? splitRules(spec.systemPrompt, RULES_FILE_MAX_BYTES, 1)[0] ?? '' : '';
-  const tail = spec.systemPrompt ? spec.systemPrompt.slice(head.length) : '';
+  const prompt = [workingFolderRule(spec), spec.systemPrompt].filter(Boolean).join('\n\n');
+  const head = prompt ? splitRules(prompt, RULES_FILE_MAX_BYTES, 1)[0] ?? '' : '';
+  const tail = prompt ? prompt.slice(head.length) : '';
   const ruleParts = tail ? splitRules(tail, RULES_FILE_MAX_BYTES - Buffer.byteLength(ALWAYS_ON_HEADER), RULES_MAX_FILES - 1) : [];
   // A stale prompt from an earlier start must not keep instructing this one.
   const top = path.join(spec.dir, 'AGENTS.md');
