@@ -564,8 +564,10 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     child.stdin.on('error', () => {}); // Fix 2: suppress EPIPE if child closes stdin while alive
 
     const counterScope = randomUUID(); // Claude result counters restart with each CLI invocation.
-    // A resumed CLI reports its whole session lifetime in its first result: the usage normalizer
-    // (analytics/normalize.ts) must take that frame as a baseline, so the frame carries a mark.
+    // A resumed CLI (`-r <session>`, also a fork) reports its whole session lifetime in its first
+    // result: the usage normalizer (analytics/normalize.ts) must take that frame as a baseline, so
+    // the frame carries a mark. A new conversation starts at zero and its first result is true.
+    const resumed = opts.args.includes('-r') || opts.args.includes('--resume');
     let resultSeen = false;
     const rl = readline.createInterface({ input: child.stdout });
     const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null };
@@ -719,7 +721,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         this.fire('busy', terminalId);
       }
       // Deliver the final frame before settle listeners close analytics or start another turn.
-      const firstResult = event?.type === 'result' && !resultSeen;
+      const firstResult = resumed && event?.type === 'result' && !resultSeen;
       if (event?.type === 'result') resultSeen = true;
       this.fire('event', terminalId, { ...event, telemetry: firstResult ? { counterScope, firstResult } : { counterScope } });
       // A signed-out or expired login: say so as a typed event right after the error frame, so the

@@ -31,9 +31,13 @@ const resumed = (scope: string, uuid: string | undefined, since: Record<string, 
   ...extra,
 });
 
+/** The measurements that book usage: all but the baselines of the cumulative counters. */
+const booked = (all: ReturnType<typeof claudeMeasurements>) => all.filter(m => !m.counter);
+
 describe('claudeMeasurements: the per-turn delta of a result frame', () => {
   it('uses model_usage_since_last_result and never the lifetime counters', () => {
-    const out = claudeMeasurements(resumed('p2', 'u-1', { [OPUS]: perModel(170, 1693, 12_456, 172, 7.01) }));
+    const all = claudeMeasurements(resumed('p2', 'u-1', { [OPUS]: perModel(170, 1693, 12_456, 172, 7.01) }));
+    const out = booked(all);
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ model: OPUS, input: 170, output: 1693, cacheRead: 12_456, cacheCreate: 172,
       coverage: 'reported', reportedCostUsd: 7.01, eventId: `claude-result:u-1:${OPUS}`, sessionId: 'native' });
@@ -43,24 +47,37 @@ describe('claudeMeasurements: the per-turn delta of a result frame', () => {
   });
 
   it('emits one measurement per model and skips a model with no usage and no cost', () => {
-    const out = claudeMeasurements(resumed('p2', 'u-2', {
+    const out = booked(claudeMeasurements(resumed('p2', 'u-2', {
       [OPUS]: perModel(1, 2, 3, 4, 0.5), [FABLE]: perModel(0, 0, 0, 0, 0), 'claude-sonnet-5-5': perModel(0, 9, 0, 0),
-    }));
+    })));
     expect(out.map(m => m.model)).toEqual([OPUS, 'claude-sonnet-5-5']);
     expect(out[1].reportedCostUsd ?? null).toBeNull();
     expect(new Set(out.map(m => m.eventId)).size).toBe(2);
   });
 
   it('emits nothing for a turn with an empty delta', () => {
-    expect(claudeMeasurements(resumed('p2', 'u-3', {}))).toEqual([]);
+    expect(booked(claudeMeasurements(resumed('p2', 'u-3', {})))).toEqual([]);
   });
 
   it('keeps a stable event id when the frame has no uuid', () => {
-    const a = claudeMeasurements(resumed('p2', undefined, { [OPUS]: perModel(1, 2, 3, 4, 0.5) }));
-    const b = claudeMeasurements(resumed('p2', undefined, { [OPUS]: perModel(1, 2, 3, 4, 0.5) }));
+    const a = booked(claudeMeasurements(resumed('p2', undefined, { [OPUS]: perModel(1, 2, 3, 4, 0.5) })));
+    const b = booked(claudeMeasurements(resumed('p2', undefined, { [OPUS]: perModel(1, 2, 3, 4, 0.5) })));
     expect(a[0].eventId).toBeTruthy();
     expect(a[0].eventId).toBe(b[0].eventId);
     expect(a[0].eventId).toContain('p2');
+    // The next result of the process has other cumulative figures, so it has another id.
+    const next = booked(claudeMeasurements(resumed('p2', undefined, { [OPUS]: perModel(1, 2, 3, 4, 0.5) }, { total_cost_usd: 4734.87 })));
+    expect(next[0].eventId).not.toBe(a[0].eventId);
+  });
+
+  it('the delta path also keeps the baselines of the cumulative counters, and books none of them', () => {
+    const all = claudeMeasurements(resumed('p2', 'u-9', { [OPUS]: perModel(170, 1693, 12_456, 172, 7.01) }));
+    const counters = all.filter(m => m.counter);
+    expect(counters.map(m => m.counter!.key).sort()).toEqual([`claude:p2:${OPUS}`, 'claude:p2:cost']);
+    expect(counters.every(m => m.counter!.baselineOnly === true)).toBe(true);
+    expect(counters.find(m => m.kind === 'cost')!.counter!.totals.input).toBeCloseTo(4734.367434699998, 9);
+    // The measurement that names the model of the turn comes last: the recorder takes the last model.
+    expect(all[all.length - 1].counter).toBeUndefined();
   });
 
   it('an older CLI: the first result of a process sets baselines and books the turn usage as partial', () => {
@@ -134,6 +151,22 @@ describe('a resumed Claude Pretty thread through recordHarnessUsage', () => {
     mgr.emit('idle', termId);
     expect(rows().map(r => r.output_tokens)).toEqual([1693, 0]);
     expect(rows().reduce((n, r) => n + r.cost_usd, 0)).toBeCloseTo(7.01, 10);
+  });
+
+  it('a result with no delta field, after one that had it, books the exact difference and not the lifetime', () => {
+    mgr.emit('busy', termId);
+    mgr.emit('event', termId, resumed('p2', 'u-1', { [OPUS]: perModel(10, 900, 0, 0, 0.3) }));
+    mgr.emit('idle', termId);
+    // An error result: no model_usage_since_last_result, cumulative figures 300 tokens and $0.20 higher.
+    mgr.emit('busy', termId);
+    mgr.emit('event', termId, resumed('p2', 'u-2', undefined, {
+      modelUsage: { [OPUS]: perModel(81_220, 25_159_873, 4_100_000_000, 91_000_000, 4000) }, total_cost_usd: 4734.567434699998,
+    }));
+    mgr.emit('idle', termId);
+    const [first, second] = rows();
+    expect(first).toMatchObject({ output_tokens: 900, model: OPUS });
+    expect(second.output_tokens).toBe(300);
+    expect(second.cost_usd).toBeCloseTo(0.2, 6);
   });
 
   it('an older CLI: the first result only sets baselines, and the second result books the exact delta', () => {

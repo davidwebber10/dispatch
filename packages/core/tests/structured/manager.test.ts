@@ -1012,20 +1012,21 @@ it('mcpExpected: every init frame is checked; a later connector, a connector too
 });
 
 // A resumed CLI reports its whole session lifetime in the first result. The mark lets the
-// usage normalizer treat that frame as a baseline (analytics/normalize.ts).
-it('marks only the first result frame of each CLI process as firstResult', async () => {
+// usage normalizer treat that frame as a baseline (analytics/normalize.ts). A NEW conversation
+// starts at zero: its first result is a true figure and gets no mark.
+it('marks the first result frame of a resumed CLI process as firstResult, and no frame of a new one', async () => {
   const results: any[] = [];
   m.on('event', (id, ev) => { if (id === 't1' && ev.type === 'result') results.push(ev); });
   const turn = async () => { const settled = waitForManagerEvent(m, 'idle', 't1'); m.sendMessage('t1', 'hello'); await settled; };
-  spawnFake(m, 't1');
+  spawnFake(m, 't1'); // a new conversation
   await waitForEvent(m, 't1', (e) => e.type === 'system');
   await turn(); await turn();
-  expect(results.map((r) => r.telemetry?.firstResult === true)).toEqual([true, false]);
+  expect(results.map((r) => r.telemetry?.firstResult === true)).toEqual([false, false]);
   expect(results[0].telemetry.counterScope).toBe(results[1].telemetry.counterScope);
-  spawnFake(m, 't1'); // a restart: the new process has its own first result
+  m.spawn('t1', { command: process.execPath, args: [fake, '-r', 'sess-fake'], workDir: process.cwd() }); // a restart that resumes
   await waitForEvent(m, 't1', (e) => e.type === 'system');
-  await turn();
-  expect(results).toHaveLength(3);
-  expect(results[2].telemetry?.firstResult).toBe(true);
+  await turn(); await turn();
+  expect(results).toHaveLength(4);
+  expect(results.slice(2).map((r) => r.telemetry?.firstResult === true)).toEqual([true, false]);
   expect(results[2].telemetry.counterScope).not.toBe(results[0].telemetry.counterScope);
 });
