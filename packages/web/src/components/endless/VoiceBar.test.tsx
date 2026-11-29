@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { VoiceBar, VoiceNotice } from './VoiceBar';
+import { VoiceBar, VoiceNotice, VoiceProblemModal } from './VoiceBar';
 import { useUI } from '../../stores/ui';
-import type { VoiceSession } from '../../hooks/useVoiceSession';
+import { voiceProblem, VOICE_PROBLEM_KINDS, type VoiceSession } from '../../hooks/useVoiceSession';
 
 function mk(over: Partial<VoiceSession> = {}): VoiceSession {
   return {
-    state: 'listening', live: true, message: null, muted: false,
+    state: 'listening', live: true, message: null, problem: null, muted: false,
     start: vi.fn(), end: vi.fn(), interrupt: vi.fn(), setMuted: vi.fn(), dismiss: vi.fn(), getAnalyser: () => null,
     ...over,
   };
@@ -112,15 +112,9 @@ describe('VoiceNotice', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('no key: says so and opens Settings > Voice', () => {
-    const requestSettings = vi.spyOn(useUI.getState(), 'requestSettings').mockImplementation(() => {});
-    const v = mk({ state: 'no_key', live: false });
-    render(<VoiceNotice voice={v} />);
-    expect(screen.getByRole('note')).toHaveTextContent('Pick a voice key in Settings.');
-    expect(screen.getByRole('note')).not.toHaveTextContent(/not set/);
-    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
-    expect(requestSettings).toHaveBeenCalledWith('voice');
-    expect(v.dismiss).toHaveBeenCalled();
+  it('a problem is not a line: the modal shows it', () => {
+    const { container } = render(<VoiceNotice voice={mk({ state: 'no_key', live: false, problem: voiceProblem('no_key') })} />);
+    expect(container).toBeEmptyDOMElement();
   });
 
   it('a session that ended by itself: one plain line, with Dismiss', () => {
@@ -131,8 +125,42 @@ describe('VoiceNotice', () => {
     expect(v.dismiss).toHaveBeenCalled();
   });
 
-  it('voice did not start: the reason is an alert', () => {
-    render(<VoiceNotice voice={mk({ state: 'error', live: false, message: 'Voice needs the HTTPS address of Dispatch.' })} />);
-    expect(screen.getByRole('alert')).toHaveTextContent('Voice needs the HTTPS address of Dispatch.');
+});
+
+describe('VoiceProblemModal', () => {
+  it('draws nothing with no problem', () => {
+    render(<VoiceProblemModal voice={mk({ state: 'idle', live: false })} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('a key problem: a dialog that says what is wrong and opens Settings > Voice', () => {
+    const requestSettings = vi.spyOn(useUI.getState(), 'requestSettings').mockImplementation(() => {});
+    const v = mk({ state: 'no_key', live: false, problem: voiceProblem('no_key') });
+    render(<VoiceProblemModal voice={v} />);
+    const dialog = screen.getByRole('dialog', { name: 'Voice needs an OpenAI key' });
+    expect(dialog).toHaveTextContent('Settings > Voice');
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    expect(requestSettings).toHaveBeenCalledWith('voice');
+    expect(v.dismiss).toHaveBeenCalled();
+  });
+
+  it('a problem that Settings cannot fix: no Open Settings, and Close dismisses', () => {
+    const v = mk({ state: 'error', live: false, problem: voiceProblem('mic_blocked') });
+    render(<VoiceProblemModal voice={v} />);
+    expect(screen.getByRole('dialog', { name: 'Microphone access is blocked' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open Settings' })).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!);
+    expect(v.dismiss).toHaveBeenCalled();
+  });
+
+  it('every kind has a title, a text and the right Settings flag', () => {
+    const settings = new Set(['no_key', 'missing_key', 'key_refused']);
+    for (const kind of VOICE_PROBLEM_KINDS) {
+      const p = voiceProblem(kind, 'detail');
+      expect(p.title.length).toBeGreaterThan(0);
+      expect(p.text.length).toBeGreaterThan(0);
+      expect(p.settings).toBe(settings.has(kind));
+    }
+    expect(voiceProblem('missing_key', 'OPENAI_VOICE').text).toContain('OPENAI_VOICE');
   });
 });

@@ -208,6 +208,13 @@ describe('a voice session', () => {
   it('a refusal of the provider is a 502 with no key in the message', async () => {
     refuse = new VoiceProviderError('Incorrect API key provided.', 401);
     const err = await picked().start({ sdp: OFFER, project: null }).catch((e) => e);
+    // A 401 is a refused key: its own code, so the browser can send the owner to Settings > Voice.
+    expect(err).toMatchObject({ status: 502, code: 'key_refused' });
+    expect(err.message).not.toContain(KEY);
+  });
+  it('another refusal of the provider keeps the code "provider"', async () => {
+    refuse = new VoiceProviderError('Rate limit reached.', 429);
+    const err = await picked().start({ sdp: OFFER, project: null }).catch((e) => e);
     expect(err).toMatchObject({ status: 502, code: 'provider' });
     expect(err.message).not.toContain(KEY);
   });

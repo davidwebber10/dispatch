@@ -5,7 +5,7 @@ import { useEndless } from '../../stores/endless';
 import { useUI } from '../../stores/ui';
 
 // Talk with no usable voice key, with the real session hook (ComposerVoice.test.tsx uses a stand-in):
-// the tap shows the notice, asks for no microphone, and the composer, dictation and Chat stay as they are.
+// the tap opens the voice modal, asks for no microphone, and the composer, dictation and Chat stay as they are.
 
 type Call = { url: string; method: string };
 let calls: Call[];
@@ -50,17 +50,18 @@ const statusReads = () => calls.filter((c) => c.url === '/api/voice/status').len
 
 for (const state of ['none', 'missing']) {
   describe(`Chat composer: Talk with key state "${state}"`, () => {
-    it('shows "Pick a voice key in Settings." and asks for no microphone', async () => {
+    it('opens the voice modal and asks for no microphone', async () => {
       keyState = state;
       render(<Composer />);
       await settle();
       expect(statusReads()).toBe(1);
-      expect(screen.queryByTestId('voice-notice')).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Talk' }));
       // At once: before the daemon answers anything new.
-      expect(screen.getByRole('note')).toHaveTextContent('Pick a voice key in Settings.');
+      expect(screen.getByRole('dialog')).toHaveTextContent('Settings > Voice');
       await settle();
-      expect(screen.getByRole('note')).toHaveTextContent('Pick a voice key in Settings.');
+      expect(screen.getByRole('dialog', { name: state === 'none' ? 'Voice needs an OpenAI key' : 'The voice key is empty' })).toBeInTheDocument();
+      expect(screen.queryByRole('note')).toBeNull();
       expect(getUserMedia).not.toHaveBeenCalled();
       expect(peers).toBe(0);
       expect(calls.filter((c) => c.url === '/api/voice/session')).toHaveLength(0);
@@ -80,13 +81,13 @@ for (const state of ['none', 'missing']) {
       expect(box.value).toBe('a typed message');
       expect(screen.getByRole('button', { name: 'Dictate' })).not.toBeDisabled();
       expect(screen.getByRole('button', { name: 'Talk' })).not.toBeDisabled();
-      // Dismiss removes the line and keeps the typed text.
-      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-      expect(screen.queryByTestId('voice-notice')).toBeNull();
+      // Close removes the modal and keeps the typed text.
+      fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!);
+      expect(screen.queryByRole('dialog')).toBeNull();
       expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('a typed message');
     });
 
-    it('the notice opens Settings > Voice', async () => {
+    it('the modal opens Settings > Voice', async () => {
       keyState = state;
       const requestSettings = vi.spyOn(useUI.getState(), 'requestSettings').mockImplementation(() => {});
       render(<Composer />);
@@ -94,7 +95,7 @@ for (const state of ['none', 'missing']) {
       fireEvent.click(screen.getByRole('button', { name: 'Talk' }));
       fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
       expect(requestSettings).toHaveBeenCalledWith('voice');
-      await waitFor(() => expect(screen.queryByTestId('voice-notice')).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       expect(getUserMedia).not.toHaveBeenCalled();
     });
   });
