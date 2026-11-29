@@ -209,6 +209,60 @@ describe('the one-time repair of resumed Claude turns', () => {
     expect(JSON.stringify(turnOf('p0'))).toBe(JSON.stringify(JSON.parse(before.turns).find((r: any) => r.id === 'p0')));
   });
 
+  it('a resumed scope whose delta holds work from outside Pretty mode books nothing, and is partial', () => {
+    // mixed: Pretty, then terminal mode (its own capture counted those turns), then Pretty again.
+    // The real case: one 22-second turn kept 13,138,791 output tokens after the subtraction.
+    const M1 = '33333333-0000-4000-8000-000000000009';
+    const M2 = '44444444-0000-4000-8000-00000000000a';
+    terminal('mixed');
+    turn('m1', 'mixed', '2026-10-09T10:00:00.000Z', 600);
+    usage('m1', M1, OPUS, 1, t(100, 40_000, 900_000, 50_000));
+    cost('m1', M1, 1, 5.5);
+    checkpoint('mixed', M1, OPUS, t(100, 40_000, 900_000, 50_000), 1);
+    checkpoint('mixed', M1, 'cost', usd(5.5), 1);
+    usage('m1', M1, SONNET, 1, t(10, 900, 0, 0));
+    checkpoint('mixed', M1, SONNET, t(10, 900, 0, 0), 1);
+    turn('mp', 'mixed', '2026-10-10T10:00:00.000Z', 300, 'pty');
+    turn('m2', 'mixed', '2026-10-13T14:17:01.000Z', 22);
+    usage('m2', M2, OPUS, 1, t(5100, 100_000, 30_000_000, 800_000)); // a small delta, and still not this turn's work
+    // A model that only the terminal turns used before: no earlier Pretty scope has its counter.
+    usage('m2', M2, FABLE, 1, t(9000, 13_138_791, 4_000_000_000, 80_000_000));
+    cost('m2', M2, 1, 20);
+    checkpoint('mixed', M2, OPUS, t(5100, 100_000, 30_000_000, 800_000), 1);
+    checkpoint('mixed', M2, FABLE, t(9000, 13_138_791, 4_000_000_000, 80_000_000), 1);
+    // A counter below the earlier total on one component (a different session): still not this turn's.
+    usage('m2', M2, SONNET, 1, t(4, 2_536_239, 0, 0));
+    checkpoint('mixed', M2, SONNET, t(4, 2_536_239, 0, 0), 1);
+    checkpoint('mixed', M2, 'cost', usd(20), 1);
+
+    // outside: no terminal turn between the scopes, but the delta is not possible in 25 seconds.
+    const O1 = '55555555-0000-4000-8000-00000000000b';
+    const O2 = '66666666-0000-4000-8000-00000000000c';
+    terminal('outside');
+    turn('o1', 'outside', '2026-10-19T10:00:00.000Z', 600);
+    usage('o1', O1, OPUS, 1, t(100, 40_000, 900_000, 50_000));
+    cost('o1', O1, 1, 5.5);
+    checkpoint('outside', O1, OPUS, t(100, 40_000, 900_000, 50_000), 1);
+    checkpoint('outside', O1, 'cost', usd(5.5), 1);
+    turn('o2', 'outside', '2026-10-20T17:09:46.000Z', 25);
+    usage('o2', O2, OPUS, 1, t(4100, 7_295_677, 2_000_000_000, 40_000_000));
+    cost('o2', O2, 1, 863.64);
+    checkpoint('outside', O2, OPUS, t(4100, 7_295_677, 2_000_000_000, 40_000_000), 1);
+    checkpoint('outside', O2, 'cost', usd(863.64), 1);
+
+    repairDone();
+    for (const [turnId, scope] of [['m2', M2], ['o2', O2]] as const) {
+      expect(factOf(turnId, scope, OPUS)).toMatchObject({ input: 0, output: 0, cacheRead: 0, cacheCreate: 0 });
+      expect(factOf(turnId, scope, 'cost').cost).toBeNull();
+      expect(turnOf(turnId)).toMatchObject({ output_tokens: 0, cost_usd: 0, coverage: 'partial' });
+    }
+    expect(factOf('m2', M2, FABLE)).toMatchObject({ input: 0, output: 0, cacheRead: 0, cacheCreate: 0 });
+    expect(factOf('m2', M2, SONNET)).toMatchObject({ input: 0, output: 0 });
+    expect(turnOf('m1')).toMatchObject({ output_tokens: 40_900, coverage: 'reported' });
+    // The first scopes were true first turns of new threads: they stay.
+    expect(turnOf('o1')).toMatchObject({ output_tokens: 40_000, coverage: 'reported' });
+  });
+
   it('a fork is inherited in its first turn only; a restart and a possible first turn stay', () => {
     realShapedHistory();
     repairResumedClaudeTurns(db, { backupDir, now: NOW });

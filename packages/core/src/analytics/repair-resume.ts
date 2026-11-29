@@ -33,7 +33,13 @@ import { refreshTurn, type Tokens } from '../db/telemetry.js';
  *    above that scope's final totals on every component, the process was a resume and the
  *    true figure is `fact - earlier totals`. Otherwise the counter started again at zero
  *    (a fresh process) and the fact is correct.
- *  - Earlier scopes exist, but none has this counter (a model first used later): correct.
+ *    A difference is this turn's work only when the thread did nothing else in between.
+ *    When the thread had a turn that was not a Pretty turn between the two scopes (the
+ *    terminal capture counted that work), or the difference is not possible in the turn's
+ *    time (the rate test below), the turn's revision-1 facts go to zero, the cost to NULL
+ *    and the coverage to `partial`.
+ *  - Earlier scopes exist, but none has this counter (a model first used later): correct,
+ *    with the same two tests (a model that only the terminal turns used is not this turn's).
  *  - The first scope of the terminal. What it inherited cannot be known. It is inherited
  *    when the thread is a fork (`config.branchFrom`), or the thread had an earlier turn
  *    that was not a Pretty turn, or the rate is not possible: more than
@@ -110,9 +116,11 @@ function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<str
 
   // terminal -> its scopes in the order of their first fact -> the revision-1 facts of each scope
   const terminals = new Map<string, Map<string, { fact: FactRow; counter: string }[]>>();
+  const lastSeen = new Map<string, string>(); // scope -> the time of its last fact
   for (const fact of facts) {
     const m = SCOPED.exec(fact.event_id);
     if (!m) continue;
+    lastSeen.set(m[1], fact.observed_at); // the facts are in time order
     let scopes = terminals.get(fact.terminal_id);
     if (!scopes) terminals.set(fact.terminal_id, scopes = new Map());
     let first = scopes.get(m[1]);
@@ -127,6 +135,8 @@ function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<str
   const partialTurns = new Set<string>();
   const turnOf = db.prepare('SELECT started_at, duration_ms FROM usage_turns WHERE id=?');
   const earlierOtherTurn = db.prepare("SELECT 1 FROM usage_turns WHERE terminal_id=? AND transport != 'structured' AND started_at < ? LIMIT 1");
+  const otherTurnBetween = db.prepare("SELECT 1 FROM usage_turns WHERE terminal_id=? AND transport != 'structured' AND started_at > ? AND started_at < ? LIMIT 1");
+  const tooFastFor = (output: number, turn: { duration_ms: number | null }) => output > Math.max(200_000, 2000 * ((turn.duration_ms ?? 0) / 1000));
   const configOf = db.prepare('SELECT config FROM terminals WHERE id=?');
   const change = (fact: FactRow, tokens: Tokens, cost: number | null): boolean => {
     const now = tokensOf(fact);
@@ -150,7 +160,7 @@ function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<str
           const turn = turnOf.get(turnId) as { started_at: string; duration_ms: number | null } | undefined;
           if (!turn) continue;
           const output = group.reduce((n, f) => n + (f.kind === 'usage' ? f.output_tokens : 0), 0);
-          const tooFast = output > Math.max(200_000, 2000 * ((turn.duration_ms ?? 0) / 1000));
+          const tooFast = tooFastFor(output, turn);
           const inherited = tooFast || (turnId === firstTurn && (fork || !!earlierOtherTurn.get(terminalId, turn.started_at)));
           if (!inherited) continue;
           let changed = false;
@@ -159,22 +169,44 @@ function plan(db: Database.Database): { changes: Change[]; partialTurns: Set<str
         }
         return;
       }
+      // A later scope: the lifetime before this process is the final total of an earlier scope.
+      // The difference is this turn's work ONLY when the thread did nothing else in between. A
+      // thread that ran in terminal mode between two Pretty processes had that work counted by
+      // the terminal capture, and a difference that is not possible in the turn's time holds work
+      // from outside Dispatch. In both cases the true figure of the turn cannot be known.
+      const byTurn = new Map<string, { fact: FactRow; tokens: Tokens; cost: number | null; since: string }[]>();
       for (const { fact, counter } of first) {
-        // The nearest earlier scope that has this counter holds the lifetime before this process.
         let earlier: Tokens | undefined;
-        for (let j = index - 1; j >= 0 && !earlier; j--) earlier = finals.get(`${terminalId}\u0000claude:${order[j]}:${counter}`)?.totals;
-        if (!earlier) continue; // a model first used later
-        const before = earlier;
-        if (fact.kind === 'cost') {
-          const dollars = fact.reported_cost_usd;
-          if (dollars == null || dollars < before.input) continue; // the counter started again
-          change(fact, ZERO, dollars - before.input);
-        } else {
-          const now = tokensOf(fact);
-          if (KEYS.some((k) => now[k] < before[k])) continue; // the counter started again
-          change(fact, { input: now.input - before.input, output: now.output - before.output,
-            cacheRead: now.cacheRead - before.cacheRead, cacheCreate: now.cacheCreate - before.cacheCreate }, null);
+        let since = '';
+        for (let j = index - 1; j >= 0 && !earlier; j--) {
+          earlier = finals.get(`${terminalId}\u0000claude:${order[j]}:${counter}`)?.totals;
+          if (earlier) since = lastSeen.get(order[j]) ?? '';
         }
+        // The figure stays as it is when no earlier Pretty process had this counter (a model
+        // first used later), or when the counter is below the earlier total (it started again,
+        // or the process is on a different session). The two tests below still apply to it.
+        let tokens: Tokens = tokensOf(fact);
+        let cost: number | null = fact.reported_cost_usd;
+        if (!earlier) since = lastSeen.get(order[index - 1]) ?? '';
+        else if (fact.kind === 'cost') {
+          if (cost != null && cost >= earlier.input) { tokens = ZERO; cost -= earlier.input; }
+        } else {
+          const before = earlier;
+          if (KEYS.every((k) => tokens[k] >= before[k])) {
+            tokens = { input: tokens.input - before.input, output: tokens.output - before.output,
+              cacheRead: tokens.cacheRead - before.cacheRead, cacheCreate: tokens.cacheCreate - before.cacheCreate };
+          }
+        }
+        byTurn.set(fact.turn_id, [...(byTurn.get(fact.turn_id) ?? []), { fact, tokens, cost, since }]);
+      }
+      for (const [turnId, group] of byTurn) {
+        const turn = turnOf.get(turnId) as { started_at: string; duration_ms: number | null } | undefined;
+        const output = group.reduce((n, g) => n + g.tokens.output, 0);
+        const since = group.reduce((min, g) => (g.since && (!min || g.since < min) ? g.since : min), '');
+        const unknown = !!turn && (tooFastFor(output, turn) || (!!since && !!otherTurnBetween.get(terminalId, since, turn.started_at)));
+        let changed = false;
+        for (const g of group) changed = (unknown ? change(g.fact, ZERO, null) : change(g.fact, g.tokens, g.cost)) || changed;
+        if (unknown && changed) partialTurns.add(turnId);
       }
     });
   }
