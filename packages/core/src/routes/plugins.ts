@@ -109,6 +109,8 @@ function meterOf(result: AssistResult, asked: string, started: number, account?:
     model: result.model, harness: result.harness ?? asked, accountId: result.accountId ?? (result.harness === 'openrouter' ? null : account ?? null),
     inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens, cacheCreateTokens,
     costUsd, ...(costEstimated ? { costEstimated } : {}), ms: typeof result.ms === 'number' ? result.ms : Date.now() - started, ok: true,
+    // For the usage ledger: only a figure of the harness is reported dollars. A cost priced here from the tokens is an estimate.
+    costReported: typeof result.costUsd === 'number',
   };
 }
 

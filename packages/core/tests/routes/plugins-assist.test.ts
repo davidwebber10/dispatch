@@ -129,6 +129,20 @@ describe('plugin assist route (2026-11-07)', () => {
       expect(rows()[2].cost_usd).toBeNull();
     });
 
+    // Analytics tracking (2026-11-28): each call is also one assist turn in the usage ledger.
+    it('each call is one assist turn in the ledger; only dollars that the harness reported are reported cost', async () => {
+      const turns = () => db.prepare("SELECT terminal_id, provider, model, account_id, input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, reported_cost_usd, outcome FROM usage_turns WHERE surface = 'assist' ORDER BY rowid").all() as Record<string, unknown>[];
+      app = build(full());
+      await request(app).post('/api/plugins/coach/assist').set(asPlugin('coach')).send({ messages: [{ role: 'user', content: 'x' }] });
+      app = build(full({ costUsd: null })); // the route prices it from the tokens: an estimate, not a reported cost
+      await request(app).post('/api/plugins/coach/assist').set(asPlugin('coach')).send({ messages: [{ role: 'user', content: 'x' }] });
+      expect(rows()).toHaveLength(2);
+      expect(turns()).toEqual([
+        { terminal_id: 'assist:coach', provider: 'claude-code', model: 'claude-opus-5', account_id: 'work', input_tokens: 100, output_tokens: 20, cache_read_tokens: 4000, cache_create_tokens: 50, reported_cost_usd: 0.25, outcome: 'idle' },
+        { terminal_id: 'assist:coach', provider: 'claude-code', model: 'claude-opus-5', account_id: 'work', input_tokens: 100, output_tokens: 20, cache_read_tokens: 4000, cache_create_tokens: 50, reported_cost_usd: null, outcome: 'idle' },
+      ]);
+    });
+
     it('a failed call is a row with ok=0', async () => {
       app = build({ available: async () => true, run: async () => null });
       const r = await request(app).post('/api/plugins/coach/assist').set(asPlugin('coach')).send({ messages: [{ role: 'user', content: 'x' }], harness: 'codex', model: 'gpt-5.6-sol' });

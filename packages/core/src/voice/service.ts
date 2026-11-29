@@ -20,6 +20,7 @@ import * as appState from '../db/app-state.js';
 import type { EventBroadcaster } from '../ws/events.js';
 import type { EndlessService } from '../endless/service.js';
 import { voiceCostUsd } from '../analytics/pricing.js';
+import { recordSurfaceTurn } from '../analytics/surfaces.js';
 import { VoiceSession, IDLE_END_MS, type ChatPort } from './session.js';
 import { VoiceProviderError, type VoiceEndReason, type VoiceProvider, type VoiceProviderId, type VoiceState, type VoiceUsage } from './types.js';
 import { VOICE_TOOLS } from './prompt.js';
@@ -232,7 +233,7 @@ export class VoiceService {
       id, control: call.control, chat: chatPort(chat), project,
       now: this.now,
       onState: (state, extra) => this.broadcast(id, state, extra),
-      onEnd: ({ reason, usage }) => this.record(id, provider.id, settings.model, startedAt, reason, usage),
+      onEnd: ({ reason, usage }) => this.record(id, provider.id, settings.model, startedAt, reason, usage, project),
     });
     this.session = session;
     this.sessionMeta = { provider: provider.id, model: settings.model };
@@ -266,12 +267,22 @@ export class VoiceService {
     catch { /* a missed state is corrected by the next one */ }
   }
 
-  private record(id: string, provider: VoiceProviderId, model: string, startedAt: number, reason: VoiceEndReason, usage: VoiceUsage): void {
+  private record(id: string, provider: VoiceProviderId, model: string, startedAt: number, reason: VoiceEndReason, usage: VoiceUsage, project: string | null = null): void {
     const endedAt = this.now();
     // The Realtime API bills tokens, so its "seconds" are the length of the session; GPT-Live reports the seconds it billed.
     const seconds = provider === 'live' && usage.seconds > 0 ? usage.seconds : Math.max(0, (endedAt - startedAt) / 1000);
     const cost = voiceCostUsd({ model, usage: { ...usage, seconds }, transcribeModel: provider === 'realtime' ? REALTIME_TRANSCRIBE_MODEL : undefined, backendModel: provider === 'live' ? LIVE_BACKEND_MODEL : undefined });
     this.o.db.prepare('UPDATE voice_sessions SET ended_at = ?, seconds = ?, reason = ?, usage = ?, cost_usd = ? WHERE id = ?')
       .run(endedAt, seconds, reason, JSON.stringify(usage), cost, id);
+    // Analytics tracking (2026-11-28): the session as one closed turn in the usage ledger (surface
+    // `voice`). It never throws, and the session id is its key: a session is written one time. The
+    // tokens are the text and audio tokens of the voice model; the tokens of the speech-to-text pass
+    // and of the backend model are other models' tokens, so they are in the dollars only.
+    recordSurfaceTurn(this.o.db, {
+      surface: 'voice', key: id, terminalId: 'voice', projectId: project ?? '', provider: 'openai', model,
+      endedAt: new Date(endedAt).toISOString(), durationMs: seconds * 1000, outcome: reason === 'error' ? 'error' : 'idle',
+      tokens: { input: usage.textIn + usage.audioIn, output: usage.textOut + usage.audioOut, cacheRead: usage.cachedTextIn + usage.cachedAudioIn, cacheCreate: 0 },
+      reportedCostUsd: cost,
+    });
   }
 }
