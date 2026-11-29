@@ -487,6 +487,10 @@ export interface AnalyticsSummary {
   compactions?: number;
   /** Turns that ran in fast mode; a turn whose speed is not known is not counted. Absent from an older daemon. */
   fastTurns?: number;
+  /** Agent work: the sum of the turn lengths, each one capped at 6 hours, in seconds. Absent from an older daemon. */
+  workSeconds?: number;
+  /** The number of tool calls of the turns. Absent from an older daemon. */
+  toolCalls?: number;
   /**
    * The view across the surfaces: each surface that has a turn in the range, whatever `surface` the
    * request names. With no surface, the `thread` and `scheduled` parts add up to `turns`, `totalTokens`
@@ -854,3 +858,9 @@ export interface DiscardResult {
 }
 export interface ThreadWorktree { path: string; branch: string }
 export interface ThreadWorktreeState extends ThreadWorktree { dirty: boolean; inUse: boolean }
+
+// Usage analytics (GET /api/analytics/usage). The payload type lives in core, in a file with no
+// imports, so the daemon and the client share one definition.
+export type {
+  UsageCostRow, UsageCoverageRow, UsageOutcomes, UsageTurnLength, UsageView,
+} from '../../../core/src/analytics/usage-view-types';

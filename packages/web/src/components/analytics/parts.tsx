@@ -29,9 +29,8 @@ export function fmtTokens(n: number | null | undefined): string {
 }
 
 /**
- * Dollars for a tile or a sentence of the Overview: whole dollars with a thousands separator for
+ * Dollars for a tile, a row or a sentence of the Overview and Usage views: whole dollars with a thousands separator for
  * $100 and more (`$2,610`), cents below (`$12.40`). A cost under one cent is not shown as zero.
- * The Usage tiles keep `formatCost` (lib/agentStats).
  */
 export function fmtMoney(usd: number): string {
   if (Math.round(usd * 100) >= 10_000) return `$${Math.round(usd).toLocaleString()}`;
@@ -220,5 +219,86 @@ export function chartTooltip(
       itemStyle={{ color: theme.text }}
       formatter={formatter as never}
     />
+  );
+}
+
+/* ------------------------------------------- shared by Overview and Usage */
+
+export const count = (n: number): string => n.toLocaleString();
+/** "1 turn", "2,534 turns". */
+export const plural = (n: number, word: string): string => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
+export const percent = (share: number): string => `${Math.round(share * 100)}%`;
+
+/** Agent work for a tile or a row: "175 h", "4.5 h", "45 min". */
+export function workShort(seconds: number): string {
+  const hours = seconds / 3600;
+  if (hours >= 10) return `${count(Math.round(hours))} h`;
+  if (hours >= 1) return `${Number(hours.toFixed(1))} h`;
+  return `${Math.round(seconds / 60)} min`;
+}
+
+/**
+ * The colour of a change. More agent work, threads, tool calls or turns is good news: the accent.
+ * More questions for the owner is not: the warning colour. A decrease of work is a plain fact,
+ * not a failure, so it never takes the error colour. With no `moreIsGood` the change is neither
+ * good nor bad (dollars, tokens): it has the colour of the text beside it.
+ */
+function markColor(up: boolean, moreIsGood?: boolean): string {
+  if (moreIsGood === undefined) return 'var(--color-text-tertiary)';
+  if (up) return moreIsGood ? 'var(--color-accent)' : 'var(--color-status-yellow)';
+  return moreIsGood ? 'var(--color-text-tertiary)' : 'var(--color-accent)';
+}
+/** A text mark with a direction. It is text, so it also reads without the colour. */
+export function Mark({ up, moreIsGood }: { up: boolean; moreIsGood?: boolean }) {
+  return <span style={{ color: markColor(up, moreIsGood) }}>{up ? '▲' : '▼'}</span>;
+}
+
+/** The change of a value against the period before. `new`: the period before had none. `same`: no change. */
+export function change(value: number, previous: number): { up: boolean; percent: number } | 'new' | 'same' {
+  if (previous === 0) return value > 0 ? 'new' : 'same';
+  const percent = Math.round((Math.abs(value - previous) / previous) * 100);
+  return percent === 0 ? 'same' : { up: value > previous, percent };
+}
+
+/** One label and its value on a line: the records of the Overview, the efficiency list of Usage. */
+export function RecordRow({ label, value, title }: { label: string; value: string; title?: string }) {
+  return (
+    <div data-record title={title} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
+      <span style={muted}>{label}</span>
+      <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right' }}>{value}</span>
+    </div>
+  );
+}
+
+export interface RankRow {
+  key: string;
+  label: string;
+  /** The length of the bar, against the largest value of the list. */
+  value: number;
+  /** The text at the end of the row. */
+  text: string;
+  color: string;
+  title?: string;
+}
+
+/**
+ * Ranked bars: one row for each entry, with its name, a bar and its value. Plain elements in one
+ * grid, compared by length, never by angle. The rows keep the order that they come in.
+ */
+export function RankRows({ rows, empty = 'No turns in this range.' }: { rows: RankRow[]; empty?: string }) {
+  if (rows.length === 0) return <div style={muted}>{empty}</div>;
+  const largest = Math.max(0, ...rows.map((row) => row.value));
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(84px, 36%) minmax(0, 1fr) auto', gap: '8px 10px', alignItems: 'center' }}>
+      {rows.map((row) => (
+        <div key={row.key} data-rank-row={row.key} title={row.title} style={{ display: 'contents' }}>
+          <span data-part="label" style={{ color: 'var(--color-text-secondary)', fontSize: fontVar(12), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
+          <div style={{ height: 10, borderRadius: 'var(--radius-xs)', background: 'var(--color-pane)', overflow: 'hidden' }}>
+            <div data-part="bar" style={{ width: `${largest > 0 ? Math.round((row.value / largest) * 1000) / 10 : 0}%`, height: '100%', borderRadius: 'var(--radius-xs)', background: row.color }} />
+          </div>
+          <span data-part="value" style={{ font: `400 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right', whiteSpace: 'nowrap' }}>{row.text}</span>
+        </div>
+      ))}
+    </div>
   );
 }

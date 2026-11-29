@@ -1,40 +1,68 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart,
-  ResponsiveContainer, XAxis, YAxis,
-} from 'recharts';
-import { api } from '../../api/client';
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, XAxis, YAxis } from 'recharts';
+import { api, usageApi } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
+import { useProjects } from '../../stores/projects';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { formatCost } from '../../lib/agentStats';
-import { makeSeriesScale, OUTCOME_COLOR, OTHER, SERIES, resolveChartTheme } from './chartTheme';
+import { HARNESSES } from '../../lib/harnesses';
+import { makeSeriesScale, OTHER, resolveChartTheme } from './chartTheme';
 import { useActiveTheme } from '../../themes/apply';
 import {
-  Block, CalendarGrid, Kpi, NoData, chartTooltip, fmtDay, fmtSeconds, fmtTokens, labelStyle,
-  dayRange, localDayString, muted, normKey, panel, startOfLocalDay, type CalendarCell, type ChartTheme,
+  Block, Kpi, Mark, NoData, RankRows, RecordRow, change, chartTooltip, count, fmtDay, fmtMoney, fmtSeconds, fmtTokens, labelStyle,
+  dayRange, localDayString, muted, normKey, panel, percent, workShort, type RankRow,
 } from './parts';
 import type {
-  AnalyticsPoint, AnalyticsRecords, AnalyticsSummary, AnalyticsTopRow, AnalyticsTracking,
+  AnalyticsMetric, AnalyticsPoint, AnalyticsRange, AnalyticsSummary, AnalyticsSurface, AnalyticsTopRow, AnalyticsTracking,
+  UsageCostRow, UsageView,
 } from '../../api/types';
 import { fontVar } from '../../lib/fontSize';
 import { useSettings } from '../../stores/settings';
+import { Segmented } from '../common/Segmented';
+import { Button } from '../ui/Button';
+
+/*
+ * The Usage view of the Analytics screen (docs/superpowers/specs/2026-11-28-analytics-redesign-design.md,
+ * section 3): what the work used. From the top: the coverage strip, six tiles with the change
+ * against the compare period, ONE main chart with a metric switch and a split, the ranked blocks,
+ * and the history panel. The shell (AnalyticsView) owns the filters.
+ *
+ * The figures are of THREAD turns (threads and runs of a schedule), as the summary gives them
+ * with no surface. Two places show every surface: the block "By surface", and the chart split by surface.
+ */
 
 /* ------------------------------------------------------------------- data */
 
-const CALENDAR_WEEKS = 26;
-const CALENDAR_DAYS = CALENDAR_WEEKS * 7;
-
-/** Everything a filter changes. Re-fetched whenever a select moves. */
+/** Everything a filter changes, but for the chart. Asked for again when a filter moves. */
 interface Loaded {
   summary: AnalyticsSummary;
-  tokensByModel: AnalyticsPoint[];
-  outputTotal: AnalyticsPoint[];
-  turnsByOutcome: AnalyticsPoint[];
-  duration: AnalyticsPoint[];
-  calendar: AnalyticsPoint[];
-  topModels: AnalyticsTopRow[];
-  topProjects: AnalyticsTopRow[];
+  /** The summary of the compare period. null: all time, which has no compare period. */
+  previous: AnalyticsSummary | null;
+  usage: UsageView;
+  tools: AnalyticsTopRow[];
 }
+
+type MetricId = Extract<AnalyticsMetric, 'cost' | 'tokens' | 'workSeconds' | 'turns' | 'toolCalls'>;
+type SplitId = 'provider' | 'model' | 'project' | 'surface';
+const METRICS: { value: MetricId; label: string }[] = [
+  { value: 'cost', label: 'Cost' }, { value: 'tokens', label: 'Tokens' }, { value: 'workSeconds', label: 'Work time' },
+  { value: 'turns', label: 'Turns' }, { value: 'toolCalls', label: 'Tool calls' },
+];
+const SPLITS: { value: SplitId; label: string }[] = [
+  { value: 'provider', label: 'By harness' }, { value: 'model', label: 'By model' },
+  { value: 'project', label: 'By project' }, { value: 'surface', label: 'By surface' },
+];
+
+/** The series of the main chart, with the choice and the range that they are the answer to. */
+interface Chart { metric: MetricId; split: SplitId; from?: string; points: AnalyticsPoint[] }
+
+/*
+ * The metric and the split that the reader chose last. They are kept for the session: the view
+ * opens with them when the reader comes back from another view. A reload starts again.
+ */
+const FIRST_CHOICE: { metric: MetricId; split: SplitId } = { metric: 'turns', split: 'provider' };
+let chosen = { ...FIRST_CHOICE };
+/** For tests: the choice of a new session. */
+export function resetUsageChartChoice(): void { chosen = { ...FIRST_CHOICE }; }
 
 /**
  * The COLOUR DOMAINS: every key the table has ever held, fetched with no range,
@@ -48,13 +76,20 @@ interface Loaded {
 interface Domain {
   modelKeys: string[];
   projectKeys: string[];
+  providerKeys: string[];
 }
 
-/** The two routes that take no range at all, so no filter can change them. */
-interface Stats {
-  records: AnalyticsRecords;
-  tracking: AnalyticsTracking;
-}
+/** The surfaces are a fixed list: their colours need no query. */
+const SURFACES: AnalyticsSurface[] = ['thread', 'scheduled', 'chat', 'voice', 'assist'];
+const SURFACE_LABEL: Record<string, string> = { thread: 'Threads', scheduled: 'Scheduled runs', chat: 'Chat', voice: 'Voice', assist: 'Plugin assist' };
+const TRANSPORT_LABEL: Record<string, string> = { structured: 'Pretty', pty: 'terminal', runner: 'scheduled run', legacy: 'old turns' };
+const LENGTH_LABELS = ['under 1 min', '1 to 10 min', '10 to 60 min', '1 to 6 h', 'over 6 h'];
+/** The key of the series that holds each series with no colour of its own, when there is more than one. */
+const FOLDED = '__other__';
+const NONE = '—';
+
+/** The name of a harness as the app shows it; a harness that the catalog does not know keeps its id. */
+const harnessName = (provider: string): string => HARNESSES.find((h) => h.type === provider)?.label ?? normKey(provider);
 
 /**
  * Pivot the long series the daemon returns into the wide rows Recharts wants:
@@ -88,24 +123,71 @@ export function pivot(points: AnalyticsPoint[], keyOf: (p: AnalyticsPoint) => st
   return { rows, keys: sortedKeys };
 }
 
-/**
- * The first cell of the heatmap: the Sunday on or before the start of the
- * window, so every column is a whole week. The fetch starts here too — a cell
- * the grid draws must be a day the query covered, or a busy day outside the
- * window would read as a quiet one.
- */
-function calendarStart(): Date {
-  const d = startOfLocalDay(CALENDAR_DAYS - 1);
-  d.setDate(d.getDate() - d.getDay());
-  return d;
+/** Three whole percents that add up to 100: each share rounded down, and the rest to the largest remainders. */
+function wholePercents(parts: number[]): number[] {
+  const total = parts.reduce((n, x) => n + x, 0);
+  if (total <= 0) return parts.map(() => 0);
+  const exact = parts.map((x) => (x / total) * 100);
+  const out = exact.map(Math.floor);
+  const order = exact.map((x, i) => ({ i, rest: x - Math.floor(x) })).sort((a, b) => b.rest - a.rest || a.i - b.i);
+  for (let k = 0, left = 100 - out.reduce((n, x) => n + x, 0); k < left; k++) out[order[k % order.length].i] += 1;
+  return out;
 }
+
+/** The compare period: the period of the same length that ends at `from`. */
+function compareRange(from: string, now = Date.now()): { from: string; to: string } {
+  const start = Date.parse(from);
+  return { from: new Date(start - (now - start)).toISOString(), to: from };
+}
+
+/* ------------------------------------------------------------- small parts */
+
+/** The change line of a tile against the compare period. `previous` null: there is no compare period. */
+function changeLine(value: number | null | undefined, previous: number | null | undefined, moreIsGood?: boolean): React.ReactNode {
+  if (value == null || previous == null) return undefined;
+  const delta = change(value, previous);
+  if (delta === 'new') return 'none in the period before';
+  if (delta === 'same') return previous === 0 ? undefined : 'no change against the period before';
+  return <><Mark up={delta.up} moreIsGood={moreIsGood} />{` ${delta.percent}% against the period before`}</>;
+}
+
+const MAX_ROWS = 6;
+/** The rows of a ranked list that has a limit: all of them when there are six or fewer, else the first five and one row for the rest. */
+function withRest(rows: RankRow[], text: (value: number) => string): RankRow[] {
+  if (rows.length <= MAX_ROWS) return rows;
+  const rest = rows.slice(MAX_ROWS - 1);
+  const value = rest.reduce((n, row) => n + row.value, 0);
+  return [...rows.slice(0, MAX_ROWS - 1), { key: FOLDED, label: `${count(rest.length)} more`, value, text: text(value), color: OTHER }];
+}
+const NO_PRICE_TITLE = 'This usage has no reported dollars and no list price. Its cost is not known.';
+const PART_NO_PRICE_TITLE = 'A part of this usage has no reported dollars and no list price. That part is not in this figure.';
+
+/**
+ * The rows of a cost list. The rows with a cost, the largest first: all of them when there are
+ * six or fewer, else the first five and one row for the rest. A row with no price and no dollars
+ * is always shown, and it says "no price": its cost is not known, which is not $0.
+ */
+function costRows(rows: UsageCostRow[], color: (key: string) => string, labelOf: (row: UsageCostRow) => string): RankRow[] {
+  const unknown = rows.filter((row) => row.noPrice && row.costUsd === 0)
+    .map((row): RankRow => ({ key: row.key, label: labelOf(row), value: 0, text: 'no price', color: color(row.key), title: NO_PRICE_TITLE }));
+  const known = withRest(rows.filter((row) => !(row.noPrice && row.costUsd === 0))
+    .map((row): RankRow => ({ key: row.key, label: labelOf(row), value: row.costUsd, text: fmtMoney(row.costUsd), color: color(row.key), title: row.noPrice ? PART_NO_PRICE_TITLE : undefined })), fmtMoney);
+  // The rows with no price are before the row for the rest: that row is the end of the list.
+  const rest = known.filter((row) => row.key === FOLDED);
+  return [...known.filter((row) => row.key !== FOLDED), ...unknown, ...rest];
+}
+
+/** The axis and tooltip text of a value of each metric. */
+const METRIC_TEXT: Record<MetricId, { axis: (v: number) => string; value: (v: number) => string; whole: boolean }> = {
+  cost: { axis: (v) => `$${fmtTokens(Number(v.toFixed(2)))}`, value: fmtMoney, whole: false },
+  tokens: { axis: (v) => fmtTokens(v), value: (v) => `${fmtTokens(v)} tokens`, whole: true },
+  workSeconds: { axis: (v) => `${Number((v / 3600).toFixed(1))} h`, value: workShort, whole: false },
+  turns: { axis: count, value: count, whole: true },
+  toolCalls: { axis: count, value: count, whole: true },
+};
 
 /* -------------------------------------------------------------- the view */
 
-/**
- * The Usage view of the Analytics screen. Behavior is unchanged from the single-pane screen: the
- * shell (AnalyticsView) now owns the title, the view switch, the filters, and the provider list.
- */
 export function UsageAnalytics({ from, projectId, provider, filtered }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
 }) {
@@ -116,15 +198,22 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
   const theme = useMemo(() => resolveChartTheme(), [themeId]);
   // Chart text is SVG that Recharts sizes and measures itself, so it gets a number: the pixel size times the text scale.
   const textScale = useSettings((s) => s.textScale);
+  const sessions = useProjects((s) => s.sessions);
 
   const [data, setData] = useState<Loaded | null>(null);
+  const [chart, setChart] = useState<Chart | null>(null);
   const [domain, setDomain] = useState<Domain | null>(null);
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [tracking, setTracking] = useState<AnalyticsTracking | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [reload] = useState(0);
+  const [metric, setMetric] = useState<MetricId>(() => chosen.metric);
+  const [split, setSplit] = useState<SplitId>(() => chosen.split);
+  const [coverageOpen, setCoverageOpen] = useState(false);
   // The daemon bumps this through the single events socket every time a turn
   // closes, so an open page follows the work. No timer, no polling.
   const rev = useAnalyticsFeed((s) => s.rev);
+
+  const chooseMetric = (next: string) => { chosen = { ...chosen, metric: next as MetricId }; setMetric(next as MetricId); };
+  const chooseSplit = (next: string) => { chosen = { ...chosen, split: next as SplitId }; setSplit(next as SplitId); };
 
   // The colour domains. Fetched once per mount, and deliberately NOT on `rev`:
   // these are whole-table queries, and re-pulling them on every closed turn would
@@ -135,83 +224,76 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
     let cancelled = false;
     (async () => {
       try {
-        const [modelPoints, projectPoints] = await Promise.all([
+        const [modelPoints, projectPoints, providerPoints] = await Promise.all([
           api.analyticsSeries({ metric: 'tokens', groupBy: 'model' }),
-          api.analyticsSeries({ metric: 'tokens', groupBy: 'project' }),
+          api.analyticsSeries({ metric: 'turns', groupBy: 'project' }),
+          api.analyticsSeries({ metric: 'turns', groupBy: 'provider' }),
         ]);
         if (cancelled) return;
         setDomain({
           modelKeys: [...new Set(modelPoints.map((p) => normKey(p.key)))],
           projectKeys: [...new Set(projectPoints.map((p) => p.key))],
+          providerKeys: [...new Set(providerPoints.map((p) => normKey(p.key)))],
         });
       } catch (e: unknown) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       }
     })();
     return () => { cancelled = true; };
-  }, [reload]);
+  }, []);
 
-  // The range-less routes. They follow the live revision — an all-time record can
-  // fall at any moment — but no select can change them, so they sit outside the
-  // filtered batch instead of re-requesting on every select change.
+  // When recording began, and the notice of the one-time repair: no filter and no turn changes them.
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const [records, tracking] = await Promise.all([api.analyticsRecords(), api.analyticsTracking()]);
-        if (!cancelled) setStats({ records, tracking });
-      } catch (e: unknown) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-      }
-    })();
+    api.analyticsTracking()
+      .then((t) => { if (!cancelled) setTracking(t); })
+      .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
     return () => { cancelled = true; };
-  }, [reload, rev]);
+  }, []);
 
+  // Every filter is a server-side filter: the daemon binds each one as a SQL parameter, so no
+  // block derives a filtered number for itself. The last data stays on screen during a refresh.
   useEffect(() => {
     let cancelled = false;
-    // Every filter is a server-side filter: the daemon binds `provider` as a SQL
-    // parameter on summary, series and top alike, so no block derives a filtered
-    // number for itself.
-    const scope = { ...(from ? { from } : {}), ...(projectId ? { projectId } : {}) };
-    const range = { ...scope, ...(provider ? { provider } : {}) };
-    const calendarRange = { from: calendarStart().toISOString(), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) };
+    const range: AnalyticsRange = { ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) };
     (async () => {
       try {
-        const [
-          summary, tokensByModel, outputTotal, turnsByOutcome,
-          duration, calendar, topModels, topProjects,
-        ] = await Promise.all([
+        const [summary, previous, usage, tools] = await Promise.all([
           api.analyticsSummary(range),
-          api.analyticsSeries({ ...range, metric: 'tokens', groupBy: 'model' }),
-          api.analyticsSeries({ ...range, metric: 'outputTokens', groupBy: 'none' }),
-          api.analyticsSeries({ ...range, metric: 'turns', groupBy: 'outcome' }),
-          api.analyticsSeries({ ...range, metric: 'duration', groupBy: 'none' }),
-          api.analyticsSeries({ ...calendarRange, metric: 'tokens', groupBy: 'none' }),
-          api.analyticsTop({ ...range, dimension: 'model' }),
-          api.analyticsTop({ ...range, dimension: 'project' }),
+          from ? api.analyticsSummary({ ...range, ...compareRange(from) }) : null,
+          usageApi.analyticsUsage(range),
+          api.analyticsTop({ ...range, dimension: 'tool' }),
         ]);
         if (cancelled) return;
-        setData({
-          summary, tokensByModel, outputTotal, turnsByOutcome,
-          duration, calendar, topModels, topProjects,
-        });
+        setData({ summary, previous, usage, tools });
         setError(null);
       } catch (e: unknown) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       }
     })();
     return () => { cancelled = true; };
-  }, [from, projectId, provider, reload, rev]);
+  }, [from, projectId, provider, rev]);
+
+  // The series of the main chart: one request for the chosen metric and split. A change of the
+  // metric or of the split asks for this and for nothing else. By surface, every surface is asked for.
+  useEffect(() => {
+    let cancelled = false;
+    api.analyticsSeries({
+      ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}),
+      metric, groupBy: split, ...(split === 'surface' ? { surface: 'all' as const } : {}),
+    })
+      .then((points) => { if (!cancelled) setChart({ metric, split, from, points }); })
+      .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { cancelled = true; };
+  }, [from, projectId, provider, rev, metric, split]);
 
   /*
    * ONE scale per dimension, built from the UNFILTERED domain — every key the
    * table has ever held — and then reused by every block and every filtered view.
    *
-   * The domain comes from `base`, which no select can touch. Sourcing it from the
-   * filtered data instead would let a filter shrink the domain, rebuild the scale
-   * over the survivors, and repaint them: pick one provider and the models that
-   * remain would change colour. A ranked table is worse still, because it is
-   * truncated as well as filtered.
+   * Sourcing it from the filtered data instead would let a filter shrink the domain,
+   * rebuild the scale over the survivors, and repaint them: pick one provider and the
+   * models that remain would change colour.
    *
    * The price is that a wide domain pushes more keys past SERIES.length into
    * OTHER. That is the right trade: a stable grey beats a series that changes
@@ -219,43 +301,40 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
    */
   const modelScale = useMemo(() => makeSeriesScale(domain?.modelKeys ?? []), [domain?.modelKeys]);
   const projectScale = useMemo(() => makeSeriesScale(domain?.projectKeys ?? []), [domain?.projectKeys]);
+  const providerScale = useMemo(() => makeSeriesScale(domain?.providerKeys ?? []), [domain?.providerKeys]);
+  const surfaceScale = useMemo(() => makeSeriesScale(SURFACES), []);
 
-  const tokensChart = useMemo(
-    () => (data ? pivot(data.tokensByModel, (p) => normKey(p.key), from) : { rows: [], keys: [] }),
-    [data, from],
-  );
+  const projectName = useMemo(() => {
+    const names = new Map(sessions.map((s) => [s.id, s.name]));
+    return (id: string) => names.get(id) ?? id;
+  }, [sessions]);
 
-  const outputChart = useMemo(
-    () => (data ? pivot(data.outputTotal, () => 'output', from) : { rows: [], keys: [] }),
-    [data, from],
-  );
+  // The main chart: one column for each series. The series with no colour of their own are one
+  // series ("other") when there is more than one of them: a legend of many grey marks reads as nothing.
+  const drawn = useMemo(() => {
+    if (!chart) return null;
+    const scale = { provider: providerScale, model: modelScale, project: projectScale, surface: surfaceScale }[chart.split];
+    const grey = new Set(chart.points.map((p) => normKey(p.key)).filter((k) => scale(k) === OTHER));
+    const fold = grey.size > 1;
+    const { rows, keys } = pivot(chart.points, (p) => (fold && grey.has(normKey(p.key)) ? FOLDED : normKey(p.key)), chart.from);
+    const labelOf = (key: string): string => key === FOLDED ? 'other'
+      : chart.split === 'provider' ? harnessName(key)
+        : chart.split === 'project' ? projectName(key)
+          : chart.split === 'surface' ? SURFACE_LABEL[key] ?? key : key;
+    // The series with a colour first, in the order of their keys; "other" is the last one.
+    const series = [...keys.filter((k) => k !== FOLDED), ...keys.filter((k) => k === FOLDED)]
+      .map((key) => ({ key, label: labelOf(key), color: key === FOLDED ? OTHER : scale(key) }));
+    return { rows, series, text: METRIC_TEXT[chart.metric] };
+  }, [chart, providerScale, modelScale, projectScale, surfaceScale, projectName]);
 
-  const outcomeChart = useMemo(
-    () => (data ? pivot(data.turnsByOutcome, (p) => normKey(p.key), from) : { rows: [], keys: [] }),
-    [data, from],
-  );
-
-  const durationChart = useMemo(
-    () => (data ? pivot(data.duration, () => 'seconds', from) : { rows: [], keys: [] }),
-    [data, from],
-  );
-
-  // Each day from the first Sunday of the window through today. The grid (parts.tsx CalendarGrid) paints them.
-  const calendarCells = useMemo((): CalendarCell[] => {
-    const byDay = new Map<string, number>();
-    for (const p of data?.calendar ?? []) byDay.set(p.day, (byDay.get(p.day) ?? 0) + p.value);
-    return dayRange(localDayString(calendarStart()), localDayString(new Date())).map((day) => ({ day, value: byDay.get(day) ?? 0 }));
-  }, [data?.calendar]);
-
-  if (error && (!data || !domain || !stats)) {
+  if (error && (!data || !domain || !tracking)) {
     return <div style={{ padding: '12px 0', color: 'var(--color-status-red)' }}>Analytics unavailable: {error}</div>;
   }
-  if (!data || !domain || !stats) {
+  if (!data || !domain || !tracking) {
     return <div style={{ ...muted, padding: '12px 0' }}>Loading analytics…</div>;
   }
 
-  const { summary } = data;
-  const { records, tracking } = stats;
+  const { summary, previous, usage, tools } = data;
   const trackingDate = tracking.trackingStartedAt
     ? new Date(tracking.trackingStartedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
     : 'recently';
@@ -267,30 +346,51 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
     : repair?.state === 'failed'
       ? 'Dispatch could not correct older numbers. Totals before this update can be too high.'
       : null;
-  const isEmpty = summary.turns === 0;
+  const surfaces = SURFACES.filter((name) => summary.bySurface?.[name]);
+  // Nothing in the range: no thread turn, and no turn of Chat, voice or a plugin.
+  const isEmpty = summary.turns === 0 && surfaces.length === 0;
 
   const unreported = Number(summary.unreportedTurns ?? 0);
   /*
    * Every turn in this range closed without a usage frame. The token totals are
    * then not a measurement of zero — they are the absence of one, and a "0" would
-   * claim work that used nothing. Show '—' and let the sentence below explain.
+   * claim work that used nothing. Show '—' and let the coverage strip explain.
    * This is the shape a PTY-ish provider takes once the filter reaches the daemon.
    */
   const nothingReported = summary.turns > 0 && unreported >= summary.turns;
   // The blended dollars. A daemon from before this figure sends only the reported dollars.
   const costUsd = summary.costUsd ?? summary.reportedCostUsd ?? null;
   const costEstimated = summary.costEstimatedUsd ?? 0;
+  const costKnown = costUsd != null && !(nothingReported && costUsd === 0);
   const noUsageTitle = 'No usage was ever reported for these turns, so there is nothing to count. This is not a measured zero.';
 
+  // The coverage of the thread turns. A daemon from before the coverage sends the turns with no reported usage only.
+  const coverage = summary.coverage
+    ? { measured: summary.coverage.reported, partial: summary.coverage.partial, noUsage: summary.coverage.missing + summary.coverage.unsupported }
+    : { measured: Math.max(0, summary.turns - unreported), partial: 0, noUsage: unreported };
+  const [measuredPct, partialPct, noUsagePct] = wholePercents([coverage.measured, coverage.partial, coverage.noUsage]);
+  // Some turns reported no usage, or a part of it: a figure that is made from usage does not hold them.
+  const usageIsPartial = !nothingReported && coverage.partial + coverage.noUsage > 0;
+  const partialTitle = 'Some turns reported no usage, or a part of it. This figure counts only the usage that was reported.';
+
+  const before = (pick: (s: AnalyticsSummary) => number | null | undefined) => (previous ? pick(previous) : null);
+  const costChange = costKnown ? changeLine(costUsd, before((s) => s.costUsd ?? s.reportedCostUsd)) : undefined;
+
+  const columns = (n: number) => (isMobile ? 'minmax(0, 1fr)' : `repeat(${n}, minmax(0, 1fr))`);
   const chartH = isMobile ? 200 : 240;
   const axisTick = { fill: theme.muted, fontSize: 11 * textScale };
-  const tokenTooltip = chartTooltip(theme, (v, name) => [fmtTokens(Number(v)), String(name)]);
-  const legend = (
-    <Legend
-      formatter={(v: string) => <span style={{ color: theme.muted, fontSize: fontVar(11) }}>{v}</span>}
-      wrapperStyle={{ paddingTop: 4 }}
-    />
-  );
+
+  const harnessRows = withRest(usage.coverage.map((row): RankRow => {
+    const turns = row.measured + row.partial + row.noUsage;
+    return { key: `${row.provider} ${row.transport}`, label: `${harnessName(row.provider)} · ${TRANSPORT_LABEL[row.transport] ?? row.transport}`, value: turns, text: count(turns), color: providerScale(normKey(row.provider)) };
+  }), count);
+  const ends = usage.outcomes;
+  const endTotal = ends.finished + ends.asked + ends.error + ends.interrupted;
+  const endRow = (key: string, label: string, n: number, color: string): RankRow => ({
+    key, label, value: n, color, text: endTotal > 0 ? `${count(n)} · ${((n / endTotal) * 100).toFixed(1)}%` : count(n),
+  });
+  const hours = (summary.workSeconds ?? 0) / 3600;
+  const fast = usage.fast;
 
   return (
     <>
@@ -310,158 +410,214 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
         </div>
       ) : (
         <>
-          {/* 2. Headline totals. Tokens are the headline metric. COST is the dollars the
-              harnesses reported, plus a marked list-price estimate for usage with no reported
-              dollars. EQUIV API VALUE stays NOTIONAL: every token at list price. */}
-          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(6, 1fr)', gap: 12 }}>
-            <Kpi label="TOTAL TOKENS" value={nothingReported ? '—' : fmtTokens(summary.totalTokens)} title={nothingReported ? noUsageTitle : undefined} />
-            <Kpi label="OUTPUT TOKENS" value={nothingReported ? '—' : fmtTokens(summary.outputTokens)} title={nothingReported ? noUsageTitle : undefined} />
-            <Kpi
-              label="COST"
-              value={costUsd == null || (nothingReported && costUsd === 0) ? '—' : formatCost(costUsd)}
-              title={costEstimated > 0
-                ? `Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. Includes ${formatCost(costEstimated)} estimated (${formatCost(summary.reportedCostUsd ?? 0)} reported). Not an account invoice.`
-                : 'Dollars that the harnesses reported for this usage. Not an account invoice.'}
-              badge={costEstimated > 0 ? 'est.' : undefined}
-              badgeTitle={`Includes ${formatCost(costEstimated)} estimated at API list prices, for usage that has no reported dollars.`}
-            />
-            <Kpi
-              label="EQUIV API VALUE"
-              value={nothingReported ? '—' : formatCost(Number(summary.apiValueUsd ?? 0))}
-              title={nothingReported ? noUsageTitle : 'What these tokens would cost at API list rates — a notional figure, not a bill. Models with no list price are excluded.'}
-              badge={!nothingReported && summary.valueIsPartial ? 'partial' : undefined}
-              badgeTitle="Some usage is missing, partial, or has no known list price. This estimate covers only the usage we can value."
-            />
-            <Kpi label="TURNS" value={summary.turns.toLocaleString()} />
-            <Kpi label="THREADS" value={summary.threads.toLocaleString()} />
-          </div>
-
-          {(summary.coverage?.partial ?? 0) > 0 && <div style={{ ...muted, marginTop: 10 }}>{summary.coverage!.partial} turns have partial usage coverage</div>}
-          {(summary.coverage?.unsupported ?? 0) > 0 && <div style={{ ...muted, marginTop: 10 }}>{summary.coverage!.unsupported} turns used a transport that does not report usage</div>}
-
-          {/* Turns whose usage was never reported. NOT a measured zero. */}
-          {unreported > 0 && (
-            <div style={{ ...muted, marginTop: 10, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{ color: 'var(--color-text-secondary)' }}>{unreported} {unreported === 1 ? 'turn' : 'turns'} reported no usage</span>
-              <span>
-                — no usage frame ever arrived for them, so their tokens are missing from the totals
-                above. They are not turns that used nothing.
-              </span>
+          {/* 1. Coverage: how much of the turns has measured usage. Turns with no usage are NOT a measured zero. */}
+          {summary.turns > 0 && (
+            <div data-testid="usage-coverage" style={{ ...panel, marginBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px 14px', flexWrap: 'wrap' }}>
+                <span style={labelStyle}>COVERAGE</span>
+                <div
+                  role="img" aria-label={`${measuredPct}% of turns measured, ${partialPct}% partial, ${noUsagePct}% no usage reported`}
+                  style={{ flex: 1, minWidth: 160, height: 10, display: 'flex', overflow: 'hidden', borderRadius: 'var(--radius-xs)', background: 'var(--color-pane)' }}
+                >
+                  <div data-part="measured" style={{ width: `${measuredPct}%`, background: 'var(--color-status-green)' }} />
+                  <div data-part="partial" style={{ width: `${partialPct}%`, background: 'var(--color-status-yellow)' }} />
+                  <div data-part="noUsage" style={{ width: `${noUsagePct}%`, background: 'var(--color-text-tertiary)' }} />
+                </div>
+                <span data-testid="usage-coverage-text" style={{ ...muted, fontSize: fontVar(11.5) }}>
+                  <b style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>{measuredPct}%</b>
+                  {` of turns measured · ${partialPct}% partial · ${noUsagePct}% no usage reported`}
+                </span>
+                <Button variant="ghost" size="sm" aria-expanded={coverageOpen} onClick={() => setCoverageOpen((open) => !open)}>See what is missing</Button>
+              </div>
+              {coverageOpen && (
+                <div style={{ marginTop: 12 }}>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table data-testid="usage-coverage-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: fontVar(12) }}>
+                      <thead>
+                        <tr>
+                          {['Harness and transport', 'Measured', 'Partial', 'No usage'].map((name, i) => (
+                            <th key={name} scope="col" style={{ ...labelStyle, textAlign: i === 0 ? 'left' : 'right', padding: '6px 8px', borderBottom: '1px solid var(--color-border)', whiteSpace: 'nowrap' }}>{name}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {usage.coverage.map((row) => (
+                          <tr key={`${row.provider} ${row.transport}`} data-row={`${row.provider} ${row.transport}`}>
+                            <td style={{ padding: '6px 8px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-primary)', whiteSpace: 'nowrap' }}>
+                              {`${harnessName(row.provider)} · ${TRANSPORT_LABEL[row.transport] ?? row.transport}`}
+                            </td>
+                            {[row.measured, row.partial, row.noUsage].map((n, i) => (
+                              <td key={i} style={{ padding: '6px 8px', borderBottom: '1px solid var(--color-border)', textAlign: 'right', font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)' }}>{count(n)}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {coverage.noUsage > 0 && (
+                    <div style={{ ...muted, marginTop: 10 }}>
+                      {`${count(coverage.noUsage)} ${coverage.noUsage === 1 ? 'turn' : 'turns'} reported no usage. Their tokens and cost are not in the totals. They are not turns that used nothing.`}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
-          {/* 3. Tokens over time */}
-          <div style={{ marginTop: 16 }}>
-            {/* One series carries its identity in the title, which is the only
-                reason the legend may be dropped — so the title names the model. */}
-            <Block title={tokensChart.keys.length === 1 ? `TOKENS OVER TIME · ${tokensChart.keys[0].toUpperCase()}` : 'TOKENS OVER TIME · BY MODEL'}>
-              {tokensChart.rows.length === 0 ? <NoData height={chartH} /> : (
-                <ResponsiveContainer width="100%" height={chartH} minHeight={chartH}>
-                  <BarChart data={tokensChart.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                    <CartesianGrid stroke={theme.grid} vertical={false} />
-                    <XAxis dataKey="day" tickFormatter={fmtDay} tick={axisTick} tickLine={false} axisLine={{ stroke: theme.grid }} />
-                    <YAxis tickFormatter={fmtTokens} tick={axisTick} tickLine={false} axisLine={false} width={Math.round(48 * textScale)} />
-                    {tokenTooltip}
-                    {tokensChart.keys.length > 1 && legend}
-                    {tokensChart.keys.map((k) => (
-                      <Bar
-                        key={k} dataKey={k} stackId="tokens" fill={modelScale(k)}
-                        stroke={theme.surface} strokeWidth={2} radius={[4, 4, 0, 0]}
-                        isAnimationActive={false}
-                      />
-                    ))}
-                  </BarChart>
-                </ResponsiveContainer>
+          {/* 2. Six tiles, each with the change against the compare period. COST is the dollars the
+              harnesses reported, plus a marked list-price estimate for usage with no reported dollars. */}
+          <div data-testid="usage-tiles" style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(6, 1fr)', gap: 12 }}>
+            <Kpi
+              label="COST"
+              value={costKnown ? fmtMoney(costUsd) : NONE}
+              title={costEstimated > 0
+                ? `Dollars that the harnesses reported for the turns of your threads, plus an estimate at API list prices for usage with no reported dollars. Includes ${fmtMoney(costEstimated)} estimated (${fmtMoney(summary.reportedCostUsd ?? 0)} reported). Not an account invoice.`
+                : 'Dollars that the harnesses reported for the turns of your threads. Not an account invoice.'}
+              badge={!nothingReported && summary.valueIsPartial ? 'partial' : undefined}
+              badgeTitle="Some usage is missing, partial, or has no known list price. This figure covers only the usage we can value."
+              caption={costChange || costEstimated > 0 ? (
+                <>
+                  {costChange && <div>{costChange}</div>}
+                  {costEstimated > 0 && <div>{`includes ${fmtMoney(costEstimated)} estimated`}</div>}
+                </>
+              ) : undefined}
+            />
+            <Kpi
+              label="OUTPUT TOKENS" value={nothingReported ? NONE : fmtTokens(summary.outputTokens)} title={nothingReported ? noUsageTitle : undefined}
+              badge={usageIsPartial ? 'partial' : undefined} badgeTitle={partialTitle}
+              caption={nothingReported ? undefined : changeLine(summary.outputTokens, before((s) => s.outputTokens))}
+            />
+            <Kpi
+              label="AGENT WORK" value={summary.workSeconds == null ? NONE : workShort(summary.workSeconds)}
+              title="The sum of the lengths of the turns of your threads. One turn counts 6 hours at most."
+              caption={changeLine(summary.workSeconds, before((s) => s.workSeconds), true)}
+            />
+            <Kpi label="TURNS" value={count(summary.turns)} caption={changeLine(summary.turns, before((s) => s.turns), true)} />
+            <Kpi
+              label="TOOL CALLS" value={summary.toolCalls == null || (nothingReported && summary.toolCalls === 0) ? NONE : count(summary.toolCalls)}
+              title={nothingReported ? noUsageTitle : undefined}
+              badge={usageIsPartial ? 'partial' : undefined} badgeTitle={partialTitle}
+              caption={nothingReported ? undefined : changeLine(summary.toolCalls, before((s) => s.toolCalls), true)}
+            />
+            <Kpi label="THREADS" value={count(summary.threads)} caption={changeLine(summary.threads, before((s) => s.threads), true)} />
+          </div>
+
+          {/* 3. ONE main chart: one measure for each day, with a metric switch and a split. */}
+          <div data-testid="usage-chart" style={{ ...panel, marginTop: 12 }}>
+            <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', justifyContent: 'space-between', gap: 10, flexWrap: isMobile ? undefined : 'wrap' }}>
+              <div data-testid="usage-metric-box" style={isMobile ? { overflowX: 'auto' } : undefined}>
+                <Segmented ariaLabel="Metric" value={metric} options={METRICS} onChange={chooseMetric} style={{ minWidth: 420, width: isMobile ? undefined : 460 }} />
+              </div>
+              <div data-testid="usage-split-box" style={isMobile ? { overflowX: 'auto' } : undefined}>
+                <Segmented ariaLabel="Split" value={split} options={SPLITS} onChange={chooseSplit} style={{ minWidth: 400, width: isMobile ? undefined : 420 }} />
+              </div>
+            </div>
+            <div style={{ marginTop: 12 }}>
+              {!drawn ? <div style={{ ...muted, height: chartH, display: 'flex', alignItems: 'center' }}>Loading analytics…</div>
+                : drawn.rows.length === 0 ? <NoData height={chartH} /> : (
+                  <ResponsiveContainer width="100%" height={chartH} minHeight={chartH}>
+                    <BarChart data={drawn.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                      <CartesianGrid stroke={theme.grid} vertical={false} />
+                      {/* On a phone a label for each seventh day: the days of a long range do not fit. */}
+                      <XAxis dataKey="day" tickFormatter={fmtDay} tick={axisTick} tickLine={false} axisLine={{ stroke: theme.grid }} interval={isMobile && drawn.rows.length > 14 ? 6 : 'preserveEnd'} />
+                      <YAxis tickFormatter={drawn.text.axis} allowDecimals={!drawn.text.whole} tick={axisTick} tickLine={false} axisLine={false} width={Math.round(48 * textScale)} />
+                      {chartTooltip(theme, (v, name) => [drawn.text.value(Number(v)), String(name)])}
+                      {drawn.series.length > 1 && (
+                        <Legend
+                          formatter={(v: string) => <span style={{ color: theme.muted, fontSize: fontVar(11) }}>{v}</span>}
+                          wrapperStyle={{ paddingTop: 4 }}
+                        />
+                      )}
+                      {drawn.series.map((s) => (
+                        <Bar
+                          key={s.key} dataKey={s.key} name={s.label} stackId="usage" fill={s.color}
+                          stroke={theme.surface} strokeWidth={2} radius={[4, 4, 0, 0]}
+                          isAnimationActive={false}
+                        />
+                      ))}
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+            </div>
+            {/* One series has no legend: this line names it. */}
+            {drawn && drawn.rows.length > 0 && drawn.series.length === 1 && (
+              <div style={{ ...muted, fontSize: fontVar(11), marginTop: 6 }}>{drawn.series[0].label}</div>
+            )}
+          </div>
+
+          {/* 4. Ranked bars — length, not angle. Never a pie. */}
+          <div data-testid="usage-ranked" style={{ display: 'grid', gridTemplateColumns: columns(3), gap: 12, marginTop: 12 }}>
+            <Block title="BY HARNESS · TURNS"><RankRows rows={harnessRows} /></Block>
+            <Block title="BY MODEL · COST">
+              <RankRows rows={costRows(usage.costByModel, (key) => modelScale(normKey(key)), (row) => normKey(row.label))} empty="No usage in this range." />
+            </Block>
+            <Block title="BY PROJECT · COST">
+              <RankRows rows={costRows(usage.costByProject, projectScale, (row) => row.label)} empty="No usage in this range." />
+            </Block>
+          </div>
+
+          {/* 5. Every surface, how the turns end, and how long a turn is. */}
+          <div data-testid="usage-ends" style={{ display: 'grid', gridTemplateColumns: columns(3), gap: 12, marginTop: 12 }}>
+            <Block title="BY SURFACE · COST">
+              <RankRows
+                rows={surfaces.map((name): RankRow => {
+                  const usd = summary.bySurface![name]!.costUsd;
+                  return { key: name, label: SURFACE_LABEL[name], value: usd, text: fmtMoney(usd), color: surfaceScale(name) };
+                })}
+                empty="No usage in this range."
+              />
+              {summary.bySurface?.voice && (
+                <div style={{ ...muted, fontSize: fontVar(11.5), marginTop: 10 }}>Voice is real API spend. The other rows are plan usage at list price.</div>
+              )}
+            </Block>
+            <Block title="HOW TURNS END">
+              <RankRows rows={[
+                endRow('finished', 'Finished', ends.finished, 'var(--color-status-green)'),
+                endRow('asked', 'Asked you', ends.asked, 'var(--color-status-yellow)'),
+                endRow('error', 'Error', ends.error, 'var(--color-status-red)'),
+                endRow('interrupted', 'Interrupted', ends.interrupted, 'var(--color-text-tertiary)'),
+              ]} />
+            </Block>
+            {/* The MEDIAN: a turn left open for days does not move it. */}
+            <Block title="TURN LENGTH" note={usage.turnLength.medianSeconds == null ? undefined : `median ${fmtSeconds(usage.turnLength.medianSeconds)}`}>
+              {usage.turnLength.turns === 0 ? <div style={muted}>No turn in this range has a length.</div> : (
+                <RankRows rows={LENGTH_LABELS.map((label, i): RankRow => {
+                  const n = usage.turnLength.buckets[i] ?? 0;
+                  return { key: label, label, value: n, text: count(n), color: 'var(--color-chart-1)' };
+                })} />
               )}
             </Block>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 12, marginTop: 12 }}>
-            {/* 4. Output tokens over time — its own chart, never a second axis on the one above.
-                The single-series charts share one accent hue; their titles name the measure. */}
-            <Block title="OUTPUT TOKENS OVER TIME">
-              {outputChart.rows.length === 0 ? <NoData height={chartH} /> : (
-                <ResponsiveContainer width="100%" height={chartH} minHeight={chartH}>
-                  <LineChart data={outputChart.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                    <CartesianGrid stroke={theme.grid} vertical={false} />
-                    <XAxis dataKey="day" tickFormatter={fmtDay} tick={axisTick} tickLine={false} axisLine={{ stroke: theme.grid }} />
-                    <YAxis tickFormatter={fmtTokens} tick={axisTick} tickLine={false} axisLine={false} width={Math.round(48 * textScale)} />
-                    {tokenTooltip}
-                    {/* One series, so the title names it and no legend is needed. */}
-                    <Line type="monotone" dataKey="output" name="output tokens" stroke={SERIES[0]} strokeWidth={2} dot={false} isAnimationActive={false} />
-                  </LineChart>
-                </ResponsiveContainer>
-              )}
-            </Block>
-
-            {/* 5. Turns per day by outcome — the one chart that wears status colours. */}
-            <Block title="TURNS PER DAY · BY OUTCOME">
-              {outcomeChart.rows.length === 0 ? <NoData height={chartH} /> : (
-                <ResponsiveContainer width="100%" height={chartH} minHeight={chartH}>
-                  <BarChart data={outcomeChart.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                    <CartesianGrid stroke={theme.grid} vertical={false} />
-                    <XAxis dataKey="day" tickFormatter={fmtDay} tick={axisTick} tickLine={false} axisLine={{ stroke: theme.grid }} />
-                    <YAxis allowDecimals={false} tick={axisTick} tickLine={false} axisLine={false} width={Math.round(36 * textScale)} />
-                    {chartTooltip(theme)}
-                    {outcomeChart.keys.length > 1 && legend}
-                    {outcomeChart.keys.map((k) => (
-                      <Bar
-                        key={k} dataKey={k} stackId="turns" fill={OUTCOME_COLOR[k] ?? OTHER}
-                        stroke={theme.surface} strokeWidth={2} radius={[4, 4, 0, 0]}
-                        isAnimationActive={false}
-                      />
-                    ))}
-                  </BarChart>
-                </ResponsiveContainer>
-              )}
-            </Block>
-          </div>
-
-          {/*
-            * 6. Turn duration. Seconds share no scale with tokens or with turn
-            * counts, so this is a chart of its own and never a second axis on one
-            * of the charts above. The value is the MEDIAN of the day: a turn left
-            * open for days does not move it. The query layer also drops zero-length
-            * rows (a restart-interrupted turn).
-            */}
-          <div style={{ marginTop: 12 }}>
-            <Block title="MEDIAN TURN DURATION · SECONDS" note="median per day, interrupted turns excluded">
-              {durationChart.rows.length === 0 ? <NoData height={chartH} message="No durations recorded in this range." /> : (
-                <ResponsiveContainer width="100%" height={chartH} minHeight={chartH}>
-                  <BarChart data={durationChart.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                    <CartesianGrid stroke={theme.grid} vertical={false} />
-                    <XAxis dataKey="day" tickFormatter={fmtDay} tick={axisTick} tickLine={false} axisLine={{ stroke: theme.grid }} />
-                    <YAxis tickFormatter={(v: number) => fmtSeconds(v)} tick={axisTick} tickLine={false} axisLine={false} width={Math.round(48 * textScale)} />
-                    {chartTooltip(theme, (v) => [fmtSeconds(Number(v)), 'median turn'])}
-                    {/* One series, so the title names it and no legend is needed. */}
-                    <Bar dataKey="seconds" name="median turn duration" fill={SERIES[0]} radius={[4, 4, 0, 0]} isAnimationActive={false} />
-                  </BarChart>
-                </ResponsiveContainer>
-              )}
-            </Block>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 12, marginTop: 12 }}>
-            {/* 7. Ranked bars — length, not angle. Never a pie. */}
-            <Block title="MODEL MIX · TOKENS">
-              <RankedBars
-                rows={data.topModels.map((r) => ({ ...r, key: normKey(r.key), label: normKey(r.label) }))}
-                color={modelScale} theme={theme} height={chartH}
+          {/* 6. The tools, and the efficiency figures. */}
+          <div data-testid="usage-tools" style={{ display: 'grid', gridTemplateColumns: columns(2), gap: 12, marginTop: 12 }}>
+            <Block title="TOOLS YOUR AGENTS USE MOST">
+              <RankRows
+                rows={tools.map((row): RankRow => ({ key: row.key, label: row.label, value: row.value, text: count(row.value), color: 'var(--color-chart-1)' }))}
+                empty="Dispatch records the names of tools from release 4.16.0 on."
               />
             </Block>
-            <Block title="TOP PROJECTS · TOKENS">
-              <RankedBars rows={data.topProjects} color={projectScale} theme={theme} height={chartH} />
+            <Block title="EFFICIENCY">
+              <RecordRow label="Cost for each hour of agent work" value={costKnown && hours > 0 ? fmtMoney(costUsd / hours) : NONE} />
+              <RecordRow
+                label="Tokens read from cache" value={!nothingReported && summary.totalTokens > 0 ? percent(summary.cacheReadTokens / summary.totalTokens) : NONE}
+                title="The tokens that the model read from its cache, as a share of all tokens."
+              />
+              <RecordRow
+                label="Tool calls for each turn (median)" value={usage.toolCallsPerTurn.median == null ? NONE : count(usage.toolCallsPerTurn.median)}
+                title="The median over the turns that reported usage or a tool call."
+              />
+              <RecordRow label="Compactions" value={summary.compactions == null ? NONE : count(summary.compactions)} />
+              {fast.known > 0 && (
+                <RecordRow
+                  label="Turns in fast mode" value={percent(fast.fast / fast.known)}
+                  title={`${count(fast.fast)} of the ${count(fast.known)} turns whose speed is known.`}
+                />
+              )}
             </Block>
           </div>
 
-          {/* 8. Activity calendar */}
-          <div style={{ marginTop: 12 }}>
-            <Block title={`ACTIVITY · LAST ${CALENDAR_WEEKS} WEEKS`} note="tokens per day">
-              <CalendarGrid cells={calendarCells} titleOf={(c) => `${c.day} · ${fmtTokens(c.value)} tokens`} />
-            </Block>
-          </div>
-
-          {/* 10. Recording floor — when measurement began. Live recording only;
+          {/* 7. Recording floor — when measurement began. Live recording only;
               nothing can write turns for the time before this date. */}
           <div style={{ ...panel, marginTop: 12 }}>
             <div style={labelStyle}>HISTORY</div>
@@ -473,69 +629,6 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
           </div>
         </>
       )}
-
-      {/*
-        * 9. Personal records — facts, not trends. Rendered OUTSIDE the empty
-        * branch: /api/analytics/records takes no range, so a quiet 30 days would
-        * otherwise hide a reader's all-time facts behind an empty state that is
-        * only true of the filtered window. It is hidden only when there is
-        * genuinely nothing recorded at all, where a list of zeroes would be the
-        * same lie the empty state exists to avoid.
-        */}
-      {records.totalTurns > 0 && (
-        <div style={{ marginTop: 12 }}>
-          <Block title="PERSONAL RECORDS · ALL TIME" note="every project, every provider — the filters above do not apply">
-            <div style={{
-              display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, 1fr)',
-              gap: '8px 24px',
-            }}>
-              <Record label="Tokens" value={`${fmtTokens(records.totalTokens)} tokens`} />
-              <Record label="Turns" value={`${records.totalTurns.toLocaleString()} turns`} />
-              <Record label="Active days" value={`${records.activeDays.toLocaleString()} days`} />
-              <Record label="Busiest day" value={records.busiestDay ? `${records.busiestDay} · ${fmtTokens(records.busiestDayTokens)} tokens` : '—'} />
-              <Record label="Most-used model" value={records.topModel ? normKey(records.topModel) : '—'} />
-              <Record label="Longest turn" value={records.longestTurnSeconds > 0 ? fmtSeconds(records.longestTurnSeconds) : '—'} />
-            </div>
-          </Block>
-        </div>
-      )}
     </>
-  );
-}
-
-function Record({ label, value }: { label: string; value: string }) {
-  return (
-    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
-      <span style={{ ...muted }}>{label}</span>
-      <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)' }}>{value}</span>
-    </div>
-  );
-}
-
-/**
- * A ranked horizontal bar. Compared by length, never by angle — and each row
- * takes its colour from the shared scale, so a model keeps its hue here and in
- * the time series.
- */
-function RankedBars({ rows, color, theme, height }: {
-  rows: AnalyticsTopRow[];
-  color: (key: string) => string;
-  theme: ChartTheme;
-  height: number;
-}) {
-  const textScale = useSettings((s) => s.textScale);
-  if (rows.length === 0) return <NoData height={height} />;
-  return (
-    <ResponsiveContainer width="100%" height={Math.max(height, rows.length * 26)} minHeight={height}>
-      <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 12, left: 0, bottom: 0 }}>
-        <CartesianGrid stroke={theme.grid} horizontal={false} />
-        <XAxis type="number" tickFormatter={fmtTokens} tick={{ fill: theme.muted, fontSize: 11 * textScale }} tickLine={false} axisLine={false} />
-        <YAxis type="category" dataKey="label" width={Math.round(116 * textScale)} tick={{ fill: theme.muted, fontSize: 11 * textScale }} tickLine={false} axisLine={false} />
-        {chartTooltip(theme, (v) => [fmtTokens(Number(v)), 'tokens'])}
-        <Bar dataKey="value" radius={[0, 4, 4, 0]} barSize={14} isAnimationActive={false}>
-          {rows.map((r) => <Cell key={r.key} fill={color(r.key)} />)}
-        </Bar>
-      </BarChart>
-    </ResponsiveContainer>
   );
 }

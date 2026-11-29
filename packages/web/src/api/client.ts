@@ -821,3 +821,11 @@ export interface OsToolsList {
 /** An action the harness blocked by itself (Claude's classifier, Codex's reviewer). */
 export interface BlockedAction { id: string; toolName: string; title: string; detail: string | null; reason: string | null; riskLevel?: string | null; at: number }
 export interface ThreadApprovals { mode: 'auto' | 'ask' | 'smart'; blocked: BlockedAction[]; pending: import('./types').PendingPermission | null }
+
+/**
+ * The payload of the Usage view of Analytics (GET /api/analytics/usage): what the summary, the
+ * series and the top lists do not give. It takes the filters and the surface of those routes.
+ */
+export const usageApi = {
+  analyticsUsage: (r: AnalyticsRange) => req<import('./types').UsageView>(`/api/analytics/usage${qs(r)}`),
+};

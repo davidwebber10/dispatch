@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { AnalyticsView, loadAnalyticsTab } from './AnalyticsView';
-import { api } from '../../api/client';
+import { api, usageApi } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
 import { CP_FIXTURE } from './controlPlaneFixture';
 import { overviewFixture } from './overviewFixture';
+import { EMPTY_USAGE, usageView } from './usageFixture';
+import { resetUsageChartChoice } from './UsageAnalytics';
 import { pickOption, selectedText } from '../../test/select';
 
 // The Project and Provider filters are the shared FilterBar (2026-11-07): open Filters, wait for
@@ -30,10 +32,7 @@ function stub(summary = EMPTY, points: any[] = []) {
   vi.spyOn(api, 'analyticsSummary').mockResolvedValue(summary as any);
   vi.spyOn(api, 'analyticsSeries').mockResolvedValue(points as any);
   vi.spyOn(api, 'analyticsTop').mockResolvedValue([] as any);
-  vi.spyOn(api, 'analyticsRecords').mockResolvedValue({
-    totalTokens: summary.totalTokens, totalTurns: summary.turns, busiestDay: null,
-    busiestDayTokens: 0, topModel: null, activeDays: 0, longestTurnSeconds: 0,
-  } as any);
+  vi.spyOn(usageApi, 'analyticsUsage').mockResolvedValue(EMPTY_USAGE);
   vi.spyOn(api, 'analyticsTracking').mockResolvedValue({
     trackingStartedAt: '2026-08-13T00:00:00.000Z',
   } as any);
@@ -65,12 +64,7 @@ function mockFetch(overrides: { summary?: Record<string, unknown>; providers?: s
         : []);
     }
     if (path === '/api/analytics/top') return json([]);
-    if (path === '/api/analytics/records') {
-      return json({
-        totalTokens: 500, totalTurns: 2, busiestDay: null, busiestDayTokens: 0,
-        topModel: null, activeDays: 1, longestTurnSeconds: 9,
-      });
-    }
+    if (path === '/api/analytics/usage') return json(EMPTY_USAGE);
     if (path === '/api/analytics/tracking') {
       return json({ trackingStartedAt: '2026-08-13T00:00:00.000Z' });
     }
@@ -83,6 +77,7 @@ describe('AnalyticsView', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAnalyticsFeed.setState({ rev: 0 });
+    resetUsageChartChoice();
     // These tests read the Usage view through the shell. A first visit opens Overview, so the
     // reader's stored choice is Usage here.
     localStorage.setItem('dispatch:analytics-view', 'usage');
@@ -104,47 +99,43 @@ describe('AnalyticsView', () => {
   });
 
   /*
-   * The "equivalent API value" tile (spec section 4): tokens are the headline,
-   * the dollar figure is secondary and NOTIONAL — and when tokens exist that
-   * carry no price and no provider-reported cost, the figure must say it is
-   * partial rather than silently understate.
+   * The "partial" mark (redesign spec, section 6): a figure that is made from usage says so when
+   * some usage is missing, partial, or has no known list price. It was on the EQUIV API VALUE
+   * tile; that tile is gone, and the mark is on COST, which the same rule makes partial.
    */
-  it('shows the equivalent API value with a partial badge when some tokens are unvalued', async () => {
-    stub({ ...EMPTY, turns: 3, totalTokens: 900, apiValueUsd: 12.3456, valueIsPartial: true } as any);
+  it('marks COST as partial when some tokens are unvalued', async () => {
+    stub({ ...EMPTY, turns: 3, totalTokens: 900, costUsd: 12.3456, apiValueUsd: 12.3456, valueIsPartial: true } as any);
     render(<AnalyticsView />);
-    await waitFor(() => expect(screen.getByText('EQUIV API VALUE')).toBeTruthy());
-    const tile = screen.getByText('EQUIV API VALUE').parentElement!;
+    await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
+    const tile = screen.getByText('COST').parentElement!;
     expect(tile.textContent).toContain('$12.35');
     expect(tile.textContent).toContain('partial');
+    expect(within(tile).getByText('partial').getAttribute('title')).toMatch(/missing, partial, or has no known list price/);
   });
 
-  it('shows the value unbadged when every token in the range is valued', async () => {
-    stub({ ...EMPTY, turns: 3, totalTokens: 900, apiValueUsd: 0.0024, valueIsPartial: false } as any);
+  it('shows COST unmarked when every token in the range is valued, and a small cost is not shown as zero', async () => {
+    stub({ ...EMPTY, turns: 3, totalTokens: 900, costUsd: 0.0024, apiValueUsd: 0.0024, valueIsPartial: false } as any);
     render(<AnalyticsView />);
-    await waitFor(() => expect(screen.getByText('EQUIV API VALUE')).toBeTruthy());
-    const tile = screen.getByText('EQUIV API VALUE').parentElement!;
+    await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
+    const tile = screen.getByText('COST').parentElement!;
     expect(tile.textContent).toContain('$0.0024');
     expect(tile.textContent).not.toContain('partial');
   });
 
   /*
-   * COST is the first dollar tile: the dollars the harnesses reported, plus a list-price
+   * COST is the one dollar tile: the dollars the harnesses reported, plus a list-price
    * estimate for usage that has no reported dollars. The estimated part is marked.
    */
-  it('shows COST as the first dollar tile, and marks the estimated part', async () => {
+  it('shows COST, and marks the estimated part', async () => {
     stub({ ...EMPTY, turns: 3, totalTokens: 900, apiValueUsd: 40, costUsd: 27.01, costEstimatedUsd: 20, reportedCostUsd: 7.01 } as any);
     render(<AnalyticsView />);
     await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
     const tile = screen.getByText('COST').parentElement!;
     expect(tile.textContent).toContain('$27.01');
-    const mark = within(tile).getByText('est.');
-    expect(mark.getAttribute('title')).toMatch(/includes \$20\.00 estimated/i);
-    expect(tile.getAttribute('title')).toMatch(/includes \$20\.00 estimated/i);
-    // The order of the two dollar tiles.
-    const cost = screen.getByText('COST');
-    const value = screen.getByText('EQUIV API VALUE');
-    expect(cost.compareDocumentPosition(value) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(value.parentElement!.textContent).toContain('$40.00');
+    expect(within(tile).getByText('includes $20.00 estimated')).toBeTruthy();
+    expect(tile.getAttribute('title')).toMatch(/includes \$20\.00 estimated \(\$7\.01 reported\)/i);
+    // The notional list-price figure has no tile of its own.
+    expect(screen.queryByText('EQUIV API VALUE')).toBeNull();
   });
 
   it('shows COST with no estimate mark when the harnesses reported every dollar', async () => {
@@ -153,7 +144,7 @@ describe('AnalyticsView', () => {
     await waitFor(() => expect(screen.getByText('COST')).toBeTruthy());
     const tile = screen.getByText('COST').parentElement!;
     expect(tile.textContent).toContain('$7.01');
-    expect(within(tile).queryByText('est.')).toBeNull();
+    expect(tile.textContent).not.toMatch(/estimated/);
     expect(tile.getAttribute('title')).not.toMatch(/estimated \(/i);
   });
 
@@ -170,33 +161,10 @@ describe('AnalyticsView', () => {
   it('reports turns that never reported usage, rather than counting them as zero', async () => {
     stub({ ...EMPTY, turns: 10, unreportedTurns: 4, totalTokens: 900 } as any);
     render(<AnalyticsView />);
-    await waitFor(() => expect(screen.getByText(/4 turns reported no usage/i)).toBeTruthy());
-  });
-
-  // A day with no turns must look different from a quiet day, so the heatmap
-  // paints it in the surface colour and gives it no title.
-  it('paints an activity calendar where a day with no turns carries no title', async () => {
-    vi.spyOn(api, 'analyticsSummary').mockResolvedValue({ ...EMPTY, turns: 6, totalTokens: 5000 } as any);
-    vi.spyOn(api, 'analyticsTop').mockResolvedValue([] as any);
-    vi.spyOn(api, 'analyticsRecords').mockResolvedValue({
-      totalTokens: 5000, totalTurns: 6, busiestDay: localDay(), busiestDayTokens: 5000,
-      topModel: 'claude-opus-5', activeDays: 1, longestTurnSeconds: 42,
-    } as any);
-    vi.spyOn(api, 'analyticsTracking').mockResolvedValue({
-      trackingStartedAt: '2026-08-13T00:00:00.000Z',
-    } as any);
-    vi.spyOn(api, 'analyticsSeries').mockImplementation(async (o: any) => (
-      o.metric === 'tokens' && o.groupBy === 'none'
-        ? [{ day: localDay(), key: '', value: 5000 }] as any
-        : [] as any
-    ));
-
-    const { container } = render(<AnalyticsView />);
-    await waitFor(() => expect(container.querySelector('[data-day]')).toBeTruthy());
-    const busy = container.querySelector(`[data-day="${localDay()}"]`)!;
-    const quiet = container.querySelector(`[data-day="${localDay(3)}"]`)!;
-    expect(busy.getAttribute('title')).toMatch(/tokens/i);
-    expect(quiet.getAttribute('title')).toBe('');
+    // The coverage strip states their share, and its list states their number.
+    await waitFor(() => expect(screen.getByTestId('usage-coverage-text').textContent).toBe('60% of turns measured · 0% partial · 40% no usage reported'));
+    fireEvent.click(screen.getByRole('button', { name: 'See what is missing' }));
+    expect(screen.getByText(/4 turns reported no usage/i).textContent).toMatch(/They are not turns that used nothing\.$/);
   });
 
   // jsdom has no layout, so Recharts measures 0x0 and draws no marks. The value
@@ -214,10 +182,7 @@ describe('AnalyticsView', () => {
   it('offers a provider filter built from the providers present in the data', async () => {
     vi.spyOn(api, 'analyticsSummary').mockResolvedValue({ ...EMPTY, turns: 3, totalTokens: 700 } as any);
     vi.spyOn(api, 'analyticsTop').mockResolvedValue([] as any);
-    vi.spyOn(api, 'analyticsRecords').mockResolvedValue({
-      totalTokens: 700, totalTurns: 3, busiestDay: null, busiestDayTokens: 0,
-      topModel: null, activeDays: 1, longestTurnSeconds: 0,
-    } as any);
+    vi.spyOn(usageApi, 'analyticsUsage').mockResolvedValue(EMPTY_USAGE);
     vi.spyOn(api, 'analyticsTracking').mockResolvedValue({
       trackingStartedAt: '2026-08-13T00:00:00.000Z',
     } as any);
@@ -255,10 +220,15 @@ describe('AnalyticsView', () => {
       expect(after.some((u) => u.startsWith('/api/analytics/summary') && u.includes('provider=codex'))).toBe(true);
       expect(after.some((u) => u.startsWith('/api/analytics/series') && u.includes('provider=codex'))).toBe(true);
       expect(after.some((u) => u.startsWith('/api/analytics/top') && u.includes('provider=codex'))).toBe(true);
+      expect(after.some((u) => u.startsWith('/api/analytics/usage') && u.includes('provider=codex'))).toBe(true);
+      // The summary of the compare period has the filter also.
+      expect(after.some((u) => u.startsWith('/api/analytics/summary') && u.includes('to=') && u.includes('provider=codex'))).toBe(true);
     });
     // The option list stays unfiltered, or picking one provider would strand the
     // reader with no way back to another.
-    const optionRequests = calls.slice(before).filter((u) => u.includes('groupBy=provider'));
+    // The option list is the shell's request (tokens by provider). The main chart of the Usage view
+    // also groups by provider, and that request has the filter, as each request of the view has.
+    const optionRequests = calls.slice(before).filter((u) => u.includes('metric=tokens') && u.includes('groupBy=provider'));
     expect(optionRequests.length).toBeGreaterThan(0);
     expect(optionRequests.every((u) => !u.includes('provider=codex'))).toBe(true);
   });
@@ -269,8 +239,10 @@ describe('AnalyticsView', () => {
     mockFetch({ summary: { turns: 4, threads: 1, totalTokens: 0, outputTokens: 0, unreportedTurns: 4 }, providers: ['grok'] });
     render(<AnalyticsView />);
 
-    await waitFor(() => expect(screen.getByText(/4 turns reported no usage/i)).toBeTruthy());
-    const tile = screen.getByText('TOTAL TOKENS').parentElement!;
+    await waitFor(() => expect(screen.getByTestId('usage-coverage-text').textContent).toBe('0% of turns measured · 0% partial · 100% no usage reported'));
+    fireEvent.click(screen.getByRole('button', { name: 'See what is missing' }));
+    expect(screen.getByText(/4 turns reported no usage/i)).toBeTruthy();
+    const tile = screen.getByText('OUTPUT TOKENS').parentElement!;
     expect(tile.textContent).toContain('—');
     expect(tile.textContent).not.toContain('0');
   });
@@ -292,28 +264,17 @@ describe('AnalyticsView', () => {
     await waitFor(() => {
       const after = calls.slice(before);
       expect(after.some((u) => u.startsWith('/api/analytics/summary') && u.includes('provider=codex'))).toBe(true);
-      expect(after.some((u) => u.startsWith('/api/analytics/records'))).toBe(true);
+      expect(after.some((u) => u.startsWith('/api/analytics/usage') && u.includes('provider=codex'))).toBe(true);
+      expect(after.some((u) => u.startsWith('/api/analytics/series') && u.includes('metric=turns') && u.includes('from=') && u.includes('provider=codex'))).toBe(true);
     });
     expect(providerPill()).toContain('Providercodex');
     // The colour-domain queries read the whole table. They are deliberately left
     // out of the live refresh: re-pulling them on every closed turn would cost
     // more than it buys, and a domain that never shrinks is the property at stake.
     expect(calls.slice(before).some((u) => u.includes('groupBy=model') && !u.includes('from='))).toBe(false);
-  });
-
-  // /api/analytics/records takes no range, so a quiet 30 days must not hide a
-  // reader's all-time facts behind an empty state that is only true of the window.
-  it('keeps the all-time records visible when the filtered range is empty', async () => {
-    stub();
-    vi.spyOn(api, 'analyticsRecords').mockResolvedValue({
-      totalTokens: 4_000_000, totalTurns: 900, busiestDay: '2026-07-02', busiestDayTokens: 300_000,
-      topModel: 'claude-opus-5', activeDays: 40, longestTurnSeconds: 300,
-    } as any);
-
-    render(<AnalyticsView />);
-    await waitFor(() => expect(screen.getByText(/No turns recorded yet/i)).toBeTruthy());
-    expect(screen.getByText(/PERSONAL RECORDS/i)).toBeTruthy();
-    expect(screen.getByText('900 turns')).toBeTruthy();
+    expect(calls.slice(before).some((u) => u.startsWith('/api/analytics/series') && !u.includes('from='))).toBe(false);
+    // The all-time records are on the Overview: the Usage view does not ask for them.
+    expect(calls.some((u) => u.startsWith('/api/analytics/records'))).toBe(false);
   });
 
   /*
@@ -376,11 +337,14 @@ describe('AnalyticsView', () => {
     });
   });
 
-  it('charts turn duration as its own chart, in seconds, and names it a median', async () => {
-    stub({ ...EMPTY, turns: 3, totalTokens: 400 }, [{ day: localDay(), key: '', value: 42 }]);
+  // The length of a turn is a median: a turn left open for days does not move it. The chart of the
+  // median for each day is gone; the block TURN LENGTH has the median of the range.
+  it('shows the turn length as a block of its own, and names it a median', async () => {
+    stub({ ...EMPTY, turns: 3, totalTokens: 400 });
+    vi.spyOn(usageApi, 'analyticsUsage').mockResolvedValue(usageView({ turnLength: { turns: 3, medianSeconds: 42, buckets: [3, 0, 0, 0, 0] } }));
     render(<AnalyticsView />);
-    await waitFor(() => expect(screen.getByText(/MEDIAN TURN DURATION · SECONDS/i)).toBeTruthy());
-    expect(screen.getByText(/median per day/i)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('TURN LENGTH')).toBeTruthy());
+    expect(screen.getByText('median 42s')).toBeTruthy();
     expect(screen.queryByText(/AVG TURN DURATION/i)).toBeNull();
     expect(screen.queryByText(/mean per day/i)).toBeNull();
   });
@@ -390,6 +354,7 @@ describe('AnalyticsView · the view switch', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAnalyticsFeed.setState({ rev: 0 });
+    resetUsageChartChoice();
     localStorage.removeItem('dispatch:analytics-view');
   });
   afterEach(() => { vi.unstubAllGlobals(); window.innerWidth = 1024; });
@@ -405,7 +370,7 @@ describe('AnalyticsView · the view switch', () => {
     localStorage.setItem('dispatch:analytics-view', 'usage');
     stub({ ...EMPTY, turns: 3, totalTokens: 10 });
     render(<AnalyticsView />);
-    await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('OUTPUT TOKENS')).toBeTruthy());
     expect(screen.getByRole('button', { name: 'Houston' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Control Plane' })).toBeNull();
     useSettings.setState({ coordinatorName: before });
@@ -428,7 +393,7 @@ describe('AnalyticsView · the view switch', () => {
     expect(pressed('Overview')).toBe('true');
     expect(pressed('Usage')).toBe('false');
     expect(pressed('Control Plane')).toBe('false');
-    expect(screen.queryByText('TOTAL TOKENS')).toBeNull();
+    expect(screen.queryByText('OUTPUT TOKENS')).toBeNull();
     // The default range of the page reaches the daemon.
     expect(overview).toHaveBeenCalledWith({ from: expect.any(String) });
     // A first visit stores nothing: only a choice is stored.
@@ -440,7 +405,7 @@ describe('AnalyticsView · the view switch', () => {
     stub({ ...EMPTY, turns: 3, totalTokens: 10 });
     const overview = stubOverview();
     render(<AnalyticsView />);
-    await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('OUTPUT TOKENS')).toBeTruthy());
     expect(pressed('Usage')).toBe('true');
     expect(pressed('Overview')).toBe('false');
     expect(screen.queryByTestId('overview-headline')).toBeNull();
@@ -454,7 +419,7 @@ describe('AnalyticsView · the view switch', () => {
     render(<AnalyticsView />);
     await screen.findByTestId('overview-headline');
     fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
-    await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('OUTPUT TOKENS')).toBeTruthy());
     expect(localStorage.getItem('dispatch:analytics-view')).toBe('usage');
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
     await screen.findByTestId('overview-headline');
@@ -474,8 +439,10 @@ describe('AnalyticsView · the view switch', () => {
     const sevenDays = (overview.mock.lastCall![0] as { from: string }).from;
 
     fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
-    await waitFor(() => expect(screen.getByText('TOTAL TOKENS')).toBeTruthy());
-    expect(summary).toHaveBeenLastCalledWith({ from: sevenDays, provider: 'codex' });
+    await waitFor(() => expect(screen.getByText('OUTPUT TOKENS')).toBeTruthy());
+    // The Usage view asks for the summary of the range, and for the summary of the compare period after it.
+    expect(summary).toHaveBeenCalledWith({ from: sevenDays, provider: 'codex' });
+    expect(summary).toHaveBeenLastCalledWith({ from: expect.any(String), to: sevenDays, provider: 'codex' });
     expect(providerPill()).toContain('Providercodex');
     expect(selectedText('Range')).toBe('Last 7 days');
 
@@ -505,7 +472,7 @@ describe('AnalyticsView · the view switch', () => {
     expect(providerPill()).toContain('Providercodex');
     expect(selectedText('Range')).toBe('Last 7 days');
     expect(localStorage.getItem('dispatch:analytics-view')).toBe('control-plane');
-    expect(screen.queryByText('TOTAL TOKENS')).toBeNull();
+    expect(screen.queryByText('OUTPUT TOKENS')).toBeNull();
   });
 
   it('reopens the view the reader chose last', async () => {

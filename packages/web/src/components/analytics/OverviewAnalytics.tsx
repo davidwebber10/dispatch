@@ -5,7 +5,8 @@ import { useAnalyticsFeed } from '../../stores/analytics';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar } from '../../lib/fontSize';
 import {
-  Block, CalendarGrid, HEAT, HEAT_EMPTY, Kpi, dayRange, fmtMoney, fmtSeconds, heatStep, localDayString, muted, panel,
+  Block, CalendarGrid, HEAT, HEAT_EMPTY, Kpi, Mark, RecordRow, change, count, dayRange, fmtMoney, fmtSeconds, heatStep, localDayString,
+  muted, panel, percent, plural, workShort,
   type CalendarCell,
 } from './parts';
 import type {
@@ -21,18 +22,6 @@ import type {
 
 /* ------------------------------------------------------------- formatting */
 
-const count = (n: number): string => n.toLocaleString();
-/** "1 turn", "2,534 turns". */
-const plural = (n: number, word: string): string => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
-const percent = (share: number): string => `${Math.round(share * 100)}%`;
-
-/** Agent work for a tile or a row: "175 h", "4.5 h", "45 min". */
-function workShort(seconds: number): string {
-  const hours = seconds / 3600;
-  if (hours >= 10) return `${count(Math.round(hours))} h`;
-  if (hours >= 1) return `${Number(hours.toFixed(1))} h`;
-  return `${Math.round(seconds / 60)} min`;
-}
 /** Agent work in a sentence: "175 hours", "4.5 hours", "45 minutes". */
 function workWords(seconds: number): string {
   const hours = seconds / 3600;
@@ -62,29 +51,6 @@ function dayWords(day: string): string {
 }
 const shortDate = (iso: string): string => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 const dateAndTime = (iso: string): string => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-
-/* ----------------------------------------------------------- change marks */
-
-/**
- * The colour of a change. More agent work, threads, tool calls or turns is good news: the accent.
- * More questions for the owner is not: the warning colour. A decrease of work is a plain fact,
- * not a failure, so it never takes the error colour.
- */
-function markColor(up: boolean, moreIsGood: boolean): string {
-  if (up) return moreIsGood ? 'var(--color-accent)' : 'var(--color-status-yellow)';
-  return moreIsGood ? 'var(--color-text-tertiary)' : 'var(--color-accent)';
-}
-/** A text mark with a direction. It is text, so it also reads without the colour. */
-function Mark({ up, moreIsGood }: { up: boolean; moreIsGood: boolean }) {
-  return <span style={{ color: markColor(up, moreIsGood) }}>{up ? '▲' : '▼'}</span>;
-}
-
-/** The change of a value against the period before: null when the two cannot be compared. */
-function change(value: number, previous: number): { up: boolean; percent: number } | 'new' | 'same' {
-  if (previous === 0) return value > 0 ? 'new' : 'same';
-  const percent = Math.round((Math.abs(value - previous) / previous) * 100);
-  return percent === 0 ? 'same' : { up: value > previous, percent };
-}
 
 /* --------------------------------------------------------------- insights */
 
@@ -225,15 +191,6 @@ function VersusRow({ row }: { row: OverviewVersusRow }) {
 }
 
 /* ---------------------------------------------------------------- records */
-
-function RecordRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div data-record style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
-      <span style={muted}>{label}</span>
-      <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right' }}>{value}</span>
-    </div>
-  );
-}
 
 function Records({ records }: { records: Payload['records'] }) {
   const none = '—';
