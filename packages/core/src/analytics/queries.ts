@@ -120,18 +120,30 @@ export function series(
   const day = `date(started_at, 'localtime')`;
 
   if (r.metric === 'duration') {
-    // Mean seconds per bucket, over turns that actually have a duration. An
-    // interrupted row has ended_at == started_at and is excluded, so a restart
-    // cannot drag the average down.
+    // MEDIAN seconds per bucket, over turns that actually have a duration. Real data has
+    // turns left open for days, and one of them moved a daily mean by hours; the median
+    // shows the typical turn. An interrupted row has ended_at == started_at and is excluded.
+    // SQLite has no median aggregate, so the rows are reduced here.
     const durationSource = r.groupBy === 'model' ? `(SELECT DISTINCT t.*, COALESCE(m.model,t.model) AS usage_model FROM usage_turns t LEFT JOIN usage_measurements m ON m.turn_id=t.id)` : 'usage_turns';
     const durationKey = r.groupBy === 'model' ? 'usage_model' : key;
-    return db.prepare(`
+    const rows = db.prepare(`
       SELECT ${day} AS day, ${durationKey} AS key,
-             CAST(ROUND(AVG(CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END)) AS INTEGER) AS value
+             CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END AS seconds
       FROM ${durationSource}
       WHERE ${w.sql} AND ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
-      GROUP BY day, key ORDER BY day
-    `).all(...w.params) as SeriesPoint[];
+      ORDER BY day, key, seconds
+    `).all(...w.params) as { day: string; key: string; seconds: number }[];
+    const out: SeriesPoint[] = [];
+    for (let i = 0; i < rows.length;) {
+      let j = i;
+      while (j < rows.length && rows[j].day === rows[i].day && rows[j].key === rows[i].key) j++;
+      const n = j - i; // the rows of one bucket, in rising order
+      const mid = i + (n >> 1);
+      const median = n % 2 ? rows[mid].seconds : (rows[mid - 1].seconds + rows[mid].seconds) / 2;
+      out.push({ day: rows[i].day, key: rows[i].key, value: Math.round(median) });
+      i = j;
+    }
+    return out;
   }
 
   if (r.metric === 'turns' && r.groupBy !== 'model') return db.prepare(`
@@ -198,9 +210,13 @@ export function records(db: Database.Database): Records {
     FROM usage_turns WHERE ended_at IS NOT NULL
   `).get() as { n: number }).n;
 
+  // A record is a turn that did work and came to an end by itself. A turn that reported no
+  // usage, or that an exit, an error or a restart closed, can be a thread left open for days
+  // (real data: 109.5 hours, 0 output tokens, outcome `exit`).
   const longest = (db.prepare(`
     SELECT COALESCE(MAX(CASE WHEN telemetry_version=1 THEN duration_ms/1000.0 ELSE (julianday(ended_at) - julianday(started_at))*86400.0 END), 0) AS s
     FROM usage_turns WHERE ended_at > started_at AND (telemetry_version=0 OR duration_ms IS NOT NULL)
+      AND messages > 0 AND outcome IN ('idle', 'needs_help', 'scheduled')
   `).get() as { s: number }).s;
 
   return {

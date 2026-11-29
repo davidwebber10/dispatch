@@ -289,10 +289,13 @@ describe('AnalyticsView', () => {
     expect(screen.queryByRole('button', { name: /Remove imported history/i })).toBeNull();
   });
 
-  it('charts turn duration as its own chart, in seconds', async () => {
+  it('charts turn duration as its own chart, in seconds, and names it a median', async () => {
     stub({ ...EMPTY, turns: 3, totalTokens: 400 }, [{ day: localDay(), key: '', value: 42 }]);
     render(<AnalyticsView />);
-    await waitFor(() => expect(screen.getByText(/AVG TURN DURATION · SECONDS/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/MEDIAN TURN DURATION · SECONDS/i)).toBeTruthy());
+    expect(screen.getByText(/median per day/i)).toBeTruthy();
+    expect(screen.queryByText(/AVG TURN DURATION/i)).toBeNull();
+    expect(screen.queryByText(/mean per day/i)).toBeNull();
   });
 });
 

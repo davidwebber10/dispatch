@@ -416,20 +416,21 @@ export function UsageAnalytics({ from, projectId, provider, filtered }: {
           {/*
             * 6. Turn duration. Seconds share no scale with tokens or with turn
             * counts, so this is a chart of its own and never a second axis on one
-            * of the charts above. The query layer already drops zero-length rows,
-            * so a restart-interrupted turn cannot pull the mean toward zero.
+            * of the charts above. The value is the MEDIAN of the day: a turn left
+            * open for days does not move it. The query layer also drops zero-length
+            * rows (a restart-interrupted turn).
             */}
           <div style={{ marginTop: 12 }}>
-            <Block title="AVG TURN DURATION · SECONDS" note="mean per day, interrupted turns excluded">
+            <Block title="MEDIAN TURN DURATION · SECONDS" note="median per day, interrupted turns excluded">
               {durationChart.rows.length === 0 ? <NoData height={chartH} message="No durations recorded in this range." /> : (
                 <ResponsiveContainer width="100%" height={chartH} minHeight={chartH}>
                   <BarChart data={durationChart.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                     <CartesianGrid stroke={theme.grid} vertical={false} />
                     <XAxis dataKey="day" tickFormatter={fmtDay} tick={axisTick} tickLine={false} axisLine={{ stroke: theme.grid }} />
                     <YAxis tickFormatter={(v: number) => fmtSeconds(v)} tick={axisTick} tickLine={false} axisLine={false} width={Math.round(48 * textScale)} />
-                    {chartTooltip(theme, (v) => [fmtSeconds(Number(v)), 'avg turn'])}
+                    {chartTooltip(theme, (v) => [fmtSeconds(Number(v)), 'median turn'])}
                     {/* One series, so the title names it and no legend is needed. */}
-                    <Bar dataKey="seconds" name="avg turn duration" fill={SERIES[0]} radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="seconds" name="median turn duration" fill={SERIES[0]} radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
               )}

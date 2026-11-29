@@ -240,6 +240,55 @@ describe('analytics queries', () => {
     expect(s.valueIsPartial).toBe(true);
   });
 
+  /*
+   * Real data has turns left open for days: one of 109.5 hours with 0 output tokens and
+   * outcome `exit`. That is a thread nobody closed, not a long turn, and it must not be
+   * the "Longest turn" record.
+   */
+  it('the longest turn record ignores a 109-hour exit turn with no usage', () => {
+    turn(d, { id: 'stuck', startedAt: '2026-08-01T00:00:00.000Z', endedAt: '2026-08-05T13:30:00.000Z', outcome: 'exit', messages: 0 });
+    expect(records(d).longestTurnSeconds).toBe(60);
+  });
+
+  it('the longest turn record counts only turns that reported usage and ended idle, needs_help or scheduled', () => {
+    turn(d, { id: 'err', startedAt: '2026-08-02T00:00:00.000Z', endedAt: '2026-08-02T05:00:00.000Z', outcome: 'error', output: 5 });
+    turn(d, { id: 'int', startedAt: '2026-08-03T00:00:00.000Z', endedAt: '2026-08-03T05:00:00.000Z', outcome: 'interrupted', output: 5 });
+    turn(d, { id: 'silent-idle', startedAt: '2026-08-04T00:00:00.000Z', endedAt: '2026-08-04T05:00:00.000Z', outcome: 'idle', messages: 0 });
+    expect(records(d).longestTurnSeconds).toBe(60);
+    turn(d, { id: 'ask', startedAt: '2026-08-06T00:00:00.000Z', endedAt: '2026-08-06T00:02:00.000Z', outcome: 'needs_help', output: 5 });
+    expect(records(d).longestTurnSeconds).toBe(120);
+    turn(d, { id: 'wake', startedAt: '2026-08-07T00:00:00.000Z', endedAt: '2026-08-07T00:03:00.000Z', outcome: 'scheduled', output: 5 });
+    expect(records(d).longestTurnSeconds).toBe(180);
+    // A ledger turn (telemetry_version 1) uses its stored duration.
+    usageDb.openTurn(d, { id: 'v1', terminalId: 'term1', projectId: 'proj1', provider: 'claude-code', model: '', role: '', startedAt: '2026-08-08T00:00:00.000Z', transport: 'structured' });
+    usageDb.closeTurn(d, 'v1', '2026-08-08T00:10:00.000Z', 'idle');
+    expect(records(d).longestTurnSeconds).toBe(180); // no usage fact: not a record
+    d.prepare("UPDATE usage_turns SET messages=1 WHERE id='v1'").run();
+    expect(records(d).longestTurnSeconds).toBe(600);
+  });
+
+  it('the duration series is the median of a bucket, not the mean', () => {
+    const day = '2026-08-20';
+    turn(d, { id: 'd1', startedAt: `${day}T01:00:00.000Z`, endedAt: `${day}T01:00:10.000Z` });
+    turn(d, { id: 'd2', startedAt: `${day}T02:00:00.000Z`, endedAt: `${day}T02:00:20.000Z` });
+    turn(d, { id: 'd3', startedAt: `${day}T03:00:00.000Z`, endedAt: `${day}T05:30:00.000Z` }); // 9000 s
+    const point = () => series(d, { metric: 'duration', groupBy: 'none' }).find((p) => p.day === day);
+    expect(point()).toEqual({ day, key: '', value: 20 });
+    // An even count: the mean of the two middle values.
+    turn(d, { id: 'd4', startedAt: `${day}T06:00:00.000Z`, endedAt: `${day}T06:00:40.000Z` });
+    expect(point()!.value).toBe(30);
+  });
+
+  it('the duration series keeps one median per key and stays in day order', () => {
+    turn(d, { id: 'e1', startedAt: '2026-08-10T12:00:00.000Z', endedAt: '2026-08-10T12:05:00.000Z', outcome: 'needs_help' });
+    const pts = series(d, { metric: 'duration', groupBy: 'outcome' });
+    expect(pts).toEqual([
+      { day: '2026-08-10', key: 'idle', value: 20 },        // 30 s and 10 s
+      { day: '2026-08-10', key: 'needs_help', value: 300 },
+      { day: '2026-08-12', key: 'idle', value: 60 },
+    ]);
+  });
+
   it('reports all-time records', () => {
     const r = records(d);
     expect(r.totalTokens).toBe(168);
