@@ -85,7 +85,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
 
   const rows: React.ReactNode[] = [];
   // Whether the previously RENDERED row was part of the human's turn (bubble or attached
-  // image). Consecutive user rows group: one YOU label on the first, no separators between.
+  // image). Consecutive user rows group: no separators between.
   // Strict adjacency (David's final rule): grouped when NOTHING rendered between them,
   // split when ANYTHING did — including a tool strip.
   let lastRowWasUser = false;
@@ -163,7 +163,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
       // Turn separator: a hairline between the previous assistant block and this user turn,
       // so long threads read as clearly delimited exchanges (redesign). Not before the
       // first row, and not between CONSECUTIVE user rows — back-to-back sends read as one
-      // turn: one YOU label on the first, the rest grouped tight beneath it.
+      // turn: the rest grouped tight beneath the first.
       if (rows.length > 0 && !lastRowWasUser) {
         rows.push(<div key={`sep-${id}`} aria-hidden style={{ height: 1, background: 'var(--color-hover)', flexShrink: 0 }} />);
       }
@@ -191,7 +191,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
           ))}
         </MessageScroller.Item>,
       );
-      // Part of the human's turn: a following caption/text send groups under the same YOU.
+      // Part of the human's turn: a following caption/text send groups with it.
       lastRowWasUser = true;
       continue;
     }

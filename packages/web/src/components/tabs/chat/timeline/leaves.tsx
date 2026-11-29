@@ -231,18 +231,16 @@ export const UserBubble = memo(function UserBubble({ text, source, grouped = fal
   const ask = askLook();
   return (
     <div style={{ alignSelf: 'flex-end', maxWidth: '82%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, padding: grouped ? '0 0 4px' : '8px 0 4px' }}>
-      {/* Turn meta (redesign): a small mono label above the bubble instead of an anonymous
-          blob — YOU for the human, the relay attribution for a coordinator-sent turn. A
-          `grouped` bubble (back-to-back sends with no agent response between) omits the
-          label: one YOU covers the whole run. No timestamp yet: ConvItems carry no
-          wall-clock time, and a fabricated one would lie on every replayed/paged item. */}
-      {grouped ? null : viaCoordinator ? (
+      {/* Turn meta: the relay attribution above a coordinator-sent turn. The owner's own bubble
+          has no label (owner 2026-11-29: no "YOU" above their own messages); its accent colour
+          and right alignment already say whose it is. A `grouped` bubble (back-to-back sends with
+          no agent response between) omits the label: one covers the whole run. No timestamp yet:
+          ConvItems carry no wall-clock time, and a fabricated one would lie on every replayed item. */}
+      {grouped || !viaCoordinator ? null : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '1.3px', color: 'var(--color-accent)' }}>
           <ArrowBendDownRight size={11} weight="bold" />
           VIA {(relayName ?? dispatchName).toUpperCase()}
         </div>
-      ) : (
-        <span style={{ font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '1.3px', color: 'var(--color-accent)' }}>YOU</span>
       )}
       <div
         data-testid="user-bubble"

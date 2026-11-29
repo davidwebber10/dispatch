@@ -66,9 +66,10 @@ describe('message attribution', () => {
     expect(el.closest('[style*="align-self: flex-end"]')).toBeNull();
   });
 
-  it('user text is the human\'s bubble (YOU) and assistant text is the coordinator\'s prose, with no speaker label', () => {
+  it('user text is the human\'s bubble (no label) and assistant text is the coordinator\'s prose, with no speaker label', () => {
     show([{ kind: 'user', text: 'do the thing' }, { kind: 'assistant', text: 'on it' }]);
-    expect(screen.getByText('YOU')).toBeInTheDocument();
+    expect(screen.getByTestId('user-bubble').textContent).toBe('do the thing');
+    expect(screen.queryByText('YOU')).not.toBeInTheDocument();
     expect(screen.getByText('do the thing')).toBeInTheDocument();
     expect(screen.getByText('on it')).toBeInTheDocument();
     expect(screen.queryByText('Control Plane')).not.toBeInTheDocument();
