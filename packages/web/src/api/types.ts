@@ -427,13 +427,32 @@ export interface IntegrationsExport { version: 1; integrations: Omit<Integration
 
 // Analytics (usage, throughput, personal stats) — mirrors core packages/core/src/analytics/queries.ts
 // and packages/core/src/routes/analytics.ts.
-export interface AnalyticsRange { from?: string; to?: string; projectId?: string; provider?: string }
-export type AnalyticsMetric = 'tokens' | 'outputTokens' | 'turns' | 'duration';
-export type AnalyticsGroupBy = 'model' | 'provider' | 'project' | 'outcome' | 'none';
-export type AnalyticsDimension = 'project' | 'thread' | 'model';
+/**
+ * What made a turn. `thread`: a turn of a thread. `scheduled`: a run of a schedule. `chat`: Chat's own
+ * turn or memory summary. `voice`: a voice session. `assist`: a plugin model call.
+ */
+export type AnalyticsSurface = 'thread' | 'scheduled' | 'chat' | 'voice' | 'assist';
+/**
+ * `surface`: which turns summary, series and top read. Absent: the turns of threads only (`thread`
+ * and `scheduled`). `'all'`: every surface. A surface name: that surface only. The daemon refuses
+ * any other value with 400.
+ */
+export interface AnalyticsRange { from?: string; to?: string; projectId?: string; provider?: string; surface?: AnalyticsSurface | 'all' }
+/**
+ * `cost`: the blended dollars (the rule of `AnalyticsSummary.costUsd`). `workSeconds`: the sum of the
+ * turn durations, each one capped at 6 hours. `toolCalls`: the number of tool calls.
+ */
+export type AnalyticsMetric = 'tokens' | 'outputTokens' | 'turns' | 'duration' | 'cost' | 'workSeconds' | 'toolCalls';
+export type AnalyticsGroupBy = 'model' | 'provider' | 'project' | 'outcome' | 'surface' | 'none';
+/** `tool`: the number of tool calls by tool name. `surface`: the tokens by surface. */
+export type AnalyticsDimension = 'project' | 'thread' | 'model' | 'tool' | 'surface';
+/** The figures of one surface in a range. `costUsd` is the blended dollars. */
+export interface AnalyticsSurfaceTotals { turns: number; tokens: number; costUsd: number }
 
 export interface AnalyticsSummary {
+  /** Closed turns of the surfaces of the request: thread turns when it names no surface. */
   turns: number;
+  /** Threads only: a Chat, voice or assist row has no thread. */
   threads: number;
   inputTokens: number;
   outputTokens: number;
@@ -464,6 +483,16 @@ export interface AnalyticsSummary {
   pricingVersion?: string;
   /** True when usage or list-price coverage is incomplete. */
   valueIsPartial: boolean;
+  /** Compactions of the context of a thread. Absent from an older daemon. */
+  compactions?: number;
+  /** Turns that ran in fast mode; a turn whose speed is not known is not counted. Absent from an older daemon. */
+  fastTurns?: number;
+  /**
+   * The view across the surfaces: each surface that has a turn in the range, whatever `surface` the
+   * request names. With no surface, the `thread` and `scheduled` parts add up to `turns`, `totalTokens`
+   * and `costUsd`; with `'all'`, all the parts do. Absent from an older daemon.
+   */
+  bySurface?: Partial<Record<AnalyticsSurface, AnalyticsSurfaceTotals>>;
 }
 
 export interface AnalyticsPoint { day: string; key: string; value: number }

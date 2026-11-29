@@ -236,6 +236,45 @@ describe('a voice session', () => {
     await svc.end(r.id); // a late beacon: fine
     expect(controls[0].closed).toBe(1);
   });
+  // Analytics tracking (2026-11-28): an ended session is one closed voice turn in the usage ledger.
+  const ledger = () => db.prepare("SELECT * FROM usage_turns WHERE surface = 'voice' ORDER BY started_at, rowid").all() as any[];
+  it('an ended session is one voice turn in the ledger: the model, the seconds, the summed tokens and the dollars as reported cost', async () => {
+    const svc = picked();
+    const r = await svc.start({ sdp: OFFER, project: 's1' });
+    controls[0].usage = { ...emptyUsage(), textIn: 1000, cachedTextIn: 300, audioIn: 500, cachedAudioIn: 200, textOut: 100, audioOut: 2000, transcribeIn: 70, transcribeOut: 9, responses: 3 };
+    clock += 90_000;
+    await svc.end(r.id);
+    const session = db.prepare('SELECT cost_usd, seconds FROM voice_sessions WHERE id = ?').get(r.id) as { cost_usd: number; seconds: number };
+    expect(session.cost_usd).toBeGreaterThan(0);
+    expect(ledger()).toHaveLength(1);
+    expect(ledger()[0]).toMatchObject({
+      id: `voice:${r.id}`, surface: 'voice', terminal_id: 'voice', project_id: 's1', provider: 'openai', model: 'gpt-realtime-2.1', role: '',
+      input_tokens: 1500, output_tokens: 2100, cache_read_tokens: 500, cache_create_tokens: 0, messages: 1,
+      duration_ms: 90_000, outcome: 'idle', coverage: 'reported',
+      started_at: new Date(clock - 90_000).toISOString(), ended_at: new Date(clock).toISOString(),
+    });
+    expect(ledger()[0].reported_cost_usd).toBeCloseTo(session.cost_usd, 10);
+    expect(db.prepare("SELECT kind, reported_cost_usd FROM usage_facts WHERE turn_id = ? AND kind = 'cost'").all(`voice:${r.id}`)).toHaveLength(1);
+    await svc.end(r.id); // a late beacon: no second turn
+    expect(ledger()).toHaveLength(1);
+  });
+  it('a session with no project has an empty project, and the turn names the model the session ran', async () => {
+    const svc = picked();
+    svc.setSettings({ model: 'gpt-realtime-2.1-mini' });
+    const r = await svc.start({ sdp: OFFER, project: null });
+    clock += 30_000;
+    await svc.end(r.id);
+    expect(ledger()[0]).toMatchObject({ project_id: '', duration_ms: 30_000, model: 'gpt-realtime-2.1-mini' });
+  });
+  it('a ledger that cannot be written does not stop the end of a session: the session record is complete', async () => {
+    const svc = picked();
+    const r = await svc.start({ sdp: OFFER, project: null });
+    db.exec('DROP TABLE usage_facts');
+    clock += 10_000;
+    await expect(svc.end(r.id)).resolves.toEqual({ ok: true });
+    expect(db.prepare('SELECT seconds, reason FROM voice_sessions WHERE id = ?').get(r.id)).toEqual({ seconds: 10, reason: 'user' });
+    expect(logged.some((l) => /usage/i.test(l))).toBe(true);
+  });
   it('shutdown ends the open session; a record left open by a crash is closed at the next start', async () => {
     const svc = picked();
     await svc.start({ sdp: OFFER, project: null });

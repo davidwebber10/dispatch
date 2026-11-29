@@ -37,7 +37,7 @@ import { JsonRpcStdioClient, METHOD_NOT_FOUND, type RpcId } from './shared/jsonr
 import { settleTurn, type SettleDeps } from './shared/settle-turn.js';
 import { StructuredEmitter } from './shared/events.js';
 import { logThreadModel } from './model-log.js';
-import { codexServiceTier, CODEX_STANDARD_TIER } from './codex-fast.js';
+import { codexServiceTier, CODEX_FAST_TIER, CODEX_STANDARD_TIER } from './codex-fast.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { SENT_MARK, isHarnessContext, CONTEXT_NOTICE } from '../conversation/task-notification.js';
 import { boxLog } from '../os/box-log.js';
@@ -137,6 +137,11 @@ interface CodexSession {
   tierRefused?: boolean;
   /** The service tier the app-server reported at start or resume (undefined: none reported, standard speed). */
   serviceTier?: string;
+  /**
+   * The last start or resume answer had a `serviceTier` field (null included), so the tier in effect is
+   * KNOWN. False: the answer did not say (an older codex-cli), and analytics leaves the speed of a turn unset.
+   */
+  tierReported?: boolean;
   /** The service tier the last start or resume asked for. */
   serviceTierAsked?: string;
   /** StructuredSpawnOpts.serviceTier: the tier the spawner asked for (Chat's fast mode), over the hosted-box rule. */
@@ -495,6 +500,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     const reportsTier = !!answer && typeof answer === 'object' && 'serviceTier' in answer;
     const reported = answer?.serviceTier;
     session.serviceTier = typeof reported === 'string' && reported ? reported : undefined;
+    session.tierReported = reportsTier;
     if (asked && !reportsTier) {
       // An answer with no tier field says nothing either way: not a refusal.
       boxLog('thread.fast.unreported', { thread: session.terminalId, tier: asked });
@@ -1053,6 +1059,18 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (reason === undefined) return event;
     session.deniedReasons.delete(block.tool_use_id);
     return { ...(event as any), message: { ...(event as any).message, content: [{ ...block, content: reason, is_error: true }] } };
+  }
+
+  /**
+   * Analytics (usage_turns.fast): the speed of the thread's session, from the tier the app-server
+   * REPORTED at the last start or resume. true = the fast tier; false = no tier or the standard tier;
+   * null = not known (no session, an answer with no tier field, or another tier id).
+   */
+  reportedFastOf(terminalId: string): boolean | null {
+    const session = this.sessions.get(terminalId);
+    if (!session?.tierReported) return null;
+    const tier = session.serviceTier;
+    return tier === CODEX_FAST_TIER ? true : !tier || tier === CODEX_STANDARD_TIER ? false : null;
   }
 
   private pushEvent(session: CodexSession, event: unknown): void {

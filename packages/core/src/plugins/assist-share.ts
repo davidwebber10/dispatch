@@ -87,11 +87,14 @@ export function estimateShare(db: Database.Database, summary: UsageSummary | nul
     FROM plugin_assist WHERE harness = ? AND account_id = ? AND at >= ? AND COALESCE(ok, 1) = 1`)
     .all(harness, opts.accountId, since) as (TokenRow & { pluginId: string })[];
   // Every thread turn on this account in the window: pinned to it, or pinned to none while it is the default.
+  // THREAD turns only: the ledger also holds one turn for each plugin call (surface `assist`), and
+  // those calls are counted above from plugin_assist. A Chat or voice turn has no thread to read an
+  // account from, and was never part of this sum.
   const threadProvider = threadProviderOf(harness);
   const isDefault = (opts.defaultAccountId ?? 'cli') === opts.accountId;
   const turns = threadProvider ? db.prepare(`SELECT u.model AS model, u.input_tokens AS i, u.output_tokens AS o, u.cache_read_tokens AS cr, u.cache_create_tokens AS cc
     FROM usage_turns u LEFT JOIN terminals t ON t.id = u.terminal_id
-    WHERE u.provider = ? AND u.started_at >= ?
+    WHERE u.provider = ? AND u.started_at >= ? AND u.surface IN ('thread','scheduled')
       AND (json_extract(COALESCE(t.config, '{}'), '$.accountId') = ?
         OR (? = 1 AND COALESCE(json_extract(COALESCE(t.config, '{}'), '$.accountId'), '') = ''))`)
     .all(threadProvider, since, opts.accountId, isDefault ? 1 : 0) as TokenRow[] : [];

@@ -163,9 +163,13 @@ export class AgyTranslator {
     }
     const model = this.model ? { model: this.model } : {};
     if (turn && (turn.input || turn.output)) {
+      // `telemetry.eventId` names this bill in the usage ledger (analytics/normalize.ts): the turn is
+      // booked as reported, and the same frame seen again is the same fact. Without an id every
+      // Antigravity turn was booked as partial, and a frame seen twice was booked twice.
       out.push(event({
         type: 'assistant',
         message: { role: 'assistant', ...model, content: [], usage: { input_tokens: Math.max(0, turn.input - turn.cacheRead), cache_read_input_tokens: turn.cacheRead, output_tokens: turn.output } },
+        telemetry: { eventId: `${this.idPrefix}-result-${this.results}`, ...(typeof result.conversation_id === 'string' && result.conversation_id ? { sessionId: result.conversation_id } : {}) },
       }));
     }
     // After the bill, so the context bar keeps the size of the LAST model call. The

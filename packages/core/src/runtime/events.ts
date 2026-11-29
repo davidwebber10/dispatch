@@ -26,7 +26,8 @@ export type HarnessEvent = HarnessIdentity & (
   | { type: 'process.started' }
   | { type: 'session.identified'; sessionId: string }
   | { type: 'turn.started' }
-  | { type: 'usage.observed'; measurements: Measurement[] }
+  /** `fast`: the frame stated the speed of the turn (true = fast mode). Absent = the frame did not say. */
+  | { type: 'usage.observed'; measurements: Measurement[]; fast?: boolean }
   | { type: 'permission.requested'; toolName?: string; questions?: unknown[] }
   | { type: 'permission.resolved' }
   | { type: 'turn.completed'; outcome: 'idle' | 'needs_help' | 'scheduled'; detail: TurnResult }

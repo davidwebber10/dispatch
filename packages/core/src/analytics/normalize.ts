@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Measurement, Tokens } from '../db/telemetry.js';
+import { toolNameOf, type Measurement, type Tokens } from '../db/telemetry.js';
 import { usageFromFrame } from './frames.js';
 
 const zero: Tokens = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
@@ -21,8 +21,12 @@ export function measurementsFromFrame(frame: unknown): Measurement[] {
   });
   for (const block of Array.isArray(f.message?.content) ? f.message.content : []) {
     if (block?.type !== 'tool_use') continue;
+    // The NAME of the tool only (an MCP tool as `mcp__server__tool`): never its input. A Grok or
+    // OpenCode block can hold the ACP title in `name` (a command line, a sentence with a path):
+    // `toolNameOf` keeps a name and drops free text. The call is counted in both cases.
+    const toolName = toolNameOf(block.name);
     out.push({ ...zero, model: f.message?.model ?? '', source: 'structured', sessionId,
-      eventId: block.id ?? eventId, kind: 'tool', toolCalls: 1 });
+      eventId: block.id ?? eventId, kind: 'tool', toolCalls: 1, ...(toolName ? { toolName } : {}) });
   }
   return out;
 }
@@ -36,6 +40,21 @@ export function codexRunnerFrame(frame: unknown): unknown {
     input_tokens: Math.max(0, (u.input_tokens ?? 0) - (u.cached_input_tokens ?? 0)),
     cache_read_input_tokens: u.cached_input_tokens ?? 0, output_tokens: u.output_tokens ?? 0,
   } }, telemetry: { eventId: f.turn_id, coverage: 'partial' } };
+}
+
+/**
+ * The end of a Claude Code compaction that worked. The CLI sends a system status pair
+ * (structured/manager.ts compact()): `{status:"compacting"}` while it runs, then
+ * `{status:null, compact_result:"success"}`. Only the second frame is a compaction: the first
+ * is its start, a cleared status with no result is no compaction, and a failed one compacted
+ * nothing. The fact holds no tokens and no text. The event id is the uuid of the frame, so the
+ * same frame seen again is the same fact; a frame with no uuid cannot be recognized again.
+ */
+export function claudeCompaction(frame: unknown): Measurement | null {
+  const f = frame as any;
+  if (!f || typeof f !== 'object' || f.type !== 'system' || f.subtype !== 'status' || f.compact_result !== 'success') return null;
+  return { ...zero, model: '', source: 'structured', sessionId: typeof f.session_id === 'string' ? f.session_id : undefined,
+    kind: 'compaction', coverage: 'reported', ...(typeof f.uuid === 'string' && f.uuid ? { eventId: `compaction:${f.uuid}` } : {}) };
 }
 
 /**
@@ -60,6 +79,8 @@ export function codexRunnerFrame(frame: unknown): unknown {
  */
 export function claudeMeasurements(frame: unknown): Measurement[] {
   const f = frame as any;
+  const compaction = claudeCompaction(frame);
+  if (compaction) return [compaction];
   const scope = f?.telemetry?.counterScope;
   if (!scope) return measurementsFromFrame(frame);
   if (f.type !== 'result') return measurementsFromFrame(frame).filter(m => m.kind === 'tool');

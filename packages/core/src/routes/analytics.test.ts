@@ -1,10 +1,13 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import express from 'express';
 import request from 'supertest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
 import * as usageDb from '../db/usage.js';
 import { createAnalyticsRouter } from './analytics.js';
+import { recordSurfaceTurn } from '../analytics/surfaces.js';
 
 function app(d: Database.Database) {
   const a = express();
@@ -12,6 +15,27 @@ function app(d: Database.Database) {
   a.use('/api/analytics', createAnalyticsRouter(d));
   return a;
 }
+
+/*
+ * One server for each test database, bound to the loopback address. `request(app)` makes a
+ * server on a random port of EVERY address for each request; when another program of this
+ * machine listens on that port of 127.0.0.1, the request gets that program's answer (a 404, a
+ * 501 or an HTML page). That made this file fail in about 2 of 3 runs on a busy machine.
+ */
+const servers = new Map<Database.Database, Promise<Server>>();
+async function api(d: Database.Database) {
+  let server = servers.get(d);
+  if (!server) {
+    server = new Promise<Server>((resolve) => { const s = app(d).listen(0, '127.0.0.1', () => resolve(s)); });
+    servers.set(d, server);
+  }
+  const { port } = (await server).address() as AddressInfo;
+  return request(`http://127.0.0.1:${port}`);
+}
+afterEach(async () => {
+  for (const server of servers.values()) (await server).close();
+  servers.clear();
+});
 
 describe('analytics routes', () => {
   let d: Database.Database;
@@ -27,18 +51,18 @@ describe('analytics routes', () => {
   });
 
   it('GET /summary returns totals', async () => {
-    const res = await request(app(d)).get('/api/analytics/summary');
+    const res = await (await api(d)).get('/api/analytics/summary');
     expect(res.status).toBe(200);
     expect(res.body.turns).toBe(1);
     expect(res.body.totalTokens).toBe(150);
   });
 
   it('GET /series validates metric and groupBy', async () => {
-    const ok = await request(app(d)).get('/api/analytics/series?metric=tokens&groupBy=model');
+    const ok = await (await api(d)).get('/api/analytics/series?metric=tokens&groupBy=model');
     expect(ok.status).toBe(200);
     expect(ok.body[0].key).toBe('claude-opus-5');
 
-    const bad = await request(app(d)).get('/api/analytics/series?metric=DROP&groupBy=model');
+    const bad = await (await api(d)).get('/api/analytics/series?metric=DROP&groupBy=model');
     expect(bad.status).toBe(400);
   });
 
@@ -49,10 +73,10 @@ describe('analytics routes', () => {
       startedAt: '2026-08-10T11:00:00.000Z', endedAt: '2026-08-10T11:00:20.000Z', outcome: 'idle',
       input: 20, output: 10, cacheRead: 0, cacheCreate: 0, messages: 1, toolCalls: 0, backfilled: false,
     });
-    const all = await request(app(d)).get('/api/analytics/summary');
+    const all = await (await api(d)).get('/api/analytics/summary');
     expect(all.body.turns).toBe(2);
 
-    const res = await request(app(d)).get('/api/analytics/summary?provider=codex');
+    const res = await (await api(d)).get('/api/analytics/summary?provider=codex');
     expect(res.status).toBe(200);
     expect(res.body.turns).toBe(1);
     expect(res.body.totalTokens).toBe(30);
@@ -65,23 +89,106 @@ describe('analytics routes', () => {
       startedAt: '2026-08-10T11:00:00.000Z', endedAt: '2026-08-10T11:00:20.000Z', outcome: 'idle',
       input: 20, output: 10, cacheRead: 0, cacheCreate: 0, messages: 1, toolCalls: 0, backfilled: false,
     });
-    const res = await request(app(d)).get('/api/analytics/series?metric=tokens&groupBy=none&provider=codex');
+    const res = await (await api(d)).get('/api/analytics/series?metric=tokens&groupBy=none&provider=codex');
     expect(res.status).toBe(200);
     expect(res.body.length).toBe(1);
     expect(res.body[0].value).toBe(30);
   });
 
+  // Analytics tracking (2026-11-28): the surface filter, the new metrics, group and dimensions.
+  it('the surface filter narrows summary, series and top; a surface with no turn is empty, and bySurface still shows every surface', async () => {
+    d.prepare("UPDATE usage_turns SET surface = 'scheduled' WHERE id = 'a'").run();
+    expect((await (await api(d)).get('/api/analytics/summary?surface=scheduled')).body).toMatchObject({ turns: 1, compactions: 0, fastTurns: 0, bySurface: { scheduled: { turns: 1, tokens: 150 } } });
+    const chat = (await (await api(d)).get('/api/analytics/summary?surface=chat')).body;
+    expect(chat).toMatchObject({ turns: 0, totalTokens: 0 });
+    expect(chat.bySurface).toEqual({ scheduled: { turns: 1, tokens: 150, costUsd: expect.any(Number) } });
+    // A value that is not a surface is refused: it is never a part of a statement, and never an empty answer.
+    expect((await (await api(d)).get("/api/analytics/summary?surface=x'%20OR%20'1'='1")).status).toBe(400);
+    expect((await (await api(d)).get('/api/analytics/series?metric=turns&groupBy=surface')).body).toEqual([{ day: '2026-08-10', key: 'scheduled', value: 1 }]);
+    expect((await (await api(d)).get('/api/analytics/top?dimension=surface&surface=scheduled')).body).toEqual([{ key: 'scheduled', label: 'scheduled', value: 150 }]);
+  });
+
+  // The existing API keeps its meaning: no surface = the turns of threads. The other surfaces are asked for.
+  describe('the surface of a request', () => {
+    const get = async (path: string) => (await api(d)).get(`/api/analytics/${path}`);
+    beforeEach(() => {
+      // A voice session with more tokens than the thread turn, and a failed plugin assist call.
+      recordSurfaceTurn(d, { surface: 'voice', key: 'v1', terminalId: 'voice', provider: 'openai', model: 'gpt-realtime-2.1', endedAt: '2026-08-10T12:20:00.000Z', durationMs: 1_200_000,
+        tokens: { input: 3000, output: 2000, cacheRead: 0, cacheCreate: 0 }, reportedCostUsd: 0.42 });
+      recordSurfaceTurn(d, { surface: 'assist', terminalId: 'assist:coach', provider: 'claude-code', model: '', endedAt: '2026-08-10T13:00:00.000Z', durationMs: 400, outcome: 'error',
+        tokens: { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 } });
+    });
+
+    it('no surface: summary, series, top and records are about threads only', async () => {
+      expect((await get('summary')).body).toMatchObject({ turns: 1, threads: 1, totalTokens: 150, reportedCostUsd: null });
+      expect((await get('series?metric=turns&groupBy=outcome')).body).toEqual([{ day: '2026-08-10', key: 'idle', value: 1 }]);
+      expect((await get('series?metric=tokens&groupBy=model')).body).toEqual([{ day: '2026-08-10', key: 'claude-opus-5', value: 150 }]);
+      expect((await get('top?dimension=model')).body).toEqual([{ key: 'claude-opus-5', label: 'claude-opus-5', value: 150 }]);
+      expect((await get('records')).body).toMatchObject({ totalTurns: 1, totalTokens: 150, topModel: 'claude-opus-5' });
+      // An empty value is no surface.
+      expect((await get('summary?surface=')).body).toMatchObject({ turns: 1, totalTokens: 150 });
+    });
+
+    it('surface=all gives every surface, and one surface name gives that surface', async () => {
+      expect((await get('summary?surface=all')).body).toMatchObject({ turns: 3, threads: 1, totalTokens: 5150, reportedCostUsd: 0.42 });
+      expect((await get('series?metric=turns&groupBy=outcome&surface=all')).body).toEqual([{ day: '2026-08-10', key: 'error', value: 1 }, { day: '2026-08-10', key: 'idle', value: 2 }]);
+      expect((await get('top?dimension=model&surface=all')).body.map((row: { key: string }) => row.key)).toEqual(['gpt-realtime-2.1', 'claude-opus-5', '']);
+      expect((await get('summary?surface=voice')).body).toMatchObject({ turns: 1, threads: 0, totalTokens: 5000, reportedCostUsd: 0.42 });
+      expect((await get('series?metric=tokens&groupBy=none&surface=voice')).body).toEqual([{ day: '2026-08-10', key: '', value: 5000 }]);
+      for (const surface of ['thread', 'scheduled', 'chat', 'voice', 'assist', 'all']) {
+        for (const path of ['summary?', 'series?metric=turns&groupBy=none&', 'top?dimension=model&']) expect((await get(`${path}surface=${surface}`)).status, `${path}${surface}`).toBe(200);
+      }
+    });
+
+    it('bySurface of the summary is the same for each surface value', async () => {
+      const plain = (await get('summary')).body.bySurface;
+      expect(plain).toEqual({ thread: { turns: 1, tokens: 150, costUsd: expect.any(Number) }, voice: { turns: 1, tokens: 5000, costUsd: 0.42 }, assist: { turns: 1, tokens: 0, costUsd: 0 } });
+      for (const surface of ['all', 'voice', 'chat']) expect((await get(`summary?surface=${surface}`)).body.bySurface, surface).toEqual(plain);
+    });
+
+    it('a surface that is not known is refused with 400', async () => {
+      for (const path of ['summary?', 'series?metric=turns&groupBy=none&', 'top?dimension=model&']) {
+        for (const surface of ['bogus', 'ALL', 'Thread', "x'%20OR%20'1'='1", 'thread,voice']) {
+          const res = await get(`${path}surface=${surface}`);
+          expect(res.status, `${path}${surface}`).toBe(400);
+          expect(res.body.error, `${path}${surface}`).toMatch(/^unknown surface/);
+        }
+        // A value that is given two times is not one surface.
+        expect((await get(`${path}surface=voice&surface=chat`)).status, path).toBe(400);
+      }
+    });
+  });
+
+  it('GET /series takes the metrics cost, workSeconds and toolCalls; GET /top takes the dimensions tool and surface', async () => {
+    for (const metric of ['cost', 'workSeconds', 'toolCalls']) {
+      const res = await (await api(d)).get(`/api/analytics/series?metric=${metric}&groupBy=none`);
+      expect(res.status, metric).toBe(200);
+      expect(res.body, metric).toHaveLength(1);
+    }
+    expect((await (await api(d)).get('/api/analytics/series?metric=workSeconds&groupBy=none')).body[0].value).toBe(30);
+    expect((await (await api(d)).get('/api/analytics/top?dimension=tool')).status).toBe(200);
+    expect((await (await api(d)).get('/api/analytics/top?dimension=tool')).body).toEqual([]);
+    expect((await (await api(d)).get('/api/analytics/top?dimension=DROP')).status).toBe(400);
+    expect((await (await api(d)).get('/api/analytics/series?metric=tokens&groupBy=DROP')).status).toBe(400);
+  });
+
+  it('the Control Plane view takes no surface filter', async () => {
+    const plain = (await (await api(d)).get('/api/analytics/control-plane')).body;
+    const filtered = (await (await api(d)).get('/api/analytics/control-plane?surface=chat')).body;
+    expect({ ...filtered, settlingSince: '' }).toEqual({ ...plain, settlingSince: '' });
+  });
+
   it('GET /records returns all-time facts', async () => {
-    const res = await request(app(d)).get('/api/analytics/records');
+    const res = await (await api(d)).get('/api/analytics/records');
     expect(res.status).toBe(200);
     expect(res.body.totalTurns).toBe(1);
   });
 
   it('GET /tracking reports a stable tracking start', async () => {
-    const res = await request(app(d)).get('/api/analytics/tracking');
+    const res = await (await api(d)).get('/api/analytics/tracking');
     expect(res.status).toBe(200);
     expect(typeof res.body.trackingStartedAt).toBe('string');
-    const again = await request(app(d)).get('/api/analytics/tracking');
+    const again = await (await api(d)).get('/api/analytics/tracking');
     expect(again.body.trackingStartedAt).toBe(res.body.trackingStartedAt);
   });
 
@@ -92,9 +199,9 @@ describe('analytics routes', () => {
    */
   it('the removed /backfill routes return 404', async () => {
     for (const call of [
-      request(app(d)).get('/api/analytics/backfill'),
-      request(app(d)).post('/api/analytics/backfill'),
-      request(app(d)).delete('/api/analytics/backfill'),
+      (await api(d)).get('/api/analytics/backfill'),
+      (await api(d)).post('/api/analytics/backfill'),
+      (await api(d)).delete('/api/analytics/backfill'),
     ]) {
       expect((await call).status).toBe(404);
     }
@@ -109,7 +216,7 @@ describe('analytics routes', () => {
                VALUES ('c1', 'proj1', 'claude-code', 'Overseer', 'waiting', ?, ?), ('c2', 'proj2', 'codex', 'Overseer', 'waiting', ?, ?)`)
       .run(t, JSON.stringify({ role: 'coordinator' }), t, JSON.stringify({ role: 'coordinator' }));
 
-    const all = await request(app(d)).get('/api/analytics/control-plane');
+    const all = await (await api(d)).get('/api/analytics/control-plane');
     expect(all.status).toBe(200);
     expect(Object.keys(all.body).sort()).toEqual([
       'agentsByDay', 'byProject', 'byType', 'days', 'messagesByDay', 'missions',
@@ -117,7 +224,7 @@ describe('analytics routes', () => {
     ]);
     expect(all.body.summary.sessions).toBe(2);
 
-    const get = async (q: string) => (await request(app(d)).get(`/api/analytics/control-plane?${q}`)).body.summary.sessions;
+    const get = async (q: string) => (await (await api(d)).get(`/api/analytics/control-plane?${q}`)).body.summary.sessions;
     expect(await get('projectId=proj2')).toBe(1);
     expect(await get('provider=codex')).toBe(1);
     expect(await get('to=2026-08-01T00:00:00.000Z')).toBe(0);

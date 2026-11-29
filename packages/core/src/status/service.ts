@@ -241,8 +241,10 @@ export class StatusService {
         // Usage for a closed turn books nothing. Its baselines still count: without them a resumed
         // Claude CLI whose first result lost its turn books its whole lifetime at the next result.
         let usageEvent = event;
-        if (event.type === 'usage.observed' && event.turnId && !previous?.turn_open && !event.measurements.every(m => m.counter?.baselineOnly)) {
-          const baselines = event.measurements.filter(m => m.counter?.baselineOnly);
+        // A compaction also passes: the Compact button compacts a thread between turns, and the
+        // recorder puts that fact on the most recent closed turn (analytics/recorder.ts).
+        if (event.type === 'usage.observed' && event.turnId && !previous?.turn_open && !event.measurements.every(m => m.counter?.baselineOnly || m.kind === 'compaction')) {
+          const baselines = event.measurements.filter(m => m.counter?.baselineOnly || m.kind === 'compaction');
           if (baselines.length) usageEvent = { ...event, measurements: baselines };
           else rejection ??= 'turn-already-closed';
         }

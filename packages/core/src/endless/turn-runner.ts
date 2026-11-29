@@ -14,7 +14,9 @@ import type { LogInput } from './log.js';
 import type { ZoomImage } from './recall.js';
 import { endlessClaudeArgs, TURN_ENV, TURN_MODEL } from './claude-args.js';
 import { clipToolOutput, messageLine } from './text.js';
-import { usageOf, type Usage } from './summarizer.js';
+import { usageOf, type Usage, type UsageMeta } from './summarizer.js';
+import { SYNTHETIC_MODEL } from '../analytics/frames.js';
+import { claudeReportedFast } from '../providers/telemetry.js';
 import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
 import { untrustedBlock } from '../security/untrusted-text.js';
 import { CODEX_REPORT_TURN_NOTE, type ChatHarness } from './codex-turn.js';
@@ -81,7 +83,8 @@ export interface TurnDeps {
   log: (input: LogInput) => EndlessMessage[];
   emit: (e: EndlessEvent) => void;
   readImage: (file: string) => ZoomImage | null;
-  onUsage?: (u: Usage) => void;
+  /** `meta` is for the usage ledger only; the Usage is what it always was. */
+  onUsage?: (u: Usage, meta?: UsageMeta) => void;
   waitMs?: number;
   graceMs?: number;
   handoffCeilingMs?: number;
@@ -462,6 +465,15 @@ export class TurnRunner {
     /** Codex: the turn's billable usage, the sum of its usage frames (the `result` carries only the last call, with no cache split). */
     let codexUsage: Usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
     let codexModel: string | undefined;
+    /** For the usage ledger: the model of Claude's reply, whether a subagent ran, and when this work began. */
+    let claudeModel: string | undefined;
+    let sawSubagent = false;
+    let workSince = Date.now();
+    const usageMeta = (ev: any, extra: UsageMeta): UsageMeta => {
+      const meta: UsageMeta = { ...(typeof ev?.uuid === 'string' && ev.uuid ? { id: ev.uuid } : {}), durationMs: Math.max(0, Date.now() - workSince), ...(ev?.is_error ? { error: true } : {}), ...extra };
+      workSince = Date.now(); sawSubagent = false;
+      return meta;
+    };
     /** The reason a Codex thread could not start (its spawn_error), for the failure line. */
     let startError: string | undefined;
     let timer: NodeJS.Timeout | null = null;
@@ -510,6 +522,10 @@ export class TurnRunner {
           if (u) codexUsage = { input: codexUsage.input + u.input, cacheRead: codexUsage.cacheRead + u.cacheRead, cacheWrite: codexUsage.cacheWrite + u.cacheWrite, output: codexUsage.output + u.output };
           if (typeof ev.message?.model === 'string' && ev.message.model) codexModel = ev.message.model;
         }
+        if (!codex && ev?.type === 'assistant') {
+          if (ev.parent_tool_use_id != null) sawSubagent = true;
+          else if (typeof ev.message?.model === 'string' && ev.message.model && ev.message.model !== SYNTHETIC_MODEL) claudeModel = ev.message.model;
+        }
         if (ev?.type === 'system' && ev.subtype === 'spawn_error' && typeof ev.message === 'string') startError = ev.message;
         this.record(ev);
         if (ev?.parent_tool_use_id == null && (ev?.type === 'assistant' || toolResult)) this.handoffPending = false;
@@ -518,11 +534,13 @@ export class TurnRunner {
           sawResult = true;
           failure = ev.is_error ? String(ev.result || ev.subtype || 'the turn failed') : undefined;
           if (codex) {
-            d.onUsage?.({ ...codexUsage, harness: 'codex', ...(codexModel ? { model: codexModel } : {}) });
+            d.onUsage?.({ ...codexUsage, harness: 'codex', ...(codexModel ? { model: codexModel } : {}) }, usageMeta(ev, {}));
             codexUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
           } else {
             const u = usageOf(ev.usage);
-            if (u) d.onUsage?.({ ...u, harness: 'claude' });
+            // The usage of a Claude result is the main agent's: with a subagent in the turn it is partial.
+            const fast = claudeReportedFast(ev);
+            if (u) d.onUsage?.({ ...u, harness: 'claude' }, usageMeta(ev, { ...(claudeModel ? { model: claudeModel } : {}), ...(sawSubagent ? { partial: true } : {}), ...(fast !== null ? { fast } : {}) }));
           }
           if (this.handoffPending) waitForNextResult();
           else { phase = 'grace'; timer = setTimeout(() => finish(failure), d.graceMs ?? RESULT_GRACE_MS); }

@@ -192,8 +192,8 @@ describe('analytics queries', () => {
       input: 1311, output: 6, cacheRead: 7425, costUsd: 0.0024469632,
     });
     const s = summary(d, {});
-    // opus: (101 in × $5 + 52 out × $25) / 1e6; sonnet: (10 × $3 + 5 × $15) / 1e6
-    expect(s.apiValueUsd).toBeCloseTo(0.001805 + 0.000105, 9);
+    // opus: (101 in × $5 + 52 out × $25) / 1e6; sonnet 5: (10 × $2 + 5 × $10) / 1e6
+    expect(s.apiValueUsd).toBeCloseTo(0.001805 + 0.00007, 9);
     expect(s.valueIsPartial).toBe(true);
   });
 
@@ -205,7 +205,7 @@ describe('analytics queries', () => {
     const s = summary(d, {});
     expect(s.valueIsPartial).toBe(true);
     // The known part still prices; the unknown part adds nothing rather than a guess.
-    expect(s.apiValueUsd).toBeCloseTo(0.00191, 9);
+    expect(s.apiValueUsd).toBeCloseTo(0.001875, 9);
   });
 
   /*
@@ -225,7 +225,7 @@ describe('analytics queries', () => {
     });
     const s = summary(d, {});
     expect(s.valueIsPartial).toBe(true);
-    expect(s.apiValueUsd).toBeCloseTo(0.00191, 9);
+    expect(s.apiValueUsd).toBeCloseTo(0.001875, 9);
     expect(s.reportedCostUsd).toBeCloseTo(0.002, 9);
   });
 
@@ -386,5 +386,17 @@ describe('claude-haiku-5-5 in Analytics (owner decision AN-11)', () => {
     initSchema(d);
     turn(d, { id: 'h4', startedAt: '2026-11-20T10:00:00.000Z', endedAt: '2026-11-20T10:00:30.000Z', model: 'claude-haiku-4-5-20251001', input: 1_000_000, output: 1_000_000 });
     expect(summary(d, {}).apiValueUsd).toBeCloseTo(6, 9);
+  });
+});
+
+describe('claude-sonnet-5 and claude-fable-5-1 in Analytics (owner decision AN-13)', () => {
+  it('values a Fable 5.1 cache read at $0.25 and Sonnet 5 at $2 and $10 per million', () => {
+    const d = new Database(':memory:');
+    initSchema(d);
+    turn(d, { id: 'f', startedAt: '2026-11-20T10:00:00.000Z', endedAt: '2026-11-20T10:00:30.000Z', model: 'claude-fable-5-1', cacheRead: 1_000_000 });
+    expect(summary(d, {}).apiValueUsd).toBeCloseTo(0.25, 9); // $1.00 before
+    expect(summary(d, {}).costEstimatedUsd).toBeCloseTo(0.25, 9);
+    turn(d, { id: 's', startedAt: '2026-11-20T11:00:00.000Z', endedAt: '2026-11-20T11:00:30.000Z', model: 'claude-sonnet-5', input: 1_000_000, output: 1_000_000 });
+    expect(summary(d, {}).apiValueUsd).toBeCloseTo(0.25 + 12, 9); // + $18.00 before
   });
 });

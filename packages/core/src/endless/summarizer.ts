@@ -22,6 +22,25 @@ export interface Usage {
   model?: string;
 }
 
+/**
+ * What the usage ledger needs beside a Usage (analytics/surfaces.ts). It is a second argument of
+ * `onUsage`, so the Usage objects of the in-memory lists are the same as before.
+ */
+export interface UsageMeta {
+  /** A stable id of the result (its uuid), so one result is written one time. */
+  id?: string;
+  /** The model the harness named in its reply (a full id, never a tier alias). */
+  model?: string;
+  /** The time from the start of the work to its result. */
+  durationMs?: number;
+  /** The figure leaves usage out (a Claude result leaves the usage of subagents out). */
+  partial?: boolean;
+  /** true = fast mode, false = standard speed; absent = not known. */
+  fast?: boolean;
+  /** The work ended in an error. */
+  error?: boolean;
+}
+
 export function usageOf(raw: unknown): Usage | null {
   if (!raw || typeof raw !== 'object') return null;
   const u = raw as Record<string, unknown>;

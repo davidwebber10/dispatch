@@ -1,5 +1,5 @@
 import { migrate, initRuntimeSchema } from './migrations.js';
-import { initTelemetrySchema } from './telemetry.js';
+import { initTelemetrySchema, initTrackingSchema, initFactTools, initSummaryIndex } from './telemetry.js';
 import type Database from 'better-sqlite3';
 
 export function initSchema(db: Database.Database): void {
@@ -672,4 +672,18 @@ function initializeSchema(db: Database.Database): void {
     const cols = db.pragma('table_info(usage_pty_state)') as { name: string }[];
     if (!cols.some((c) => c.name === 'aux_offsets')) db.exec('ALTER TABLE usage_pty_state ADD COLUMN aux_offsets TEXT');
   });
+  // Analytics tracking (2026-11-28): the surface, effort, account and fast mode of a turn, and the
+  // name of the tool of a tool fact (the side table `usage_fact_tools`: no column is added to
+  // `usage_facts`, so the positional fact insert of releases 4.15.0 and 4.16.0 still works after
+  // a move back). The ledger now also holds turns that are not thread turns
+  // (Chat, voice, plugin assist): a reader that means "threads" filters on `surface`.
+  migrate(db, 'usage-tracking-surfaces', () => initTrackingSchema(db));
+  // The step above makes the side table. A development database that ran an earlier form of that
+  // step has the step record, a column `usage_facts.tool_name` and no side table: this step makes
+  // the table there and copies the names one time. On every other database it changes nothing.
+  migrate(db, 'usage-fact-tools', () => initFactTools(db));
+  // The Analytics summary read the facts six times and sorted them each time (128 ms on 63,000
+  // facts, and the daemon answers nothing else in that time). With this index it reads them one
+  // time, in the order of its groups. See db/telemetry.ts initSummaryIndex.
+  migrate(db, 'usage-facts-summary-index', () => initSummaryIndex(db));
 }

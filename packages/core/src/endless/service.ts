@@ -19,7 +19,8 @@ import { appendLogged, type LogInput, type LogOptions } from './log.js';
 import { reportText, threadOrigin, recoveryOutcome, pendingQuestionText, type PendingPrompt } from './reports.js';
 import type { KeyRegistry } from '../auth/principals.js';
 import { createSummarizer } from './summarizer-choice.js';
-import type { Summarizer, Usage } from './summarizer.js';
+import type { Summarizer, Usage, UsageMeta } from './summarizer.js';
+import { recordSurfaceTurn } from '../analytics/surfaces.js';
 import { systemPromptWith } from './prompt.js';
 import { TURN_MODEL, claudeFastModel } from './claude-args.js';
 import { CHAT_HARNESSES, DEFAULT_CHAT_HARNESS, codexTurnSpawn, type ChatHarness } from './codex-turn.js';
@@ -378,7 +379,7 @@ export class EndlessService {
     this.lookupLoginEnv = loginEnv;
     const summarizer = o.summarizer ?? createSummarizer({
       manager: o.manager, chatDir: o.chatDir, mcpConfigPath: this.mcpConfigPath,
-      openRouterKey: o.openRouterKey ?? (async () => null), onUsage: (u) => this.note('compactions', u),
+      openRouterKey: o.openRouterKey ?? (async () => null), onUsage: (u, meta) => this.note('compactions', u, meta),
       keys: () => this.keys,
       loginEnv,
     });
@@ -397,7 +398,7 @@ export class EndlessService {
       log: (input) => this.log(input),
       emit: (e) => this.emit(e),
       readImage,
-      onUsage: (u) => this.note('turns', u),
+      onUsage: (u, meta) => this.note('turns', u, meta),
       keys: () => this.keys,
       loginEnv,
       settings: () => {
@@ -813,10 +814,21 @@ export class EndlessService {
     if (e.type === 'endless:turn' && this.voiceListeners.size) this.feedVoice({ type: 'turn', status: e.status, ...(e.error ? { error: e.error } : {}) });
   }
 
-  private note(kind: 'turns' | 'compactions', u: Usage): void {
+  private note(kind: 'turns' | 'compactions', u: Usage, meta: UsageMeta = {}): void {
     const list = this.usage[kind];
     list.push(u);
     if (list.length > 200) list.shift();
+    // Analytics tracking (2026-11-28): the same usage as one closed turn in the usage ledger
+    // (surface `chat`; a memory summary has role `summary`). It never throws, and the lists above
+    // are what they always were.
+    if (this.closed) return;
+    recordSurfaceTurn(this.o.db, {
+      surface: 'chat', ...(meta.id ? { key: `${kind}:${meta.id}` } : {}), terminalId: 'chat',
+      provider: u.harness === 'codex' ? 'codex' : 'claude-code', model: u.model ?? meta.model ?? '',
+      role: kind === 'compactions' ? 'summary' : '', endedAt: new Date(this.now()).toISOString(), durationMs: meta.durationMs ?? 0,
+      outcome: meta.error ? 'error' : 'idle', coverage: meta.partial ? 'partial' : 'reported', fast: meta.fast ?? null,
+      tokens: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheCreate: u.cacheWrite },
+    });
   }
 
   /** `voice`: the owner said the text in voice mode. Its row carries the voice mark; nothing else differs. */
