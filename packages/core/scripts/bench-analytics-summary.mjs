@@ -5,8 +5,9 @@
 // synchronous: its time is time that the daemon answers nothing else. This script builds a
 // GENERATED ledger in a new temporary folder (about the size of a real one: 63,000 facts over
 // 7,600 turns) and prints the mean time of summary({}), summary({from}), summary({terminalId}),
-// records(), and the Overview payload (src/analytics/overview.ts) for the last 30 days and for all
-// time, over 20 runs each. The Overview payload has a limit of 40 ms on this ledger.
+// records(), the Overview payload (src/analytics/overview.ts) for the last 30 days and for all
+// time, and the two Threads payloads (src/analytics/threads.ts: the list, and one thread), over 20
+// runs each. The Overview payload and the Threads list have a limit of 40 ms on this ledger.
 //
 // It takes no arguments and it never opens a real database: HOME is a temporary folder before
 // the built code loads, and the database file is made inside it and removed at the end.
@@ -27,6 +28,8 @@ const { initSchema } = await import('../dist/db/schema.js');
 const { summary, records, summaryFactPlan } = await import('../dist/analytics/queries.js');
 // A build from before the Overview view has no such module.
 const { overview } = await import('../dist/analytics/overview.js').catch(() => ({ overview: null }));
+// A build from before the Threads view has no such module.
+const { threads: threadsList, thread: threadDetail } = await import('../dist/analytics/threads.js').catch(() => ({ threads: null, thread: null }));
 
 const scale = Math.max(0.01, Number(process.env.BENCH_SCALE) || 1);
 const TURNS = Math.round(7_600 * scale);
@@ -183,6 +186,14 @@ const out = {
     'overview({from}) [the last 30 days]': time(() => overview(db, { from }, new Date(END))),
     'overview({}) [all time]': time(() => overview(db, {}, new Date(END))),
   } : {}),
+  // The Threads view: the list (each sort reads the same turns; `cost` is the default), and the busiest thread.
+  ...(threadsList ? {
+    'threads({}) [all time, the list]': time(() => threadsList(db, {}, new Date(END))),
+    'threads({from}) [the last 30 days, the list]': time(() => threadsList(db, { from }, new Date(END))),
+    'threads({sort: waited, limit: 200}) [all time]': time(() => threadsList(db, { sort: 'waited', limit: 200 }, new Date(END))),
+    [`thread(id, {}) [all time, ${busiest.n} turns]`]: time(() => threadDetail(db, busiest.id, {}, new Date(END))),
+    'thread(id, {from}) [the last 30 days]': time(() => threadDetail(db, busiest.id, { from }, new Date(END))),
+  } : {}),
   // How SQLite reads the facts for summary({}). A build from before the one-pass summary has no such function.
   factPlan: typeof summaryFactPlan === 'function' ? summaryFactPlan(db, {}) : null,
   // A change of these figures between two runs of this script is a change of the answer, not of the speed.
@@ -193,6 +204,16 @@ if (overview) {
   out.overviewCheck = {
     headline: o.headline, tiles: { ...o.tiles, cost: { value: +o.tiles.cost.value.toFixed(4), estimatedUsd: +o.tiles.cost.estimatedUsd.toFixed(4), previous: +o.tiles.cost.previous.toFixed(4) } },
     insights: o.insights.map((i) => `${i.id} ${i.score.toFixed(3)}`), allTimeCostUsd: +overview(db, {}, new Date(END)).tiles.cost.value.toFixed(4),
+  };
+}
+if (threadsList) {
+  const t = threadsList(db, {}, new Date(END));
+  const one = threadDetail(db, busiest.id, {}, new Date(END));
+  out.threadsCheck = {
+    tiles: t.tiles, total: t.total, topShare: t.topShare && { threads: t.topShare.threads, share: +t.topShare.share.toFixed(6) },
+    first: t.rows[0] && { terminalId: t.rows[0].terminalId, costUsd: t.rows[0].costUsd === null ? null : +t.rows[0].costUsd.toFixed(4), turns: t.rows[0].turns, waits: t.rows[0].waits },
+    noPriceRows: t.rows.filter((row) => row.costUsd === null).length,
+    thread: { turns: one.thread.turns, marks: one.marks.length, marksTruncated: one.marksTruncated, rangeShare: one.rangeShare === null ? null : +one.rangeShare.toFixed(6), models: one.models.length, coverage: one.coverage },
   };
 }
 console.log(JSON.stringify(out, null, 2));

@@ -6,6 +6,8 @@ import { summary, series, top, records, ALL_SURFACES } from '../analytics/querie
 import { SURFACES } from '../db/usage.js';
 import { controlPlaneAnalytics } from '../analytics/control-plane.js';
 import { overview } from '../analytics/overview.js';
+import { thread, threads, THREADS_SORTS } from '../analytics/threads.js';
+import type { ThreadsSort } from '../analytics/threads-types.js';
 import { resumeRepairStatus } from '../analytics/repair-resume.js';
 import type { Metric, GroupBy, Dimension } from '../analytics/queries.js';
 
@@ -109,6 +111,28 @@ export function createAnalyticsRouter(db: Database.Database): Router {
   router.get('/overview', readAnalytics, (req, res) => {
     const { surface: _surface, ...filters } = range(req.query);
     res.json(overview(db, filters));
+  });
+
+  // The Threads view (spec 2026-11-28-analytics-redesign-design.md, section 4): the list of the
+  // threads of a range, and one thread. The range, project and provider filters of the other
+  // routes. They take no surface filter: the two read thread turns only (analytics/threads.ts).
+  // `sort` is one of a fixed list; `limit` and `offset` are numbers (threads.ts holds their limits).
+  const whole = (value: unknown): number | undefined => {
+    const n = typeof value === 'string' ? Number.parseInt(value, 10) : NaN;
+    return Number.isFinite(n) ? n : undefined;
+  };
+  router.get('/threads', readAnalytics, (req, res) => {
+    // No value, or an empty one: the order of the cost.
+    const sort = req.query.sort === undefined || req.query.sort === '' ? 'cost' : String(req.query.sort);
+    if (!(THREADS_SORTS as readonly string[]).includes(sort)) { res.status(400).json({ error: `unknown sort: ${sort.slice(0, 64)}` }); return; }
+    const { surface: _surface, ...filters } = range(req.query);
+    res.json(threads(db, { ...filters, sort: sort as ThreadsSort, limit: whole(req.query.limit), offset: whole(req.query.offset) }));
+  });
+  router.get('/threads/:terminalId', readAnalytics, (req, res) => {
+    const { surface: _surface, ...filters } = range(req.query);
+    const payload = thread(db, req.params.terminalId, filters);
+    if (!payload) { res.status(404).json({ error: 'no turns for this thread' }); return; }
+    res.json(payload);
   });
 
   // When measurement began — the honest floor under every chart. The old

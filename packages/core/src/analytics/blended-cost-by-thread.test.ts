@@ -55,6 +55,29 @@ describe('blendedCostByThread', () => {
   it('takes the range, the project and the provider as bound values', () => {
     expect(blendedCostByThread(d, { projectId: 'proj2' }).costUsd).toBeCloseTo(0.75, 9);
     expect(blendedCostByThread(d, { from: `${DAY}T11:30:00.000Z`, to: `${DAY}T13:30:00.000Z` }).costUsd).toBeCloseTo(0.75 + price(100_000), 9);
-    expect(blendedCostByThread(d, { provider: "x' OR '1'='1" })).toEqual({ costUsd: 0, costEstimatedUsd: 0, byThread: new Map() });
+    expect(blendedCostByThread(d, { provider: "x' OR '1'='1" })).toEqual({ costUsd: 0, costEstimatedUsd: 0, byThread: new Map(), estimatedByThread: new Map(), unpricedThreads: new Set() });
+  });
+
+  // The Threads view (analytics/threads.ts) reads these two for each row: the estimated part, and "no price".
+  it('gives the estimated part of each thread: the parts of a thread add up to its cost', () => {
+    const cost = blendedCostByThread(d, {});
+    expect([...cost.estimatedByThread.keys()].sort()).toEqual(['t1', 't2']);
+    expect(cost.estimatedByThread.get('t1')).toBeCloseTo(price(1_000_000), 9); // turn `a`; turn `b` has a cost fact
+    expect(cost.estimatedByThread.get('t2')).toBe(0);                          // every dollar of `c` was reported
+    expect(cost.unpricedThreads).toEqual(new Set());
+  });
+
+  it('names the threads that hold tokens with no reported dollars and no list price', () => {
+    turn({ id: 'e', terminalId: 't3', at: `${DAY}T15:00:00.000Z`, facts: [{ model: 'mystery-1', input: 5000 }] });
+    turn({ id: 'f', terminalId: 't1', at: `${DAY}T16:00:00.000Z`, facts: [{ model: 'mystery-1', input: 5000 }] });
+    // A cost fact covers its turn: the tokens of `g` need no price.
+    turn({ id: 'g', terminalId: 't4', at: `${DAY}T17:00:00.000Z`, facts: [{ model: 'mystery-1', input: 5000 }, { kind: 'cost', reportedCostUsd: 0 }] });
+    turn({ id: 'h', terminalId: 'chat', at: `${DAY}T18:00:00.000Z`, surface: 'chat', facts: [{ model: 'mystery-1', input: 5000 }] });
+    const cost = blendedCostByThread(d, {});
+    expect(cost.unpricedThreads).toEqual(new Set(['t1', 't3']));
+    expect(cost.byThread.get('t3')).toBe(0);
+    expect(cost.estimatedByThread.get('t3')).toBe(0);
+    expect(cost.byThread.get('t1')).toBeCloseTo(price(1_000_000) + 1.5, 9);
+    expect(cost.byThread.get('t4')).toBe(0);
   });
 });
