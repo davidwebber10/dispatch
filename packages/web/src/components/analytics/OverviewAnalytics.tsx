@@ -3,10 +3,9 @@ import { Clock, Coins, HourglassMedium, Lightning, Question, Wrench, type Icon }
 import { api } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { formatCost } from '../../lib/agentStats';
 import { fontVar } from '../../lib/fontSize';
 import {
-  Block, CalendarGrid, HEAT, HEAT_EMPTY, Kpi, dayRange, fmtSeconds, heatStep, localDayString, muted, panel,
+  Block, CalendarGrid, HEAT, HEAT_EMPTY, Kpi, dayRange, fmtMoney, fmtSeconds, heatStep, localDayString, muted, panel,
   type CalendarCell,
 } from './parts';
 import type {
@@ -114,7 +113,7 @@ function insightText(i: OverviewInsight): [string, string] {
     case 'costShare':
       return [
         `One thread used ${percent(i.share)} of the cost in this period.`,
-        `${i.label}: ${formatCost(i.costUsd)} of ${formatCost(i.totalUsd)}.${i.nextShare === null ? '' : ` The next thread used ${percent(i.nextShare)}.`}`,
+        `${i.label}: ${fmtMoney(i.costUsd)} of ${fmtMoney(i.totalUsd)}.${i.nextShare === null ? '' : ` The next thread used ${percent(i.nextShare)}.`}`,
       ];
     case 'busyHour':
       return [
@@ -365,8 +364,8 @@ export function OverviewAnalytics({ from, projectId, provider, filtered }: {
       <div data-testid="overview-tiles" style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: 12, marginTop: 12 }}>
         <Kpi label="AGENT WORK" value={workShort(tiles.work.value)} caption={workCaption}
           title="The sum of the lengths of the turns of your threads. One turn counts 6 hours at most." />
-        <Kpi label="COST" value={formatCost(tiles.cost.value)}
-          caption={tiles.cost.estimatedUsd > 0 ? `includes ${formatCost(tiles.cost.estimatedUsd)} estimated` : undefined}
+        <Kpi label="COST" value={fmtMoney(tiles.cost.value)}
+          caption={tiles.cost.estimatedUsd > 0 ? `includes ${fmtMoney(tiles.cost.estimatedUsd)} estimated` : undefined}
           title="Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. Threads, Chat, voice and plugins. Not an account invoice." />
         <Kpi label="ASKED YOU" value={share === null ? '—' : percent(share)} caption={askedCaption}
           title={`${count(tiles.asked.asked)} of ${plural(tiles.asked.turns, 'turn')} ended with a question for you.`} />

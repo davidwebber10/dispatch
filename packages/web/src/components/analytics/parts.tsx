@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { Tooltip } from 'recharts';
 import { fontVar } from '../../lib/fontSize';
 
@@ -25,6 +26,17 @@ const COMPACT = new Intl.NumberFormat(undefined, { notation: 'compact', maximumF
 export function fmtTokens(n: number | null | undefined): string {
   if (n == null) return '—';
   return n < 1000 ? String(n) : COMPACT.format(n);
+}
+
+/**
+ * Dollars for a tile or a sentence of the Overview: whole dollars with a thousands separator for
+ * $100 and more (`$2,610`), cents below (`$12.40`). A cost under one cent is not shown as zero.
+ * The Usage tiles keep `formatCost` (lib/agentStats).
+ */
+export function fmtMoney(usd: number): string {
+  if (Math.round(usd * 100) >= 10_000) return `$${Math.round(usd).toLocaleString()}`;
+  if (usd > 0 && usd < 0.01) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(2)}`;
 }
 
 export function fmtSeconds(s: number): string {
@@ -138,9 +150,11 @@ export interface CalendarCell { day: string; value: number }
 
 /**
  * A grid of days: one column for each week, one row for each weekday, the first cell a Sunday.
- * It scrolls inside its own box when the weeks do not fit. A day with no value is painted in the
- * surface colour and has an empty title. The Usage view (tokens for each day) and the Overview
- * view (turns for each day) draw the same grid.
+ * It scrolls inside its own box when the weeks do not fit (a phone), and it opens at the newest
+ * weeks: the box is scrolled to its end when the grid gets its days. A refresh with the same days
+ * does not move it again. A day with no value is painted in the surface colour and has an empty
+ * title. The Usage view (tokens for each day) and the Overview view (turns for each day) draw the
+ * same grid.
  */
 export function CalendarGrid({ cells, titleOf, label, testId }: {
   cells: CalendarCell[];
@@ -152,9 +166,13 @@ export function CalendarGrid({ cells, titleOf, label, testId }: {
 }) {
   const max = Math.max(0, ...cells.map((c) => c.value));
   const quiet = { font: `400 ${fontVar(10)} var(--font-mono)` };
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (box.current) box.current.scrollLeft = box.current.scrollWidth;
+  }, [cells.length]);
   return (
     <>
-      <div style={{ overflowX: 'auto', paddingBottom: 4 }}>
+      <div ref={box} style={{ overflowX: 'auto', paddingBottom: 4 }}>
         <div
           role={label ? 'img' : undefined} aria-label={label} data-testid={testId}
           style={{ display: 'grid', gridTemplateRows: 'repeat(7, 11px)', gridAutoFlow: 'column', gridAutoColumns: '11px', gap: 3, width: 'max-content' }}

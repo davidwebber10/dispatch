@@ -64,7 +64,7 @@ describe('OverviewAnalytics', () => {
       stub();
       const first = show();
       await screen.findByText('COST');
-      expect(tile('COST').textContent).toBe('COST$2610.00includes $1140.00 estimated');
+      expect(tile('COST').textContent).toBe('COST$2,610includes $1,140 estimated');
       first.unmount();
       const base = overviewFixture();
       stub({ ...base, tiles: { ...base.tiles, cost: { value: 12.5, estimatedUsd: 0, previous: 3 } } });
@@ -160,13 +160,20 @@ describe('OverviewAnalytics', () => {
       await screen.findByTestId('insight-costShare');
       expect(lines('costShare')).toEqual([
         'One thread used 44% of the cost in this period.',
-        'Storefront rebuild: $1120.00 of $2610.00. The next thread used 27%.',
+        'Storefront rebuild: $1,120 of $2,610. The next thread used 27%.',
       ]);
       first.unmount();
       stub(overviewFixture({ insights: [{ ...INSIGHT.costShare, nextShare: null }] }));
       show();
       await screen.findByTestId('insight-costShare');
-      expect(lines('costShare')[1]).toBe('Storefront rebuild: $1120.00 of $2610.00.');
+      expect(lines('costShare')[1]).toBe('Storefront rebuild: $1,120 of $2,610.');
+    });
+
+    it('writes the dollars of `costShare` with cents below $100', async () => {
+      stub(overviewFixture({ insights: [{ ...INSIGHT.costShare, costUsd: 12.4, totalUsd: 31.05 }] }));
+      show();
+      await screen.findByTestId('insight-costShare');
+      expect(lines('costShare')[1]).toBe('Storefront rebuild: $12.40 of $31.05. The next thread used 27%.');
     });
 
     it('writes `busyHour`', async () => {
