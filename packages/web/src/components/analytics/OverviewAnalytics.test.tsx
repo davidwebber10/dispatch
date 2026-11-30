@@ -364,15 +364,19 @@ describe('OverviewAnalytics', () => {
   });
 
   describe('the records', () => {
-    it('are label and value rows, for all time', async () => {
+    /** The value of a row: its text, or its lines when the value has more than one line. */
+    const valueOf = (row: Element) => (row.children[1].children.length > 0 ? [...row.children[1].children].map((line) => line.textContent) : row.children[1].textContent);
+
+    it('are label and value rows, for all time; only the longest thread has two lines', async () => {
       stub();
       show();
       await screen.findByText('RECORDS · ALL TIME');
-      const rows = [...block('RECORDS · ALL TIME').querySelectorAll('[data-fact]')].map((row) => [row.children[0].textContent, row.children[1].textContent]);
+      const rows = [...block('RECORDS · ALL TIME').querySelectorAll('[data-fact]')].map((row) => [row.children[0].textContent, valueOf(row)]);
       const day = new Date(2026, 9, 12).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
       expect(rows).toEqual([
         ['Busiest day', `${day} · 459 turns`],
-        ['Longest thread', 'Storefront rebuild · 1,474 turns · 18 days'],
+        // The label of the thread on its own line, and the figures on a second line.
+        ['Longest thread', ['Storefront rebuild', '1,474 turns · 18 days']],
         ['Longest turn with work', '4h 59m'],
         ['Most tools in one turn', '1,436'],
         ['Best streak', '20 days'],
@@ -382,18 +386,28 @@ describe('OverviewAnalytics', () => {
       ]);
     });
 
-    // Found at 1280 px: a long thread label made the row three lines high.
-    it('cut a long thread label with an ellipsis, with the full text in the title, and keep the figures whole', async () => {
-      const label = 'Migrate the storefront checkout to the new payments provider and rebuild the tax tables';
+    /*
+     * Found at 1280 px: "Storefront r… · 1,510 turns · 76 days". The label and the figures were
+     * one line of a narrow column, so a label of 12 characters was cut. The label has its own
+     * line now: it is cut only when it is longer than that line, and the title has the full text.
+     */
+    it('give the label of the longest thread its own line: a short label and a long one are whole in the DOM and in the title', async () => {
       const base = overviewFixture();
-      stub({ ...base, records: { ...base.records, longestThread: { terminalId: 't1', label, turns: 1474, days: 18 } } });
-      show();
-      await screen.findByText('RECORDS · ALL TIME');
-      const row = block('RECORDS · ALL TIME').querySelector<HTMLElement>('[data-fact="Longest thread"]')!;
-      expect(row.children[1].textContent).toBe(`${label} · 1,474 turns · 18 days`);
-      expect(row.getAttribute('title')).toBe(`${label} · 1,474 turns · 18 days`);
-      const name = within(row).getByText(label);
-      expect([name.style.overflow, name.style.textOverflow, name.style.whiteSpace]).toEqual(['hidden', 'ellipsis', 'nowrap']);
+      for (const label of ['Storefront r', 'Migrate the storefront checkout to the new payments provider']) {
+        stub({ ...base, records: { ...base.records, longestThread: { terminalId: 't1', label, turns: 1510, days: 76 } } });
+        const view = show();
+        await screen.findByText('RECORDS · ALL TIME');
+        const row = block('RECORDS · ALL TIME').querySelector<HTMLElement>('[data-fact="Longest thread"]')!;
+        expect(row.getAttribute('title')).toBe(`${label} · 1,510 turns · 76 days`);
+        const name = row.querySelector<HTMLElement>('[data-part="name"]')!;
+        const figures = row.querySelector<HTMLElement>('[data-part="figures"]')!;
+        expect([name.textContent, figures.textContent]).toEqual([label, '1,510 turns · 76 days']);
+        // Two lines of one row: each is a block, and only the name can be cut.
+        expect([name.style.display, figures.style.display]).toEqual(['block', 'block']);
+        expect([name.style.overflow, name.style.textOverflow, name.style.whiteSpace]).toEqual(['hidden', 'ellipsis', 'nowrap']);
+        expect(figures.style.color).toBe('var(--color-text-tertiary)');
+        view.unmount();
+      }
     });
 
     it('show a dash for a record that does not exist', async () => {

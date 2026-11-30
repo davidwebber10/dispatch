@@ -340,19 +340,20 @@ export function ChangeNote({ days, testId }: { days: number | null | undefined; 
  * One fact: a label on the left, its value on the right, a rule under it. The records of the
  * Overview, the efficiency list of Usage, the facts of one thread.
  *
- * `clip` is a name before the value that can be long (the label of a thread): it is cut with an
- * ellipsis, so the row stays one line, and the label and the figures after the name stay whole.
- * The title of the row then has the full text.
+ * `name` is a name that the value is about, and it can be long (the label of a thread). The value
+ * then has two lines: the name, and the figures (`value`) in the muted colour. The name has the
+ * width that the row has left, so it is cut with an ellipsis only when it is longer than its line.
+ * The label and the figures stay whole. The title of the row has the full text.
  */
-export function FactRow({ label, value, title, clip }: { label: string; value: string; title?: string; clip?: string }) {
+export function FactRow({ label, value, title, name }: { label: string; value: string; title?: string; name?: string }) {
   const text: React.CSSProperties = { font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-secondary)', textAlign: 'right' };
   return (
-    <div data-fact={label} title={title ?? (clip === undefined ? undefined : `${clip}${value}`)} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
-      <span style={clip === undefined ? muted : { ...muted, flex: 'none', whiteSpace: 'nowrap' }}>{label}</span>
-      {clip === undefined ? <span style={text}>{value}</span> : (
-        <span style={{ ...text, display: 'flex', justifyContent: 'flex-end', minWidth: 0 }}>
-          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{clip}</span>
-          <span style={{ flex: 'none', whiteSpace: 'pre' }}>{value}</span>
+    <div data-fact={label} title={title ?? (name === undefined ? undefined : `${name} · ${value}`)} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid var(--color-border)', padding: '6px 0' }}>
+      <span style={name === undefined ? muted : { ...muted, flex: 'none', whiteSpace: 'nowrap' }}>{label}</span>
+      {name === undefined ? <span style={text}>{value}</span> : (
+        <span style={{ ...text, minWidth: 0 }}>
+          <span data-part="name" style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
+          <span data-part="figures" style={{ display: 'block', marginTop: 2, whiteSpace: 'nowrap', color: 'var(--color-text-tertiary)' }}>{value}</span>
         </span>
       )}
     </div>

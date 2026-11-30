@@ -216,9 +216,9 @@ function Records({ records }: { records: Payload['records'] }) {
   return (
     <Block title="RECORDS · ALL TIME" note="every project and provider">
       <FactRow label="Busiest day" value={records.busiestDay ? `${dayWords(records.busiestDay.day)} · ${plural(records.busiestDay.turns, 'turn')}` : none} />
-      {/* The label of a thread can be long: it is cut, and the figures after it stay whole. */}
+      {/* The label of a thread has its own line, and the figures a second line: a label that fits is whole. */}
       {records.longestThread
-        ? <FactRow label="Longest thread" clip={records.longestThread.label} value={` · ${plural(records.longestThread.turns, 'turn')} · ${plural(records.longestThread.days, 'day')}`} />
+        ? <FactRow label="Longest thread" name={records.longestThread.label} value={`${plural(records.longestThread.turns, 'turn')} · ${plural(records.longestThread.days, 'day')}`} />
         : <FactRow label="Longest thread" value={none} />}
       <FactRow label="Longest turn with work" value={records.longestTurnSeconds > 0 ? fmtSeconds(records.longestTurnSeconds) : none} />
       <FactRow label="Most tools in one turn" value={fmtCount(records.mostToolsInTurn)} />

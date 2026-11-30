@@ -173,22 +173,35 @@ describe('FactRow', () => {
     expect([row.children[0].textContent, row.children[1].textContent]).toEqual(['Best streak', '20 days']);
   });
 
-  // Found at 1280 px: a long thread label made the row of the records three lines high.
-  it('cuts a long name with an ellipsis and keeps the figures after it whole; the title has the full text', () => {
+  /*
+   * Found at 1280 px: the label of the longest thread and its figures were one line of a narrow
+   * column, so a short label was cut ("Storefront r… · 1,510 turns · 76 days"). With a name, the
+   * value has two lines: the name, then the figures. Only a name that is longer than its line is cut.
+   */
+  it('with a name, the name has its own line and the figures a second, muted line; the title has the full text', () => {
     const name = 'A thread with a very long label that does not fit the row of the records';
-    render(<parts.FactRow label="Longest thread" clip={name} value=" · 1,474 turns · 18 days" />);
+    render(<parts.FactRow label="Longest thread" name={name} value="1,474 turns · 18 days" />);
     const row = document.querySelector<HTMLElement>('[data-fact="Longest thread"]')!;
-    expect(row.children[1].textContent).toBe(`${name} · 1,474 turns · 18 days`);
     expect(row.getAttribute('title')).toBe(`${name} · 1,474 turns · 18 days`);
-    const cut = within(row).getByText(name);
-    expect(cut.style.overflow).toBe('hidden');
-    expect(cut.style.textOverflow).toBe('ellipsis');
-    expect(cut.style.whiteSpace).toBe('nowrap');
-    // The label and the figures do not wrap and do not shrink: only the name gives way.
-    expect((row.children[0] as HTMLElement).style.whiteSpace).toBe('nowrap');
-    const figures = within(row).getByText('· 1,474 turns · 18 days', { exact: false });
-    expect([figures.style.whiteSpace, figures.style.flex]).toEqual(['pre', '0 0 auto']);
+    const lines = [...row.children[1].children] as HTMLElement[];
+    expect(lines.map((line) => [line.getAttribute('data-part'), line.textContent, line.style.display])).toEqual([
+      ['name', name, 'block'],
+      ['figures', '1,474 turns · 18 days', 'block'],
+    ]);
+    // The name is cut only when it is longer than its line: the line has the width that the row has left.
+    const [cut, figures] = lines;
+    expect([cut.style.overflow, cut.style.textOverflow, cut.style.whiteSpace]).toEqual(['hidden', 'ellipsis', 'nowrap']);
     expect((row.children[1] as HTMLElement).style.minWidth).toMatch(/^0(px)?$/);
+    // The label and the figures stay whole, and the figures are muted.
+    expect((row.children[0] as HTMLElement).style.whiteSpace).toBe('nowrap');
+    expect(figures.style.whiteSpace).toBe('nowrap');
+    expect(figures.style.color).toBe('var(--color-text-tertiary)');
+    expect(cut.style.color).not.toBe('var(--color-text-tertiary)');
+  });
+
+  it('with no name, the row is one line: the value has no line of its own', () => {
+    render(<parts.FactRow label="Best streak" value="20 days" />);
+    expect(document.querySelector('[data-fact="Best streak"]')!.children[1].children).toHaveLength(0);
   });
 });
 
