@@ -617,6 +617,20 @@ describe('ThreadsAnalytics', () => {
       expect(await screen.findByText('Analytics unavailable: HTTP 500')).toBeTruthy();
     });
 
+    // Review A4: the tile is about now, not about the range. A range with no thread still shows the threads that wait.
+    it('a range with no thread still shows the threads that wait for you now', async () => {
+      const empty = emptyThreads();
+      stub({ ...empty, tiles: { ...empty.tiles, waitingNow: { count: 2, longestSeconds: 7800 } } });
+      show({ filtered: true });
+      const label = await screen.findByText('WAITING FOR YOU NOW');
+      expect(label.parentElement!.textContent).toBe('WAITING FOR YOU NOW2longest: 2h 10m');
+      expect(label.parentElement!.getAttribute('title')).toBe('Threads that wait for your answer at this moment. This figure is about now, not about the range. It follows the project and provider filters.');
+      expect(screen.getByText(/^No turns match these filters/)).toBeTruthy();
+      // The three tiles of the range have nothing to show.
+      expect(screen.queryByText('THREADS ACTIVE')).toBeNull();
+      expect(screen.queryByText('MEDIAN THREAD')).toBeNull();
+    });
+
     it('explains an empty ledger, and an empty filter result', async () => {
       stub(emptyThreads());
       const first = show();

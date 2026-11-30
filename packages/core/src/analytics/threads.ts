@@ -42,10 +42,19 @@ import type { ThreadAnalytics, ThreadMark, ThreadMarkOutcome, ThreadRow, Threads
  *       project and provider) is not before `from`. continued: the other active threads.
  *     median: the median of the turns of the active threads, and the median of their work
  *       seconds. An even number of threads: the mean of the two middle values.
- *     waitingNow: ALL TIME, with the project and provider filters. A thread waits when its newest
- *       thread turn is closed and ended `needs_help` (so it has no later turn), it has no open
- *       turn, and the thread is not archived and not gone: the owner cannot answer a thread that the
- *       app cannot open. `longestSeconds`: from the end of that turn to now, the longest one.
+ *     waitingNow: the threads that wait for the owner at this instant. ALL TIME (it is about
+ *       now, not about the range), with the project and provider filters. A thread waits when
+ *         (a) its newest thread turn is closed and ended `needs_help` (so it has no later turn),
+ *             and it has no open turn; and
+ *         (b) the app shows it as a question for the owner NOW: the thread exists, it is not
+ *             archived, its status is `needs_input`, and the owner did not mark it `complete` or
+ *             `resting` on the board.
+ *       The status is the source of truth of the app for "needs you": `terminals.status`, the
+ *       mirror of the status that StatusService committed (status/service.ts), which the project
+ *       marks and the "is asking a question" alerts read. The board mark is
+ *       `config.boardState.override` (routes/terminals.ts, POST /terminals/:id/board). With (a)
+ *       alone, a question of last month counted for all time, and so did a thread that the owner
+ *       marked complete. `longestSeconds`: from the end of that turn to now, the longest one.
  * - topShare: the cost of the most expensive threads of the range (3 at most) against the cost of
  *   the range: the blended dollars of EVERY surface, the Cost tile of the screen (a cost figure
  *   always holds every surface). The dollars of Chat, voice and plugins are in the total only.
@@ -202,9 +211,22 @@ function figures(thread: Thread, cost: Cost): Figures {
   };
 }
 
-/** The readers of the labels. A thread or a project that is gone has its id as the label. */
-function labels(db: Database.Database): { row: (f: Figures) => ThreadRow; live: (terminalId: string) => boolean } {
+/** The status of a thread that needs the owner (status/service.ts TO_TERMINAL). */
+const NEEDS_OWNER_STATUS = 'needs_input';
+/** The board marks of the owner that say "this thread does not wait for me" (routes/terminals.ts). */
+const BOARD_SETTLED: ReadonlySet<string> = new Set(['complete', 'resting']);
+
+/**
+ * The readers of the labels. A thread or a project that is gone has its id as the label.
+ * `asksNow`: the app shows the thread as a question for the owner at this instant (the rule (b)
+ * of `waitingNow` at the top of this module).
+ */
+function labels(db: Database.Database): { row: (f: Figures) => ThreadRow; asksNow: (terminalId: string) => boolean } {
   const terminal = db.prepare('SELECT label, archived_at FROM terminals WHERE id = ?');
+  // A config that is not JSON has no board mark.
+  const state = db.prepare(`SELECT status, archived_at,
+      CASE WHEN json_valid(config) THEN json_extract(config, '$.boardState.override') END AS board
+    FROM terminals WHERE id = ?`);
   const project = db.prepare('SELECT name FROM sessions WHERE id = ?').pluck();
   const names = new Map<string, string>();
   const read = (terminalId: string) => terminal.get(terminalId) as { label: string | null; archived_at: string | null } | undefined;
@@ -215,7 +237,11 @@ function labels(db: Database.Database): { row: (f: Figures) => ThreadRow; live: 
       if (projectName === undefined) { projectName = (project.get(f.projectId) as string | null | undefined) || f.projectId; names.set(f.projectId, projectName); }
       return { ...f, label: found?.label || f.terminalId, projectName, archived: !found || found.archived_at !== null };
     },
-    live: (terminalId) => { const found = read(terminalId); return Boolean(found) && found!.archived_at === null; },
+    asksNow: (terminalId) => {
+      const found = state.get(terminalId) as { status: string; archived_at: string | null; board: unknown } | undefined;
+      return found !== undefined && found.archived_at === null && found.status === NEEDS_OWNER_STATUS
+        && !(typeof found.board === 'string' && BOARD_SETTLED.has(found.board));
+    },
   };
 }
 
@@ -244,7 +270,7 @@ export function threads(db: Database.Database, query: ThreadsListQuery, now: Dat
   for (const thread of read.threads.values()) {
     if (thread.inPrevious) previous += 1;
     const { newest } = thread;
-    if (!thread.open && newest.askedUntil !== null && newest.passes && label.live(thread.terminalId)) {
+    if (!thread.open && newest.askedUntil !== null && newest.passes && label.asksNow(thread.terminalId)) {
       waiting += 1;
       const seconds = Math.max(0, Math.round((now.getTime() - Date.parse(newest.askedUntil)) / 1000));
       if (longest === null || seconds > longest) longest = seconds;

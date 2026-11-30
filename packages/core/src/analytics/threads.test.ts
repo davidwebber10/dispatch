@@ -257,19 +257,59 @@ describe('threads: the tiles', () => {
   });
 
   describe('waiting now', () => {
-    it('counts a thread whose newest turn asked, with the wait to now', () => {
+    /*
+     * Review A4: "waiting for you now" must be true now. The source of truth of the app is the
+     * status of the thread (`terminals.status`, the mirror of what StatusService committed, which
+     * the project marks and the "is asking a question" alerts read): `needs_input`. The ledger
+     * says that the newest turn asked; the status says that the thread still needs the owner.
+     */
+    /** The thread asks the owner at this instant: the status that the app shows for it. */
+    const asksNow = (...ids: string[]) => { for (const id of ids) terminalsDb.updateStatus(d, id, 'needs_input'); };
+
+    it('counts a thread whose newest turn asked and that needs the owner now, with the wait to now', () => {
       thread('w1', 'Waits');
       ask('w1', at(2), null); // asked on 2026-11-26 10:00, ended 10:01
+      asksNow('w1');
       const o = last30();
       expect(o.tiles.waitingNow).toEqual({ count: 1, longestSeconds: 2 * 86_400 + 2 * 3600 - 60 });
     });
 
-    it('does not count a thread with a later turn, or with an open turn', () => {
+    it('does not count an old question of a thread that does not need the owner now', () => {
+      // The newest turn of each thread asked, a month ago and yesterday. The app shows each as idle, working or failed, not as a question.
+      thread('idle', 'A'); thread('working', 'B'); thread('error', 'C'); thread('queued', 'E'); thread('asks', 'F');
+      ask('idle', at(35), null);
+      ask('working', at(1), null);
+      ask('error', at(1), null);
+      ask('queued', at(1), null);
+      ask('asks', at(1), null);
+      terminalsDb.updateStatus(d, 'working', 'working');
+      terminalsDb.updateStatus(d, 'error', 'error');
+      terminalsDb.updateStatus(d, 'queued', 'queued');
+      asksNow('asks');
+      expect(last30().tiles.waitingNow).toEqual({ count: 1, longestSeconds: 86_400 + 2 * 3600 - 60 });
+    });
+
+    it('does not count a thread that the owner marked complete or resting on the board; a board mark "needs help" keeps it', () => {
+      const board = (id: string, override: string | null) => d.prepare('UPDATE terminals SET config = ? WHERE id = ?').run(JSON.stringify({ boardState: { override } }), id);
+      for (const id of ['complete', 'resting', 'marked', 'cleared', 'badConfig']) { thread(id, id); ask(id, at(1), null); asksNow(id); }
+      board('complete', 'complete');
+      board('resting', 'resting');
+      board('marked', 'needs_help');
+      board('cleared', null);
+      d.prepare("UPDATE terminals SET config = '{not json' WHERE id = 'badConfig'").run();
+      expect(last30().tiles.waitingNow.count).toBe(3);
+      // The status of the thread is the truth: a board mark "needs help" does not make a thread wait when its status does not.
+      terminalsDb.updateStatus(d, 'marked', 'waiting');
+      expect(last30().tiles.waitingNow.count).toBe(2);
+    });
+
+    it('does not count a thread with a later turn, or with an open turn, also when its status says that it asks', () => {
       thread('later', 'A'); thread('open', 'B'); thread('done', 'C');
       ask('later', at(2), 600);
       ask('open', at(2), null);
       turn({ terminalId: 'open', at: at(1), outcome: null });
       turn({ terminalId: 'done', at: at(1) });
+      asksNow('later', 'open', 'done');
       expect(last30().tiles.waitingNow).toEqual({ count: 0, longestSeconds: null });
     });
 
@@ -277,15 +317,21 @@ describe('threads: the tiles', () => {
       thread('recent', 'A'); thread('longAgo', 'B');
       ask('recent', at(1), null);
       ask('longAgo', at(100), null);
+      asksNow('recent', 'longAgo');
       const o = last30();
       expect(o.tiles.waitingNow).toEqual({ count: 2, longestSeconds: 100 * 86_400 + 2 * 3600 - 60 });
       expect(o.tiles.active.value).toBe(1);
+      // A range with no thread: the tile is about now, and it is still there.
+      const empty = threads(d, { from: at(0, '11:00') }, NOW);
+      expect(empty.total).toBe(0);
+      expect(empty.tiles.waitingNow).toEqual({ count: 2, longestSeconds: 100 * 86_400 + 2 * 3600 - 60 });
     });
 
     it('applies the project and the provider filters', () => {
       thread('p1', 'A'); thread('p2', 'B', 'proj2');
       turn({ terminalId: 'p1', at: at(1), outcome: 'needs_help', projectId: 'proj1', provider: 'claude-code' });
       turn({ terminalId: 'p2', at: at(3), outcome: 'needs_help', projectId: 'proj2', provider: 'codex' });
+      asksNow('p1', 'p2');
       expect(last30().tiles.waitingNow.count).toBe(2);
       expect(last30({ projectId: 'proj2' }).tiles.waitingNow).toEqual({ count: 1, longestSeconds: 3 * 86_400 + 2 * 3600 - 60 });
       expect(last30({ provider: 'claude-code' }).tiles.waitingNow.count).toBe(1);
@@ -295,10 +341,14 @@ describe('threads: the tiles', () => {
     // The owner cannot answer a thread that is archived or gone: it does not wait for the owner.
     it('does not count a thread that is archived or gone', () => {
       thread('arch', 'Old');
-      terminalsDb.archive(d, 'arch');
       ask('arch', at(2), null);
+      asksNow('arch');
+      terminalsDb.archive(d, 'arch');
       ask('gone', at(2), null);
       expect(last30().tiles.waitingNow).toEqual({ count: 0, longestSeconds: null });
+      // The thread comes back from the archive: it waits again.
+      d.prepare("UPDATE terminals SET archived_at = NULL, status = 'needs_input' WHERE id = 'arch'").run();
+      expect(last30().tiles.waitingNow.count).toBe(1);
     });
   });
 });

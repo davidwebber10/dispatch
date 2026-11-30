@@ -390,6 +390,16 @@ export function ThreadsAnalytics({ from, to, days, projectId, provider, filtered
 
   const failed = error && <div style={{ ...muted, color: 'var(--color-status-red)', marginBottom: 12 }}>{error}</div>;
 
+  // "Waiting for you now" is a number about NOW, not about the range (core analytics/threads.ts states the rule): a range
+  // with no thread shows it also. The view has no control that answers a thread.
+  const waitingNow = data.tiles.waitingNow;
+  const waitingTile = (
+    <Kpi label="WAITING FOR YOU NOW" value={fmtCount(waitingNow.count)}
+      caption={waitingNow.longestSeconds === null ? undefined : `longest: ${fmtSeconds(waitingNow.longestSeconds)}`}
+      title="Threads that wait for your answer at this moment. This figure is about now, not about the range. It follows the project and provider filters." />
+  );
+  const tileColumns = isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)';
+
   if (data.total === 0) {
     const started = trackingStartedAt
       ? ` — analytics started ${new Date(trackingStartedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}`
@@ -397,6 +407,7 @@ export function ThreadsAnalytics({ from, to, days, projectId, provider, filtered
     return (
       <>
         {failed}
+        <div data-testid="threads-tiles" style={{ display: 'grid', gridTemplateColumns: tileColumns, gap: 12, marginBottom: 12 }}>{waitingTile}</div>
         <div style={{ ...panel, padding: 24 }}>
           <div style={{ fontSize: fontVar(15), color: 'var(--color-text-primary)' }}>
             {filtered ? `No turns match these filters${started}.` : `No turns recorded yet${started}.`}
@@ -437,7 +448,7 @@ export function ThreadsAnalytics({ from, to, days, projectId, provider, filtered
       {failed}
 
       {/* 1. Four tiles. "Waiting for you now" is a number: the view has no control that answers a thread. */}
-      <div data-testid="threads-tiles" style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: 12 }}>
+      <div data-testid="threads-tiles" style={{ display: 'grid', gridTemplateColumns: tileColumns, gap: 12 }}>
         <Kpi label="THREADS ACTIVE" value={fmtCount(tiles.active.value)} caption={activeCaption}
           title="Threads with a turn in this range." />
         <Kpi label="NEW THREADS" value={fmtCount(tiles.started)} caption={`${fmtCount(tiles.continued)} continued`}
@@ -446,9 +457,7 @@ export function ThreadsAnalytics({ from, to, days, projectId, provider, filtered
         <Kpi label="MEDIAN THREAD" value={tiles.median ? plural(tiles.median.turns, 'turn') : '—'}
           caption={tiles.median ? `${fmtWork(tiles.median.workSeconds)} of agent work` : undefined}
           title="One half of the threads of this range has more turns, and one half has fewer." />
-        <Kpi label="WAITING FOR YOU NOW" value={fmtCount(tiles.waitingNow.count)}
-          caption={tiles.waitingNow.longestSeconds === null ? undefined : `longest: ${fmtSeconds(tiles.waitingNow.longestSeconds)}`}
-          title="Threads whose last turn ended with a question for you. All time, with the project and provider filters." />
+        {waitingTile}
       </div>
       {tiles.active.previous !== null && <ChangeNote days={days} testId="threads-change-note" />}
 

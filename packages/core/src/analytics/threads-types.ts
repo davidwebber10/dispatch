@@ -57,7 +57,12 @@ export interface ThreadsTiles {
   continued: number;
   /** The median thread of the range: its turns, and the median agent work. null: no thread. */
   median: { turns: number; workSeconds: number } | null;
-  /** Threads that wait for the owner at this instant, and the longest of these waits. */
+  /**
+   * Threads that wait for the owner at this instant, and the longest of these waits. It is about now,
+   * not about the range: the newest turn of the thread asked, and the app shows the thread as a
+   * question for the owner (its status is `needs_input`, it is not archived, and the owner did not
+   * mark it complete or resting). analytics/threads.ts states the rule.
+   */
   waitingNow: { count: number; longestSeconds: number | null };
 }
 
