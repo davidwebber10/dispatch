@@ -4,12 +4,12 @@ import { useAnalyticsFeed } from '../../stores/analytics';
 import { useProjects } from '../../stores/projects';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { X } from '@phosphor-icons/react';
-import { coverageOf, fmtDayShort, harnessName, linkReset, localDayStart, muted, normKey, startOfLocalDay, type AnalyticsHandoff, type AnalyticsViewId, type GoTo } from './parts';
+import { coverageOf, fmtDayShort, harnessName, linkReset, localDayStart, muted, normKey, startOfLocalDay, type AnalyticsHandoff, type AnalyticsViewId, type CoverageSource, type GoTo } from './parts';
 import { OverviewAnalytics } from './OverviewAnalytics';
 import { UsageAnalytics } from './UsageAnalytics';
 import { ThreadsAnalytics } from './ThreadsAnalytics';
 import { ControlPlaneAnalytics } from './ControlPlaneAnalytics';
-import type { AnalyticsPoint, AnalyticsRange, AnalyticsSummary } from '../../api/types';
+import type { AnalyticsPoint } from '../../api/types';
 import { FilterBar } from '../common/FilterBar';
 import { Select } from '../common/Select';
 import { useDispatchName } from '../../stores/settings';
@@ -118,6 +118,8 @@ export function AnalyticsView() {
     setHandoff({ ...target, id: links.current });
   }, []);
   const filtered = Boolean(projectId) || Boolean(provider) || rangeId !== '30';
+  // The coverage of the Overview payload on screen: the Overview view gives it (its payload holds it).
+  const [coverage, setCoverage] = useState<CoverageSource | null>(null);
 
   return (
     <div data-analytics-page style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: isMobile ? 14 : 24 }}>
@@ -126,8 +128,8 @@ export function AnalyticsView() {
         {!isMobile && <ViewSwitch value={tab} onChange={choose} />}
         <span style={{ ...muted, font: `400 ${fontVar(11)} var(--font-mono)` }}>days are local time</span>
         {/* The coverage figure is in the header on a desktop (design, section 1). The Usage view has the strip, on each size. */}
-        {!isMobile && tab === 'overview' && (
-          <CoverageChip from={from} projectId={projectId} provider={provider} onOpen={() => goTo({ view: 'usage', anchor: 'coverage' })} />
+        {!isMobile && tab === 'overview' && coverage && (
+          <CoverageChip coverage={coverage} onOpen={() => goTo({ view: 'usage', anchor: 'coverage' })} />
         )}
       </div>
       {isMobile && (
@@ -153,7 +155,7 @@ export function AnalyticsView() {
         ]} />
 
       {tab === 'overview'
-        ? <OverviewAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} />
+        ? <OverviewAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} onCoverage={setCoverage} />
         : tab === 'usage'
           ? <UsageAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} handoff={handoff} />
           : tab === 'threads'
@@ -196,24 +198,13 @@ function DayChip({ day, onClear }: { day: string; onClear: () => void }) {
 
 /**
  * The share of the thread turns of the range that have measured usage, as a small control in the
- * header: it opens the coverage strip of the Usage view. It reads `coverage` of the summary, as
- * that strip does (parts.tsx coverageOf), so the two show one number. No turn, or no answer: no chip.
+ * header: it opens the coverage strip of the Usage view. It reads the coverage of the Overview
+ * payload, which the daemon counts by the rule of the summary that the strip reads
+ * (parts.tsx coverageOf), so the two show one number. It makes no request. No turn: no chip.
  */
-function CoverageChip({ from, projectId, provider, onOpen }: {
-  from?: string; projectId: string; provider: string; onOpen: () => void;
-}) {
-  const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
-  const rev = useAnalyticsFeed((s) => s.rev);
-  useEffect(() => {
-    let cancelled = false;
-    const range: AnalyticsRange = { ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) };
-    api.analyticsSummary(range)
-      .then((next) => { if (!cancelled) setSummary(next); })
-      .catch(() => { if (!cancelled) setSummary(null); });
-    return () => { cancelled = true; };
-  }, [from, projectId, provider, rev]);
-  if (!summary || summary.turns === 0) return null;
-  const [measured, partial] = coverageOf(summary).percents;
+function CoverageChip({ coverage, onOpen }: { coverage: CoverageSource; onOpen: () => void }) {
+  if (coverage.turns === 0) return null;
+  const [measured, partial] = coverageOf(coverage).percents;
   return (
     <button
       type="button" data-testid="coverage-chip" onClick={onOpen}

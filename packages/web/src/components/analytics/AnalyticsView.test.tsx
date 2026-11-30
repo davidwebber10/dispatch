@@ -729,12 +729,14 @@ describe('AnalyticsView · the links between the views', () => {
 
   it('on a desktop the header has a coverage chip that opens the coverage strip of Usage', async () => {
     window.innerWidth = 1280;
-    const { summary } = stubAll();
+    const { summary, overview } = stubAll();
     render(<AnalyticsView />);
     // The fixture: 1,698 of 2,534 turns measured.
     const chip = await screen.findByRole('button', { name: '67% measured. See the coverage in Usage.' });
     expect(chip.textContent).toBe('67% measured');
-    expect(summary).toHaveBeenCalledWith({ from: expect.any(String) });
+    // The coverage is in the Overview payload: the chip makes no request, and the Overview asks for no summary.
+    expect(overview).toHaveBeenCalledTimes(1);
+    expect(summary).not.toHaveBeenCalled();
     fireEvent.click(chip);
     await screen.findByTestId('usage-coverage');
     expect(pressed('Usage')).toBe('true');
@@ -746,16 +748,53 @@ describe('AnalyticsView · the links between the views', () => {
 
   it('the coverage chip follows the filters, and is absent with no turn', async () => {
     window.innerWidth = 1280;
-    const { summary } = stubAll();
+    const { summary, overview } = stubAll();
     render(<AnalyticsView />);
     await screen.findByRole('button', { name: '67% measured. See the coverage in Usage.' });
-    summary.mockResolvedValue(usageSummary({ turns: 4, coverage: { reported: 1, partial: 1, missing: 2, unsupported: 0 } }) as any);
+    const base = overviewFixture();
+    overview.mockResolvedValue({ ...base, headline: { ...base.headline, turns: 4 }, coverage: { reported: 1, partial: 1, missing: 2, unsupported: 0 } });
     await pickProvider('codex');
-    await waitFor(() => expect(summary).toHaveBeenLastCalledWith({ from: expect.any(String), provider: 'codex' }));
+    await waitFor(() => expect(overview).toHaveBeenLastCalledWith({ from: expect.any(String), provider: 'codex' }));
     await screen.findByRole('button', { name: '25% measured. See the coverage in Usage.' });
-    summary.mockResolvedValue({ ...EMPTY } as any);
+    // No thread turn in the range (the cost of another surface keeps the view on screen): no chip.
+    overview.mockResolvedValue({ ...base, headline: { ...base.headline, turns: 0 }, coverage: { reported: 0, partial: 0, missing: 0, unsupported: 0 } });
     pickOption('Range', 'Last 7 days');
     await waitFor(() => expect(screen.queryByRole('button', { name: /See the coverage in Usage/ })).toBeNull());
+    expect(summary).not.toHaveBeenCalled();
+  });
+
+  it('the coverage chip is of the payload on screen: it goes with the Overview view, and a later visit shows no old figure', async () => {
+    window.innerWidth = 1280;
+    const { overview } = stubAll();
+    render(<AnalyticsView />);
+    await screen.findByRole('button', { name: '67% measured. See the coverage in Usage.' });
+    fireEvent.click(screen.getByRole('button', { name: 'Threads' }));
+    await screen.findByText('THREADS ACTIVE');
+    expect(screen.queryByRole('button', { name: /See the coverage in Usage/ })).toBeNull();
+    // Back in the Overview, the answer does not come yet: there is no chip with the figure of the visit before.
+    let finish: (payload: ReturnType<typeof overviewFixture>) => void = () => { /* set below */ };
+    overview.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    await screen.findByText('Loading analytics…');
+    expect(screen.queryByRole('button', { name: /See the coverage in Usage/ })).toBeNull();
+    await act(async () => { finish(overviewFixture({ coverage: { reported: 1, partial: 0, missing: 1, unsupported: 0 } })); });
+    await screen.findByRole('button', { name: '50% measured. See the coverage in Usage.' });
+  });
+
+  it('the coverage chip is absent when the first answer fails, and for a daemon that sends no coverage', async () => {
+    window.innerWidth = 1280;
+    const { overview, summary } = stubAll();
+    overview.mockRejectedValue(new Error('no route'));
+    const first = render(<AnalyticsView />);
+    await screen.findByText(/Analytics unavailable/);
+    expect(screen.queryByRole('button', { name: /See the coverage in Usage/ })).toBeNull();
+    first.unmount();
+    const { coverage: _none, ...old } = overviewFixture();
+    overview.mockResolvedValue(old as ReturnType<typeof overviewFixture>);
+    render(<AnalyticsView />);
+    await screen.findByTestId('overview-headline');
+    expect(screen.queryByRole('button', { name: /See the coverage in Usage/ })).toBeNull();
+    expect(summary).not.toHaveBeenCalled();
   });
 
   it('on a phone there is no coverage chip, and no request for it', async () => {

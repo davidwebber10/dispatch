@@ -139,6 +139,14 @@ export function where(r: Range, alias?: string, everySurface = false): { sql: st
  * `summary().coverage` and the Usage view (analytics/usage-view.ts) count the turns by it.
  */
 export const COVERAGE_SQL = `CASE WHEN telemetry_version=0 THEN CASE WHEN messages>0 THEN 'partial' ELSE 'missing' END ELSE coverage END`;
+/** The kinds of coverage that `Summary.coverage` counts. The index of a kind is its code in COVERAGE_CODE_SQL. */
+export const COVERAGE_KINDS = ['reported', 'partial', 'missing', 'unsupported'] as const;
+/**
+ * COVERAGE_SQL as a number: the index of the kind in COVERAGE_KINDS, and NULL for a value that is
+ * not one of them. For a read of one row for each turn (analytics/overview.ts), where a number
+ * costs less than a text. It is the same rule: it names no kind by itself.
+ */
+export const COVERAGE_CODE_SQL = `CASE ${COVERAGE_SQL} ${COVERAGE_KINDS.map((kind, code) => `WHEN '${kind}' THEN ${code}`).join(' ')} END`;
 
 /** A turn that someone left open must not count as days of work. */
 export const WORK_CAP_SECONDS = 6 * 3600;
@@ -396,7 +404,7 @@ export function summary(db: Database.Database, r: Range): Summary {
   const w = where(r, undefined, true);
   const picked = surfacePicker(r);
   const total = { turns: 0, unreported: 0, fast: 0, work: 0, tools: 0, ...newTokens() };
-  const coverage: Record<string, number> = { reported: 0, partial: 0, missing: 0, unsupported: 0 };
+  const coverage: Record<string, number> = Object.fromEntries(COVERAGE_KINDS.map((kind) => [kind, 0]));
   const bySurface: Record<string, SurfaceTotals> = {};
   /** A turn of any surface with no measured usage, or with a part of it only. */
   let unmeasured = false;

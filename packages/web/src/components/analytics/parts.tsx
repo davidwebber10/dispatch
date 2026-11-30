@@ -439,13 +439,17 @@ export function wholePercents(parts: number[]): number[] {
   return out;
 }
 
+/** The thread turns of a range with their coverage: the summary of the range, or the same figures of the Overview payload. */
+export type CoverageSource = Pick<AnalyticsSummary, 'turns'> & Partial<Pick<AnalyticsSummary, 'coverage' | 'unreportedTurns'>>;
+
 /**
- * The usage coverage of the thread turns of a summary: the turns that are measured, partial, and
- * with no usage, and the three as whole percents. The coverage strip of Usage and the coverage
- * chip of the header read it, so the two show one number. A daemon from before the coverage sends
- * only the turns with no reported usage.
+ * The usage coverage of the thread turns of a range: the turns that are measured, partial, and
+ * with no usage, and the three as whole percents. The coverage strip of Usage reads it from the
+ * summary, and the coverage chip of the header from the Overview payload (the daemon counts the
+ * two by one rule), so the two show one number. A daemon from before the coverage sends only the
+ * turns with no reported usage.
  */
-export function coverageOf(summary: AnalyticsSummary): { measured: number; partial: number; noUsage: number; percents: number[] } {
+export function coverageOf(summary: CoverageSource): { measured: number; partial: number; noUsage: number; percents: number[] } {
   const unreported = Number(summary.unreportedTurns ?? 0);
   const turns = summary.coverage
     ? { measured: summary.coverage.reported, partial: summary.coverage.partial, noUsage: summary.coverage.missing + summary.coverage.unsupported }

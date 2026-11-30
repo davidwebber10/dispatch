@@ -89,4 +89,10 @@ export interface OverviewAnalytics {
   records: OverviewRecords;
   /** At most 4, the highest score first. */
   insights: OverviewInsight[];
+  /**
+   * The usage coverage of the thread turns of the range, with the filters: the number of turns of
+   * each kind, by the rule of `Summary.coverage` (analytics/queries.ts). The header chip of the
+   * Overview view shows it; the coverage strip of the Usage view shows the figure of the summary.
+   */
+  coverage: { reported: number; partial: number; missing: number; unsupported: number };
 }

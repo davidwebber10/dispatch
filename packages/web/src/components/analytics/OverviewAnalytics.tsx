@@ -7,7 +7,7 @@ import { fontVar } from '../../lib/fontSize';
 import {
   Block, CalendarGrid, ChangeMark, ChangeNote, FactRow, HEAT, HEAT_EMPTY, Kpi, LinkButton, changeOf, costTitle, dayRange, fmtCount, fmtDateTime, fmtMoney, fmtPercent,
   fmtSeconds, fmtShortDate, fmtWork, harnessName, heatStep, localDayString, muted, panel, periodBefore, plural, tileChange, toolName,
-  type AnalyticsTarget, type CalendarCell, type GoTo,
+  type AnalyticsTarget, type CalendarCell, type CoverageSource, type GoTo,
 } from './parts';
 import type {
   OverviewAnalytics as Payload, OverviewInsight, OverviewVersusKey, OverviewVersusRow,
@@ -235,12 +235,18 @@ function Records({ records }: { records: Payload['records'] }) {
 
 const accent: React.CSSProperties = { fontStyle: 'normal', color: 'var(--color-accent)' };
 
-export function OverviewAnalytics({ from, days, projectId, provider, filtered, goTo }: {
+export function OverviewAnalytics({ from, days, projectId, provider, filtered, goTo, onCoverage }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
   /** The days of the range, for the words of the compare period. null: all time. */
   days?: number | null;
   /** The move to another view (the shell does it). Absent: the insights have no link. */
   goTo?: GoTo;
+  /**
+   * The coverage of the payload on screen, for the chip in the header of the shell. null: there
+   * is no payload (the first load, an answer with no coverage, or this view is gone). It must be
+   * a stable function (the setter of a state).
+   */
+  onCoverage?: (coverage: CoverageSource | null) => void;
 }) {
   const isMobile = useIsMobile();
   const [data, setData] = useState<Payload | null>(null);
@@ -267,6 +273,13 @@ export function OverviewAnalytics({ from, days, projectId, provider, filtered, g
       .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
     return () => { cancelled = true; };
   }, [from, projectId, provider, rev]);
+
+  // The coverage of the range is in the payload: the header chip needs no request of its own. It is
+  // the figure of the payload on screen, so it stays during a refresh, and it goes with this view.
+  useEffect(() => {
+    onCoverage?.(data?.coverage ? { turns: data.headline.turns, coverage: data.coverage } : null);
+  }, [data, onCoverage]);
+  useEffect(() => () => onCoverage?.(null), [onCoverage]);
 
   // The days of the calendar that have come: the daemon sends whole weeks, and the days after today hold nothing.
   const calendarCells = useMemo((): CalendarCell[] => {

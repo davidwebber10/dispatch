@@ -12,7 +12,12 @@
 // chart, and the count of tool calls by name. A payload has a limit of about 40 ms on this ledger.
 // The lines "overview part" are the two reads of the facts inside the Overview payload: they show
 // where its time goes (all time: about 23 ms for the cost of each thread, 9 ms for the tool names,
-// and the rest for the one read of the turns).
+// and the rest for the one read of the turns). The Overview does not read the tool names when four
+// insights of a higher tier are in; all time has three at most (it has no compare period), so it
+// always reads them: `overviewCheck.allTimeInsights` shows which insights each range selects.
+// The Overview payload holds the coverage of its range (`overviewCheck.coverage`): the web makes
+// no request for the summary on an Overview refresh, and the two figures are one rule
+// (`overviewCheck.coverageIsOfSummary`).
 //
 // It takes no arguments and it never opens a real database: HOME is a temporary folder before
 // the built code loads, and the database file is made inside it and removed at the end.
@@ -248,9 +253,15 @@ if (usageView) {
 }
 if (overview) {
   const o = overview(db, { from }, new Date(END));
+  const everything = overview(db, {}, new Date(END));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   out.overviewCheck = {
     headline: o.headline, tiles: { ...o.tiles, cost: { value: +o.tiles.cost.value.toFixed(4), estimatedUsd: +o.tiles.cost.estimatedUsd.toFixed(4), previous: +o.tiles.cost.previous.toFixed(4) } },
-    insights: o.insights.map((i) => `${i.id} ${i.score.toFixed(3)}`), allTimeCostUsd: +overview(db, {}, new Date(END)).tiles.cost.value.toFixed(4),
+    insights: o.insights.map((i) => `${i.id} ${i.score.toFixed(3)}`), allTimeCostUsd: +everything.tiles.cost.value.toFixed(4),
+    allTimeInsights: everything.insights.map((i) => `${i.id} ${i.score.toFixed(3)}`),
+    // A build from before the coverage of the Overview has no such figure.
+    coverage: o.coverage ?? null, allTimeCoverage: everything.coverage ?? null,
+    coverageIsOfSummary: o.coverage ? same(o.coverage, summary(db, { from, to: new Date(END).toISOString() }).coverage) && same(everything.coverage, summary(db, { to: new Date(END).toISOString() }).coverage) : null,
   };
 }
 if (threadsList) {

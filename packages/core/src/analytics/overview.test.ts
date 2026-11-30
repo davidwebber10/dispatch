@@ -2,7 +2,7 @@
 // (overview-localtime.test.ts holds the same rules in a zone that is not UTC.)
 process.env.TZ = 'UTC';
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
 import * as usageDb from '../db/usage.js';
@@ -11,7 +11,7 @@ import * as terminalsDb from '../db/terminals.js';
 import { recordMeasurement, type Measurement } from '../db/telemetry.js';
 import { recordSurfaceTurn } from './surfaces.js';
 import { notionalValueUsd } from './pricing.js';
-import { summary, series, records } from './queries.js';
+import { summary, series, records, top } from './queries.js';
 import { overview } from './overview.js';
 import type { OverviewAnalytics, OverviewInsight } from './overview-types.js';
 
@@ -110,6 +110,7 @@ describe('overview: an empty ledger', () => {
     expect(o.calendar).toEqual({ start: '2026-05-31', values: Array(182).fill(0) });
     expect(o.records).toEqual({ busiestDay: null, longestThread: null, longestTurnSeconds: 0, mostToolsInTurn: 0, bestStreak: 0, peakConcurrency: 0, workSeconds: 0, toolCalls: 0 });
     expect(o.insights).toEqual([]);
+    expect(o.coverage).toEqual({ reported: 0, partial: 0, missing: 0, unsupported: 0 });
   });
 
   it('is also valid for all time', () => {
@@ -661,6 +662,98 @@ describe('overview: the selection of insights', () => {
   it('gives the same answer each time', () => {
     everything();
     expect(last30()).toEqual(last30());
+  });
+
+  /*
+   * The names of the tools are read for `topTool` only, and `topTool` is a plain fact (tier 0).
+   * With four candidates of a higher tier, no plain fact can be one of the four that are shown:
+   * the names are then not read, and the answer is the same as with the read.
+   */
+  /** The payload of `run`, and the number of statements on the table of the tool names that it prepared. */
+  function toolReads(run: () => OverviewAnalytics): { payload: OverviewAnalytics; reads: number } {
+    const prepare = d.prepare.bind(d);
+    let reads = 0;
+    const spy = vi.spyOn(d, 'prepare').mockImplementation(((sql: string) => {
+      if (sql.includes('usage_fact_tools')) reads += 1;
+      return prepare(sql);
+    }) as typeof d.prepare);
+    try { return { payload: run(), reads }; } finally { spy.mockRestore(); }
+  }
+
+  it('with four candidates of a higher tier, the names of the tools are not read, and the answer is the same', () => {
+    everything();
+    const { payload, reads } = toolReads(() => last30());
+    expect(reads).toBe(0);
+    expect(payload.insights.map((i) => i.id)).toEqual(['asked', 'waits', 'costShare', 'longestRun']);
+    expect(Math.min(...payload.insights.map((i) => i.score))).toBeGreaterThanOrEqual(2);
+    // The two plain facts are over their thresholds: with the read, they are candidates, and each has a score of 1 at most.
+    expect(top(d, { from: FROM, to: NOW.toISOString(), dimension: 'tool', limit: -1 }).reduce((n, row) => n + row.value, 0)).toBeGreaterThanOrEqual(50);
+    expect(payload.headline.turns).toBeGreaterThanOrEqual(50);
+    // The answer does not depend on the names: the payload of the same ledger with no tool name is the same payload.
+    d.exec('DELETE FROM usage_fact_tools');
+    expect(last30()).toEqual(payload);
+  });
+
+  it('with fewer than four candidates of a higher tier, the names of the tools are read one time, and `topTool` can be shown', () => {
+    everything();
+    // All time has no compare period: `asked` is not a candidate, so three candidates of a higher tier are left.
+    const all = toolReads(() => allTime());
+    expect(all.reads).toBe(1);
+    expect(all.payload.insights.map((i) => i.id)).toEqual(['waits', 'costShare', 'longestRun', 'topTool']);
+    expect(insight(all.payload, 'topTool')).toMatchObject({ name: 'Bash', calls: 60, totalCalls: 60 });
+    // A filter that leaves no candidate of a higher tier: the read is made also.
+    const none = toolReads(() => last30({ provider: 'codex' }));
+    expect(none.reads).toBe(1);
+    expect(none.payload.insights).toEqual([]);
+  });
+});
+
+/*
+ * The usage coverage of the range. The header chip of the Overview view shows it, and the
+ * coverage strip of the Usage view shows `summary().coverage`: the two are one rule (queries.ts
+ * COVERAGE_SQL), so the two show one number. The Overview takes it from its one read of the
+ * turns, so the web makes no request for the summary on an Overview refresh.
+ */
+describe('overview: coverage', () => {
+  const cover = (id: string, kind: string) => { d.prepare('UPDATE usage_turns SET coverage = ? WHERE id = ?').run(kind, id); };
+  /** A turn from before the ledger: it has no coverage of its own. */
+  const legacy = (id: string, messages: number) => { d.prepare('UPDATE usage_turns SET telemetry_version = 0, messages = ? WHERE id = ?').run(messages, id); };
+  const ledger = () => {
+    turn({ at: at(3), input: 1000 });
+    turn({ at: at(3, '11:00'), input: 1000 });
+    cover(turn({ at: at(4) }), 'partial');
+    for (const time of ['10:00', '11:00', '12:00']) cover(turn({ at: at(5, time) }), 'missing');
+    cover(turn({ at: at(6), surface: 'scheduled', terminalId: 't2' }), 'unsupported');
+    legacy(turn({ at: at(7) }), 2);            // it counted a message: partial
+    legacy(turn({ at: at(7, '11:00') }), 0);   // it counted no message: missing
+    // Project Two, Codex.
+    cover(turn({ at: at(2, '15:00'), projectId: 'proj2', provider: 'codex', terminalId: 't3' }), 'unsupported');
+    // Not turns of the figure: a turn before the range, an open turn, and a Chat turn.
+    cover(turn({ at: at(40) }), 'missing');
+    turn({ at: at(2), outcome: null, terminalId: 't9' });
+    chat(at(2, '09:00'));
+  };
+
+  it('counts the thread turns of the range by the coverage rule of summary(): the two give one answer', () => {
+    ledger();
+    const o = last30();
+    expect(o.coverage).toEqual({ reported: 2, partial: 2, missing: 4, unsupported: 2 });
+    expect(o.coverage).toEqual(summary(d, { from: FROM, to: NOW.toISOString() }).coverage);
+    // Each thread turn of the range has one kind.
+    expect(o.coverage.reported + o.coverage.partial + o.coverage.missing + o.coverage.unsupported).toBe(o.headline.turns);
+  });
+
+  it('follows the range and the filters, as summary() does', () => {
+    ledger();
+    const all = allTime();
+    expect(all.coverage).toEqual({ reported: 2, partial: 2, missing: 5, unsupported: 2 });
+    expect(all.coverage).toEqual(summary(d, { to: NOW.toISOString() }).coverage);
+    const filters: Record<string, string>[] = [{ projectId: 'proj2' }, { provider: 'codex' }, { provider: 'claude-code' }, { projectId: 'proj1', provider: 'claude-code' }, { provider: 'none' }];
+    for (const filter of filters) {
+      expect(last30(filter).coverage, JSON.stringify(filter)).toEqual(summary(d, { from: FROM, to: NOW.toISOString(), ...filter }).coverage);
+    }
+    expect(last30({ projectId: 'proj2' }).coverage).toEqual({ reported: 0, partial: 0, missing: 0, unsupported: 1 });
+    expect(last30({ provider: 'none' }).coverage).toEqual({ reported: 0, partial: 0, missing: 0, unsupported: 0 });
   });
 });
 

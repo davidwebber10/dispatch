@@ -63,6 +63,8 @@ export function overviewFixture(overrides: Partial<OverviewAnalytics> = {}): Ove
       longestTurnSeconds: 17_940, mostToolsInTurn: 1436, bestStreak: 20, peakConcurrency: 7, workSeconds: 1_324_800, toolCalls: 48_211,
     },
     insights: [INSIGHT.waits, INSIGHT.asked, INSIGHT.longestRun, INSIGHT.costShare],
+    // 1,698 of the 2,534 turns measured: 67%. The figures of the summary of the Usage fixture.
+    coverage: { reported: 1698, partial: 507, missing: 300, unsupported: 29 },
     ...overrides,
   };
 }
@@ -79,5 +81,6 @@ export function emptyOverview(): OverviewAnalytics {
     calendar: { start: base.calendar.start, values: Array(182).fill(0) },
     records: { busiestDay: null, longestThread: null, longestTurnSeconds: 0, mostToolsInTurn: 0, bestStreak: 0, peakConcurrency: 0, workSeconds: 0, toolCalls: 0 },
     insights: [],
+    coverage: { reported: 0, partial: 0, missing: 0, unsupported: 0 },
   };
 }

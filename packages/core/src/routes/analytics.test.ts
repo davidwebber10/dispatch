@@ -189,7 +189,10 @@ describe('analytics routes', () => {
     try {
       const all = await get();
       expect(all.status).toBe(200);
-      expect(Object.keys(all.body).sort()).toEqual(['calendar', 'compare', 'headline', 'heatmap', 'insights', 'range', 'records', 'tiles', 'versus']);
+      expect(Object.keys(all.body).sort()).toEqual(['calendar', 'compare', 'coverage', 'headline', 'heatmap', 'insights', 'range', 'records', 'tiles', 'versus']);
+      // The coverage of the header chip is in the payload: the web makes no request for the summary on an Overview refresh.
+      expect(all.body.coverage).toEqual((await request(`http://127.0.0.1:${port}`).get('/api/analytics/summary')).body.coverage);
+      expect(Object.values(all.body.coverage as Record<string, number>).reduce((n, x) => n + x, 0)).toBe(1);
       expect(all.body.headline).toMatchObject({ turns: 1, threads: 1, projects: 1, workSeconds: 30 });
       expect(all.body.range.from).toBeNull();
       expect(all.body.compare).toBeNull();

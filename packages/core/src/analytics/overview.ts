@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { THREAD_SURFACES_SQL } from '../db/usage.js';
 import {
-  RECORD_TURN_SECONDS_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS, WORK_SECONDS_SQL, blendedCostByThread, top,
+  COVERAGE_CODE_SQL, COVERAGE_KINDS, RECORD_TURN_SECONDS_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS, WORK_SECONDS_SQL, blendedCostByThread, top,
 } from './queries.js';
 import type {
   OverviewAnalytics, OverviewInsight, OverviewRecords, OverviewVersusKey,
@@ -21,6 +21,7 @@ import type {
  *     Thread turns: work, turns, threads, projects, active days, asked, waits, the heatmap, peak
  *     concurrency, the records, and the insights `waits`, `asked`, `longestRun`, `busyHour`, `topTool`.
  *     Every surface (Chat, voice and plugin assist also): cost, the calendar, the streak.
+ *     Coverage is of the thread turns also: see below.
  *   The read of the turns in this module takes every surface, and marks the thread turns
  *   (`is_thread`); the loop then states which figure takes which turns.
  * - The compare period: the period of the same length that ends at `from`. With no `from` there
@@ -47,6 +48,9 @@ import type {
  *   weekday (Sunday first) and local hour, with the filters.
  * - The calendar: closed turns of every surface for each local day of 26 whole weeks, with the
  *   filters. The last week is the current week (of now, not of `to`).
+ * - Coverage: the thread turns of the range by their usage coverage. The rule is the rule of
+ *   `summary().coverage` (queries.ts COVERAGE_SQL, read here as a code), so the header chip of
+ *   the Overview view and the coverage strip of the Usage view show one number.
  * - Records: thread turns of all time. The filters and the range do not apply.
  *     busiestDay: the local day with the most turns (two days with the same number: the later day).
  *     longestThread: the thread with the most turns; `days` counts the local days from its first
@@ -82,7 +86,9 @@ import type {
  * SPEED. This runs on each refresh, and it is synchronous. It reads the turns one time into
  * memory (one row for each turn: the records and the streak need all of them), the facts one
  * time for the cost of the range and one time for the compare period, and the names of the tools
- * one time, from their side table (db/telemetry.ts initFactTools). The limit is 40 ms on the
+ * one time, from their side table (db/telemetry.ts initFactTools). The names are for `topTool`
+ * only: they are not read when four candidates of a higher tier are in (a range with a compare
+ * period; all time has no `asked` candidate, so it always reads them). The limit is 40 ms on the
  * generated ledger of scripts/bench-analytics-summary.mjs, which gives the times.
  */
 
@@ -197,6 +203,8 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
   const projects = new Set<string>();
   const activeDays = new Set<number>();
   const hours: number[] = Array(24).fill(0);
+  /** The thread turns of the range by coverage: the index is the code of COVERAGE_CODE_SQL. */
+  const covered: number[] = COVERAGE_KINDS.map(() => 0);
   const rangeStarts: number[] = [];
   const rangeEnds: number[] = [];
   let run: { ms: number; tools: number; terminalId: string; provider: string; startedAt: string } | null = null;
@@ -220,12 +228,13 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
       CASE outcome WHEN 'needs_help' THEN ${OUTCOME.asked} WHEN 'idle' THEN ${OUTCOME.idle} ELSE 0 END AS outcome,
       CASE WHEN outcome = 'needs_help' THEN ended_at END AS asked_until, tool_calls,
       surface IN ${THREAD_SURFACES_SQL} AS is_thread,
-      ${TURN_SECONDS_SQL} AS seconds, ${WORK_SECONDS_SQL} AS work, ${RECORD_TURN_SECONDS_SQL} AS record
+      ${TURN_SECONDS_SQL} AS seconds, ${WORK_SECONDS_SQL} AS work, ${RECORD_TURN_SECONDS_SQL} AS record,
+      ${COVERAGE_CODE_SQL} AS coverage
     FROM usage_turns`).raw().all() as
-    [string, string, string, string, number, number, string | null, number, number, number | null, number | null, number | null][];
+    [string, string, string, string, number, number, string | null, number, number, number | null, number | null, number | null, number | null][];
 
   const clock = new Date(0);
-  for (const [terminalId, projectId, provider, startedAt, closed, outcome, askedUntil, tools, isThread, seconds, workSeconds, record] of rows) {
+  for (const [terminalId, projectId, provider, startedAt, closed, outcome, askedUntil, tools, isThread, seconds, workSeconds, record, coverage] of rows) {
     // The ledger writes each instant as an ISO string in UTC.
     const start = Date.parse(startedAt);
     const passes = (!query.projectId || projectId === query.projectId) && (!query.provider || provider === query.provider);
@@ -279,6 +288,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
     projects.add(projectId);
     activeDays.add(day);
     hours[hour] += 1;
+    if (coverage !== null) covered[coverage] += 1;
     rangeStarts.push(start);
     rangeEnds.push(end);
     // The longest run: a length of exactly 6 hours is in (the length is a float: compare whole milliseconds).
@@ -426,5 +436,6 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
       toolCalls: all.tools,
     },
     insights,
+    coverage: Object.fromEntries(COVERAGE_KINDS.map((kind, code) => [kind, covered[code]])) as OverviewAnalytics['coverage'],
   };
 }
