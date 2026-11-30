@@ -861,7 +861,27 @@ describe('ThreadsAnalytics', () => {
       await waitFor(() => expect(within(screen.getByTestId('thread-detail')).getByText('Ops general')).toBeTruthy());
     });
 
-    it('says so when the thread of the link has no turn in the range', async () => {
+    // Review D4: the daemon answers 200 with an empty row for a thread that has no turn in the range (core analytics/threads.ts).
+    it('says so when the thread of the link has no turn in the range: the daemon answers with an empty row', async () => {
+      const empty = { ...THREAD_ROWS[3], terminalId: 't99', label: 'Old work', costUsd: 0, costEstimatedUsd: 0, turns: 0, toolCalls: 0, workSeconds: 0,
+        asked: 0, askedShare: 0, medianWaitSeconds: null, waits: 0, firstAt: null, lastAt: null };
+      const { detail } = stub(threadsFixture(), threadFixture({ thread: empty, rangeShare: 0, models: [], coverage: { reported: 0, partial: 0, missing: 0, unsupported: 0 }, marks: [], marksTruncated: false }));
+      show({ handoff: { id: 1, view: 'threads', openThreadId: 't99' } });
+      const box = await screen.findByTestId('thread-detail');
+      await waitFor(() => expect(detail).toHaveBeenCalledWith('t99', { from: FROM }));
+      expect(await within(box).findByText('This thread has no turn in this range.')).toBeTruthy();
+      expect(within(box).getByText('Old work')).toBeTruthy();
+      // It is not an error, and there is nothing to draw: no marks, no legend, and no facts of zero.
+      expect(screen.queryByTestId('thread-missing')).toBeNull();
+      expect(within(box).queryByTestId('thread-marks')).toBeNull();
+      expect(within(box).queryByTestId('thread-legend')).toBeNull();
+      expect(within(box).queryByTestId('thread-note')).toBeNull();
+      expect(within(box).queryByText('THIS THREAD')).toBeNull();
+      // The thread itself can still be opened.
+      expect(within(box).getByRole('button', { name: 'Open the thread' })).toBeTruthy();
+    });
+
+    it('says so when the request for the thread of the link is refused or fails', async () => {
       const { detail } = stub();
       detail.mockRejectedValue(new Error('no turns for this thread'));
       show({ handoff: { id: 1, view: 'threads', openThreadId: 't99' } });

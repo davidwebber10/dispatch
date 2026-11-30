@@ -253,8 +253,11 @@ function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
   const thread = detail?.thread ?? row;
   const coverage = detail?.coverage;
   const coveredTurns = coverage ? coverage.reported + coverage.partial + coverage.missing + coverage.unsupported : 0;
+  // The thread of a link can have no turn in the range (the daemon then answers with an empty row):
+  // there is nothing to draw, and facts of zero say nothing. One line says so.
+  const noTurn = detail !== null && detail.thread.turns === 0;
   return (
-    <div ref={box} data-testid="thread-detail" style={{ display: 'grid', gridTemplateColumns: inSheet ? '1fr' : '2fr 1fr', gap: 12, marginTop: inSheet ? 0 : 12 }}>
+    <div ref={box} data-testid="thread-detail" style={{ display: 'grid', gridTemplateColumns: inSheet || noTurn ? '1fr' : '2fr 1fr', gap: 12, marginTop: inSheet ? 0 : 12 }}>
       <div style={block}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
           {inSheet
@@ -267,7 +270,8 @@ function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
         {!detail && (error
           ? <div style={{ color: 'var(--color-status-red)', marginTop: 10 }}>Thread unavailable: {error}</div>
           : <div style={{ ...muted, marginTop: 10 }}>Loading the thread…</div>)}
-        {detail && (
+        {noTurn && <div style={{ ...muted, marginTop: 10 }}>This thread has no turn in this range.</div>}
+        {detail && !noTurn && (
           <>
             {error && <div style={{ ...muted, color: 'var(--color-status-red)', marginTop: 6 }}>{error}</div>}
             <div data-testid="thread-note" style={{ ...muted, fontSize: fontVar(11), marginTop: 4 }}>
@@ -278,7 +282,7 @@ function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
           </>
         )}
       </div>
-      {detail && (
+      {detail && !noTurn && (
         <div style={block}>
           <div style={labelStyle}>THIS THREAD</div>
           <div style={{ marginTop: 8 }}>
