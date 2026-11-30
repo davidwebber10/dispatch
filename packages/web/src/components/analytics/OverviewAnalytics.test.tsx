@@ -29,7 +29,8 @@ describe('OverviewAnalytics', () => {
       show();
       const headline = await screen.findByTestId('overview-headline');
       expect(headline.textContent).toBe('Your agents worked 175 hours in the last 30 days. You were active on 28 of 30 days, and the current streak is 3 days.');
-      expect(screen.getByText('Best streak: 20 days · 2,534 turns · 79 threads · 11 projects')).toBeTruthy();
+      // The turns of this line are thread turns: the calendar and the active days count every surface.
+      expect(screen.getByText('Best streak: 20 days · 2,534 thread turns · 79 threads · 11 projects')).toBeTruthy();
       // The numbers carry the accent colour.
       expect([...headline.querySelectorAll('em')].map((em) => em.textContent)).toEqual(['175 hours', '28 of 30', '3 days']);
     });
@@ -48,7 +49,34 @@ describe('OverviewAnalytics', () => {
       show();
       const headline = await screen.findByTestId('overview-headline');
       expect(headline.textContent).toBe('Your agents worked 45 minutes in the last 7 days. You were active on 1 of 7 days. There is no current streak.');
-      expect(screen.getByText('Best streak: 1 day · 1 turn · 1 thread · 1 project')).toBeTruthy();
+      expect(screen.getByText('Best streak: 1 day · 1 thread turn · 1 thread · 1 project')).toBeTruthy();
+    });
+
+    /*
+     * Review A3. With a project or a provider filter, the streak of the headline follows the
+     * filter, and the record "Best streak" (all time, every project) does not: the two can differ.
+     * The second line then leaves its best streak out, so one screen never shows two best streaks.
+     */
+    it('with a project or a provider filter, the second line has no best streak', async () => {
+      stub();
+      const first = show({ projectId: 'p1', filtered: true });
+      await screen.findByTestId('overview-headline');
+      expect(screen.getByText('2,534 thread turns · 79 threads · 11 projects')).toBeTruthy();
+      expect(screen.queryByText(/^Best streak:/)).toBeNull();
+      first.unmount();
+      stub();
+      show({ provider: 'codex', filtered: true });
+      await screen.findByTestId('overview-headline');
+      expect(screen.getByText('2,534 thread turns · 79 threads · 11 projects')).toBeTruthy();
+      // The record is there, in its block.
+      expect(block('RECORDS · ALL TIME').querySelector('[data-fact="Best streak"]')!.children[1].textContent).toBe('20 days');
+    });
+
+    it('a range filter only (no project, no provider) keeps the best streak', async () => {
+      stub();
+      show({ days: 7, filtered: true });
+      await screen.findByTestId('overview-headline');
+      expect(screen.getByText('Best streak: 20 days · 2,534 thread turns · 79 threads · 11 projects')).toBeTruthy();
     });
   });
 
@@ -487,9 +515,12 @@ describe('OverviewAnalytics', () => {
       expect(cells).toHaveLength(days);
       const active = overviewFixture().calendar.values.filter((n) => n > 0).length;
       const grid = screen.getByTestId('overview-calendar');
-      expect(grid.getAttribute('aria-label')).toBe(`Turns for each day of the last 26 weeks. ${active} days had a turn.`);
+      // The calendar counts the activity of every surface: the day set of the active days and of the streak.
+      expect(grid.getAttribute('aria-label')).toBe(`Activity for each day of the last 26 weeks. ${active} days were active.`);
+      expect(within(block('STREAK CALENDAR · LAST 26 WEEKS')).getByText('activity per day')).toBeTruthy();
+      expect(screen.queryByText('turns per day')).toBeNull();
       const today = cells[cells.length - 1];
-      expect(today.getAttribute('title')).toMatch(/ · 5 turns$/);
+      expect(today.getAttribute('title')).toMatch(/ · 5 turns \(threads, Chat, voice, plugins\)$/);
       expect(cells[1].getAttribute('title')).toBe('');
     });
   });

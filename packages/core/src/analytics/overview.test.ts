@@ -163,7 +163,8 @@ describe('overview: thread turns', () => {
     recordSurfaceTurn(d, { surface: 'voice', terminalId: 'voice', provider: 'openai', model: 'gpt-realtime-2.1', endedAt: at(1, '15:00'), durationMs: 1_200_000, tokens: zero });
     recordSurfaceTurn(d, { surface: 'assist', terminalId: 'assist:coach', projectId: 'proj3', provider: 'claude-code', model: OPUS, endedAt: at(4, '15:00'), durationMs: 2000, tokens: zero });
     const o = last30();
-    expect(o.headline).toMatchObject({ turns: 3, threads: 2, projects: 2, activeDays: 2, rangeDays: 30 });
+    // The counts are of thread turns. The active days are of every surface: days 4 (plugin assist), 3, 2 and 1 (Chat, voice).
+    expect(o.headline).toMatchObject({ turns: 3, threads: 2, projects: 2, activeDays: 4, rangeDays: 30 });
     expect(o.tiles.asked.turns).toBe(3);
   });
 
@@ -279,8 +280,63 @@ describe('overview: peak concurrency', () => {
   });
 });
 
+/*
+ * Review A3: the headline, the streak and the calendar use ONE day set. An active day is a local
+ * day with at least one closed turn of ANY surface that passes the project and provider filters.
+ * (Before: the streak counted every surface with no filter, "active on N days" counted thread
+ * turns with the filters, and the calendar counted every surface with the filters. Thread turns
+ * on 4 days and then Chat on 5 days read "active on 4 of 30 days, and the current streak is 9 days".)
+ */
+describe('overview: one set of active days for the headline, the streak and the calendar', () => {
+  /** The days of the calendar that have a count, as days before today. */
+  const calendarDays = (o: OverviewAnalytics): number[] => {
+    const start = Date.parse(`${o.calendar.start}T00:00:00.000Z`);
+    return o.calendar.values.flatMap((value, i) => (value > 0 ? [Math.round((TODAY - (start + i * DAY)) / DAY)] : [])).sort((a, b) => a - b);
+  };
+
+  it('thread turns on 4 days, then Chat on 5 days: 9 active days, a streak of 9 days, and 9 days in the calendar', () => {
+    for (const n of [8, 7, 6, 5]) turn({ at: at(n) });
+    for (const n of [4, 3, 2, 1, 0]) chat(at(n, '09:00'));
+    const o = last30();
+    expect(o.headline).toMatchObject({ activeDays: 9, currentStreak: 9, bestStreak: 9, turns: 4 });
+    expect(calendarDays(o)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(o.calendar.values.reduce((a, b) => a + b, 0)).toBe(9);
+    expect(o.records.bestStreak).toBe(9);
+  });
+
+  it('with a project filter the three follow the filter: one day of that project is 1 active day and a streak of 1 day', () => {
+    for (const n of [8, 7, 6, 5]) turn({ at: at(n) });
+    for (const n of [4, 3, 2, 1, 0]) chat(at(n, '09:00'));
+    turn({ at: at(0, '08:00'), terminalId: 't2', projectId: 'proj2', provider: 'codex' });
+    const two = last30({ projectId: 'proj2' });
+    expect(two.headline).toMatchObject({ activeDays: 1, currentStreak: 1, bestStreak: 1, turns: 1 });
+    expect(calendarDays(two)).toEqual([0]);
+    // The record is of all time, with no filter: it is in the block "all time, every project and provider".
+    expect(two.records.bestStreak).toBe(9);
+    // A provider filter: the Chat turns of that provider, and its thread turns.
+    const claude = last30({ provider: 'claude-code' });
+    expect(claude.headline).toMatchObject({ activeDays: 9, currentStreak: 9, bestStreak: 9 });
+    expect(calendarDays(claude)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    // A project filter leaves the Chat days out (a Chat turn has no project): 4 days that ended 5 days ago.
+    const one = last30({ projectId: 'proj1' });
+    expect(one.headline).toMatchObject({ activeDays: 4, currentStreak: 0, bestStreak: 4 });
+    expect(calendarDays(one)).toEqual([5, 6, 7, 8]);
+  });
+
+  it('the active days are of the range; the streak and the calendar are of all time, from the same days', () => {
+    for (const n of [40, 39, 38]) turn({ at: at(n) });   // before the range
+    turn({ at: at(2) });
+    chat(at(1, '09:00'));
+    const o = last30();
+    expect(o.headline).toMatchObject({ activeDays: 2, currentStreak: 2, bestStreak: 3 });
+    expect(calendarDays(o)).toEqual([1, 2, 38, 39, 40]);
+    // The days of the calendar that are in the range are the active days.
+    expect(calendarDays(o).filter((n) => n <= 29)).toHaveLength(o.headline.activeDays);
+  });
+});
+
 describe('overview: streaks', () => {
-  it('counts consecutive local days with a closed turn of any surface, over all time and with no filter', () => {
+  it('counts consecutive local days with a closed turn of any surface, over all time, with the filters; the record has no filter', () => {
     for (const n of [50, 49, 48, 47]) turn({ at: at(n) });         // 4 days, before the range
     turn({ at: at(3), projectId: 'proj2', provider: 'codex' });
     chat(at(2, '09:00'));                                          // a day with only a Chat turn is a day of the streak
@@ -289,7 +345,12 @@ describe('overview: streaks', () => {
     const o = last30();
     expect(o.headline).toMatchObject({ currentStreak: 3, bestStreak: 4 });  // the run ends yesterday
     expect(o.records.bestStreak).toBe(4);
-    expect(last30({ projectId: 'proj1', provider: 'claude-code' }).headline).toMatchObject({ currentStreak: 3, bestStreak: 4 });
+    // With a filter, the streak is of the days that pass it: the day of Project Two and the day of Chat are not days of Project One.
+    const one = last30({ projectId: 'proj1', provider: 'claude-code' });
+    expect(one.headline).toMatchObject({ currentStreak: 1, bestStreak: 4 });
+    expect(one.records.bestStreak).toBe(4);
+    expect(last30({ projectId: 'proj2' }).headline).toMatchObject({ currentStreak: 0, bestStreak: 1 });
+    expect(last30({ projectId: 'proj2' }).records.bestStreak).toBe(4);
     turn({ at: at(0, '09:00') });
     expect(last30().headline).toMatchObject({ currentStreak: 4, bestStreak: 4 });
     turn({ at: at(4) });

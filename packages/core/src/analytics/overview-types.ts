@@ -20,12 +20,17 @@ export interface OverviewRange {
 export interface OverviewHeadline {
   /** Agent work: the sum of the turn lengths, each one capped at 6 hours. */
   workSeconds: number;
-  /** Local days with a thread turn in the range. */
+  /**
+   * The active days of the range. An active day is a local day with a closed turn of ANY surface
+   * that passes the project and provider filters: the day set of the streak and of the calendar.
+   */
   activeDays: number;
   rangeDays: number | null;
-  /** All time, every surface, no filter. */
+  /** The run of active days that ends today or yesterday: all time, every surface, with the filters. */
   currentStreak: number;
+  /** The longest run of active days: all time, every surface, with the filters. (`records.bestStreak` has no filter.) */
   bestStreak: number;
+  /** Thread turns of the range. */
   turns: number;
   threads: number;
   projects: number;
@@ -50,6 +55,7 @@ export interface OverviewRecords {
   longestThread: { terminalId: string; label: string; turns: number; days: number } | null;
   longestTurnSeconds: number;
   mostToolsInTurn: number;
+  /** The longest run of days with a closed turn of any surface: all time, NO filter. */
   bestStreak: number;
   peakConcurrency: number;
   workSeconds: number;
@@ -81,8 +87,9 @@ export interface OverviewAnalytics {
   /** 7 rows (Sunday to Saturday) of 24 local hours: thread turns that started in the 90 days before `range.to`. */
   heatmap: number[][];
   /**
-   * Turns of every surface for each local day of 26 whole weeks. `start` is the Sunday of the
-   * first week; the last week is the current week, so the days after today hold 0.
+   * Turns of every surface, with the filters, for each local day of 26 whole weeks: a day with a
+   * count is an active day. `start` is the Sunday of the first week; the last week is the current
+   * week, so the days after today hold 0.
    */
   calendar: { start: string; values: number[] };
   /** All time. The filters do not apply. */

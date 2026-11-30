@@ -356,7 +356,9 @@ export function OverviewAnalytics({ from, days, projectId, provider, filtered, g
             : '. There is no current streak.'}
         </div>
         <div style={{ ...muted, fontSize: fontVar(11.5), marginTop: 10 }}>
-          {`Best streak: ${plural(headline.bestStreak, 'day')} · ${plural(headline.turns, 'turn')} · ${plural(headline.threads, 'thread')} · ${plural(headline.projects, 'project')}`}
+          {/* The turns here are THREAD turns; the active days, the streak and the calendar count every surface.
+              Under a project or provider filter the streak follows the filter and the record does not: no best streak here then. */}
+          {`${projectId || provider ? '' : `Best streak: ${plural(headline.bestStreak, 'day')} · `}${plural(headline.turns, 'thread turn')} · ${plural(headline.threads, 'thread')} · ${plural(headline.projects, 'project')}`}
         </div>
       </div>
 
@@ -403,11 +405,12 @@ export function OverviewAnalytics({ from, days, projectId, provider, filtered, g
             </div>
           </Block>
         )}
-        <Block title="STREAK CALENDAR · LAST 26 WEEKS" note="turns per day">
+        {/* The calendar counts every surface, with the filters: a day with a count is an active day of the headline and of the streak. */}
+        <Block title="STREAK CALENDAR · LAST 26 WEEKS" note="activity per day">
           <CalendarGrid
             cells={calendarCells} testId="overview-calendar"
-            titleOf={(c) => `${dayWords(c.day)} · ${plural(c.value, 'turn')}`}
-            label={`Turns for each day of the last 26 weeks. ${plural(activeCalendarDays, 'day')} had a turn.`}
+            titleOf={(c) => `${dayWords(c.day)} · ${plural(c.value, 'turn')} (threads, Chat, voice, plugins)`}
+            label={`Activity for each day of the last 26 weeks. ${activeCalendarDays === 1 ? '1 day was' : `${fmtCount(activeCalendarDays)} days were`} active.`}
           />
         </Block>
       </div>

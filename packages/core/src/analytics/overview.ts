@@ -19,9 +19,10 @@ import type {
  *   project and provider filters. No `from`: all time. `to` defaults to now.
  * - The surface set of each figure, by the one rule of `Range.surface` (queries.ts): no surface
  *   is the thread turns, and `surface: 'all'` is every surface.
- *     Thread turns: work, turns, threads, projects, active days, asked, waits, the heatmap, peak
- *     concurrency, the records, and the insights `waits`, `asked`, `longestRun`, `busyHour`, `topTool`.
- *     Every surface (Chat, voice and plugin assist also): cost, the calendar, the streak.
+ *     Thread turns: work, turns, threads, projects, asked, waits, the heatmap, peak concurrency,
+ *     the records, and the insights `waits`, `asked`, `longestRun`, `busyHour`, `topTool`.
+ *     Every surface (Chat, voice and plugin assist also): cost, and the active days (the active
+ *     days of the headline, the streak, the calendar).
  *     Coverage is of the thread turns also: see below.
  *   The read of the turns in this module takes every surface, and marks the thread turns
  *   (`is_thread`); the loop then states which figure takes which turns.
@@ -43,15 +44,21 @@ import type {
  * - Peak concurrency: the largest number of thread turns that were open at the same instant,
  *   the length of each turn capped at 6 hours, with the instant of the first peak. A turn is open
  *   from its start to its end, the end not included.
- * - Streak: consecutive local days with at least one closed turn of ANY surface, over all time
- *   (not the range), with no project or provider filter. Current streak: the run that ends today
- *   or yesterday, else 0. Best streak: the longest run.
+ * - An active day: a local day with at least one closed turn of ANY surface that passes the
+ *   project and provider filters. The headline, the streak and the calendar use this ONE day set:
+ *     Active days: the active days of the range.
+ *     Streak: consecutive active days over all time (not the range). Current streak: the run
+ *       that ends today or yesterday, else 0. Best streak: the longest run.
+ *     The calendar: see below. A day of the calendar has a count when it is an active day.
+ *   The record `bestStreak` is of all time with NO filter, as each record is: under a filter it
+ *   can differ from the best streak of the headline.
  * - Cost: the blended rule of `summary()` (queries.ts blendedCostByThread): the dollars that the
  *   harness reported first, the list estimate otherwise, for every surface.
  * - The heatmap: thread turns that started in the 90 days before `to` (not the range), by local
  *   weekday (Sunday first) and local hour, with the filters.
- * - The calendar: closed turns of every surface for each local day of 26 whole weeks, with the
- *   filters. The last week is the current week (of now, not of `to`).
+ * - The calendar: the closed turns of every surface for each local day of 26 whole weeks, with
+ *   the filters: the rows that make an active day. The last week is the current week (of now,
+ *   not of `to`).
  * - Coverage: the thread turns of the range by their usage coverage. The rule is the rule of
  *   `summary().coverage` (queries.ts COVERAGE_SQL, read here as a code), so the header chip of
  *   the Overview view and the coverage strip of the Usage view show one number.
@@ -228,8 +235,11 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
   const rangeEnds: number[] = [];
   let run: { ms: number; tools: number; terminalId: string; provider: string; startedAt: string } | null = null;
 
-  // All time, no filter.
+  // All time, no filter: the days of the record `bestStreak`.
   const everyDay = new Set<number>();
+  // All time, with the filters: the active days of the streak of the headline. With no filter they are `everyDay`.
+  const hasFilter = Boolean(query.projectId) || Boolean(query.provider);
+  const passingDays = hasFilter ? new Set<number>() : everyDay;
   const allStarts: number[] = [];
   const allEnds: number[] = [];
   const turnsByDay = new Map<number, number>();
@@ -268,9 +278,13 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
 
     const { day, weekday, hour } = localParts(localSeconds);
 
-    // Every surface: the streak (all time, no filter) and the calendar (with the filters).
+    // Every surface: the active days. One day set for the streak (all time), the active days of the range, and the calendar.
     everyDay.add(day);
-    if (passes && day >= calendarStart && day < calendarStart + calendar.length) calendar[day - calendarStart] += 1;
+    if (passes) {
+      passingDays.add(day);
+      if (inRange) activeDays.add(day);
+      if (day >= calendarStart && day < calendarStart + calendar.length) calendar[day - calendarStart] += 1;
+    }
     if (!isThread) continue;
 
     // Thread turns from here on.
@@ -301,7 +315,6 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
     if (period !== range) continue;
 
     projects.add(projectId);
-    activeDays.add(day);
     hours[hour] += 1;
     if (coverage !== null) covered[coverage] += 1;
     rangeStarts.push(start);
@@ -336,7 +349,8 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
 
   const rangePeak = peakOf(rangeStarts, rangeEnds);
   const allPeak = sameSet ? rangePeak : peakOf(allStarts, allEnds);
-  const streak = streaks(everyDay, today);
+  const streak = streaks(passingDays, today);
+  const recordStreak = hasFilter ? streaks(everyDay, today).best : streak.best;
 
   let busiestDay: OverviewRecords['busiestDay'] = null;
   for (const [n, count] of turnsByDay) {
@@ -445,7 +459,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
         : null,
       longestTurnSeconds: Math.round(all.longest),
       mostToolsInTurn: all.mostTools,
-      bestStreak: streak.best,
+      bestStreak: recordStreak,
       peakConcurrency: allPeak.value,
       workSeconds: Math.round(all.work),
       toolCalls: all.tools,
