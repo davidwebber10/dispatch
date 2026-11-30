@@ -138,15 +138,29 @@ function InsightCard({ insight, goTo }: { insight: OverviewInsight; goTo?: GoTo 
  * the accent in steps (parts.tsx HEAT), on a square-root scale so that one busy hour does not
  * make each other hour look empty.
  */
+/**
+ * What the matrix of the grid says in words: its busiest hour (the first of two equal ones, in
+ * the order of the grid), and the share of its turns that start outside 8 AM to 6 PM. The
+ * accessible name of the grid and the line under it read this ONE place, so the two name one
+ * hour, of the same 90 days as the cells. `peak` null: the grid has no turn.
+ */
+function heatFacts(rows: number[][]): { peak: { weekday: number; hour: number; turns: number } | null; outsideShare: number } {
+  let peak: { weekday: number; hour: number; turns: number } | null = null;
+  let total = 0;
+  let outside = 0;
+  rows.forEach((row, weekday) => row.forEach((value, hour) => {
+    total += value;
+    if (hour < 8 || hour >= 18) outside += value;
+    if (value > 0 && (!peak || value > peak.turns)) peak = { weekday, hour, turns: value };
+  }));
+  return { peak, outsideShare: total > 0 ? outside / total : 0 };
+}
+
 function Heatmap({ rows, compact }: { rows: number[][]; compact: boolean }) {
   const max = Math.max(0, ...rows.flat());
-  let busiest: { weekday: number; hour: number } | null = null;
-  rows.forEach((row, weekday) => row.forEach((value, hour) => {
-    if (value > 0 && (!busiest || value > rows[busiest.weekday][busiest.hour])) busiest = { weekday, hour };
-  }));
-  const peak = busiest as { weekday: number; hour: number } | null;
+  const { peak } = heatFacts(rows);
   const label = `Turns by weekday and hour for the last 90 days. ${peak
-    ? `The busiest hour is ${WEEKDAYS[peak.weekday]} ${pad(peak.hour)}:00, with ${plural(rows[peak.weekday][peak.hour], 'turn')}.`
+    ? `The busiest hour is ${WEEKDAYS[peak.weekday]} ${pad(peak.hour)}:00, with ${plural(peak.turns, 'turn')}.`
     : 'There are no turns.'}`;
   const axis: React.CSSProperties = { font: `400 ${fontVar(9.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)', whiteSpace: 'nowrap' };
   return (
@@ -338,7 +352,9 @@ export function OverviewAnalytics({ from, days, projectId, provider, filtered, g
         </span>
       );
 
-  const busyHour = insights.find((i): i is Extract<OverviewInsight, { id: 'busyHour' }> => i.id === 'busyHour');
+  // The line under the grid is made from the matrix of the grid, not from the `busyHour` insight: that insight is of the
+  // range, and the daemon leaves it out when four other insights are shown.
+  const heat = heatFacts(data.heatmap);
   const activeCalendarDays = calendarCells.filter((c) => c.value > 0).length;
   const one = '1fr';
 
@@ -386,9 +402,9 @@ export function OverviewAnalytics({ from, days, projectId, provider, filtered, g
       <div data-testid="overview-heat-row" style={{ display: 'grid', gridTemplateColumns: isMobile ? one : '2fr 1fr', gap: 12, marginTop: 12 }}>
         <Block title="WHEN THE WORK HAPPENS" note="turns by hour and weekday · last 90 days">
           <Heatmap rows={data.heatmap} compact={isMobile} />
-          {busyHour && (
-            <div style={{ ...muted, fontSize: fontVar(11.5), marginTop: 10 }}>
-              {`Busiest hour: ${hourWords(busyHour.hour)}. ${fmtPercent(busyHour.outsideShare)} of turns start outside 8 AM to 6 PM.`}
+          {heat.peak && (
+            <div data-testid="overview-heat-line" style={{ ...muted, fontSize: fontVar(11.5), marginTop: 10 }}>
+              {`Busiest hour: ${WEEKDAYS[heat.peak.weekday]}, ${hourWords(heat.peak.hour)}. ${fmtPercent(heat.outsideShare)} of turns start outside 8 AM to 6 PM.`}
             </div>
           )}
         </Block>

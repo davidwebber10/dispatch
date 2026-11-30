@@ -378,16 +378,47 @@ describe('OverviewAnalytics', () => {
       expect(heat.getAttribute('aria-label')).toBe('Turns by weekday and hour for the last 90 days. The busiest hour is Monday 16:00, with 181 turns.');
     });
 
-    it('adds one sentence from the busy-hour insight when the daemon sends it', async () => {
-      stub(withInsights('waits', 'busyHour'));
-      const first = show();
-      await screen.findByTestId('overview-heatmap');
-      expect(within(block('WHEN THE WORK HAPPENS')).getByText('Busiest hour: 4 PM. 43% of turns start outside 8 AM to 6 PM.')).toBeTruthy();
-      first.unmount();
-      stub(withInsights('waits'));
+    /*
+     * Review D2. The line under the grid came from the `busyHour` insight, which is of the RANGE
+     * and which the daemon leaves out when four other insights are shown: the line named an hour
+     * of another period, or it was not there. It is now made from the matrix of the grid: the
+     * same 90 days, and the same busiest hour as the accessible name of the grid.
+     */
+    it('has one line from the matrix of the grid: the busiest hour of the grid, and the share of turns outside 8 AM to 6 PM', async () => {
+      const matrix = overviewFixture().heatmap;
+      const total = matrix.flat().reduce((a, b) => a + b, 0);
+      const outside = matrix.reduce((n, row) => n + row.reduce((m, value, hour) => m + (hour < 8 || hour >= 18 ? value : 0), 0), 0);
+      const line = `Busiest hour: Monday, 4 PM. ${Math.round((outside / total) * 100)}% of turns start outside 8 AM to 6 PM.`;
+      // With the busy-hour insight of the range (another hour, another share), and with no such insight: the same line.
+      for (const payload of [withInsights('waits', 'busyHour'), withInsights('waits', 'asked', 'longestRun', 'costShare'), overviewFixture({ insights: [{ ...INSIGHT.busyHour, hour: 3, outsideShare: 0.99 }] })]) {
+        stub(payload);
+        const view = show();
+        const heat = await screen.findByTestId('overview-heatmap');
+        expect(within(block('WHEN THE WORK HAPPENS')).getByTestId('overview-heat-line').textContent).toBe(line);
+        // The hour of the line is the hour of the accessible name of the grid.
+        expect(heat.getAttribute('aria-label')).toContain('The busiest hour is Monday 16:00');
+        view.unmount();
+      }
+    });
+
+    it('has no such line when the grid has no turn', async () => {
+      stub(overviewFixture({ heatmap: Array.from({ length: 7 }, () => Array(24).fill(0)) }));
       show();
-      await screen.findByTestId('overview-heatmap');
+      const heat = await screen.findByTestId('overview-heatmap');
+      expect(heat.getAttribute('aria-label')).toBe('Turns by weekday and hour for the last 90 days. There are no turns.');
+      expect(screen.queryByTestId('overview-heat-line')).toBeNull();
       expect(screen.queryByText(/^Busiest hour:/)).toBeNull();
+    });
+
+    it('two hours with the same number of turns: the line and the accessible name give the same one, the first', async () => {
+      const matrix = Array.from({ length: 7 }, () => Array(24).fill(0));
+      matrix[2][9] = 5;    // Tuesday 09:00
+      matrix[4][21] = 5;   // Thursday 21:00
+      stub(overviewFixture({ heatmap: matrix }));
+      show();
+      const heat = await screen.findByTestId('overview-heatmap');
+      expect(heat.getAttribute('aria-label')).toContain('The busiest hour is Tuesday 09:00, with 5 turns.');
+      expect(screen.getByTestId('overview-heat-line').textContent).toBe('Busiest hour: Tuesday, 9 AM. 50% of turns start outside 8 AM to 6 PM.');
     });
   });
 
