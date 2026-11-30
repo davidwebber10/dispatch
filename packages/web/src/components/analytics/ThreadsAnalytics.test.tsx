@@ -26,6 +26,9 @@ const ready = () => screen.findByText('THREADS ACTIVE');
 const thread = (id: string) => document.querySelector<HTMLElement>(`[data-thread="${id}"]`)!;
 const cells = (id: string) => [...thread(id).querySelectorAll('td')].map((td) => td.textContent);
 const fact = (label: string) => document.querySelector<HTMLElement>(`[data-fact="${label}"]`)!.lastElementChild!.textContent;
+/** The control of a row of the desktop table: a button in its first cell, with the name of the thread. `aria-expanded` says if its detail is open. */
+const rowButton = (id: string) => within(thread(id)).getByRole('button');
+const expanded = (id: string) => rowButton(id).getAttribute('aria-expanded');
 const sortChip = (name: string) => within(screen.getByRole('group', { name: 'Sort the threads' })).getByRole('button', { name });
 
 describe('ThreadsAnalytics', () => {
@@ -449,24 +452,40 @@ describe('ThreadsAnalytics', () => {
       expect(color('interrupted')).toBe('var(--color-chart-other)');
     });
 
-    it('a row is focusable, and Enter or Space opens it; the open row has a selected state', async () => {
+    /*
+     * Review D3. The row had `aria-selected` and a tab stop on a plain table row: `aria-selected`
+     * has no meaning there (a table row is not an option or a tab). The name of the thread is now
+     * a real button in the first cell. A button takes the focus, and Enter and Space press it, with
+     * no key handler of the view; `aria-expanded` says if the detail of the thread is open.
+     */
+    it('the name of a row is a button that opens its detail: the keyboard reaches it, and its state says if the detail is open', async () => {
       stub();
       show();
       await ready();
-      expect(thread('t2').tabIndex).toBe(0);
-      expect(thread('t2').getAttribute('aria-selected')).toBe('false');
-      fireEvent.keyDown(thread('t2'), { key: 'Enter' });
+      const button = rowButton('t2');
+      expect([button.tagName, button.getAttribute('type'), button.textContent, button.tabIndex]).toEqual(['BUTTON', 'button', 'Ops general', 0]);
+      expect(button.closest('td')).toBe(thread('t2').querySelector('td'));
+      // The row itself has no state and no tab stop of its own.
+      for (const name of ['aria-selected', 'tabindex', 'role']) expect(thread('t2').hasAttribute(name), name).toBe(false);
+      expect(expanded('t2')).toBe('false');
+      // A press of the button (a click; Enter and Space on a button are a press).
+      fireEvent.click(button);
       await screen.findByTestId('thread-detail');
-      expect(thread('t2').getAttribute('aria-selected')).toBe('true');
+      expect(expanded('t2')).toBe('true');
       expect(thread('t2').style.background).not.toBe('');
-      expect(thread('t1').getAttribute('aria-selected')).toBe('false');
+      expect(expanded('t1')).toBe('false');
       expect(thread('t1').style.background).toBe('');
-      fireEvent.keyDown(thread('t3'), { key: ' ' });
-      await waitFor(() => expect(thread('t3').getAttribute('aria-selected')).toBe('true'));
-      expect(thread('t2').getAttribute('aria-selected')).toBe('false');
-      // Another key does nothing.
-      fireEvent.keyDown(thread('t1'), { key: 'a' });
-      expect(thread('t1').getAttribute('aria-selected')).toBe('false');
+      // One press of the button is one pick: the row does not also take it.
+      expect(screen.getByTestId('thread-detail')).toBeTruthy();
+      fireEvent.click(rowButton('t3'));
+      await waitFor(() => expect(expanded('t3')).toBe('true'));
+      expect(expanded('t2')).toBe('false');
+      // A click on another cell of the row also opens the thread.
+      fireEvent.click(thread('t1').querySelectorAll('td')[3]);
+      await waitFor(() => expect(expanded('t1')).toBe('true'));
+      // A key on the row is not a pick: the button is the control.
+      fireEvent.keyDown(thread('t2'), { key: 'Enter' });
+      expect(expanded('t2')).toBe('false');
     });
 
     it('a second click on the open row closes the detail', async () => {
@@ -476,7 +495,7 @@ describe('ThreadsAnalytics', () => {
       await open();
       fireEvent.click(thread('t1'));
       await waitFor(() => expect(screen.queryByTestId('thread-detail')).toBeNull());
-      expect(thread('t1').getAttribute('aria-selected')).toBe('false');
+      expect(expanded('t1')).toBe('false');
     });
 
     it('says when the marks are not all the turns', async () => {
@@ -586,7 +605,7 @@ describe('ThreadsAnalytics', () => {
       view.rerender(<ThreadsAnalytics from={FROM} projectId="p1" provider="" filtered />);
       await waitFor(() => expect(screen.queryByTestId('thread-detail')).toBeNull());
       expect(thread('t2')).toBeNull();
-      expect(thread('t1').getAttribute('aria-selected')).toBe('false');
+      expect(expanded('t1')).toBe('false');
     });
 
     it('stays open, and reads the thread again, when a filter change keeps the thread in the list', async () => {
@@ -817,7 +836,7 @@ describe('ThreadsAnalytics', () => {
       expect(list).toHaveBeenCalledWith({ from: FROM, sort: 'cost', limit: 50 });
       expect(detail).toHaveBeenCalledWith('t1', { from: FROM });
       await within(box).findByText('THIS THREAD');
-      expect(thread('t1').getAttribute('aria-selected')).toBe('true');
+      expect(expanded('t1')).toBe('true');
       fireEvent.click(within(box).getByRole('button', { name: 'Open the thread' }));
       expect(navigate).toHaveBeenCalledWith({ view: 'workspace', projectId: 'p1', threadId: 't1' });
     });

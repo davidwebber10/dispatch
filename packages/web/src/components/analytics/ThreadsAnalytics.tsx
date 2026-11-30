@@ -9,7 +9,7 @@ import { Modal } from '../common/Modal';
 import { Button } from '../ui/Button';
 import { makeSeriesScale } from './chartTheme';
 import {
-  ChangeNote, FactRow, Kpi, fmtCount, fmtDateTime, fmtMoney, fmtPercent, fmtSeconds, fmtShortDate, fmtWork, harnessName, labelStyle, muted, panel, plural,
+  ChangeNote, FactRow, Kpi, fmtCount, fmtDateTime, fmtMoney, fmtPercent, fmtSeconds, fmtShortDate, fmtWork, harnessName, labelStyle, linkReset, muted, panel, plural,
   tileChange, type AnalyticsHandoff,
 } from './parts';
 import type {
@@ -122,7 +122,13 @@ function HarnessDot({ color }: { color: string }) {
 
 interface ListProps { rows: ThreadRow[]; selected: string | null; colorOf: (provider: string) => string; onPick: (terminalId: string) => void }
 
-/** The desktop list: a table. A row opens the thread; it takes the focus, and Enter or Space opens it. */
+/**
+ * The desktop list: a table. A click on a row opens the thread. The control of a row is the name
+ * of the thread: a real button in the first cell, so the keyboard reaches it and Enter and Space
+ * press it, and `aria-expanded` says if the detail of the thread is open. (A plain table row with
+ * `aria-selected` has no such meaning for a screen reader.) A press of the button is a click
+ * inside the row: the row takes it, one time.
+ */
 function ThreadsTable({ rows, selected, colorOf, onPick }: ListProps) {
   return (
     <div style={{ overflowX: 'auto' }}>
@@ -135,13 +141,15 @@ function ThreadsTable({ rows, selected, colorOf, onPick }: ListProps) {
             const open = row.terminalId === selected;
             return (
               <tr
-                key={row.terminalId} data-thread={row.terminalId} tabIndex={0} aria-selected={open}
+                key={row.terminalId} data-thread={row.terminalId}
                 onClick={() => onPick(row.terminalId)}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(row.terminalId); } }}
                 style={{ cursor: 'pointer', background: open ? SELECTED : undefined }}
               >
                 <td style={{ ...TD, textAlign: 'left', fontFamily: 'inherit', fontSize: fontVar(12.5), color: 'var(--color-text-primary)', whiteSpace: 'normal', minWidth: 140 }}>
-                  {row.label}
+                  <button
+                    type="button" aria-expanded={open} title={open ? 'Close the turns of this thread' : 'See the turns of this thread'}
+                    style={{ ...linkReset, fontSize: 'inherit', color: 'inherit', overflowWrap: 'anywhere' }}
+                  >{row.label}</button>
                   <span style={{ display: 'block', fontSize: fontVar(11), color: 'var(--color-text-tertiary)' }}>{row.projectName}</span>
                 </td>
                 <td style={TD}><HarnessDot color={colorOf(row.provider)} />{harnessName(row.provider)}</td>
