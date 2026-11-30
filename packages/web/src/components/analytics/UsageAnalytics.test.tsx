@@ -642,17 +642,61 @@ describe('UsageAnalytics', () => {
     });
 
     it('shows the error when the first load fails', async () => {
-      stub();
-      vi.spyOn(usageApi, 'analyticsUsage').mockRejectedValue(new Error('daemon down'));
+      // The summary is the request that the view cannot do without (the Usage payload fails on its own: see below).
+      const { summary } = stub();
+      summary.mockRejectedValue(new Error('daemon down'));
       show();
       expect(await screen.findByText('Analytics unavailable: daemon down')).toBeTruthy();
     });
 
-    it('keeps the last data on screen when a refresh fails, and shows the error', async () => {
+    /*
+     * Review D1. The Usage payload (GET /api/analytics/usage) is newer than the summary. A daemon
+     * from before it answers 404: that request then fails on its own. The tiles, the chart and
+     * the blocks of the summary still show, and each block that needs the payload says so.
+     */
+    it('a daemon with no Usage payload still shows the tiles, the chart and the blocks of the summary; the other blocks say that they are not available', async () => {
       const { usage } = stub();
+      usage.mockRejectedValue(new Error('HTTP 404'));
       show();
       await ready();
-      usage.mockRejectedValue(new Error('daemon down'));
+      const NOT_AVAILABLE = 'Not available. This daemon is from an older release.';
+      expect(screen.queryByText(/Analytics unavailable/)).toBeNull();
+      expect(tile('TURNS').textContent).toContain('2,534');
+      expect(tile('COST').textContent).toContain('$2,819');
+      expect(screen.getByTestId('usage-coverage-text').textContent).toBe('67% of turns measured · 20% partial · 13% no usage reported');
+      await waitFor(() => expect(document.querySelectorAll('.recharts-responsive-container')).toHaveLength(1));
+      expect(rankRows('BY SURFACE · COST')).toHaveLength(5);
+      expect(rankRows('TOOLS YOUR AGENTS USE MOST')).toHaveLength(3);
+      for (const title of ['BY HARNESS · TURNS', 'BY MODEL · COST', 'BY PROJECT · COST', 'HOW TURNS END', 'TURN LENGTH']) {
+        expect(within(block(title)).getByText(NOT_AVAILABLE), title).toBeTruthy();
+        expect(block(title).querySelector('[data-rank-row]'), title).toBeNull();
+      }
+      // The efficiency figures of the summary are there; the two of the payload are not.
+      expect(records('EFFICIENCY')).toEqual([
+        ['Cost for each hour of agent work', '$14.91'], ['Tokens read from cache', '96%'], ['Tool calls for each turn (median)', '—'], ['Compactions', '41'],
+      ]);
+      // The list of the coverage strip needs the payload also.
+      fireEvent.click(screen.getByRole('button', { name: 'See what is missing' }));
+      expect(screen.queryByTestId('usage-coverage-table')).toBeNull();
+      expect(within(screen.getByTestId('usage-coverage')).getByText(NOT_AVAILABLE)).toBeTruthy();
+    });
+
+    it('the Usage payload comes back with a later refresh', async () => {
+      const { usage } = stub();
+      usage.mockRejectedValueOnce(new Error('HTTP 500'));
+      show();
+      await ready();
+      expect(block('HOW TURNS END').querySelector('[data-rank-row]')).toBeNull();
+      act(() => { useAnalyticsFeed.setState({ rev: 1 }); });
+      await waitFor(() => expect(rankRows('HOW TURNS END')).toHaveLength(4));
+      expect(rankRows('BY HARNESS · TURNS').length).toBeGreaterThan(0);
+    });
+
+    it('keeps the last data on screen when a refresh fails, and shows the error', async () => {
+      const { summary } = stub();
+      show();
+      await ready();
+      summary.mockRejectedValue(new Error('daemon down'));
       act(() => { useAnalyticsFeed.getState().applyEvent({ type: 'analytics-dirty' }); });
       expect(await screen.findByText('daemon down')).toBeTruthy();
       expect(tile('TURNS').textContent).toContain('2,534');

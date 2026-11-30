@@ -39,9 +39,19 @@ interface Loaded {
   summary: AnalyticsSummary;
   /** The summary of the compare period. null: all time, which has no compare period. */
   previous: AnalyticsSummary | null;
-  usage: UsageView;
+  /** null: the daemon gave no Usage payload (a daemon from before it answers 404). The blocks that need it then say so. */
+  usage: UsageView | null;
   tools: AnalyticsTopRow[];
 }
+
+/** The text of a block whose figures the daemon did not give. */
+const NOT_AVAILABLE = 'Not available. This daemon is from an older release.';
+/** The Usage payload of no turn: the figures that the view reads when the daemon gave none. */
+const NO_USAGE: UsageView = {
+  coverage: [], outcomes: { finished: 0, asked: 0, error: 0, interrupted: 0, other: 0 },
+  turnLength: { turns: 0, medianSeconds: null, buckets: [0, 0, 0, 0, 0] },
+  toolCallsPerTurn: { turns: 0, median: null }, fast: { known: 0, fast: 0 }, costByModel: [], costByProject: [],
+};
 
 type MetricId = Extract<AnalyticsMetric, 'cost' | 'tokens' | 'workSeconds' | 'turns' | 'toolCalls'>;
 type SplitId = 'provider' | 'model' | 'project' | 'surface';
@@ -308,7 +318,9 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
       const [summary, previous, usage, tools] = await Promise.all([
         api.analyticsSummary(range),
         from ? api.analyticsSummary({ ...range, ...compareRange(from) }) : null,
-        usageApi.analyticsUsage(range),
+        // The Usage payload is newer than the summary: a daemon from before it answers 404. This request
+        // fails on its own, so the tiles, the chart and the blocks of the summary still show.
+        usageApi.analyticsUsage(range).catch(() => null),
         api.analyticsTop({ ...range, dimension: 'tool' }),
       ]);
       return { summary, previous, usage, tools };
@@ -402,7 +414,10 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
     return <div style={{ ...muted, padding: '12px 0' }}>Loading analytics…</div>;
   }
 
-  const { summary, previous, usage, tools } = data;
+  const { summary, previous, tools } = data;
+  const usage = data.usage ?? NO_USAGE;
+  /** A block that needs the Usage payload: its content, or the text that says that the daemon did not give it. */
+  const fromUsage = (content: React.ReactNode): React.ReactNode => (data.usage ? content : <div style={muted}>{NOT_AVAILABLE}</div>);
   const trackingDate = tracking.trackingStartedAt
     ? new Date(tracking.trackingStartedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
     : 'recently';
@@ -521,7 +536,8 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
                 </span>
                 <Button variant="ghost" size="sm" aria-expanded={coverageOpen} onClick={() => setCoverageOpen((open) => !open)}>See what is missing</Button>
               </div>
-              {coverageOpen && (
+              {coverageOpen && !data.usage && <div style={{ ...muted, marginTop: 12 }}>{NOT_AVAILABLE}</div>}
+              {coverageOpen && data.usage && (
                 <div style={{ marginTop: 12 }}>
                   <div style={{ overflowX: 'auto' }}>
                     <table data-testid="usage-coverage-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: fontVar(12) }}>
@@ -653,12 +669,12 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
 
           {/* 4. Ranked bars — length, not angle. Never a pie. */}
           <div data-testid="usage-ranked" style={{ display: 'grid', gridTemplateColumns: columns(3), gap: 12, marginTop: 12 }}>
-            <Block title="BY HARNESS · TURNS"><RankRows rows={harnessRows} /></Block>
+            <Block title="BY HARNESS · TURNS">{fromUsage(<RankRows rows={harnessRows} />)}</Block>
             <Block title="BY MODEL · COST">
-              <RankRows rows={costRows(usage.costByModel, (key) => modelScale(normKey(key)), (row) => normKey(row.label))} empty="No usage in this range." />
+              {fromUsage(<RankRows rows={costRows(usage.costByModel, (key) => modelScale(normKey(key)), (row) => normKey(row.label))} empty="No usage in this range." />)}
             </Block>
             <Block title="BY PROJECT · COST">
-              <RankRows rows={projectRows} empty="No usage in this range." />
+              {fromUsage(<RankRows rows={projectRows} empty="No usage in this range." />)}
             </Block>
           </div>
 
@@ -677,22 +693,22 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
               )}
             </Block>
             <Block title="HOW TURNS END" anchor="ends">
-              <RankRows rows={[
+              {fromUsage(<RankRows rows={[
                 endRow('finished', 'Finished', ends.finished, 'var(--color-status-green)'),
                 endRow('asked', 'Asked you', ends.asked, 'var(--color-status-yellow)'),
                 endRow('error', 'Error', ends.error, 'var(--color-status-red)'),
                 endRow('interrupted', 'Interrupted', ends.interrupted, 'var(--color-text-tertiary)'),
                 ...(endOther > 0 ? [endRow('other', 'Other', endOther, 'var(--color-chart-other)')] : []),
-              ]} />
+              ]} />)}
             </Block>
             {/* The MEDIAN: a turn left open for days does not move it. */}
             <Block title="TURN LENGTH" note={usage.turnLength.medianSeconds == null ? undefined : `median ${fmtSeconds(usage.turnLength.medianSeconds)}`}>
-              {usage.turnLength.turns === 0 ? <div style={muted}>No turn in this range has a length.</div> : (
+              {fromUsage(usage.turnLength.turns === 0 ? <div style={muted}>No turn in this range has a length.</div> : (
                 <RankRows rows={LENGTH_LABELS.map((label, i): RankRow => {
                   const n = usage.turnLength.buckets[i] ?? 0;
                   return { key: label, label, value: n, text: fmtCount(n), color: 'var(--color-chart-1)' };
                 })} />
-              )}
+              ))}
             </Block>
           </div>
 
