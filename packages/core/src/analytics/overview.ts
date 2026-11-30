@@ -281,7 +281,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
     // Every surface: the active days. One day set for the streak (all time), the active days of the range, and the calendar.
     everyDay.add(day);
     if (passes) {
-      passingDays.add(day);
+      if (hasFilter) passingDays.add(day);   // with no filter the two are one set
       if (inRange) activeDays.add(day);
       if (day >= calendarStart && day < calendarStart + calendar.length) calendar[day - calendarStart] += 1;
     }
