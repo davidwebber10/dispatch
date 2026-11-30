@@ -56,6 +56,10 @@ export type VoiceFeed =
   | { type: 'reply'; text: string }
   | { type: 'turn'; status: TurnStatus; error?: string };
 
+/** Voice (4.17.0): what voiceRecord writes. `output` of a tool is already cut and redacted. */
+export type VoiceRecord =
+  | { type: 'owner' | 'voice'; text: string }
+  | { type: 'tool'; id: string; name: string; input: unknown; output: string; ok: boolean };
 /** What the voice may read of Chat on request (the `chat_status` tool). Texts are raw: the voice layer scrubs them. */
 /** What a voice session starts with (voice/context.ts builds the text). Texts are raw: the voice layer scrubs them. */
 export interface VoiceContextRaw {
@@ -317,6 +321,44 @@ export class EndlessService {
     } catch (err) {
       console.warn('[endless] could not write the lookup tools file; this lookup has the memory server only:', redactKeys(String(err)));
       return this.mcpConfigPath;
+    }
+  }
+
+  /**
+   * Voice tools (4.17.0): what the voice tool runner needs of Chat (voice/runner.ts). The servers of a
+   * lookup (memory and the Dispatch integrations, no Doppler), Chat's folder and process manager, and a
+   * summarizer key for the memory server: every write route of the daemon refuses that key. `revoke`
+   * ends the key when the runner stops.
+   */
+  voiceToolsSetup(): { manager: IStructuredManager; workDir: string; mcpConfigPath: () => string; env: () => Record<string, string>; revoke: () => void } {
+    let minted: ReturnType<KeyRegistry['mint']> | null | undefined = null;
+    return {
+      manager: this.o.manager, workDir: this.o.chatDir,
+      mcpConfigPath: () => this.writeLookupConfig(),
+      env: (): Record<string, string> => {
+        minted ??= this.keys?.mint({ kind: 'chat', startedBy: 'summarizer' });
+        return minted ? { DISPATCH_AUTH: minted.key } : {};
+      },
+      revoke: () => { if (minted) { try { this.keys?.revoke(minted.handle); } catch { /* gone */ } minted = null; } },
+    };
+  }
+
+  /**
+   * Voice (4.17.0, owner: "all voice turns and tool calls are shared into Chat's conversation"): one
+   * line of the talk, or one voice tool call and its result, into Chat's log. It starts no turn, and it
+   * never feeds the voice (the `voice` ref). The owner's words carry the voice mark.
+   */
+  voiceRecord(e: VoiceRecord, project: string | null): void {
+    if (this.closed || this.phase !== 'ready') return;
+    try {
+      if (e.type !== 'tool') this.log({ kind: e.type === 'owner' ? 'user' : 'unii', text: e.text, project, ref: 'voice' });
+      else {
+        const ref = `voice:${e.id}`;
+        this.log({ kind: 'tool', text: `${e.name} ${JSON.stringify(e.input ?? {})}`, project, ref });
+        this.log({ kind: 'echo', text: e.output, project, ref, ...(e.ok ? {} : { isError: true }) });
+      }
+    } catch (err) {
+      console.warn('[endless] a voice line could not be logged:', err instanceof Error ? err.message : err);
     }
   }
 
@@ -800,7 +842,7 @@ export class EndlessService {
       catch (err) { console.warn('[endless] a message broadcast failed:', err); }
     }
     // Voice mode hears Chat's own words only. The other kinds (tool, echo, user, work, note) stop here.
-    if (input.kind === 'unii' && written.length && this.voiceListeners.size) this.feedVoice({ type: 'reply', text: written.map((m) => m.text).join('') });
+    if (input.kind === 'unii' && input.ref !== 'voice' && written.length && this.voiceListeners.size) this.feedVoice({ type: 'reply', text: written.map((m) => m.text).join('') });
     return written;
   }
 

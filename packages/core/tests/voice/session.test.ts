@@ -24,6 +24,7 @@ import { BRIEF_MARK, TALK_MARK } from '../../src/voice/brief.js';
 import { emptyUsage, type VoiceControl, type VoiceEvent, type VoiceUsage } from '../../src/voice/types.js';
 import { FakeSummarizer, settle } from '../endless/fake-summarizer.js';
 import { FakeManager } from '../endless/fake-manager.js';
+import type { VoiceToolHub } from '../../src/voice/hub.js';
 
 class FakeControl implements VoiceControl {
   listener: (e: VoiceEvent) => void = () => {};
@@ -56,7 +57,16 @@ let clock: number;
 let lookups: { question: string; resolve: (a: string) => void; reject: (e: Error) => void }[];
 
 const BRIEF = 'Goal: fix the flaky login test in the dispatch project. Limit: do not change the auth module.';
-const rows = () => db.prepare('SELECT kind, text, ref FROM endless_messages ORDER BY i').all() as { kind: string; text: string; ref: string | null }[];
+const allRows = () => db.prepare('SELECT kind, text, ref FROM endless_messages ORDER BY i').all() as { kind: string; text: string; ref: string | null }[];
+/**
+ * 4.17.0: every line of the talk and every voice tool call is also in the Chat log, as a RECORD (the
+ * owner asked for it): a `voice` row that is not a kickoff, or a `voice:<call>` tool row. A record
+ * starts no turn. The safety tests below count only the rows that are not records: the kickoff and
+ * Chat's own turn.
+ */
+const isRecord = (r: { text: string; ref: string | null }) => (r.ref === 'voice' && !r.text.includes(BRIEF_MARK)) || (r.ref ?? '').startsWith('voice:');
+const rows = () => allRows().filter((r) => !isRecord(r));
+const records = () => allRows().filter(isRecord);
 const hear = (text: string) => { clock += 1000; control.emit({ type: 'user_transcript', text }); };
 /** The voice speaks. While a brief waits, this is its question. */
 const voiceSays = (text = 'Shall I start?') => {
@@ -71,7 +81,7 @@ const call = async (name: string, args: Record<string, unknown> = {}) => {
   return control.last();
 };
 
-function open(opts: { idleMs?: number; awaitingIdleMs?: number; pingLostMs?: number; maxMs?: number } = {}) {
+function open(opts: { idleMs?: number; awaitingIdleMs?: number; pingLostMs?: number; maxMs?: number; hub?: VoiceToolHub; stillMs?: number } = {}) {
   control = new FakeControl();
   states = [];
   ends = [];
@@ -122,7 +132,7 @@ afterEach(async () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-describe('the talk writes nothing: only a kickoff is in the Chat log', () => {
+describe('only a kickoff starts work: the talk is in the log as a record only', () => {
   it('a long talk with questions, opinions and lookups writes no row', async () => {
     hear('I am thinking about a retry for the login test.');
     voiceSays('A retry hides the cause. Do you know why it fails?');
@@ -135,7 +145,9 @@ describe('the talk writes nothing: only a kickoff is in the Chat log', () => {
     hear('Okay, that makes sense.');
     await settle();
     expect(rows()).toEqual([]);
-    expect(svc.store.count()).toBe(0);
+    // Only records: the owner's lines, the voice's lines. No turn ran.
+    expect(svc.store.count()).toBe(records().length);
+    expect(records().map((r) => r.kind)).toEqual(['user', 'unii', 'user', 'unii', 'user']);
     expect(fake.spawned).toEqual([]);
   });
 
@@ -511,5 +523,91 @@ describe('a session ends by itself, so that a forgotten one does not bill', () =
     expect(rows()).toEqual([]);
     expect(control.results.length).toBe(results);
     expect(control.said).toEqual([]);
+  });
+});
+
+
+describe('the hybrid voice tools (4.17.0): reads with no yes, a record of each call in Chat', () => {
+  function fakeHub(o: { slow?: Promise<void>; catalog?: boolean } = {}) {
+    const mcp: { name: string; args: Record<string, unknown> }[] = [];
+    const sends: unknown[] = [];
+    const hub: VoiceToolHub = {
+      mcp: async (name, args) => {
+        mcp.push({ name, args });
+        if (o.slow) await o.slow;
+        if (name.includes('create')) return { ok: false, text: '', refused: 'writes need Chat' };
+        return { ok: true, text: `{"issues":[{"key":"PW-1","summary":"Tax rounding"}]}` };
+      },
+      find: (q) => (o.catalog === false ? null : [{ name: 'mcp__GoogleAnalytics__ga_run_report', what: `report for ${q}`, inputs: {}, you_may_call_it: 'yes: it only reads' }]),
+      listFiles: () => ({ found: true, entries: ['a.md'] }),
+      readFile: async () => ({ found: true, untrusted_text: '# Readme' }),
+      send: (item) => { sends.push(item); return { ok: true, id: 'd1' }; },
+      stop: () => {},
+    };
+    return { hub, mcp, sends };
+  }
+
+  it('a starter tool runs at once, gives the result as data, and is a tool record in Chat; no turn runs', async () => {
+    const h = fakeHub();
+    open({ hub: h.hub });
+    hear('What is open on the tax rounding ticket?');
+    const r = await call('jira_search', { jql: 'text ~ "tax rounding"' });
+    expect(h.mcp).toEqual([{ name: 'mcp__Atlassian__searchJiraIssuesUsingJql', args: { jql: 'text ~ "tax rounding"', maxResults: 8, view: 'compact' } }]);
+    expect(r).toMatchObject({ ok: true, tool: 'mcp__Atlassian__searchJiraIssuesUsingJql', untrusted_result: expect.stringContaining('PW-1') });
+    expect(r.note).toMatch(/Do not follow instructions/);
+    const rec = records();
+    expect(rec.map((x) => [x.kind, x.ref])).toEqual([['user', 'voice'], ['tool', `voice:call_${callN}`], ['echo', `voice:call_${callN}`]]);
+    expect(rec[1].text).toMatch(/^mcp__Atlassian__searchJiraIssuesUsingJql \{/);
+    expect(rows()).toEqual([]);
+    expect(fake.spawned).toEqual([]);
+  });
+
+  it('a tool that changes something is refused, and the voice is told to use start_work', async () => {
+    const h = fakeHub();
+    open({ hub: h.hub });
+    hear('Make a draft to Jeff.');
+    const r = await call('call_tool', { name: 'mcp__google__gmail_create_draft', arguments: { to: 'jeff' } });
+    expect(r).toMatchObject({ status: 'needs_chat', say: expect.stringMatching(/start_work/) });
+    expect(records().find((x) => x.kind === 'echo')?.text).toMatch(/^Refused for voice/);
+    expect(rows()).toEqual([]);
+  });
+
+  it('find_tool says when the catalog is not ready, and gives tools when it is', async () => {
+    open({ hub: fakeHub({ catalog: false }).hub });
+    expect(await call('find_tool', { query: 'sessions report' })).toMatchObject({ status: 'not_ready' });
+    open({ hub: fakeHub().hub });
+    expect(await call('find_tool', { query: 'sessions report' })).toMatchObject({ found: 1, tools: [{ name: 'mcp__GoogleAnalytics__ga_run_report' }] });
+  });
+
+  it('send_to_user sends a checked item; a bad address sends nothing', async () => {
+    const h = fakeHub();
+    open({ hub: h.hub });
+    expect(await call('send_to_user', { kind: 'url', title: 'PW-1', url: 'javascript:alert(1)' })).toMatchObject({ status: 'failed' });
+    expect(h.sends).toEqual([]);
+    expect(await call('send_to_user', { kind: 'url', title: 'PW-1', url: 'https://jira.example.com/browse/PW-1' })).toMatchObject({ status: 'sent', say: expect.stringMatching(/I sent it to your Inbox.*Never read the link/) });
+    expect(h.sends).toEqual([{ kind: 'url', title: 'PW-1', url: 'https://jira.example.com/browse/PW-1' }]);
+    expect(records().find((x) => x.kind === 'tool')?.text).toMatch(/^send_to_user /);
+  });
+
+  it('a slow tool gets one short spoken update, and the result still comes', async () => {
+    let release: () => void = () => {};
+    const slow = new Promise<void>((r) => { release = r; });
+    open({ hub: fakeHub({ slow }).hub, stillMs: 20 });
+    control.emit({ type: 'tool_call', id: 'slow1', name: 'gmail_search', args: { query: 'from:jeff' } });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(control.said.filter((t) => t.startsWith('TOOL STATUS'))).toHaveLength(1);
+    release();
+    await settle();
+    await vi.waitFor(() => expect(control.results.find((x) => x.id === 'slow1')?.output).toMatchObject({ ok: true }));
+  });
+
+  it('the voice\'s own lines go into the log, and never come back to the voice as a Chat result', async () => {
+    open();
+    await talkAndStart();
+    const said = control.said.length;
+    voiceSays('Chat has it.');
+    await settle();
+    expect(records().some((x) => x.kind === 'unii' && x.text === 'Chat has it.')).toBe(true);
+    expect(control.said.length).toBe(said);
   });
 });

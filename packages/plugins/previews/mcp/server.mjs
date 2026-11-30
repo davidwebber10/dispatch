@@ -82,12 +82,13 @@ const TOOLS = [{
   inputSchema: {
     type: 'object',
     properties: {
-      kind: { type: 'string', enum: KINDS, description: 'The look of the drop, and the field it needs. command: `text` or `commands`; link: `url`; code: `text`, or one file in `paths`; secret: `text`; steps: `steps`; diff: `text`; table: CSV `text` or one .csv/.json file in `paths`; doc and text: `text`; images and files: `paths`. Default: inferred from text and paths.' },
+      kind: { type: 'string', enum: KINDS, description: 'The look of the drop, and the field it needs. command: `text` or `commands`; link: `url`; code: `text`, or one file in `paths`; secret: `text`; steps: `steps`; diff: `text`; table: CSV `text` or one .csv/.json file in `paths`; doc and text: `text`; images and files: `paths`; card: `text` and/or `fields`, optional `url`. Default: inferred from text and paths.' },
       paths: { type: 'array', items: { type: 'string' }, description: 'Files inside the project working directory (relative or absolute). kind=code: ONE source file, read as the snippet when `text` is absent. kind=images/files: required.' },
       text: { type: 'string', description: 'A string for the user to copy. Required for secret, diff, doc and text. command: one command per line. code: the snippet (or pass one file in `paths`). table: CSV.' },
       commands: { type: 'array', items: { type: 'string' }, description: 'kind=command: the commands, one per item (instead of text).' },
       cwd: { type: 'string', description: 'kind=command: the folder the commands run in.' },
-      url: { type: 'string', description: 'kind=link: an http:// or https:// address.' },
+      url: { type: 'string', description: 'kind=link: an http:// or https:// address. kind=card: where a tap goes (optional).' },
+      fields: { type: 'array', maxItems: 12, items: { type: 'object', properties: { label: { type: 'string' }, value: { type: 'string' } }, required: ['label', 'value'] }, description: 'kind=card: label and value pairs (status, owner, due).' },
       language: { type: 'string', description: 'kind=code: the language name (ts, python, bash, ...).' },
       steps: { type: 'array', maxItems: MAX_STEPS, items: { type: 'object', properties: { text: { type: 'string' }, command: { type: 'string' } }, required: ['text'] }, description: 'kind=steps: the steps in order; a step with a command gets its own Copy.' },
       title: { type: 'string', description: 'A short name for the drop (default: the first file name, or a name for the kind).' },

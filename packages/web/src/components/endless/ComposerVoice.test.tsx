@@ -123,3 +123,30 @@ describe('Chat composer: voice mode', () => {
     expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument();
   });
 });
+
+describe('Chat composer: a voice send during Talk (option C, 4.17.0)', () => {
+  it('shows the pop-up above the voice bar while Talk is live, and Open goes to the Inbox item', async () => {
+    const { dispatchServerEvent, events } = await import('../../plugins/sdk');
+    voice.current = mkVoice({ state: 'listening', live: true });
+    render(<Composer />);
+    expect(screen.queryByTestId('voice-toast')).toBeNull();
+    act(() => { dispatchServerEvent({ type: 'voice:send', sessionId: 's1', item: { id: 'd1', kind: 'url', title: 'PW-4182', url: 'https://jira.example.com/browse/PW-4182', at: 1 } } as never); });
+    const toast = screen.getByTestId('voice-toast');
+    const bar = screen.getByTestId('voice-bar');
+    // Above the bar, in the composer's column.
+    expect(toast.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const opened: unknown[] = [];
+    const off = events.on('inbox:open', (e) => opened.push(e));
+    fireEvent.click(screen.getByRole('button', { name: 'Open PW-4182 in the Inbox' }));
+    expect(opened).toEqual([{ type: 'inbox:open', id: 'd1' }]);
+    expect(screen.queryByTestId('voice-toast')).toBeNull();
+    off();
+  });
+
+  it('shows no pop-up when Talk is not live', async () => {
+    const { dispatchServerEvent } = await import('../../plugins/sdk');
+    render(<Composer />);
+    act(() => { dispatchServerEvent({ type: 'voice:send', sessionId: 's1', item: { id: 'd1', kind: 'url', title: 'PW-4182', url: 'https://x.example.com', at: 1 } } as never); });
+    expect(screen.queryByTestId('voice-toast')).toBeNull();
+  });
+});
