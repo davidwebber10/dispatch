@@ -68,13 +68,25 @@ export function startOfLocalDay(daysAgo: number): Date {
 }
 
 /**
+ * The local midnight at the start of a local day ('YYYY-MM-DD'), or of the day `add` days after
+ * it. As `startOfLocalDay`, it is an instant of the clock of this browser: a range of one day is
+ * from `localDayStart(day)` to `localDayStart(day, 1)`, also on a day of 23 or of 25 hours.
+ */
+export function localDayStart(day: string, add = 0): Date {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y, m - 1, d + add);
+}
+
+/** A local day ('YYYY-MM-DD') for a chip or a button: "Nov 12". */
+export const fmtDayShort = (day: string): string => localDayStart(day).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+/**
  * Every local day from `first` through `last` ('YYYY-MM-DD', inclusive), in order. A chart
  * draws only the rows it is given, so without this a day with no turns simply vanished from
  * the axis and the days either side of it read as adjacent.
  */
 export function dayRange(first: string, last: string): string[] {
-  const [y, m, d] = first.split('-').map(Number);
-  const cur = new Date(y, m - 1, d);
+  const cur = localDayStart(first);
   const out: string[] = [];
   for (let day = localDayString(cur); day <= last && out.length < 5000; day = localDayString(cur)) {
     out.push(day);
@@ -388,6 +400,8 @@ export interface AnalyticsTarget {
   threadSort?: ThreadsSort;
   /** Threads: the thread whose detail opens. */
   openThreadId?: string;
+  /** Threads: the ONE local day ('YYYY-MM-DD') whose threads the view shows. The shell shows it as a chip in the filter row. */
+  day?: string;
   /** Usage: the block to bring into view. */
   anchor?: UsageAnchor;
 }

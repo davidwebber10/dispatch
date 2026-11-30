@@ -637,6 +637,109 @@ describe('UsageAnalytics', () => {
       expect(block('BY HARNESS · TURNS').querySelector('button')).toBeNull();
     });
 
+    /*
+     * A day of the main chart opens the threads of that day. A click on a bar does it
+     * (UsageAnalytics.chartClick.test.tsx). A bar of the chart cannot take the keyboard focus, so
+     * the days with data are also a list of buttons under the chart: hidden until the keyboard
+     * reaches it, and one stop of the Tab key (the arrow keys move between the days).
+     */
+    describe('a day of the main chart', () => {
+      const dayName = (day: string) => { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
+      const days = () => screen.findByRole('group', { name: 'Days of the chart' });
+
+      it('has one button for each day with data, the oldest first, with the day and where it goes as its name', async () => {
+        stub();
+        show({ goTo: vi.fn() });
+        await ready();
+        const buttons = within(await days()).getAllByRole('button');
+        // The stub: yesterday and today have a point. The days with no turn have no button.
+        expect(buttons.map((b) => [b.tagName, b.getAttribute('type'), b.getAttribute('aria-label'), b.textContent, b.getAttribute('data-day')])).toEqual([
+          ['BUTTON', 'button', `${dayName(localDay(1))}. See its threads.`, dayName(localDay(1)), localDay(1)],
+          ['BUTTON', 'button', `${dayName(localDay())}. See its threads.`, dayName(localDay()), localDay()],
+        ]);
+        // The list is in the block of the chart, under the chart.
+        expect(screen.getByTestId('usage-chart').contains(await days())).toBe(true);
+      });
+
+      it('a day button goes to Threads with its day', async () => {
+        const goTo = vi.fn();
+        stub();
+        show({ goTo });
+        await ready();
+        fireEvent.click(within(await days()).getByRole('button', { name: `${dayName(localDay(1))}. See its threads.` }));
+        expect(goTo).toHaveBeenLastCalledWith({ view: 'threads', day: localDay(1) });
+        fireEvent.click(within(await days()).getByRole('button', { name: `${dayName(localDay())}. See its threads.` }));
+        expect(goTo).toHaveBeenLastCalledWith({ view: 'threads', day: localDay() });
+      });
+
+      it('the keyboard reaches the list in one stop, at the newest day, and the arrow keys move between the days', async () => {
+        stub();
+        show({ goTo: vi.fn() });
+        await ready();
+        const [older, newest] = within(await days()).getAllByRole('button');
+        expect([older.tabIndex, newest.tabIndex]).toEqual([-1, 0]);
+        newest.focus();
+        fireEvent.keyDown(newest, { key: 'ArrowLeft' });
+        expect(document.activeElement).toBe(older);
+        expect([older.tabIndex, newest.tabIndex]).toEqual([0, -1]);
+        // The first day has no day before it.
+        fireEvent.keyDown(older, { key: 'ArrowLeft' });
+        expect(document.activeElement).toBe(older);
+        fireEvent.keyDown(older, { key: 'ArrowRight' });
+        expect(document.activeElement).toBe(newest);
+        fireEvent.keyDown(newest, { key: 'Home' });
+        expect(document.activeElement).toBe(older);
+        fireEvent.keyDown(older, { key: 'End' });
+        expect(document.activeElement).toBe(newest);
+        expect([older.tabIndex, newest.tabIndex]).toEqual([-1, 0]);
+      });
+
+      it('the list is hidden until the keyboard reaches it; with the focus in it, it is on screen', async () => {
+        stub();
+        show({ goTo: vi.fn() });
+        await ready();
+        const list = await days();
+        const hidden = () => [list.style.position, list.style.width, list.style.height, list.style.overflow];
+        expect(hidden()).toEqual(['absolute', '1px', '1px', 'hidden']);
+        const [older, newest] = within(list).getAllByRole('button');
+        act(() => { newest.focus(); });
+        expect(list.style.position).toBe('');
+        expect(list.style.overflowX).toBe('auto');
+        // The focus moves inside the list: the list stays on screen.
+        act(() => { older.focus(); });
+        expect(list.style.position).toBe('');
+        act(() => { older.blur(); });
+        expect(hidden()).toEqual(['absolute', '1px', '1px', 'hidden']);
+      });
+
+      it('a line under the chart says that a bar is a link', async () => {
+        stub();
+        show({ goTo: vi.fn() });
+        await ready();
+        expect(await within(screen.getByTestId('usage-chart')).findByText('Select a bar to see the threads of that day.')).toBeTruthy();
+      });
+
+      it('with nowhere to go, the chart has no day buttons and no such line', async () => {
+        const { series } = stub();
+        show();
+        await ready();
+        await waitFor(() => expect(series.mock.calls.some(([o]) => o.from === FROM)).toBe(true));
+        await waitFor(() => expect(document.querySelectorAll('.recharts-responsive-container')).toHaveLength(1));
+        expect(screen.queryByRole('group', { name: 'Days of the chart' })).toBeNull();
+        expect(screen.queryByText('Select a bar to see the threads of that day.')).toBeNull();
+      });
+
+      it('a range with no point has no day buttons', async () => {
+        const { series } = stub();
+        series.mockResolvedValue([]);
+        show({ goTo: vi.fn() });
+        await ready();
+        expect(await within(screen.getByTestId('usage-chart')).findByText('No turns in this range.')).toBeTruthy();
+        expect(screen.queryByRole('group', { name: 'Days of the chart' })).toBeNull();
+        expect(screen.queryByText('Select a bar to see the threads of that day.')).toBeNull();
+      });
+    });
+
     it('has a stable anchor for the coverage strip, for how turns end and for the tools', async () => {
       stub();
       show();

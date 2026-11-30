@@ -7,7 +7,7 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { makeSeriesScale, OTHER, resolveChartTheme } from './chartTheme';
 import { useActiveTheme } from '../../themes/apply';
 import {
-  Block, ChangeNote, FactRow, Kpi, NoData, RankRows, chartTooltip, costTitle, coverageOf, dayRange, fmtCount, fmtDay, fmtMoney, fmtPercent, fmtSeconds, fmtTokens, fmtWork,
+  Block, ChangeNote, FactRow, Kpi, NoData, RankRows, chartTooltip, costTitle, coverageOf, dayRange, fmtCount, fmtDay, fmtDayShort, fmtMoney, fmtPercent, fmtSeconds, fmtTokens, fmtWork,
   harnessName, labelStyle, localDayString, muted, normKey, panel, tileChange, toolName, type AnalyticsHandoff, type GoTo, type RankRow,
 } from './parts';
 import type {
@@ -162,13 +162,73 @@ const METRIC_TEXT: Record<MetricId, { axis: (v: number) => string; value: (v: nu
   toolCalls: { axis: fmtCount, value: fmtCount, whole: true },
 };
 
+/* ------------------------------------------------------ the days of the chart */
+
+/**
+ * No event of the chart waits for a frame. Recharts gives a click the day that its pointer state
+ * holds, and by default it brings that state up to date one frame after a move of the pointer.
+ * A tap on a phone is a move and a click in the same frame: in a browser, the click then got the
+ * day of the tap before it, or no day (checked with Recharts 3.10.1). With this, the state is up
+ * to date when the click comes.
+ */
+const NO_THROTTLE: readonly never[] = [];
+
+/** Out of view, and there for a screen reader and for the keyboard. */
+const OUT_OF_VIEW: React.CSSProperties = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' };
+
+/**
+ * The days of the chart as buttons: the keyboard path to the threads of a day, because a bar of
+ * the chart cannot take the focus. One button for each day with data, the oldest first.
+ *
+ * The list is out of view until the keyboard reaches it; with the focus in it, it is one line
+ * under the chart that scrolls inside its own box. It is ONE stop of the Tab key (the day that had
+ * the focus last, at first the newest day): the arrow keys, Home and End move between the days,
+ * so a range of 90 days does not put 90 stops before the blocks under the chart.
+ */
+function DayLinks({ days, onPick }: { days: string[]; onPick: (day: string) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [inside, setInside] = useState(false);
+  const [last, setLast] = useState<string | null>(null);
+  const stop = last !== null && days.includes(last) ? last : days[days.length - 1];
+  const onKeyDown = (e: React.KeyboardEvent, i: number) => {
+    const to = e.key === 'ArrowLeft' ? i - 1 : e.key === 'ArrowRight' ? i + 1 : e.key === 'Home' ? 0 : e.key === 'End' ? days.length - 1 : null;
+    if (to === null) return;
+    e.preventDefault();
+    const day = days[Math.max(0, Math.min(days.length - 1, to))];
+    setLast(day);
+    box.current?.querySelector<HTMLElement>(`[data-day="${day}"]`)?.focus();
+  };
+  return (
+    <div
+      ref={box} role="group" aria-label="Days of the chart"
+      onFocus={() => setInside(true)}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setInside(false); }}
+      style={inside ? { display: 'flex', gap: 6, overflowX: 'auto', marginTop: 8, padding: 3 } : OUT_OF_VIEW}
+    >
+      {days.map((day, i) => (
+        <button
+          key={day} type="button" data-day={day} tabIndex={day === stop ? 0 : -1}
+          aria-label={`${fmtDayShort(day)}. See its threads.`} title={`See the threads of ${fmtDayShort(day)}`}
+          onClick={() => onPick(day)} onFocus={() => setLast(day)} onKeyDown={(e) => onKeyDown(e, i)}
+          style={{
+            flex: 'none', fontFamily: 'inherit', fontSize: fontVar(11.5), padding: '3px 10px', cursor: 'pointer', whiteSpace: 'nowrap',
+            borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-border)', background: 'transparent', color: 'var(--color-text-secondary)',
+          }}
+        >
+          {fmtDayShort(day)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /* -------------------------------------------------------------- the view */
 
 export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo, handoff }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
   /** The days of the range, for the words of the compare period. null: all time. */
   days?: number | null;
-  /** The move to another view (the shell does it). Absent: the rows are not links. */
+  /** The move to another view (the shell does it). Absent: the rows and the days of the chart are not links. */
   goTo?: GoTo;
   /** The link that opened this view: its `anchor` names the block to bring into view. */
   handoff?: AnalyticsHandoff | null;
@@ -306,8 +366,21 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
     // The series with a colour first, in the order of their keys; "other" is the last one.
     const series = [...keys.filter((k) => k !== FOLDED), ...keys.filter((k) => k === FOLDED)]
       .map((key) => ({ key, label: labelOf(key), color: key === FOLDED ? OTHER : scale(key) }));
-    return { rows, series, text: METRIC_TEXT[chart.metric] };
+    // The days that have a point, the oldest first. A day of the range with no point has a row of zeros, and it is not a link.
+    const days = [...new Set(chart.points.map((p) => p.day))].sort();
+    return { rows, series, days, text: METRIC_TEXT[chart.metric] };
   }, [chart, providerScale, modelScale, projectScale, surfaceScale, projectName]);
+
+  /*
+   * A day of the chart opens the threads of that day: a click on its bar, or its button under the
+   * chart (DayLinks). The shell does the move, and it shows the day as a chip in the filter row.
+   */
+  const openDay = goTo ? (day: string) => goTo({ view: 'threads', day }) : undefined;
+  /** Recharts gives the day under the pointer as `activeLabel`. A click outside the days, or on a day with no data, does nothing. */
+  const onChartClick = (state: { activeLabel?: string | number; isTooltipActive?: boolean } | null | undefined) => {
+    const day = state?.isTooltipActive ? state.activeLabel : undefined;
+    if (openDay && typeof day === 'string' && drawn?.days.includes(day)) openDay(day);
+  };
 
   // A link from another view names a block: bring it into view when the blocks are on screen.
   // One time for each link: a refresh, or a filter change after it, does not move the page.
@@ -533,7 +606,10 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
               {!drawn ? <div style={{ ...muted, height: chartH, display: 'flex', alignItems: 'center' }}>Loading analytics…</div>
                 : drawn.rows.length === 0 ? <NoData height={chartH} /> : (
                   <ResponsiveContainer width="100%" height={chartH} minHeight={chartH}>
-                    <BarChart data={drawn.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                    <BarChart
+                      data={drawn.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}
+                      {...(openDay ? { onClick: onChartClick, throttledEvents: NO_THROTTLE, style: { cursor: 'pointer' } } : {})}
+                    >
                       <CartesianGrid stroke={theme.grid} vertical={false} />
                       {/* On a phone a label for each seventh day: the days of a long range do not fit. */}
                       <XAxis dataKey="day" tickFormatter={fmtDay} tick={axisTick} tickLine={false} axisLine={{ stroke: theme.grid }} interval={isMobile && drawn.rows.length > 14 ? 6 : 'preserveEnd'} />
@@ -556,10 +632,14 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
                   </ResponsiveContainer>
                 )}
             </div>
-            {/* One series has no legend: this line names it. */}
-            {drawn && drawn.rows.length > 0 && drawn.series.length === 1 && (
-              <div style={{ ...muted, fontSize: fontVar(11), marginTop: 6 }}>{drawn.series[0].label}</div>
+            {/* The line under the chart. One series has no legend: the line names it. With a place to go, it says that a bar is a link. */}
+            {drawn && drawn.rows.length > 0 && (drawn.series.length === 1 || openDay) && (
+              <div style={{ ...muted, fontSize: fontVar(11), marginTop: 6, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '2px 12px' }}>
+                {drawn.series.length === 1 && <span>{drawn.series[0].label}</span>}
+                {openDay && <span>Select a bar to see the threads of that day.</span>}
+              </div>
             )}
+            {openDay && drawn && drawn.days.length > 0 && <DayLinks days={drawn.days} onPick={openDay} />}
           </div>
 
           {/* 4. Ranked bars — length, not angle. Never a pie. */}

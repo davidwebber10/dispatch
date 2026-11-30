@@ -3,7 +3,8 @@ import { api } from '../../api/client';
 import { useAnalyticsFeed } from '../../stores/analytics';
 import { useProjects } from '../../stores/projects';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { coverageOf, harnessName, linkReset, muted, normKey, startOfLocalDay, type AnalyticsHandoff, type AnalyticsViewId, type GoTo } from './parts';
+import { X } from '@phosphor-icons/react';
+import { coverageOf, fmtDayShort, harnessName, linkReset, localDayStart, muted, normKey, startOfLocalDay, type AnalyticsHandoff, type AnalyticsViewId, type GoTo } from './parts';
 import { OverviewAnalytics } from './OverviewAnalytics';
 import { UsageAnalytics } from './UsageAnalytics';
 import { ThreadsAnalytics } from './ThreadsAnalytics';
@@ -81,16 +82,38 @@ export function AnalyticsView() {
     [providerOptions],
   );
 
+  /*
+   * ONE local day of the Threads view ('YYYY-MM-DD'): a day of the Usage chart opens the threads
+   * of that day. It narrows the Threads view only. The Range select stays as it is, and the day
+   * is a chip in the filter row. The day goes when the owner clears it, changes the Range select,
+   * or leaves the Threads view (through the view switch, or through a link with no day), so no
+   * other view receives it.
+   */
+  const [day, setDay] = useState<string | null>(null);
+  const threadsDay = tab === 'threads' ? day : null;
+  // The two local midnights of the day, by the convention of `from` above (startOfLocalDay).
+  const dayRange = useMemo(
+    () => (threadsDay === null ? null : { from: localDayStart(threadsDay).toISOString(), to: localDayStart(threadsDay, 1).toISOString() }),
+    [threadsDay],
+  );
+
   // The link that opened the view on screen. A choice in the view switch is not a link: the view then opens as it does by default.
   const [handoff, setHandoff] = useState<AnalyticsHandoff | null>(null);
   const links = useRef(0);
-  const choose = (next: AnalyticsTab) => { saveAnalyticsTab(next); setTab(next); setHandoff(null); };
+  const choose = (next: AnalyticsTab) => {
+    saveAnalyticsTab(next);
+    setTab(next);
+    setHandoff(null);
+    if (next !== 'threads') setDay(null);
+  };
   const goTo = useCallback<GoTo>((target) => {
     saveAnalyticsTab(target.view);
     setTab(target.view);
     // A filter of a link is a filter of the row: the reader sees it there, and can change it or remove it.
     if (target.projectId !== undefined) setProjectId(target.projectId);
     if (target.provider !== undefined) setProvider(target.provider);
+    // The day of a link to Threads. Each other link ends the day.
+    setDay(target.view === 'threads' ? target.day ?? null : null);
     links.current += 1;
     setHandoff({ ...target, id: links.current });
   }, []);
@@ -116,8 +139,12 @@ export function AnalyticsView() {
       {/* The filter row: the same controls, in the same place, with the same values in each view.
           The range is a field (it always has a value); Project and Provider are the shared FilterBar. */}
       <FilterBar style={{ margin: '14px 0 16px' }}
-        leading={<Select ariaLabel="Range" value={rangeId} onChange={(v) => setRangeId(v as RangeId)} style={{ width: 160 }}
+        // The row wraps: on a phone the chip of the day goes under the two controls, and the page does not get wider.
+        rowStyle={{ flexWrap: 'wrap' }}
+        // A new range is a new question: it ends the day.
+        leading={<Select ariaLabel="Range" value={rangeId} onChange={(v) => { setRangeId(v as RangeId); setDay(null); }} style={{ width: 160 }}
           options={RANGES.map((r) => ({ value: r.id, label: r.label }))} />}
+        trailing={threadsDay !== null && <DayChip day={threadsDay} onClear={() => setDay(null)} />}
         facets={[
           { id: 'project', title: 'Project', allLabel: 'All projects', value: projectId || null, onChange: (v) => setProjectId(v ?? ''),
             options: sessions.map((s) => ({ value: s.id, label: s.name })) },
@@ -130,9 +157,40 @@ export function AnalyticsView() {
         : tab === 'usage'
           ? <UsageAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} handoff={handoff} />
           : tab === 'threads'
-            ? <ThreadsAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} handoff={handoff} />
+            ? (
+              <ThreadsAnalytics
+                from={dayRange ? dayRange.from : from} to={dayRange?.to} days={dayRange ? 1 : days}
+                projectId={projectId} provider={provider} filtered={filtered || dayRange !== null} handoff={handoff}
+              />
+            )
             : <ControlPlaneAnalytics from={from} projectId={projectId} provider={provider} />}
     </div>
+  );
+}
+
+/**
+ * The day that narrows the Threads view, as a chip of the filter row: "Day: Nov 12", with a
+ * control that clears it. It has the look of the pills of the applied filters (FilterBar).
+ */
+function DayChip({ day, onClear }: { day: string; onClear: () => void }) {
+  return (
+    <span
+      data-testid="day-chip"
+      style={{
+        display: 'inline-flex', alignItems: 'center', gap: 6, height: 28, padding: '0 4px 0 10px', flexShrink: 0, whiteSpace: 'nowrap',
+        borderRadius: 'var(--radius-pill)', fontSize: fontVar(13), color: 'var(--color-text-primary)',
+        background: 'color-mix(in srgb, var(--color-accent) 12%, var(--color-elevated))', border: '1px solid color-mix(in srgb, var(--color-accent) 35%, transparent)',
+      }}
+    >
+      <span style={{ color: 'var(--color-text-secondary)' }}>Day:</span>
+      {` ${fmtDayShort(day)}`}
+      <button
+        type="button" aria-label="Clear the day" title="Clear the day" onClick={onClear}
+        style={{ display: 'inline-flex', width: 20, height: 20, flexShrink: 0, alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', color: 'var(--color-text-secondary)', cursor: 'pointer', padding: 0 }}
+      >
+        <X size={12} weight="bold" aria-hidden />
+      </button>
+    </span>
   );
 }
 

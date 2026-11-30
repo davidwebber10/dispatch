@@ -274,8 +274,14 @@ function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
 
 /* -------------------------------------------------------------- the view */
 
-export function ThreadsAnalytics({ from, days, projectId, provider, filtered, handoff }: {
+export function ThreadsAnalytics({ from, to, days, projectId, provider, filtered, handoff }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
+  /**
+   * The end of the range. Absent: the range ends now. The shell gives it for ONE local day (a day
+   * of the Usage chart): `from` and `to` are then the two local midnights of that day, and the
+   * daemon compares with the period of the same length before `from`, which is the day before.
+   */
+  to?: string;
   /** The days of the range, for the words of the compare period. null: all time. */
   days?: number | null;
   /** The link that opened this view (parts.tsx): the order of the list, and the thread whose detail opens. */
@@ -295,11 +301,12 @@ export function ThreadsAnalytics({ from, days, projectId, provider, filtered, ha
   const rev = useAnalyticsFeed((s) => s.rev);
 
   const range = useMemo(
-    (): AnalyticsRange => ({ ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) }),
-    [from, projectId, provider],
+    (): AnalyticsRange => ({ ...(from ? { from } : {}), ...(to ? { to } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) }),
+    [from, to, projectId, provider],
   );
   // The rows to show. "Show more" adds a page; a new filter or a new order starts at the first page.
-  const listKey = `${from ?? ''}|${projectId}|${provider}|${sort}`;
+  const keyOf = (order: ThreadsSort): string => `${from ?? ''}|${to ?? ''}|${projectId}|${provider}|${order}`;
+  const listKey = keyOf(sort);
 
   /*
    * The thread that a link opened, with the list that the link opened it in. Its row can be past
@@ -322,7 +329,7 @@ export function ThreadsAnalytics({ from, days, projectId, provider, filtered, ha
     if (handoff.threadSort) setSort(handoff.threadSort);
     if (handoff.openThreadId) {
       setSelected(handoff.openThreadId);
-      setLinked({ id: handoff.openThreadId, listKey: `${from ?? ''}|${projectId}|${provider}|${nextSort}` });
+      setLinked({ id: handoff.openThreadId, listKey: keyOf(nextSort) });
     }
     // Only a new link runs this: the filters and the order are read as they are at that time.
     // eslint-disable-next-line react-hooks/exhaustive-deps

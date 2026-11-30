@@ -73,6 +73,41 @@ describe('ThreadsAnalytics', () => {
       expect(tile('THREADS ACTIVE').textContent).toBe('THREADS ACTIVE79no change');
     });
 
+    /*
+     * One local day (a day of the Usage chart): the shell gives the two local midnights of the day
+     * as `from` and `to`. Each request of the view then carries the two, and the tile that compares
+     * with a period before compares with the day before (the daemon makes the compare period from the two).
+     */
+    it('with a `to`, each request carries `from` and `to`, and the change is against the day before', async () => {
+      const TO = '2026-10-31T00:00:00.000Z';
+      const { list, detail } = stub();
+      const view = show({ to: TO, days: 1, projectId: 'p1' });
+      await ready();
+      expect(list).toHaveBeenLastCalledWith({ from: FROM, to: TO, projectId: 'p1', sort: 'cost', limit: 50 });
+      expect(screen.getByTestId('threads-change-note').textContent).toBe('Change is against the day before.');
+      expect(within(tile('THREADS ACTIVE')).getByRole('img', { name: 'Up 23% against the day before' })).toBeTruthy();
+      fireEvent.click(thread('t1'));
+      await waitFor(() => expect(detail).toHaveBeenLastCalledWith('t1', { from: FROM, to: TO, projectId: 'p1' }));
+      // A new order keeps the day.
+      fireEvent.click(sortChip('Turns'));
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, to: TO, projectId: 'p1', sort: 'turns', limit: 50 }));
+      // With no `to` again (the owner cleared the day), no request has one.
+      view.rerender(<ThreadsAnalytics from={FROM} days={30} projectId="p1" provider="" filtered />);
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, projectId: 'p1', sort: 'turns', limit: 50 }));
+      await waitFor(() => expect(screen.getByTestId('threads-change-note').textContent).toBe('Change is against the 30 days before.'));
+    });
+
+    it('a change of `to` starts the list at its first page again', async () => {
+      const rows = Array.from({ length: 50 }, (_, i) => ({ ...THREAD_ROWS[0], terminalId: `x${i}`, label: `Thread ${i}` }));
+      const { list } = stub(threadsFixture({ rows, total: 120 }));
+      const view = show();
+      await ready();
+      fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort: 'cost', limit: 100 }));
+      view.rerender(<ThreadsAnalytics from={FROM} to="2026-10-31T00:00:00.000Z" days={1} projectId="" provider="" filtered />);
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, to: '2026-10-31T00:00:00.000Z', sort: 'cost', limit: 50 }));
+    });
+
     it('show the new threads, with the threads that continued', async () => {
       stub();
       show();
