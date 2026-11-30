@@ -368,7 +368,7 @@ removed. Anything not listed is refused: `The plugin "<id>" lacks the permission
 | `read:threads` | a project's threads, its archived threads (`GET /api/sessions/<id>/terminals/archived`), and a thread's transcript, archived or not |
 | `read:ledger` | a project's ledger card and item sources |
 | `read:usage` | the usage-limit summary (`GET /api/usage-limits/summary`): every account's windows and resets |
-| `read:analytics` | the analytics routes (`GET /api/analytics/*`), read only |
+| `read:analytics` | the analytics routes (`GET /api/analytics/*`), read only: the Overview and Usage payloads (totals, splits, hours of activity). The per-thread analytics (`GET /api/analytics/threads` and `GET /api/analytics/threads/<id>`: one row for each thread with its label and project, and the turn times of a thread) also need `read:threads` |
 | `notify:push` | `POST /api/plugins/<id>/notify { title, body, url? }` from its own key: a push to every device, at most one an hour (429 `rate_limited` with `retryAfterSeconds`). `url` is an app path a tap opens |
 | `model:assist` | model calls (see Assist below) |
 | `threads:read-storage` | a thread key may read this plugin's documents |

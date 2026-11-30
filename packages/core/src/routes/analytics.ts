@@ -42,8 +42,13 @@ export function trackingStartedAt(db: Database.Database): string {
 
 export function createAnalyticsRouter(db: Database.Database): Router {
   const router = policyRouter();
-  // A plugin key with `read:analytics` reads every analytics route (coach spec section 7.5); all of them only read.
+  // A plugin key with `read:analytics` reads the analytics routes (coach spec section 7.5); all of them only read.
   const readAnalytics = keyRoute({ plugin: needs('read:analytics') });
+  // The two threads routes give one row for each thread, with the labels of the threads and of
+  // their projects, and the turn times of a thread: what `read:threads` guards on the routes of
+  // the threads themselves (routes/terminals.ts). A plugin key needs BOTH permissions for them.
+  // The owner and the web session are as before.
+  const readThreadAnalytics = keyRoute({ plugin: needs('read:analytics', 'read:threads') });
 
   /**
    * The bounds of a range, checked ONE time for each route that takes a range. No value, or an
@@ -151,14 +156,14 @@ export function createAnalyticsRouter(db: Database.Database): Router {
     const n = typeof value === 'string' ? Number.parseInt(value, 10) : NaN;
     return Number.isFinite(n) ? n : undefined;
   };
-  router.get('/threads', readAnalytics, checkRange, (req, res) => {
+  router.get('/threads', readThreadAnalytics, checkRange, (req, res) => {
     // No value, or an empty one: the order of the cost.
     const sort = req.query.sort === undefined || req.query.sort === '' ? 'cost' : String(req.query.sort);
     if (!(THREADS_SORTS as readonly string[]).includes(sort)) { res.status(400).json({ error: `unknown sort: ${sort.slice(0, 64)}` }); return; }
     const { surface: _surface, ...filters } = range(req.query);
     res.json(threads(db, { ...filters, sort: sort as ThreadsSort, limit: whole(req.query.limit), offset: whole(req.query.offset) }));
   });
-  router.get('/threads/:terminalId', readAnalytics, checkRange, (req, res) => {
+  router.get('/threads/:terminalId', readThreadAnalytics, checkRange, (req, res) => {
     const { surface: _surface, ...filters } = range(req.query);
     const payload = thread(db, req.params.terminalId, filters);
     if (!payload) { res.status(404).json({ error: 'no turns for this thread' }); return; }
