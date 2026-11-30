@@ -525,6 +525,52 @@ describe('OverviewAnalytics', () => {
     });
   });
 
+  /*
+   * Review C4: the one fetch rule of the views (useAnalyticsFetch). The feed reports new data each
+   * time a turn closes; a request that is in flight is not asked for a second time.
+   */
+  describe('the fetch rule', () => {
+    type Finish = (payload: Payload) => void;
+    /** Each request waits until the test gives its answer: `finish[n]` answers the request number n. */
+    function pending() {
+      const finish: Finish[] = [];
+      vi.spyOn(api, 'analyticsTracking').mockResolvedValue({ trackingStartedAt: '2026-08-13T00:00:00.000Z' });
+      const overview = vi.spyOn(api, 'analyticsOverview').mockImplementation(() => new Promise<Payload>((resolve) => { finish.push(resolve); }));
+      return { overview, finish };
+    }
+    const bump = () => act(() => { useAnalyticsFeed.setState({ rev: useAnalyticsFeed.getState().rev + 1 }); });
+    const withWork = (hours: number) => { const base = overviewFixture(); return { ...base, headline: { ...base.headline, workSeconds: hours * 3600 } }; };
+
+    it('while its request is in flight, reports of new data start no second request; one more runs when it ends', async () => {
+      const { overview, finish } = pending();
+      show();
+      await waitFor(() => expect(overview).toHaveBeenCalledTimes(1));
+      bump(); bump(); bump();
+      expect(overview).toHaveBeenCalledTimes(1);
+      await act(async () => { finish[0](withWork(20)); });
+      expect((await screen.findByTestId('overview-headline')).textContent).toContain('20 hours');
+      // One request for the three reports.
+      expect(overview).toHaveBeenCalledTimes(2);
+      await act(async () => { finish[1](withWork(21)); });
+      await waitFor(() => expect(screen.getByTestId('overview-headline').textContent).toContain('21 hours'));
+      expect(overview).toHaveBeenCalledTimes(2);
+    });
+
+    it('a slow answer for an old filter that arrives after the answer for the new filter does not replace it', async () => {
+      const { overview, finish } = pending();
+      const view = show();
+      await waitFor(() => expect(overview).toHaveBeenCalledTimes(1));
+      view.rerender(<OverviewAnalytics from={FROM} days={30} projectId="" provider="codex" filtered />);
+      await waitFor(() => expect(overview).toHaveBeenLastCalledWith({ from: FROM, provider: 'codex' }));
+      await act(async () => { finish[1](withWork(40)); });
+      expect((await screen.findByTestId('overview-headline')).textContent).toContain('40 hours');
+      // The answer for no provider arrives now.
+      await act(async () => { finish[0](withWork(99)); });
+      expect(screen.getByTestId('overview-headline').textContent).toContain('40 hours');
+      expect(overview).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('loading, error and empty states', () => {
     it('says that it loads', async () => {
       vi.spyOn(api, 'analyticsTracking').mockResolvedValue({ trackingStartedAt: '2026-08-13T00:00:00.000Z' });

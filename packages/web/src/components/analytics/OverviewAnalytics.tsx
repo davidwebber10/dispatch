@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Clock, Coins, HourglassMedium, Lightning, Question, Wrench, type Icon } from '@phosphor-icons/react';
 import { api } from '../../api/client';
-import { useAnalyticsFeed } from '../../stores/analytics';
+import { useAnalyticsFetch } from './useAnalyticsFetch';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar } from '../../lib/fontSize';
 import {
@@ -252,9 +252,6 @@ export function OverviewAnalytics({ from, days, projectId, provider, filtered, g
   const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trackingStartedAt, setTrackingStartedAt] = useState<string | null>(null);
-  // The daemon bumps this through the single events socket each time a turn closes, so an open
-  // page follows the work. No timer, no polling.
-  const rev = useAnalyticsFeed((s) => s.rev);
 
   // When recording began: only the empty state reads it, so it never holds the view back.
   useEffect(() => {
@@ -266,13 +263,15 @@ export function OverviewAnalytics({ from, days, projectId, provider, filtered, g
   }, []);
 
   // One request for each refresh. The last payload stays on screen until the next one arrives.
-  useEffect(() => {
-    let cancelled = false;
-    api.analyticsOverview({ ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) })
-      .then((payload) => { if (!cancelled) { setData(payload); setError(null); } })
-      .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
-    return () => { cancelled = true; };
-  }, [from, projectId, provider, rev]);
+  // The daemon reports each closed turn through the single events socket, so an open page follows
+  // the work, with no timer and no polling; useAnalyticsFetch holds the rule (a request that is in
+  // flight is not asked for again, and the answer for older filters is ignored).
+  useAnalyticsFetch(
+    `${from ?? ''}|${projectId}|${provider}`,
+    () => api.analyticsOverview({ ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) }),
+    (payload) => { setData(payload); setError(null); },
+    (e) => setError(e instanceof Error ? e.message : String(e)),
+  );
 
   // The coverage of the range is in the payload: the header chip needs no request of its own. It is
   // the figure of the payload on screen, so it stays during a refresh, and it goes with this view.

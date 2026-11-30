@@ -645,6 +645,63 @@ describe('ThreadsAnalytics', () => {
     });
   });
 
+  /*
+   * Review C4: the one fetch rule of the views (useAnalyticsFetch). The feed reports new data each
+   * time a turn closes; a request that is in flight is not asked for a second time.
+   */
+  describe('the fetch rule', () => {
+    const bump = () => act(() => { useAnalyticsFeed.setState({ rev: useAnalyticsFeed.getState().rev + 1 }); });
+    function pending() {
+      const finish: ((payload: Payload) => void)[] = [];
+      const { list, detail } = stub();
+      list.mockImplementation(() => new Promise<Payload>((resolve) => { finish.push(resolve); }));
+      return { list, detail, finish };
+    }
+
+    it('while the request for the list is in flight, reports of new data start no second request; one more runs when it ends', async () => {
+      const { list, finish } = pending();
+      show();
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      bump(); bump(); bump();
+      expect(list).toHaveBeenCalledTimes(1);
+      await act(async () => { finish[0](threadsFixture()); });
+      await ready();
+      expect(list).toHaveBeenCalledTimes(2);
+      await act(async () => { finish[1](threadsFixture({ total: 80 })); });
+      await waitFor(() => expect(screen.getByTestId('threads-summary').textContent).toContain('80 threads'));
+      expect(list).toHaveBeenCalledTimes(2);
+    });
+
+    it('a slow answer for an old filter that arrives after the answer for the new filter does not replace it', async () => {
+      const { list, finish } = pending();
+      const view = show();
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      view.rerender(<ThreadsAnalytics from={FROM} days={30} projectId="" provider="codex" filtered />);
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, provider: 'codex', sort: 'cost', limit: 50 }));
+      await act(async () => { finish[1](threadsFixture({ total: 12 })); });
+      await waitFor(() => expect(screen.getByTestId('threads-summary').textContent).toContain('12 threads'));
+      await act(async () => { finish[0](threadsFixture({ total: 99 })); });
+      expect(screen.getByTestId('threads-summary').textContent).toContain('12 threads');
+      expect(list).toHaveBeenCalledTimes(2);
+    });
+
+    it('the detail of the open thread follows the same rule', async () => {
+      const { detail } = stub();
+      const finish: ((payload: Detail) => void)[] = [];
+      detail.mockImplementation(() => new Promise<Detail>((resolve) => { finish.push(resolve); }));
+      show();
+      await ready();
+      fireEvent.click(thread('t1'));
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(1));
+      bump(); bump();
+      expect(detail).toHaveBeenCalledTimes(1);
+      await act(async () => { finish[0](threadFixture()); });
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(2));
+      await act(async () => { finish[1](threadFixture()); });
+      expect(detail).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('the fetch', () => {
     it('sends the filters to the daemon', async () => {
       const { list } = stub();

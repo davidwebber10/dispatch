@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
-import { useAnalyticsFeed } from '../../stores/analytics';
+import { useAnalyticsFetch } from './useAnalyticsFetch';
 import { useProjects } from '../../stores/projects';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { X } from '@phosphor-icons/react';
@@ -61,21 +61,19 @@ export function AnalyticsView() {
   const [projectId, setProjectId] = useState('');
   const [provider, setProvider] = useState('');
   const [providerOptions, setProviderOptions] = useState<AnalyticsPoint[]>([]);
-  const rev = useAnalyticsFeed((s) => s.rev);
 
   const days = RANGES.find((r) => r.id === rangeId)?.days ?? null;
   const from = days == null ? undefined : startOfLocalDay(days - 1).toISOString();
 
   // The provider list is fetched WITHOUT the provider filter, so the select always offers every
   // provider in the range — a filtered list would strand the reader on one. It follows the live
-  // revision and re-runs after a pick, so the list stays current in both views.
-  useEffect(() => {
-    let cancelled = false;
-    api.analyticsSeries({ ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), metric: 'tokens', groupBy: 'provider' })
-      .then((points) => { if (!cancelled) setProviderOptions(points); })
-      .catch(() => { /* keep the last list; each view reports its own errors */ });
-    return () => { cancelled = true; };
-  }, [from, projectId, provider, rev]);
+  // revision (by the fetch rule of the views) and re-runs after a pick, so the list stays current.
+  useAnalyticsFetch(
+    `${from ?? ''}|${projectId}|${provider}`,
+    () => api.analyticsSeries({ ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), metric: 'tokens', groupBy: 'provider' }),
+    setProviderOptions,
+    () => { /* keep the last list; each view reports its own errors */ },
+  );
 
   const providerDomain = useMemo(
     () => [...new Set(providerOptions.map((p) => normKey(p.key)))].sort(),

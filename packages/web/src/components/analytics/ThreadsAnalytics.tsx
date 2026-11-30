@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowSquareOut } from '@phosphor-icons/react';
 import { api } from '../../api/client';
-import { useAnalyticsFeed } from '../../stores/analytics';
+import { useAnalyticsFetch } from './useAnalyticsFetch';
 import { useNavigation } from '../../stores/navigation';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar } from '../../lib/fontSize';
@@ -298,9 +298,6 @@ export function ThreadsAnalytics({ from, to, days, projectId, provider, filtered
   const [detail, setDetail] = useState<Detail | null>(null);
   /** The error of the read of one thread, with the thread that it is about. */
   const [detailError, setDetailError] = useState<{ terminalId: string; message: string } | null>(null);
-  // The daemon bumps this through the single events socket each time a turn closes, so an open
-  // page follows the work. No timer, no polling.
-  const rev = useAnalyticsFeed((s) => s.rev);
 
   const range = useMemo(
     (): AnalyticsRange => ({ ...(from ? { from } : {}), ...(to ? { to } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) }),
@@ -350,34 +347,34 @@ export function ThreadsAnalytics({ from, to, days, projectId, provider, filtered
     return () => { cancelled = true; };
   }, []);
 
-  // The list. The last payload stays on screen until the next one arrives.
-  useEffect(() => {
-    let cancelled = false;
-    loadThreads({ ...range, sort }, count)
-      .then((payload) => {
-        if (cancelled) return;
-        setData(payload);
-        setLoaded({ key: listKey, count });
-        setError(null);
-        // A thread that is no longer in the list has no row to stand under: its detail closes.
-        // The thread of a link stays (see `linked`).
-        setSelected((current) => (current !== null && current !== keep.current && !payload.rows.some((row) => row.terminalId === current) ? null : current));
-      })
-      .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
-    return () => { cancelled = true; };
-    // `listKey` is `range` and `sort` as one text.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range, sort, count, rev]);
+  // The list. The last payload stays on screen until the next one arrives. The daemon reports
+  // each closed turn through the single events socket, so an open page follows the work, with no
+  // timer and no polling; useAnalyticsFetch holds the rule (a request that is in flight is not
+  // asked for again, and the answer for older filters is ignored).
+  useAnalyticsFetch(
+    `${listKey}|${count}`,
+    () => loadThreads({ ...range, sort }, count),
+    (payload) => {
+      setData(payload);
+      setLoaded({ key: listKey, count });
+      setError(null);
+      // A thread that is no longer in the list has no row to stand under: its detail closes.
+      // The thread of a link stays (see `linked`).
+      setSelected((current) => (current !== null && current !== keep.current && !payload.rows.some((row) => row.terminalId === current) ? null : current));
+    },
+    (e) => setError(e instanceof Error ? e.message : String(e)),
+  );
 
   // The open thread, with the same filters. Its last payload stays on screen during a refresh.
   useEffect(() => {
-    if (selected === null) { setDetail(null); setDetailError(null); return; }
-    let cancelled = false;
-    api.analyticsThread(selected, range)
-      .then((payload) => { if (!cancelled) { setDetail(payload); setDetailError(null); } })
-      .catch((e: unknown) => { if (!cancelled) setDetailError({ terminalId: selected, message: e instanceof Error ? e.message : String(e) }); });
-    return () => { cancelled = true; };
-  }, [selected, range, rev]);
+    if (selected === null) { setDetail(null); setDetailError(null); }
+  }, [selected]);
+  useAnalyticsFetch(
+    selected === null ? null : `${selected}|${from ?? ''}|${to ?? ''}|${projectId}|${provider}`,
+    () => api.analyticsThread(selected!, range),
+    (payload) => { setDetail(payload); setDetailError(null); },
+    (e) => { if (selected !== null) setDetailError({ terminalId: selected, message: e instanceof Error ? e.message : String(e) }); },
+  );
 
   const colorOf = useMemo(() => makeSeriesScale(data?.providers ?? []), [data?.providers]);
 

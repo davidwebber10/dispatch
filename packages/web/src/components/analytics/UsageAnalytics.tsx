@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, XAxis, YAxis } from 'recharts';
 import { api, usageApi } from '../../api/client';
-import { useAnalyticsFeed } from '../../stores/analytics';
+import { useAnalyticsFetch } from './useAnalyticsFetch';
 import { useProjects } from '../../stores/projects';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { makeSeriesScale, OTHER, resolveChartTheme } from './chartTheme';
@@ -255,9 +255,6 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
   const [metric, setMetric] = useState<MetricId>(() => chosen.metric);
   const [split, setSplit] = useState<SplitId>(() => chosen.split);
   const [coverageOpen, setCoverageOpen] = useState(false);
-  // The daemon bumps this through the single events socket every time a turn
-  // closes, so an open page follows the work. No timer, no polling.
-  const rev = useAnalyticsFeed((s) => s.rev);
 
   const chooseMetric = (next: string) => { chosen = { ...chosen, metric: next as MetricId }; setMetric(next as MetricId); };
   const chooseSplit = (next: string) => { chosen = { ...chosen, split: next as SplitId }; setSplit(next as SplitId); };
@@ -300,40 +297,39 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
 
   // Every filter is a server-side filter: the daemon binds each one as a SQL parameter, so no
   // block derives a filtered number for itself. The last data stays on screen during a refresh.
-  useEffect(() => {
-    let cancelled = false;
-    const range: AnalyticsRange = { ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) };
-    (async () => {
-      try {
-        const [summary, previous, usage, tools] = await Promise.all([
-          api.analyticsSummary(range),
-          from ? api.analyticsSummary({ ...range, ...compareRange(from) }) : null,
-          usageApi.analyticsUsage(range),
-          api.analyticsTop({ ...range, dimension: 'tool' }),
-        ]);
-        if (cancelled) return;
-        setData({ summary, previous, usage, tools });
-        setError(null);
-      } catch (e: unknown) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [from, projectId, provider, rev]);
+  // The daemon reports each closed turn through the single events socket, so an open page follows
+  // the work, with no timer and no polling; useAnalyticsFetch holds the rule (a set of requests
+  // that is in flight is not asked for again, and the answer for older filters is ignored).
+  const filterKey = `${from ?? ''}|${projectId}|${provider}`;
+  useAnalyticsFetch(
+    filterKey,
+    async (): Promise<Loaded> => {
+      const range: AnalyticsRange = { ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}) };
+      const [summary, previous, usage, tools] = await Promise.all([
+        api.analyticsSummary(range),
+        from ? api.analyticsSummary({ ...range, ...compareRange(from) }) : null,
+        usageApi.analyticsUsage(range),
+        api.analyticsTop({ ...range, dimension: 'tool' }),
+      ]);
+      return { summary, previous, usage, tools };
+    },
+    (loaded) => { setData(loaded); setError(null); },
+    (e) => setError(e instanceof Error ? e.message : String(e)),
+  );
 
   // The series of the main chart: one request for the chosen metric and split. A change of the
   // metric or of the split asks for this and for nothing else. Cost is asked for with every surface
   // (a cost figure always holds them all), and so is each metric that is split by surface.
-  useEffect(() => {
-    let cancelled = false;
-    api.analyticsSeries({
+  useAnalyticsFetch(
+    `${filterKey}|${metric}|${split}`,
+    () => api.analyticsSeries({
       ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}),
       metric, groupBy: split, ...(split === 'surface' || metric === 'cost' ? { surface: 'all' as const } : {}),
-    })
-      .then((points) => { if (!cancelled) setChart({ metric, split, from, points }); })
-      .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
-    return () => { cancelled = true; };
-  }, [from, projectId, provider, rev, metric, split]);
+    }),
+    // The answer is for the choice of this render: a new choice starts a new request, and the older answer is ignored.
+    (points) => setChart({ metric, split, from, points }),
+    (e) => setError(e instanceof Error ? e.message : String(e)),
+  );
 
   /*
    * ONE scale per dimension, built from the UNFILTERED domain — every key the

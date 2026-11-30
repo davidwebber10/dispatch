@@ -583,6 +583,55 @@ describe('UsageAnalytics', () => {
     });
   });
 
+  /*
+   * Review C4: the one fetch rule of the views (useAnalyticsFetch). The feed reports new data each
+   * time a turn closes; a request that is in flight is not asked for a second time.
+   */
+  describe('the fetch rule', () => {
+    const bump = () => act(() => { useAnalyticsFeed.setState({ rev: useAnalyticsFeed.getState().rev + 1 }); });
+
+    it('while the requests of the view are in flight, reports of new data start no second set; one more set runs when they end', async () => {
+      const { summary, usage, series } = stub();
+      const finish: ((value: UsageView) => void)[] = [];
+      usage.mockImplementation(() => new Promise<UsageView>((resolve) => { finish.push(resolve); }));
+      const points: ((value: never[]) => void)[] = [];
+      series.mockImplementation((o) => (o.from === FROM ? new Promise((resolve) => { points.push(resolve as (value: never[]) => void); }) : Promise.resolve([])));
+      show();
+      await waitFor(() => expect(usage).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(points).toHaveLength(1));
+      const summaries = summary.mock.calls.length;
+      bump(); bump(); bump();
+      expect(usage).toHaveBeenCalledTimes(1);
+      expect(summary.mock.calls.length).toBe(summaries);
+      expect(points).toHaveLength(1);
+      await act(async () => { finish[0](usageView()); points[0]([]); });
+      await ready();
+      // One more set for the three reports: the payload, the two summaries, and the series of the chart.
+      await waitFor(() => expect(usage).toHaveBeenCalledTimes(2));
+      expect(summary.mock.calls.length).toBe(summaries * 2);
+      await waitFor(() => expect(points).toHaveLength(2));
+      await act(async () => { finish[1](usageView()); points[1]([]); });
+      expect(usage).toHaveBeenCalledTimes(2);
+      expect(points).toHaveLength(2);
+    });
+
+    it('a slow answer for an old filter that arrives after the answer for the new filter does not replace it', async () => {
+      const { summary } = stub();
+      const finish = new Map<string, (value: AnalyticsSummary) => void>();
+      summary.mockImplementation((r) => (r.to ? Promise.resolve(previousSummary()) : new Promise<AnalyticsSummary>((resolve) => { finish.set(r.provider ?? '', resolve); })));
+      const view = show();
+      await waitFor(() => expect(finish.has('')).toBe(true));
+      view.rerender(<UsageAnalytics from={FROM} days={30} projectId="" provider="codex" filtered />);
+      await waitFor(() => expect(finish.has('codex')).toBe(true));
+      await act(async () => { finish.get('codex')!(usageSummary({ turns: 77 })); });
+      await ready();
+      expect(tile('TURNS').textContent).toContain('77');
+      await act(async () => { finish.get('')!(usageSummary({ turns: 999 })); });
+      expect(tile('TURNS').textContent).toContain('77');
+      expect(tile('TURNS').textContent).not.toContain('999');
+    });
+  });
+
   describe('states', () => {
     it('shows a loading line, then the view', async () => {
       stub();
