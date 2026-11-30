@@ -88,7 +88,7 @@ export function VoiceSendToast({ item, onOpen, onDismiss, holdMs = 7000, mobile 
       style={{
         display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, alignSelf: mobile ? 'stretch' : 'center', width: mobile ? 'auto' : 'min(100%, 520px)', boxSizing: 'border-box',
         padding: '7px 6px 7px 8px', borderRadius: 'var(--radius-pill)', border: `1px solid ${tint(40)}`,
-        background: `linear-gradient(${tint(10)}, ${tint(10)}), var(--color-elevated)`, boxShadow: '0 6px 20px rgba(0,0,0,0.18)',
+        background: `linear-gradient(${tint(10)}, ${tint(10)}), var(--color-elevated)`, boxShadow: '0 6px 20px color-mix(in srgb, var(--color-canvas) 45%, transparent)',
         animation: 'voice-toast-in 200ms ease-out',
       }}>
       <style>{'@keyframes voice-toast-in { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }'}</style>
