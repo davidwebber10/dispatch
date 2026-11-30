@@ -16,12 +16,59 @@ import type { VoiceSessionAnswer, VoiceState, VoiceStatus } from '../api/voice';
 /** `idle`: no session. `no_key`: no usable voice key (no secret is picked, or the picked secret has no value). `error`: voice did not start. The rest: a live session. */
 export type VoicePhase = 'idle' | Exclude<VoiceState, 'ended'> | 'no_key' | 'error';
 
+/**
+ * Why voice cannot work, for the voice modal (components/endless/VoiceBar.tsx, VoiceProblemModal).
+ * The key kinds come from the daemon's status: the browser gets the NAME of the picked secret and a
+ * state word, never the key.
+ */
+export const VOICE_PROBLEM_KINDS = [
+  'no_key', 'missing_key', 'key_refused',
+  'insecure', 'no_webrtc', 'mic_blocked', 'no_mic', 'mic_busy', 'mic_failed',
+  'unavailable', 'start_failed', 'lost', 'session_error',
+] as const;
+export type VoiceProblemKind = typeof VOICE_PROBLEM_KINDS[number];
+
+export interface VoiceProblem {
+  kind: VoiceProblemKind;
+  /** The modal's title: what is wrong. */
+  title: string;
+  /** What to do about it. */
+  text: string;
+  /** True: Settings > Voice can fix it, so the modal has an Open Settings button. */
+  settings: boolean;
+}
+
+const KEY_KINDS: ReadonlySet<VoiceProblemKind> = new Set(['no_key', 'missing_key', 'key_refused']);
+
+/** The words of one problem. `detail`: the picked secret's name (missing_key), or the daemon's reason. */
+export function voiceProblem(kind: VoiceProblemKind, detail?: string | null): VoiceProblem {
+  const d = typeof detail === 'string' ? detail.trim() : '';
+  const settings = KEY_KINDS.has(kind);
+  switch (kind) {
+    case 'no_key': return { kind, settings, title: 'Voice needs an OpenAI key', text: 'No secret is picked for voice. Open Settings > Voice and pick the secret that holds your OpenAI API key. Then tap Talk again.' };
+    case 'missing_key': return { kind, settings, title: 'The voice key is empty', text: `${d ? `The secret "${d}"` : 'The secret'} that Settings > Voice uses has no value, or Doppler is not connected. Give the secret a value in Settings > Secrets, or pick another secret in Settings > Voice.` };
+    case 'key_refused': return { kind, settings, title: 'OpenAI refused the voice key', text: 'The provider did not accept the key in the picked secret. Put a valid OpenAI API key in the secret, or pick another secret in Settings > Voice.' };
+    case 'insecure': return { kind, settings, title: 'Voice needs HTTPS', text: 'The browser allows the microphone only on a secure address. Open Dispatch at its HTTPS address, then tap Talk again.' };
+    case 'no_webrtc': return { kind, settings, title: 'This browser cannot run voice', text: 'Voice needs WebRTC, and this browser does not have it. Use a current version of Safari, Chrome or Firefox.' };
+    case 'mic_blocked': return { kind, settings, title: 'Microphone access is blocked', text: 'Allow the microphone for Dispatch in the browser settings, then tap Talk again.' };
+    case 'no_mic': return { kind, settings, title: 'No microphone found', text: 'This device has no microphone that the browser can use. Connect a microphone, then tap Talk again.' };
+    case 'mic_busy': return { kind, settings, title: 'The microphone is in use', text: 'Another app uses the microphone. Close that app, then tap Talk again.' };
+    case 'mic_failed': return { kind, settings, title: 'Could not start the microphone', text: 'Tap Talk again. If it fails again, reload the page.' };
+    case 'unavailable': return { kind, settings, title: 'Voice is not available', text: `${d ? `${d} ` : ''}Try again in a moment.` };
+    case 'start_failed': return { kind, settings, title: 'Voice did not start', text: d ? `${d} Tap Talk to try again.` : 'Dispatch did not answer. Tap Talk to try again.' };
+    case 'lost': return { kind, settings, title: 'Voice connection lost', text: 'The connection to the voice service dropped, so the session ended. Tap Talk to start again.' };
+    case 'session_error': return { kind, settings, title: 'Voice stopped because of an error', text: `${d ? `${d} ` : ''}Tap Talk to start again.` };
+  }
+}
+
 export interface VoiceSession {
   state: VoicePhase;
   /** True from the tap until the session ends: the voice bar takes the composer's place. */
   live: boolean;
-  /** One line to show: why voice did not start (state `error`), or why the session ended (state `idle`). */
+  /** One line to show: why the session ended by itself (state `idle`: silence, the time limit, a newer session). */
   message: string | null;
+  /** Why voice cannot work, or why it stopped with an error: the voice modal shows it. Null: nothing is wrong. */
+  problem: VoiceProblem | null;
   muted: boolean;
   /** Call it in the user's tap: the microphone request and the audio need the tap. */
   start(project: string | null): Promise<void>;
@@ -29,7 +76,7 @@ export interface VoiceSession {
   /** Stop the voice in the middle of a sentence. */
   interrupt(): void;
   setMuted(muted: boolean): void;
-  /** Clear the message, and leave the `no_key` and `error` states. It also stops a start that still checks the key. */
+  /** Clear the message and the problem, and leave the `no_key` and `error` states. It also stops a start that still checks the key. */
   dismiss(): void;
   /** For the waveform: the user's microphone, or the voice that answers. Null when there is none. */
   getAnalyser(source: 'mic' | 'voice'): AnalyserNode | null;
@@ -66,23 +113,23 @@ export function voiceEndedLine(reason: unknown, error: unknown, idleSeconds: num
   return null;
 }
 
-function micErrorText(err: unknown): string {
+function micProblem(err: unknown): VoiceProblem {
   const name = (err as { name?: unknown } | null)?.name;
-  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
-    return 'Microphone access is blocked. Allow the microphone for Dispatch in the browser settings, then try again.';
-  }
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'No microphone was found on this device.';
-  if (name === 'NotReadableError') return 'The microphone is in use by another app.';
-  return 'Could not start the microphone.';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') return voiceProblem('mic_blocked');
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return voiceProblem('no_mic');
+  if (name === 'NotReadableError') return voiceProblem('mic_busy');
+  return voiceProblem('mic_failed');
 }
 
 /** The daemon's reason, when the API client carried one (`... failed: 502 <dash> <reason>`, api/client.ts). */
-function startErrorText(err: unknown): string {
+function startProblem(err: unknown): VoiceProblem {
   if (err instanceof ApiError) {
-    const reason = / failed: \d+ \S+ ([\s\S]+)$/.exec(err.message)?.[1]?.trim();
-    return reason ? `Voice did not start. ${reason}` : 'Voice did not start. Try again.';
+    const reason = / failed: \d+ \S+ ([\s\S]+)$/.exec(err.message)?.[1]?.trim() ?? null;
+    if (err.code === 'key_refused') return voiceProblem('key_refused');
+    if (err.status === 503) return voiceProblem('unavailable', reason);
+    return voiceProblem('start_failed', reason ?? 'Something went wrong.');
   }
-  return 'Voice did not start. Dispatch did not answer.';
+  return voiceProblem('start_failed');
 }
 
 /** Resolves when the ICE candidates are gathered, or after `maxMs`. */
@@ -102,6 +149,7 @@ type EarlyEvent = { id: string; state: string; reason?: unknown; error?: unknown
 export function useVoiceSession(): VoiceSession {
   const [state, setState] = useState<VoicePhase>('idle');
   const [message, setMessage] = useState<string | null>(null);
+  const [problem, setProblem] = useState<VoiceProblem | null>(null);
   const [muted, setMutedState] = useState(false);
 
   /** Goes up at each start and each teardown: an awaited step of an older start sees that it is stale. */
@@ -113,6 +161,8 @@ export function useVoiceSession(): VoiceSession {
   const idleSecondsRef = useRef(DEFAULT_IDLE_SECONDS);
   /** The state of the voice key in the daemon's last status answer. Null: not known (no answer yet, or an answer with no key state). */
   const keyStateRef = useRef<string | null>(null);
+  /** The NAME of the picked secret in the last status (never its value), for the words of an empty key. */
+  const secretNameRef = useRef('');
   const mutedRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -151,6 +201,7 @@ export function useVoiceSession(): VoiceSession {
     try {
       const s = await apiRequest<VoiceStatus>('/api/voice/status');
       if (typeof s?.idleEndSeconds === 'number') idleSecondsRef.current = s.idleEndSeconds;
+      if (typeof s?.settings?.secretName === 'string') secretNameRef.current = s.settings.secretName;
       if (typeof s?.keyState === 'string') { keyStateRef.current = s.keyState; return s.keyState; }
     } catch { /* what was known stays */ }
     return null;
@@ -176,12 +227,20 @@ export function useVoiceSession(): VoiceSession {
     audioCtxRef.current = null; micAnalyserRef.current = null; voiceAnalyserRef.current = null;
   }, [unlockScreen]);
 
-  /** The session is over: close it here and say why. */
+  /** The session is over: close it here and say why. A lost connection or an error opens the modal; a normal end is one line. */
   const finish = useCallback((reason: unknown, error?: unknown) => {
     teardown();
     setState('idle');
+    if (reason === 'lost') { setMessage(null); setProblem(voiceProblem('lost')); return; }
+    if (reason === 'error') { setMessage(null); setProblem(voiceProblem('session_error', typeof error === 'string' ? error : null)); return; }
     setMessage(voiceEndedLine(reason, error, idleSecondsRef.current));
   }, [teardown]);
+
+  /** The words for a key state that is not `ok`. */
+  const keyProblem = useCallback((keyState: string | null) => (
+    keyState === 'missing' || (keyState !== 'none' && secretNameRef.current)
+      ? voiceProblem('missing_key', secretNameRef.current) : voiceProblem('no_key')
+  ), []);
 
   const applyState = useCallback((next: string, reason?: unknown, error?: unknown) => {
     if (next === 'ended') finish(reason, error);
@@ -210,25 +269,25 @@ export function useVoiceSession(): VoiceSession {
 
   const start = useCallback(async (project: string | null) => {
     if (liveRef.current) return;
-    setMessage(null);
+    setMessage(null); setProblem(null);
     // The microphone needs a secure context. On a plain http address of the LAN there is no
     // mediaDevices at all, so no retry can ever ask for the microphone.
     if (window.isSecureContext === false || !navigator.mediaDevices?.getUserMedia) {
-      setState('error'); setMessage('Voice needs the HTTPS address of Dispatch.');
+      setState('error'); setProblem(voiceProblem('insecure'));
       return;
     }
     if (typeof RTCPeerConnection === 'undefined') {
-      setState('error'); setMessage('This browser cannot run voice.');
+      setState('error'); setProblem(voiceProblem('no_webrtc'));
       return;
     }
     const run = ++runRef.current;
     const stale = () => runRef.current !== run;
-    // The last status said that there is no usable key: show the notice at once and do not ask for the
+    // The last status said that there is no usable key: open the modal at once and do not ask for the
     // microphone. The status is read again first, because the owner can have picked a key since then.
     // When a key is there now, the start goes on. A last status of "ok" that is no longer true is the 409 below.
     const known = keyStateRef.current;
     const checkKey = known !== null && known !== 'ok';
-    if (checkKey) setState('no_key');
+    if (checkKey) { setState('no_key'); setProblem(keyProblem(known)); }
     else {
       liveRef.current = true;
       mutedRef.current = false; setMutedState(false);
@@ -260,8 +319,9 @@ export function useVoiceSession(): VoiceSession {
       const now = await readStatus();
       // Dismissed, or a newer tap took over: that one owns the audio context now.
       if (stale()) return;
-      // Still no usable key: the notice stays. No answer at all: go on, and the session request says what is wrong.
-      if (now !== null && now !== 'ok') { teardown(); return; }
+      // Still no usable key: the modal stays, with the words of the state now. No answer at all: go on, and the session request says what is wrong.
+      if (now !== null && now !== 'ok') { teardown(); setProblem(keyProblem(now)); return; }
+      setProblem(null);
       liveRef.current = true;
       mutedRef.current = false; setMutedState(false);
       setState('connecting');
@@ -274,7 +334,7 @@ export function useVoiceSession(): VoiceSession {
     } catch (err) {
       if (stale()) return;
       teardown();
-      setState('error'); setMessage(micErrorText(err));
+      setState('error'); setProblem(micProblem(err));
       return;
     }
     // Ended while the browser asked for the microphone: teardown ran before this stream existed.
@@ -355,16 +415,21 @@ export function useVoiceSession(): VoiceSession {
       teardown();
       if (id) post(id, 'end');
       // 409: no usable voice key. The next tap reads the status before it asks for the microphone.
-      if (err instanceof ApiError && err.status === 409) { keyStateRef.current = 'none'; setState('no_key'); return; }
-      setState('error'); setMessage(startErrorText(err));
+      if (err instanceof ApiError && err.status === 409) {
+        keyStateRef.current = secretNameRef.current ? 'missing' : 'none';
+        setState('no_key'); setProblem(keyProblem(keyStateRef.current));
+        return;
+      }
+      const p = startProblem(err);
+      setState(p.settings ? 'no_key' : 'error'); setProblem(p);
     }
-  }, [applyState, finish, lockScreen, post, readStatus, tap, teardown]);
+  }, [applyState, finish, keyProblem, lockScreen, post, readStatus, tap, teardown]);
 
   const end = useCallback(() => {
     const id = idRef.current;
     teardown();
     if (id) post(id, 'end');
-    setState('idle'); setMessage(null);
+    setState('idle'); setMessage(null); setProblem(null);
   }, [post, teardown]);
 
   const interrupt = useCallback(() => {
@@ -389,7 +454,7 @@ export function useVoiceSession(): VoiceSession {
   const dismiss = useCallback(() => {
     // A start that still checks the key holds no session: it stops here and closes its audio context.
     if (!liveRef.current) teardown();
-    setMessage(null);
+    setMessage(null); setProblem(null);
     setState((s) => (s === 'no_key' || s === 'error' ? 'idle' : s));
   }, [teardown]);
 
@@ -432,5 +497,5 @@ export function useVoiceSession(): VoiceSession {
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [live, lockScreen]);
 
-  return { state, live, message, muted, start, end, interrupt, setMuted, dismiss, getAnalyser };
+  return { state, live, message, problem, muted, start, end, interrupt, setMuted, dismiss, getAnalyser };
 }

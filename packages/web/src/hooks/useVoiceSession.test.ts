@@ -145,25 +145,59 @@ describe('useVoiceSession: start', () => {
     expect(result.current.state).toBe('no_key');
     expect(result.current.live).toBe(false);
     expect(result.current.message).toBeNull();
+    expect(result.current.problem).toMatchObject({ kind: 'no_key', settings: true });
     expect(micTrack.stop).toHaveBeenCalled();
     expect(FakePeer.made[0].closed).toBe(true);
     act(() => { result.current.dismiss(); });
     expect(result.current.state).toBe('idle');
+    expect(result.current.problem).toBeNull();
   });
 
-  it('502: the state is error, with the reason of the daemon', async () => {
+  it('502: the state is error, and the problem has the reason of the daemon', async () => {
     answers['POST /api/voice/session'] = () => json(502, { error: 'The voice provider could not be reached.', code: 'provider' });
     const { result } = await started();
     expect(result.current.state).toBe('error');
-    expect(result.current.message).toBe('Voice did not start. The voice provider could not be reached.');
+    expect(result.current.message).toBeNull();
+    expect(result.current.problem).toMatchObject({ kind: 'start_failed', title: 'Voice did not start', settings: false });
+    expect(result.current.problem?.text).toContain('The voice provider could not be reached.');
     expect(micTrack.stop).toHaveBeenCalled();
+  });
+
+  it('a key that the provider refused: a key problem that opens Settings', async () => {
+    answers['POST /api/voice/session'] = () => json(502, { error: 'The voice key was refused by the provider.', code: 'key_refused' });
+    const { result } = await started();
+    expect(result.current.state).toBe('no_key');
+    expect(result.current.problem).toMatchObject({ kind: 'key_refused', settings: true });
+    expect(micTrack.stop).toHaveBeenCalled();
+  });
+
+  it('503: voice is not available', async () => {
+    answers['POST /api/voice/session'] = () => json(503, { error: 'Chat is unavailable.', code: 'no_chat' });
+    const { result } = await started();
+    expect(result.current.state).toBe('error');
+    expect(result.current.problem).toMatchObject({ kind: 'unavailable', title: 'Voice is not available', settings: false });
+    expect(result.current.problem?.text).toContain('Chat is unavailable.');
+  });
+
+  it('no RTCPeerConnection: the browser cannot run voice', async () => {
+    vi.stubGlobal('RTCPeerConnection', undefined);
+    const { result } = await started();
+    expect(result.current.problem).toMatchObject({ kind: 'no_webrtc', settings: false });
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('no microphone on the device: its own problem', async () => {
+    getUserMedia.mockRejectedValue(Object.assign(new Error('none'), { name: 'NotFoundError' }));
+    const { result } = await started();
+    expect(result.current.problem).toMatchObject({ kind: 'no_mic', title: 'No microphone found' });
   });
 
   it('no secure context (plain http on a LAN): a clear message, and no request', async () => {
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined });
     const { result } = await started();
     expect(result.current.state).toBe('error');
-    expect(result.current.message).toBe('Voice needs the HTTPS address of Dispatch.');
+    expect(result.current.message).toBeNull();
+    expect(result.current.problem).toMatchObject({ kind: 'insecure', title: 'Voice needs HTTPS', settings: false });
     expect(callsTo('/api/voice/session')).toHaveLength(0);
     expect(FakePeer.made).toHaveLength(0);
   });
@@ -172,7 +206,7 @@ describe('useVoiceSession: start', () => {
     getUserMedia.mockRejectedValue(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
     const { result } = await started();
     expect(result.current.state).toBe('error');
-    expect(result.current.message).toMatch(/Microphone access is blocked/);
+    expect(result.current.problem).toMatchObject({ kind: 'mic_blocked', title: 'Microphone access is blocked', settings: false });
     expect(callsTo('/api/voice/session')).toHaveLength(0);
   });
 
@@ -202,7 +236,7 @@ describe('useVoiceSession: start', () => {
 });
 
 describe('useVoiceSession: the voice key', () => {
-  const status = (keyState: string) => () => json(200, { idleEndSeconds: 240, keyState, keySet: keyState === 'ok' });
+  const status = (keyState: string) => () => json(200, { idleEndSeconds: 240, keyState, keySet: keyState === 'ok', settings: { provider: 'realtime', model: 'gpt-realtime-2.1', secretName: keyState === 'none' ? '' : 'OPENAI_VOICE' } });
   /** Let the status request of the mount be answered. */
   const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
   async function mounted() {
@@ -219,13 +253,16 @@ describe('useVoiceSession: the voice key', () => {
   });
 
   for (const keyState of ['none', 'missing']) {
-    it(`key state "${keyState}": Talk shows the notice, asks for no microphone and starts nothing`, async () => {
+    it(`key state "${keyState}": Talk shows the problem, asks for no microphone and starts nothing`, async () => {
       answers['GET /api/voice/status'] = status(keyState);
       const { result } = await mounted();
       await act(async () => { await result.current.start('p1'); });
       expect(result.current.state).toBe('no_key');
       expect(result.current.live).toBe(false);
       expect(result.current.message).toBeNull();
+      expect(result.current.problem).toMatchObject({ kind: keyState === 'none' ? 'no_key' : 'missing_key', settings: true });
+      // The NAME of the picked secret may show. A value never comes to the browser.
+      if (keyState === 'missing') expect(result.current.problem?.text).toContain('OPENAI_VOICE');
       expect(getUserMedia).not.toHaveBeenCalled();
       expect(FakePeer.made).toHaveLength(0);
       expect(callsTo('/api/voice/session')).toHaveLength(0);
@@ -239,12 +276,13 @@ describe('useVoiceSession: the voice key', () => {
     });
   }
 
-  it('the notice shows at once: before the daemon answers the new status request', async () => {
+  it('the problem shows at once: before the daemon answers the new status request', async () => {
     answers['GET /api/voice/status'] = status('none');
     const { result } = await mounted();
     let run!: Promise<void>;
     act(() => { run = result.current.start(null); });
     expect(result.current.state).toBe('no_key');
+    expect(result.current.problem?.kind).toBe('no_key');
     await act(async () => { await run; });
     expect(result.current.state).toBe('no_key');
     expect(getUserMedia).not.toHaveBeenCalled();
@@ -270,6 +308,7 @@ describe('useVoiceSession: the voice key', () => {
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(callsTo('/api/voice/session')).toHaveLength(1);
     expect(result.current.state).toBe('connecting');
+    expect(result.current.problem).toBeNull();
     expect(result.current.live).toBe(true);
     expect(wakeRequest).toHaveBeenCalledWith('screen');
   });
@@ -371,6 +410,24 @@ describe('useVoiceSession: the state', () => {
     expect(wakeRelease).toHaveBeenCalled();
     act(() => { result.current.dismiss(); });
     expect(result.current.message).toBeNull();
+    expect(result.current.problem).toBeNull();
+  });
+
+  it('ended by an error in the middle of the session: a problem with the daemon reason, not a line', async () => {
+    const { result } = await started();
+    state('v1', 'listening');
+    state('v1', 'ended', { reason: 'error', error: 'The provider closed the call.' });
+    expect(result.current.live).toBe(false);
+    expect(result.current.message).toBeNull();
+    expect(result.current.problem).toMatchObject({ kind: 'session_error', title: 'Voice stopped because of an error' });
+    expect(result.current.problem?.text).toContain('The provider closed the call.');
+    expect(micTrack.stop).toHaveBeenCalled();
+  });
+
+  it('ended as lost by the daemon: the lost problem', async () => {
+    const { result } = await started();
+    state('v1', 'ended', { reason: 'lost' });
+    expect(result.current.problem?.kind).toBe('lost');
   });
 
   it('the lines for the other ends', () => {
@@ -392,7 +449,8 @@ describe('useVoiceSession: the state', () => {
     expect(result.current.live).toBe(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     expect(result.current.state).toBe('idle');
-    expect(result.current.message).toBe('Voice ended. The connection was lost.');
+    expect(result.current.message).toBeNull();
+    expect(result.current.problem).toMatchObject({ kind: 'lost', title: 'Voice connection lost' });
     expect(callsTo('/api/voice/session/v1/end')).toHaveLength(1);
   });
 
@@ -431,7 +489,7 @@ describe('useVoiceSession: the controls', () => {
     answers['POST /api/voice/session/v1/ping'] = () => json(404, { error: 'That voice session is not open.' });
     await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_PING_MS); });
     expect(result.current.state).toBe('idle');
-    expect(result.current.message).toBe('Voice ended. The connection was lost.');
+    expect(result.current.problem?.kind).toBe('lost');
   });
 
   it('a daemon that does not answer three heartbeats in a row ends the session in the browser, so the call cannot stay open', async () => {
@@ -443,7 +501,7 @@ describe('useVoiceSession: the controls', () => {
     expect(result.current.live).toBe(true); // two misses: a short network drop is not the end
     await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_PING_MS); });
     expect(result.current.state).toBe('idle');
-    expect(result.current.message).toBe('Voice ended. The connection was lost.');
+    expect(result.current.problem?.kind).toBe('lost');
     expect(FakePeer.made[0].closed).toBe(true);
     expect(micTrack.stop).toHaveBeenCalled();
   });

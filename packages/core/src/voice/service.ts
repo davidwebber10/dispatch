@@ -220,7 +220,9 @@ export class VoiceService {
     } catch (err) {
       if (err instanceof VoiceProviderError) {
         console.warn(`[voice] the provider refused the call (${err.status}): ${err.message}`);
-        throw new VoiceError(err.status === 401 ? 'The voice key was refused by the provider.' : `The voice provider refused the call: ${err.message}`, 502, 'provider');
+        // A 401 has its own code: the browser then sends the owner to Settings > Voice.
+        if (err.status === 401) throw new VoiceError('The voice key was refused by the provider.', 502, 'key_refused');
+        throw new VoiceError(`The voice provider refused the call: ${err.message}`, 502, 'provider');
       }
       console.warn('[voice] the call could not be made:', err instanceof Error ? err.message : err);
       throw new VoiceError('The voice provider could not be reached.', 502, 'provider');

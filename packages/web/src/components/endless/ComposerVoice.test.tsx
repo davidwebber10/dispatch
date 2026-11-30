@@ -3,7 +3,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import { Composer } from './EndlessColumn';
 import { useEndless } from '../../stores/endless';
 import { useUI } from '../../stores/ui';
-import type { VoiceSession } from '../../hooks/useVoiceSession';
+import { voiceProblem, type VoiceSession } from '../../hooks/useVoiceSession';
 import type { Dictation } from '../../hooks/useDictation';
 
 // Voice mode in the Chat composer: the Talk key beside the mic, and the voice bar that takes the
@@ -19,7 +19,7 @@ vi.mock('../../hooks/useDictation', async (orig) => {
 
 function mkVoice(over: Partial<VoiceSession> = {}): VoiceSession {
   return {
-    state: 'idle', live: false, message: null, muted: false,
+    state: 'idle', live: false, message: null, problem: null, muted: false,
     start: vi.fn().mockResolvedValue(undefined), end: vi.fn(), interrupt: vi.fn(), setMuted: vi.fn(), dismiss: vi.fn(), getAnalyser: () => null,
     ...over,
   };
@@ -40,6 +40,15 @@ afterEach(() => {
 });
 
 describe('Chat composer: voice mode', () => {
+  it('Talk is always on screen when voice is not live: with no key, with a problem, and after an error', () => {
+    for (const over of [{}, { state: 'no_key' as const, problem: voiceProblem('no_key') }, { state: 'error' as const, problem: voiceProblem('no_webrtc') }]) {
+      voice.current = mkVoice(over);
+      const { unmount } = render(<Composer />);
+      expect(screen.getByRole('button', { name: 'Talk' })).toBeInTheDocument();
+      unmount();
+    }
+  });
+
   it('has a Talk key just before the mic, and a tap starts voice', () => {
     render(<Composer />);
     const talk = screen.getByRole('button', { name: 'Talk' });
@@ -88,20 +97,23 @@ describe('Chat composer: voice mode', () => {
     expect(screen.queryByRole('button', { name: 'Talk' })).toBeNull();
   });
 
-  it('no voice key: a line above the composer opens Settings > Voice', () => {
+  it('no voice key: a modal opens Settings > Voice, and Talk stays on screen', () => {
     const requestSettings = vi.spyOn(useUI.getState(), 'requestSettings').mockImplementation(() => {});
-    voice.current = mkVoice({ state: 'no_key' });
+    voice.current = mkVoice({ state: 'no_key', problem: voiceProblem('no_key') });
     render(<Composer />);
-    expect(screen.getByRole('note')).toHaveTextContent('Pick a voice key in Settings.');
-    // The composer stays usable: the text field, dictation and Talk are all there, and no voice bar.
-    const box = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
-    fireEvent.change(box, { target: { value: 'typed while the notice shows' } });
-    expect(box.value).toBe('typed while the notice shows');
-    expect(screen.getByRole('button', { name: 'Dictate' })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Voice needs an OpenAI key' })).toBeInTheDocument();
+    expect(screen.queryByRole('note')).toBeNull();
     expect(screen.getByRole('button', { name: 'Talk' })).toBeInTheDocument();
     expect(screen.queryByTestId('voice-bar')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
     expect(requestSettings).toHaveBeenCalledWith('voice');
+  });
+
+  it('a session that ended with an error: a modal, not a line', () => {
+    voice.current = mkVoice({ problem: voiceProblem('lost') });
+    render(<Composer />);
+    expect(screen.getByRole('dialog', { name: 'Voice connection lost' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('a session that ended for silence leaves one plain line above the composer', () => {

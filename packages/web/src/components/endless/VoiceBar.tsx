@@ -3,6 +3,7 @@ import { Microphone, Stop, X } from '@phosphor-icons/react';
 import type { VoicePhase, VoiceSession } from '../../hooks/useVoiceSession';
 import { useUI } from '../../stores/ui';
 import { fontVar } from '../../lib/fontSize';
+import { Modal } from '../common/Modal';
 
 /** The state of a live session, in plain words. */
 export const VOICE_LABELS: Partial<Record<VoicePhase, string>> = {
@@ -134,26 +135,47 @@ export function VoiceBar({ voice, mobile = false, turnBusy = false, onStopTurn }
 const linkBtn: CSSProperties = { flex: 'none', padding: 0, background: 'none', border: 'none', cursor: 'pointer', fontSize: fontVar(13) };
 
 /**
- * The line above the composer when voice is not live: there is no usable voice key, voice did not
- * start, or the session ended by itself. It draws nothing when there is nothing to say. The
- * composer under it stays as it is.
+ * The line above the composer when a session ended by itself (silence, the time limit, a newer
+ * session). It draws nothing when there is nothing to say. A problem (no key, no microphone, a lost
+ * connection) is not a line: VoiceProblemModal shows it.
  */
 export function VoiceNotice({ voice }: { voice: VoiceSession }) {
-  if (voice.state === 'no_key') {
-    return (
-      <div role="note" data-testid="voice-notice" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '0 6px', fontSize: fontVar(13) }}>
-        <span style={{ flex: 1, minWidth: 0, color: 'var(--color-text-secondary)' }}>Pick a voice key in Settings.</span>
-        <button type="button" onClick={() => { voice.dismiss(); useUI.getState().requestSettings('voice'); }} style={{ ...linkBtn, color: 'var(--color-accent)' }}>Open Settings</button>
-        <button type="button" onClick={voice.dismiss} style={{ ...linkBtn, color: 'var(--color-text-secondary)' }}>Dismiss</button>
-      </div>
-    );
-  }
-  if (voice.live || !voice.message) return null;
-  const failed = voice.state === 'error';
+  if (voice.live || voice.problem || !voice.message) return null;
   return (
-    <div role={failed ? 'alert' : 'status'} data-testid="voice-notice" style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '0 6px', fontSize: fontVar(13), lineHeight: 1.4 }}>
-      <span style={{ flex: 1, minWidth: 0, color: failed ? 'var(--color-status-red)' : 'var(--color-text-secondary)', wordBreak: 'break-word' }}>{voice.message}</span>
+    <div role="status" data-testid="voice-notice" style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '0 6px', fontSize: fontVar(13), lineHeight: 1.4 }}>
+      <span style={{ flex: 1, minWidth: 0, color: 'var(--color-text-secondary)', wordBreak: 'break-word' }}>{voice.message}</span>
       <button type="button" onClick={voice.dismiss} style={{ ...linkBtn, color: 'var(--color-text-secondary)' }}>Dismiss</button>
     </div>
+  );
+}
+
+const modalBtn: CSSProperties = { flex: 1, minHeight: 44, padding: '0 14px', borderRadius: 'var(--radius-md)', fontWeight: 600, fontSize: fontVar(14), cursor: 'pointer' };
+
+/**
+ * Why voice cannot work, or why it stopped with an error, in the app's shared dialog: a centered
+ * card on a desktop, a bottom sheet on a phone. A problem that Settings > Voice fixes (no key, an
+ * empty key, a refused key) has an Open Settings button.
+ */
+export function VoiceProblemModal({ voice }: { voice: VoiceSession }) {
+  const p = voice.problem;
+  if (!p) return null;
+  return (
+    <Modal open sheet onClose={voice.dismiss} title={p.title} maxWidth={420}>
+      <div data-testid="voice-problem" data-kind={p.kind} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <p style={{ margin: 0, fontSize: fontVar(14), lineHeight: 1.5, color: 'var(--color-text-secondary)', wordBreak: 'break-word' }}>{p.text}</p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {p.settings && (
+            <button type="button" onClick={() => { voice.dismiss(); useUI.getState().requestSettings('voice'); }}
+              style={{ ...modalBtn, background: 'var(--color-accent)', border: 'none', color: 'var(--color-on-accent)' }}>
+              Open Settings
+            </button>
+          )}
+          <button type="button" onClick={voice.dismiss}
+            style={{ ...modalBtn, fontWeight: 500, background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', color: 'var(--color-text-primary)' }}>
+            Close
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }
