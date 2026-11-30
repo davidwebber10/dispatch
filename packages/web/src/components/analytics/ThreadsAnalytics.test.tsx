@@ -328,6 +328,43 @@ describe('ThreadsAnalytics', () => {
       expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
     });
 
+    /*
+     * Review C5. The daemon gives 200 rows at most for one request, so a longer list is two
+     * requests. A turn that closes between the two can move a thread from the first page into
+     * the second: the list then held that thread two times (two rows with one React key).
+     */
+    it('a thread that is in two pages is in the list one time, with the row of the later page', async () => {
+      const pool = Array.from({ length: 300 }, (_, i) => ({ ...THREAD_ROWS[0], terminalId: `x${i}`, label: `Thread ${i}`, turns: 1000 - i }));
+      const { list } = stub();
+      list.mockImplementation(async (o) => {
+        const offset = o.offset ?? 0;
+        const rows = pool.slice(offset, offset + (o.limit ?? 50));
+        // Between the two requests a turn closed: the thread x199 is now the first row of the second page also, with one more turn.
+        if (offset === 200) return threadsFixture({ total: 300, rows: [{ ...pool[199], turns: 802, label: 'Thread 199, newer' }, ...rows.slice(0, -1)] });
+        return threadsFixture({ total: 300, rows });
+      });
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      show();
+      await ready();
+      for (const shown of [50, 100, 150, 200]) {
+        await waitFor(() => expect(document.querySelectorAll('[data-thread]')).toHaveLength(shown));
+        fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+      }
+      await waitFor(() => expect(list).toHaveBeenLastCalledWith({ from: FROM, sort: 'cost', limit: 50, offset: 200 }));
+      await waitFor(() => expect(document.querySelectorAll('[data-thread]').length).toBeGreaterThan(200));
+      const ids = [...document.querySelectorAll('[data-thread]')].map((row) => row.getAttribute('data-thread'));
+      // 200 rows and 50 rows, with one thread in the two: 249 threads, each one time.
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids).toHaveLength(249);
+      expect(document.querySelectorAll('[data-thread="x199"]')).toHaveLength(1);
+      // The row of the later page: the newer figures, at the place that the newer answer gives it.
+      expect(cells('x199')[0]).toContain('Thread 199, newer');
+      expect(cells('x199')[3]).toBe('802');
+      expect(ids.slice(197, 202)).toEqual(['x197', 'x198', 'x199', 'x200', 'x201']);
+      // React did not see two rows with one key.
+      expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+    });
+
     it('is absent when each thread is shown', async () => {
       stub(threadsFixture({ total: 6 }));
       show();

@@ -75,16 +75,35 @@ const SELECTED_BORDER = 'color-mix(in srgb, var(--color-accent) 35%, var(--color
 async function loadThreads(query: AnalyticsRange & { sort: ThreadsSort }, count: number): Promise<Payload> {
   let asked = Math.min(count, MAX_REQUEST);
   const first = await api.analyticsThreads({ ...query, limit: asked });
-  const rows = [...first.rows];
+  const pages = [first.rows];
   let got = first.rows.length;
-  // A page that came back full can have more rows after it.
-  while (got === asked && rows.length < count && rows.length < first.total) {
-    asked = Math.min(count - rows.length, MAX_REQUEST);
-    const next = await api.analyticsThreads({ ...query, limit: asked, offset: rows.length });
+  let read = got;
+  // A page that came back full can have more rows after it. `read` is the offset of the next page.
+  while (got === asked && read < count && read < first.total) {
+    asked = Math.min(count - read, MAX_REQUEST);
+    const next = await api.analyticsThreads({ ...query, limit: asked, offset: read });
     got = next.rows.length;
-    rows.push(...next.rows);
+    read += got;
+    pages.push(next.rows);
   }
-  return { ...first, rows };
+  return { ...first, rows: mergePages(pages) };
+}
+
+/**
+ * The rows of the pages of one list as one list, with each thread ONE time. The pages come from
+ * separate requests, and a turn that closes between two of them can move a thread from one page
+ * into the next: the thread is then in the two. The row of the later page is the newer answer:
+ * it takes the place of the earlier copy, at the place that the later page gives it.
+ */
+export function mergePages(pages: ThreadRow[][]): ThreadRow[] {
+  const rows = new Map<string, ThreadRow>();
+  for (const page of pages) {
+    for (const row of page) {
+      rows.delete(row.terminalId);
+      rows.set(row.terminalId, row);
+    }
+  }
+  return [...rows.values()];
 }
 
 const TH: React.CSSProperties = {
