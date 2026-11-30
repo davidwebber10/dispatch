@@ -130,6 +130,18 @@ describe('preview kinds: the checks of the tool arguments', () => {
   });
 });
 
+describe('a card (4.17.0): the look that the voice sends, for Chat and threads too', () => {
+  it('takes a body, label and value pairs, and an optional http link', () => {
+    expect(checkArgs({ kind: 'card', title: 'Jeff email', text: 'Up 6%', fields: [{ label: 'From', value: 'Jeff' }, { label: 1 }], url: 'https://mail.example.com/1' }))
+      .toMatchObject({ kind: 'card', text: 'Up 6%', fields: { fields: [{ label: 'From', value: 'Jeff' }], url: 'https://mail.example.com/1' } });
+    expect(checkArgs({ kind: 'card', fields: [{ label: 'Status', value: 'Open' }] })).toMatchObject({ kind: 'card', defaultTitle: 'Card' });
+  });
+  it('refuses a card with nothing in it, and a link that is not http', () => {
+    expect(err({ kind: 'card', title: 'x' })).toMatch(/needs `text`.*or `fields`/);
+    expect(err({ kind: 'card', text: 'x', url: 'javascript:alert(1)' })).toMatch(/http/);
+  });
+});
+
 describe('a secret expires 24 hours after it was posted', () => {
   const doc = { id: 'x', kind: 'secret', title: 'Secret', text: 'sk-1234', createdAt: '2026-11-10T10:00:00.000Z' };
   it('before 24 hours: unchanged (null)', () => {

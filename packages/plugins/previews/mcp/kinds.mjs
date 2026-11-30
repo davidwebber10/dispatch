@@ -12,7 +12,7 @@
 // travels as an attachment.
 import path from 'node:path';
 
-export const KINDS = ['command', 'link', 'code', 'secret', 'steps', 'diff', 'table', 'doc', 'text', 'images', 'files'];
+export const KINDS = ['command', 'link', 'code', 'secret', 'steps', 'diff', 'table', 'doc', 'text', 'images', 'files', 'card'];
 export const MAX_FILES = 20;
 export const MAX_TEXT = 64 * 1024;
 export const MAX_STEPS = 30;
@@ -151,6 +151,23 @@ export function checkArgs(args) {
     case 'files':
       if (paths.length === 0) fail(`${kind} needs \`paths\`: at least one file of this project`);
       break;
+    case 'card': {
+      // A card (4.17.0, the same look as the voice's send_to_user card): a title, a short body in `text`,
+      // label and value pairs in `fields`, and an optional link in `url`.
+      const list = Array.isArray(a.fields) ? a.fields.filter((f) => f && typeof f.label === 'string' && typeof f.value === 'string').slice(0, 12)
+        .map((f) => ({ label: f.label.slice(0, 40), value: f.value.slice(0, 200) })) : [];
+      if (!text && !list.length) fail('a card needs `text` (a short body) or `fields` (label and value pairs)');
+      if (list.length) fields.fields = list;
+      const raw = str(a.url);
+      if (raw) {
+        let u = null;
+        try { u = new URL(raw.trim()); } catch { u = null; }
+        if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) fail('url must be an http:// or https:// address');
+        fields.url = raw.trim().slice(0, 8192);
+      }
+      defaultTitle = 'Card';
+      break;
+    }
     default:
       break;
   }
