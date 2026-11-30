@@ -62,6 +62,17 @@ describe('the words and the counts', () => {
     expect(stepPhrase(call('Bash', { command: 'date', description: long }), true)).toBe(long);
   });
 
+  it('keeps the whole first line of a command: the Marquee cuts it only when the row runs out of room', () => {
+    const cmd = 'NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "$NOW" > /tmp/stamp && git log --oneline -5';
+    expect(stepPhrase(call('Bash', { command: cmd }), true)).toBe(`Running ${cmd}`);
+    expect(stepPhrase(call('Bash', { command: `cd /repo && ${cmd}` }), false)).toBe(`Ran ${cmd}`);
+    // A multi-line command shows its first line only.
+    expect(stepPhrase(call('Bash', { command: 'python3 - <<EOF\nprint(1)\nEOF' }), true)).toBe('Running python3 - <<EOF');
+    expect(stepPhrase(call('Bash', { command: '\n  ls -la\n' }), true)).toBe('Running ls -la');
+    const q = 'describeCall|stepPhrase|settledLine|foldStats';
+    expect(stepPhrase(call('Grep', { pattern: q }), true)).toBe(`Searching for ${q}`);
+  });
+
   it('counts only what the data has, and drops a partial edit stat', () => {
     const a = call('Read', { file_path: '/x.ts' });
     const b = call('Edit', { file_path: '/x.ts', old_string: 'a', new_string: 'b\nc' });
