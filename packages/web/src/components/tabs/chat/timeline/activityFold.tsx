@@ -69,9 +69,10 @@ function parse(input?: string): Record<string, unknown> {
   try { const v = JSON.parse(input ?? '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}; } catch { return {}; }
 }
 const base = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
-// Raw arguments only (a command head, a search query). A plain-words title is never cut: the fold row
-// shows it in a Marquee, which scrolls to its end (owner 2026-11-27).
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+// No phrase is cut here, not even a raw command or query: the row shows it in a Marquee, which cuts it
+// only where the row runs out of room and scrolls it to its end (owner 2026-11-27). A fixed cut of
+// 3 words / 30 characters left most of a wide row empty (owner 2026-11-30). One line only.
+const firstLine = (s: string) => s.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
 function fileOf(tool: ConvItem): string | undefined {
   const p = parse(tool.toolInput);
   return tool.toolFile ?? (typeof p.file_path === 'string' ? p.file_path : typeof p.path === 'string' ? p.path : undefined);
@@ -88,12 +89,12 @@ export function stepPhrase(tool: ConvItem, live: boolean): string {
   if (k === 'run') {
     if (typeof p.description === 'string' && p.description.trim()) return p.description.trim();
     const cmd = typeof p.command === 'string' ? p.command : Array.isArray(p.command) ? p.command.join(' ') : tool.toolDetail ?? '';
-    const head = cmd.replace(/^cd \S+ && /, '').trim().split(/\s+/).slice(0, 3).join(' ');
-    return head ? `${live ? 'Running' : 'Ran'} ${clip(head, 30)}` : live ? 'Running a command' : 'Ran a command';
+    const head = firstLine(cmd.trim().replace(/^cd \S+ && /, ''));
+    return head ? `${live ? 'Running' : 'Ran'} ${head}` : live ? 'Running a command' : 'Ran a command';
   }
   if (k === 'search') {
-    const q = typeof p.pattern === 'string' ? p.pattern : typeof p.query === 'string' ? p.query : '';
-    return q ? `${live ? 'Searching' : 'Searched'} for ${clip(q, 28)}` : live ? 'Searching' : 'Searched';
+    const q = firstLine(typeof p.pattern === 'string' ? p.pattern : typeof p.query === 'string' ? p.query : '');
+    return q ? `${live ? 'Searching' : 'Searched'} for ${q}` : live ? 'Searching' : 'Searched';
   }
   if (k === 'web') return live ? 'Fetching a page' : 'Fetched a page';
   if (k === 'agent') return live ? 'Running a helper agent' : 'Ran a helper agent';
