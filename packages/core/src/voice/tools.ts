@@ -51,7 +51,7 @@ export const STARTERS: Starter[] = [
     map: (a) => clean({ issueIdOrKey: str(a.key), maxResults: 8, orderBy: '-created', view: 'compact' }),
   },
   {
-    def: { type: 'function', name: 'gmail_search', description: 'Search the owner\'s email with Gmail query syntax (from:, subject:, newer_than:2d). Gives message ids; read one with gmail_message. It only reads.', parameters: obj({ query: s('A Gmail query, e.g. from:jeff newer_than:7d freight.'), max_results: { type: 'number', description: 'Default 8.' } }, ['query']) },
+    def: { type: 'function', name: 'gmail_search', description: 'Search the owner\'s email with Gmail query syntax (from:, subject:, newer_than:2d). Gives message ids; read one with gmail_message. It gives at most max_results messages: when it gives that many, there can be more, so say "at least". It only reads.', parameters: obj({ query: s('A Gmail query, e.g. from:jeff newer_than:7d freight.'), max_results: { type: 'number', description: 'Default 8.' } }, ['query']) },
     mcp: 'mcp__google__gmail_search',
     map: (a) => clean({ query: str(a.query), max_results: num(a.max_results, 20, 8) }),
   },

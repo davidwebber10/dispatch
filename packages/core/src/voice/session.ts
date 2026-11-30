@@ -291,7 +291,7 @@ export class VoiceSession {
       if (typeof item === 'string') return { status: 'failed', say: `It was not sent: ${item}. Fix it and call again.` };
       const r = hub.send(item);
       this.o.chat.record?.({ type: 'tool', id: callId, name: TOOL_SEND, input: item, output: r.ok ? 'Sent to the owner\'s screen and the Inbox.' : r.error, ok: r.ok }, this.o.project);
-      return r.ok ? { status: 'sent', say: 'Say only that you sent it to their screen. Never read the link or the table aloud.' } : { status: 'failed', say: 'Tell the owner in a few words that it could not be sent.' };
+      return r.ok ? { status: 'sent', say: 'Say in a few words that it is on their screen. When the owner asked a question, also give the short spoken answer in one sentence. Never read the link or the table aloud.' } : { status: 'failed', say: 'Tell the owner in a few words that it could not be sent.' };
     }
     const starter = STARTER_BY_NAME.get(tool);
     let name: string;

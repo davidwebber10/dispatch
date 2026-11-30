@@ -42,6 +42,100 @@ time of the first build.
 | Prices | `packages/core/src/analytics/pricing.ts` (`voiceCostUsd`) | The cost estimate |
 | Browser | `packages/web/src/hooks/useVoiceSession.ts`, `components/endless/VoiceBar.tsx` | WebRTC, the bar, the Talk button |
 
+## The hybrid voice (4.17.0)
+
+Owner goal: "I want to TALK to Chat, not talk to its project manager." The voice now looks things up
+by itself, read only, with no spoken yes. Work and every change still go to Chat with a brief and a
+spoken yes (the gate below does not change).
+
+| What | Who runs it | A yes? |
+|---|---|---|
+| A lookup in Jira, Gmail, Calendar, meetings (Mossad), local files, Chat's memory | The voice, at once, through the tool runner | No |
+| Any other connected system: `find_tool`, then `call_tool` | The voice, for a tool that only reads | No |
+| A link, a picture, a table or a card for the owner's screen: `send_to_user` | The voice | No |
+| A change (create, edit, send, comment, move, book, delete) or long work | Chat, after `start_work` | Yes, spoken |
+
+### The tool runner (`voice/runner.ts`)
+
+One warm `claude -p` process per voice session holds the owner's MCP servers open: the servers of
+`~/.claude.json`, the plugins, and the Dispatch memory server and integrations (no Doppler). A voice
+lookup is one `mcp_call` control request: no model turn. Measured on 2026-11-30: the servers were up
+1.4 s after the spawn (Gmail and Calendar only; Replo can take up to 12 s), `gmail_search` took 238 to
+459 ms and `calendar_list_events` 689 ms.
+
+The process cannot change anything by itself. It runs no model: its model address is a stub on the
+loopback address that answers 400, and its key is a dummy (no login). It has no built-in tool and
+refuses every permission request. Its Dispatch key is a summarizer key. `mcp_call` runs only the tool
+that the daemon names, and the daemon names only a tool that passes the read-only rule.
+
+### The read-only rule (`voice/tool-policy.ts`)
+
+1. Never: Doppler, the Inbox server, the Dispatch thread server, and any tool that is not an MCP tool.
+2. The memory server: its read tools only.
+3. A `destructive` hint: a write.
+4. A `readOnly` hint: a read, unless the name has a write verb. A hint and a name that disagree are a
+   doubt, and a doubt is a write.
+5. No hint: the name decides (`isReadTool`): the first verb is a read verb and no word is a write verb.
+   A name with no verb is a write.
+
+### The catalog and `find_tool` (`voice/catalog.ts`)
+
+About 370 tools on about 20 servers. The realtime session never gets their schemas: it has about 20
+tool definitions. The first runner of a session captures the catalog (its tool list goes to the stub
+with the one request it makes; the hints come from `mcp_status`). The catalog is kept for 6 hours.
+`find_tool` searches it by words and gives the voice up to 6 tools, each with its inputs and whether
+the voice may call it.
+
+### Local files (`voice/local-files.ts`)
+
+`list_files` and `read_file`, under `~/Sites` and `~/Documents` only, by the real path. Never a
+credential (the daemon's deny-list, key and env files by name, the inside of `.git`), text only, at
+most 64 KB read.
+
+### Everything is in Chat's log
+
+Owner decision: each line of the talk and each voice tool call is in Chat's log, so Chat knows what
+was said and found. The owner's words are user rows with the voice mark (`ref = 'voice'`); the
+voice's words are Chat-reply rows with `ref = 'voice'`; a tool call is a tool row and its result an
+echo row, both with `ref = 'voice:<call id>'`. These rows are a RECORD: they start no turn, and a
+`voice` reply row never goes back to the voice. A kickoff is still the one row that starts work.
+
+### Sends to the screen (`send_to_user`)
+
+Kinds: `url`, `image` (an http address), `markdown` (a short table or list), `card` (a title, a short
+body, label and value pairs, an optional link). The daemon accepts only an http(s) address. Each send
+is an ordinary Inbox item with `source: 'voice'` (the Inbox shows a Voice tag), and a `voice:send`
+event for the Talk view. The voice says "I sent it to your screen" and never reads a link aloud. The
+Inbox `preview` tool of Chat and threads has the same `card` kind.
+
+### A tool that takes time
+
+The prompt tells the voice to say a short lead-in ("Let me check.") and call the tool in the same
+turn. A tool that runs longer than 4 s gets one spoken update ("Still checking.").
+
+### What the provider sees
+
+Tool results go to the voice provider (OpenAI) as data: email bodies, calendar entries, tickets,
+file text. Keys in common shapes (`sk-`, `ghp_`, AWS, Google, JWT, Bearer, Doppler, Dispatch keys)
+are removed first, and a result is cut at 6,000 characters. The owner chose this ("all sources on").
+
+### Measurements of the hybrid (2026-11-30)
+
+A real call (headless Chrome, WebRTC, `gpt-realtime-2.1`, speech made with `say`), an isolated
+daemon with the owner's own MCP servers (Gmail and Calendar; the Dispatch integrations were not
+loaded). The first sound came 1.1 to 1.7 s after the end of each question: the lead-in. Two
+sessions, 6 questions, $0.26 in total.
+
+| Question | Tools | Lead-in transcript | Answer transcript |
+|---|---|---|---|
+| Emails of the last two days | `gmail_search`, `gmail_get_message` | +1.4 s | +7.6 s |
+| Calendar tomorrow | `calendar_list_events` | +0.9 s | +5.0 s |
+| A table of tomorrow's meetings | `send_to_user` (markdown) | +2.7 s | +3.6 s |
+| Draft an email to Jeff | none: `start_work`, "Shall I start?" | | |
+
+The times are from the end of the owner's transcript, so they are a little later than the end of
+speech. The voice speaks before its transcript is done.
+
 ## The talk phase and its context
 
 At the start of a session the daemon puts a context block into the instructions of the voice
