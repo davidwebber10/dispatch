@@ -576,12 +576,15 @@ export function series(
       GROUP BY day, key ORDER BY day, key`).all(...w.params) as SeriesPoint[];
   }
 
-  if (r.metric === 'turns' && r.groupBy !== 'model') return db.prepare(`
+  // The turns: one row of `usage_turns` is one turn, for each split. By model that is the model of
+  // the turn, as for the work seconds and the tool calls above (a turn with no model has the key
+  // ''). So the series of a split add up to the turns with no split: a count of the turns by the
+  // model of their FACTS left out a turn with no fact, and counted a turn with two models two times.
+  if (r.metric === 'turns') return db.prepare(`
     SELECT ${day} AS day, ${key} AS key, COUNT(*) AS value FROM usage_turns WHERE ${w.sql}
-    GROUP BY day, key ORDER BY day`).all(...w.params) as SeriesPoint[];
+    GROUP BY day, key ORDER BY day, key`).all(...w.params) as SeriesPoint[];
 
-  const value = r.metric === 'turns' ? 'COUNT(DISTINCT turn_id)'
-    : r.metric === 'outputTokens' ? 'SUM(output_tokens)'
+  const value = r.metric === 'outputTokens' ? 'SUM(output_tokens)'
     : 'SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens)';
 
   return db.prepare(`
