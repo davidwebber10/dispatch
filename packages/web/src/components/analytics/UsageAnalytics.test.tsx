@@ -424,8 +424,16 @@ describe('UsageAnalytics', () => {
       expect(rankRows('HOW TURNS END')).toEqual([['Finished', '2,219 · 87.6%'], ['Asked you', '275 · 10.9%'], ['Error', '20 · 0.8%'], ['Interrupted', '20 · 0.8%']]);
     });
 
+    // An end that the rule of the screen does not know (core queries.ts turnEnd) is "Other": a row only when there is one.
+    it('adds a row "Other" for turns that ended in a way that is not known, and the percents are of all the turns', async () => {
+      stub({ usage: usageView({ outcomes: { finished: 6, asked: 2, error: 0, interrupted: 1, other: 1 } }) });
+      show();
+      await ready();
+      expect(rankRows('HOW TURNS END')).toEqual([['Finished', '6 · 60.0%'], ['Asked you', '2 · 20.0%'], ['Error', '0 · 0.0%'], ['Interrupted', '1 · 10.0%'], ['Other', '1 · 10.0%']]);
+    });
+
     it('shows no percent when there is no turn', async () => {
-      stub({ usage: usageView({ outcomes: { finished: 0, asked: 0, error: 0, interrupted: 0 } }) });
+      stub({ usage: usageView({ outcomes: { finished: 0, asked: 0, error: 0, interrupted: 0, other: 0 } }) });
       show();
       await ready();
       expect(rankRows('HOW TURNS END')).toEqual([['Finished', '0'], ['Asked you', '0'], ['Error', '0'], ['Interrupted', '0']]);

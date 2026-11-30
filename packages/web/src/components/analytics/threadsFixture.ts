@@ -44,7 +44,7 @@ export function emptyThreads(): ThreadsAnalytics {
 /** 30 marks: 25 finished, 3 that asked, 1 error, 1 interrupted. */
 export const THREAD_MARKS: ThreadMark[] = Array.from({ length: 30 }, (_, i): ThreadMark => ({
   startedAt: new Date(Date.parse('2026-10-09T15:00:00.000Z') + i * 3_600_000).toISOString(),
-  outcome: i === 11 ? 'error' : i === 22 ? 'interrupted' : i % 8 === 3 ? 'needs_help' : 'idle',
+  outcome: i === 11 ? 'error' : i === 22 ? 'interrupted' : i % 8 === 3 ? 'asked' : 'finished',
   seconds: i === 22 ? null : 60 + i,
 }));
 

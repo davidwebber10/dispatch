@@ -524,12 +524,13 @@ describe('thread: the turns of one thread', () => {
     turn({ terminalId: 't1', at: at(1, '11:00'), outcome: null });  // open: not a turn yet
     const o = detail('t1')!;
     expect(o.marks).toEqual([
-      { startedAt: at(6), outcome: 'other', seconds: 90 },
-      { startedAt: at(5), outcome: 'needs_help', seconds: 30 },
-      { startedAt: at(4), outcome: 'idle', seconds: 20 },
+      // By the one rule of the screen (queries.ts turnEnd): an `exit` is interrupted, and a `scheduled` end is finished.
+      { startedAt: at(6), outcome: 'interrupted', seconds: 90 },
+      { startedAt: at(5), outcome: 'asked', seconds: 30 },
+      { startedAt: at(4), outcome: 'finished', seconds: 20 },
       { startedAt: at(3), outcome: 'interrupted', seconds: null },
       { startedAt: at(2), outcome: 'error', seconds: 45 },
-      { startedAt: at(1), outcome: 'other', seconds: 15 },
+      { startedAt: at(1), outcome: 'finished', seconds: 15 },
     ]);
     expect(o.marksTruncated).toBe(false);
     expect(o.thread.turns).toBe(6);

@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { THREAD_SURFACES_SQL } from '../db/usage.js';
-import { TURN_SECONDS_SQL, WORK_SECONDS_SQL, blendedCostByThread, summary, top } from './queries.js';
+import { TURN_END, TURN_END_CODE_SQL, TURN_ENDS, TURN_SECONDS_SQL, WORK_SECONDS_SQL, blendedCostByThread, summary, top } from './queries.js';
 import { comparePeriod, waitsOfThread, type WaitTurn } from './overview.js';
 import type { ThreadAnalytics, ThreadMark, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics, ThreadsSort } from './threads-types.js';
 
@@ -69,10 +69,10 @@ const TOP_THREADS = 3;
 export interface ThreadsQuery { from?: string; to?: string; projectId?: string; provider?: string }
 export interface ThreadsListQuery extends ThreadsQuery { sort?: ThreadsSort; limit?: number; offset?: number }
 
-/** The outcome of a turn as a code: a number costs less than a text for each row. The index is the code. */
-const MARK_OUTCOMES: readonly ThreadMarkOutcome[] = ['other', 'needs_help', 'idle', 'error', 'interrupted'];
-const ASKED = MARK_OUTCOMES.indexOf('needs_help');
-const OUTCOME_SQL = `CASE outcome ${MARK_OUTCOMES.map((name, code) => (code ? `WHEN '${name}' THEN ${code} ` : '')).join('')}ELSE 0 END`;
+/** How a turn ended, as a code: the one rule of the screen (queries.ts turnEnd). */
+const MARK_OUTCOMES: readonly ThreadMarkOutcome[] = TURN_ENDS;
+const ASKED = TURN_END.asked;
+const OUTCOME_SQL = TURN_END_CODE_SQL;
 
 /** What the read knows about one thread. */
 interface Thread {

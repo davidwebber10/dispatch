@@ -23,7 +23,7 @@ export interface UsageCoverageRow {
   noUsage: number;
 }
 
-/** How the turns of the range ended. The four counts add up to the turns. */
+/** How the turns of the range ended, by the one rule of the screen (analytics/queries.ts turnEnd). The five counts add up to the turns. */
 export interface UsageOutcomes {
   /** The turn came to its end (`idle`, `scheduled`). */
   finished: number;
@@ -31,8 +31,10 @@ export interface UsageOutcomes {
   asked: number;
   /** The turn failed (`error`). */
   error: number;
-  /** The turn was cut: a restart, the end of the harness process, or any other end. */
+  /** The turn was cut: a restart (`interrupted`), or the end of the harness process (`exit`). */
   interrupted: number;
+  /** An end that the rule does not know. */
+  other: number;
 }
 
 export interface UsageTurnLength {

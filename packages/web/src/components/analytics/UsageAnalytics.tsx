@@ -472,7 +472,9 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
   const projectRows = costRows(usage.costByProject, projectScale, (row) => row.label)
     .map((row): RankRow => (row.key === FOLDED || !row.key ? row : { ...row, action: threadsOf(row.label, row.label, { projectId: row.key }) }));
   const ends = usage.outcomes;
-  const endTotal = ends.finished + ends.asked + ends.error + ends.interrupted;
+  // The ends are the words of the daemon (core analytics/queries.ts turnEnd). `other` is absent from an older daemon.
+  const endOther = ends.other ?? 0;
+  const endTotal = ends.finished + ends.asked + ends.error + ends.interrupted + endOther;
   const endRow = (key: string, label: string, n: number, color: string): RankRow => ({
     key, label, value: n, color, text: endTotal > 0 ? `${fmtCount(n)} · ${((n / endTotal) * 100).toFixed(1)}%` : fmtCount(n),
   });
@@ -673,6 +675,7 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
                 endRow('asked', 'Asked you', ends.asked, 'var(--color-status-yellow)'),
                 endRow('error', 'Error', ends.error, 'var(--color-status-red)'),
                 endRow('interrupted', 'Interrupted', ends.interrupted, 'var(--color-text-tertiary)'),
+                ...(endOther > 0 ? [endRow('other', 'Other', endOther, 'var(--color-chart-other)')] : []),
               ]} />
             </Block>
             {/* The MEDIAN: a turn left open for days does not move it. */}

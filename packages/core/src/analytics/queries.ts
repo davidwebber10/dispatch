@@ -148,6 +148,28 @@ export const COVERAGE_KINDS = ['reported', 'partial', 'missing', 'unsupported'] 
  */
 export const COVERAGE_CODE_SQL = `CASE ${COVERAGE_SQL} ${COVERAGE_KINDS.map((kind, code) => `WHEN '${kind}' THEN ${code}`).join(' ')} END`;
 
+/**
+ * How a turn ended, as the screen names it. ONE rule for the block "How turns end" of the Usage
+ * view (analytics/usage-view.ts), the marks of one thread (analytics/threads.ts) and the Overview
+ * (analytics/overview.ts):
+ *   finished: `idle`, `scheduled` (the turn came to its end; a `scheduled` turn set its next wake).
+ *   asked: `needs_help` (the turn ended with a question for the owner).
+ *   error: `error`.
+ *   interrupted: `interrupted` (a restart cut the turn), `exit` (the harness process ended).
+ *   other: any other value, and no value.
+ * The index of an end in TURN_ENDS is its code in TURN_END_CODE_SQL.
+ */
+export const TURN_ENDS = ['other', 'finished', 'asked', 'error', 'interrupted'] as const;
+export type TurnEnd = typeof TURN_ENDS[number];
+const END_OF_OUTCOME: Readonly<Record<string, TurnEnd>> = {
+  idle: 'finished', scheduled: 'finished', needs_help: 'asked', error: 'error', interrupted: 'interrupted', exit: 'interrupted',
+};
+export const turnEnd = (outcome: string | null | undefined): TurnEnd => (outcome != null && Object.hasOwn(END_OF_OUTCOME, outcome) ? END_OF_OUTCOME[outcome] : 'other');
+/** The code of each end: `TURN_END.asked` is the index of `asked` in TURN_ENDS. */
+export const TURN_END = Object.fromEntries(TURN_ENDS.map((end, code) => [end, code])) as Record<TurnEnd, number>;
+/** `turnEnd` as SQL over the `outcome` column of `usage_turns`: a number costs less than a text for each row. */
+export const TURN_END_CODE_SQL = `CASE outcome ${Object.entries(END_OF_OUTCOME).map(([outcome, end]) => `WHEN '${outcome}' THEN ${TURN_END[end]}`).join(' ')} ELSE ${TURN_END.other} END`;
+
 /** A turn that someone left open must not count as days of work. */
 export const WORK_CAP_SECONDS = 6 * 3600;
 

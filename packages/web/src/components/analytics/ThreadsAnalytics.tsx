@@ -37,14 +37,15 @@ const SORTS: { id: ThreadsSort; label: string }[] = [
 ];
 
 /**
- * How a turn ended, in the order of the legend. A finished turn wears a series colour, not a
- * status colour: only a question and an error are states that the owner must see. A turn that
- * ended in another way (an exit, a scheduled wake) is an outline.
+ * How a turn ended, in the order of the legend. The daemon names the end by the one rule of the
+ * screen (core analytics/queries.ts turnEnd), which the block "How turns end" of Usage also reads.
+ * A finished turn wears a series colour, not a status colour: only a question and an error are
+ * states that the owner must see. A turn that ended in a way that the rule does not know is an outline.
  */
 interface Outcome { id: ThreadMarkOutcome; label: string; fill: string }
 const OUTCOMES: Outcome[] = [
-  { id: 'idle', label: 'finished', fill: 'var(--color-chart-1)' },
-  { id: 'needs_help', label: 'asked you', fill: 'var(--color-status-yellow)' },
+  { id: 'finished', label: 'finished', fill: 'var(--color-chart-1)' },
+  { id: 'asked', label: 'asked you', fill: 'var(--color-status-yellow)' },
   { id: 'error', label: 'error', fill: 'var(--color-status-red)' },
   { id: 'interrupted', label: 'interrupted', fill: 'var(--color-chart-other)' },
   { id: 'other', label: 'other', fill: 'transparent' },

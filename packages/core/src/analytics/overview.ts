@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { THREAD_SURFACES_SQL } from '../db/usage.js';
 import {
-  COVERAGE_CODE_SQL, COVERAGE_KINDS, RECORD_TURN_SECONDS_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS, WORK_SECONDS_SQL, blendedCostByThread, top,
+  COVERAGE_CODE_SQL, COVERAGE_KINDS, RECORD_TURN_SECONDS_SQL, TURN_END, TURN_END_CODE_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS, WORK_SECONDS_SQL, blendedCostByThread, top,
 } from './queries.js';
 import type {
   OverviewAnalytics, OverviewInsight, OverviewRecords, OverviewVersusKey,
@@ -73,8 +73,9 @@ import type {
  * - `asked` (tier 4). Threshold: 20 thread turns in the range AND in the compare period, and a
  *   change of the share of 2 percentage points or more. Size: the change against the larger of
  *   the two shares.
- * - `longestRun` (tier 2): the longest thread turn of the range that ended `idle`, with one tool
- *   call or more and a length of at most 6 hours. Threshold: 20 minutes. Size: its length against 6 hours.
+ * - `longestRun` (tier 2): the longest thread turn of the range that finished (`idle` or
+ *   `scheduled`: the rule of queries.ts turnEnd), with one tool call or more and a length of at
+ *   most 6 hours. Threshold: 20 minutes. Size: its length against 6 hours.
  * - `costShare` (tier 2): the thread with the largest blended cost in the range. Threshold: a
  *   total (every surface) of $1 or more and a share of 25% or more. Size: the share.
  * - `busyHour` (tier 0): the local hour with the most thread turns in the range (the earliest of
@@ -99,8 +100,8 @@ const CALENDAR_WEEKS = 26;
 const MAX_INSIGHTS = 4;
 const THRESHOLD = { waits: 20, askedTurns: 20, askedChange: 0.02, runSeconds: 20 * 60, costUsd: 1, costShare: 0.25, busyTurns: 50, toolCalls: 50 };
 const TIER = { attention: 4, work: 2, fact: 0 };
-/** The codes of the two outcomes that a figure reads: a turn that asked the owner, and a turn that came to its end. */
-const OUTCOME = { asked: 1, idle: 2 };
+/** The two ends that a figure reads, by the one rule of the screen (queries.ts turnEnd): a turn that asked the owner, and a turn that finished. */
+const OUTCOME = { asked: TURN_END.asked, finished: TURN_END.finished };
 /** The working day of the `busyHour` insight: 08:00 to 18:00, the end not included. */
 const WORKDAY = { start: 8, end: 18 };
 
@@ -225,7 +226,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
    * instant comes only for a turn that asked (the one use of it is the start of a wait).
    */
   const rows = db.prepare(`SELECT terminal_id, project_id, provider, started_at, ended_at IS NOT NULL AS closed,
-      CASE outcome WHEN 'needs_help' THEN ${OUTCOME.asked} WHEN 'idle' THEN ${OUTCOME.idle} ELSE 0 END AS outcome,
+      ${TURN_END_CODE_SQL} AS outcome,
       CASE WHEN outcome = 'needs_help' THEN ended_at END AS asked_until, tool_calls,
       surface IN ${THREAD_SURFACES_SQL} AS is_thread,
       ${TURN_SECONDS_SQL} AS seconds, ${WORK_SECONDS_SQL} AS work, ${RECORD_TURN_SECONDS_SQL} AS record,
@@ -293,7 +294,7 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
     rangeEnds.push(end);
     // The longest run: a length of exactly 6 hours is in (the length is a float: compare whole milliseconds).
     const ms = seconds === null ? -1 : Math.round(seconds * 1000);
-    if (outcome === OUTCOME.idle && tools >= 1 && ms >= 0 && ms <= WORK_CAP_SECONDS * 1000
+    if (outcome === OUTCOME.finished && tools >= 1 && ms >= 0 && ms <= WORK_CAP_SECONDS * 1000
       && (!run || ms > run.ms || (ms === run.ms && startedAt < run.startedAt))) run = { ms, tools, terminalId, provider, startedAt };
   }
 

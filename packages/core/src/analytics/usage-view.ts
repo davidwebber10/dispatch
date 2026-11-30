@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import {
-  COVERAGE_SQL, TURN_HAS_LENGTH_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS,
+  COVERAGE_SQL, TURN_END, TURN_END_CODE_SQL, TURN_ENDS, TURN_HAS_LENGTH_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS,
   addTokens, ascending, blendedTotals, entry, listValueUsd, measure, newTokens, where,
 } from './queries.js';
 import type { FactPass, Measured, Range, TokenSums } from './queries.js';
@@ -18,9 +18,8 @@ import type { UsageCostRow, UsageCoverageRow, UsageView } from './usage-view-typ
  * - Coverage: the turns by harness (`provider`) and `transport`, in three counts. The coverage of
  *   a turn is the rule of `summary().coverage` (COVERAGE_SQL): `reported` is measured, `partial`
  *   is partial, and `missing` and `unsupported` are no usage. The rows add up to that summary.
- * - Outcomes: `idle` and `scheduled` are finished, `needs_help` is asked, `error` is error. Each
- *   other end is interrupted: a restart (`interrupted`), the end of the harness process (`exit`),
- *   and a value that this code does not know.
+ * - Outcomes: how each turn ended, by the one rule of the screen (queries.ts turnEnd): finished,
+ *   asked, error, interrupted, and other for an end that the rule does not know.
  * - The turn length: the median and five groups, over the turns that have a length
  *   (TURN_HAS_LENGTH_SQL and TURN_SECONDS_SQL: the turns and the lengths of the `duration` metric
  *   of `series()`). The median of an even number of turns is the mean of the two middle turns.
@@ -46,7 +45,6 @@ import type { UsageCostRow, UsageCoverageRow, UsageView } from './usage-view-typ
 const BY_PROJECT: FactPass = { key: 't.project_id', perTurn: false, ownKey: true, costModelOfTurn: true };
 
 const COVERAGE = { measured: 0, partial: 1, noUsage: 2 };
-const OUTCOME = { finished: 0, asked: 1, error: 2, interrupted: 3 };
 /** The upper ends of the first three groups of the turn length, in seconds. The fourth group ends at the work cap. */
 const LENGTH_ENDS = [60, 600, 3600];
 
@@ -99,7 +97,7 @@ function costRows(db: Database.Database, measured: Measured): { costByModel: Usa
 export function usageView(db: Database.Database, r: Range): UsageView {
   const w = where(r);
   const coverage = new Map<string, UsageCoverageRow>();
-  const outcomes = [0, 0, 0, 0];
+  const outcomes: number[] = TURN_ENDS.map(() => 0);
   const buckets = [0, 0, 0, 0, 0];
   const lengths: number[] = [];
   const toolCalls: number[] = [];
@@ -111,8 +109,7 @@ export function usageView(db: Database.Database, r: Range): UsageView {
    */
   const rows = db.prepare(`SELECT provider, transport,
       CASE ${COVERAGE_SQL} WHEN 'reported' THEN ${COVERAGE.measured} WHEN 'partial' THEN ${COVERAGE.partial} ELSE ${COVERAGE.noUsage} END AS coverage,
-      CASE outcome WHEN 'idle' THEN ${OUTCOME.finished} WHEN 'scheduled' THEN ${OUTCOME.finished} WHEN 'needs_help' THEN ${OUTCOME.asked}
-        WHEN 'error' THEN ${OUTCOME.error} ELSE ${OUTCOME.interrupted} END AS outcome,
+      ${TURN_END_CODE_SQL} AS outcome,
       fast, tool_calls,
       CASE WHEN ${TURN_HAS_LENGTH_SQL} THEN ${TURN_SECONDS_SQL} END AS seconds
     FROM usage_turns WHERE ${w.sql}`).raw().all(...w.params) as [string, string, number, number, number | null, number, number | null][];
@@ -139,7 +136,7 @@ export function usageView(db: Database.Database, r: Range): UsageView {
   const turnsOf = (row: UsageCoverageRow): number => row.measured + row.partial + row.noUsage;
   return {
     coverage: [...coverage.values()].sort((a, b) => turnsOf(b) - turnsOf(a) || ascending(a.provider, b.provider) || ascending(a.transport, b.transport)),
-    outcomes: { finished: outcomes[OUTCOME.finished], asked: outcomes[OUTCOME.asked], error: outcomes[OUTCOME.error], interrupted: outcomes[OUTCOME.interrupted] },
+    outcomes: { finished: outcomes[TURN_END.finished], asked: outcomes[TURN_END.asked], error: outcomes[TURN_END.error], interrupted: outcomes[TURN_END.interrupted], other: outcomes[TURN_END.other] },
     turnLength: { turns: lengths.length, medianSeconds: medianSeconds === null ? null : Math.round(medianSeconds), buckets },
     toolCallsPerTurn: { turns: toolCalls.length, median: median(toolCalls) },
     fast,

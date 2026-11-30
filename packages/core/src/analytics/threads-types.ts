@@ -73,8 +73,12 @@ export interface ThreadsAnalytics {
   providers: string[];
 }
 
-/** How a turn ended. `other`: any outcome that is not one of the four (an exit, a scheduled wake). */
-export type ThreadMarkOutcome = 'idle' | 'needs_help' | 'error' | 'interrupted' | 'other';
+/**
+ * How a turn ended, by the one rule of the screen (analytics/queries.ts turnEnd): `finished`
+ * (`idle`, `scheduled`), `asked` (`needs_help`), `error`, `interrupted` (`interrupted`, `exit`),
+ * and `other` for an end that the rule does not know. The keys of UsageOutcomes are the same words.
+ */
+export type ThreadMarkOutcome = 'finished' | 'asked' | 'error' | 'interrupted' | 'other';
 
 export interface ThreadMark {
   startedAt: string;

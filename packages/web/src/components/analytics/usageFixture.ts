@@ -44,7 +44,7 @@ export function usageView(over: Partial<UsageView> = {}): UsageView {
       { provider: 'codex', transport: 'structured', measured: 18, partial: 34, noUsage: 13 },
       { provider: 'opencode', transport: 'structured', measured: 0, partial: 0, noUsage: 34 },
     ],
-    outcomes: { finished: 2219, asked: 275, error: 20, interrupted: 20 },
+    outcomes: { finished: 2219, asked: 275, error: 20, interrupted: 20, other: 0 },
     turnLength: { turns: 2500, medianSeconds: 28, buckets: [1640, 680, 150, 25, 5] },
     toolCallsPerTurn: { turns: 2205, median: 4 },
     fast: { known: 500, fast: 30 },
@@ -70,7 +70,7 @@ export function usageView(over: Partial<UsageView> = {}): UsageView {
 }
 
 export const EMPTY_USAGE: UsageView = {
-  coverage: [], outcomes: { finished: 0, asked: 0, error: 0, interrupted: 0 },
+  coverage: [], outcomes: { finished: 0, asked: 0, error: 0, interrupted: 0, other: 0 },
   turnLength: { turns: 0, medianSeconds: null, buckets: [0, 0, 0, 0, 0] },
   toolCallsPerTurn: { turns: 0, median: null }, fast: { known: 0, fast: 0 }, costByModel: [], costByProject: [],
 };

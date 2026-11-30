@@ -114,17 +114,17 @@ describe('usageView: the payload of the Usage view', () => {
     it('counts finished, asked, error and interrupted turns, and they add up to the turns', () => {
       const v = usageView(d, {});
       // finished: a, b. asked: c. error: e. interrupted: g (a restart) and f (the process ended).
-      expect(v.outcomes).toEqual({ finished: 2, asked: 1, error: 1, interrupted: 2 });
+      expect(v.outcomes).toEqual({ finished: 2, asked: 1, error: 1, interrupted: 2, other: 0 });
       expect(Object.values(v.outcomes).reduce((n, x) => n + x, 0)).toBe(summary(d, {}).turns);
     });
-    it('a run of a schedule that ended `scheduled` is finished, and an end that is not known is interrupted', () => {
+    it('a run of a schedule that ended `scheduled` is finished, and an end that is not known is other', () => {
       d.prepare("UPDATE usage_turns SET outcome='scheduled' WHERE id='b'").run();
       d.prepare("UPDATE usage_turns SET outcome='something-new' WHERE id='a'").run();
-      expect(usageView(d, {}).outcomes).toEqual({ finished: 1, asked: 1, error: 1, interrupted: 3 });
+      expect(usageView(d, {}).outcomes).toEqual({ finished: 1, asked: 1, error: 1, interrupted: 2, other: 1 });
     });
     it('follows the filters and the surface', () => {
-      expect(usageView(d, { provider: 'codex' }).outcomes).toEqual({ finished: 0, asked: 1, error: 0, interrupted: 1 });
-      expect(usageView(d, ALL).outcomes).toEqual({ finished: 5, asked: 1, error: 1, interrupted: 2 });
+      expect(usageView(d, { provider: 'codex' }).outcomes).toEqual({ finished: 0, asked: 1, error: 0, interrupted: 1, other: 0 });
+      expect(usageView(d, ALL).outcomes).toEqual({ finished: 5, asked: 1, error: 1, interrupted: 2, other: 0 });
     });
   });
 
@@ -242,7 +242,7 @@ describe('usageView: the payload of the Usage view', () => {
     it('an empty ledger gives an empty payload', () => {
       const e = newDb();
       const empty = {
-        coverage: [], outcomes: { finished: 0, asked: 0, error: 0, interrupted: 0 },
+        coverage: [], outcomes: { finished: 0, asked: 0, error: 0, interrupted: 0, other: 0 },
         turnLength: { turns: 0, medianSeconds: null, buckets: [0, 0, 0, 0, 0] },
         toolCallsPerTurn: { turns: 0, median: null }, fast: { known: 0, fast: 0 }, costByModel: [], costByProject: [],
       };
@@ -258,7 +258,7 @@ describe('usageView: the payload of the Usage view', () => {
     });
     it('a range with a from and a to takes the turns that started in it', () => {
       const v = usageView(d, { from: `${D1}T00:00:00.000Z`, to: `${D2}T00:00:00.000Z` });
-      expect(v.outcomes).toEqual({ finished: 2, asked: 1, error: 0, interrupted: 0 });
+      expect(v.outcomes).toEqual({ finished: 2, asked: 1, error: 0, interrupted: 0, other: 0 });
       // Project Two has one turn in it (`c`), and that turn reported no usage: it has no cost row.
       expect(v.costByProject.map((row) => row.key)).toEqual(['proj1']);
     });

@@ -368,8 +368,8 @@ describe('ThreadsAnalytics', () => {
       // One mark for each turn, with its outcome.
       const marks = within(box).getByTestId('thread-marks');
       expect(marks.querySelectorAll('[data-mark]')).toHaveLength(THREAD_MARKS.length);
-      expect(marks.querySelectorAll('[data-mark="idle"]')).toHaveLength(25);
-      expect(marks.querySelectorAll('[data-mark="needs_help"]')).toHaveLength(3);
+      expect(marks.querySelectorAll('[data-mark="finished"]')).toHaveLength(25);
+      expect(marks.querySelectorAll('[data-mark="asked"]')).toHaveLength(3);
       expect(marks.querySelectorAll('[data-mark="error"]')).toHaveLength(1);
       expect(marks.querySelectorAll('[data-mark="interrupted"]')).toHaveLength(1);
       expect(marks.getAttribute('aria-label')).toBe('30 turns: 25 finished, 3 asked you, 1 error, 1 interrupted.');
@@ -393,8 +393,8 @@ describe('ThreadsAnalytics', () => {
       const box = await open();
       await within(box).findByText('THIS THREAD');
       const color = (outcome: string) => box.querySelector<HTMLElement>(`[data-mark="${outcome}"]`)!.style.background;
-      expect(color('idle')).toBe('var(--color-chart-1)');
-      expect(color('needs_help')).toBe('var(--color-status-yellow)');
+      expect(color('finished')).toBe('var(--color-chart-1)');
+      expect(color('asked')).toBe('var(--color-status-yellow)');
       expect(color('error')).toBe('var(--color-status-red)');
       expect(color('interrupted')).toBe('var(--color-chart-other)');
     });

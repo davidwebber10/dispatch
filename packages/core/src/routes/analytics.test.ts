@@ -243,7 +243,7 @@ describe('analytics routes', () => {
         { provider: 'claude-code', transport: 'legacy', measured: 0, partial: 1, noUsage: 0 },
         { provider: 'codex', transport: 'pty', measured: 0, partial: 0, noUsage: 1 },
       ]);
-      expect(res.body.outcomes).toEqual({ finished: 1, asked: 1, error: 0, interrupted: 0 });
+      expect(res.body.outcomes).toEqual({ finished: 1, asked: 1, error: 0, interrupted: 0, other: 0 });
       expect(res.body.turnLength).toEqual({ turns: 2, medianSeconds: 165, buckets: [1, 1, 0, 0, 0] });
       expect(res.body.costByModel.map((row: { key: string }) => row.key)).toEqual(['claude-opus-5']);
       expect(res.body.costByProject).toEqual([{ key: 'proj1', label: 'proj1', costUsd: expect.any(Number), noPrice: false }]);
@@ -408,7 +408,7 @@ describe('analytics routes: the Threads view', () => {
     expect(res.body.thread).toMatchObject({ terminalId: 'term2', turns: 2, costUsd: 1 });
     expect(res.body.rangeShare).toBe(0.25);
     expect(res.body.models).toEqual(['claude-opus-5']);
-    expect(res.body.marks.map((mark: { outcome: string }) => mark.outcome)).toEqual(['idle', 'needs_help']);
+    expect(res.body.marks.map((mark: { outcome: string }) => mark.outcome)).toEqual(['finished', 'asked']);
     expect(res.body.marksTruncated).toBe(false);
     const later = await (await api(d)).get('/api/analytics/threads/term2?from=2026-08-11T10:30:00.000Z');
     expect(later.body.thread).toMatchObject({ turns: 1, costUsd: 0 });
