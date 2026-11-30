@@ -57,6 +57,8 @@ export const ICONS: Record<string, Icon> = {
   rows: Icons.List, cards: Icons.Rows, search: Icons.MagnifyingGlass,
   // Send Secret (the owner's pick).
   'paper-plane': Icons.PaperPlaneTilt,
+  // Voice sends (4.17.0): the voice mark. Waveform is already in the app (common/WaveformIcon.tsx).
+  waveform: Icons.Waveform,
 };
 export const pluginIcon = (name: string | undefined): Icon => (name && ICONS[name]) || Icons.PuzzlePiece;
 /** A right-column tab's icon: a name from the list above, or the phosphor component itself. */

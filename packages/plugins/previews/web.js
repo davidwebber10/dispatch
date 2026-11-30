@@ -24,7 +24,7 @@ const MANY = 'items';
 
 /** A secret's text is removed this long after it was posted (also in mcp/kinds.mjs). */
 const SECRET_TTL_MS = 24 * 3_600_000;
-const KINDS = ['command', 'link', 'code', 'secret', 'steps', 'diff', 'table', 'doc', 'text', 'images', 'files'];
+const KINDS = ['command', 'link', 'code', 'secret', 'steps', 'diff', 'table', 'doc', 'text', 'images', 'files', 'card'];
 /** An http(s) URL, or null. Anything else (javascript:, file:, data:) is never a link. */
 const httpUrl = (s) => {
   try { const u = new URL(String(s).trim()); return u.protocol === 'http:' || u.protocol === 'https:' ? u : null; } catch { return null; }
@@ -309,7 +309,14 @@ export default function activate(d) {
     text: { label: 'Text', icon: 'text-t', color: 'var(--color-text-secondary)' },
     images: { label: 'Images', icon: 'image', color: 'var(--color-status-coral)' },
     files: { label: 'Files', icon: 'paperclip', color: 'var(--color-text-tertiary)' },
+    // A card (4.17.0): a title, a short body, label and value pairs and a link. The voice sends these (send_to_user).
+    card: { label: 'Card', icon: 'note', color: 'var(--color-blue)' },
   };
+  // An item that the voice sent during Talk (4.17.0, `source: 'voice'`) has the voice mark: the waveform in the voice's color.
+  const VOICE_TINT = 'var(--color-purple)';
+  const isVoice = (p) => !!p && p.source === 'voice';
+  const VoiceTag = () => h('span', { 'data-testid': 'inbox-voice-tag', title: 'Sent by voice during Talk', style: { display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, padding: '0 6px', borderRadius: 'var(--radius-pill)', background: `color-mix(in srgb, ${VOICE_TINT} 14%, transparent)`, color: VOICE_TINT, font: `600 ${rem(10.5)}/16px var(--font-sans)` } },
+    h(I('waveform'), { size: 11, weight: 'bold' }), 'Voice');
   // Copy: `label` is the text on the button, `aria` its name (default the label); `compact` is the icon alone.
   // The empty view (owner, 2026-11-13: "higher quality empty view: icon and center aligned with a bit
   // of top padding"). One look for the thread tab, the project sheet and the Inbox screen.
@@ -449,6 +456,16 @@ export default function activate(d) {
         preview.text && h(CopyButton, { text: preview.text, label: 'Copy CSV', aria: 'Copy table' })));
   }
 
+  /** A card (4.17.0): the body, the label and value pairs, and Open when it has a link. */
+  function CardBlock({ preview }) {
+    const u = httpUrl(preview.url);
+    const fields = Array.isArray(preview.fields) ? preview.fields.filter((f) => f && typeof f.label === 'string' && typeof f.value === 'string') : [];
+    return h('div', { 'data-testid': 'drop-card', style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+      preview.text && h('div', { style: { fontSize: rem(13.5), lineHeight: 1.5, color: 'var(--color-text-primary)', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' } }, preview.text),
+      fields.length > 0 && h('div', { style: row }, ...fields.slice(0, 12).map((f, i) => h('span', { key: i, style: { display: 'inline-flex', gap: 5, padding: '3px 9px', borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-border)', fontSize: rem(12), color: 'var(--color-text-tertiary)' } }, f.label, h('span', { style: { color: 'var(--color-text-primary)', fontWeight: 500 } }, f.value)))),
+      u && h('div', null, h('a', { href: u.href, target: '_blank', rel: 'noopener noreferrer', style: solid }, h(I('arrow-square-out'), { size: 14 }), `Open ${u.hostname.replace(/^www\./, '')}`)));
+  }
+
   // What an open item shows, the same in both views and all three lists: the note, the kind's own block,
   // pictures as thumbnails, other files as chips; any file opens the viewer.
   function ItemBody({ preview }) {
@@ -474,6 +491,9 @@ export default function activate(d) {
       kind === 'steps' && h(StepsBlock, { preview }),
       kind === 'diff' && text && h(DiffBlock, { preview }),
       kind === 'table' && h(TableBlock, { preview }),
+      kind === 'card' && h(CardBlock, { preview }),
+      kind === 'images' && !preview.files.length && httpUrl(preview.url) && h('a', { href: httpUrl(preview.url).href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open ${preview.title}` },
+        h('img', { src: httpUrl(preview.url).href, alt: '', decoding: 'async', style: { display: 'block', width: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', background: 'var(--color-pane)' } })),
       text && isDoc && h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
         // The document rendered, cut at a height with a fade; tap it (or Read) for the whole thing.
         h('div', { 'data-testid': 'preview-doc', role: 'button', tabIndex: 0, 'aria-label': `Open ${docName}`, onClick: () => setReading(true), onKeyDown: (e) => { if (e.key === 'Enter') setReading(true); },
@@ -623,6 +643,8 @@ export default function activate(d) {
     : { src: fileUrl(f), name: f.name, mime: f.mime, size: f.size }));
   // No lazy loading: Safari never starts a lazy image inside the sheet. The page of 20 bounds the count.
   const thumb = (f, size) => h('img', { src: `${fileUrl(f)}?thumb=480`, alt: '', decoding: 'async', style: { width: size, height: size, objectFit: 'cover', objectPosition: 'top', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-pane)' } });
+  /** A picture that the voice sent by its web address (4.17.0): an `images` item with no file and an http(s) `url`. */
+  const webImageOf = (p, kind) => (kind === 'images' && !(p.files || []).length ? httpUrl(p.url) : null);
   const secretExpired = (p) => !!p.expired || !p.text || !!expireSecret(p);
   /** What one tap copies for an item, or null. */
   const copyOf = (p, kind) => {
@@ -650,6 +672,11 @@ export default function activate(d) {
   function QuickAction({ p, kind }) {
     const [viewing, setViewing] = useState(false);
     const images = imagesOf(p);
+    const webImage = webImageOf(p, kind);
+    if (!images.length && webImage) {
+      return h('a', { href: webImage.href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open ${p.title}`, onClick: () => seen(p), style: tapIcon },
+        h('img', { src: webImage.href, alt: '', decoding: 'async', style: { width: 40, height: 40, objectFit: 'cover', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-pane)' } }));
+    }
     if (images.length) {
       return h(Fragment, null,
         h('button', { type: 'button', 'aria-label': images.length > 1 ? `Open ${images.length} images` : `Open ${images[0].f.name}`, onClick: () => { setViewing(true); seen(p); }, style: { ...tapIcon, position: 'relative' } },
@@ -689,7 +716,8 @@ export default function activate(d) {
       h(KindTile, { kind: kindFor(p), unseen }),
       h('span', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 } },
         h('span', { 'data-inbox-title': '', style: { fontSize: rem(14), lineHeight: 1.35, fontWeight: unseen ? 700 : 500, color: 'var(--color-text-primary)', ...(open ? { overflowWrap: 'anywhere' } : oneLine) } }, p.title),
-        h('span', { style: { display: 'flex', gap: 8, ...metaFont } },
+        h('span', { style: { display: 'flex', alignItems: 'center', gap: 8, ...metaFont } },
+          isVoice(p) && h(VoiceTag),
           h('span', { style: { flex: 1, ...oneLine } }, meta),
           !open && h('span', { style: { flexShrink: 0, color: unseen ? 'var(--color-accent)' : 'var(--color-text-tertiary)' } }, clockOf(p.createdAt)))));
   }
@@ -705,6 +733,11 @@ export default function activate(d) {
     const tapOpen = { display: 'block', width: '100%', padding: 0, border: 'none', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' };
     const more = (text) => h('div', { style: { fontSize: rem(12), color: 'var(--color-link)', paddingTop: 2 } }, text);
     const action = copy && h(TapCopy, { copy, onDone: () => seen(p) });
+    const webImage = webImageOf(p, kind);
+    if (!images.length && webImage) {
+      return h('a', { href: webImage.href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open ${p.title}`, onClick: () => seen(p), style: { display: 'block' } },
+        h('img', { src: webImage.href, alt: '', decoding: 'async', style: { display: 'block', width: '100%', maxHeight: 180, objectFit: 'cover', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', background: 'var(--color-pane)' } }));
+    }
     if (images.length) {
       const some = images.slice(0, images.length > 5 ? 4 : 5);
       return h(Fragment, null,
