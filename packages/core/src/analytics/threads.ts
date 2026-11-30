@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { THREAD_SURFACES_SQL } from '../db/usage.js';
-import { TURN_END, TURN_END_CODE_SQL, TURN_ENDS, TURN_SECONDS_SQL, WORK_SECONDS_SQL, blendedCostByThread, summary, top } from './queries.js';
+import { TURN_END, TURN_END_CODE_SQL, TURN_ENDS, TURN_SECONDS_SQL, WORK_SECONDS_SQL, blendedCostByThread, rangeInstant, summary, top } from './queries.js';
 import { comparePeriod, waitsOfThread, type WaitTurn } from './overview.js';
 import type { ThreadAnalytics, ThreadMark, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics, ThreadsSort } from './threads-types.js';
 
@@ -116,8 +116,9 @@ interface Scan {
  * `+surface`: the surface is not a reason to read the turns through the surface index (queries.ts where).
  */
 function scan(db: Database.Database, query: ThreadsQuery, now: Date, terminalId?: string, eachRangeTurn?: (turn: RangeTurn) => void): Scan {
-  const from = query.from ?? null;
-  const to = query.to ?? now.toISOString();
+  // A bound that is not an instant is no bound (queries.ts rangeInstant): the route refuses it, and a direct call does not throw.
+  const from = rangeInstant(query.from);
+  const to = rangeInstant(query.to) ?? now.toISOString();
   const compare = comparePeriod(from, to);
   const threads = new Map<string, Thread>();
   const providers = new Set<string>();

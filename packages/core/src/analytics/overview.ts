@@ -1,7 +1,8 @@
 import type Database from 'better-sqlite3';
 import { THREAD_SURFACES_SQL } from '../db/usage.js';
 import {
-  COVERAGE_CODE_SQL, COVERAGE_KINDS, RECORD_TURN_SECONDS_SQL, TURN_END, TURN_END_CODE_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS, WORK_SECONDS_SQL, blendedCostByThread, top,
+  COVERAGE_CODE_SQL, COVERAGE_KINDS, RECORD_TURN_SECONDS_SQL, TURN_END, TURN_END_CODE_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS, WORK_SECONDS_SQL, blendedCostByThread,
+  rangeInstant, top,
 } from './queries.js';
 import type {
   OverviewAnalytics, OverviewInsight, OverviewRecords, OverviewVersusKey,
@@ -185,8 +186,9 @@ function streaks(days: Set<number>, today: number): { current: number; best: num
 
 export function overview(db: Database.Database, query: OverviewQuery, now: Date = new Date()): OverviewAnalytics {
   const nowIso = now.toISOString();
-  const from = query.from ?? null;
-  const to = query.to ?? nowIso;
+  // A bound that is not an instant is no bound (queries.ts rangeInstant): the route refuses it, and a direct call does not throw.
+  const from = rangeInstant(query.from);
+  const to = rangeInstant(query.to) ?? nowIso;
   const fromMs = from === null ? NaN : Date.parse(from);
   const toMs = Date.parse(to);
   const compare = comparePeriod(from, to);

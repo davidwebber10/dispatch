@@ -93,6 +93,31 @@ export interface Records {
   longestTurnSeconds: number;
 }
 
+/** An ISO instant: a date, a time, and a zone (`Z` or an offset). */
+const ISO_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const FIRST_INSTANT = Date.UTC(2000, 0, 1);
+const END_INSTANT = Date.UTC(2100, 0, 1);
+/**
+ * A bound of a range (`from`, `to`) as the ledger writes an instant: ISO, in UTC, with
+ * milliseconds. null: the value is not an ISO instant between the years 2000 and 2100 (also an
+ * empty text, a date with no time, a time with no zone, and a day that no month has).
+ *
+ * The queries compare a bound with the instants of the ledger as TEXT, and the Overview and the
+ * Threads payloads make dates from it: only this form is correct for the two. The routes check
+ * each bound with it one time (routes/analytics.ts); the functions that make dates from a bound
+ * read it also, so a direct call cannot throw.
+ */
+export function rangeInstant(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const parts = ISO_INSTANT.exec(value);
+  if (!parts) return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms) || ms < FIRST_INSTANT || ms >= END_INSTANT) return null;
+  // JavaScript reads February 30 as March 2: the day must be a day of its month.
+  if (Number(parts[3]) > new Date(Date.UTC(Number(parts[1]), Number(parts[2]), 0)).getUTCDate()) return null;
+  return new Date(ms).toISOString();
+}
+
 /** True for a surface that a range reads. The rule of `Range.surface`, for rows that were read with no surface filter. */
 function surfacePicker(r: Range): (surface: string) => boolean {
   if (!r.surface) return (surface) => (THREAD_SURFACES as readonly string[]).includes(surface);

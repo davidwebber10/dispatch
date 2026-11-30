@@ -109,6 +109,55 @@ describe('analytics routes', () => {
   });
 
   // The existing API keeps its meaning: no surface = the turns of threads. The other surfaces are asked for.
+  /*
+   * `from` and `to` are checked one time, for each route that takes a range. An empty value is no
+   * value. Each other value must be an ISO instant (a date, a time and a zone) between the years
+   * 2000 and 2100: the daemon compares it with the instants of the ledger as text, and the
+   * Overview and the Threads payloads make dates from it (`from=-200000-01-01T00:00:00.000Z` threw).
+   */
+  describe('the bounds of a range', () => {
+    const ROUTES = ['summary', 'series', 'top', 'control-plane', 'overview', 'usage', 'threads', 'threads/term1'];
+    const BAD = ['-200000-01-01T00:00:00.000Z', '-271821-04-20T00:00:00.000Z', '%2B275760-09-13T00:00:00.000Z', 'not-a-date', '2026-08-01', '2026-08-01T00:00:00',
+      '1999-12-31T23:59:59.999Z', '2100-01-01T00:00:00.000Z', '2026-02-30T00:00:00.000Z', '2026-08-01T00:00:00.000Z%20OR%201=1'];
+
+    it.each(ROUTES)('GET /%s refuses a bound that is not an instant between 2000 and 2100, with a JSON error', async (route) => {
+      const client = await api(d);
+      for (const name of ['from', 'to']) {
+        for (const value of BAD) {
+          const res = await client.get(`/api/analytics/${route}?${name}=${value}`);
+          expect(res.status, `${name}=${value}`).toBe(400);
+          expect(res.body.error, `${name}=${value}`).toMatch(new RegExp(`^invalid ${name}`));
+        }
+        // A bound that is given two times is not one instant.
+        expect((await client.get(`/api/analytics/${route}?${name}=2026-08-01T00:00:00.000Z&${name}=2026-08-02T00:00:00.000Z`)).status).toBe(400);
+      }
+    });
+
+    it.each(ROUTES)('GET /%s reads an empty bound as no bound', async (route) => {
+      const client = await api(d);
+      const plain = await client.get(`/api/analytics/${route}`);
+      expect(plain.status).toBe(200);
+      for (const query of ['from=', 'to=', 'from=&to=']) {
+        const res = await client.get(`/api/analytics/${route}?${query}`);
+        expect(res.status, query).toBe(200);
+        // The control plane payload and the Overview carry the clock of the request: leave it out.
+        const strip = (body: any) => JSON.stringify(body, (key, value) => (key === 'settlingSince' || key === 'to' || key === 'longestSeconds' ? undefined : value));
+        expect(strip(res.body), query).toBe(strip(plain.body));
+      }
+    });
+
+    it('takes an instant with a zone, and reads it as the ledger writes an instant', async () => {
+      const client = await api(d);
+      // 02:00 at +02:00 is midnight UTC. As text, "…T02:00:00+02:00" is after the turn of 2026-08-10: as an instant it is before it.
+      const offset = (await client.get('/api/analytics/overview?from=2026-08-10T12:00:00%2B02:00&to=2026-08-11T00:00:00Z')).body;
+      expect(offset.range).toMatchObject({ from: '2026-08-10T10:00:00.000Z', to: '2026-08-11T00:00:00.000Z' });
+      expect(offset.headline.turns).toBe(1);
+      expect((await client.get('/api/analytics/summary?from=2026-08-10T12:00:00%2B02:00')).body.turns).toBe(1);
+      expect((await client.get('/api/analytics/summary?from=2026-08-10T12:00:01%2B02:00')).body.turns).toBe(0);
+      expect((await client.get('/api/analytics/threads?from=2026-08-10T10:00:00.000Z&to=2026-08-10T10:00:00.001Z')).body.total).toBe(1);
+    });
+  });
+
   describe('the surface of a request', () => {
     const get = async (path: string) => (await api(d)).get(`/api/analytics/${path}`);
     beforeEach(() => {
