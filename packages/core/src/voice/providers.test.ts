@@ -160,7 +160,7 @@ describe('the Realtime provider: the SDP exchange', () => {
     expect(form.get('sdp')).toBe('v=0\r\no=offer');
     const session = JSON.parse(String(form.get('session')));
     expect(session).toMatchObject({ type: 'realtime', model: 'gpt-realtime-2.1-mini', instructions: 'be short', tool_choice: 'auto' });
-    expect(session.tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn']);
+    expect(session.tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn', 'jira_search', 'jira_issue', 'jira_comments', 'gmail_search', 'gmail_message', 'calendar_events', 'meetings_find', 'meeting_read', 'meetings_upcoming', 'transcripts_search', 'list_files', 'read_file', 'find_tool', 'call_tool', 'send_to_user']);
     expect(session.audio.input.transcription.model).toBeTruthy(); // the daemon needs the owner's words
     expect(sockets).toEqual([{ url: 'wss://api.openai.com/v1/realtime?call_id=rtc_abc123', key: 'sk-test-key' }]);
   });
@@ -175,7 +175,7 @@ describe('the Realtime provider: the SDP exchange', () => {
   });
 
   it('the session has the read tools, the kickoff and the stop, and no other tool', () => {
-    expect((realtimeSessionConfig(input).tools as any[]).map((t) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn']);
+    expect((realtimeSessionConfig(input).tools as any[]).map((t) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn', 'jira_search', 'jira_issue', 'jira_comments', 'gmail_search', 'gmail_message', 'calendar_events', 'meetings_find', 'meeting_read', 'meetings_upcoming', 'transcripts_search', 'list_files', 'read_file', 'find_tool', 'call_tool', 'send_to_user']);
   });
 });
 
@@ -276,7 +276,7 @@ describe('the GPT-Live provider: the SDP exchange', () => {
     expect(body.transport).toEqual({ type: 'webrtc', sdp: 'v=0\r\no=offer' });
     expect(body.session.model).toBe('gpt-live-1.1');
     expect(body.session.delegation.type).toBe('responses');
-    expect(body.session.delegation.responses.tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn']);
+    expect(body.session.delegation.responses.tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn', 'jira_search', 'jira_issue', 'jira_comments', 'gmail_search', 'gmail_message', 'calendar_events', 'meetings_find', 'meeting_read', 'meetings_upcoming', 'transcripts_search', 'list_files', 'read_file', 'find_tool', 'call_tool', 'send_to_user']);
     expect(body.session.delegation.responses.instructions).toBe('run the tools');
     expect(sockets).toEqual(['wss://api.openai.com/v1/live/sessions/live_u0_abc/attach']);
   });

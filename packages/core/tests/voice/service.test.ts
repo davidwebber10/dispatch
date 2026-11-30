@@ -163,7 +163,7 @@ describe('a voice session', () => {
     const r = await svc.start({ sdp: OFFER, project: 's1' });
     expect(r).toMatchObject({ sdp: 'v=0\r\no=answer', provider: 'realtime', model: 'gpt-realtime-2.1' });
     expect(calls[0].offerSdp).toBe(OFFER);
-    expect(calls[0].tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn']);
+    expect(calls[0].tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn', 'jira_search', 'jira_issue', 'jira_comments', 'gmail_search', 'gmail_message', 'calendar_events', 'meetings_find', 'meeting_read', 'meetings_upcoming', 'transcripts_search', 'list_files', 'read_file', 'find_tool', 'call_tool', 'send_to_user']);
     expect(calls[0].instructions).toMatch(/thinking partner/);
     expect(calls[0].instructions).toMatch(/do not start work at once/);
     expect(calls[0].instructions).toMatch(/Shall I start\?/);

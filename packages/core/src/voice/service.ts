@@ -27,6 +27,14 @@ import { VOICE_TOOLS } from './prompt.js';
 import { buildVoiceContext } from './context.js';
 import { createRealtimeProvider, REALTIME_TRANSCRIBE_MODEL } from './realtime.js';
 import { createLiveProvider, LIVE_BACKEND_MODEL } from './live.js';
+import { VoiceToolRunner } from './runner.js';
+import { createVoiceHub, type VoiceToolHub } from './hub.js';
+import { joinCatalog, type CatalogTool } from './catalog.js';
+import { defaultSecretRoots } from '../files/secret-paths.js';
+import { platform } from '../platform/index.js';
+
+/** The tool catalog is captured again after this long (a new server, a new tool). */
+export const CATALOG_TTL_MS = 6 * 3_600_000;
 
 export const VOICE_STATE_KEY = 'voice_settings';
 /** An SDP offer of one audio track and one data channel is a few KB. */
@@ -62,6 +70,11 @@ export interface VoiceServiceOptions {
   chat: () => EndlessService | undefined;
   providers?: VoiceProvider[];
   env?: NodeJS.ProcessEnv;
+  /**
+   * Voice tools (4.17.0): the hub of one session. Default: a warm tool runner on Chat's process
+   * manager (runner.ts). Tests give their own, or null for none.
+   */
+  hub?: ((s: { id: string; project: string | null; chat: EndlessService }) => VoiceToolHub | null) | null;
   now?: () => number;
 }
 
@@ -75,6 +88,7 @@ export function chatPort(svc: EndlessService): ChatPort {
     search: (query) => svc.voiceSearch(query),
     lookup: (question) => svc.voiceLookup(question),
     onFeed: (listener) => svc.onVoiceFeed(listener),
+    record: (e, project) => svc.voiceRecord(e, project),
   };
 }
 
@@ -101,6 +115,8 @@ export class VoiceService {
   private session: VoiceSession | null = null;
   private sessionMeta: { provider: VoiceProviderId; model: string } | null = null;
   private keyKnown: { at: number; name: string; state: VoiceKeyState } | null = null;
+  /** The tool catalog, from the newest runner that captured it. */
+  private catalog: { at: number; tools: CatalogTool[] } | null = null;
 
   constructor(private readonly o: VoiceServiceOptions) {
     this.now = o.now ?? Date.now;
@@ -230,17 +246,44 @@ export class VoiceService {
 
     const id = randomUUID();
     const startedAt = this.now();
+    let hub: VoiceToolHub | null = null;
+    try { hub = this.o.hub === undefined ? this.defaultHub(id, project, chat) : this.o.hub ? this.o.hub({ id, project, chat }) : null; }
+    catch (err) { console.warn('[voice] the voice tools could not start; the session has none:', err instanceof Error ? err.message : err); }
     this.o.db.prepare('INSERT INTO voice_sessions (id, provider, model, started_at) VALUES (?, ?, ?, ?)').run(id, provider.id, settings.model, startedAt);
     const session = new VoiceSession({
       id, control: call.control, chat: chatPort(chat), project,
       now: this.now,
+      ...(hub ? { hub } : {}),
       onState: (state, extra) => this.broadcast(id, state, extra),
-      onEnd: ({ reason, usage }) => this.record(id, provider.id, settings.model, startedAt, reason, usage, project),
+      onEnd: ({ reason, usage }) => { hub?.stop(); this.record(id, provider.id, settings.model, startedAt, reason, usage, project); },
     });
     this.session = session;
     this.sessionMeta = { provider: provider.id, model: settings.model };
     this.broadcast(id, 'connecting');
     return { id, sdp: call.answerSdp, provider: provider.id, model: settings.model };
+  }
+
+  /** A warm tool runner on Chat's process manager, and the hub around it. The catalog is captured when it is old. */
+  private defaultHub(id: string, project: string | null, chat: EndlessService): VoiceToolHub {
+    const setup = chat.voiceToolsSetup();
+    const stale = !this.catalog || this.now() - this.catalog.at > CATALOG_TTL_MS;
+    const runner = new VoiceToolRunner({
+      manager: setup.manager, workDir: setup.workDir, mcpConfigPath: setup.mcpConfigPath, env: setup.env,
+      capture: stale,
+      onCatalog: (captured, status) => {
+        const tools = joinCatalog(captured as never[], status as never[]);
+        if (tools.length) this.catalog = { at: this.now(), tools };
+      },
+    });
+    runner.start();
+    const hub = createVoiceHub({
+      db: this.o.db, runner, catalog: () => this.catalog?.tools ?? null,
+      files: { secretRoots: defaultSecretRoots(platform.dataDir()) },
+      sessionId: id, project,
+      broadcast: (e) => this.o.broadcaster.broadcast(e as never), // plugin:data and voice:send (ws/server-events.ts)
+      now: this.now,
+    });
+    return { ...hub, stop: () => { hub.stop(); setup.revoke(); } };
   }
 
   private live(id: string): VoiceSession {
