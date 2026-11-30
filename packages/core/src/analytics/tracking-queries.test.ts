@@ -109,6 +109,24 @@ describe('analytics queries for the tracking data', () => {
       expect(bySurface.assist).toBeCloseTo(0.25, 9);
       expect(series(d, { metric: 'cost', groupBy: 'none', surface: 'voice' })).toEqual([{ day: D2, key: '', value: 0.42 }]);
     });
+    // 2026-11-29. A cost fact holds the dollars of its whole turn, and the harnesses write it with no model.
+    it('cost by model: a cost fact that names no model belongs to the model of its turn', () => {
+      d.prepare("UPDATE usage_facts SET model='' WHERE kind='cost' AND turn_id='b'").run();
+      const byModel = series(d, { metric: 'cost', groupBy: 'model' });
+      // Day 1, thread turns: `a` (an estimate) and `b` (1.5 reported for the whole turn). The two are turns of one model.
+      expect(byModel.map((p) => [p.day, p.key])).toEqual([[D1, OPUS]]);
+      expect(byModel[0].value).toBeCloseTo(price(1_000_000, 100_000) + 1.5, 9);
+      // A turn with two models: the dollars of a usage fact stay with the model of that fact.
+      thread({ id: 'two', terminalId: 't1', at: `${D2}T15:00:00.000Z`, seconds: 20, facts: [
+        { input: 1_000_000 }, { input: 500, model: 'gpt-6-codex', reportedCostUsd: 0.2 }, { kind: 'cost', model: '', reportedCostUsd: 0.6 },
+      ] });
+      const day2 = Object.fromEntries(series(d, { metric: 'cost', groupBy: 'model', from: `${D2}T00:00:00.000Z` }).map((p) => [p.key, p.value]));
+      expect(Object.keys(day2).sort()).toEqual([OPUS, 'gpt-6-codex']);
+      expect(day2['gpt-6-codex']).toBeCloseTo(0.2, 9);
+      expect(day2[OPUS]).toBeCloseTo(0.6, 9); // the cost fact covers the turn: no estimate for its tokens
+      // The models of each surface add up to the cost of the summary.
+      expect(series(d, { ...ALL, metric: 'cost', groupBy: 'model' }).reduce((n, p) => n + p.value, 0)).toBeCloseTo(summary(d, ALL).costUsd, 9);
+    });
     it('workSeconds is the sum of the turn durations, each one capped at 6 hours', () => {
       expect(series(d, { ...ALL, metric: 'workSeconds', groupBy: 'none' })).toEqual([
         { day: D1, key: '', value: 100 + 6 * 3600 }, // the 9-hour turn counts 6 hours
@@ -154,6 +172,34 @@ describe('analytics queries for the tracking data', () => {
       expect(summary(d, {})).toMatchObject({ compactions: 1, fastTurns: 1 });
       expect(summary(d, { surface: 'scheduled' })).toMatchObject({ compactions: 0, fastTurns: 0 });
       expect(summary(d, { from: `${D2}T00:00:00.000Z` })).toMatchObject({ compactions: 0, fastTurns: 0 });
+    });
+    // The Usage view (2026-11-29): the agent work and the tool calls of the range, from the rows that the summary reads.
+    it('gives the agent work (each turn capped at 6 hours) and the tool calls of the surfaces of the range', () => {
+      // Thread turns: `a` (100 s, 4 tool calls) and `b` (9 hours, which count 6 hours; 1 tool call).
+      expect(summary(d, {})).toMatchObject({ workSeconds: 100 + 6 * 3600, toolCalls: 5 });
+      expect(summary(d, ALL)).toMatchObject({ workSeconds: 100 + 6 * 3600 + 10 + 1200 + 2, toolCalls: 5 });
+      expect(summary(d, { surface: 'voice' })).toMatchObject({ workSeconds: 1200, toolCalls: 0 });
+      expect(summary(d, { surface: 'scheduled' })).toMatchObject({ workSeconds: 6 * 3600, toolCalls: 1 });
+      // A range with no turn.
+      expect(summary(d, { from: `${D2}T00:00:00.000Z` })).toMatchObject({ workSeconds: 0, toolCalls: 0 });
+      // The rule of the series: its days add up to the figures of the summary.
+      const days = (metric: 'workSeconds' | 'toolCalls', r: { surface?: string } = {}) => series(d, { ...r, metric, groupBy: 'none' }).reduce((n, p) => n + p.value, 0);
+      expect(days('workSeconds')).toBe(summary(d, {}).workSeconds);
+      expect(days('toolCalls')).toBe(summary(d, {}).toolCalls);
+      expect(days('workSeconds', ALL)).toBe(summary(d, ALL).workSeconds);
+    });
+    it('an empty ledger has no agent work and no tool call; a ledger of legacy turns counts the time between their two instants', () => {
+      const empty = new Database(':memory:');
+      initSchema(empty);
+      expect(summary(empty, {})).toMatchObject({ turns: 0, workSeconds: 0, toolCalls: 0 });
+      expect(summary(empty, ALL)).toMatchObject({ turns: 0, workSeconds: 0, toolCalls: 0 });
+      // Only rows from before the ledger: 30 seconds with 2 tool calls, and 7 hours (6 hours count) with 3.
+      usageDb.insertClosed(empty, { id: 'old-1', terminalId: 't1', projectId: 'proj1', provider: 'claude-code', model: OPUS, role: 'agent',
+        startedAt: `${D1}T08:00:00.000Z`, endedAt: `${D1}T08:00:30.000Z`, outcome: 'idle', input: 10, output: 5, cacheRead: 0, cacheCreate: 0, messages: 1, toolCalls: 2, backfilled: false });
+      usageDb.insertClosed(empty, { id: 'old-2', terminalId: 't1', projectId: 'proj1', provider: 'claude-code', model: OPUS, role: 'agent',
+        startedAt: `${D1}T09:00:00.000Z`, endedAt: `${D1}T16:00:00.000Z`, outcome: 'idle', input: 0, output: 0, cacheRead: 0, cacheCreate: 0, messages: 0, toolCalls: 3, backfilled: false });
+      expect(summary(empty, {})).toMatchObject({ turns: 2, workSeconds: 30 + 6 * 3600, toolCalls: 5 });
+      empty.close();
     });
     it('bySurface gives the turns, tokens and blended dollars of each surface, and they add up to the totals', () => {
       const s = summary(d, ALL);

@@ -31,11 +31,18 @@ export interface RuleCtx {
 export type Rule = (req: Request, ctx: RuleCtx) => RuleResult;
 export interface KeyRules { thread?: Rule; roleRun?: Rule; chat?: Rule; summarizer?: Rule; shell?: Rule; plugin?: Rule }
 
-/** A plugin rule: the key's plugin must list the permission in its manifest. */
-export function needs(permission: string): Rule {
-  return (_req, ctx) => (ctx.plugin?.permissions.includes(permission)
-    ? { ok: true }
-    : { ok: false, status: 403, error: 'owner_only', message: `The plugin "${ctx.plugin?.id ?? ctx.principal.kind}" lacks the permission "${permission}".` });
+/**
+ * A plugin rule: the key's plugin must list the permission in its manifest. With more than one
+ * permission, it must list EACH of them (a route that gives what two permissions guard); the
+ * refusal names the first one that is missing.
+ */
+export function needs(...permissions: string[]): Rule {
+  return (_req, ctx) => {
+    const missing = permissions.find((permission) => !ctx.plugin?.permissions.includes(permission));
+    return missing === undefined
+      ? { ok: true }
+      : { ok: false, status: 403, error: 'owner_only', message: `The plugin "${ctx.plugin?.id ?? ctx.principal.kind}" lacks the permission "${missing}".` };
+  };
 }
 
 export type PolicyKind = 'owner' | 'key' | 'public';

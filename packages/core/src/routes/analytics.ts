@@ -1,10 +1,14 @@
-import type { Router } from 'express';
+import type { RequestHandler, Router } from 'express';
 import { policyRouter, keyRoute, needs } from '../auth/route-policy.js';
 import type Database from 'better-sqlite3';
 import * as appState from '../db/app-state.js';
-import { summary, series, top, records, ALL_SURFACES } from '../analytics/queries.js';
+import { summary, series, top, records, rangeInstant, ALL_SURFACES } from '../analytics/queries.js';
 import { SURFACES } from '../db/usage.js';
 import { controlPlaneAnalytics } from '../analytics/control-plane.js';
+import { overview } from '../analytics/overview.js';
+import { usageView } from '../analytics/usage-view.js';
+import { thread, threads, THREADS_SORTS } from '../analytics/threads.js';
+import type { ThreadsSort } from '../analytics/threads-types.js';
 import { resumeRepairStatus } from '../analytics/repair-resume.js';
 import type { Metric, GroupBy, Dimension } from '../analytics/queries.js';
 
@@ -38,12 +42,37 @@ export function trackingStartedAt(db: Database.Database): string {
 
 export function createAnalyticsRouter(db: Database.Database): Router {
   const router = policyRouter();
-  // A plugin key with `read:analytics` reads every analytics route (coach spec section 7.5); all of them only read.
+  // A plugin key with `read:analytics` reads the analytics routes (coach spec section 7.5); all of them only read.
   const readAnalytics = keyRoute({ plugin: needs('read:analytics') });
+  // The two threads routes give one row for each thread, with the labels of the threads and of
+  // their projects, and the turn times of a thread: what `read:threads` guards on the routes of
+  // the threads themselves (routes/terminals.ts). A plugin key needs BOTH permissions for them.
+  // The owner and the web session are as before.
+  const readThreadAnalytics = keyRoute({ plugin: needs('read:analytics', 'read:threads') });
+
+  /**
+   * The bounds of a range, checked ONE time for each route that takes a range. No value, or an
+   * empty one: no bound. Each other value must be an ISO instant between the years 2000 and 2100
+   * (analytics/queries.ts rangeInstant), or the answer is 400: the queries compare a bound with
+   * the ledger as text, and the Overview and the Threads payloads make dates from it.
+   */
+  const absent = (value: unknown): boolean => value === undefined || value === '';
+  const checkRange: RequestHandler = (req, res, next) => {
+    for (const name of ['from', 'to'] as const) {
+      const value = req.query[name];
+      if (!absent(value) && rangeInstant(value) === null) {
+        res.status(400).json({ error: `invalid ${name}: it must be an ISO instant with a zone, between the years 2000 and 2100` });
+        return;
+      }
+    }
+    next();
+  };
+  /** A bound that `checkRange` passed, as the ledger writes an instant. */
+  const bound = (value: unknown): string | undefined => (absent(value) ? undefined : rangeInstant(value) ?? undefined);
 
   const range = (q: Record<string, any>) => ({
-    from: typeof q.from === 'string' ? q.from : undefined,
-    to: typeof q.to === 'string' ? q.to : undefined,
+    from: bound(q.from),
+    to: bound(q.to),
     projectId: typeof q.projectId === 'string' ? q.projectId : undefined,
     // No allow-list here: unlike metric/groupBy/dimension, provider is never
     // interpolated into SQL — it only ever reaches queries.ts as a bound `?`
@@ -64,13 +93,13 @@ export function createAnalyticsRouter(db: Database.Database): Router {
     return typeof q.surface === 'string' && SURFACE_VALUES.has(q.surface) ? null : `unknown surface: ${String(q.surface).slice(0, 64)}`;
   };
 
-  router.get('/summary', readAnalytics, (req, res) => {
+  router.get('/summary', readAnalytics, checkRange, (req, res) => {
     const badSurface = surfaceError(req.query);
     if (badSurface) { res.status(400).json({ error: badSurface }); return; }
     res.json(summary(db, range(req.query)));
   });
 
-  router.get('/series', readAnalytics, (req, res) => {
+  router.get('/series', readAnalytics, checkRange, (req, res) => {
     const metric = String(req.query.metric ?? 'tokens');
     const groupBy = String(req.query.groupBy ?? 'none');
     if (!METRICS.has(metric)) { res.status(400).json({ error: `unknown metric: ${metric}` }); return; }
@@ -80,7 +109,7 @@ export function createAnalyticsRouter(db: Database.Database): Router {
     res.json(series(db, { ...range(req.query), metric: metric as Metric, groupBy: groupBy as GroupBy }));
   });
 
-  router.get('/top', readAnalytics, (req, res) => {
+  router.get('/top', readAnalytics, checkRange, (req, res) => {
     const dimension = String(req.query.dimension ?? 'project');
     if (!DIMENSIONS.has(dimension)) { res.status(400).json({ error: `unknown dimension: ${dimension}` }); return; }
     const badSurface = surfaceError(req.query);
@@ -95,10 +124,50 @@ export function createAnalyticsRouter(db: Database.Database): Router {
 
   // The Control Plane view (spec 2026-09-29-control-plane-analytics-design.md): one payload per
   // refresh. The same filters as the Usage routes; every value is a bound parameter.
-  router.get('/control-plane', readAnalytics, (req, res) => {
+  router.get('/control-plane', readAnalytics, checkRange, (req, res) => {
     // The Control Plane view reads coordinator and agent turns only: it takes no surface filter.
     const { surface: _surface, ...cpRange } = range(req.query);
     res.json(controlPlaneAnalytics(db, cpRange));
+  });
+
+  // The Overview view (spec 2026-11-28-analytics-redesign-design.md, section 2): one payload per
+  // refresh. The range, project and provider filters of the other routes; every value is a bound
+  // parameter or a comparison in the daemon. It takes no surface filter: analytics/overview.ts
+  // states the surface set of each figure.
+  router.get('/overview', readAnalytics, checkRange, (req, res) => {
+    const { surface: _surface, ...filters } = range(req.query);
+    res.json(overview(db, filters));
+  });
+
+  // The Usage view (spec 2026-11-28-analytics-redesign-design.md, section 3): one payload per
+  // refresh, for what summary, series and top do not give (analytics/usage-view.ts states the rule
+  // of each figure). The filters and the surface rule of those routes; every value is a bound parameter.
+  router.get('/usage', readAnalytics, checkRange, (req, res) => {
+    const badSurface = surfaceError(req.query);
+    if (badSurface) { res.status(400).json({ error: badSurface }); return; }
+    res.json(usageView(db, range(req.query)));
+  });
+
+  // The Threads view (spec 2026-11-28-analytics-redesign-design.md, section 4): the list of the
+  // threads of a range, and one thread. The range, project and provider filters of the other
+  // routes. They take no surface filter: the two read thread turns only (analytics/threads.ts).
+  // `sort` is one of a fixed list; `limit` and `offset` are numbers (threads.ts holds their limits).
+  const whole = (value: unknown): number | undefined => {
+    const n = typeof value === 'string' ? Number.parseInt(value, 10) : NaN;
+    return Number.isFinite(n) ? n : undefined;
+  };
+  router.get('/threads', readThreadAnalytics, checkRange, (req, res) => {
+    // No value, or an empty one: the order of the cost.
+    const sort = req.query.sort === undefined || req.query.sort === '' ? 'cost' : String(req.query.sort);
+    if (!(THREADS_SORTS as readonly string[]).includes(sort)) { res.status(400).json({ error: `unknown sort: ${sort.slice(0, 64)}` }); return; }
+    const { surface: _surface, ...filters } = range(req.query);
+    res.json(threads(db, { ...filters, sort: sort as ThreadsSort, limit: whole(req.query.limit), offset: whole(req.query.offset) }));
+  });
+  router.get('/threads/:terminalId', readThreadAnalytics, checkRange, (req, res) => {
+    const { surface: _surface, ...filters } = range(req.query);
+    const payload = thread(db, req.params.terminalId, filters);
+    if (!payload) { res.status(404).json({ error: 'no turns for this thread' }); return; }
+    res.json(payload);
   });
 
   // When measurement began — the honest floor under every chart. The old

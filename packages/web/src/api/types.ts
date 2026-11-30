@@ -487,12 +487,23 @@ export interface AnalyticsSummary {
   compactions?: number;
   /** Turns that ran in fast mode; a turn whose speed is not known is not counted. Absent from an older daemon. */
   fastTurns?: number;
+  /** Agent work: the sum of the turn lengths, each one capped at 6 hours, in seconds. Absent from an older daemon. */
+  workSeconds?: number;
+  /** The number of tool calls of the turns. Absent from an older daemon. */
+  toolCalls?: number;
   /**
    * The view across the surfaces: each surface that has a turn in the range, whatever `surface` the
    * request names. With no surface, the `thread` and `scheduled` parts add up to `turns`, `totalTokens`
    * and `costUsd`; with `'all'`, all the parts do. Absent from an older daemon.
    */
   bySurface?: Partial<Record<AnalyticsSurface, AnalyticsSurfaceTotals>>;
+  /**
+   * The blended dollars of EVERY surface of the range (threads, runs of a schedule, Chat, voice,
+   * plugin assist), whatever `surface` the request names: the `bySurface` parts add up to its
+   * `costUsd`. The Cost tile of the Usage view shows it, as the Cost tile of the Overview does.
+   * `costIsPartial`: a part of the usage has no cost figure. Absent from an older daemon.
+   */
+  everySurface?: { costUsd: number; costEstimatedUsd: number; reportedCostUsd: number; costIsPartial: boolean };
 }
 
 export interface AnalyticsPoint { day: string; key: string; value: number }
@@ -527,6 +538,13 @@ export type {
   AgentSeriesKey, ControlPlaneAnalytics, ControlPlaneMissionRow, ControlPlaneProjectRow,
   ControlPlaneSummary, ControlPlaneTypeRow, MissionStatus,
 } from '../../../core/src/analytics/control-plane-types';
+
+// Overview analytics (GET /api/analytics/overview). The payload type lives in core, in a file with
+// no imports, as above.
+export type {
+  OverviewAnalytics, OverviewHeadline, OverviewInsight, OverviewInsightId, OverviewRange, OverviewRecords,
+  OverviewTiles, OverviewVersusKey, OverviewVersusRow,
+} from '../../../core/src/analytics/overview-types';
 
 // The pinned card (pinned card spec 2026-10-08): the decision ledger of one project, as the daemon
 // computes it. The payload type lives in core, in a file with no imports, as above.
@@ -847,3 +865,15 @@ export interface DiscardResult {
 }
 export interface ThreadWorktree { path: string; branch: string }
 export interface ThreadWorktreeState extends ThreadWorktree { dirty: boolean; inUse: boolean }
+
+// Usage analytics (GET /api/analytics/usage). The payload type lives in core, in a file with no
+// imports, so the daemon and the client share one definition.
+export type {
+  UsageCostRow, UsageCoverageRow, UsageOutcomes, UsageTurnLength, UsageView,
+} from '../../../core/src/analytics/usage-view-types';
+
+// Threads analytics (GET /api/analytics/threads and /api/analytics/threads/:terminalId). The payload
+// types live in core, in a file with no imports, as the Overview types do.
+export type {
+  ThreadAnalytics, ThreadMark, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics, ThreadsSort, ThreadsTiles,
+} from '../../../core/src/analytics/threads-types';
