@@ -52,7 +52,7 @@ spoken yes (the gate below does not change).
 |---|---|---|
 | A lookup in Jira, Gmail, Calendar, meetings (Mossad), local files, Chat's memory | The voice, at once, through the tool runner | No |
 | Any other connected system: `find_tool`, then `call_tool` | The voice, for a tool that only reads | No |
-| A link, a picture, a table or a card for the owner's screen: `send_to_user` | The voice | No |
+| A link, a picture, a table or a card for the owner's Inbox: `send_to_user` | The voice | No |
 | A change (create, edit, send, comment, move, book, delete) or long work | Chat, after `start_work` | Yes, spoken |
 
 ### The tool runner (`voice/runner.ts`)
@@ -100,18 +100,37 @@ voice's words are Chat-reply rows with `ref = 'voice'`; a tool call is a tool ro
 echo row, both with `ref = 'voice:<call id>'`. These rows are a RECORD: they start no turn, and a
 `voice` reply row never goes back to the voice. A kickoff is still the one row that starts work.
 
-### Sends to the screen (`send_to_user`)
+### Sends to the Inbox (`send_to_user`, option C)
 
-Kinds: `url`, `image` (an http address), `markdown` (a short table or list), `card` (a title, a short
-body, label and value pairs, an optional link). The daemon accepts only an http(s) address. Each send
-is an ordinary Inbox item with `source: 'voice'` (the Inbox shows a Voice tag), and a `voice:send`
-event for the Talk view. The voice says "I sent it to your screen" and never reads a link aloud. The
-Inbox `preview` tool of Chat and threads has the same `card` kind.
+Owner pick (2026-11-30, option C of three looks): a send goes to the Inbox only. Kinds: `url`, `image`
+(an http address), `markdown` (a short table or list), `card` (a title, a short body, label and value
+pairs, an optional link). The daemon accepts only an http(s) address.
+
+- Each send is an ordinary Inbox item with `source: 'voice'`. The Inbox shows a purple Voice tag on
+  it, in Rows and in Cards.
+- While Talk is live, a pop-up above the voice bar says "Voice sent to your Inbox", the kind and the
+  title, with Open and Dismiss (`components/endless/VoiceSends.tsx`, from the `voice:send` event). It
+  goes after 7 seconds. It never shows the address or the table.
+- Open goes to the item: the app opens the Inbox view and sends a local `inbox:open` event; the Inbox
+  opens that item and marks it seen, also when the item comes after the ask.
+- The voice says one short line, such as "I sent it to your Inbox", and never reads a link aloud. When
+  the owner asked a question, it still gives the short answer aloud.
+- The Inbox `preview` tool of Chat and threads has the same `card` kind.
+
+The tray (A) and the card stack (B) of the design round are not in the code.
 
 ### A tool that takes time
 
 The prompt tells the voice to say a short lead-in ("Let me check.") and call the tool in the same
 turn. A tool that runs longer than 4 s gets one spoken update ("Still checking.").
+
+### Jira, Mossad and the other integrations
+
+Atlassian, Mossad, Replo, Supermetrics and the other company systems are Dispatch integrations, not
+claude.ai connectors. The runner gets them in its tools file (`voiceToolsSetup`: the memory server and
+every integration, no Doppler), as a Chat lookup does. A probe without that file sees only the servers
+of `~/.claude.json` and the plugins: that is why the first probe of 2026-11-30 missed Jira and Mossad.
+Real claude.ai connectors do not load with a setup token (it has the `user:inference` scope only).
 
 ### What the provider sees
 
@@ -135,6 +154,19 @@ sessions, 6 questions, $0.26 in total.
 
 The times are from the end of the owner's transcript, so they are a little later than the end of
 speech. The voice speaks before its transcript is done.
+
+A third session (2026-11-30) had Atlassian (`mcp.atlassian.com/v1/mcp` through `mcp-remote`, a new
+OAuth sign-in) and Mossad (`Mossad --mcp`) as integrations of the isolated daemon. $0.16.
+
+| Question | Tools | First sound | Answer transcript |
+|---|---|---|---|
+| Open Jira tickets assigned to me | `searchJiraIssuesUsingJql` (the site id added by the hub) | 1.5 s | +6.7 s ("at least 8", and the top one) |
+| My last meeting with Jason | `find_meetings`, `read_meeting` | 1.4 s | +8.9 s |
+| Send me the link to that ticket | `send_to_user` (url) | 1.1 s | +2.5 s ("I sent it to your Inbox.") |
+| Comment "I am on it" on that ticket | none: the voice goes to `start_work` | 1.5 s | |
+
+Direct `mcp_call` times through the runner: Mossad `find_meetings` 845 ms cold and 16 ms warm,
+`upcoming_meetings` 72 ms, `search_transcripts` 86 ms; Atlassian 88 ms (helper probe).
 
 ## The talk phase and its context
 

@@ -128,3 +128,45 @@ describe('the lookup of the Chat service', () => {
     expect(svc.turns.status).toBe('idle');
   });
 });
+
+
+describe('the voice tool runner gets the Dispatch integrations (4.17.0: Jira, Mossad)', () => {
+  let root: string; let db: Database.Database; let svc: EndlessService; let fake: FakeManager;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-tools-'));
+    db = new Database(':memory:');
+    initSchema(db);
+    fake = new FakeManager();
+    svc = new EndlessService({
+      db, broadcaster: { broadcast: () => {} }, manager: fake.asManager(), chatDir: path.join(root, 'chat'), home: path.join(root, 'home'),
+      summarizer: new FakeSummarizer(), timeZone: 'UTC', turn: { waitMs: 50, graceMs: 10 },
+      toolSpecs: () => [
+        { name: 'doppler', command: 'node', args: ['doppler.js'] },
+        { name: 'Atlassian', command: 'node', args: ['launcher.js', 'Atlassian'] },
+        { name: 'Mossad', command: 'node', args: ['launcher.js', 'Mossad'] },
+      ],
+    });
+    svc.start(3999);
+  });
+  afterEach(() => { svc.stop(); fake.killAll(); fs.rmSync(root, { recursive: true, force: true }); });
+
+  it('its tools file has the memory server and every integration, and never Doppler', () => {
+    const setup = svc.voiceToolsSetup();
+    const cfg = JSON.parse(fs.readFileSync(setup.mcpConfigPath(), 'utf8'));
+    expect(Object.keys(cfg.mcpServers).sort()).toEqual(['Atlassian', 'Mossad', 'memory']);
+    // The file holds no secret value: the integrations start through the launcher, which reads Doppler itself.
+    expect(fs.statSync(setup.mcpConfigPath()).mode & 0o077).toBe(0);
+  });
+
+  it('its Dispatch key is a summarizer key, made once, and gone after revoke', () => {
+    const keys = new KeyRegistry();
+    svc.setKeyRegistry(keys);
+    const setup = svc.voiceToolsSetup();
+    const env = setup.env();
+    expect(env.DISPATCH_AUTH).toBeTruthy();
+    expect(setup.env().DISPATCH_AUTH).toBe(env.DISPATCH_AUTH);
+    expect(keys.resolve(env.DISPATCH_AUTH)).toMatchObject({ startedBy: 'summarizer' });
+    setup.revoke();
+    expect(keys.resolve(env.DISPATCH_AUTH)).toBeNull();
+  });
+});
