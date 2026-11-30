@@ -41,10 +41,12 @@ export function fmtMoney(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/** A length of time in whole seconds: "42s", "1m 24s", "2h 10m". A fraction is rounded first, so it never reads "60s". */
 export function fmtSeconds(s: number): string {
-  if (s < 60) return `${Math.round(s)}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${Math.round(s % 60)}s`;
+  const whole = Math.round(s);
+  if (whole < 60) return `${whole}s`;
+  const m = Math.floor(whole / 60);
+  if (m < 60) return `${m}m ${whole % 60}s`;
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
@@ -262,10 +264,15 @@ export function chartTooltip(
  * the same number reads the same way in each view.
  */
 
-/** A whole number with a thousands separator: "2,534". */
-export const fmtCount = (n: number): string => n.toLocaleString();
-/** "1 turn", "2,534 turns". */
-export const plural = (n: number, word: string): string => `${fmtCount(n)} ${word}${n === 1 ? '' : 's'}`;
+/**
+ * A count: a whole number with a thousands separator, "2,534". A count is never shown with a
+ * fraction: the median of an even number of values can be one half (169.5 turns), and it rounds
+ * up ("170"). Each view writes a count through this function or through `plural`. Agent work
+ * (`fmtWork`) and dollars (`fmtMoney`) are not counts.
+ */
+export const fmtCount = (n: number): string => Math.round(n).toLocaleString();
+/** "1 turn", "2,534 turns". The number is a count (`fmtCount`), and the singular follows the number that is shown. */
+export const plural = (n: number, word: string): string => `${fmtCount(n)} ${word}${Math.round(n) === 1 ? '' : 's'}`;
 /** A share as a whole percent: "14%". */
 export const fmtPercent = (share: number): string => `${Math.round(share * 100)}%`;
 

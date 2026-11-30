@@ -92,10 +92,18 @@ describe('ThreadsAnalytics', () => {
       await ready();
       expect(tile('MEDIAN THREAD').textContent).toBe('MEDIAN THREAD1 turn25 min of agent work');
       second.unmount();
-      stub({ ...base, tiles: { ...base.tiles, median: { turns: 3.5, workSeconds: 7200 } } });
-      show();
-      await ready();
-      expect(tile('MEDIAN THREAD').textContent).toBe('MEDIAN THREAD3.5 turns2 h of agent work');
+    });
+
+    // The median of an even number of threads is the mean of the two middle values: the daemon can send one half.
+    it('show the median thread as a whole number of turns: one half rounds up', async () => {
+      const base = threadsFixture();
+      for (const [turns, text] of [[3.5, '4 turns'], [169.5, '170 turns'], [1.5, '2 turns'], [0.5, '1 turn']] as const) {
+        stub({ ...base, tiles: { ...base.tiles, median: { turns, workSeconds: 7200 } } });
+        const view = show();
+        await ready();
+        expect(tile('MEDIAN THREAD').textContent).toBe(`MEDIAN THREAD${text}2 h of agent work`);
+        view.unmount();
+      }
     });
 
     it('show the threads that wait for you now as a plain number, with the longest wait', async () => {

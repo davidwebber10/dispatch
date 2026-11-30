@@ -402,7 +402,6 @@ export function ThreadsAnalytics({ from, days, projectId, provider, filtered, ha
 
   const { tiles } = data;
   const activeCaption = tileChange(tiles.active.value, tiles.active.previous, days, true);
-  const medianTurns = tiles.median ? Number(tiles.median.turns.toFixed(1)) : null;
 
   const pick = (terminalId: string) => { setLinked(null); setSelected((current) => (current === terminalId ? null : terminalId)); };
   const close = () => { setLinked(null); setSelected(null); };
@@ -432,7 +431,8 @@ export function ThreadsAnalytics({ from, days, projectId, provider, filtered, ha
           title="Threads with a turn in this range." />
         <Kpi label="NEW THREADS" value={fmtCount(tiles.started)} caption={`${fmtCount(tiles.continued)} continued`}
           title="Threads whose first turn is in this range. A continued thread started before the range." />
-        <Kpi label="MEDIAN THREAD" value={medianTurns === null ? '—' : `${fmtCount(medianTurns)} turn${medianTurns === 1 ? '' : 's'}`}
+        {/* The exact median can be one half (an even number of threads): `plural` shows a whole number of turns. */}
+        <Kpi label="MEDIAN THREAD" value={tiles.median ? plural(tiles.median.turns, 'turn') : '—'}
           caption={tiles.median ? `${fmtWork(tiles.median.workSeconds)} of agent work` : undefined}
           title="One half of the threads of this range has more turns, and one half has fewer." />
         <Kpi label="WAITING FOR YOU NOW" value={fmtCount(tiles.waitingNow.count)}

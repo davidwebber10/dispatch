@@ -34,8 +34,9 @@ function spanWords(seconds: number): string {
   if (seconds < 90) return plural(Math.round(seconds), 'second');
   const unit = seconds < 5400 ? 'minute' : 'hour';
   const value = seconds / (unit === 'minute' ? 60 : 3600);
+  // A length of time, not a count: under 10 it keeps one decimal ("1.7 minutes"), as agent work does.
   const shown = value < 10 ? Number(value.toFixed(1)) : Math.round(value);
-  return `${fmtCount(shown)} ${unit}${shown === 1 ? '' : 's'}`;
+  return `${shown.toLocaleString()} ${unit}${shown === 1 ? '' : 's'}`;
 }
 /** An hour of the day in words: "12 AM", "4 PM". */
 const hourWords = (hour: number): string => `${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? 'AM' : 'PM'}`;

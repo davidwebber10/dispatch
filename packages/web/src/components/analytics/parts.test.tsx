@@ -51,6 +51,40 @@ describe('one set of shared helpers', () => {
   });
 });
 
+/*
+ * A count is a whole number on each view. The daemon can send the exact median of an even number
+ * of values (169.5 turns): the shared count formatter rounds it, one half up. Agent work and
+ * dollars are not counts: they keep their own formatters.
+ */
+describe('a count is a whole number', () => {
+  it('fmtCount rounds a fraction, one half up, and keeps the thousands separator', () => {
+    expect(parts.fmtCount(169.5)).toBe('170');
+    expect(parts.fmtCount(3.5)).toBe('4');
+    expect(parts.fmtCount(2.5)).toBe('3');
+    expect(parts.fmtCount(3.4)).toBe('3');
+    expect(parts.fmtCount(2533.5)).toBe((2534).toLocaleString());
+    expect(parts.fmtCount(0)).toBe('0');
+  });
+
+  it('plural writes the rounded number, and takes the singular from it', () => {
+    expect(parts.plural(169.5, 'turn')).toBe('170 turns');
+    expect(parts.plural(3.5, 'turn')).toBe('4 turns');
+    expect(parts.plural(0.5, 'turn')).toBe('1 turn');
+    expect(parts.plural(1, 'turn')).toBe('1 turn');
+    expect(parts.plural(1.5, 'turn')).toBe('2 turns');
+    expect(parts.plural(0, 'turn')).toBe('0 turns');
+  });
+
+  it('fmtSeconds shows whole seconds: a fraction never makes "60s" or "1m 60s"', () => {
+    expect(parts.fmtSeconds(41.5)).toBe('42s');
+    expect(parts.fmtSeconds(59.6)).toBe('1m 0s');
+    expect(parts.fmtSeconds(119.7)).toBe('2m 0s');
+    expect(parts.fmtSeconds(84)).toBe('1m 24s');
+    expect(parts.fmtSeconds(3599.6)).toBe('1h 0m');
+    expect(parts.fmtSeconds(7800)).toBe('2h 10m');
+  });
+});
+
 describe('Kpi', () => {
   it('renders only the label and the value when no caption or info is given', () => {
     render(<Kpi label="TURNS" value="12" />);

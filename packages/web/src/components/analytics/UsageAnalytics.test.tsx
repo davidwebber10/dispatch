@@ -487,6 +487,14 @@ describe('UsageAnalytics', () => {
       ]);
     });
 
+    // The median of an even number of turns can be one half: a count of tool calls is a whole number.
+    it('shows the median of the tool calls as a whole number: one half rounds up', async () => {
+      stub({ usage: usageView({ toolCallsPerTurn: { turns: 2204, median: 3.5 } }) });
+      show();
+      await ready();
+      expect(records('EFFICIENCY')[2]).toEqual(['Tool calls for each turn (median)', '4']);
+    });
+
     it('hides the fast mode row when the speed is known for no turn', async () => {
       stub({ usage: usageView({ fast: { known: 0, fast: 0 } }) });
       show();
