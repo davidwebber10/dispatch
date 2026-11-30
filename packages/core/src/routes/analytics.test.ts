@@ -294,8 +294,9 @@ describe('analytics routes', () => {
       ]);
       expect(res.body.outcomes).toEqual({ finished: 1, asked: 1, error: 0, interrupted: 0, other: 0 });
       expect(res.body.turnLength).toEqual({ turns: 2, medianSeconds: 165, buckets: [1, 1, 0, 0, 0] });
-      expect(res.body.costByModel.map((row: { key: string }) => row.key)).toEqual(['claude-opus-5']);
-      expect(res.body.costByProject).toEqual([{ key: 'proj1', label: 'proj1', costUsd: expect.any(Number), noPrice: false }]);
+      // The cost lists hold every surface (a cost figure always does): the voice model is a row, and its cost belongs to no project.
+      expect(res.body.costByModel.map((row: { key: string }) => row.key)).toEqual(['gpt-realtime-2.1', 'claude-opus-5']);
+      expect(res.body.costByProject).toEqual([{ key: '', label: '', costUsd: 0.42, noPrice: false }, { key: 'proj1', label: 'proj1', costUsd: expect.any(Number), noPrice: false }]);
     });
 
     it('applies the filters as bound values', async () => {
@@ -309,7 +310,9 @@ describe('analytics routes', () => {
     });
 
     it('follows the surface rule: no surface is threads, `all` is every surface, and a value that is not known is refused', async () => {
-      expect((await get()).body.costByModel.some((row: { key: string }) => row.key === 'gpt-realtime-2.1')).toBe(false);
+      // The surface is about the counts of the view. The cost lists hold every surface with each value.
+      expect((await get()).body.outcomes.finished).toBe(1);
+      expect((await get()).body.costByModel.some((row: { key: string }) => row.key === 'gpt-realtime-2.1')).toBe(true);
       const all = (await get('surface=all')).body;
       expect(all.costByModel.find((row: { key: string }) => row.key === 'gpt-realtime-2.1')).toEqual({ key: 'gpt-realtime-2.1', label: 'gpt-realtime-2.1', costUsd: 0.42, noPrice: false });
       expect(all.outcomes.finished).toBe(2);
@@ -447,7 +450,10 @@ describe('analytics routes: the Threads view', () => {
     recordSurfaceTurn(d, { surface: 'chat', terminalId: 'chat', provider: 'claude-code', model: 'claude-opus-5', endedAt: '2026-08-12T12:00:00.000Z', durationMs: 5000, tokens: { input: 10, output: 5, cacheRead: 0, cacheCreate: 0 }, reportedCostUsd: 50 });
     const res = await (await api(d)).get('/api/analytics/threads');
     expect(ids(res.body)).toEqual(['term1', 'term2', 'term3']);
-    expect(res.body.topShare).toEqual({ threads: 3, share: 1 });
+    // The top threads are against the cost of every surface: the dollars of Chat are in the total only.
+    expect(res.body.topShare.threads).toBe(3);
+    expect(res.body.topShare.share).toBeGreaterThan(0);
+    expect(res.body.topShare.share).toBeLessThan(1);
   });
 
   it('GET /threads/:terminalId returns one thread, with the filters', async () => {

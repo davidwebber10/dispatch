@@ -191,19 +191,22 @@ describe('usageView: the payload of the Usage view', () => {
 
   describe('the blended cost by model and by project', () => {
     it('by model: reported dollars first, the list estimate otherwise; a cost fact with no model belongs to the model of its turn', () => {
+      // Every surface: a cost figure of the screen always holds them all.
       const rows = usageView(d, {}).costByModel;
-      expect(rows.map((row) => row.key)).toEqual([OPUS, NO_PRICE]);
-      // a: an estimate. b: 1.5 reported for the whole turn, and no estimate for its tokens.
+      expect(rows.map((row) => row.key)).toEqual([OPUS, 'gpt-realtime-2.1', NO_PRICE]);
+      // a: an estimate. b: 1.5 reported for the whole turn, and no estimate for its tokens. Chat: an estimate. Plugin assist: 0.25.
       expect(rows[0]).toMatchObject({ key: OPUS, label: OPUS, noPrice: false });
-      expect(rows[0].costUsd).toBeCloseTo(price(1_000_000, 100_000) + 1.5, 9);
+      expect(rows[0].costUsd).toBeCloseTo(price(1_000_000, 100_000) + 1.5 + price(500_000) + 0.25, 9);
       // e: tokens with no reported dollars and no list price. Its cost is not known: it is not 0 dollars.
-      expect(rows[1]).toEqual({ key: NO_PRICE, label: NO_PRICE, costUsd: 0, noPrice: true });
+      expect(rows[2]).toEqual({ key: NO_PRICE, label: NO_PRICE, costUsd: 0, noPrice: true });
     });
     it('by project: the name of the project, the largest cost first', () => {
       const rows = usageView(d, {}).costByProject;
-      expect(rows.map((row) => [row.key, row.label, row.noPrice])).toEqual([['proj1', 'Project One', false], ['proj2', 'Project Two', true]]);
+      // The cost of Chat, voice and plugin assist belongs to no project: one row with an empty key.
+      expect(rows.map((row) => [row.key, row.label, row.noPrice])).toEqual([['proj1', 'Project One', false], ['', '', false], ['proj2', 'Project Two', true]]);
       expect(rows[0].costUsd).toBeCloseTo(price(1_000_000, 100_000) + 1.5, 9);
-      expect(rows[1].costUsd).toBe(0);
+      expect(rows[1].costUsd).toBeCloseTo(price(500_000) + 0.42 + 0.25, 9);
+      expect(rows[2].costUsd).toBe(0);
     });
     it('a project that was deleted keeps its id as its label', () => {
       d.prepare("UPDATE usage_turns SET project_id='gone' WHERE id='a'").run();
@@ -213,18 +216,18 @@ describe('usageView: the payload of the Usage view', () => {
       turn(d, { id: 'h', at: `${D2}T12:00:00.000Z`, seconds: 10, facts: [usage(900, { model: 'openrouter/paid-1', reportedCostUsd: 0.3 })] });
       expect(usageView(d, {}).costByModel.find((row) => row.key === 'openrouter/paid-1')).toEqual({ key: 'openrouter/paid-1', label: 'openrouter/paid-1', costUsd: 0.3, noPrice: false });
     });
-    it('the rows add up to the cost of the summary, for each range and surface', () => {
+    it('the rows add up to the cost of every surface of the summary (the Cost tile), for each range and surface', () => {
       for (const r of [{}, ALL, { provider: 'claude-code' }, { projectId: 'proj1' }, { from: `${D2}T00:00:00.000Z` }, { surface: 'voice' }, { surface: 'chat' }]) {
         const v = usageView(d, r);
-        const total = summary(d, r).costUsd;
+        const total = summary(d, r).everySurface.costUsd;
         expect(v.costByModel.reduce((n, row) => n + row.costUsd, 0), `model ${JSON.stringify(r)}`).toBeCloseTo(total, 9);
         expect(v.costByProject.reduce((n, row) => n + row.costUsd, 0), `project ${JSON.stringify(r)}`).toBeCloseTo(total, 9);
       }
     });
-    it('with every surface the voice model has its reported dollars', () => {
-      expect(usageView(d, ALL).costByModel.find((row) => row.key === 'gpt-realtime-2.1')).toEqual({ key: 'gpt-realtime-2.1', label: 'gpt-realtime-2.1', costUsd: 0.42, noPrice: false });
-      // With no surface, the model of a voice session is not a row.
-      expect(usageView(d, {}).costByModel.find((row) => row.key === 'gpt-realtime-2.1')).toBeUndefined();
+    it('the voice model has its reported dollars, with each surface of the request', () => {
+      for (const r of [{}, ALL, { surface: 'thread' }]) {
+        expect(usageView(d, r).costByModel.find((row) => row.key === 'gpt-realtime-2.1'), JSON.stringify(r)).toEqual({ key: 'gpt-realtime-2.1', label: 'gpt-realtime-2.1', costUsd: 0.42, noPrice: false });
+      }
     });
     it('a turn from before the ledger: its dollars when it has them, the list estimate otherwise', () => {
       usageDb.insertClosed(d, { id: 'old-1', terminalId: 't1', projectId: 'proj1', provider: 'opencode', model: 'unpriced-model', role: 'agent',
@@ -234,7 +237,7 @@ describe('usageView: the payload of the Usage view', () => {
       const v = usageView(d, {});
       expect(v.costByModel.find((row) => row.key === 'unpriced-model')).toEqual({ key: 'unpriced-model', label: 'unpriced-model', costUsd: 0.07, noPrice: false });
       expect(v.costByProject.find((row) => row.key === 'proj2')!.costUsd).toBeCloseTo(price(1_000_000), 9);
-      expect(v.costByModel.reduce((n, row) => n + row.costUsd, 0)).toBeCloseTo(summary(d, {}).costUsd, 9);
+      expect(v.costByModel.reduce((n, row) => n + row.costUsd, 0)).toBeCloseTo(summary(d, {}).everySurface.costUsd, 9);
     });
   });
 

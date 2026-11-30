@@ -25,8 +25,11 @@ import { Button } from '../ui/Button';
  * against the compare period, ONE main chart with a metric switch and a split, the ranked blocks,
  * and the history panel. The shell (AnalyticsView) owns the filters.
  *
- * The figures are of THREAD turns (threads and runs of a schedule), as the summary gives them
- * with no surface. Two places show every surface: the block "By surface", and the chart split by surface.
+ * One word means one number. A COST figure always holds every surface (threads, runs of a
+ * schedule, Chat, voice, plugin assist): the Cost tile, the three cost lists and the cost chart
+ * with each split add up to one total. The COUNTS (turns, threads, agent work, tool calls, tokens)
+ * are of THREAD turns, as the summary gives them with no surface; the chart of a count split by
+ * surface is the one place that counts the other surfaces, and a line under it says so.
  */
 
 /* ------------------------------------------------------------------- data */
@@ -86,6 +89,8 @@ const LENGTH_LABELS = ['under 1 min', '1 to 10 min', '10 to 60 min', '1 to 6 h',
 /** The key of the series that holds each series with no colour of its own, when there is more than one. */
 const FOLDED = '__other__';
 const NONE = '—';
+/** The cost of Chat, voice and plugin calls belongs to no project: it is one row of the list by project, and one series of the chart. */
+const NO_PROJECT = 'No project (Chat, voice, plugins)';
 
 /**
  * Pivot the long series the daemon returns into the wide rows Recharts wants:
@@ -317,12 +322,13 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
   }, [from, projectId, provider, rev]);
 
   // The series of the main chart: one request for the chosen metric and split. A change of the
-  // metric or of the split asks for this and for nothing else. By surface, every surface is asked for.
+  // metric or of the split asks for this and for nothing else. Cost is asked for with every surface
+  // (a cost figure always holds them all), and so is each metric that is split by surface.
   useEffect(() => {
     let cancelled = false;
     api.analyticsSeries({
       ...(from ? { from } : {}), ...(projectId ? { projectId } : {}), ...(provider ? { provider } : {}),
-      metric, groupBy: split, ...(split === 'surface' ? { surface: 'all' as const } : {}),
+      metric, groupBy: split, ...(split === 'surface' || metric === 'cost' ? { surface: 'all' as const } : {}),
     })
       .then((points) => { if (!cancelled) setChart({ metric, split, from, points }); })
       .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
@@ -361,7 +367,8 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
     const { rows, keys } = pivot(chart.points, (p) => (fold && grey.has(normKey(p.key)) ? FOLDED : normKey(p.key)), chart.from);
     const labelOf = (key: string): string => key === FOLDED ? 'other'
       : chart.split === 'provider' ? harnessName(key)
-        : chart.split === 'project' ? projectName(key)
+        // The key of a turn with no project is empty, and `normKey` names it "unknown".
+        : chart.split === 'project' ? (key === 'unknown' ? NO_PROJECT : projectName(key))
           : chart.split === 'surface' ? SURFACE_LABEL[key] ?? key : key;
     // The series with a colour first, in the order of their keys; "other" is the last one.
     const series = [...keys.filter((k) => k !== FOLDED), ...keys.filter((k) => k === FOLDED)]
@@ -469,7 +476,7 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
     };
   }), fmtCount);
   // The row for the rest is more than one project, and a row with no project id names no filter: neither is a link.
-  const projectRows = costRows(usage.costByProject, projectScale, (row) => row.label)
+  const projectRows = costRows(usage.costByProject, projectScale, (row) => (row.key ? row.label : NO_PROJECT))
     .map((row): RankRow => (row.key === FOLDED || !row.key ? row : { ...row, action: threadsOf(row.label, row.label, { projectId: row.key }) }));
   const ends = usage.outcomes;
   // The ends are the words of the daemon (core analytics/queries.ts turnEnd). `other` is absent from an older daemon.
@@ -640,6 +647,10 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
                 {drawn.series.length === 1 && <span>{drawn.series[0].label}</span>}
                 {openDay && <span>Select a bar to see the threads of that day.</span>}
               </div>
+            )}
+            {/* The counts are of thread turns. A count that is split by surface is the one chart that also counts the other surfaces. */}
+            {drawn && drawn.rows.length > 0 && chart?.split === 'surface' && chart.metric !== 'cost' && (
+              <div style={{ ...muted, fontSize: fontVar(11), marginTop: 4 }}>This split also counts Chat turns, voice sessions and plugin calls.</div>
             )}
             {openDay && drawn && drawn.days.length > 0 && <DayLinks days={drawn.days} onPick={openDay} />}
           </div>

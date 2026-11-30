@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import {
-  COVERAGE_SQL, TURN_END, TURN_END_CODE_SQL, TURN_ENDS, TURN_HAS_LENGTH_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS,
+  ALL_SURFACES, COVERAGE_SQL, TURN_END, TURN_END_CODE_SQL, TURN_ENDS, TURN_HAS_LENGTH_SQL, TURN_SECONDS_SQL, WORK_CAP_SECONDS,
   addTokens, ascending, blendedTotals, entry, listValueUsd, measure, newTokens, where,
 } from './queries.js';
 import type { FactPass, Measured, Range, TokenSums } from './queries.js';
@@ -29,9 +29,14 @@ import type { UsageCostRow, UsageCoverageRow, UsageView } from './usage-view-typ
  *   reported usage (coverage `reported` or `partial`) or a tool call. A turn that reported
  *   nothing is not a turn with 0 tool calls: it is left out.
  * - Fast mode: the turns whose speed is known (`fast` is not NULL), and the ones in fast mode.
- * - Cost by model and by project: the blended dollars, by the rule of `summary().costUsd`: the
- *   dollars that the harness reported first, the list-price estimate otherwise. The rows of each
- *   list add up to that figure. A cost fact that names no model belongs to the model of its turn.
+ * - Cost by model and by project: the blended dollars of EVERY surface of the dates, project and
+ *   provider of the range, whatever `Range.surface` says: a cost figure of the screen always
+ *   holds every surface (threads, runs of a schedule, Chat, voice, plugin assist), and the counts
+ *   above are of the turns of the range. The rule is the rule of `summary().costUsd`: the dollars
+ *   that the harness reported first, the list-price estimate otherwise. The rows of each list add
+ *   up to `summary().everySurface.costUsd`, the Cost tile. The cost of a turn with no project
+ *   (Chat, voice, a plugin call) is ONE row with the key ''. A cost fact that names no model
+ *   belongs to the model of its turn.
  *   `noPrice`: a part of the usage of the row has no reported dollars and no list price, so the
  *   cost of that part is not known. A project or a model with no usage row has no cost row.
  *
@@ -41,7 +46,7 @@ import type { UsageCostRow, UsageCoverageRow, UsageView } from './usage-view-typ
  * by project and by model). scripts/bench-analytics-summary.mjs gives the times.
  */
 
-/** The facts by project. The key is not a surface: the read takes the surfaces of the range. */
+/** The facts by project. The key is not a surface: the read takes the surfaces of the range that it is given (the caller asks for every surface). */
 const BY_PROJECT: FactPass = { key: 't.project_id', perTurn: false, ownKey: true, costModelOfTurn: true };
 
 const COVERAGE = { measured: 0, partial: 1, noUsage: 2 };
@@ -140,6 +145,7 @@ export function usageView(db: Database.Database, r: Range): UsageView {
     turnLength: { turns: lengths.length, medianSeconds: medianSeconds === null ? null : Math.round(medianSeconds), buckets },
     toolCallsPerTurn: { turns: toolCalls.length, median: median(toolCalls) },
     fast,
-    ...costRows(db, measure(db, r, BY_PROJECT)),
+    // Every surface: a cost figure of the screen always holds them all.
+    ...costRows(db, measure(db, { ...r, surface: ALL_SURFACES }, BY_PROJECT)),
   };
 }

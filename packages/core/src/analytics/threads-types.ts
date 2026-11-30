@@ -65,7 +65,10 @@ export interface ThreadsAnalytics {
   tiles: ThreadsTiles;
   /** Threads in the range: the length of the whole list, not of `rows`. */
   total: number;
-  /** The share of the cost of the threads of the range that the most expensive threads hold (3 at most). null: the cost is 0. */
+  /**
+   * The share of the cost of the range that the most expensive threads hold (3 at most). The cost
+   * of the range is the blended dollars of EVERY surface (the Cost tile of the screen). null: that cost is 0.
+   */
   topShare: { threads: number; share: number } | null;
   /** One page of the list, in the order of the request. */
   rows: ThreadRow[];
@@ -90,7 +93,11 @@ export interface ThreadMark {
 export interface ThreadAnalytics {
   /** The row of the thread, for the range. */
   thread: ThreadRow;
-  /** The share of the cost of the threads of the range that this thread holds. null: that cost is 0, or the thread has no price. */
+  /**
+   * The share of the cost of the range that this thread holds. The cost of the range is the
+   * blended dollars of EVERY surface: the share of the `costShare` insight of the Overview.
+   * null: that cost is 0, or the thread has no price.
+   */
   rangeShare: number | null;
   /** The models of the thread in the range, the one with the most tokens first. */
   models: string[];

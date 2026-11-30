@@ -273,7 +273,20 @@ describe('ThreadsAnalytics', () => {
       stub();
       show();
       await ready();
-      expect(sentence()).toBe('79 threads in this range. The top 3 used 80% of the cost.');
+      // The share is against ALL the cost of the range (every surface), as the cost insight of the Overview is.
+      expect(sentence()).toBe('79 threads in this range. The top 3 threads used 80% of all cost.');
+    });
+
+    it('states the share of the threads also when each thread is in the top, if another surface has a part of the cost', async () => {
+      stub(threadsFixture({ total: 2, rows: THREAD_ROWS.slice(0, 2), topShare: { threads: 2, share: 0.6 } }));
+      const first = show();
+      await ready();
+      expect(sentence()).toBe('2 threads in this range. The top 2 threads used 60% of all cost.');
+      first.unmount();
+      stub(threadsFixture({ total: 1, rows: THREAD_ROWS.slice(0, 1), topShare: { threads: 1, share: 0.25 } }));
+      show();
+      await ready();
+      expect(sentence()).toBe('1 thread in this range. The top thread used 25% of all cost.');
     });
 
     it('uses the singular, and leaves the share out when there is no cost or no thread below the top', async () => {
@@ -377,7 +390,7 @@ describe('ThreadsAnalytics', () => {
       expect(within(box).getByTestId('thread-note').textContent).toBe(`1,474 turns · ${shortDate('2026-10-09T15:00:00.000Z')} to ${shortDate('2026-10-27T15:00:00.000Z')} · each mark is one turn`);
       // The facts.
       expect([...box.querySelectorAll('[data-fact]')].map((row) => row.getAttribute('data-fact'))).toEqual(['Cost', 'Agent work', 'Tool calls', 'Asked you', 'Median wait for you', 'Models', 'Coverage']);
-      expect(fact('Cost')).toBe('$1,120 · 44% of range · $300 estimated');
+      expect(fact('Cost')).toBe('$1,120 · 44% of all cost in the range · $300 estimated');
       expect(fact('Agent work')).toBe('45 h');
       expect(fact('Tool calls')).toBe('7,076');
       expect(fact('Asked you')).toBe('212 times · 14%');
@@ -520,7 +533,7 @@ describe('ThreadsAnalytics', () => {
         expect(scroll).toHaveBeenCalledTimes(2); // the blocks are taller now
         detail.mockResolvedValue(threadFixture({ rangeShare: 0.5 }));
         act(() => { useAnalyticsFeed.setState({ rev: 1 }); });
-        await waitFor(() => expect(fact('Cost')).toContain('50% of range'));
+        await waitFor(() => expect(fact('Cost')).toContain('50% of all cost in the range'));
         expect(scroll).toHaveBeenCalledTimes(2);
       } finally {
         Element.prototype.scrollIntoView = real;
@@ -567,7 +580,7 @@ describe('ThreadsAnalytics', () => {
       await within(sheet).findByText('THIS THREAD');
       expect(within(sheet).getByTestId('thread-marks').querySelectorAll('[data-mark]')).toHaveLength(THREAD_MARKS.length);
       expect(within(sheet).getByTestId('thread-legend')).toBeTruthy();
-      expect(fact('Cost')).toBe('$1,120 · 44% of range · $300 estimated');
+      expect(fact('Cost')).toBe('$1,120 · 44% of all cost in the range · $300 estimated');
       // The blocks are in one column inside the sheet.
       expect(within(sheet).getByTestId('thread-detail').style.gridTemplateColumns).toBe('1fr');
       fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));

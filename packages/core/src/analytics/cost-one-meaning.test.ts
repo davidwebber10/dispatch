@@ -9,8 +9,10 @@ import * as sessionsDb from '../db/sessions.js';
 import { recordMeasurement, type Measurement } from '../db/telemetry.js';
 import { recordSurfaceTurn } from './surfaces.js';
 import { notionalValueUsd } from './pricing.js';
-import { summary } from './queries.js';
+import { series, summary, type GroupBy } from './queries.js';
 import { overview } from './overview.js';
+import { usageView } from './usage-view.js';
+import { thread, threads } from './threads.js';
 
 /*
  * Cost means one thing on the Analytics screen. The Cost tile of the Overview view
@@ -112,6 +114,68 @@ describe('the Cost tile of the Overview and of the Usage view is one number', ()
     usageDb.openTurn(d, { id: 'n', terminalId: 't9', projectId: 'proj1', provider: 'grok', model: OPUS, role: 'agent', startedAt: `${D2}T12:00:00.000Z`, transport: 'pty', surface: 'thread' });
     usageDb.closeTurn(d, 'n', `${D2}T12:01:00.000Z`, 'idle');
     expect(summary(d, { provider: 'grok' }).everySurface).toEqual({ costUsd: 0, costEstimatedUsd: 0, reportedCostUsd: 0, costIsPartial: true });
+  });
+
+  /*
+   * Review A2: each cost figure of the screen holds EVERY surface, so each list of costs adds up
+   * to the Cost tile. (The lists by model and by project, and the cost chart, held the thread
+   * turns only: $80 against a tile of $100 when Chat cost $20.)
+   */
+  it('the Usage lists "By model · cost" and "By project · cost" add up to the Cost tile, for each set of filters', () => {
+    const sum = (rows: { costUsd: number }[]) => rows.reduce((n, row) => n + row.costUsd, 0);
+    for (const filters of FILTERS) {
+      const label = JSON.stringify(filters);
+      const tile = overview(d, filters, NOW).tiles.cost.value;
+      const v = usageView(d, filters);
+      expect(sum(v.costByModel), `model ${label}`).toBeCloseTo(tile, 9);
+      expect(sum(v.costByProject), `project ${label}`).toBeCloseTo(tile, 9);
+      // The surface of the request is about the counts of the view: the cost lists hold every surface with it also.
+      expect(usageView(d, { ...filters, surface: 'chat' }).costByModel, label).toEqual(v.costByModel);
+      expect(usageView(d, { ...filters, surface: 'all' }).costByProject, label).toEqual(v.costByProject);
+    }
+  });
+
+  it('by project: the cost that belongs to no project (Chat, voice, plugin assist) is ONE row with an empty key; by model: the voice model is a row', () => {
+    const v = usageView(d, {});
+    const none = v.costByProject.find((row) => row.key === '')!;
+    expect(none).toMatchObject({ key: '', label: '', noPrice: false });
+    expect(none.costUsd).toBeCloseTo(price(500_000) + 0.42 + 0.25, 9);
+    expect(v.costByProject.map((row) => row.key).sort()).toEqual(['', 'proj1', 'proj2']);
+    expect(v.costByModel.find((row) => row.key === 'gpt-realtime-2.1')).toEqual({ key: 'gpt-realtime-2.1', label: 'gpt-realtime-2.1', costUsd: 0.42, noPrice: false });
+    // The counts of the view stay thread turns.
+    expect(v.coverage.reduce((n, row) => n + row.measured + row.partial + row.noUsage, 0)).toBe(4);
+  });
+
+  it('the cost chart of every surface adds up to the Cost tile, for each split', () => {
+    for (const filters of FILTERS) {
+      const tile = overview(d, filters, NOW).tiles.cost.value;
+      for (const groupBy of ['none', 'model', 'provider', 'project', 'surface'] as GroupBy[]) {
+        const points = series(d, { ...filters, metric: 'cost', groupBy, surface: 'all' });
+        expect(points.reduce((n, point) => n + point.value, 0), `${groupBy} ${JSON.stringify(filters)}`).toBeCloseTo(tile, 9);
+      }
+    }
+  });
+
+  it('the share of a thread is ONE number: the insight of the Overview, the detail of the thread, and the top threads divide by the cost of every surface', () => {
+    // A thread that holds most of the cost, so the Overview shows the insight.
+    turn(d, { id: 'big', terminalId: 'tBig', at: `${D2}T13:00:00.000Z`, facts: [{ kind: 'cost', model: '', reportedCostUsd: 12 }] });
+    for (const filters of [{}, { from: `${D2}T00:00:00.000Z` }, { provider: 'claude-code' }]) {
+      const label = JSON.stringify(filters);
+      const o = overview(d, filters, NOW);
+      const insight = o.insights.find((i) => i.id === 'costShare');
+      expect(insight, label).toBeDefined();
+      if (insight?.id !== 'costShare') continue;
+      expect(insight.terminalId).toBe('tBig');
+      expect(insight.totalUsd, label).toBeCloseTo(o.tiles.cost.value, 9);
+      const one = thread(d, 'tBig', filters, NOW)!;
+      expect(one.rangeShare, label).toBeCloseTo(insight.share, 12);
+      expect(one.rangeShare, label).toBeCloseTo(12 / o.tiles.cost.value, 12);
+      // The top threads: their cost against the same total.
+      const list = threads(d, filters, NOW);
+      const top = list.rows.map((row) => row.costUsd ?? 0).sort((a, b) => b - a).slice(0, 3).reduce((n, usd) => n + usd, 0);
+      expect(list.topShare!.share, label).toBeCloseTo(top / o.tiles.cost.value, 12);
+      expect(list.topShare!.share, label).toBeLessThan(1);
+    }
   });
 
   it('an empty range has a cost of zero that is not partial', () => {

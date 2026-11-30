@@ -45,10 +45,12 @@ import type { ThreadAnalytics, ThreadMark, ThreadMarkOutcome, ThreadRow, Threads
  *       turn, and the thread is not archived and not gone: the owner cannot answer a thread that the
  *       app cannot open. `longestSeconds`: from the end of that turn to now, the longest one.
  * - topShare: the cost of the most expensive threads of the range (3 at most) against the cost of
- *   all the threads of the range. The dollars of Chat, voice and plugins are in neither.
+ *   the range: the blended dollars of EVERY surface, the Cost tile of the screen (a cost figure
+ *   always holds every surface). The dollars of Chat, voice and plugins are in the total only.
  * - providers: each provider that has a thread turn, all time, with no filter.
  * - One thread. `thread`: its row, by the rules above; a thread with no turn in the range has an
- *   empty row. `rangeShare`: its cost against the cost of all the threads of the range.
+ *   empty row. `rangeShare`: its cost against the cost of the range, every surface: the same
+ *   share as the `costShare` insight of the Overview (cost-one-meaning.test.ts).
  *   `models`: the rule of `top()` for the dimension `model`. `coverage`: the rule of `summary()`.
  *   `marks`: its thread turns of the range, the oldest first, the newest 600 at most.
  *
@@ -175,12 +177,6 @@ function median(values: number[]): number | null {
 }
 
 type Cost = ReturnType<typeof blendedCostByThread>;
-/** The cost of all the threads of the range: the dollars of Chat, voice and plugins are not in it. */
-function threadsCostUsd(cost: Cost): number {
-  let usd = 0;
-  for (const part of cost.byThread.values()) usd += part;
-  return usd;
-}
 /** A row with no label yet: the labels are read for the rows of one page only. */
 type Figures = Omit<ThreadRow, 'label' | 'projectName' | 'archived'>;
 
@@ -255,7 +251,8 @@ export function threads(db: Database.Database, query: ThreadsListQuery, now: Dat
 
   // The cost of the threads of the range, and the part of the most expensive ones.
   const costs = list.map((f) => f.costUsd ?? 0).sort((a, b) => b - a);
-  const totalUsd = threadsCostUsd(cost);
+  // The cost of the range: every surface.
+  const totalUsd = cost.costUsd;
   const topCount = Math.min(TOP_THREADS, costs.length);
   const topUsd = costs.slice(0, topCount).reduce((sum, usd) => sum + usd, 0);
 
@@ -291,7 +288,8 @@ export function thread(db: Database.Database, terminalId: string, query: Threads
   const range = { from: read.from ?? undefined, to: read.to, projectId: query.projectId, provider: query.provider };
   const cost = blendedCostByThread(db, range);
   const row = labels(db).row(figures(found, cost));
-  const totalUsd = threadsCostUsd(cost);
+  // The cost of the range: every surface.
+  const totalUsd = cost.costUsd;
 
   turns.sort((a, b) => a.start - b.start);
   const marks: ThreadMark[] = turns.slice(-MAX_MARKS).map((turn) => ({

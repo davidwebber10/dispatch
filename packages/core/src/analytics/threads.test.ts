@@ -177,7 +177,8 @@ describe('threads: one row for each thread', () => {
     expect(o.tiles.active.value).toBe(2);
     expect(o.tiles.started).toBe(2);
     expect(o.providers).toEqual(['claude-code']);
-    expect(o.topShare).toBeNull(); // the dollars of the other surfaces are not a cost of a thread
+    // The dollars of the other surfaces are not a cost of a thread: they are in the cost of the range only.
+    expect(o.topShare).toEqual({ threads: 2, share: 0 });
   });
 
   it('applies the project and the provider filters to the rows and to the tiles', () => {
@@ -374,11 +375,13 @@ describe('threads: the cost', () => {
     turn({ terminalId: 'c', at: at(3), costUsd: 15 });
     turn({ terminalId: 'e', at: at(3), costUsd: 5 });
     turn({ terminalId: 'noPrice', at: at(3), model: MYSTERY, input: 5000 });
-    chat(at(3), { reportedCostUsd: 100 }); // not a thread: not in the total
+    expect(last30().topShare).toEqual({ threads: 3, share: 0.95 });
+    // The total is the cost of the range, every surface: $100 of Chat is not a cost of a thread, and it is in the total.
+    chat(at(3), { reportedCostUsd: 100 });
     const o = last30();
-    expect(o.topShare).toEqual({ threads: 3, share: 0.95 });
+    expect(o.topShare).toEqual({ threads: 3, share: 0.475 });
     // It does not follow the page or the order of the list.
-    expect(last30({ sort: 'lastAt', limit: 1 }).topShare).toEqual({ threads: 3, share: 0.95 });
+    expect(last30({ sort: 'lastAt', limit: 1 }).topShare).toEqual({ threads: 3, share: 0.475 });
   });
 
   it('topShare: fewer than 3 threads, and a range with no cost', () => {
@@ -474,8 +477,9 @@ describe('thread: the turns of one thread', () => {
     const o = detail('t1')!;
     expect(o.thread).toEqual(row(last30(), 't1'));
     expect(o.thread).toMatchObject({ label: 'Storefront rebuild', turns: 3, costUsd: 3, asked: 1, waits: 1, medianWaitSeconds: 100 });
-    expect(o.rangeShare).toBe(0.75);
-    expect(detail('t2')!.rangeShare).toBe(0.25);
+    // Against the cost of the range, every surface: $3 + $1 of the threads, and $100 of Chat.
+    expect(o.rangeShare).toBeCloseTo(3 / 104, 12);
+    expect(detail('t2')!.rangeShare).toBeCloseTo(1 / 104, 12);
   });
 
   it('rangeShare is null when the range has no cost, and when the thread has no price', () => {

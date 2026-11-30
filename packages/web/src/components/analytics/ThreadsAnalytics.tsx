@@ -257,7 +257,8 @@ function ThreadDetail({ row, detail, error, inSheet, onOpen }: {
           <div style={{ marginTop: 8 }}>
             <FactRow label="Cost" value={thread.costUsd === null ? 'no price' : [
               fmtMoney(thread.costUsd),
-              ...(detail.rangeShare === null ? [] : [`${fmtPercent(detail.rangeShare)} of range`]),
+              // Against ALL the cost of the range (every surface): the share of the cost insight of the Overview.
+              ...(detail.rangeShare === null ? [] : [`${fmtPercent(detail.rangeShare)} of all cost in the range`]),
               ...(thread.costEstimatedUsd > 0 ? [`${fmtMoney(thread.costEstimatedUsd)} estimated`] : []),
             ].join(' · ')} />
             <FactRow label="Agent work" value={fmtWork(thread.workSeconds)} />
@@ -427,7 +428,9 @@ export function ThreadsAnalytics({ from, to, days, projectId, provider, filtered
   // The thread of a link has no turn in this range (or the read failed): there is no row and no detail to show.
   const missing = selected !== null && !selectedRow && selected === linkedHere ? shownError : null;
   const loadingMore = loaded.key === listKey && loaded.count < count;
-  const topShare = data.topShare && data.total > data.topShare.threads ? data.topShare : null;
+  // The cost of the top threads against ALL the cost of the range (every surface). With each thread in the top and
+  // no cost on another surface, the share is 100%: it says nothing, and it is left out.
+  const topShare = data.topShare && (data.total > data.topShare.threads || fmtPercent(data.topShare.share) !== '100%') ? data.topShare : null;
 
   return (
     <>
@@ -480,7 +483,7 @@ export function ThreadsAnalytics({ from, to, days, projectId, provider, filtered
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
           <div data-testid="threads-summary" style={{ ...muted, fontSize: fontVar(11.5) }}>
             {`${plural(data.total, 'thread')} in this range.`}
-            {topShare ? ` The top ${fmtCount(topShare.threads)} used ${fmtPercent(topShare.share)} of the cost.` : ''}
+            {topShare ? ` The top ${topShare.threads === 1 ? 'thread' : `${fmtCount(topShare.threads)} threads`} used ${fmtPercent(topShare.share)} of all cost.` : ''}
           </div>
           {data.total > data.rows.length && (
             <Button variant="ghost" size="sm" loading={loadingMore} onClick={() => setMore({ key: listKey, count: count + PAGE })}>Show more</Button>

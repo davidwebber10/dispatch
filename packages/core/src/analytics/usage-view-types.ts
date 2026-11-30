@@ -66,8 +66,12 @@ export interface UsageView {
   toolCallsPerTurn: { turns: number; median: number | null };
   /** `known`: the turns whose speed is known. `fast`: the ones of them that ran in fast mode. */
   fast: { known: number; fast: number };
-  /** Every model of the range, the largest cost first. The rows add up to `summary().costUsd` of the same range. */
+  /** Every model of the range, the largest cost first, for EVERY surface: the rows add up to `summary().everySurface.costUsd` (the Cost tile). */
   costByModel: UsageCostRow[];
-  /** Every project of the range, the largest cost first. The rows add up to `summary().costUsd` of the same range. */
+  /**
+   * Every project of the range, the largest cost first, for EVERY surface: the rows add up to
+   * `summary().everySurface.costUsd`. The row with the key '' holds the cost of the turns with no
+   * project (Chat, voice, plugin calls).
+   */
   costByProject: UsageCostRow[];
 }

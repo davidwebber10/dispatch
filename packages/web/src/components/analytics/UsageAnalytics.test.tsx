@@ -279,7 +279,8 @@ describe('UsageAnalytics', () => {
       await ready();
       for (const [name, metric] of [['Cost', 'cost'], ['Tokens', 'tokens'], ['Work time', 'workSeconds'], ['Tool calls', 'toolCalls'], ['Turns', 'turns']]) {
         fireEvent.click(screen.getByRole('radio', { name }));
-        await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, metric, groupBy: 'provider' }));
+        // Cost is asked for with every surface: a cost figure always holds them all.
+        await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, metric, groupBy: 'provider', ...(metric === 'cost' ? { surface: 'all' } : {}) }));
       }
     });
 
@@ -295,6 +296,44 @@ describe('UsageAnalytics', () => {
       await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, projectId: 'p1', metric: 'turns', groupBy: 'surface', surface: 'all' }));
       fireEvent.click(screen.getByRole('radio', { name: 'By harness' }));
       await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, projectId: 'p1', metric: 'turns', groupBy: 'provider' }));
+    });
+
+    /*
+     * Review A2: a cost figure always holds EVERY surface, so the cost chart adds up to the Cost
+     * tile with each split. The counts (turns, tool calls, work time, tokens) are of the thread
+     * turns; only the split by surface counts the other surfaces, and a line says so.
+     */
+    it('the cost chart asks for every surface with each split; a count asks for it only by surface', async () => {
+      const { series } = stub();
+      show();
+      await ready();
+      fireEvent.click(screen.getByRole('radio', { name: 'Cost' }));
+      for (const [name, groupBy] of [['By harness', 'provider'], ['By model', 'model'], ['By project', 'project'], ['By surface', 'surface']]) {
+        fireEvent.click(screen.getByRole('radio', { name }));
+        await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, metric: 'cost', groupBy, surface: 'all' }));
+      }
+      fireEvent.click(screen.getByRole('radio', { name: 'Turns' }));
+      await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, metric: 'turns', groupBy: 'surface', surface: 'all' }));
+      fireEvent.click(screen.getByRole('radio', { name: 'By model' }));
+      await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, metric: 'turns', groupBy: 'model' }));
+    });
+
+    it('a count that is split by surface says that it also counts the other surfaces; cost and the other splits do not', async () => {
+      const { series } = stub();
+      show();
+      await ready();
+      const NOTE = 'This split also counts Chat turns, voice sessions and plugin calls.';
+      const chart = () => screen.getByTestId('usage-chart');
+      await waitFor(() => expect(lastSeries(series)).toMatchObject({ groupBy: 'provider' }));
+      expect(within(chart()).queryByText(NOTE)).toBeNull();
+      fireEvent.click(screen.getByRole('radio', { name: 'By surface' }));
+      expect(await within(chart()).findByText(NOTE)).toBeTruthy();
+      fireEvent.click(screen.getByRole('radio', { name: 'Tool calls' }));
+      await waitFor(() => expect(lastSeries(series)).toMatchObject({ metric: 'toolCalls', groupBy: 'surface' }));
+      expect(within(chart()).getByText(NOTE)).toBeTruthy();
+      // Cost holds every surface with each split: it needs no such line.
+      fireEvent.click(screen.getByRole('radio', { name: 'Cost' }));
+      await waitFor(() => expect(within(chart()).queryByText(NOTE)).toBeNull());
     });
 
     it('a change of the metric asks for the series only, not for the summary again', async () => {
@@ -314,7 +353,7 @@ describe('UsageAnalytics', () => {
       await ready();
       fireEvent.click(screen.getByRole('radio', { name: 'Cost' }));
       fireEvent.click(screen.getByRole('radio', { name: 'By project' }));
-      await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, metric: 'cost', groupBy: 'project' }));
+      await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, metric: 'cost', groupBy: 'project', surface: 'all' }));
       first.unmount();
       series.mockClear();
 
@@ -322,7 +361,7 @@ describe('UsageAnalytics', () => {
       await ready();
       expect(screen.getByRole('radio', { name: 'Cost' }).getAttribute('aria-checked')).toBe('true');
       expect(screen.getByRole('radio', { name: 'By project' }).getAttribute('aria-checked')).toBe('true');
-      await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, metric: 'cost', groupBy: 'project' }));
+      await waitFor(() => expect(lastSeries(series)).toEqual({ from: FROM, metric: 'cost', groupBy: 'project', surface: 'all' }));
       // No storage key holds the choice.
       expect(Object.keys(localStorage).filter((key) => /usage|chart|metric|split/i.test(key))).toEqual([]);
     });
@@ -385,6 +424,16 @@ describe('UsageAnalytics', () => {
       expect(block('BY PROJECT · COST').querySelector('[data-rank-row="p-five"]')!.getAttribute('title'))
         .toBe('A part of this usage has no reported dollars and no list price. That part is not in this figure.');
       expect(block('BY PROJECT · COST').querySelector('[data-rank-row="p-store"]')!.getAttribute('title')).toBeNull();
+    });
+
+    // Review A2: the cost of Chat, voice and plugin calls belongs to no project. It is one row, so the list adds up to the Cost tile.
+    it('by project: the cost of no project is one row with a name, and it is not a link', async () => {
+      const rows = [{ key: 'p-store', label: 'Storefront', costUsd: 80, noPrice: false }, { key: '', label: '', costUsd: 20, noPrice: false }];
+      stub({ usage: usageView({ costByProject: rows }) });
+      show({ goTo: vi.fn() });
+      await ready();
+      expect(rankRows('BY PROJECT · COST')).toEqual([['Storefront', '$80.00'], ['No project (Chat, voice, plugins)', '$20.00']]);
+      expect(within(block('BY PROJECT · COST')).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Storefront. See its threads.']);
     });
 
     it('an empty list says that there is no usage', async () => {
