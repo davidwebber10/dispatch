@@ -243,7 +243,7 @@ const out = {
 if (usageView) {
   const u = usageView(db, {});
   const usd = (rows) => +rows.reduce((n, row) => n + row.costUsd, 0).toFixed(4);
-  // The cost rows add up to the cost of the summary (`check.costUsd`).
+  // The cost rows hold every surface: they add up to the cost of every surface of the summary (`check.everySurfaceCostUsd`).
   out.usageCheck = {
     coverageRows: u.coverage.length, coverageTurns: u.coverage.reduce((n, row) => n + row.measured + row.partial + row.noUsage, 0),
     outcomes: u.outcomes, turnLength: u.turnLength, toolCallsPerTurn: u.toolCallsPerTurn, fast: u.fast,
