@@ -29,10 +29,13 @@ import type {
  *   is no compare period, and every `previous` is null.
  * - Work seconds: the sum of the turn lengths, each capped at 6 hours. A turn with no length
  *   counts 0. The rule is WORK_SECONDS_SQL (queries.ts): the `workSeconds` metric of `series()`.
- * - Days: the local days of the daemon, `date(started_at, 'localtime')`, as in queries.ts. The
- *   hour and the weekday of a turn are local in the same way. This module takes them from the
- *   clock of the process (one SQLite `localtime` call for each turn costs 3 ms on 7,600 turns);
- *   overview-localtime.test.ts holds the two clocks to the same answer, across a change of the clock.
+ * - Days: the local days of the daemon, by SQLite's `localtime`, as in queries.ts (`series`,
+ *   `records`). The hour and the weekday of a turn are local in the same way, and so are today
+ *   and the days of the range. ONE clock: the clock of the Node process does not agree with
+ *   SQLite for each zone (Africa/Casablanca: the Overview had 28 active days where `series()`
+ *   had 27). The read of the turns takes the local time of each turn in one `localtime` call
+ *   (LOCAL_SECONDS_SQL); overview-localtime.test.ts and overview-localtime-casablanca.test.ts
+ *   hold the Overview to the days of `series()`.
  * - A wait for the owner: from the end of a thread turn with the outcome `needs_help` to the
  *   start of the next turn of the same thread (a turn that is still open also ends the wait).
  *   A question with no next turn is not a wait yet. A wait longer than 3 days is not counted.
@@ -109,8 +112,19 @@ const WORKDAY = { start: 8, end: 18 };
 /** The filters of the route: the same ones as the other analytics routes. */
 export interface OverviewQuery { from?: string; to?: string; projectId?: string; provider?: string }
 
-/** The local day of an instant, as a count of days: the date that the clock of the daemon shows, with no zone left in it. */
-const localDay = (date: Date): number => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS;
+/**
+ * The local time of an instant, by SQLite's `localtime`: the seconds from 1970-01-01 00:00 to the
+ * date and the time that the clock of the daemon shows, with no zone left in it. ONE `localtime`
+ * call gives the local day (a count of days), the weekday and the hour: see `localParts`.
+ * It is the clock of `date(started_at, 'localtime')` in queries.ts.
+ */
+const localSecondsSql = (instant: string): string => `CAST(strftime('%s', ${instant}, 'localtime') AS INTEGER)`;
+/** The local day (a count of days: 0 is 1970-01-01), the weekday (0 is Sunday) and the hour of a local time in seconds. */
+function localParts(localSeconds: number): { day: number; weekday: number; hour: number } {
+  const day = Math.floor(localSeconds / 86_400);
+  // 1970-01-01 was a Thursday.
+  return { day, weekday: (((day + 4) % 7) + 7) % 7, hour: Math.floor((localSeconds - day * 86_400) / 3600) };
+}
 /** A count of days as 'YYYY-MM-DD'. Calendar arithmetic only: no zone is read. */
 const dayString = (n: number): string => new Date(n * DAY_MS).toISOString().slice(0, 10);
 
@@ -194,10 +208,12 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
   const compare = comparePeriod(from, to);
   const heatFrom = Number.isFinite(toMs) ? new Date(toMs - HEATMAP_DAYS * DAY_MS).toISOString() : null;
 
-  // The local days of now and of the two ends of the range. The last instant of the range is 1 ms before `to`.
-  const today = localDay(now);
-  const rangeDays = Number.isFinite(fromMs) && Number.isFinite(toMs) ? Math.max(0, localDay(new Date(toMs - 1)) - localDay(new Date(fromMs)) + 1) : null;
-  const calendarStart = today - now.getDay() - (CALENDAR_WEEKS - 1) * 7;
+  // The local days of now and of the two ends of the range, by the clock of the read below. The last instant of the range is 1 ms before `to`.
+  const localOf = db.prepare(`SELECT ${localSecondsSql('?')}`).pluck();
+  const partsOf = (instant: string) => localParts(localOf.get(instant) as number);
+  const { day: today, weekday: todayWeekday } = partsOf(nowIso);
+  const rangeDays = from !== null ? Math.max(0, partsOf(new Date(toMs - 1).toISOString()).day - partsOf(from).day + 1) : null;
+  const calendarStart = today - todayWeekday - (CALENDAR_WEEKS - 1) * 7;
   const calendar: number[] = Array(CALENDAR_WEEKS * 7).fill(0);
   const heatmap: number[][] = Array.from({ length: 7 }, () => Array(24).fill(0));
 
@@ -232,12 +248,11 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
       CASE WHEN outcome = 'needs_help' THEN ended_at END AS asked_until, tool_calls,
       surface IN ${THREAD_SURFACES_SQL} AS is_thread,
       ${TURN_SECONDS_SQL} AS seconds, ${WORK_SECONDS_SQL} AS work, ${RECORD_TURN_SECONDS_SQL} AS record,
-      ${COVERAGE_CODE_SQL} AS coverage
+      ${COVERAGE_CODE_SQL} AS coverage, ${localSecondsSql('started_at')} AS local_seconds
     FROM usage_turns`).raw().all() as
-    [string, string, string, string, number, number, string | null, number, number, number | null, number | null, number | null, number | null][];
+    [string, string, string, string, number, number, string | null, number, number, number | null, number | null, number | null, number | null, number | null][];
 
-  const clock = new Date(0);
-  for (const [terminalId, projectId, provider, startedAt, closed, outcome, askedUntil, tools, isThread, seconds, workSeconds, record, coverage] of rows) {
+  for (const [terminalId, projectId, provider, startedAt, closed, outcome, askedUntil, tools, isThread, seconds, workSeconds, record, coverage, localSeconds] of rows) {
     // The ledger writes each instant as an ISO string in UTC.
     const start = Date.parse(startedAt);
     const passes = (!query.projectId || projectId === query.projectId) && (!query.provider || provider === query.provider);
@@ -249,12 +264,9 @@ export function overview(db: Database.Database, query: OverviewQuery, now: Date 
       if (!thread) { thread = { turns: 0, first: Infinity, last: -Infinity, list: [] }; threads.set(terminalId, thread); }
       thread.list.push({ start, askedUntil, asks: Boolean(inRange) && outcome === OUTCOME.asked && askedUntil !== null });
     }
-    if (!closed || !Number.isFinite(start)) continue;
+    if (!closed || !Number.isFinite(start) || localSeconds === null) continue;
 
-    clock.setTime(start);
-    const day = localDay(clock);
-    const weekday = clock.getDay();
-    const hour = clock.getHours();
+    const { day, weekday, hour } = localParts(localSeconds);
 
     // Every surface: the streak (all time, no filter) and the calendar (with the filters).
     everyDay.add(day);

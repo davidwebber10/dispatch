@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
 import * as usageDb from '../db/usage.js';
+import { series } from './queries.js';
 import { overview } from './overview.js';
 
 /** Saturday 2026-11-28, 22:00 in New York: the next day in UTC. */
@@ -78,6 +79,21 @@ describe('overview: local days and hours', () => {
     expect(o.headline.bestStreak).toBe(days.length);
     const busiest = days.reduce((best, row) => (row.n >= best.n ? row : best));
     expect(o.records.busiestDay).toEqual({ day: busiest.day, turns: busiest.n });
+  });
+
+  // The Overview and series() read one clock (SQLite's `localtime`): the same ledger gives the same days.
+  it('the active days of a range are the days of series(), across the change of the clock', () => {
+    for (let ms = Date.parse('2026-10-20T00:00:01.234Z'); ms < Date.parse('2026-11-19T00:00:00.000Z'); ms += 3_600_000) turn(new Date(ms).toISOString(), 30);
+    for (const hour of ['03', '04', '05']) turn(`2026-11-01T${hour}:59:59.999Z`);   // the last millisecond of an hour, on the day of the change
+    const now = new Date('2026-11-20T00:00:00.000Z');
+    const from = '2026-10-23T00:00:00.000Z';
+    const o = overview(d, { from }, now);
+    const days = new Map(series(d, { from, to: now.toISOString(), metric: 'turns', groupBy: 'none' }).map((point) => [point.day, point.value]));
+    expect(o.headline.activeDays).toBe(days.size);
+    expect(o.headline.turns).toBe([...days.values()].reduce((a, b) => a + b, 0));
+    const start = Date.parse(`${o.calendar.start}T00:00:00.000Z`);
+    const all = new Map(series(d, { to: now.toISOString(), metric: 'turns', groupBy: 'none' }).map((point) => [point.day, point.value]));
+    expect(o.calendar.values).toEqual(o.calendar.values.map((_, i) => all.get(new Date(start + i * 86_400_000).toISOString().slice(0, 10)) ?? 0));
   });
 
   it('the first week of the calendar starts on the local Sunday', () => {
