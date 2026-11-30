@@ -584,7 +584,7 @@ describe('the hybrid voice tools (4.17.0): reads with no yes, a record of each c
     open({ hub: h.hub });
     expect(await call('send_to_user', { kind: 'url', title: 'PW-1', url: 'javascript:alert(1)' })).toMatchObject({ status: 'failed' });
     expect(h.sends).toEqual([]);
-    expect(await call('send_to_user', { kind: 'url', title: 'PW-1', url: 'https://jira.example.com/browse/PW-1' })).toMatchObject({ status: 'sent', say: expect.stringMatching(/Never read the link/) });
+    expect(await call('send_to_user', { kind: 'url', title: 'PW-1', url: 'https://jira.example.com/browse/PW-1' })).toMatchObject({ status: 'sent', say: expect.stringMatching(/I sent it to your Inbox.*Never read the link/) });
     expect(h.sends).toEqual([{ kind: 'url', title: 'PW-1', url: 'https://jira.example.com/browse/PW-1' }]);
     expect(records().find((x) => x.kind === 'tool')?.text).toMatch(/^send_to_user /);
   });

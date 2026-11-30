@@ -1,13 +1,13 @@
 /**
  * Voice tools (4.17.0): the tools of the hybrid voice. The voice looks things up by itself, read
- * only, with no spoken yes, and sends visuals to the owner's screen. Work and changes still go to
+ * only, with no spoken yes, and sends visuals to the owner's Inbox. Work and changes still go to
  * Chat with a brief and a spoken yes (start_work, gate.ts).
  *
  *   The starting set   named tools for the sources the owner uses most (Jira, Gmail, Calendar,
  *                      meetings, local files). Each maps to one MCP tool, with fixed inputs.
  *   find_tool          a word search in the catalog of all MCP tools (catalog.ts).
  *   call_tool          call a tool that find_tool gave, by its full name. Read tools only.
- *   send_to_user       a link, a picture, notes or a card to the owner's screen and the Inbox.
+ *   send_to_user       a link, a picture, a table or a card to the owner's Inbox (a pop-up during Talk).
  *
  * The realtime session gets these ~20 definitions, never the ~370 MCP schemas.
  */
@@ -110,7 +110,7 @@ export const HUB_TOOLS: VoiceTool[] = [
   },
   {
     type: 'function', name: TOOL_SEND,
-    description: 'Put something on the owner\'s screen (and in the Inbox) instead of saying it: a link, a picture, a short table or list, or a card. Use it for every URL, id, number list or table. Then say only "I sent it to your screen."',
+    description: 'Send something to the owner\'s Inbox instead of saying it: a link, a picture, a short table or list, or a card. Use it for every URL, id, number list or table. Then say one short line, such as "I sent it to your Inbox."',
     parameters: obj({
       kind: { type: 'string', enum: ['url', 'image', 'markdown', 'card'], description: 'url: a link. image: a picture by its http address. markdown: a short table or list. card: a title, a short body, label and value pairs, and an optional link.' },
       title: s('A short title.'),

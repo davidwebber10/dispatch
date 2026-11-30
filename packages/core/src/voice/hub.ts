@@ -1,7 +1,7 @@
 /**
  * Voice tools (4.17.0): the daemon side of the voice's own tools, for one session. The session
  * (session.ts) asks; the hub runs: the MCP tools through the warm runner (runner.ts), the catalog
- * search (catalog.ts), the local files (local-files.ts), and the sends to the owner's screen.
+ * search (catalog.ts), the local files (local-files.ts), and the sends to the owner's Inbox.
  *
  * The read-only rule is checked HERE, before any MCP call, by the full tool name and its hints
  * (tool-policy.ts). The runner runs whatever it is asked, so nothing reaches it unchecked.
@@ -31,7 +31,7 @@ export interface VoiceToolHub {
   find(query: string): Record<string, unknown>[] | null;
   listFiles(path: string): Record<string, unknown>;
   readFile(path: string): Promise<Record<string, unknown>>;
-  /** Put an item on the owner's screen and in the Inbox. */
+  /** Put an item in the owner's Inbox (the Talk view shows a pop-up). */
   send(item: VoiceSend): { ok: true; id: string } | { ok: false; error: string };
   stop(): void;
 }

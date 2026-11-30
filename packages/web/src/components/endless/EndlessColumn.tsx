@@ -29,6 +29,7 @@ import { chatActiveModel, chatModelOptions, modelChange, slashHarnessOf } from '
 import { useDictation } from '../../hooks/useDictation';
 import { useVoiceSession } from '../../hooks/useVoiceSession';
 import { VoiceBar, VoiceNotice, VoiceProblemModal } from './VoiceBar';
+import { VoiceSendNotice } from './VoiceSends';
 import { useSettings } from '../../stores/settings';
 import type { EndlessImage, EndlessFile } from '../../api/types';
 import { hostCopy } from '../../lib/hostCopy';
@@ -430,6 +431,8 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
         <VoiceNotice voice={voice} />
         {/* Talk always shows. When voice cannot work, a tap opens this modal: what is wrong and how to fix it. */}
         <VoiceProblemModal voice={voice} />
+        {/* What the voice sent to the Inbox (4.17.0, option C): a short pop-up above the bar while Talk is live. */}
+        <VoiceSendNotice live={voice.live} mobile={mobile} />
         {/* Voice mode: the bar is here in place of the composer. It keeps a Stop for a running turn. */}
         {voice.live ? <VoiceBar voice={voice} mobile={mobile} turnBusy={busy} onStopTurn={stop} /> : (
         <PillComposer

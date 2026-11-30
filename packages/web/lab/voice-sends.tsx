@@ -1,6 +1,7 @@
 /**
  * Design page for the voice-send options (4.17.0, 2026-11-30). Dev server only:
- *   pnpm --filter web exec vite --port 5199  ->  /lab/voice-sends.html?opt=A|B|C|inbox&view=rows|cards
+ *   npx vite --port 5199  ->  /lab/voice-sends.html?kind=url|image|markdown|card   (the pop-up during Talk)
+ *                            /lab/voice-sends.html?opt=inbox&view=rows|cards&open=v4   (the Inbox after it)
  * It renders the real VoiceBar, the real option components (VoiceSends.tsx) and the real Inbox plugin
  * view with sample data. No daemon is needed: the Inbox's storage is a stand-in.
  */
@@ -13,7 +14,7 @@ import '@fontsource/jetbrains-mono/latin-400.css';
 import '../src/theme.css';
 import '../src/tailwind.css';
 import { VoiceBar } from '../src/components/endless/VoiceBar';
-import { VoiceSendTray, VoiceSendStack, VoiceSendToast, type VoiceSendItem } from '../src/components/endless/VoiceSends';
+import { VoiceSendToast, type VoiceSendItem } from '../src/components/endless/VoiceSends';
 import type { VoiceSession } from '../src/hooks/useVoiceSession';
 import { createPluginSdk } from '../src/plugins/facade';
 import { useProjects } from '../src/stores/projects';
@@ -48,9 +49,10 @@ function Msg({ who, text }: { who: 'you' | 'chat' | 'voice'; text: string }) {
   );
 }
 
+const KIND_ITEM: Record<string, VoiceSendItem> = { url: ITEMS[0], markdown: ITEMS[1], image: ITEMS[2], card: ITEMS[3] };
+
 function Talk() {
-  const [items, setItems] = useState(ITEMS);
-  const [trayOpen, setTrayOpen] = useState(true);
+  const [shown, setShown] = useState<VoiceSendItem | null>(KIND_ITEM[q.get('kind') ?? 'url'] ?? ITEMS[0]);
   return (
     <div style={{ height: '100dvh', display: 'flex', background: 'var(--color-base)' }}>
       {!mobile && (
@@ -64,18 +66,15 @@ function Talk() {
         <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
           <div style={{ maxWidth: 760, margin: '0 auto', padding: mobile ? '16px 16px' : '24px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
             <Msg who="you" text="What's the status of the Canadian tax rounding ticket?" />
-            <Msg who="voice" text="It's in progress with Josh, updated two hours ago. I sent the ticket to your screen." />
+            <Msg who="voice" text="It's in progress with Josh, updated two hours ago. I sent the ticket to your Inbox." />
             <Msg who="you" text="And what meetings do I have with the platform team this week?" />
-            <Msg who="voice" text="Three: the sprint review Monday, the checkout sync Tuesday and the release go/no-go Thursday. The table is on your screen." />
+            <Msg who="voice" text="Three: the sprint review Monday, the checkout sync Tuesday and the release go/no-go Thursday. I sent the table to your Inbox." />
             <Msg who="you" text="Show me the PDP from the last deploy, and did Jeff send the freight numbers?" />
-            <Msg who="voice" text="Yes, Jeff's email came in this morning: freight is up six percent. I sent you his email and the screenshot." />
+            <Msg who="voice" text="Yes, Jeff's email came in this morning: freight is up six percent. I sent his email to your Inbox." />
           </div>
         </div>
         <div style={{ flex: 'none', maxWidth: 760, width: '100%', boxSizing: 'border-box', margin: '0 auto', padding: mobile ? '8px 12px 16px' : '8px 24px 20px', display: 'flex', flexDirection: 'column', gap: 8, position: 'relative' }}>
-          {opt === 'A' && trayOpen && <VoiceSendTray items={items} mobile={mobile} onClose={() => setTrayOpen(false)} now={NOW} />}
-          {opt === 'B' && <VoiceSendStack items={items} mobile={mobile} now={NOW} onDismiss={(id) => setItems(items.filter((x) => x.id !== id))} />}
-          {opt === 'B2' && <VoiceSendStackOpen items={items} />}
-          {opt === 'C' && <VoiceSendToast item={items[items.length - 1]} holdMs={0} onOpenInbox={() => {}} mobile={mobile} />}
+          <VoiceSendToast item={shown} holdMs={0} onOpen={() => {}} onDismiss={() => setShown(null)} mobile={mobile} />
           <VoiceBar voice={fakeVoice} mobile={mobile} />
         </div>
       </main>
@@ -83,17 +82,13 @@ function Talk() {
   );
 }
 
-/** Option B with the stack opened (the second screenshot of B). */
-function VoiceSendStackOpen({ items }: { items: VoiceSendItem[] }) {
-  return <div ref={(el) => { (el?.querySelector('[aria-expanded]') as HTMLButtonElement | null)?.click(); }}><VoiceSendStack items={items} mobile={mobile} now={NOW} /></div>;
-}
 
 /** The real Inbox view, with voice items and two thread items, from a stand-in store. */
 function inboxView() {
   useProjects.setState({ sessions: [{ id: 's1', name: 'POLYWOOD web' }] as never });
   const iso = (ms: number) => new Date(ms).toISOString();
   const voice = (it: VoiceSendItem) => ({
-    id: it.id, source: 'voice', sessionId: 's1', sessionName: 'POLYWOOD web', terminalId: null, terminalLabel: 'Talk',
+    id: it.id, source: 'voice', sessionId: 's1', sessionName: 'POLYWOOD web', terminalId: null, terminalLabel: null,
     title: it.title, note: it.kind === 'url' ? it.body ?? null : null, files: [], createdAt: iso(it.at), seenAt: it.id === 'v4' ? null : 'seen',
     ...(it.kind === 'url' ? { kind: 'link', url: it.url, text: it.url } : it.kind === 'image' ? { kind: 'images', url: it.url } : it.kind === 'markdown' ? { kind: 'doc', text: it.body } : { kind: 'card', text: it.body, url: it.url, fields: it.fields }),
   });
@@ -103,6 +98,7 @@ function inboxView() {
     { id: 't2', sessionId: 's1', sessionName: 'POLYWOOD web', terminalId: 't2', terminalLabel: 'PDP perf', title: 'Lighthouse report', kind: 'link', url: 'https://debugbear.com/r/abc', text: 'https://debugbear.com/r/abc', note: null, files: [], createdAt: iso(NOW - 70 * 60_000), seenAt: 'seen' },
   ];
   const reg: Record<string, any[]> = { views: [], inspectorTabs: [], projectMenu: [], slots: [] };
+  const handlers: Record<string, (e: unknown) => void> = {};
   const sdk = createPluginSdk('previews');
   const store = { value: { view: q.get('view') === 'cards' ? 'cards' : 'rows' } };
   (window as any).fetch = async () => ({ ok: true, status: 200, json: async () => ({ secrets: [] }) });
@@ -110,10 +106,12 @@ function inboxView() {
     ...sdk,
     settings: { get: async () => store.value, set: async (v: any) => { store.value = v; } },
     docs: { ...sdk.docs, entries: async () => docs.map((v) => ({ key: `preview:${v.id}`, value: v })), set: async () => {}, get: async () => null, delete: async () => {} },
-    events: { on: () => () => {} },
+    events: { on: (name: string, fn: (e: unknown) => void) => { handlers[name] = fn; return () => {}; } },
     register: (c: Record<string, any[]>) => { for (const k of Object.keys(reg)) reg[k].push(...(c[k] ?? [])); },
   } as never);
   const History = reg.views[0].Component;
+  // Open in the pop-up: the Inbox opens that item.
+  if (q.get('open')) handlers['inbox:open']?.({ type: 'inbox:open', id: q.get('open') });
   return () => (
     <div style={{ minHeight: '100dvh', background: 'var(--color-base)', display: 'flex', justifyContent: 'center' }}>
       <div style={{ width: '100%', maxWidth: 760, padding: mobile ? '12px 12px' : '24px 24px', boxSizing: 'border-box' }}>

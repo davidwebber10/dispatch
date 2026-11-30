@@ -247,6 +247,9 @@ export default function activate(d) {
         await settings.set({ ...(saved && typeof saved === 'object' ? saved : {}), view: get().view });
       } catch { /* the view still changes for this visit */ }
     },
+    // The item that the app asked to open (`inbox:open`, 4.17.0: Open in the voice pop-up). The list
+    // opens it when it has it, then clears it.
+    focus: null,
     openSheet: (sessionId) => set({ sheet: sessionId }),
     closeSheet: () => set({ sheet: null }),
   }));
@@ -260,6 +263,7 @@ export default function activate(d) {
   });
   // A thread used a secret, or the owner sent or deleted one (on another device): the list again. No value in the event.
   events.on('inbox:secrets', () => { void usePv.getState().loadSecrets(); });
+  events.on('inbox:open', (e) => { if (e && typeof e.id === 'string' && e.id) usePv.setState({ focus: e.id }); });
   events.on('plugin:settings', (e) => { if (e.id === ID) void usePv.getState().loadView(); });
   void usePv.getState().load();
   void usePv.getState().loadView();
@@ -814,6 +818,16 @@ export default function activate(d) {
     const projects = useProjects();
     const [openId, setOpenId] = useState(null);
     const toggle = (p) => { setOpenId((cur) => (cur === p.id ? null : p.id)); seen(p); };
+    // An item that the app asked to open: open it once this list has it (it can come after the ask).
+    const focus = usePv((s) => s.focus);
+    useEffect(() => {
+      if (!focus) return;
+      const p = items.find((x) => x.id === focus);
+      if (!p) return;
+      setOpenId(p.id);
+      seen(p);
+      usePv.setState({ focus: null });
+    }, [focus, items]);
     const metaOf = (p) => {
       const project = projects.find((x) => x.id === p.sessionId);
       const name = project ? project.name : p.sessionName;

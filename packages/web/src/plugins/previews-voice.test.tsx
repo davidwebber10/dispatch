@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within, act, waitFor } from '@testing-library/react';
 import { createPluginSdk } from './facade';
 import { useProjects } from '../stores/projects';
 import activate, { inferKind } from '../../../plugins/previews/web.js';
@@ -19,15 +19,16 @@ function setup() {
   useProjects.setState({ sessions: [{ id: 's1', name: 'Alpha' }] as never });
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ secrets: [] }) })));
   const reg: Record<string, any[]> = { views: [], inspectorTabs: [], projectMenu: [], slots: [] };
+  const handlers: Record<string, (e: unknown) => void> = {};
   const sdk = createPluginSdk('previews');
   activate({
     ...sdk,
     settings: { get: async (f: unknown) => f ?? null, set: async () => {} },
     docs: { ...sdk.docs, entries: vi.fn(async () => DOCS.map((v) => ({ key: `preview:${v.id}`, value: v }))), set: vi.fn(async () => {}) },
-    events: { on: () => () => {} },
+    events: { on: (name: string, fn: (e: unknown) => void) => { handlers[name] = fn; return () => {}; } },
     register: (c: Record<string, any[]>) => { for (const k of Object.keys(reg)) reg[k].push(...(c[k] ?? [])); },
   } as never);
-  return { History: reg.views[0].Component };
+  return { History: reg.views[0].Component, handlers };
 }
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const item = (title: string) => screen.getByText(title).closest('[data-testid="preview-item"]') as HTMLElement;
@@ -63,5 +64,24 @@ describe('Inbox: items that the voice sent', () => {
     expect(card).toHaveTextContent('Freight is up 6%.');
     expect(card).toHaveTextContent('FromJeff Hill');
     expect(within(card).getByRole('link')).toHaveAttribute('href', 'https://mail.example.com/m/1');
+  });
+});
+
+describe('Inbox: Open in the voice pop-up goes to the item (inbox:open)', () => {
+  it('opens the named item, and marks it seen', async () => {
+    const { History, handlers } = setup();
+    render(<History />);
+    await screen.findByText('Jeff freight email');
+    expect(item('Jeff freight email')).not.toHaveAttribute('data-open');
+    act(() => { handlers['inbox:open']({ type: 'inbox:open', id: 'v1' }); });
+    await waitFor(() => expect(item('Jeff freight email')).toHaveAttribute('data-open', 'true'));
+    expect(item('Jeff freight email')).not.toHaveAttribute('data-unseen');
+  });
+
+  it('opens an item that the list did not have yet, when it comes', async () => {
+    const { History, handlers } = setup();
+    act(() => { handlers['inbox:open']({ type: 'inbox:open', id: 'v2' }); });
+    render(<History />);
+    await waitFor(() => expect(item('PDP shot')).toHaveAttribute('data-open', 'true'));
   });
 });
