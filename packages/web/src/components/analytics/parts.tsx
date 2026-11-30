@@ -55,12 +55,39 @@ export function fmtDay(iso: string): string {
   return iso.length >= 10 ? iso.slice(5) : iso;
 }
 
-export function localDayString(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+/*
+ * THE CLOCK OF THE DAYS (4.17.0, the date bug of 4.16.1). The daemon puts each turn on a day of ITS
+ * clock (SQLite `localtime`). A browser in another zone (a phone while travelling) must use that
+ * clock too, or the range, today, the calendar and the day of the Threads view move by one day.
+ * The daemon gives its zone in GET /api/analytics/tracking (`timeZone`). The helpers that turn an
+ * instant into a day, or a day into an instant, take that zone; without it (a daemon before 4.17.0)
+ * they use the browser's clock, as before. A day string itself ('YYYY-MM-DD') belongs to no clock:
+ * `dayRange` and `fmtDayShort` only count and name days.
+ */
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const DAY_MS = 86_400_000;
+
+/** The wall clock of `zone` at an instant, as the UTC ms of the same date and time. */
+function wallMs(ms: number, zone: string): number {
+  const parts: Record<string, string> = {};
+  for (const p of new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(ms))) parts[p.type] = p.value;
+  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour) % 24, Number(parts.minute), Number(parts.second));
 }
 
-export function startOfLocalDay(daysAgo: number): Date {
+/** The day ('YYYY-MM-DD') of an instant: on the clock of `zone`, or of this browser without one. */
+export function localDayString(d: Date, zone?: string): string {
+  if (zone) {
+    const w = new Date(wallMs(d.getTime(), zone));
+    return `${w.getUTCFullYear()}-${pad2(w.getUTCMonth() + 1)}-${pad2(w.getUTCDate())}`;
+  }
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** The start of today, or of the day `daysAgo` days before it: on the clock of `zone`, or of this browser. */
+export function startOfLocalDay(daysAgo: number, zone?: string): Date {
+  if (zone) return localDayStart(localDayString(new Date(), zone), -daysAgo, zone);
   const d = new Date();
   d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() - daysAgo);
@@ -68,29 +95,39 @@ export function startOfLocalDay(daysAgo: number): Date {
 }
 
 /**
- * The local midnight at the start of a local day ('YYYY-MM-DD'), or of the day `add` days after
- * it. As `startOfLocalDay`, it is an instant of the clock of this browser: a range of one day is
- * from `localDayStart(day)` to `localDayStart(day, 1)`, also on a day of 23 or of 25 hours.
+ * The midnight at the start of a day ('YYYY-MM-DD'), or of the day `add` days after it, as an
+ * instant: on the clock of `zone`, or of this browser without one. A range of one day is from
+ * `localDayStart(day)` to `localDayStart(day, 1)`, also on a day of 23 or of 25 hours.
  */
-export function localDayStart(day: string, add = 0): Date {
+export function localDayStart(day: string, add = 0, zone?: string): Date {
   const [y, m, d] = day.split('-').map(Number);
-  return new Date(y, m - 1, d + add);
+  if (!zone) return new Date(y, m - 1, d + add);
+  // The UTC ms of that midnight on the wall clock, less the offset of the zone. The offset is read
+  // two times: the second read is at the instant itself, so a change of the clock that day is right.
+  const wall = Date.UTC(y, m - 1, d + add);
+  const first = wall - (wallMs(wall, zone) - wall);
+  return new Date(wall - (wallMs(first, zone) - first));
 }
 
-/** A local day ('YYYY-MM-DD') for a chip or a button: "Nov 12". */
-export const fmtDayShort = (day: string): string => localDayStart(day).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** A day ('YYYY-MM-DD') for a chip or a button: "Nov 12". The same name on every clock. */
+export const fmtDayShort = (day: string): string => {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+};
 
 /**
- * Every local day from `first` through `last` ('YYYY-MM-DD', inclusive), in order. A chart
- * draws only the rows it is given, so without this a day with no turns simply vanished from
- * the axis and the days either side of it read as adjacent.
+ * Every day from `first` through `last` ('YYYY-MM-DD', inclusive), in order. A chart draws only
+ * the rows it is given, so without this a day with no turns simply vanished from the axis and the
+ * days either side of it read as adjacent. Days are counted as dates: no clock and no zone.
  */
 export function dayRange(first: string, last: string): string[] {
-  const cur = localDayStart(first);
+  const [y, m, d] = first.split('-').map(Number);
   const out: string[] = [];
-  for (let day = localDayString(cur); day <= last && out.length < 5000; day = localDayString(cur)) {
+  for (let ms = Date.UTC(y, m - 1, d); out.length < 5000; ms += DAY_MS) {
+    const c = new Date(ms);
+    const day = `${c.getUTCFullYear()}-${pad2(c.getUTCMonth() + 1)}-${pad2(c.getUTCDate())}`;
+    if (day > last) break;
     out.push(day);
-    cur.setDate(cur.getDate() + 1);
   }
   return out;
 }

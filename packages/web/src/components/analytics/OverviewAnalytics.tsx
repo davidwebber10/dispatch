@@ -249,8 +249,10 @@ function Records({ records }: { records: Payload['records'] }) {
 
 const accent: React.CSSProperties = { fontStyle: 'normal', color: 'var(--color-accent)' };
 
-export function OverviewAnalytics({ from, days, projectId, provider, filtered, goTo, onCoverage }: {
+export function OverviewAnalytics({ from, days, projectId, provider, filtered, goTo, onCoverage, zone }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
+  /** The zone of the daemon (GET /api/analytics/tracking): its days are the days of this view. Absent: the browser's clock. */
+  zone?: string;
   /** The days of the range, for the words of the compare period. null: all time. */
   days?: number | null;
   /** The move to another view (the shell does it). Absent: the insights have no link. */
@@ -298,8 +300,9 @@ export function OverviewAnalytics({ from, days, projectId, provider, filtered, g
   const calendarCells = useMemo((): CalendarCell[] => {
     if (!data) return [];
     const { start, values } = data.calendar;
-    return dayRange(start, localDayString(new Date())).slice(0, values.length).map((day, i) => ({ day, value: values[i] }));
-  }, [data]);
+    // Today of the daemon: its calendar ends there, also when the browser is in another zone.
+    return dayRange(start, localDayString(new Date(), zone)).slice(0, values.length).map((day, i) => ({ day, value: values[i] }));
+  }, [data, zone]);
 
   if (error && !data) {
     return <div style={{ padding: '12px 0', color: 'var(--color-status-red)' }}>Analytics unavailable: {error}</div>;

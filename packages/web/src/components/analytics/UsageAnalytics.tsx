@@ -111,7 +111,7 @@ const NO_PROJECT = 'No project (Chat, voice, plugins)';
  * range start (`from`, an ISO instant at local midnight), or from the first day
  * with data when the range is all time, through today.
  */
-export function pivot(points: AnalyticsPoint[], keyOf: (p: AnalyticsPoint) => string, from?: string, today: string = localDayString(new Date())): { rows: Record<string, string | number>[]; keys: string[] } {
+export function pivot(points: AnalyticsPoint[], keyOf: (p: AnalyticsPoint) => string, from?: string, today?: string, zone?: string): { rows: Record<string, string | number>[]; keys: string[] } {
   const byDay = new Map<string, Record<string, string | number>>();
   const keys = new Set<string>();
   for (const p of points) {
@@ -123,9 +123,11 @@ export function pivot(points: AnalyticsPoint[], keyOf: (p: AnalyticsPoint) => st
   }
   const sortedKeys = [...keys].sort();
   const dataDays = [...byDay.keys()].sort();
-  const first = from ? localDayString(new Date(from)) : dataDays[0];
+  // The days of the daemon (`zone`, from GET /api/analytics/tracking), as the points of the series are.
+  const end = today ?? localDayString(new Date(), zone);
+  const first = from ? localDayString(new Date(from), zone) : dataDays[0];
   if (!first || !sortedKeys.length) return { rows: [], keys: sortedKeys };
-  const last = dataDays.length && dataDays[dataDays.length - 1] > today ? dataDays[dataDays.length - 1] : today;
+  const last = dataDays.length && dataDays[dataDays.length - 1] > end ? dataDays[dataDays.length - 1] : end;
   const rows = dayRange(first, last).map((day) => {
     const row: Record<string, string | number> = { day };
     for (const k of sortedKeys) row[k] = 0;
@@ -239,8 +241,10 @@ function DayLinks({ days, onPick }: { days: string[]; onPick: (day: string) => v
 
 /* -------------------------------------------------------------- the view */
 
-export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo, handoff }: {
+export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo, handoff, zone }: {
   from?: string; projectId: string; provider: string; filtered: boolean;
+  /** The zone of the daemon (GET /api/analytics/tracking): its days are the days of this view. Absent: the browser's clock. */
+  zone?: string;
   /** The days of the range, for the words of the compare period. null: all time. */
   days?: number | null;
   /** The move to another view (the shell does it). Absent: the rows and the days of the chart are not links. */
@@ -372,7 +376,7 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
     const scale = { provider: providerScale, model: modelScale, project: projectScale, surface: surfaceScale }[chart.split];
     const grey = new Set(chart.points.map((p) => normKey(p.key)).filter((k) => scale(k) === OTHER));
     const fold = grey.size > 1;
-    const { rows, keys } = pivot(chart.points, (p) => (fold && grey.has(normKey(p.key)) ? FOLDED : normKey(p.key)), chart.from);
+    const { rows, keys } = pivot(chart.points, (p) => (fold && grey.has(normKey(p.key)) ? FOLDED : normKey(p.key)), chart.from, undefined, zone);
     const labelOf = (key: string): string => key === FOLDED ? 'other'
       : chart.split === 'provider' ? harnessName(key)
         // The key of a turn with no project is empty, and `normKey` names it "unknown".
@@ -384,7 +388,7 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
     // The days that have a point, the oldest first. A day of the range with no point has a row of zeros, and it is not a link.
     const days = [...new Set(chart.points.map((p) => p.day))].sort();
     return { rows, series, days, text: METRIC_TEXT[chart.metric] };
-  }, [chart, providerScale, modelScale, projectScale, surfaceScale, projectName]);
+  }, [chart, providerScale, modelScale, projectScale, surfaceScale, projectName, zone]);
 
   /*
    * A day of the chart opens the threads of that day: a click on its bar, or its button under the

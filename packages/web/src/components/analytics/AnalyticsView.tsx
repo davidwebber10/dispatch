@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { useAnalyticsFetch } from './useAnalyticsFetch';
 import { useProjects } from '../../stores/projects';
@@ -62,8 +62,21 @@ export function AnalyticsView() {
   const [provider, setProvider] = useState('');
   const [providerOptions, setProviderOptions] = useState<AnalyticsPoint[]>([]);
 
+  // The clock of the days is the daemon's (4.17.0, the date bug of 4.16.1): its zone comes with
+  // GET /api/analytics/tracking. The views wait for it, so the first request asks for the days of
+  // the daemon. No zone (a daemon before 4.17.0, a failed request, a zone this browser does not
+  // know): the browser's clock, as before.
+  const [clock, setClock] = useState<{ zone?: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    const done = (zone?: string) => { if (live) setClock({ zone: zone && knownZone(zone) ? zone : undefined }); };
+    try { api.analyticsTracking().then((t) => done(t?.timeZone), () => done()); } catch { done(); }
+    return () => { live = false; };
+  }, []);
+  const zone = clock?.zone;
+
   const days = RANGES.find((r) => r.id === rangeId)?.days ?? null;
-  const from = days == null ? undefined : startOfLocalDay(days - 1).toISOString();
+  const from = days == null ? undefined : startOfLocalDay(days - 1, zone).toISOString();
 
   // The provider list is fetched WITHOUT the provider filter, so the select always offers every
   // provider in the range — a filtered list would strand the reader on one. It follows the live
@@ -91,8 +104,8 @@ export function AnalyticsView() {
   const threadsDay = tab === 'threads' ? day : null;
   // The two local midnights of the day, by the convention of `from` above (startOfLocalDay).
   const dayRange = useMemo(
-    () => (threadsDay === null ? null : { from: localDayStart(threadsDay).toISOString(), to: localDayStart(threadsDay, 1).toISOString() }),
-    [threadsDay],
+    () => (threadsDay === null ? null : { from: localDayStart(threadsDay, 0, zone).toISOString(), to: localDayStart(threadsDay, 1, zone).toISOString() }),
+    [threadsDay, zone],
   );
 
   // The link that opened the view on screen. A choice in the view switch is not a link: the view then opens as it does by default.
@@ -152,10 +165,12 @@ export function AnalyticsView() {
             options: providerDomain.map((p) => ({ value: p, label: harnessName(p) })) },
         ]} />
 
-      {tab === 'overview'
-        ? <OverviewAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} onCoverage={setCoverage} />
+      {clock === null
+        ? <div style={{ ...muted, padding: '12px 0' }}>Loading analytics…</div>
+        : tab === 'overview'
+        ? <OverviewAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} onCoverage={setCoverage} zone={zone} />
         : tab === 'usage'
-          ? <UsageAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} handoff={handoff} />
+          ? <UsageAnalytics from={from} days={days} projectId={projectId} provider={provider} filtered={filtered} goTo={goTo} handoff={handoff} zone={zone} />
           : tab === 'threads'
             ? (
               <ThreadsAnalytics
@@ -268,4 +283,9 @@ function ViewSwitch({ value, onChange, fullWidth }: {
       })}
     </div>
   );
+}
+
+/** True for an IANA zone that this browser knows. */
+function knownZone(zone: string): boolean {
+  try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return true; } catch { return false; }
 }

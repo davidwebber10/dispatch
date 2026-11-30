@@ -522,6 +522,8 @@ export interface AnalyticsRecords {
 /** When analytics recording began. Live recording only — the history importer is gone. */
 export interface AnalyticsTracking {
   trackingStartedAt: string;
+  /** The IANA zone of the daemon (4.17.0): the zone of the days of every Analytics payload. Absent: an older daemon. */
+  timeZone?: string;
   /**
    * The one-time correction of turns that counted a resumed Claude thread more than one time.
    * `none`: nothing to correct. Absent from a daemon older than the correction.

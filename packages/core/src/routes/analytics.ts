@@ -176,8 +176,15 @@ export function createAnalyticsRouter(db: Database.Database): Router {
   // `repair` is the notice of the one-time correction of older numbers
   // (analytics/repair-resume.ts): none, done with its figures, or failed.
   router.get('/tracking', readAnalytics, (_req, res) => {
-    res.json({ trackingStartedAt: trackingStartedAt(db), repair: resumeRepairStatus(db) });
+    // `timeZone` (4.17.0): the zone of this process, the clock of SQLite's `localtime` that puts every
+    // turn on a day. The web uses it for its days, so a browser in another zone shows the same days.
+    res.json({ trackingStartedAt: trackingStartedAt(db), repair: resumeRepairStatus(db), timeZone: daemonTimeZone() });
   });
 
   return router;
+}
+
+/** The IANA zone of this process (TZ, else the system zone): the zone of SQLite's `localtime` here. */
+export function daemonTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
