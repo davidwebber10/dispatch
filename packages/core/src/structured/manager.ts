@@ -376,6 +376,11 @@ export interface IStructuredManager extends EventEmitter {
   answerPermission(terminalId: string, requestId: string, decision: PermissionDecision): boolean;
   setEscalate(terminalId: string, escalate: boolean): boolean;
   interrupt(terminalId: string): boolean;
+  /**
+   * One stream-json control request of the daemon's own (`mcp_status`, `mcp_call`), answered with the
+   * CLI's `control_response`. Claude Code only; other managers have none. Voice tools (4.17.0) use it.
+   */
+  controlRequest?(terminalId: string, request: Record<string, unknown>, what: string, timeoutMs?: number): Promise<any>;
   compact(terminalId: string): void;
   noteDeclaredStatus(terminalId: string, decl: StatusDeclaration): void;
   getPending(terminalId: string): PendingPermission | null;
@@ -1457,14 +1462,18 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     this.fire('event', terminalId, ev);
   }
 
+  controlRequest(terminalId: string, request: Record<string, unknown>, what: string, timeoutMs?: number): Promise<any> {
+    return this.control(terminalId, request, what, timeoutMs);
+  }
+
   /** One of our own control requests, answered through `controls` (see the control_response branch in spawn()). */
-  private control(terminalId: string, request: Record<string, unknown>, what: string): Promise<any> {
+  private control(terminalId: string, request: Record<string, unknown>, what: string, timeoutMs = CONTROL_TIMEOUT_MS): Promise<any> {
     const s = this.sessions.get(terminalId);
     if (!s || s.exitCode !== undefined || !s.child.stdin.writable) return Promise.reject(new Error('This thread is not running'));
     const requestId = `ctl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     s.controls ??= new Map();
     const answer = new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => { s.controls?.delete(requestId); reject(new Error(`The CLI did not answer the ${what} in time. It may still take it: check the model and effort shown.`)); }, CONTROL_TIMEOUT_MS);
+      const timer = setTimeout(() => { s.controls?.delete(requestId); reject(new Error(`The CLI did not answer the ${what} in time. It may still take it: check the model and effort shown.`)); }, timeoutMs);
       s.controls!.set(requestId, { resolve, reject, timer });
     });
     this.write(terminalId, { type: 'control_request', request_id: requestId, request });

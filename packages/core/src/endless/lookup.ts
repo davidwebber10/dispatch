@@ -50,6 +50,18 @@ const VERB_OR_THING = new Set(('order message answer request schedule commit lab
 const tokens = (name: string): string[] => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
 /**
+ * Does the name of a tool (without `mcp__server__`) say that it changes something? A write verb
+ * anywhere, or a first verb that is a verb-or-thing word (`transition_issue`, `message_thread`).
+ * The voice tools use it to check a tool that calls itself read-only (voice/tool-policy.ts).
+ */
+export function hasWriteWord(tool: string): boolean {
+  const t = tokens(String(tool ?? ''));
+  if (t.some((w) => WRITE_VERBS.has(w))) return true;
+  const first = t.find((w) => READ_VERBS.has(w) || VERB_OR_THING.has(w));
+  return first !== undefined && VERB_OR_THING.has(first);
+}
+
+/**
  * May a lookup call this tool? Only an MCP tool whose name says that it reads. The check is by
  * name, so it refuses on doubt: the first verb of the name must be a read verb, and no word of
  * the name may be a write verb.
