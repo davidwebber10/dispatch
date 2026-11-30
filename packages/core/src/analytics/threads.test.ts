@@ -1,7 +1,7 @@
 // Day buckets are local time: fix the zone before anything reads the clock.
 process.env.TZ = 'UTC';
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
 import * as usageDb from '../db/usage.js';
@@ -10,7 +10,7 @@ import * as terminalsDb from '../db/terminals.js';
 import { recordMeasurement, type Coverage, type Measurement } from '../db/telemetry.js';
 import { recordSurfaceTurn } from './surfaces.js';
 import { notionalValueUsd } from './pricing.js';
-import { summary } from './queries.js';
+import { blendedCostByThread, summary, top } from './queries.js';
 import { overview } from './overview.js';
 import { thread as threadDetail, threads } from './threads.js';
 import type { ThreadsAnalytics, ThreadsSort } from './threads-types.js';
@@ -552,6 +552,73 @@ describe('thread: the turns of one thread', () => {
     expect(cut.marksTruncated).toBe(true);
     expect(cut.marks[0].startedAt).toBe(at(5, '00:00'));
     expect(cut.marks[599].startedAt).toBe(plus(at(5, '00:00'), 599 * 60));
+  });
+
+  /*
+   * Review C3. The detail read the cost of each thread of the range and a full summary; it now
+   * reads the facts of its own thread, one total for the range, and its own turns. This test holds
+   * the answers: the row of the list, the share against the cost of the range (every surface),
+   * the models of top(), and the coverage of the summary of the thread. (It passed before the change also.)
+   */
+  it('the detail of a thread gives the answers of the list, of the cost of the range and of the summary of the thread', () => {
+    thread('t1', 'One');
+    thread('t3', 'Three', 'proj2');
+    turn({ terminalId: 't1', at: at(5), seconds: 120, tools: ['Read', 'Bash'], input: 1_000_000 });
+    turn({ terminalId: 't1', at: at(5, '11:00'), costUsd: 3, coverage: 'partial' });
+    ask('t1', at(4), 100);
+    turn({ terminalId: 't1', at: at(40), costUsd: 7 });                                  // before the range
+    turn({ terminalId: 't2', at: at(3), costUsd: 1, coverage: 'missing' });
+    turn({ terminalId: 't2', at: at(3, '11:00'), model: MYSTERY, input: 5000 });           // no price
+    turn({ terminalId: 't3', at: at(2), projectId: 'proj2', provider: 'codex', input: 250_000, coverage: 'unsupported' });
+    turn({ terminalId: 't3', at: at(2, '11:00'), projectId: 'proj1', provider: 'codex', costUsd: 0.5 });
+    turn({ terminalId: 'noPrice', at: at(3), model: MYSTERY, input: 5000 });
+    turn({ terminalId: 'sched', at: at(3), surface: 'scheduled', costUsd: 0.25 });
+    chat(at(3), { reportedCostUsd: 10 });
+    recordSurfaceTurn(d, { surface: 'voice', terminalId: 'voice', provider: 'openai', model: 'gpt-realtime-2.1', endedAt: at(3), durationMs: 60_000, tokens: zero, reportedCostUsd: 2 });
+    const FILTERS: ListExtra[] = [{}, { from: undefined }, { projectId: 'proj1' }, { projectId: 'proj2' }, { provider: 'codex' }, { from: at(4, '00:00'), to: at(2, '10:30') }];
+    for (const filters of FILTERS) {
+      const range = { from: FROM, ...filters };
+      const list = threads(d, { ...range, limit: 200 }, NOW);
+      const rangeUsd = blendedCostByThread(d, { ...range, to: range.to ?? NOW.toISOString() }).costUsd;
+      for (const id of ['t1', 't2', 't3', 'noPrice', 'sched']) {
+        const label = `${id} ${JSON.stringify(filters)}`;
+        const one = threadDetail(d, id, range, NOW)!;
+        const inList = row(list, id);
+        if (inList) expect(one.thread, label).toEqual(inList);
+        else expect(one.thread, label).toMatchObject({ terminalId: id, turns: 0, costUsd: 0, costEstimatedUsd: 0 });
+        if (rangeUsd > 0 && one.thread.costUsd !== null) expect(one.rangeShare, label).toBeCloseTo(one.thread.costUsd / rangeUsd, 12);
+        else expect(one.rangeShare, label).toBeNull();
+        const own = { ...range, to: range.to ?? NOW.toISOString(), terminalId: id };
+        expect(one.coverage, label).toEqual(summary(d, own).coverage);
+        expect(one.models, label).toEqual(top(d, { ...own, dimension: 'model', limit: -1 }).map((model) => model.key).filter(Boolean));
+        expect(one.marks.length, label).toBe(one.thread.turns);
+      }
+    }
+    // Some of the figures, as numbers: the test above compares two answers of the daemon.
+    const t1 = detail('t1')!;
+    expect(t1.thread).toMatchObject({ turns: 4, toolCalls: 2, asked: 1, waits: 1 });
+    expect(t1.thread.costUsd).toBeCloseTo(price(1_000_000) + 3, 9);
+    expect(t1.coverage).toEqual({ reported: 3, partial: 1, missing: 0, unsupported: 0 });
+    expect(detail('noPrice')!.thread.costUsd).toBeNull();
+    expect(detail('noPrice')!.rangeShare).toBeNull();
+    expect(detail('t2')!.coverage).toEqual({ reported: 1, partial: 0, missing: 1, unsupported: 0 });
+    expect(detail('t3', { projectId: 'proj2' })!.coverage).toEqual({ reported: 1, partial: 0, missing: 0, unsupported: 0 });
+  });
+
+  it('reads the facts of the range ONE time, and makes no summary: the coverage comes from the turns of the thread', () => {
+    turn({ terminalId: 't1', at: at(5), input: 1_000_000 });
+    turn({ terminalId: 't2', at: at(3), costUsd: 1 });
+    const prepare = d.prepare.bind(d);
+    const statements: string[] = [];
+    const spy = vi.spyOn(d, 'prepare').mockImplementation(((sql: string) => { statements.push(sql); return prepare(sql); }) as typeof d.prepare);
+    try { detail('t1'); } finally { spy.mockRestore(); }
+    // One read of the facts: the cost of the range, which also gives the cost of this thread. (The summary of the thread was a second one.)
+    expect(statements.filter((sql) => /CROSS JOIN usage_facts/.test(sql))).toHaveLength(1);
+    // No statement of summary(): the count of the turns by coverage, and the count of the threads.
+    expect(statements.some((sql) => /GROUP BY \+surface, 2/.test(sql))).toBe(false);
+    expect(statements.some((sql) => /COUNT\(DISTINCT CASE WHEN surface/.test(sql))).toBe(false);
+    // The turns are read one time, for this thread only.
+    expect(statements.filter((sql) => /FROM usage_turns WHERE \+surface IN/.test(sql) && /terminal_id = \?/.test(sql))).toHaveLength(1);
   });
 
   it('a thread with no turn in the range has an empty row, not an error', () => {

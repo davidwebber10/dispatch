@@ -422,6 +422,11 @@ export function blendedTotals(measured: Measured, keys: Iterable<string>, picked
  * `estimatedByThread` is the part of `byThread` that is a list-price estimate, and
  * `unpricedThreads` names the threads that hold tokens with no reported dollars and no list
  * price (the Threads view, analytics/threads.ts, reads the two).
+ *
+ * It is also the cheapest read of the ONE total of a range (`costUsd`): on the generated ledger
+ * of scripts/bench-analytics-summary.mjs, the read that SQLite adds up by surface takes 8.5 ms
+ * for 30 days and 24.6 ms for all time, and this read takes 6.5 ms and 23.9 ms. The time is the
+ * read of the facts of the range, which the total needs in each form.
  */
 export function blendedCostByThread(db: Database.Database, r: Pick<Range, 'from' | 'to' | 'projectId' | 'provider'>): {
   costUsd: number; costEstimatedUsd: number; byThread: Map<string, number>; estimatedByThread: Map<string, number>; unpricedThreads: Set<string>;

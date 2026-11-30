@@ -1,6 +1,8 @@
 import type Database from 'better-sqlite3';
 import { THREAD_SURFACES_SQL } from '../db/usage.js';
-import { TURN_END, TURN_END_CODE_SQL, TURN_ENDS, TURN_SECONDS_SQL, WORK_SECONDS_SQL, blendedCostByThread, rangeInstant, summary, top } from './queries.js';
+import {
+  COVERAGE_CODE_SQL, COVERAGE_KINDS, TURN_END, TURN_END_CODE_SQL, TURN_ENDS, TURN_SECONDS_SQL, WORK_SECONDS_SQL, blendedCostByThread, rangeInstant, top,
+} from './queries.js';
 import { comparePeriod, waitsOfThread, type WaitTurn } from './overview.js';
 import type { ThreadAnalytics, ThreadMark, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics, ThreadsSort } from './threads-types.js';
 
@@ -57,7 +59,10 @@ import type { ThreadAnalytics, ThreadMark, ThreadMarkOutcome, ThreadRow, Threads
  * SPEED. The two payloads run on each refresh of the view, and they are synchronous. The list
  * reads the thread turns one time into memory (each turn of each thread: a wait needs the next
  * turn, and "started" needs the first one) and the facts of the range one time (the cost). One
- * thread reads its own turns through the index on `terminal_id`. The limit is 40 ms for the list
+ * thread reads its own turns through the index on `terminal_id` (its figures, its marks and its
+ * coverage: no summary), its models, and the facts of the range ONE time: its share needs the
+ * cost of the range (every surface), and the cheapest read of that total also gives the cost of
+ * the thread (queries.ts blendedCostByThread states the times). The limit is 40 ms for the list
  * on the generated ledger of scripts/bench-analytics-summary.mjs, which gives the times.
  */
 
@@ -103,7 +108,7 @@ interface Thread {
 }
 
 /** One turn of the range, as the read gives it. */
-interface RangeTurn { start: number; startedAt: string; outcome: number; seconds: number | null }
+interface RangeTurn { start: number; startedAt: string; outcome: number; seconds: number | null; /** The code of COVERAGE_CODE_SQL. */ coverage: number | null }
 
 interface Scan {
   from: string | null;
@@ -127,12 +132,12 @@ function scan(db: Database.Database, query: ThreadsQuery, now: Date, terminalId?
 
   const rows = db.prepare(`SELECT terminal_id, project_id, provider, started_at, ended_at IS NOT NULL AS closed,
       ${OUTCOME_SQL} AS outcome, CASE WHEN outcome = 'needs_help' THEN ended_at END AS asked_until, tool_calls,
-      ${WORK_SECONDS_SQL} AS work${eachRangeTurn ? `, ${TURN_SECONDS_SQL} AS seconds` : ''}
+      ${WORK_SECONDS_SQL} AS work${eachRangeTurn ? `, ${TURN_SECONDS_SQL} AS seconds, ${COVERAGE_CODE_SQL} AS coverage` : ''}
     FROM usage_turns WHERE +surface IN ${THREAD_SURFACES_SQL}${terminalId === undefined ? '' : ' AND terminal_id = ?'}`)
     .raw().all(...(terminalId === undefined ? [] : [terminalId])) as
-    [string, string, string, string, number, number, string | null, number, number | null, (number | null)?][];
+    [string, string, string, string, number, number, string | null, number, number | null, (number | null)?, (number | null)?][];
 
-  for (const [id, projectId, provider, startedAt, closed, outcome, askedUntil, tools, work, seconds] of rows) {
+  for (const [id, projectId, provider, startedAt, closed, outcome, askedUntil, tools, work, seconds, coverage] of rows) {
     // The ledger writes each instant as an ISO string in UTC.
     const start = Date.parse(startedAt);
     if (!Number.isFinite(start)) continue;
@@ -163,7 +168,7 @@ function scan(db: Database.Database, query: ThreadsQuery, now: Date, terminalId?
     if (outcome === ASKED) thread.asked += 1;
     if (start < thread.firstStart) { thread.firstStart = start; thread.firstAt = startedAt; }
     if (start >= thread.lastStart) { thread.lastStart = start; thread.lastAt = startedAt; thread.projectId = projectId; thread.provider = provider; }
-    eachRangeTurn?.({ start, startedAt, outcome, seconds: seconds ?? null });
+    eachRangeTurn?.({ start, startedAt, outcome, seconds: seconds ?? null, coverage: coverage ?? null });
   }
   return { from, to, threads, providers };
 }
@@ -286,10 +291,13 @@ export function thread(db: Database.Database, terminalId: string, query: Threads
   if (!found) return null;
 
   const range = { from: read.from ?? undefined, to: read.to, projectId: query.projectId, provider: query.provider };
+  // ONE read of the facts of the range: the cost of the range (every surface) for the share, and the cost of this thread.
   const cost = blendedCostByThread(db, range);
   const row = labels(db).row(figures(found, cost));
-  // The cost of the range: every surface.
   const totalUsd = cost.costUsd;
+  // The coverage of the thread turns of the range: the rule of `summary().coverage`, from the turns that this read has already.
+  const covered: number[] = COVERAGE_KINDS.map(() => 0);
+  for (const turn of turns) if (turn.coverage !== null) covered[turn.coverage] += 1;
 
   turns.sort((a, b) => a.start - b.start);
   const marks: ThreadMark[] = turns.slice(-MAX_MARKS).map((turn) => ({
@@ -301,7 +309,7 @@ export function thread(db: Database.Database, terminalId: string, query: Threads
     rangeShare: totalUsd > 0 && row.costUsd !== null ? row.costUsd / totalUsd : null,
     // A cost fact can have no model: it is not a model of the thread.
     models: top(db, { ...range, terminalId, dimension: 'model', limit: -1 }).map((model) => model.key).filter(Boolean),
-    coverage: summary(db, { ...range, terminalId }).coverage,
+    coverage: Object.fromEntries(COVERAGE_KINDS.map((kind, code) => [kind, covered[code]])) as ThreadAnalytics['coverage'],
     marks,
     marksTruncated: turns.length > MAX_MARKS,
   };
