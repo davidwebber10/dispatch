@@ -40,6 +40,15 @@ const EMPTY_FORM: Form = { cb: '', err: null, busy: false };
 /** How far apart a retired sign-in and its replacement can be, by the server's clock. */
 const REPLACE_WINDOW_MS = 5000;
 
+function endpointOf(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  } catch {
+    return null;
+  }
+}
+
 const errText = (e: any) => String(e?.message ?? e).replace(/^.*? failed: \d+ — /, '');
 
 const primary: React.CSSProperties = { height: 30, padding: '0 14px', background: 'var(--color-accent)', border: 'none', borderRadius: 'var(--radius-sm)', color: 'var(--color-on-accent)', fontWeight: 600, fontSize: fontVar(12), cursor: 'pointer' };
@@ -62,10 +71,13 @@ export function AuthBanner() {
   const [at, setAt] = useState<{ id: string | null; index: number }>({ id: null, index: 0 });
   // A CLI that restarts its sign-in (an MCP reconnect) retires the link on screen and opens a
   // new one from the same thread. The server sends the two events back to back, so the card
-  // first falls back to another link. Remember the thread, and show its new link when it lands.
-  const [follow, setFollow] = useState<{ terminalId: string; leftAt: number } | null>(null);
+  // first falls back to another link. Remember the thread and the address, and show the new
+  // link when it lands. Same rule as the server's (same terminal + same origin and path), so a
+  // docs link the same thread queued a moment earlier is not taken for the replacement.
+  const [follow, setFollow] = useState<{ id: string; terminalId: string; endpoint: string; leftAt: number } | null>(null);
   const successor = follow
-    ? pending.find((r) => r.terminalId === follow.terminalId && Math.abs(Date.parse(r.createdAt) - follow.leftAt) <= REPLACE_WINDOW_MS)
+    ? pending.find((r) => r.id !== follow.id && r.terminalId === follow.terminalId && endpointOf(r.url) === follow.endpoint
+      && Math.abs(Date.parse(r.createdAt) - follow.leftAt) <= REPLACE_WINDOW_MS)
     : undefined;
   const wantId = unseen?.id ?? successor?.id ?? at.id;
   const found = pending.findIndex((r) => r.id === wantId);
@@ -77,7 +89,8 @@ export function AuthBanner() {
   useEffect(() => {
     if (at.id && !pending.some((r) => r.id === at.id)) {
       const left = requests.find((r) => r.id === at.id);
-      if (left?.terminalId) setFollow({ terminalId: left.terminalId, leftAt: Date.parse(left.updatedAt) });
+      const endpoint = left ? endpointOf(left.url) : null;
+      if (left?.terminalId && endpoint) setFollow({ id: left.id, terminalId: left.terminalId, endpoint, leftAt: Date.parse(left.updatedAt) });
     }
     if (successor && req?.id === successor.id) setFollow(null);
     if (req) {
@@ -108,6 +121,12 @@ export function AuthBanner() {
   // The link a per-link Dismiss was pressed for. When it leaves and the last link has no
   // per-link Dismiss of its own, focus would drop to the page: give it to Open instead.
   const focusOpenWhenGone = useRef<string | null>(null);
+  // A new link starts at the top of the body: on a phone, the old link's scroll position
+  // could leave the next URL above the visible area. Before the focus effect, so a focus
+  // hand-off below can scroll its target into view after the reset.
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [req?.id]);
   useEffect(() => {
     const which = focusAfter.current;
     focusAfter.current = null;
@@ -119,11 +138,6 @@ export function AuthBanner() {
       if (!active || active === document.body) openRef.current?.focus();
     }
   });
-  // A new link starts at the top of the body: on a phone, the old link's scroll position
-  // could leave the next URL above the visible area.
-  useEffect(() => {
-    if (bodyRef.current) bodyRef.current.scrollTop = 0;
-  }, [req?.id]);
   // Drop the paste-field state of links that left, so a dismissed sign-in's half-typed
   // callback address does not stay in memory.
   useEffect(() => {
@@ -169,6 +183,8 @@ export function AuthBanner() {
         await api.completeAuth(id);
       }
     } catch (e: any) {
+      // The link stays, so its focus hand-off must not fire later if it closes some other way.
+      if (focusOpenWhenGone.current === id) focusOpenWhenGone.current = null;
       setDismissFail({ ids, msg: errText(e) });
       // Only expand the minimize that was current; a late rejection must not expand a newer one.
       setMinimizedIds((m) => (m === snap ? null : m));

@@ -549,6 +549,29 @@ describe('several links at once', () => {
     expect(screen.getByText('2 of 2')).toBeInTheDocument();
   });
 
+  test('a docs link the same thread queued earlier is not taken for the replacement', () => {
+    const t1 = (id: string, n: number, extra: Record<string, unknown> = {}) =>
+      link(id, n, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env', terminalId: 't1', ...extra });
+    useAuth.setState({ requests: [link('d', 3, { terminalId: 't1' }), t1('x', 2), link('y', 1)] } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(screen.getByText(/Open in browser/)).toHaveAttribute('href', 'https://id.example.com/oauth/authorize?s=x');
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('x', 2, { status: 'completed', updatedAt: '2026-12-01T10:00:04.000Z' }) } as never); });
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: t1('x2', 5) } as never); });
+    expect(screen.getByText(/Open in browser/)).toHaveAttribute('href', 'https://id.example.com/oauth/authorize?s=x2');
+  });
+
+  test('a failed per-link Dismiss does not move focus later when the link closes another way', async () => {
+    completeAuth.mockReset().mockRejectedValue(new Error('boom'));
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss this link' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('boom');
+    (document.activeElement as HTMLElement | null)?.blur();
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('a', 1, { status: 'completed' }) } as never); });
+    expect(document.activeElement).toBe(document.body);
+  });
+
   test('a link from the same thread long after does not pull the user off the link they chose', () => {
     const t1 = (id: string, extra: Record<string, unknown>) =>
       link(id, 0, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env', terminalId: 't1', ...extra });
