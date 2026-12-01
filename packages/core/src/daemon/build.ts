@@ -112,6 +112,7 @@ import type { DeliveryOutbox } from '../delivery/outbox.js';
 import { createDeliveryOutbox, subscribeDeliveryOutbox } from '../delivery/wiring.js';
 import { wireRestoredQuestions } from '../sessions/boot-reconcile.js';
 import { EndlessService, limitsFromEnv, startEndless } from '../endless/service.js';
+import { createThreadTarget, type ThreadDeps } from '../voice/targets/thread.js';
 import { VoiceService } from '../voice/service.js';
 import { wireChatThreadSignedOut } from '../endless/signed-out.js';
 import { normalizeBasePath, stripBasePath } from './base-path.js';
@@ -558,7 +559,51 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
   onEndlessStatus = (terminalId, status) => endless.onThreadStatus(terminalId, status);
   // Chat voice mode (2026-11-28): a voice model in front of Chat. It holds the voice key and the open session.
-  const voice = new VoiceService({ db, secrets: secretsService, broadcaster, chat: () => opts.endless ?? endless, env });
+  // 4.18.0 Talk to a thread: the same engine with a thread as its target (voice/targets/thread.ts).
+  const voiceThreadDeps: ThreadDeps = {
+    terminal: (id) => {
+      const t = sessionService.getTerminal(id);
+      if (!t || t.archivedAt) return null;
+      const cfg = t.config as Record<string, unknown>;
+      return {
+        id, label: t.label || 'thread', projectName: sessionService.get(t.sessionId)?.name ?? '', type: t.type,
+        transport: cfg.transport === 'structured' ? 'structured' : 'pty',
+        ...(typeof cfg.mission === 'string' && cfg.mission.trim() ? { mission: cfg.mission } : {}),
+      };
+    },
+    status: (id) => { const s = statusService.snapshot(id); return s ? { status: s.status, activity: s.activity } : null; },
+    tail: (id, limit) => sessionService.conversationTail(id, limit),
+    pending: (id) => sessionService.getPendingPermission(id),
+    answerPermission: (id, requestId, d) => {
+      const ok = sessionService.answerPermission(id, requestId, d);
+      if (ok) statusService.markWorking(id, 'Working…');
+      return ok;
+    },
+    // As POST /api/terminals/:id/message with source 'user': a PTY gets it typed in and is marked working.
+    send: (id, text) => {
+      const sent = sessionService.sendThreadMessage(id, text, 'user');
+      sessionService.noteUserPrompt(id, sent.delivered ?? text, 'user');
+      sessionService.noteUserMessageToAgent(id, text);
+      if (sent.transport === 'pty') statusService.markWorking(id, 'Thinking…');
+      return { transport: sent.transport };
+    },
+    interrupt: (id) => sessionService.interrupt(id),
+    manager: (id) => {
+      const t = sessionService.getTerminal(id);
+      return t && (t.config as Record<string, unknown>).transport === 'structured' ? sessionService.structuredManagerForTerminal(id) ?? null : null;
+    },
+    onStatus: (listener) => statusService.onStatus((id, s) => listener(id, { status: s.status, activity: s.activity })),
+    lastOutcome: (id) => {
+      const o = (sessionService.getTerminal(id)?.config as { lastOutcome?: { summary?: string; at?: string } } | undefined)?.lastOutcome;
+      return o?.summary && o.at ? { summary: o.summary, at: o.at } : null;
+    },
+  };
+  const voice = new VoiceService({
+    db, secrets: secretsService, broadcaster, chat: () => opts.endless ?? endless, env,
+    thread: (id) => (voiceThreadDeps.terminal(id) ? createThreadTarget(id, voiceThreadDeps) : null),
+    finalOutput: (id) => sessionService.finalOutput(id),
+  });
+  voice.threadProject = (id) => sessionService.getTerminal(id)?.sessionId ?? null;
   // Chat's sign-in pill (endless/signed-out.ts): a thread Chat started that stops on its login is recorded.
   const stopChatSignedOut = wireChatThreadSignedOut({ db, managers: harnesses.managers.values(), record: endless.signedOut });
 

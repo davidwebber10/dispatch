@@ -21,6 +21,13 @@ afterEach(() => { vi.useRealTimers(); });
 describe('the Realtime control connection', () => {
   const make = () => { const ws = new FakeSocket(); const hangup = vi.fn(async () => {}); const c = new RealtimeControl(ws, hangup); return { ws, c, got: collect(c), hangup }; };
 
+  it('update (a retarget, 4.18.0) replaces the instructions and the tools on the same call', () => {
+    const { ws, c } = make();
+    ws.readyState = 1;
+    c.update({ instructions: 'new target', tools: [{ type: 'function', name: 'thread_status', description: 'd', parameters: { type: 'object', properties: {}, required: [] } }] });
+    expect(ws.sent).toEqual([{ type: 'session.update', session: { type: 'realtime', instructions: 'new target', tools: [expect.objectContaining({ name: 'thread_status' })], tool_choice: 'auto' } }]);
+  });
+
   it('turns the provider events into the common events', () => {
     const { ws, got } = make();
     ws.emit('open');
@@ -160,6 +167,8 @@ describe('the Realtime provider: the SDP exchange', () => {
     expect(form.get('sdp')).toBe('v=0\r\no=offer');
     const session = JSON.parse(String(form.get('session')));
     expect(session).toMatchObject({ type: 'realtime', model: 'gpt-realtime-2.1-mini', instructions: 'be short', tool_choice: 'auto' });
+    // DV-4 (4.18.0): the server ends the owner's turn after 300 ms of silence (was 500).
+    expect(session.audio.input.turn_detection).toMatchObject({ type: 'server_vad', silence_duration_ms: 300 });
     expect(session.tools.map((t: any) => t.name)).toEqual(['chat_status', 'read_thread', 'search_memory', 'look_up', 'start_work', 'stop_chat_turn', 'jira_search', 'jira_issue', 'jira_comments', 'gmail_search', 'gmail_message', 'calendar_events', 'meetings_find', 'meeting_read', 'meetings_upcoming', 'transcripts_search', 'list_files', 'read_file', 'find_tool', 'call_tool', 'send_to_user']);
     expect(session.audio.input.transcription.model).toBeTruthy(); // the daemon needs the owner's words
     expect(sockets).toEqual([{ url: 'wss://api.openai.com/v1/realtime?call_id=rtc_abc123', key: 'sk-test-key' }]);

@@ -854,7 +854,7 @@ export class SessionService {
 
   getConversation(terminalId: string, opts: ConvPageOptions = {}): Promise<ConvPage> { return this.transcripts.getConversation(terminalId, opts); }
 
-  private conversationTail(terminalId: string, limit: number): ConvItem[] { return this.transcripts.conversationTail(terminalId, limit); }
+  conversationTail(terminalId: string, limit: number): ConvItem[] { return this.transcripts.conversationTail(terminalId, limit); }
 
   searchConversation(terminalId: string, query: string, limit = 200): Promise<{ matches: SearchMatch[] }> { return this.transcripts.searchConversation(terminalId, query, limit); }
 
