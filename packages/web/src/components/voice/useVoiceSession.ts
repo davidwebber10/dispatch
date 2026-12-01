@@ -1,18 +1,22 @@
 import { ApiError, apiRequest } from '../../api/client';
-import { apiPath } from '../../lib/basePath';
+import { apiPath, wsUrl } from '../../lib/basePath';
 import { events } from '../../plugins/sdk';
 import { useUI } from '../../stores/ui';
 import { useNavigation } from '../../stores/navigation';
-import type { VoiceRetargetAnswer, VoiceSessionAnswer, VoiceState, VoiceStatus, VoiceTargetInfo, VoiceTargetRef } from '../../api/voice';
+import type { VoiceKeyId, VoiceKeyState, VoicePipelineAnswer, VoiceProviderInfo, VoiceRetargetAnswer, VoiceSessionAnswer, VoiceState, VoiceStatus, VoiceStt, VoiceTargetInfo, VoiceTargetRef } from '../../api/voice';
 import { useVoice, voiceAudio, voiceContext, voiceKey, VOICE_MIC, type VoiceHandoff, type VoiceView } from './store';
 import { playTick } from './tick';
+import { openPipeline, type Pipeline } from './pipeline';
 
 /**
  * Voice: the one live voice session of this page (4.17 Chat Talk, 4.18 every thread).
  *
- * The browser talks to the voice provider by WebRTC. The daemon does the SDP exchange
- * (POST /api/voice/session), so the browser never holds an API key or a token, and it sends no
- * HTTP request to the provider: every request here goes to the daemon. The session's state comes
+ * Two transports (4.18 voice providers). WebRTC (OpenAI Realtime, GPT-Live): the browser talks to
+ * the provider, and the daemon does the SDP exchange (POST /api/voice/session). Pipeline (Cartesia,
+ * ElevenLabs, Deepgram): the audio goes through the daemon over the session's audio socket
+ * (pipeline.ts). Either way the browser never holds an API key or a token, and it sends no HTTP
+ * request to the provider: every request here goes to the daemon. The daemon's status says which
+ * provider is picked and its kind. The session's state comes
  * from the daemon's `voice:state` events, its target from `voice:target`.
  *
  * The session lives above the views: it is a module, and its state is the store in store.ts. A view
@@ -29,7 +33,7 @@ export type VoicePhase = 'idle' | Exclude<VoiceState, 'ended'> | 'no_key' | 'err
  */
 export const VOICE_PROBLEM_KINDS = [
   'no_key', 'missing_key', 'key_refused',
-  'insecure', 'no_webrtc', 'mic_blocked', 'no_mic', 'mic_busy', 'mic_failed',
+  'insecure', 'no_webrtc', 'no_audio', 'mic_blocked', 'no_mic', 'mic_busy', 'mic_failed',
   'unavailable', 'start_failed', 'lost', 'session_error',
 ] as const;
 export type VoiceProblemKind = typeof VOICE_PROBLEM_KINDS[number];
@@ -46,16 +50,24 @@ export interface VoiceProblem {
 
 const KEY_KINDS: ReadonlySet<VoiceProblemKind> = new Set(['no_key', 'missing_key', 'key_refused']);
 
-/** The words of one problem. `detail`: the picked secret's name (missing_key), or the daemon's reason. */
-export function voiceProblem(kind: VoiceProblemKind, detail?: string | null): VoiceProblem {
+/** The name of each key, for the words of a key problem. */
+export const VOICE_KEY_LABELS: Record<VoiceKeyId, string> = { openai: 'OpenAI', cartesia: 'Cartesia', elevenlabs: 'ElevenLabs', deepgram: 'Deepgram' };
+const article = (word: string) => (/^[AEIOU]/i.test(word) ? 'an' : 'a');
+
+/**
+ * The words of one problem. `detail`: the picked secret's name (missing_key), or the daemon's reason.
+ * `key`: the name of the key that is missing (no_key); OpenAI when none is given.
+ */
+export function voiceProblem(kind: VoiceProblemKind, detail?: string | null, key = 'OpenAI'): VoiceProblem {
   const d = typeof detail === 'string' ? detail.trim() : '';
   const settings = KEY_KINDS.has(kind);
   switch (kind) {
-    case 'no_key': return { kind, settings, title: 'Voice needs an OpenAI key', text: 'No secret is picked for voice. Open Settings > Voice and pick the secret that holds your OpenAI API key. Then tap Talk again.' };
+    case 'no_key': return { kind, settings, title: `Voice needs ${article(key)} ${key} key`, text: `No secret is picked for the ${key} key. Open Settings > Voice and pick the secret that holds your ${key} API key. Then tap Talk again.` };
     case 'missing_key': return { kind, settings, title: 'The voice key is empty', text: `${d ? `The secret "${d}"` : 'The secret'} that Settings > Voice uses has no value, or Doppler is not connected. Give the secret a value in Settings > Secrets, or pick another secret in Settings > Voice.` };
     case 'key_refused': return { kind, settings, title: 'OpenAI refused the voice key', text: 'The provider did not accept the key in the picked secret. Put a valid OpenAI API key in the secret, or pick another secret in Settings > Voice.' };
     case 'insecure': return { kind, settings, title: 'Voice needs HTTPS', text: 'The browser allows the microphone only on a secure address. Open Dispatch at its HTTPS address, then tap Talk again.' };
     case 'no_webrtc': return { kind, settings, title: 'This browser cannot run voice', text: 'Voice needs WebRTC, and this browser does not have it. Use a current version of Safari, Chrome or Firefox.' };
+    case 'no_audio': return { kind, settings, title: 'This browser cannot run voice', text: 'This voice provider needs Web Audio and WebSocket, and this browser does not have them. Use a current version of Safari, Chrome or Firefox.' };
     case 'mic_blocked': return { kind, settings, title: 'Microphone access is blocked', text: 'Allow the microphone for Dispatch in the browser settings, then tap Talk again.' };
     case 'no_mic': return { kind, settings, title: 'No microphone found', text: 'This device has no microphone that the browser can use. Connect a microphone, then tap Talk again.' };
     case 'mic_busy': return { kind, settings, title: 'The microphone is in use', text: 'Another app uses the microphone. Close that app, then tap Talk again.' };
@@ -173,6 +185,16 @@ let idleSeconds = DEFAULT_IDLE_SECONDS;
 let keyState: string | null = null;
 /** The NAME of the picked secret in the last status (never its value), for the words of an empty key. */
 let secretName = '';
+/** The picked provider and what the daemon says of the providers and the keys (4.18). Empty: an older daemon, or no answer yet. */
+let providerId = '';
+let providers: VoiceProviderInfo[] = [];
+let keyStates: Partial<Record<VoiceKeyId, VoiceKeyState>> = {};
+let keyNames: Partial<Record<VoiceKeyId, string>> = {};
+let stt: VoiceStt = 'openai';
+/** The last status request: a start waits for it to know the transport. */
+let statusRead: Promise<string | null> | null = null;
+/** The audio of a pipeline session. */
+let pipe: Pipeline | null = null;
 let muted = false;
 let stream: MediaStream | null = null;
 let pc: RTCPeerConnection | null = null;
@@ -211,15 +233,35 @@ function post(id: string, action: 'interrupt' | 'end') {
   void (async () => { try { await apiRequest<unknown>(sessionPath(id, action), { method: 'POST' }); } catch { /* see above */ } })();
 }
 
-/** Read the daemon's status: the idle limit, and the state of the voice key. Null: no answer, or an answer with no key state. */
-async function readStatus(): Promise<string | null> {
-  try {
-    const s = await apiRequest<VoiceStatus>('/api/voice/status');
-    if (typeof s?.idleEndSeconds === 'number') idleSeconds = s.idleEndSeconds;
-    if (typeof s?.settings?.secretName === 'string') secretName = s.settings.secretName;
-    if (typeof s?.keyState === 'string') { keyState = s.keyState; return s.keyState; }
-  } catch { /* what was known stays */ }
-  return null;
+/** The picked provider, as the last status named it. Undefined: not known. */
+const picked = (): VoiceProviderInfo | undefined => providers.find((p) => p.id === providerId);
+/** True: the picked provider's audio goes through the daemon (a WebSocket), not WebRTC. */
+const isPipeline = () => picked()?.kind === 'pipeline';
+
+/**
+ * Read the daemon's status: the idle limit, the picked provider, and the state of its key. Null: no
+ * answer, or an answer with no key state. The state is the picked provider's (4.18); an older daemon
+ * gives the one key state of OpenAI.
+ */
+function readStatus(): Promise<string | null> {
+  const read = (async () => {
+    try {
+      const s = await apiRequest<VoiceStatus>('/api/voice/status');
+      if (typeof s?.idleEndSeconds === 'number') idleSeconds = s.idleEndSeconds;
+      const st = s?.settings;
+      if (typeof st?.secretName === 'string') secretName = st.secretName;
+      if (typeof st?.provider === 'string') providerId = st.provider;
+      if (Array.isArray(s?.providers)) providers = s.providers;
+      if (s?.keyStates && typeof s.keyStates === 'object') keyStates = s.keyStates;
+      if (st?.keys && typeof st.keys === 'object') keyNames = st.keys;
+      if (st?.stt === 'openai' || st?.stt === 'deepgram') stt = st.stt;
+      const k = picked()?.keyState ?? s?.keyState;
+      if (typeof k === 'string') { keyState = k; return k; }
+    } catch { /* what was known stays */ }
+    return null;
+  })();
+  statusRead = read;
+  return read;
 }
 
 /** Close everything this browser holds for the session. It sends nothing to the daemon. */
@@ -233,6 +275,8 @@ function teardown() {
   if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
   if (lostTimer) { clearTimeout(lostTimer); lostTimer = null; }
   unlockScreen();
+  const pl = pipe; pipe = null;
+  pl?.close();
   const p = pc; pc = null;
   try { p?.close(); } catch { /* already closed */ }
   if (stream) stopTracks(stream);
@@ -253,10 +297,23 @@ function finish(reason: unknown, error?: unknown) {
   set({ message: voiceEndedLine(reason, error, idleSeconds) });
 }
 
+/**
+ * The key that stops the picked provider: its own key, or for a pipeline provider whose own key
+ * resolves, the speech-to-text key. OpenAI for an older daemon.
+ */
+function blockingKey(): VoiceKeyId {
+  const p = picked();
+  const own = p?.needsKey ?? 'openai';
+  return p?.kind === 'pipeline' && keyStates[own] === 'ok' ? stt : own;
+}
+const keyName = (k: VoiceKeyId) => (k === 'openai' ? keyNames.openai ?? secretName : keyNames[k] ?? '');
+
 /** The words for a key state that is not `ok`. */
-const keyProblem = (k: string | null) => (
-  k === 'missing' || (k !== 'none' && secretName) ? voiceProblem('missing_key', secretName) : voiceProblem('no_key')
-);
+function keyProblem(k: string | null): VoiceProblem {
+  const key = blockingKey();
+  const name = keyName(key);
+  return k === 'missing' || (k !== 'none' && name) ? voiceProblem('missing_key', name) : voiceProblem('no_key', null, VOICE_KEY_LABELS[key]);
+}
 
 function applyState(next: string, reason?: unknown, error?: unknown) {
   if (next === 'ended') { finish(reason, error); return; }
@@ -360,10 +417,14 @@ async function start(target: VoiceTargetRef, handoff?: VoiceHandoff): Promise<vo
     setPhase('error'); set({ problem: voiceProblem('insecure') });
     return;
   }
-  if (typeof RTCPeerConnection === 'undefined') {
-    giveBack();
-    setPhase('error'); set({ problem: voiceProblem('no_webrtc') });
-    return;
+  // The status names the transport. A WebRTC provider in a browser with no WebRTC cannot start.
+  if (typeof RTCPeerConnection === 'undefined' && !isPipeline()) {
+    if (!providers.length) await readStatus();
+    if (!isPipeline()) {
+      giveBack();
+      setPhase('error'); set({ problem: voiceProblem('no_webrtc') });
+      return;
+    }
   }
   const myRun = ++run;
   const stale = () => run !== myRun;
@@ -413,71 +474,19 @@ async function start(target: VoiceTargetRef, handoff?: VoiceHandoff): Promise<vo
   stream = s;
   s.getAudioTracks().forEach((t) => { t.enabled = !muted; });
   micAnalyser = analyse(s);
+  // A first tap before any status: the status that the tap asked for names the transport.
+  if (!providers.length && statusRead) { await statusRead; if (stale()) return; }
+  const viaDaemon = isPipeline();
+  if (viaDaemon ? !audioCtx || typeof WebSocket === 'undefined' : typeof RTCPeerConnection === 'undefined') {
+    teardown();
+    setPhase('error'); set({ problem: voiceProblem(viaDaemon ? 'no_audio' : 'no_webrtc') });
+    return;
+  }
 
   try {
-    const peer = new RTCPeerConnection();
-    pc = peer;
-    peer.addEventListener('track', (e) => {
-      const remote = e.streams[0] ?? new MediaStream([e.track]);
-      audio.srcObject = remote;
-      void audio.play()?.catch(() => { /* autoplay starts it */ });
-      voiceAnalyser = analyse(remote);
-    });
-    // Failed, closed or disconnected for a few seconds: the session is lost. A short drop that comes back is not.
-    peer.addEventListener('connectionstatechange', () => {
-      if (pc !== peer) return;
-      const c = peer.connectionState;
-      if (c !== 'failed' && c !== 'closed' && c !== 'disconnected') {
-        if (lostTimer) { clearTimeout(lostTimer); lostTimer = null; }
-        return;
-      }
-      if (lostTimer) return;
-      lostTimer = setTimeout(() => {
-        lostTimer = null;
-        if (pc !== peer) return;
-        const id = sessionId;
-        finish('lost');
-        if (id) post(id, 'end');
-      }, VOICE_LOST_MS);
-    });
-    for (const track of s.getAudioTracks()) peer.addTrack(track, s);
-    // The provider expects this channel in the offer. Nothing is sent on it from here.
-    peer.createDataChannel('oai-events');
-    const offer = await peer.createOffer();
-    await peer.setLocalDescription(offer);
-    await iceGathered(peer, ICE_WAIT_MS);
-    if (stale()) return;
-    const answer = await apiRequest<VoiceSessionAnswer>('/api/voice/session', {
-      method: 'POST', body: JSON.stringify({ sdp: peer.localDescription?.sdp ?? offer.sdp ?? '', target }),
-    });
-    // Ended while the daemon worked: the session it made has no browser now.
-    if (stale()) { post(answer.id, 'end'); return; }
-    sessionId = answer.id;
-    if (isTargetInfo(answer.target)) confirmTarget(answer.target, false);
-    await peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-    if (stale()) return;
-    let missed = 0;
-    pingTimer = setInterval(() => {
-      const id = sessionId;
-      if (!id) return;
-      void (async () => {
-        try {
-          // The answer names the state: a `voice:state` event that was missed (the events socket was down) is made up here.
-          const r = await apiRequest<{ state?: unknown } | undefined>(sessionPath(id, 'ping'), { method: 'POST' });
-          if (sessionId === id && typeof r?.state === 'string') applyState(r.state);
-        }
-        // The daemon does not know the session (it restarted, or it ended the session and the event was missed).
-        // A daemon that does not answer at all can no longer end the call: after three missed pings the browser ends it.
-        catch (err) {
-          if (sessionId !== id) return;
-          if (err instanceof ApiError && err.status === 404) { finish('lost'); return; }
-          missed += 1;
-          if (missed >= VOICE_PING_MISSES) finish('lost');
-          return;
-        }
-        missed = 0;
-      })();
-    }, VOICE_PING_MS);
+    const answer = viaDaemon ? await connectPipeline(s, target, stale) : await connectWebrtc(s, audio, target, stale);
+    if (!answer) return;
+    keepAlive(answer.id);
     const mine = early.filter((e) => e.id === answer.id);
     early = [];
     for (const e of mine) { if (sessionId !== answer.id) break; applyState(e.state, e.reason, e.error); }
@@ -488,15 +497,107 @@ async function start(target: VoiceTargetRef, handoff?: VoiceHandoff): Promise<vo
     const id = sessionId;
     teardown();
     if (id) post(id, 'end');
-    // 409: no usable voice key. The next tap reads the status before it asks for the microphone.
+    // 409: no usable key for the picked provider. The next tap reads the status before it asks for the microphone.
     if (err instanceof ApiError && err.status === 409) {
-      keyState = secretName ? 'missing' : 'none';
-      setPhase('no_key'); set({ problem: keyProblem(keyState) });
+      const own = picked()?.needsKey ?? 'openai';
+      keyState = keyName(own) ? 'missing' : 'none';
+      setPhase('no_key'); set({ problem: voiceProblem('no_key', null, VOICE_KEY_LABELS[own]) });
       return;
     }
     const p = startProblem(err);
     setPhase(p.settings ? 'no_key' : 'error'); set({ problem: p });
   }
+}
+
+type Started = { id: string; target?: VoiceTargetInfo } | null;
+
+/** WebRTC (OpenAI Realtime, GPT-Live): the offer goes to the daemon, which gets the provider's answer. Null: the start went stale. */
+async function connectWebrtc(s: MediaStream, audio: HTMLAudioElement, target: VoiceTargetRef, stale: () => boolean): Promise<Started> {
+  const peer = new RTCPeerConnection();
+  pc = peer;
+  peer.addEventListener('track', (e) => {
+    const remote = e.streams[0] ?? new MediaStream([e.track]);
+    audio.srcObject = remote;
+    void audio.play()?.catch(() => { /* autoplay starts it */ });
+    voiceAnalyser = analyse(remote);
+  });
+  // Failed, closed or disconnected for a few seconds: the session is lost. A short drop that comes back is not.
+  peer.addEventListener('connectionstatechange', () => {
+    if (pc !== peer) return;
+    const c = peer.connectionState;
+    if (c !== 'failed' && c !== 'closed' && c !== 'disconnected') {
+      if (lostTimer) { clearTimeout(lostTimer); lostTimer = null; }
+      return;
+    }
+    if (lostTimer) return;
+    lostTimer = setTimeout(() => {
+      lostTimer = null;
+      if (pc !== peer) return;
+      const id = sessionId;
+      finish('lost');
+      if (id) post(id, 'end');
+    }, VOICE_LOST_MS);
+  });
+  for (const track of s.getAudioTracks()) peer.addTrack(track, s);
+  // The provider expects this channel in the offer. Nothing is sent on it from here.
+  peer.createDataChannel('oai-events');
+  const offer = await peer.createOffer();
+  await peer.setLocalDescription(offer);
+  await iceGathered(peer, ICE_WAIT_MS);
+  if (stale()) return null;
+  const answer = await apiRequest<VoiceSessionAnswer>('/api/voice/session', {
+    method: 'POST', body: JSON.stringify({ sdp: peer.localDescription?.sdp ?? offer.sdp ?? '', target }),
+  });
+  // Ended while the daemon worked: the session it made has no browser now.
+  if (stale()) { post(answer.id, 'end'); return null; }
+  sessionId = answer.id;
+  if (isTargetInfo(answer.target)) confirmTarget(answer.target, false);
+  await peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+  return stale() ? null : answer;
+}
+
+/** Pipeline (Cartesia, ElevenLabs, Deepgram): the daemon makes the session, then the audio goes over its socket. Null: the start went stale. */
+async function connectPipeline(s: MediaStream, target: VoiceTargetRef, stale: () => boolean): Promise<Started> {
+  const answer = await apiRequest<VoicePipelineAnswer>('/api/voice/session', { method: 'POST', body: JSON.stringify({ target, transport: 'ws' }) });
+  if (stale() || !audioCtx) { post(answer.id, 'end'); return null; }
+  const id = answer.id;
+  sessionId = id;
+  if (isTargetInfo(answer.target)) confirmTarget(answer.target, false);
+  // The socket closed by itself, or the daemon sent an error: the session is over.
+  const over = (reason: 'lost' | 'error', error?: string | null) => { if (sessionId !== id) return; finish(reason, error); post(id, 'end'); };
+  pipe = openPipeline({
+    url: wsUrl(`/api/voice/session/${encodeURIComponent(id)}/audio`),
+    ctx: audioCtx, stream: s, rate: answer.audio?.sampleRate, muted: () => muted,
+    onLost: () => over('lost'), onError: (m) => over('error', m),
+  });
+  voiceAnalyser = pipe.analyser;
+  return answer;
+}
+
+/** The heartbeat of a live session, for both transports. */
+function keepAlive(sessionFor: string) {
+  let missed = 0;
+  pingTimer = setInterval(() => {
+    const id = sessionId;
+    if (!id || id !== sessionFor) return;
+    void (async () => {
+      try {
+        // The answer names the state: a `voice:state` event that was missed (the events socket was down) is made up here.
+        const r = await apiRequest<{ state?: unknown } | undefined>(sessionPath(id, 'ping'), { method: 'POST' });
+        if (sessionId === id && typeof r?.state === 'string') applyState(r.state);
+      }
+      // The daemon does not know the session (it restarted, or it ended the session and the event was missed).
+      // A daemon that does not answer at all can no longer end the call: after three missed pings the browser ends it.
+      catch (err) {
+        if (sessionId !== id) return;
+        if (err instanceof ApiError && err.status === 404) { finish('lost'); return; }
+        missed += 1;
+        if (missed >= VOICE_PING_MISSES) finish('lost');
+        return;
+      }
+      missed = 0;
+    })();
+  }, VOICE_PING_MS);
 }
 
 /** Move the live session to `target`: the bar moves at once, the daemon is told (no new call). */
@@ -520,6 +621,8 @@ function interrupt() {
   const id = sessionId;
   if (!id) return;
   post(id, 'interrupt');
+  // A pipeline session: its voice is scheduled here, so it stops here at once.
+  if (pipe) { pipe.silence(VOICE_INTERRUPT_MUTE_MS); return; }
   // Silence at once. One voice API stops the speech by a command, the other only by an instruction that
   // takes a moment: the sound that still comes in that moment is not played.
   const el = voiceAudio();
@@ -547,6 +650,7 @@ const getAnalyser = (source: 'mic' | 'voice') => (source === 'mic' ? micAnalyser
 function resetForTest() {
   teardown();
   keyState = null; secretName = ''; idleSeconds = DEFAULT_IDLE_SECONDS; muted = false;
+  providerId = ''; providers = []; keyStates = {}; keyNames = {}; stt = 'openai'; statusRead = null;
 }
 
 /** The session's controls. Call them through this object (tests spy on it). */

@@ -102,7 +102,7 @@ function voiceChunkName(id: string, firstPass: boolean): string | undefined {
   // view that imports it (Chat), and the chunk would load that view's code with it.
   if (m === 'store' || m === 'TalkKey' || m === 'voiceText') return 'views';
   // Named in the real pass only: a manual chunk in the first pass moves the shared code of the views into the entry.
-  return !firstPass && /^(voiceChunk|useVoiceSession|VoicePanel|VoiceBar|VoiceSends|tick)$/.test(m) ? 'voice' : undefined;
+  return !firstPass && /^(voiceChunk|useVoiceSession|VoicePanel|VoiceBar|VoiceSends|tick|pcm|pipeline)$/.test(m) ? 'voice' : undefined;
 }
 
 /** Set by sharedChunks() before the real build: module id -> "index" | "common" | "views". */
