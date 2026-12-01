@@ -476,7 +476,7 @@ export class ThreadRecorder {
     // action) is kept: after a reload or a restart the person still sees it.
     // A subagent's state change (subagents-v1) is kept: the agent list of a thread is read from it after a restart.
     if ((e.subtype === 'model' && e.switched === true) || e.subtype === 'settings_refused' || e.subtype === 'spawn_error'
-      || (e.subtype === 'dispatch_notice' && e.level === 'warning') || e.subtype === 'subagent') {
+      || (e.subtype === 'dispatch_notice' && e.level === 'warning') || e.subtype === 'subagent' || e.subtype === 'voice') {
       this.write('notice', undefined, e, e);
     }
   }

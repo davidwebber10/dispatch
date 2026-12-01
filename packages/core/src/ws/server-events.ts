@@ -106,6 +106,8 @@ export type EndlessSignedOutEvent = { type: 'endless:signed-out'; entries: unkno
 /** The state of the open voice session, for the voice bar. No transcript and no audio: a state word only. */
 export type VoiceStateEvent = { type: 'voice:state'; id: string; state: string; reason?: string; error?: string };
 /** Voice sends (4.17.0): an item that the voice put on the owner's screen. It is also an Inbox item (`plugin:data`). */
+/** 4.18.0: the target of the open voice session (after a start and each retarget). */
+export type VoiceTargetEvent = { type: 'voice:target'; id: string; target: { kind: 'chat' | 'thread'; id: string; label: string } | null };
 export type VoiceSendEvent = { type: 'voice:send'; sessionId: string; item: { id: string; kind: string; title: string; url?: string; body?: string; fields?: { label: string; value: string }[]; at: number } };
 
 // ── Plugins (the three that the app itself reads) ────────────────────────────
@@ -137,6 +139,7 @@ export type KnownServerEvent =
   | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent | EndlessSignedOutEvent
   | VoiceStateEvent
   | VoiceSendEvent
+  | VoiceTargetEvent
   | PluginChangedEvent | PluginDataEvent | PluginUpdatesEvent;
 
 /**
