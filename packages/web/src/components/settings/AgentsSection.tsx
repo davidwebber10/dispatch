@@ -194,7 +194,7 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack, status, onSta
             value={s.defaultModel ?? ''}
             onChange={(v) => void put({ [h.type]: { defaultModel: v || null } })}
             options={[
-              { value: '', label: h.id === 'opencode' ? `List default (${models[0]?.label ?? '—'})` : 'Harness default' },
+              { value: '', label: h.id === 'opencode' ? `List default (${models[0]?.label ?? '—'})` : h.id === 'codex' && data.codexDefaultModel ? `Harness default (${data.codexDefaultModel.label})` : 'Harness default' },
               ...models.filter((m) => m.model !== null).map((m) => ({ value: m.model!, label: m.label })),
             ]}
           />

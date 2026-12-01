@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Check, Info } from '@phosphor-icons/react';
 import type { ChatSettings } from '../../api/types';
-import { EFFORT_LEVELS, codexEffortsFor } from '../../lib/slash';
+import { EFFORT_LEVELS } from '../../lib/slash';
 import { ModelChip } from '../tabs/chat/ModelSwitcher';
 import { Spinner } from '../common/Spinner';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar } from '../../lib/fontSize';
 import { CODEX_NOTE, HARNESS_LABEL, chatActiveModel, chatModelName, chatModelOptions, harnessOf, harnessesOf, modelChange, type ChatHarness } from './chatHarness';
-import { useDaemonModels } from '../tabs/chat/modelControls';
+import { useDaemonModels, useEffortInfo } from '../tabs/chat/modelControls';
 
 const NOTE = 'Saved for all of Chat. Applies from the next message.';
 
@@ -32,7 +32,8 @@ export function ChatModelSwitcher({ settings, apply, reload }: {
   const active = chatActiveModel(settings);
   const codexModels = useDaemonModels(harness === 'codex' ? 'codex' : undefined);
   const options = useMemo(() => chatModelOptions(settings, codexModels), [settings, codexModels]);
-  const levels = harness === 'codex' ? codexEffortsFor(settings.model) : EFFORT_LEVELS['claude-code'];
+  const codexEffort = useEffortInfo(harness === 'codex' ? 'codex' : null, null, settings.model ?? undefined);
+  const levels = codexEffort?.levels ?? EFFORT_LEVELS['claude-code'];
   const choice = harnessesOf(settings).length > 1;
   return (
     <ModelChip

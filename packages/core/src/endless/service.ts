@@ -25,6 +25,7 @@ import { systemPromptWith } from './prompt.js';
 import { TURN_MODEL, claudeFastModel } from './claude-args.js';
 import { CHAT_HARNESSES, DEFAULT_CHAT_HARNESS, codexTurnSpawn, type ChatHarness } from './codex-turn.js';
 import { catalogModelChoices, validateEffort } from '../providers/slash-commands.js';
+import { codexModelSource } from '../providers/codex-models.js';
 import { collectPaneThreads, type PaneThread } from './pane.js';
 import { buildStatusBlock, collectProjects, type ProjectStatus } from './status-block.js';
 import { zoom, dateOf, readImage, RecallError, type ZoomImage } from './recall.js';
@@ -579,7 +580,7 @@ export class EndlessService {
     const harness: ChatHarness = change.harness === undefined ? this.harness() : ((change.harness ?? DEFAULT_CHAT_HARNESS) as ChatHarness);
     if (change.model) {
       if (harness === 'codex') {
-        const known = catalogModelChoices('codex').some((m) => m.value === change.model);
+        const known = catalogModelChoices('codex').some((m) => m.value === change.model) || codexModelSource.list().models.some((m) => m.model === change.model);
         if (!known && !/^[a-z][a-z0-9.\-]{1,60}$/.test(change.model)) throw new UserError('That model does not run on Codex. Pick a Codex model.');
       } else {
         const known = catalogModelChoices('claude-code').some((m) => m.value === change.model);

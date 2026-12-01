@@ -45,7 +45,7 @@ describe('modelOptionsFor — the switcher list per harness', () => {
     expect(modelOptionsFor('claude-code').map((o) => o.value)).toEqual(['fable', 'opus', 'sonnet', 'haiku']);
     expect(modelOptionsFor('codex').map((o) => o.label)).toEqual(['GPT-6 Astra', 'GPT-6.1 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna']);
     // The installed Codex's list, when the daemon sent one, replaces the built-in one.
-    expect(modelOptionsFor('codex', [{ label: 'GPT-9.2 Nova', model: 'gpt-9.2-nova' }]).map((o) => o.value)).toEqual(['gpt-9.2-nova']);
+    expect(modelOptionsFor('codex', [{ label: 'Nova (preview)', model: 'gpt-9.2-nova' }]).map((o) => [o.value, o.label])).toEqual([['gpt-9.2-nova', 'Nova (preview)']]);
   });
 
   it('OpenCode comes from the per-user list; a running model the list lacks is kept on top', () => {

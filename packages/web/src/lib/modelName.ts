@@ -73,12 +73,11 @@ export interface ModelOption { value: string; label: string; hint?: string }
 export function modelOptionsFor(type: string | undefined, opencodeModels: NamedModel[] = [], running?: string): ModelOption[] {
   const harness = HARNESSES.find((h) => h.type === type);
   // `opencodeModels` is the daemon's list for the harness: OpenCode's always, Codex's when it sent one.
-  const list: NamedModel[] = type === 'opencode' || (type === 'codex' && opencodeModels.length)
-    ? opencodeModels
-    : (harness?.models ?? []).filter((m): m is NamedModel => !!m.model);
+  const fromDaemon = type === 'opencode' || (type === 'codex' && opencodeModels.length > 0);
+  const list: NamedModel[] = fromDaemon ? opencodeModels : (harness?.models ?? []).filter((m): m is NamedModel => !!m.model);
   const opts: ModelOption[] = list.map((m) => ({
     value: m.model,
-    label: type === 'opencode' ? m.label : friendlyModelName(m.model) ?? m.label,
+    label: fromDaemon ? m.label : friendlyModelName(m.model) ?? m.label,
     hint: m.model,
   }));
   if (running && !opts.some((o) => o.value === running)) {

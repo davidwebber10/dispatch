@@ -14,8 +14,9 @@ const WITH_ULTRA = new Set(['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-
 /** The efforts `model` takes: the app-server's list when it gave one, else the table, else the common set. */
 export function codexEffortsFor(model: string | null | undefined, live?: Record<string, readonly string[]> | null): readonly string[] {
   if (!model) return CODEX_COMMON_EFFORTS;
-  const l = live?.[model];
-  if (l?.length) return l;
+  // Own keys only: a model id such as "constructor" must not find a function on the prototype.
+  const l = live && Object.hasOwn(live, model) ? live[model] : undefined;
+  if (Array.isArray(l) && l.length) return l;
   return WITH_ULTRA.has(model) ? CODEX_ALL_EFFORTS : CODEX_COMMON_EFFORTS;
 }
 
@@ -30,6 +31,6 @@ const DEFAULTS: Record<string, string> = {
 
 /** The effort `model` runs at by default: the app-server's own answer, else the table, else medium (every model takes it). */
 export function codexDefaultEffortFor(model: string | null | undefined, live?: Record<string, string> | null): string {
-  if (model && live?.[model]) return live[model];
-  return (model && DEFAULTS[model]) || 'medium';
+  if (model && live && Object.hasOwn(live, model) && typeof live[model] === 'string' && live[model]) return live[model];
+  return (model && Object.hasOwn(DEFAULTS, model) && DEFAULTS[model]) || 'medium';
 }

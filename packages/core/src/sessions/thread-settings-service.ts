@@ -403,6 +403,9 @@ export class ThreadSettings {
       if (!kept && model !== was) {
         if (typeof config.effort === 'string') clearedEffort = config.effort;
         effortNow = codexDefaultEffortFor(model, withCached(codexModelSource.defaultEfforts(), manager?.modelDefaultEfforts?.() ?? null));
+        // A model that does not take the default named (a new one with its own levels) runs at its first level instead.
+        const levels = this.codexEffortsFor(model);
+        if (!levels.includes(effortNow)) effortNow = levels[0];
       }
     }
 
