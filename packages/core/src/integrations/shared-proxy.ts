@@ -31,6 +31,7 @@ import type { McpServerSpec } from '../mcp/injection.js';
 import { buildLaunch, integrationLogPath, openIntegrationLog, pipeRedacted, pruneIntegrationLogs, redactor, unsafeValues, type LaunchSpec } from './launcher.js';
 import { filterHiddenTools, toolHidden, type SignInFacts } from './remote-auth.js';
 import { findSecretRefs } from './secret-refs.js';
+import { inheritedEnv } from '../platform/inherited-env.js';
 
 type Json = Record<string, any>;
 
@@ -80,6 +81,10 @@ export interface SharedProxyDeps {
   onStatus?: (id: string, status: IntegrationStatus) => void;
 }
 
+/** The protocol version the daemon's own session asks for, and the versions it answers a thread with. */
+const PROTOCOL = '2025-06-18';
+const KNOWN_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
+
 /** The marker mcp-remote 0.14.3 prints before it opens a browser for a sign-in. */
 const AUTH_MARKER = /Please authorize this client by visiting/;
 const REFRESH_FAILED = /Proactive token refresh failed|Token refresh failed|refresh.*(invalid_grant|failed)/i;
@@ -119,6 +124,10 @@ class Connection {
   private pending = new Map<number, { resolve: (m: Json) => void; timer: NodeJS.Timeout }>();
   ready: Promise<void> | null = null;
   stopping = false;
+  /** Moves on at every start and stop; a start whose generation is gone stops where it is. */
+  gen = 0;
+  /** The last stopped child's exit, awaited before the next child starts (its callback port). */
+  exitWait: Promise<void> | null = null;
 
   constructor(readonly id: string, readonly name: string) {}
 
@@ -192,7 +201,7 @@ export class SharedIntegrations {
 
   private conn(i: Integration): Connection {
     let c = this.conns.get(i.id);
-    if (c && c.name !== i.name) { this.stopConn(c); c = undefined; }
+    if (c && c.name !== i.name) { void this.stopConn(c); c = undefined; }
     if (!c) { c = new Connection(i.id, i.name); this.conns.set(i.id, c); }
     return c;
   }
@@ -238,26 +247,54 @@ export class SharedIntegrations {
     const rows = new Map(this.deps.list().map((r) => [r.id, r]));
     for (const c of [...this.conns.values()]) {
       const r = rows.get(c.id);
-      if (!r || !r.enabled || r.type !== 'remote' || r.name !== c.name || (c.child && c.print !== fingerprint(r))) {
+      if (!r || !r.enabled || r.type !== 'remote' || r.name !== c.name || c.print !== (r ? fingerprint(r) : '')) {
         const name = c.name;
-        this.stopConn(c);
+        void this.stopConn(c);
         this.conns.delete(c.id);
         this.listChanged(name);
       }
     }
   }
 
-  stopAll(): void { for (const c of this.conns.values()) this.stopConn(c); this.conns.clear(); }
+  stopAll(): void { for (const c of this.conns.values()) void this.stopConn(c); this.conns.clear(); }
 
-  private stopConn(c: Connection): void {
+  /**
+   * Stop the connection's child and every start in flight (the generation moves on). The child runs
+   * in its own process group (npx, then mcp-remote under it), so the whole group gets the signal, and
+   * a KILL after a grace period. Resolves when the group leader has exited.
+   */
+  private stopConn(c: Connection): Promise<void> {
+    c.gen++;
     c.stopping = true;
-    // mcp-remote ends when its stdin ends; the signal is for npx in front of it.
-    try { c.child?.stdin?.end(); } catch { /* gone */ }
-    try { c.child?.kill('SIGTERM'); } catch { /* gone */ }
+    const child = c.child;
     c.child = null;
     c.init = null;
     c.ready = null;
     c.failAll(`The ${c.name} connection stopped.`);
+    if (!child) return c.exitWait ?? Promise.resolve();
+    try { child.stdin?.end(); } catch { /* gone */ }
+    const signal = (sig: NodeJS.Signals) => {
+      try { if (child.pid) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch { /* gone */ } }
+    };
+    signal('SIGTERM');
+    const done = child.exitCode !== null || child.signalCode !== null;
+    const wait = done ? Promise.resolve() : new Promise<void>((resolve) => {
+      const kill = setTimeout(() => signal('SIGKILL'), 3_000);
+      kill.unref?.();
+      const give = setTimeout(resolve, 5_000);
+      give.unref?.();
+      child.once('exit', () => { clearTimeout(kill); clearTimeout(give); resolve(); });
+    });
+    const tracked: Promise<void> = wait.then(() => { if (c.exitWait === tracked) c.exitWait = null; });
+    c.exitWait = tracked;
+    return tracked;
+  }
+
+  /** Run `start` as the connection's one start in flight. */
+  private run(c: Connection, body: () => Promise<void>): Promise<void> {
+    const p: Promise<void> = body().finally(() => { if (c.ready === p) c.ready = null; });
+    c.ready = p;
+    return p;
   }
 
   /**
@@ -266,7 +303,7 @@ export class SharedIntegrations {
    */
   async ensure(i: Integration, waitMs: number): Promise<Connection> {
     const c = this.conn(i);
-    if (c.child && c.print !== fingerprint(i)) this.stopConn(c);
+    if (c.child && c.print !== fingerprint(i)) await this.stopConn(c);
     if (c.state === 'connected' && c.child) return c;
     if (c.state === 'signing_in') return c; // the sign-in run starts the normal copy when it ends
     if (c.state === 'needs_sign_in' && c.refusedAt) {
@@ -276,7 +313,7 @@ export class SharedIntegrations {
     }
     if (!c.ready) {
       if (c.state === 'error' && Date.now() - c.failedAt < this.retryAfterMs) return c;
-      c.ready = this.start(c, i, 'normal').finally(() => { c.ready = null; });
+      this.run(c, () => this.start(c, i, 'normal'));
     }
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([c.ready, new Promise<void>((r) => { timer = setTimeout(r, waitMs); timer.unref?.(); })]);
@@ -286,23 +323,26 @@ export class SharedIntegrations {
 
   /**
    * The Sign in button: stop the shared copy, run mcp-remote once with a real browser and a long
-   * sign-in wait, and when it connects, start the normal copy again. Returns at once.
+   * sign-in wait, and when it connects, start the normal copy again. Returns at once. A second click
+   * while a sign-in runs changes nothing.
    */
   signIn(i: Integration): IntegrationStatus | null {
     if (i.type !== 'remote' || !i.url) return null;
     const c = this.conn(i);
-    if (c.state === 'signing_in' && c.child) return this.status(i);
-    this.stopConn(c);
-    c.stopping = false;
+    if (c.state === 'signing_in') return this.status(i);
+    const stopped = this.stopConn(c);
     c.refusedAt = 0;
-    c.ready = this.start(c, i, 'sign_in').then(async () => {
-      if (c.state !== 'connected' || c.mode !== 'sign_in') return;
+    this.set(c, 'signing_in', 'Starting the sign-in…');
+    this.run(c, async () => {
+      await stopped;
+      const gen = c.gen;
+      await this.start(c, i, 'sign_in');
+      if (c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in') return;
       // Signed in: the run that may open a browser ends; the normal copy starts with the new sign-in.
-      this.stopConn(c);
-      c.stopping = false;
+      await this.stopConn(c);
       c.state = 'idle';
       await this.start(c, i, 'normal');
-    }).finally(() => { c.ready = null; });
+    });
     return this.status(i);
   }
 
@@ -313,6 +353,10 @@ export class SharedIntegrations {
   }
 
   private async start(c: Connection, i: Integration, mode: 'normal' | 'sign_in'): Promise<void> {
+    // This start's generation: a stop (row changed, turned off, removed, Sign in) moves it on, and
+    // every step below checks it after each wait, so a stale start never spawns or publishes.
+    const gen = ++c.gen;
+    const live = () => c.gen === gen;
     c.mode = mode;
     c.stopping = false;
     c.warning = undefined;
@@ -321,11 +365,14 @@ export class SharedIntegrations {
       if (facts.state !== 'signed_in') { this.set(c, 'needs_sign_in', signInNeededMessage(i.name, facts.reason)); return; }
     }
     this.set(c, mode === 'sign_in' ? 'signing_in' : 'starting', mode === 'sign_in' ? 'Starting the sign-in…' : undefined);
+    if (c.exitWait) await c.exitWait; // the previous copy (and its callback port) is gone first
+    if (!live()) return;
 
     const tpl: LaunchSpec = { name: i.name, type: 'remote', url: i.url, headers: i.headers, env: i.env, ...(i.auth ? { auth: i.auth } : {}) };
     const names = findSecretRefs(i);
     let values: Record<string, string> = {};
     try { values = names.length ? await this.deps.resolve(names) : {}; } catch { values = {}; }
+    if (!live()) return;
     const missing = names.filter((n) => !Object.hasOwn(values, n));
     if (missing.length) return this.failStart(c, `Cannot resolve ${missing.map((n) => '${' + n + '}').join(', ')}: not set in Doppler or the daemon environment.`);
     const unsafe = unsafeValues(tpl, values);
@@ -335,14 +382,17 @@ export class SharedIntegrations {
     const pkgArgs = plan.args.slice(2); // after `-y mcp-remote@…`
     const head = this.deps.command ?? { command: npxPath(), args: plan.args.slice(0, 2) };
     const args = [...head.args, ...pkgArgs, ...(mode === 'sign_in' ? ['--auth-timeout', String(Math.ceil(this.signInTimeoutMs / 1000) - 30)] : [])];
-    const base = this.deps.env ?? process.env;
+    // The daemon's environment without its own credentials (the same rule as every child it starts).
+    const base = inheritedEnv(this.deps.env ?? process.env);
     const nodeDir = path.dirname(process.execPath);
     const pathParts = [...(mode === 'normal' ? [noBrowserDir(this.deps.dataDir)] : []), nodeDir, base.PATH ?? ''].filter(Boolean);
     const env = { ...base, ...plan.env, PATH: pathParts.join(path.delimiter) };
+    const logFile = integrationLogPath(this.deps.dataDir, `${i.name}-shared`);
 
     let child: ChildProcess;
     try {
-      child = (this.deps.spawn ?? nodeSpawn)(head.command, args, { stdio: ['pipe', 'pipe', 'pipe'], env });
+      // Its own process group, so a stop reaches mcp-remote behind npx too.
+      child = (this.deps.spawn ?? nodeSpawn)(head.command, args, { stdio: ['pipe', 'pipe', 'pipe'], env, detached: process.platform !== 'win32' });
     } catch (e) {
       return this.failStart(c, `Could not start mcp-remote (${(e as NodeJS.ErrnoException)?.code ?? 'failed'}).`);
     }
@@ -354,10 +404,11 @@ export class SharedIntegrations {
     // stderr: to the row's 0600 log, redacted; and read for the sign-in markers.
     let log: ReturnType<typeof openIntegrationLog> | null = null;
     try { pruneIntegrationLogs(this.deps.dataDir, `${i.name}-shared`); } catch { /* best effort */ }
-    try { log = openIntegrationLog(integrationLogPath(this.deps.dataDir, `${i.name}-shared`)); } catch { log = null; }
+    try { log = openIntegrationLog(logFile); } catch { log = null; }
+    const redact = redactor(Object.values(values));
     log?.write(`--- ${new Date().toISOString()} ${mode === 'sign_in' ? 'sign-in run' : 'shared copy'} started ---\n`);
     if (child.stderr) {
-      pipeRedacted(child.stderr, redactor(Object.values(values)), (text) => {
+      pipeRedacted(child.stderr, redact, (text) => {
         log?.write(text);
         if (c.child !== child) return;
         if (AUTH_MARKER.test(text)) {
@@ -365,7 +416,7 @@ export class SharedIntegrations {
             // A refresh failed or access was taken back: never a browser tab from a thread.
             c.refusedAt = Date.now();
             this.set(c, 'needs_sign_in', signInNeededMessage(i.name, 'refused'));
-            this.stopConn(c);
+            void this.stopConn(c);
             this.listChanged(i.name);
           } else {
             this.set(c, 'signing_in', 'Finish the sign-in in the browser window that opened on this computer.');
@@ -396,7 +447,7 @@ export class SharedIntegrations {
           c.failAll(`The ${i.name} connection stopped.`);
           if (!c.stopping && c.state !== 'needs_sign_in') {
             c.failedAt = Date.now();
-            this.set(c, 'error', `The connection stopped (${signal ? `signal ${signal}` : `exit code ${code}`}). Dispatch starts it again at the next use. Details are in ${integrationLogPath(this.deps.dataDir, `${i.name}-shared`)}.`);
+            this.set(c, 'error', `The connection stopped (${signal ? `signal ${signal}` : `exit code ${code}`}). Dispatch starts it again at the next use. Details are in ${logFile}.`);
             this.listChanged(i.name);
           }
         }
@@ -405,23 +456,30 @@ export class SharedIntegrations {
     });
 
     const init = await Promise.race([
-      c.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'dispatch', version: '1' } }, mode === 'sign_in' ? this.signInTimeoutMs : this.startTimeoutMs),
+      c.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'dispatch', version: '1' } }, mode === 'sign_in' ? this.signInTimeoutMs : this.startTimeoutMs),
       exited.then(() => ({ error: { message: 'exited' } }) as Json),
     ]);
-    if (c.child !== child) {
+    if (c.child !== child || !live()) {
       c.lastStart = { at: new Date().toISOString(), ok: false };
       return; // stopped, or it exited (the exit handler set the state)
     }
     if (!init.result) {
-      this.stopConn(c);
+      // The server's own words go to the 0600 log only: an upstream error can echo a header.
+      log?.write(`--- initialize failed: ${redact(String(init.error?.message ?? 'no answer')).slice(0, 2000)} ---\n`);
+      void this.stopConn(c);
       return this.failStart(c, mode === 'sign_in'
         ? 'The sign-in did not finish in time. Click Sign in to try again.'
-        : `The server did not answer: ${String(init.error?.message ?? 'no answer').slice(0, 200)}`);
+        : `The server did not answer the start request. Details are in ${logFile}.`);
     }
     c.init = init.result;
     c.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
-    c.lastStart = { at: new Date().toISOString(), ok: true };
     const list = await c.request('tools/list', {}, this.startTimeoutMs);
+    // The child may have gone (or asked for a sign-in) while the list was on its way.
+    if (c.child !== child || !live()) {
+      c.lastStart = { at: new Date().toISOString(), ok: false };
+      return;
+    }
+    c.lastStart = { at: new Date().toISOString(), ok: true };
     if (Array.isArray(list.result?.tools)) c.tools = filterHiddenTools(list.result.tools, i.auth?.hiddenTools).length;
     this.set(c, 'connected', undefined);
     this.listChanged(i.name);
@@ -471,13 +529,13 @@ export class SharedIntegrations {
     if (method === 'ping') return ok({});
     if (method === 'initialize') {
       const c = await this.ensure(i, 10_000);
-      const proto = typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion : '2025-06-18';
+      const asked = typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion : PROTOCOL;
+      const proto = KNOWN_PROTOCOLS.has(asked) ? asked : PROTOCOL;
       if (c.state === 'connected' && c.init) {
-        const caps = c.init.capabilities && typeof c.init.capabilities === 'object' ? c.init.capabilities : {};
-        const tools = caps.tools && typeof caps.tools === 'object' ? caps.tools : {};
         return ok({
-          protocolVersion: proto,
-          capabilities: { ...caps, tools: { ...tools, listChanged: true } },
+          // The version the shared session agreed with the server: the proxy speaks that one.
+          protocolVersion: typeof c.init.protocolVersion === 'string' ? c.init.protocolVersion : PROTOCOL,
+          capabilities: forwardedCapabilities(c.init.capabilities),
           serverInfo: c.init.serverInfo ?? { name: i.name, version: '1' },
           ...(typeof c.init.instructions === 'string' ? { instructions: c.init.instructions } : {}),
         });
@@ -520,6 +578,20 @@ export class SharedIntegrations {
     if (emptyLists[method] && a.error?.code === -32601) return ok(emptyLists[method]);
     return { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: `${method} failed` } };
   }
+}
+
+/**
+ * The server's capabilities, cut to what the proxy passes on: tools (with list_changed, which it
+ * forwards), resources and prompts without subscriptions or change notices (it does not route those),
+ * completions. Logging and experimental parts are left out.
+ */
+export function forwardedCapabilities(raw: unknown): Json {
+  const caps = raw && typeof raw === 'object' ? (raw as Json) : {};
+  const out: Json = { tools: { listChanged: true } };
+  if (caps.resources && typeof caps.resources === 'object') out.resources = {};
+  if (caps.prompts && typeof caps.prompts === 'object') out.prompts = {};
+  if (caps.completions && typeof caps.completions === 'object') out.completions = {};
+  return out;
 }
 
 /** npx next to the node that runs the daemon (launchd's PATH may not have it), else from PATH. */

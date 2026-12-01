@@ -9,8 +9,20 @@ import type { SharedIntegrations } from '../integrations/shared-proxy.js';
 import { isLoopbackAddress } from '../files/reveal.js';
 import type { Rule } from '../auth/route-policy.js';
 
-/** The MCP route of a shared integration answers only on this machine. */
-const onLoopback: Rule = (req) => (isLoopbackAddress(req.socket?.remoteAddress)
+/**
+ * A request made on this machine to this daemon directly: a loopback peer, no header a proxy adds
+ * (a tunnel or `tailscale serve` on this machine also connects from loopback), and a loopback Host.
+ */
+export function directLoopback(req: Request): boolean {
+  if (!isLoopbackAddress(req.socket?.remoteAddress)) return false;
+  const h = req.headers;
+  if (['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host', 'tailscale-user-login', 'tailscale-funnel-request', 'cf-access-jwt-assertion'].some((n) => h[n] !== undefined)) return false;
+  const host = String(h.host ?? '').toLowerCase().replace(/:\d+$/, '');
+  return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+}
+
+/** The MCP route of a shared integration answers only a direct request on this machine. */
+const onLoopback: Rule = (req) => (directLoopback(req as Request)
   ? { ok: true }
   : { ok: false, status: 403, error: 'out_of_scope', message: 'The integration route answers only on this machine.' });
 
@@ -86,11 +98,17 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
   // ── The MCP route of a shared integration (shared-proxy.ts) ───────────────────────────────────
   // A thread (or Chat, or Talk's tool runner) on this machine with its own key. The owner and a
   // caller with no key get 403: the route exists for threads.
-  const mcpRules = { thread: onLoopback, roleRun: onLoopback, chat: onLoopback, summarizer: onLoopback };
+  const notReport: Rule = (req, ctx) => (ctx.principal.kind === 'chat' && ctx.principal.startedBy === 'report'
+    ? { ok: false, status: 403, error: 'out_of_scope', message: 'A report turn does not use integrations.' }
+    : onLoopback(req, ctx));
+  const mcpRules = { thread: onLoopback, roleRun: onLoopback, chat: notReport, summarizer: onLoopback };
   const callerOk = (req: Request, res: Response): boolean => {
     try {
       const p = principalOf(req);
-      if ((p.kind === 'thread' || p.kind === 'chat') && isLoopbackAddress(req.socket?.remoteAddress)) return true;
+      // A thread or role run, a Chat turn the person started, and Talk's tool runner (a summarizer key).
+      // A report turn's key is not: that turn gets the memory server only.
+      const kindOk = p.kind === 'thread' || (p.kind === 'chat' && p.startedBy !== 'report');
+      if (kindOk && directLoopback(req)) return true;
     } catch { /* below */ }
     res.status(403).json({ error: 'thread_only', message: 'Only a thread on this machine calls the integration route.' });
     return false;

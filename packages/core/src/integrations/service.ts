@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { v4 as uuid } from 'uuid';
 import type Database from 'better-sqlite3';
 import * as integrationsDb from '../db/integrations.js';
@@ -24,6 +25,8 @@ export interface SharedIntegrationRoute { specFor(i: Integration): McpServerSpec
 export interface IntegrationsServiceOptions {
   /** mcp-remote's folder of sign-ins (remote-auth.ts mcpRemoteConfigDir); read at each check. */
   mcpRemoteConfigDir?: () => string;
+  /** A folder whose `open` fails (shared-proxy.ts noBrowserDir): put first on PATH of a per-thread OAuth copy. */
+  noBrowserDir?: () => string;
 }
 
 export type ExportedIntegration = Omit<Integration, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>;
@@ -140,7 +143,16 @@ export class IntegrationsService {
 
   /** Whether mcp-remote has a usable sign-in for this remote row (remote-auth.ts readSignIn). */
   signInOf(i: Integration) {
-    return readSignIn(i.url ?? '', i.headers, i.auth, this.opts.mcpRemoteConfigDir?.() ?? mcpRemoteConfigDir());
+    return readSignIn(i.url ?? '', i.headers, i.auth, this.configDirOf(i));
+  }
+
+  /** Where mcp-remote keeps this row's sign-in: the row's own literal MCP_REMOTE_CONFIG_DIR or HOME wins, as in its process. */
+  private configDirOf(i: Integration): string {
+    const literal = (v: unknown) => (typeof v === 'string' && v.trim() && !refsIn(v).length ? v.trim() : undefined);
+    const dir = literal(i.env?.MCP_REMOTE_CONFIG_DIR);
+    const home = literal(i.env?.HOME);
+    if (dir || home) return mcpRemoteConfigDir({ ...(dir ? { MCP_REMOTE_CONFIG_DIR: dir } : {}) }, home ?? os.homedir());
+    return this.opts.mcpRemoteConfigDir?.() ?? mcpRemoteConfigDir();
   }
 
   /** Returns an error string if the input is invalid, else null. */
@@ -242,13 +254,15 @@ export class IntegrationsService {
    * same path a plain spec uses, and reach the server by inheritance through the launcher.
    */
   private launched(i: Integration): McpServerSpec | null {
-    if (!this.launcher || !findSecretRefs(i).length) return null;
+    // An OAuth row always runs through the launcher (when there is one): it puts the no-browser folder first on PATH.
+    const oauth = i.type === 'remote' && !!i.auth?.oauth;
+    if (!this.launcher || (!findSecretRefs(i).length && !oauth)) return null;
     const refEnv: Record<string, string> = {};
     const literalEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(i.env)) (refsIn(String(v)).length ? refEnv : literalEnv)[k] = v;
     const tpl: LaunchSpec = i.type === 'stdio'
       ? { name: i.name, type: 'stdio', command: i.command, args: i.args, env: refEnv }
-      : { name: i.name, type: 'remote', url: i.url, headers: i.headers, env: refEnv, ...(i.auth ? { auth: i.auth } : {}) };
+      : { name: i.name, type: 'remote', url: i.url, headers: i.headers, env: refEnv, ...(i.auth ? { auth: i.auth } : {}), ...(oauth && this.opts.noBrowserDir ? { noBrowserDir: this.opts.noBrowserDir() } : {}) };
     return {
       name: i.name, command: this.launcher.nodePath, args: launcherArgs(this.launcher.launcherPath, this.launcher.secretsDir, tpl),
       ...(Object.keys(literalEnv).length ? { env: literalEnv } : {}),

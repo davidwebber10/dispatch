@@ -106,7 +106,8 @@ export function serverUrlHash(url: string, headers: Record<string, string>): str
   const parts = [url];
   const parsed: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers ?? {})) {
-    const m = /^([A-Za-z0-9_-]+):\s*(.*)$/s.exec(`${k}:${v}`);
+    // No `s` flag, as in mcp-remote: a value with a line break does not parse, so it is not in the hash.
+    const m = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(`${k}:${v}`);
     if (m) parsed[m[1]] = m[2];
   }
   if (Object.keys(parsed).length) parts.push(JSON.stringify(parsed, Object.keys(parsed).sort()));
@@ -144,8 +145,10 @@ export function readSignIn(url: string, headers: Record<string, string>, auth: R
     tokens = JSON.parse(fs.readFileSync(file, 'utf8'));
     savedAt = fs.statSync(file).mtimeMs;
   } catch { return { state: 'needs_sign_in', reason: 'none' }; }
-  if (!tokens || typeof tokens !== 'object' || typeof tokens.access_token !== 'string') return { state: 'needs_sign_in', reason: 'none' };
-  const expiresAt = typeof tokens.expires_at === 'number' ? tokens.expires_at : undefined;
+  // mcp-remote's schema needs access_token and token_type, and reads expires_at as a number.
+  if (!tokens || typeof tokens !== 'object' || typeof tokens.access_token !== 'string' || typeof tokens.token_type !== 'string') return { state: 'needs_sign_in', reason: 'none' };
+  const rawExp = tokens.expires_at;
+  const expiresAt = typeof rawExp === 'number' ? rawExp : typeof rawExp === 'string' && rawExp.trim() && Number.isFinite(Number(rawExp)) ? Number(rawExp) : undefined;
   if (auth?.scopes && typeof tokens.requested_scope === 'string' && tokens.requested_scope !== auth.scopes) {
     return { state: 'needs_sign_in', reason: 'scopes_changed', savedAt, expiresAt };
   }

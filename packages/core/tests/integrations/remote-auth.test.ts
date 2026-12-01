@@ -72,6 +72,10 @@ describe('the token file rule (pinned to mcp-remote 0.14.3)', () => {
     expect(serverUrlHash('https://mcp.example.com/mcp', { K: '  v' })).toBe(md5('https://mcp.example.com/mcp|{"K":"v"}'));
   });
 
+  it('a header value with a line break is not part of the hash (mcp-remote does not parse it)', () => {
+    expect(serverUrlHash('https://mcp.example.com/mcp', { K: 'a\nb' })).toBe(md5('https://mcp.example.com/mcp'));
+  });
+
   it('the folder is MCP_REMOTE_CONFIG_DIR or ~/.mcp-auth, then mcp-remote-v1', () => {
     expect(mcpRemoteConfigDir({ MCP_REMOTE_CONFIG_DIR: '/x/y' }, '/home/a')).toBe(path.join('/x/y', 'mcp-remote-v1'));
     expect(mcpRemoteConfigDir({}, '/home/a')).toBe(path.join('/home/a', '.mcp-auth', 'mcp-remote-v1'));
@@ -104,6 +108,13 @@ describe('the token file rule (pinned to mcp-remote 0.14.3)', () => {
       write({ access_token: 'a', token_type: 'Bearer', refresh_token: 'r', requested_scope: 'read:a' });
       expect(readSignIn(url, {}, { scopes: 'read:a' }, dir).state).toBe('signed_in');
       expect(readSignIn(url, {}, { scopes: 'read:a write:a' }, dir)).toMatchObject({ state: 'needs_sign_in', reason: 'scopes_changed' });
+    });
+    it('like mcp-remote: a token needs token_type, and a numeric text expires_at counts as a number', () => {
+      const now = 1_000_000_000_000;
+      write({ access_token: 'a', expires_at: now + 3_600_000 });
+      expect(readSignIn(url, {}, null, dir, now).state).toBe('needs_sign_in');
+      write({ access_token: 'a', token_type: 'Bearer', expires_at: String(now - 1) });
+      expect(readSignIn(url, {}, null, dir, now)).toMatchObject({ state: 'needs_sign_in', reason: 'expired' });
     });
     it('an unreadable file counts as no sign-in', () => {
       fs.writeFileSync(file(), '{not json');

@@ -237,3 +237,16 @@ test('the add sheet takes sign-in settings for a remote row', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Add integration' }));
   await waitFor(() => expect(add).toHaveBeenCalledWith({ type: 'remote', name: 'docs', url: 'https://mcp.example.com/mcp', headers: {}, auth: { oauth: true, scopes: 'read:a' } }));
 });
+
+test('a status refresh keeps an unsaved edit of the sign-in settings', async () => {
+  const row = { ...INTEGRATIONS[0], auth: { oauth: true }, status: { state: 'signing_in' as const } };
+  const list = vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: [row] });
+  render(<IntegrationsSection />);
+  await waitFor(() => expect(screen.getByText('linear')).toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: /^linear/ }));
+  const page = screen.getByTestId('integration-page');
+  fireEvent.change(within(page).getByLabelText('Scopes'), { target: { value: 'read:typed' } });
+  list.mockResolvedValue({ integrations: [{ ...row, auth: { oauth: true }, status: { state: 'connected' as const, tools: 1 } }] });
+  await waitFor(() => expect(within(screen.getByTestId('integration-page')).getByTestId('integration-status')).toHaveTextContent('Connected'), { timeout: 4000 });
+  expect(within(screen.getByTestId('integration-page')).getByLabelText('Scopes')).toHaveValue('read:typed');
+});

@@ -58,7 +58,7 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
   it('many requests share ONE child; ids go back as the thread sent them; hidden tools are left out and refused', async () => {
     const row = add('docs', { hiddenTools: ['delete*'] });
     const init = await proxy.handle(row, { jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: '2025-03-26' } });
-    expect(init).toMatchObject({ id: 'a', result: { protocolVersion: '2025-03-26', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'fake' }, instructions: 'fake instructions' } });
+    expect(init).toMatchObject({ id: 'a', result: { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'fake' }, instructions: 'fake instructions' } });
     const [l1, l2] = await Promise.all([
       proxy.handle(row, { jsonrpc: '2.0', id: 7, method: 'tools/list' }),
       proxy.handle(row, { jsonrpc: '2.0', id: 8, method: 'tools/list' }),
@@ -169,6 +169,79 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     await until(() => changed.filter((n) => n === 'docs').length >= 2);
     expect(changed.filter((n) => n === 'docs').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('the child gets the daemon environment without its credentials', async () => {
+    proxy.stopAll();
+    spawnSpy = vi.fn((cmd: string, args: string[], o: any) => spawn(cmd, args, { ...o, env: { ...o.env, FAKE_MODE: mode, FAKE_RECORD: record } }));
+    proxy = new SharedIntegrations({
+      list: () => svc.list(), signInOf: (i) => svc.signInOf(i), resolve: async () => ({}), dataDir: root,
+      env: { PATH: process.env.PATH, DISPATCH_AUTH: 'dtk_daemon', CLAUDE_CODE_OAUTH_TOKEN: 'sk-daemon', OS_BOX_TOKEN: 'box' },
+      spawn: spawnSpy as never, command: { command: process.execPath, args: [FAKE] }, startTimeoutMs: 5_000, retryAfterMs: 0,
+    });
+    const row = add('docs');
+    await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(starts()[0].leaked).toEqual([]);
+  });
+
+  it('a start whose row was turned off while it waited for its secrets never spawns', async () => {
+    let release!: (v: Record<string, string>) => void;
+    proxy.stopAll();
+    spawnSpy = vi.fn((cmd: string, args: string[], o: any) => spawn(cmd, args, { ...o, env: { ...o.env, FAKE_MODE: mode, FAKE_RECORD: record } }));
+    proxy = new SharedIntegrations({
+      list: () => svc.list(), signInOf: (i) => svc.signInOf(i), resolve: () => new Promise((r) => { release = r; }), dataDir: root,
+      env: { PATH: process.env.PATH }, spawn: spawnSpy as never, command: { command: process.execPath, args: [FAKE] }, startTimeoutMs: 5_000, retryAfterMs: 0,
+    });
+    const row = add('docs', { clientId: 'cid', clientSecret: '${CLIENT_SECRET}' });
+    const pending = proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    await until(() => typeof release === 'function');
+    svc.setEnabled(row.id, false);
+    proxy.sync();
+    release({ CLIENT_SECRET: 'v' });
+    await pending;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(spawnSpy).not.toHaveBeenCalled();
+  });
+
+  it('two Sign in clicks start one sign-in run', async () => {
+    mode = 'signin-flow';
+    const row = add('docs', { oauth: true });
+    signIn();
+    proxy.signIn(row);
+    proxy.signIn(row);
+    await until(() => proxy.status(row)?.state === 'connected' && starts().length === 2);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(starts().filter((x: any) => x.argv.includes('--auth-timeout'))).toHaveLength(1);
+  });
+
+  it('a child that exits during the first tool list is not shown as connected and waits for the retry', async () => {
+    mode = 'exit-on-list';
+    proxy.stopAll();
+    make();
+    const row = add('docs');
+    (proxy as any).retryAfterMs = 60_000;
+    await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    await until(() => proxy.status(row)?.state === 'error');
+    expect(proxy.status(row)?.state).toBe('error');
+    await proxy.handle(row, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('an upstream start error goes to the log, not to the card or a thread', async () => {
+    mode = 'init-error';
+    const row = add('docs');
+    const call = await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'readThing' } });
+    await until(() => proxy.status(row)?.state === 'error');
+    expect(JSON.stringify(proxy.status(row))).not.toContain('upstream-echo-secret');
+    expect(JSON.stringify(call)).not.toContain('upstream-echo-secret');
+    expect(proxy.status(row)?.message).toMatch(/did not answer the start request/);
+  });
+
+  it('initialize answers the version the shared session agreed, and only capabilities the proxy passes on', async () => {
+    const row = add('docs');
+    const init = await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2099-01-01' } });
+    expect(init?.result.protocolVersion).toBe('2025-06-18');
+    expect(init?.result.capabilities).toEqual({ tools: { listChanged: true } });
   });
 
   it('the thread entry: loopback HTTP with the key, or the stdio bridge', () => {

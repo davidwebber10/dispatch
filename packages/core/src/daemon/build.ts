@@ -56,7 +56,7 @@ import { jsonCompression } from '../http/compress.js';
 import { OsConnectionsProvider } from '../integrations/os-provider.js';
 import { notePersonMessage } from '../os/idle-info.js';
 import { createOsToolsRouter, OsToolCatalog, osSystemServerSpecs, systemsForSpawn } from '../os/tools-proxy.js';
-import { SharedIntegrations } from '../integrations/shared-proxy.js';
+import { SharedIntegrations, noBrowserDir } from '../integrations/shared-proxy.js';
 import { ClaudeCliLogin, planOf } from '../auth/claude-cli-login.js';
 import { useCleanClaudeLogin, isHostedBox } from '../os/hosted-mode.js';
 import { boxLog } from '../os/box-log.js';
@@ -73,7 +73,7 @@ import { IntegrationsService, type IntegrationLauncher } from '../integrations/s
 import { HeartbeatService } from '../platform/heartbeat.js';
 import { bestEffort, compactLimits, diskUse } from '../platform/fleet-stats.js';
 import { imageToolsNote } from '../tools/image-tools.js';
-import { childEnv } from '../platform/inherited-env.js';
+import { childEnv, inheritedEnv } from '../platform/inherited-env.js';
 import { platform } from '../platform/index.js';
 import { UsageRecorder } from '../usage/recorder.js';
 import { closeInterruptedTurns } from '../analytics/recorder.js';
@@ -654,7 +654,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // an MCP server) so Claude Code / Codex agents can add & retrieve secrets.
   const sharedSeam = opts.sharedIntegrations;
   const integrationsService = new IntegrationsService(db, integrationLauncher(dataDir), () => { const st = secretsService.status(); return st.connected && st.enabled; },
-    sharedSeam?.mcpRemoteConfigDir ? { mcpRemoteConfigDir: () => sharedSeam.mcpRemoteConfigDir! } : {});
+    { ...(sharedSeam?.mcpRemoteConfigDir ? { mcpRemoteConfigDir: () => sharedSeam.mcpRemoteConfigDir! } : {}), noBrowserDir: () => noBrowserDir(dataDir) });
   // One shared copy of each remote integration (integrations/shared-proxy.ts). Only with the built bridge
   // (a tsx dev run keeps the per-thread servers) and once the daemon's address is known.
   const sharedBridge = sharedSeam?.bridgePath ?? integrationBridgePath();
@@ -667,7 +667,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       for (const n of names) {
         let v: string | null = null;
         if (st.connected && st.enabled) { try { v = await secretsService.getSecret(n); } catch { v = null; } }
-        if (typeof v !== 'string') v = env[n] ?? null;
+        // The fallback is the environment a child gets, never a credential of the daemon's own.
+        if (typeof v !== 'string') v = inheritedEnv(env)[n] ?? null;
         if (typeof v === 'string') out[n] = v;
       }
       return out;

@@ -56,6 +56,8 @@ export interface LaunchSpec {
   env?: Record<string, string>;
   /** A remote row's sign-in settings (remote-auth.ts); its client secret is a `${NAME}` template. */
   auth?: RemoteAuth | null;
+  /** A folder whose `open` fails, put first on the child's PATH: a per-thread OAuth copy never opens a browser. */
+  noBrowserDir?: string;
 }
 
 /** The child to spawn. `env` is added to the launcher's own env and is the only place a value goes. */
@@ -341,7 +343,9 @@ function runChild(plan: LaunchPlan, spec: LaunchSpec, secretsDir: string, baseEn
     try {
       // stdin and stdout are the MCP channel and pass through untouched. stderr goes to the
       // integration's own 0600 log, never to the harness (which keeps MCP stderr in its logs).
-      child = spawn(plan.command, plan.args, { stdio: ['inherit', 'inherit', 'pipe'], env: { ...baseEnv, ...plan.env } });
+      const env: NodeJS.ProcessEnv = { ...baseEnv, ...plan.env };
+      if (spec.noBrowserDir) env.PATH = [spec.noBrowserDir, env.PATH ?? ''].filter(Boolean).join(path.delimiter);
+      child = spawn(plan.command, plan.args, { stdio: ['inherit', 'inherit', 'pipe'], env });
     } catch (e) {
       stderr(startFailure(spec, plan.command, e));
       resolve({ code: 1, signal: null });

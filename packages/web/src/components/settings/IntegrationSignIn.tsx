@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { Integration, IntegrationAuth, IntegrationStatus } from '../../api/types';
 import { fieldFor, SettingsGroup, SettingsRow, Toggle } from './ui';
@@ -107,7 +107,17 @@ export function SignInGroup({ integration, isMobile, onChanged }: { integration:
   const line = statusLine(status);
   const dirty = JSON.stringify(authFrom(draft)) !== JSON.stringify(integration.auth ?? null);
 
-  useEffect(() => { setDraft(draftFrom(integration.auth)); }, [integration.id, integration.auth]);
+  // Follow the saved settings only when they really change (or another row opens), and never over an
+  // unsaved edit: the status refresh while a sign-in runs brings a new object every two seconds.
+  const savedKey = JSON.stringify(integration.auth ?? null);
+  const shown = useRef({ id: integration.id, key: savedKey });
+  useEffect(() => {
+    const prev = shown.current;
+    if (prev.id === integration.id && prev.key === savedKey) return;
+    const unsaved = prev.id === integration.id && JSON.stringify(authFrom(draft)) !== prev.key;
+    shown.current = { id: integration.id, key: savedKey };
+    if (!unsaved) setDraft(draftFrom(integration.auth));
+  }, [integration.id, savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // While a sign-in runs, follow it.
   useEffect(() => {
     if (status?.state !== 'signing_in' && status?.state !== 'starting') return;

@@ -102,6 +102,25 @@ describe('IntegrationsService: remote sign-in settings', () => {
     });
   });
 
+  it('the sign-in check reads the folder the row\'s own environment names', () => {
+    const own = path.join(configDir, 'own');
+    fs.mkdirSync(path.join(own, 'mcp-remote-v1'), { recursive: true });
+    const i = s.add({ type: 'remote', name: 'docs', url: URL1, env: { MCP_REMOTE_CONFIG_DIR: own }, auth: { oauth: true } });
+    expect(s.signInOf(i).state).toBe('needs_sign_in');
+    fs.writeFileSync(path.join(own, 'mcp-remote-v1', `${serverUrlHash(URL1, {})}_tokens.json`), JSON.stringify({ access_token: 'a', token_type: 'Bearer' }));
+    expect(s.signInOf(i).state).toBe('signed_in');
+  });
+
+  it('a per-thread OAuth copy runs through the launcher with the no-browser folder', () => {
+    signIn();
+    const d = new Database(':memory:'); initSchema(d);
+    const l = new IntegrationsService(d, { nodePath: '/n', launcherPath: '/l.js', secretsDir: '/s' }, () => true, { mcpRemoteConfigDir: () => configDir, noBrowserDir: () => '/nb' });
+    l.add({ type: 'remote', name: 'docs', url: URL1, auth: { oauth: true } });
+    const [spec] = l.getServerSpecs();
+    expect(spec.command).toBe('/n');
+    expect(decodeLaunchSpec(spec.args[4])).toMatchObject({ auth: { oauth: true }, noBrowserDir: '/nb' });
+  });
+
   it('export and import carry the settings', () => {
     s.add({ type: 'remote', name: 'docs', url: URL1, auth: { oauth: true, hiddenTools: ['x'] } });
     const doc = s.export();
