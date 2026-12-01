@@ -15,7 +15,8 @@ if (process.env.FAKE_RECORD) {
 }
 if (mode === 'exit') process.exit(3);
 // "wrapper": like npx, a child in the same process group that ignores TERM; this process exits on TERM at once.
-if (mode === 'wrapper') {
+// "wrapper-exit": the same grandchild, and this process exits by itself shortly after it answered the tool list.
+if (mode === 'wrapper' || mode === 'wrapper-exit') {
   const { spawn } = await import('node:child_process');
   // The grandchild records itself only after its TERM handler is in place, so a stop must use KILL.
   const kid = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('fs').appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ grandchild: process.pid }) + '\\n'); setInterval(() => {}, 1000)"], { stdio: 'ignore', env: process.env });
@@ -40,7 +41,7 @@ rl.on('line', (line) => {
   else if (m.method === 'tools/list' && mode === 'exit-on-list') process.exit(4);
   else if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '9' }, instructions: 'fake instructions' } });
   else if (m.method === 'notifications/initialized') { if (mode === 'listchange') setTimeout(() => send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }), 20); }
-  else if (m.method === 'tools/list') send({ jsonrpc: '2.0', id: m.id, result: { tools } });
+  else if (m.method === 'tools/list') { send({ jsonrpc: '2.0', id: m.id, result: { tools } }); if (mode === 'wrapper-exit') setTimeout(() => process.exit(5), 200); }
   else if (m.method === 'tools/call') send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `called ${m.params?.name} ${JSON.stringify(m.params?.arguments ?? {})}` }] } });
   else if (m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });
 });

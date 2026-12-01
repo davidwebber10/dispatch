@@ -73,15 +73,22 @@ const localInit = (system: string) => ({
  * A POST with node:http, which has no response deadline of its own: Node's fetch gives up after five
  * minutes without headers, and a shared integration's tool call may take up to thirty (shared-proxy.ts).
  */
+/** Plain HTTP to this machine: the only place an integration bridge sends the thread key. */
+export function isLocalHttp(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1'].includes(u.hostname.replace(/^\[|\]$/g, ''));
+  } catch { return false; }
+}
+
 export function httpPost(url: string, headers: Record<string, string>, body: string): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
-    const u = new URL(url);
     // Plain HTTP to this machine only: never send the thread key to another scheme or host.
-    const host = u.hostname.replace(/^\[|\]$/g, '');
-    if (u.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1'].includes(host)) {
+    if (!isLocalHttp(url)) {
       reject(new Error('the integration route is plain HTTP on this machine only'));
       return;
     }
+    const u = new URL(url);
     const req = http.request(u, { method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) } }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
@@ -110,6 +117,8 @@ function plainError(status: number, body: any, integration?: string): string {
 export function createBridge(opts: BridgeOptions) {
   const intg = opts.integration;
   const url = intg ? `${opts.api.replace(/\/+$/, '')}${intg.path}` : `${opts.api.replace(/\/+$/, '')}/api/os/mcp/${encodeURIComponent(opts.system)}`;
+  // Checked once, before either transport (the POST or the event stream) may send the key.
+  const destinationOk = !intg || isLocalHttp(url);
   const LOCAL_INIT = intg
     ? { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: true } }, serverInfo: { name: intg.name, version: '1' }, instructions: `The "${intg.name}" integration of Dispatch is not reachable right now.` }
     : localInit(opts.system);
@@ -129,7 +138,7 @@ export function createBridge(opts: BridgeOptions) {
    * change may have happened while it was closed. A daemon without the stream (405) is left alone.
    */
   async function openStream(): Promise<void> {
-    if (!opts.stream || stopped || streamAbort) return;
+    if (!opts.stream || stopped || streamAbort || !destinationOk) return;
     const ac = new AbortController();
     streamAbort = ac;
     let reopen = true;
@@ -161,6 +170,7 @@ export function createBridge(opts: BridgeOptions) {
   }
 
   async function post(msg: Json): Promise<{ status: number; body: any }> {
+    if (!destinationOk) throw new Error('the integration route is plain HTTP on this machine only');
     if (intg && !opts.fetchImpl) return parsed(await httpPost(url, { 'content-type': 'application/json', ...(protocolVersion ? { 'mcp-protocol-version': protocolVersion } : {}), ...(headers(url) ?? {}) }, JSON.stringify(msg)));
     const res = await doFetch(url, {
       method: 'POST',

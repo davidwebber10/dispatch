@@ -77,6 +77,8 @@ export interface SharedProxyDeps {
   callTimeoutMs?: number;
   /** Wait for one tool call (ms). Default 30 minutes. */
   toolCallTimeoutMs?: number;
+  /** Tests: the most a thread request waits for its row to start (ms). */
+  ensureWaitMs?: number;
   /** After a failed start, wait this long before the next try (ms). */
   retryAfterMs?: number;
 }
@@ -281,9 +283,14 @@ export class SharedIntegrations {
     if (!opts.keepReady) c.ready = null;
     c.failAll(`The ${c.name} connection stopped.`);
     if (!child) return this.exiting.get(c.id) ?? Promise.resolve();
-    const before = this.exiting.get(c.id) ?? Promise.resolve();
-    const tracked: Promise<void> = Promise.all([before, endChild(child)]).then(() => { if (this.exiting.get(c.id) === tracked) this.exiting.delete(c.id); });
-    this.exiting.set(c.id, tracked);
+    return this.trackExit(c.id, endChild(child));
+  }
+
+  /** Remember a row's process group cleanup; the next copy of the row waits for all of it. */
+  private trackExit(id: string, ending: Promise<void>): Promise<void> {
+    const before = this.exiting.get(id) ?? Promise.resolve();
+    const tracked: Promise<void> = Promise.all([before, ending]).then(() => { if (this.exiting.get(id) === tracked) this.exiting.delete(id); });
+    this.exiting.set(id, tracked);
     return tracked;
   }
 
@@ -396,7 +403,8 @@ export class SharedIntegrations {
     // The daemon's environment without its own credentials (the same rule as every child it starts).
     const base = inheritedEnv(this.deps.env ?? process.env);
     const nodeDir = path.dirname(process.execPath);
-    const pathParts = [...(mode === 'normal' ? [noBrowserDir(this.deps.dataDir)] : []), nodeDir, base.PATH ?? ''].filter(Boolean);
+    // The row's own PATH (a literal env entry) is kept, behind the no-browser folder and node's folder.
+    const pathParts = [...(mode === 'normal' ? [noBrowserDir(this.deps.dataDir)] : []), nodeDir, plan.env.PATH ?? base.PATH ?? ''].filter(Boolean);
     const env = { ...base, ...plan.env, PATH: pathParts.join(path.delimiter) };
 
     let child: ChildProcess;
@@ -459,6 +467,8 @@ export class SharedIntegrations {
           c.child = null;
           c.init = null;
           c.failAll(`The ${i.name} connection stopped.`);
+          // npx may exit while mcp-remote under it lives on (and holds the callback port): end the group.
+          void this.trackExit(c.id, endChild(child));
           if (!c.stopping && c.state !== 'needs_sign_in') {
             c.failedAt = Date.now();
             this.set(c, 'error', `The connection stopped (${signal ? `signal ${signal}` : `exit code ${code}`}). Dispatch starts it again at the next use. Details are in ${logFile}.`);
@@ -495,6 +505,13 @@ export class SharedIntegrations {
       c.lastStart = { at: new Date().toISOString(), ok: false };
       if (c.child !== child) void endChild(child);
       return;
+    }
+    if (mode === 'sign_in' && i.auth?.oauth && this.deps.signInOf(i).state !== 'signed_in') {
+      // The server let the run in without a sign-in, so no token was saved; an OAuth row would stay held back.
+      c.lastStart = { at: new Date().toISOString(), ok: false };
+      void this.stopConn(c);
+      return this.failStart(c, 'The sign-in is not complete: the server answered without asking for one, so no token was saved. '
+        + 'If this server needs no sign-in, turn off "Signs in with OAuth" for this row. If a tool asks for a sign-in later, the card says so.');
     }
     c.lastStart = { at: new Date().toISOString(), ok: true };
     if (Array.isArray(list.result?.tools)) c.tools = filterHiddenTools(list.result.tools, i.auth?.hiddenTools).length;
@@ -559,7 +576,7 @@ export class SharedIntegrations {
 
     if (method === 'ping') return ok({});
     if (method === 'initialize') {
-      const c = await this.ensure(i, 10_000);
+      const c = await this.ensure(i, this.deps.ensureWaitMs ?? 10_000);
       const asked = typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion : PROTOCOL;
       const proto = KNOWN_PROTOCOLS.has(asked) ? asked : PROTOCOL;
       if (c.state === 'connected' && c.init) {
@@ -580,7 +597,7 @@ export class SharedIntegrations {
       });
     }
 
-    const c = await this.ensure(i, method === 'tools/call' ? 30_000 : 25_000);
+    const c = await this.ensure(i, this.deps.ensureWaitMs ?? (method === 'tools/call' ? 30_000 : 25_000));
     const live = c.state === 'connected' && !!c.child;
     if (method === 'tools/list') {
       if (!live) return ok({ tools: [] });
@@ -649,7 +666,7 @@ function endChild(child: ChildProcess): Promise<void> {
       if (!killed && waited >= 3_000) { killed = true; signal('SIGKILL'); }
       if (waited >= 6_000) { clearInterval(tick); resolve(); }
     }, 100);
-    tick.unref?.();
+    // Referenced on purpose: at daemon shutdown the process stays until the group is gone or the deadline passes.
   });
 }
 

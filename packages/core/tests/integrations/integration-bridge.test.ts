@@ -44,6 +44,17 @@ describe('the stdio bridge for a shared integration', () => {
     for (const l of out) expect(JSON.parse(l).result.isError).toBe(true);
   });
 
+  it('with a non-local address, neither the POST nor the event stream sends a request', async () => {
+    const out: string[] = [];
+    const fetchImpl = vi.fn(async () => ({ status: 200, text: async () => '{}', body: null }));
+    const b = createBridge({ api: 'https://127.0.0.1', system: '', integration: { path: '/api/integrations/mcp/docs', name: 'docs' }, write: (l) => out.push(l), fetchImpl: fetchImpl as any, headers: () => ({ authorization: 'Bearer k' }), stream: true, streamRetryMs: 5 });
+    await b.line(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }));
+    await new Promise((r) => setTimeout(r, 50));
+    b.stop();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(JSON.parse(out[0]).result.serverInfo.name).toBe('docs');
+  });
+
   it('daemon away: a local initialize named for the integration, and a plain error that names it', async () => {
     const out: string[] = [];
     const fetchImpl = vi.fn(async () => ({ status: 404, text: async () => '' }));

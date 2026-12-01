@@ -258,6 +258,53 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(alive(gc)).toBe(false);
   }, 15000);
 
+  it('Sign in on an OAuth row that the server lets in without a sign-in says the sign-in is not complete', async () => {
+    const row = add('docs', { oauth: true });
+    proxy.signIn(row);
+    await until(() => proxy.status(svc.list()[0])?.state === 'error');
+    expect(proxy.status(svc.list()[0])?.message).toMatch(/not complete/);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(spawnSpy).toHaveBeenCalledTimes(1); // no normal copy after it
+  });
+
+  it('when the wrapper exits by itself, its process group is ended too', async () => {
+    mode = 'wrapper-exit';
+    const row = add('docs');
+    await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    await until(() => starts().some((x: any) => x.grandchild));
+    const gc = starts().find((x: any) => x.grandchild).grandchild as number;
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    await until(() => proxy.status(row)?.state === 'error');
+    await until(() => !alive(gc), 8000);
+    expect(alive(gc)).toBe(false);
+  }, 15000);
+
+  it('the 256-request bound counts requests that wait for the row to start, and frees them after', async () => {
+    let release!: (v: Record<string, string>) => void;
+    proxy.stopAll();
+    spawnSpy = vi.fn((cmd: string, args: string[], o: any) => spawn(cmd, args, { ...o, env: { ...o.env, FAKE_MODE: mode, FAKE_RECORD: record } }));
+    proxy = new SharedIntegrations({
+      list: () => svc.list(), signInOf: (i) => svc.signInOf(i), resolve: () => new Promise((r) => { release = r; }), dataDir: root,
+      env: { PATH: process.env.PATH }, spawn: spawnSpy as never, command: { command: process.execPath, args: [FAKE] }, startTimeoutMs: 5_000, retryAfterMs: 0, ensureWaitMs: 3_000,
+    });
+    const row = add('docs', { clientId: 'cid', clientSecret: '${CLIENT_SECRET}' });
+    const waiting = Array.from({ length: 256 }, (_, n) => proxy.handle(row, { jsonrpc: '2.0', id: n, method: 'tools/list' }));
+    const over = await proxy.handle(row, { jsonrpc: '2.0', id: 999, method: 'tools/list' });
+    expect(JSON.stringify(over)).toMatch(/Too many requests/);
+    release({ CLIENT_SECRET: 'v' });
+    await Promise.all(waiting);
+    const after = await proxy.handle(row, { jsonrpc: '2.0', id: 1000, method: 'tools/list' });
+    expect(after?.result?.tools).toHaveLength(2);
+  }, 20000);
+
+  it('the shared copy keeps the row\'s own PATH, behind the no-browser folder', async () => {
+    const row = svc.add({ type: 'remote', name: 'docs', url: URL1, env: { PATH: '/custom/bin' } });
+    await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const parts = starts()[0].path.split(path.delimiter);
+    expect(parts[0]).toBe(noBrowserDir(root));
+    expect(parts).toContain('/custom/bin');
+  });
+
   it('two Sign in clicks start one sign-in run', async () => {
     mode = 'signin-flow';
     const row = add('docs', { oauth: true });
