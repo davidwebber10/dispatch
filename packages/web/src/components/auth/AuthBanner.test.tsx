@@ -572,6 +572,35 @@ describe('several links at once', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  describe('a burst from one thread, all to the same sign-in page', () => {
+    const t1 = (id: string, n: number, extra: Record<string, unknown> = {}) =>
+      link(id, n, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env', terminalId: 't1', ...extra });
+    const burst = () => [t1('c', 3), t1('b', 2), t1('a', 1)];
+    const open = () => screen.getByText(/Open in browser/).getAttribute('href');
+
+    test('dismissing 2 of 3 shows the link that took its place', async () => {
+      useAuth.setState({ requests: burst() } as never);
+      render(<AuthBanner />);
+      fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss this link' }));
+      await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('b'));
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('b', 2, { status: 'completed', updatedAt: '2026-12-01T10:00:04.000Z' }) } as never); });
+      expect(open()).toBe('https://id.example.com/oauth/authorize?s=c');
+      expect(screen.getByText('2 of 2')).toBeInTheDocument();
+    });
+
+    test('dismissing 3 of 3 steps back to the one before it', async () => {
+      useAuth.setState({ requests: burst() } as never);
+      render(<AuthBanner />);
+      fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss this link' }));
+      await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('c'));
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('c', 3, { status: 'completed', updatedAt: '2026-12-01T10:00:04.000Z' }) } as never); });
+      expect(open()).toBe('https://id.example.com/oauth/authorize?s=b');
+    });
+  });
+
   test('a link from the same thread long after does not pull the user off the link they chose', () => {
     const t1 = (id: string, extra: Record<string, unknown>) =>
       link(id, 0, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env', terminalId: 't1', ...extra });

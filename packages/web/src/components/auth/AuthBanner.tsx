@@ -74,11 +74,14 @@ export function AuthBanner() {
   // first falls back to another link. Remember the thread and the address, and show the new
   // link when it lands. Same rule as the server's (same terminal + same origin and path), so a
   // docs link the same thread queued a moment earlier is not taken for the replacement.
-  const [follow, setFollow] = useState<{ id: string; terminalId: string; endpoint: string; leftAt: number } | null>(null);
+  // Only a link newer than the one that left counts, and never one the user closed here.
+  const [follow, setFollow] = useState<{ id: string; terminalId: string; endpoint: string; createdAt: string; leftAt: number } | null>(null);
   const successor = follow
     ? pending.find((r) => r.id !== follow.id && r.terminalId === follow.terminalId && endpointOf(r.url) === follow.endpoint
-      && Math.abs(Date.parse(r.createdAt) - follow.leftAt) <= REPLACE_WINDOW_MS)
+      && r.createdAt > follow.createdAt && Math.abs(Date.parse(r.createdAt) - follow.leftAt) <= REPLACE_WINDOW_MS)
     : undefined;
+  // Links this window closed itself (per-link Dismiss, a forwarded callback): no replacement to follow.
+  const closedHere = useRef(new Set<string>());
   const wantId = unseen?.id ?? successor?.id ?? at.id;
   const found = pending.findIndex((r) => r.id === wantId);
   const index = found >= 0 ? found : Math.max(0, Math.min(at.index, pending.length - 1));
@@ -90,7 +93,9 @@ export function AuthBanner() {
     if (at.id && !pending.some((r) => r.id === at.id)) {
       const left = requests.find((r) => r.id === at.id);
       const endpoint = left ? endpointOf(left.url) : null;
-      if (left?.terminalId && endpoint) setFollow({ id: left.id, terminalId: left.terminalId, endpoint, leftAt: Date.parse(left.updatedAt) });
+      if (left?.terminalId && endpoint && !closedHere.current.has(left.id)) {
+        setFollow({ id: left.id, terminalId: left.terminalId, endpoint, createdAt: left.createdAt, leftAt: Date.parse(left.updatedAt) });
+      }
     }
     if (successor && req?.id === successor.id) setFollow(null);
     if (req) {
@@ -180,11 +185,13 @@ export function AuthBanner() {
       if (all) await api.dismissAllAuth();
       else {
         if (several) focusOpenWhenGone.current = id;
+        closedHere.current.add(id);
         await api.completeAuth(id);
       }
     } catch (e: any) {
       // The link stays, so its focus hand-off must not fire later if it closes some other way.
       if (focusOpenWhenGone.current === id) focusOpenWhenGone.current = null;
+      closedHere.current.delete(id);
       setDismissFail({ ids, msg: errText(e) });
       // Only expand the minimize that was current; a late rejection must not expand a newer one.
       setMinimizedIds((m) => (m === snap ? null : m));
@@ -200,10 +207,12 @@ export function AuthBanner() {
     if (!trimmed || forms[id]?.busy) return;
     const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
     patchForm(id, { busy: true, err: null });
+    closedHere.current.add(id);
     try {
       await api.forwardAuthCallback(id, url);
       patchLive(id, { cb: '', busy: false });
     } catch (e: any) {
+      closedHere.current.delete(id);
       patchLive(id, { err: errText(e), busy: false });
     }
   };
