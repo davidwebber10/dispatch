@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { lazy, Suspense, useEffect, useState, useCallback } from 'react';
 import type { SetupState, ProviderStatus, ProviderName, TailscaleStatus } from '../../api/types';
 import { api } from '../../api/client';
 import { useHost } from '../../stores/host';
@@ -6,11 +6,15 @@ import { useSetup } from '../../stores/setup';
 import { HARNESSES, IN_APP_SIGN_IN, LOGIN_COMMAND } from '../../lib/harnesses';
 import { CliInstall } from './LazyCliSetup';
 import { CliAppSignIn } from './LazyCliSetup';
-import { SecretsSection } from '../settings/SecretsSection';
 import { fontVar } from '../../lib/fontSize';
 import { can } from '../../lib/profile';
 import { realHostContext } from '../../lib/hostContext';
 import { useNavigation } from '../../stores/navigation';
+
+// The secrets step takes Settings > Secrets from the Settings chunk, on demand. A static import made
+// the section a module that two lazy views share, and the build put that in the "views" chunk: the
+// desktop then loaded about 5 kB brotli of it before its first screen (4.18 bundle budget).
+const SecretsSection = lazy(() => import('../settings/allSections').then((m) => ({ default: m.SecretsSection })));
 
 type Step = 'agents' | 'mobile' | 'secrets' | 'done';
 const ORDER: Step[] = ['agents', 'mobile', 'secrets', 'done'];
@@ -74,7 +78,7 @@ function SetupWizardSteps({ order: ORDER }: { order: Step[] }) {
         {step === 'secrets' && (
           <div>
             <p style={{ color: 'var(--color-text-secondary)', fontSize: fontVar(13), marginTop: 0 }}>Optional — connect Doppler so your agents can read your secrets. You can skip this.</p>
-            <SecretsSection />
+            <Suspense fallback={null}><SecretsSection /></Suspense>
           </div>
         )}
         {step === 'done' && <div>You're all set. Reopen this anytime from Settings → Getting started.</div>}
