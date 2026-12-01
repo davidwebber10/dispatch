@@ -187,6 +187,11 @@ export class LiveControl implements VoiceControl {
     this.send({ type: 'session.commentary.append', delegation_id: null, content: text });
   }
 
+  /** A new target on the same call. Not verified live: GPT-Live's session.update shape is taken from its create body. */
+  update(input: { instructions: string; tools: unknown[]; backend?: string }): void {
+    this.send({ type: 'session.update', session: { instructions: input.instructions, delegation: { type: 'responses', responses: { model: LIVE_BACKEND_MODEL, ...(input.backend ? { instructions: input.backend } : {}), tools: input.tools, tool_choice: 'auto', parallel_tool_calls: false } } } });
+  }
+
   /** GPT-Live has no "cancel speech" command: an instruction is how the application redirects it. The browser mutes the audio at once. */
   interrupt(): void {
     this.send({ type: 'session.instructions.append', delegation_id: null, content: 'Stop speaking now. Say nothing more about this. Wait for the user.' });
@@ -229,7 +234,7 @@ export function createLiveProvider(deps: LiveDeps = {}): VoiceProvider {
       const r = await doFetch(`${API}/live/sessions`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${input.key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session: liveSessionConfig(input, (deps.backendInstructions ?? backendInstructions)()), transport: { type: 'webrtc', sdp: input.offerSdp } }),
+        body: JSON.stringify({ session: liveSessionConfig(input, input.backend ?? (deps.backendInstructions ?? (() => backendInstructions()))()), transport: { type: 'webrtc', sdp: input.offerSdp } }),
       });
       const body = await r.text();
       if (!r.ok) throw new VoiceProviderError(providerMessage(body, r.status), r.status);

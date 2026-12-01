@@ -215,6 +215,10 @@ export class RealtimeControl implements VoiceControl {
     this.flush();
   }
 
+  update(input: { instructions: string; tools: unknown[] }): void {
+    this.send({ type: 'session.update', session: { type: 'realtime', instructions: input.instructions, tools: input.tools, tool_choice: 'auto' } });
+  }
+
   interrupt(): void {
     if (this.responding) this.send({ type: 'response.cancel' });
     this.send({ type: 'output_audio_buffer.clear' });

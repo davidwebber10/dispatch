@@ -56,10 +56,10 @@ export type VoiceFeed =
   | { type: 'reply'; text: string }
   | { type: 'turn'; status: TurnStatus; error?: string };
 
-/** Voice (4.17.0): what voiceRecord writes. `output` of a tool is already cut and redacted. */
-export type VoiceRecord =
-  | { type: 'owner' | 'voice'; text: string }
-  | { type: 'tool'; id: string; name: string; input: unknown; output: string; ok: boolean };
+/** Voice (4.17.0): what voiceRecord writes. The engine owns the type (voice/target.ts). */
+export type { VoiceRecord } from '../voice/target.js';
+import type { VoiceRecord } from '../voice/target.js';
+import { createThreadDirectory } from '../voice/directory.js';
 /** What the voice may read of Chat on request (the `chat_status` tool). Texts are raw: the voice layer scrubs them. */
 /** What a voice session starts with (voice/context.ts builds the text). Texts are raw: the voice layer scrubs them. */
 export interface VoiceContextRaw {
@@ -267,23 +267,7 @@ export class EndlessService {
    * best match of the name wins: the same label, then a label that holds the words. Null: no thread fits.
    */
   voiceThread(name: string): { label: string; project: string; status: string; output: string } | null {
-    const NOISE = new Set(['the', 'a', 'an', 'thread', 'threads', 'one', 'about', 'for', 'of', 'to', 'that', 'on']);
-    const want = name.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w && !NOISE.has(w));
-    if (!want.length) return null;
-    let best: { score: number; hits: number; t: ReturnType<EndlessService['threads']>[number] } | null = null;
-    for (const t of this.threads()) {
-      const label = t.label.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
-      const hits = want.filter((w) => label.includes(w)).length;
-      if (!hits) continue;
-      // All the words of the name, then the shorter label (the closer match), then the newer thread.
-      const score = hits * 1000 - label.length + (hits === want.length ? 500 : 0);
-      if (!best || score > best.score || (score === best.score && (t.lastActivityAt ?? '') > (best.t.lastActivityAt ?? ''))) best = { score, hits, t };
-    }
-    // At least half of the words of the name must be in the label: one shared word of four is not a match.
-    if (!best || best.hits * 2 < want.length) return null;
-    let output = '';
-    try { output = this.o.finalOutput?.(best.t.id) ?? ''; } catch { /* a thread with no transcript: no output */ }
-    return { label: best.t.label, project: best.t.projectName, status: best.t.status, output: redactKeys(output) };
+    return createThreadDirectory({ db: this.o.db, finalOutput: this.o.finalOutput }).thread(name);
   }
 
   /** A search in the Chat log for the voice `search_memory` tool: what the owner said, what Chat replied, what threads reported. Never a tool row. */

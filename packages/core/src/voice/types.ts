@@ -7,6 +7,8 @@
  * the session logic (session.ts) is written once.
  */
 
+import type { VoiceCard } from './prompt/cards.js';
+
 export type VoiceProviderId = 'realtime' | 'live';
 
 /** What the bar in the web client shows. */
@@ -68,6 +70,11 @@ export interface VoiceControl {
   interrupt(): void;
   /** End the call at the provider and close the control connection. Resolves with the final usage. */
   close(): Promise<VoiceUsage>;
+  /**
+   * 4.18.0: a new target on the SAME call (retarget). New instructions and a new tool list replace
+   * the old ones (Realtime `session.update`, measured at 52 ms). `backend`: GPT-Live's backend prompt.
+   */
+  update(input: { instructions: string; tools: VoiceTool[]; backend?: string }): void;
 }
 
 export interface CreateCallInput {
@@ -77,14 +84,16 @@ export interface CreateCallInput {
   offerSdp: string;
   instructions: string;
   tools: VoiceTool[];
+  /** GPT-Live: the prompt of its backend model (from the card of the target). */
+  backend?: string;
 }
 
 export interface VoiceProvider {
   id: VoiceProviderId;
   label: string;
   models: string[];
-  /** The prompt of the voice model for this provider. `context` is the scrubbed context block (voice/context.ts). */
-  instructions(opts: { context: string }): string;
+  /** The prompt of the voice model for this provider. `context` is the scrubbed context block; `card` the target's card (default: Chat). */
+  instructions(opts: { context: string; card?: VoiceCard }): string;
   /** Make the call with the browser's offer and attach the control connection. The key never leaves the daemon. */
   createCall(input: CreateCallInput): Promise<{ answerSdp: string; callId: string; control: VoiceControl }>;
 }

@@ -15,32 +15,14 @@ const checks: VoiceQuestion = {
   options: [{ label: 'Unit tests' }, { label: 'Type check' }, { label: 'Bundle size' }],
 };
 
-describe('questionsOf: the questions of a pending question card', () => {
-  it('reads the questions of an AskUserQuestion card', () => {
-    const qs = questionsOf({ requestId: 'r1', toolName: 'AskUserQuestion', input: {}, questions: [
-      { question: 'Pick one?', header: 'H', multiSelect: false, options: [{ label: 'A', description: 'd' }, { label: 'B' }] },
-    ] });
-    expect(qs).toEqual([{ question: 'Pick one?', header: 'H', multiSelect: false, options: [{ label: 'A', description: 'd' }, { label: 'B' }] }]);
+describe('questionsOf: the questions of a neutral target card', () => {
+  it('gives the questions of a question card', () => {
+    expect(questionsOf({ kind: 'question', id: 'r1', questions: [color] })).toEqual([color]);
   });
 
-  it('falls back to the tool input when the card has no questions field', () => {
-    const qs = questionsOf({ requestId: 'r1', toolName: 'AskUserQuestion', input: { questions: [{ question: 'Q?', options: [{ label: 'Yes' }, { label: 'No' }] }] } });
-    expect(qs[0]).toMatchObject({ question: 'Q?', multiSelect: false });
-    expect(qs[0].options.map((o) => o.label)).toEqual(['Yes', 'No']);
-  });
-
-  it('gives no questions for a held tool call or nothing', () => {
+  it('gives no questions for an approval card or nothing', () => {
     expect(questionsOf(null)).toEqual([]);
-    expect(questionsOf({ requestId: 'r', toolName: 'Bash', input: { command: 'ls' } })).toEqual([]);
-  });
-
-  it('drops a question with no options and an option with no label', () => {
-    const qs = questionsOf({ requestId: 'r', toolName: 'AskUserQuestion', input: {}, questions: [
-      { question: 'Empty?', options: [] },
-      { question: 'Ok?', options: [{ label: '' }, { label: 'Fine' }] },
-    ] });
-    expect(qs).toHaveLength(1);
-    expect(qs[0].options).toEqual([{ label: 'Fine' }]);
+    expect(questionsOf({ kind: 'approval', id: 'r', tool: 'Bash', summary: 'ls' })).toEqual([]);
   });
 });
 
@@ -90,6 +72,16 @@ describe('matchPick: which option a spoken answer names', () => {
     expect(matchPick(checks, 'unit tests and the type check')).toEqual(['Unit tests', 'Type check']);
     expect(matchPick(checks, 'one and three')).toEqual(['Unit tests', 'Bundle size']);
     expect(matchPick(checks, 'all of them')).toEqual(['Unit tests', 'Type check', 'Bundle size']);
+  });
+
+  it('a word that two options share picks neither: the voice asks again', () => {
+    const tests: VoiceQuestion = { question: 'Which tests?', multiSelect: true, options: [{ label: 'Unit tests' }, { label: 'Smoke tests' }, { label: 'Lint' }] };
+    expect(matchPick(tests, 'tests')).toBeNull();
+    expect(matchPick(tests, 'the unit tests')).toEqual(['Unit tests']);
+    expect(matchPick(tests, 'unit and smoke tests')).toEqual(['Unit tests', 'Smoke tests']);
+    const one: VoiceQuestion = { ...tests, multiSelect: false };
+    expect(matchPick(one, 'tests')).toBeNull();
+    expect(matchPick(one, 'smoke tests please')).toEqual(['Smoke tests']);
   });
 
   it('keeps the order of the card, not of the words', () => {

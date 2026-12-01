@@ -21,10 +21,15 @@ import type { EventBroadcaster } from '../ws/events.js';
 import type { EndlessService } from '../endless/service.js';
 import { voiceCostUsd } from '../analytics/pricing.js';
 import { recordSurfaceTurn } from '../analytics/surfaces.js';
-import { VoiceSession, IDLE_END_MS, type ChatPort } from './session.js';
+import { VoiceSession, IDLE_END_MS } from './session.js';
 import { VoiceProviderError, type VoiceEndReason, type VoiceProvider, type VoiceProviderId, type VoiceState, type VoiceUsage } from './types.js';
-import { VOICE_TOOLS } from './prompt.js';
-import { buildVoiceContext } from './context.js';
+import { sessionTools } from './prompt.js';
+import { cardFor } from './prompt/cards.js';
+import { chatPort, createChatTarget } from './targets/chat.js';
+import type { VoiceTarget, TargetKind } from './target.js';
+import { createThreadDirectory, type ThreadDirectory } from './directory.js';
+import type { VoiceToolsSetup } from './tools-setup.js';
+import { spokenName } from './speak-results.js';
 import { createRealtimeProvider, REALTIME_TRANSCRIBE_MODEL } from './realtime.js';
 import { createLiveProvider, LIVE_BACKEND_MODEL } from './live.js';
 import { VoiceToolRunner } from './runner.js';
@@ -66,31 +71,32 @@ export interface VoiceServiceOptions {
   db: Database.Database;
   secrets: SecretsLike;
   broadcaster: EventBroadcaster;
-  /** Chat. Absent or not started: voice cannot start. */
+  /** Chat. Absent or not started: a Chat session cannot start (a thread session can). */
   chat: () => EndlessService | undefined;
+  /** 4.18.0: a thread as a voice target (targets/thread.ts), or null when it is not there. */
+  thread?: (id: string) => VoiceTarget | null;
+  /** read_thread from any target. Default: the threads of the database. */
+  directory?: ThreadDirectory;
+  /** The setup of the voice tool runner. Default: Chat's (endless/service.ts voiceToolsSetup), when Chat runs. */
+  toolsSetup?: () => VoiceToolsSetup | null;
   providers?: VoiceProvider[];
   env?: NodeJS.ProcessEnv;
   /**
    * Voice tools (4.17.0): the hub of one session. Default: a warm tool runner on Chat's process
    * manager (runner.ts). Tests give their own, or null for none.
    */
-  hub?: ((s: { id: string; project: string | null; chat: EndlessService }) => VoiceToolHub | null) | null;
+  hub?: ((s: { id: string; project: string | null }) => VoiceToolHub | null) | null;
   now?: () => number;
+  /** A thread's final output (read_thread). */
+  finalOutput?: (terminalId: string) => string;
 }
 
-/** Chat as a voice session sees it. The voice mark is set here: only this path makes a voice row. */
-export function chatPort(svc: EndlessService): ChatPort {
-  return {
-    send: (text, project) => svc.send({ text, project, images: [], voice: true }),
-    stop: () => svc.stopTurn(),
-    status: () => svc.voiceStatus(),
-    thread: (name) => svc.voiceThread(name),
-    search: (query) => svc.voiceSearch(query),
-    lookup: (question) => svc.voiceLookup(question),
-    onFeed: (listener) => svc.onVoiceFeed(listener),
-    record: (e, project) => svc.voiceRecord(e, project),
-  };
-}
+export { chatPort } from './targets/chat.js';
+
+/** The target of a session, as the browser names it. */
+export type TargetSpec = { kind: 'chat'; project: string | null } | { kind: 'thread'; id: string };
+/** The target as the browser shows it. */
+export interface TargetView { kind: TargetKind; id: string; label: string }
 
 export function initVoiceSchema(db: Database.Database): void {
   db.exec(`
@@ -107,12 +113,18 @@ export function initVoiceSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS voice_sessions_started ON voice_sessions(started_at);
   `);
+  // 4.18.0: the target of the session (the last one, after a retarget).
+  const cols = new Set((db.prepare('PRAGMA table_info(voice_sessions)').all() as { name: string }[]).map((c) => c.name));
+  if (!cols.has('target_kind')) db.exec('ALTER TABLE voice_sessions ADD COLUMN target_kind TEXT');
+  if (!cols.has('target_id')) db.exec('ALTER TABLE voice_sessions ADD COLUMN target_id TEXT');
 }
 
 export class VoiceService {
   private readonly providers: Map<VoiceProviderId, VoiceProvider>;
   private readonly now: () => number;
   private session: VoiceSession | null = null;
+  private control: import('./types.js').VoiceControl | null = null;
+  private target: TargetView | null = null;
   private sessionMeta: { provider: VoiceProviderId; model: string } | null = null;
   private keyKnown: { at: number; name: string; state: VoiceKeyState } | null = null;
   /** The tool catalog, from the newest runner that captured it. */
@@ -192,7 +204,7 @@ export class VoiceService {
       settings: this.settings(),
       providers: [...this.providers.values()].map((p) => ({ id: p.id, label: p.label, models: p.models })),
       idleEndSeconds: Math.round(IDLE_END_MS / 1000),
-      session: s && this.sessionMeta ? { id: s.id, state: s.state, provider: this.sessionMeta.provider, model: this.sessionMeta.model, startedAt: s.startedAt } : null,
+      session: s && this.sessionMeta ? { id: s.id, state: s.state, provider: this.sessionMeta.provider, model: this.sessionMeta.model, startedAt: s.startedAt, target: this.target } : null,
       usage: this.usageSummary(),
     };
   }
@@ -209,17 +221,38 @@ export class VoiceService {
   }
 
   // --- sessions ----------------------------------------------------------
-  async start(input: { sdp: unknown; project: unknown }): Promise<{ id: string; sdp: string; provider: VoiceProviderId; model: string }> {
+  /** The target of a request. `project` alone (4.17.0) means Chat. Throws a VoiceError the route answers with. */
+  resolve(raw: unknown, project?: unknown): { target: VoiceTarget; project: string | null } {
+    const spec = (raw && typeof raw === 'object' ? raw : { kind: 'chat', project: project ?? null }) as Record<string, unknown>;
+    if (spec.kind === 'thread') {
+      const id = typeof spec.id === 'string' ? spec.id : '';
+      const t = id && this.o.thread ? this.o.thread(id) : null;
+      if (!t) throw new VoiceError('That thread is not known.', 400, 'bad_target');
+      return { target: t, project: this.threadProject?.(id) ?? null };
+    }
+    if (spec.kind !== 'chat') throw new VoiceError('That voice target is not known.', 400, 'bad_target');
+    const chat = this.o.chat();
+    if (!chat || !chat.available) throw new VoiceError('Chat is unavailable.', 503, 'no_chat');
+    let p: string | null = null;
+    if (typeof spec.project === 'string' && spec.project) {
+      if (!chat.projectName(spec.project)) throw new VoiceError('That project is not known.', 400, 'bad_project');
+      p = spec.project;
+    }
+    return { target: createChatTarget(chatPort(chat), p), project: p };
+  }
+
+  /** The project of a thread (for the Inbox items of its session). Set by the daemon wiring. */
+  threadProject?: (terminalId: string) => string | null;
+
+  private view(t: VoiceTarget): TargetView {
+    return { kind: t.kind, id: t.id, label: t.kind === 'chat' ? 'Chat' : spokenName(t.info()?.label ?? '', 'Thread') };
+  }
+
+  async start(input: { sdp: unknown; project?: unknown; target?: unknown }): Promise<{ id: string; sdp: string; provider: VoiceProviderId; model: string; target: TargetView }> {
     const sdp = typeof input.sdp === 'string' ? input.sdp : '';
     if (!sdp.trim() || !/^v=0/m.test(sdp)) throw new VoiceError('An SDP offer is required.', 400, 'bad_offer');
     if (sdp.length > MAX_SDP) throw new VoiceError('The SDP offer is too large.', 400, 'bad_offer');
-    const chat = this.o.chat();
-    if (!chat || !chat.available) throw new VoiceError('Chat is unavailable.', 503, 'no_chat');
-    let project: string | null = null;
-    if (typeof input.project === 'string' && input.project) {
-      if (!chat.projectName(input.project)) throw new VoiceError('That project is not known.', 400, 'bad_project');
-      project = input.project;
-    }
+    const { target, project } = this.resolve(input.target, input.project);
     const key = await this.key();
     if (!key) throw new VoiceError(NO_KEY_MESSAGE, 409, 'no_key');
     const settings = this.settings();
@@ -227,12 +260,13 @@ export class VoiceService {
     // One session at a time: a session left open on another device ends when a new one starts.
     if (this.session && !this.session.isEnded) await this.session.end('replaced');
 
-    // What Chat knows now, scrubbed: the voice starts the talk with it.
+    // What the target knows now, scrubbed: the voice starts the talk with it.
+    const card = cardFor(target);
     let context = '';
-    try { context = buildVoiceContext(chat.voiceContext()); } catch (err) { console.warn('[voice] the context could not be built; the session starts without it:', err instanceof Error ? err.message : err); }
+    try { context = target.context(); } catch (err) { console.warn('[voice] the context could not be built; the session starts without it:', err instanceof Error ? err.message : err); }
     let call: Awaited<ReturnType<VoiceProvider['createCall']>>;
     try {
-      call = await provider.createCall({ key, model: settings.model, offerSdp: sdp, instructions: provider.instructions({ context }), tools: VOICE_TOOLS });
+      call = await provider.createCall({ key, model: settings.model, offerSdp: sdp, instructions: provider.instructions({ context, card }), tools: sessionTools(card, target.caps), backend: card.backend() });
     } catch (err) {
       if (err instanceof VoiceProviderError) {
         console.warn(`[voice] the provider refused the call (${err.status}): ${err.message}`);
@@ -247,25 +281,54 @@ export class VoiceService {
     const id = randomUUID();
     const startedAt = this.now();
     let hub: VoiceToolHub | null = null;
-    try { hub = this.o.hub === undefined ? this.defaultHub(id, project, chat) : this.o.hub ? this.o.hub({ id, project, chat }) : null; }
+    try { hub = this.o.hub === undefined ? this.defaultHub(id, project) : this.o.hub ? this.o.hub({ id, project }) : null; }
     catch (err) { console.warn('[voice] the voice tools could not start; the session has none:', err instanceof Error ? err.message : err); }
-    this.o.db.prepare('INSERT INTO voice_sessions (id, provider, model, started_at) VALUES (?, ?, ?, ?)').run(id, provider.id, settings.model, startedAt);
+    this.o.db.prepare('INSERT INTO voice_sessions (id, provider, model, started_at, target_kind, target_id) VALUES (?, ?, ?, ?, ?, ?)').run(id, provider.id, settings.model, startedAt, target.kind, target.id);
     const session = new VoiceSession({
-      id, control: call.control, chat: chatPort(chat), project,
+      id, control: call.control, target, card,
+      directory: this.o.directory ?? createThreadDirectory({ db: this.o.db, finalOutput: this.o.finalOutput }),
       now: this.now,
       ...(hub ? { hub } : {}),
       onState: (state, extra) => this.broadcast(id, state, extra),
       onEnd: ({ reason, usage }) => { hub?.stop(); this.record(id, provider.id, settings.model, startedAt, reason, usage, project); },
     });
     this.session = session;
+    this.control = call.control;
     this.sessionMeta = { provider: provider.id, model: settings.model };
+    this.target = this.view(target);
     this.broadcast(id, 'connecting');
-    return { id, sdp: call.answerSdp, provider: provider.id, model: settings.model };
+    this.broadcastTarget(id);
+    return { id, sdp: call.answerSdp, provider: provider.id, model: settings.model, target: this.target };
+  }
+
+  /**
+   * DV-8: the open session moves to another target on the SAME call. New instructions and tools go
+   * to the provider (session.update), then the session drops what waited for the old target.
+   */
+  retarget(id: string, raw: unknown): { ok: true; target: TargetView } {
+    const s = this.live(id);
+    const { target } = this.resolve(raw);
+    const meta = this.sessionMeta;
+    const provider = meta ? this.providers.get(meta.provider) : undefined;
+    const card = cardFor(target);
+    let context = '';
+    try { context = target.context(); } catch { /* no context */ }
+    if (provider && this.control) this.control.update({ instructions: provider.instructions({ context, card }), tools: sessionTools(card, target.caps), backend: card.backend() });
+    s.retarget(target, card);
+    this.target = this.view(target);
+    this.o.db.prepare('UPDATE voice_sessions SET target_kind = ?, target_id = ? WHERE id = ?').run(target.kind, target.id, id);
+    this.broadcastTarget(id);
+    return { ok: true, target: this.target };
+  }
+
+  private broadcastTarget(id: string): void {
+    try { this.o.broadcaster.broadcast({ type: 'voice:target', id, target: this.target } as never); } catch { /* the status read has it */ }
   }
 
   /** A warm tool runner on Chat's process manager, and the hub around it. The catalog is captured when it is old. */
-  private defaultHub(id: string, project: string | null, chat: EndlessService): VoiceToolHub {
-    const setup = chat.voiceToolsSetup();
+  private defaultHub(id: string, project: string | null): VoiceToolHub | null {
+    const setup = this.o.toolsSetup ? this.o.toolsSetup() : this.o.chat()?.voiceToolsSetup() ?? null;
+    if (!setup) return null;
     const stale = !this.catalog || this.now() - this.catalog.at > CATALOG_TTL_MS;
     const runner = new VoiceToolRunner({
       manager: setup.manager, workDir: setup.workDir, mcpConfigPath: setup.mcpConfigPath, env: setup.env,

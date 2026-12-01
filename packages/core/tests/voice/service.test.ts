@@ -26,6 +26,7 @@ class FakeControl implements VoiceControl {
   toolResult(): void {}
   say(): void {}
   interrupt(): void {}
+  update(): void {}
   close(): Promise<VoiceUsage> { this.closed += 1; return Promise.resolve(this.usage); }
 }
 
@@ -152,7 +153,7 @@ describe('the key: the owner picks the secret that holds it', () => {
     const everything = JSON.stringify([started, await svc.status(), events, db.prepare('SELECT * FROM app_state').all(), db.prepare('SELECT * FROM voice_sessions').all(), logged]);
     expect(calls[0].key).toBe(KEY);
     expect(everything).not.toContain(KEY);
-    expect(Object.keys(started).sort()).toEqual(['id', 'model', 'provider', 'sdp']);
+    expect(Object.keys(started).sort()).toEqual(['id', 'model', 'provider', 'sdp', 'target']);
     expect(await svc.status()).not.toHaveProperty('keySecret');
   });
 });

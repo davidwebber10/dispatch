@@ -133,11 +133,15 @@ export class KickoffGate {
   }
 
   /** One `start_work` call of the voice model. `heard` is every utterance of the owner so far, oldest first. This never sends without a yes. */
-  propose(brief: string, heard: readonly Utterance[]): GateResult {
+  propose(brief: string, heard: readonly Utterance[], o: { needTalk?: boolean } = {}): GateResult {
     const text = String(brief ?? '').trim().slice(0, MAX_BRIEF);
     if (!text) return { action: 'refused', reason: 'empty' };
     // A brief comes from a talk: the owner must have said something (more than a yes or a no) since the last kickoff.
-    if (!heard.some((x) => x.at > this.sentAt && x.text.trim() && !isAnswer(x.text))) return { action: 'refused', reason: 'not_heard' };
+    // 4.18.0: an action made of the owner's own words ("stop the thread", a pick) needs only words of the owner.
+    const talked = o.needTalk === false
+      ? heard.some((x) => x.at > this.sentAt && x.text.trim() && !isYes(x.text))
+      : heard.some((x) => x.at > this.sentAt && x.text.trim() && !isAnswer(x.text));
+    if (!talked) return { action: 'refused', reason: 'not_heard' };
     const waiting = this.pending;
     if (waiting && same(waiting.brief, text)) {
       const a = this.answer(heard, waiting);
@@ -148,5 +152,65 @@ export class KickoffGate {
     // A new brief, or a changed one: it needs its own question and its own yes.
     this.wait = { brief: text, at: this.now(), askedAt: null };
     return { action: 'confirm', brief: text };
+  }
+}
+
+/** DV-1, echo then go: the window after the echo. It starts when the voice stops speaking. */
+export const ECHO_WINDOW_MS = 1500;
+/** With no speech of the voice this long after the hold, the window starts anyway. */
+export const ECHO_FALLBACK_MS = 4000;
+
+/**
+ * The second form of the gate (4.18.0, plan section 3.4): the owner's own words go after a short
+ * echo, unless the owner says no. One held action at a time. "No", "wait", "stop", "scratch that"
+ * drop it as declined; any other new words drop it too (they make one new instruction with it).
+ * Silence to the end of the window sends it. The owner speaking pauses the window.
+ */
+export class EchoHold<T> {
+  private held: { payload: T; at: number; start: number | null; ownerSpeaking: boolean; voiceSpeaking: boolean } | null = null;
+
+  get waiting(): T | null { return this.held?.payload ?? null; }
+
+  hold(payload: T, now: number): void { this.held = { payload, at: now, start: null, ownerSpeaking: false, voiceSpeaking: false }; }
+  cancel(): void { this.held = null; }
+
+  /** The voice started or stopped speaking. The stop edge starts the window. */
+  voice(speaking: boolean, now: number): void {
+    const h = this.held;
+    if (!h) return;
+    h.voiceSpeaking = speaking;
+    h.start = speaking ? null : now;
+  }
+
+  owner(speaking: boolean, now: number): void {
+    const h = this.held;
+    if (!h) return;
+    h.ownerSpeaking = speaking;
+    if (!speaking) h.start = now;
+  }
+
+  /** A new utterance came in the window. */
+  heard(text: string): 'declined' | 'dropped' | null {
+    if (!this.held) return null;
+    this.held = null;
+    const t = norm(text);
+    return isNo(text) || /\bscratch that\b/.test(t) ? 'declined' : 'dropped';
+  }
+
+  /** The held payload when its window is over, else null. A payload is given once. */
+  due(now: number): T | null {
+    const h = this.held;
+    if (!h || h.ownerSpeaking || h.voiceSpeaking) return null;
+    const start = h.start ?? h.at + ECHO_FALLBACK_MS;
+    if (now < start + ECHO_WINDOW_MS) return null;
+    this.held = null;
+    return h.payload;
+  }
+
+  /** When `due` can next give the payload (for a timer). Null: nothing held, or the owner speaks. */
+  dueAt(): number | null {
+    const h = this.held;
+    if (!h || h.ownerSpeaking || h.voiceSpeaking) return null;
+    return (h.start ?? h.at + ECHO_FALLBACK_MS) + ECHO_WINDOW_MS;
   }
 }

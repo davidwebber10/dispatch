@@ -1,5 +1,5 @@
 /**
- * Voice: question cards by voice (4.18.0, "Talk to a thread", part 1). Target-neutral helpers.
+ * Voice: question cards by voice (4.18.0). Engine helpers: the input is the neutral TargetCard.
  *
  * A thread that waits on an AskUserQuestion card holds the questions in its pending permission. The
  * voice reads each question and its options aloud, the owner answers in words ("the second one",
@@ -8,34 +8,14 @@
  * module's. This module only reads cards and matches words to options, so every voice target (Chat
  * reading a thread it started, a Pretty thread, later a CLI thread) uses the same code.
  */
-import type { PendingPermission } from '../structured/manager.js';
+import type { TargetCard } from './target.js';
 import { speakable } from './speakable.js';
 
-export interface VoiceQuestion {
-  question: string;
-  header?: string;
-  multiSelect: boolean;
-  options: { label: string; description?: string }[];
-}
+export type VoiceQuestion = Extract<TargetCard, { kind: 'question' }>['questions'][number];
 
-const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
-
-/** The questions of a pending card. [] for a held tool call, a card with no questions, or nothing. */
-export function questionsOf(pending: PendingPermission | null | undefined): VoiceQuestion[] {
-  if (!pending || pending.toolName !== 'AskUserQuestion') return [];
-  const raw = Array.isArray(pending.questions) && pending.questions.length ? pending.questions
-    : Array.isArray(pending.input?.questions) ? pending.input.questions : [];
-  const out: VoiceQuestion[] = [];
-  for (const q of raw) {
-    const question = s(q?.question);
-    const options = (Array.isArray(q?.options) ? q.options : [])
-      .map((o: any) => ({ label: s(o?.label), description: s(o?.description) }))
-      .filter((o: { label: string }) => o.label)
-      .map((o: { label: string; description: string }) => (o.description ? o : { label: o.label }));
-    if (!question || !options.length) continue;
-    out.push({ question, ...(s(q?.header) ? { header: s(q.header) } : {}), multiSelect: q?.multiSelect === true, options });
-  }
-  return out;
+/** The questions of a card. [] for an approval card or no card. A target maps its own card shape to TargetCard. */
+export function questionsOf(card: TargetCard | null | undefined): VoiceQuestion[] {
+  return card?.kind === 'question' ? card.questions : [];
 }
 
 /** One card as the voice says it: the question, then the options by number. Every text is scrubbed. */
@@ -68,9 +48,12 @@ export function matchPick(q: VoiceQuestion, said: string): string[] | null {
     if (k >= 1 && k <= n) picked.add(k - 1);
   }
   const said_ = new Set(w);
-  q.options.forEach((o, i) => {
-    const own = words(o.label).filter((x) => !FILLER.has(x) && !(x in NUMBERS));
-    if (own.some((x) => said_.has(x))) picked.add(i);
+  // A word in the labels of two options names neither ("tests" in "Unit tests" and "Smoke tests").
+  const own = q.options.map((o) => words(o.label).filter((x) => !FILLER.has(x) && !(x in NUMBERS)));
+  const seen = new Map<string, number>();
+  for (const ws of own) for (const x of new Set(ws)) seen.set(x, (seen.get(x) ?? 0) + 1);
+  own.forEach((ws, i) => {
+    if (ws.some((x) => seen.get(x) === 1 && said_.has(x))) picked.add(i);
   });
   if (!picked.size) return null;
   if (!q.multiSelect && picked.size > 1) return null;
