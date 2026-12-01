@@ -40,7 +40,78 @@ time of the first build.
 | Routes | `packages/core/src/routes/voice.ts` | `/api/voice/*`, owner only |
 | Chat side | `packages/core/src/endless/service.ts`, `endless/lookup.ts` | What the voice may hear and read of Chat, and the read-only lookup process |
 | Prices | `packages/core/src/analytics/pricing.ts` (`voiceCostUsd`) | The cost estimate |
-| Browser | `packages/web/src/hooks/useVoiceSession.ts`, `components/endless/VoiceBar.tsx` | WebRTC, the bar, the Talk button |
+| Browser | `packages/web/src/components/voice/` (4.18.0; was `hooks/useVoiceSession.ts`, `components/endless/VoiceBar.tsx`) | WebRTC, the bar, the Talk button, one session store above the views |
+
+## Talk to a thread: one engine, three targets (4.18.0)
+
+Plan: `docs/plans/develop-by-voice.md` (branch `plan/develop-by-voice`, approved 2026-11-30). Owner
+rule: "one single implementation in dispatch please no fragmentation". The engine is the same for
+Chat, a Pretty thread and a CLI thread. Only the target changes.
+
+| Part | File | What it does |
+|---|---|---|
+| The target interface | `voice/target.ts` | `VoiceTarget`, `TargetCaps`, `TargetEvent`, `TargetCard`. The engine reads `caps`, never a transport |
+| Chat | `voice/targets/chat.ts` | `ChatPort`, `statusForVoice`, the kickoff counter. Chat's feed becomes one turn-end event |
+| A thread | `voice/targets/thread.ts` | Pretty: the manager's events. CLI: the status edges and the transcript (read 3 s late). Caps per harness |
+| The confirm table | `voice/policy.ts` | free, echo then go, a spoken yes, the owner's own stop words. One table |
+| The gate | `voice/gate.ts` | `KickoffGate` (a yes) and `EchoHold` (the 1.5 s window after the echo) |
+| The Narrator | `voice/narrator.ts` | What is said of the target's events. The budget is code |
+| Spoken results | `voice/speak-results.ts` | The `Spoken:` line, then the summary, then the scrubbed reply. The voice suffix |
+| The prompt | `voice/prompt/base.ts`, `voice/prompt/cards.ts` | One base. The Chat card (4.17.0 text, word for word) and the thread card |
+| Thread names | `voice/directory.ts` | `read_thread` from every target |
+
+The rules (all code):
+
+- **The owner's own words go to a thread after an echo** (DV-1). The voice says the instruction back
+  in eight words or fewer. The engine holds the message 1.5 s from the end of the voice's speech (4 s
+  when the voice says nothing). "No", "wait", "stop", "scratch that" drop it. Other new words drop it
+  too, and they join the next instruction. The text that goes is the daemon's transcript, never the
+  model's text. When 80% of the tool text's words are not in the newest utterances, the text is a
+  brief: it needs a yes.
+- **A read-back and a spoken yes** for a risky word (push, merge, release, delete, send, ...), a brief,
+  allowing a tool call, stopping a thread, and words typed into a CLI thread that is in a turn.
+- **Question cards**: `question.ts` matches the words to an option ("the second one", a label word; a
+  word that two options share names neither). Echo, then go. A yes when the option has a risky word.
+- **"Stop" alone stops the voice.** "Stop the thread" and a yes interrupt the turn. Chat keeps 4.17.0:
+  `stop_chat_turn` runs when the owner's last words asked to stop.
+- **At the end of a turn** the voice says the agent's own `Spoken:` line. Each voice message to a
+  thread ends with a suffix that asks for that line; the web hides the suffix and shows a Voice mark.
+- **Progress**: a card, a turn end, an error are always said. Milestones (test counts, the first file
+  change) at most one each 30 s, at most 12 words, never while the owner speaks or in the 1.5 s after.
+- **Retarget** (DV-8): `POST /api/voice/session/:id/target` sends new instructions and tools on the
+  same call (`session.update`). What waited for the old target is dropped. The first echo after a
+  move names the thread.
+- **Limits**: 55 minutes (DV-7). The silence limit does not run while the session's thread works.
+  The server ends the owner's turn after 300 ms of silence (DV-4).
+- **Records**: each line of the talk goes into the thread's own stream as `system`/`voice` (the
+  journal keeps it). A CLI thread has no such log.
+
+What a thread can do by voice (`capsFor`):
+
+| | Send | Questions | Approvals | Stop | Progress |
+|---|---|---|---|---|---|
+| Pretty Claude Code | a turn | full | yes | yes | tools, tests, turn edges |
+| Pretty Codex | steered | options only | yes | yes | the same |
+| Pretty Grok, OpenCode | queued | none (the voice says so) | yes | yes | the same |
+| Pretty Antigravity | queued | none | none | none | turn edges, text |
+| CLI Claude Code, Codex | typed in | none | none | none (press Escape) | turn edges; Codex: turn end only |
+
+### Measurements of thread Talk (2026-11-30)
+
+One live call: headless Chrome, WebRTC, `gpt-realtime-2.1`, speech made with `say`, an isolated
+daemon with a real Pretty Claude Code thread. 72 s, $0.12.
+
+| Step | Result |
+|---|---|
+| "What are you doing right now?" | First sound 1.23 s after the end of speech. Nothing was sent to the thread |
+| "Add a line at the end of the readme that says hello from voice." | First sound (the echo) 1.92 s. The transcript words were in the thread 5.9 s after the end of speech, about 2.0 to 2.2 s after the echo ended. The thread did it and ended with its `Spoken:` line, which the voice said |
+| "Ask me with a question card whether the next line should say hello or goodbye." | First sound 0.95 s. The thread opened a card (Hello, Goodbye). The voice read it |
+| "The second one." | First sound 1.81 s. The card was answered with Goodbye 4.3 s after the end of speech |
+| "Stop." while the voice spoke | The voice stopped. The thread was not interrupted |
+
+Median first sound: 1.5 s (0.95 to 1.92 s). The window after the echo is 0.5 to 0.7 s longer than
+the plan's 1.5 s: the daemon learns that the voice stopped from the provider's events or from the
+length of the audio.
 
 ## The hybrid voice (4.17.0)
 
