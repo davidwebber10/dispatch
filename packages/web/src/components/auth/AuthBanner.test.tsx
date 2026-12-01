@@ -503,6 +503,38 @@ describe('several links at once', () => {
     expect(screen.getByText('1 of 2')).toHaveAttribute('aria-live', 'polite');
   });
 
+  test('when the sign-in on screen leaves, the next one does not inherit the focused paste field', () => {
+    const signIn = (id: string, n: number) => link(id, n, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env' });
+    useAuth.setState({ requests: [signIn('b', 2), signIn('a', 1)] } as never);
+    render(<AuthBanner />);
+    const fieldA = screen.getByPlaceholderText(/localhost/);
+    fieldA.focus();
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: { ...signIn('a', 1), status: 'completed' } } as never); });
+    expect(screen.getByText(/Open in browser/)).toHaveAttribute('href', 'https://id.example.com/oauth/authorize?s=b');
+    expect(document.activeElement).not.toBe(screen.getByPlaceholderText(/localhost/));
+  });
+
+  test('dismissing one of two links hands keyboard focus to Open on the one left', async () => {
+    useAuth.setState({ requests: [link('b', 2), link('a', 1)] } as never);
+    render(<AuthBanner />);
+    const btn = screen.getByRole('button', { name: 'Dismiss this link' });
+    btn.focus();
+    fireEvent.click(btn);
+    await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('a'));
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('a', 1, { status: 'completed' }) } as never); });
+    expect(screen.queryByRole('button', { name: 'Dismiss this link' })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByText(/Open in browser/));
+  });
+
+  test('the next link starts at the top of the body', () => {
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    const body = screen.getByTestId('auth-banner-body');
+    body.scrollTop = 200;
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(screen.getByTestId('auth-banner-body').scrollTop).toBe(0);
+  });
+
   test('the per-link Dismiss keeps keyboard focus when the next link slides in', async () => {
     useAuth.setState({ requests: three() } as never);
     render(<AuthBanner />);

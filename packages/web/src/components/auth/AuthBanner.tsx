@@ -86,19 +86,46 @@ export function AuthBanner() {
   const isMobile = useIsMobile();
   const prevRef = useRef<HTMLButtonElement>(null);
   const nextRef = useRef<HTMLButtonElement>(null);
+  const openRef = useRef<HTMLAnchorElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   // Set by goTo, applied after the render: the other arrow is still disabled until then.
   const focusAfter = useRef<'prev' | 'next' | null>(null);
+  // The link a per-link Dismiss was pressed for. When it leaves and the last link has no
+  // per-link Dismiss of its own, focus would drop to the page: give it to Open instead.
+  const focusOpenWhenGone = useRef<string | null>(null);
   useEffect(() => {
     const which = focusAfter.current;
     focusAfter.current = null;
     if (which) (which === 'prev' ? prevRef : nextRef).current?.focus();
+    const gone = focusOpenWhenGone.current;
+    if (gone && !pending.some((r) => r.id === gone)) {
+      focusOpenWhenGone.current = null;
+      const active = document.activeElement;
+      if (!active || active === document.body) openRef.current?.focus();
+    }
   });
+  // A new link starts at the top of the body: on a phone, the old link's scroll position
+  // could leave the next URL above the visible area.
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [req?.id]);
+  // Drop the paste-field state of links that left, so a dismissed sign-in's half-typed
+  // callback address does not stay in memory.
+  useEffect(() => {
+    setForms((f) => {
+      const ids = Object.keys(f);
+      const keep = ids.filter((id) => pending.some((r) => r.id === id));
+      return keep.length === ids.length ? f : Object.fromEntries(keep.map((id) => [id, f[id]]));
+    });
+  }, [pending]);
   if (!req) return null;
   const minimized = minimizedIds !== null && !unseen;
   const dismissErr = dismissFail?.ids.includes(req.id) ? dismissFail.msg : null;
   const several = pending.length > 1;
   const form = forms[req.id] ?? EMPTY_FORM;
   const patchForm = (id: string, p: Partial<Form>) => setForms((f) => ({ ...f, [id]: { ...(f[id] ?? EMPTY_FORM), ...p } }));
+  // For a Forward's late answer: the link may have left (and its entry been pruned) meanwhile.
+  const patchLive = (id: string, p: Partial<Form>) => setForms((f) => (f[id] ? { ...f, [id]: { ...f[id], ...p } } : f));
   const goTo = (i: number) => {
     const target = pending[i];
     if (!target) return;
@@ -121,7 +148,10 @@ export function AuthBanner() {
     setDismissFail(null);
     try {
       if (all) await api.dismissAllAuth();
-      else await api.completeAuth(id);
+      else {
+        if (several) focusOpenWhenGone.current = id;
+        await api.completeAuth(id);
+      }
     } catch (e: any) {
       setDismissFail({ ids, msg: errText(e) });
       // Only expand the minimize that was current; a late rejection must not expand a newer one.
@@ -140,9 +170,9 @@ export function AuthBanner() {
     patchForm(id, { busy: true, err: null });
     try {
       await api.forwardAuthCallback(id, url);
-      patchForm(id, { cb: '', busy: false });
+      patchLive(id, { cb: '', busy: false });
     } catch (e: any) {
-      patchForm(id, { err: errText(e), busy: false });
+      patchLive(id, { err: errText(e), busy: false });
     }
   };
 
@@ -218,7 +248,7 @@ export function AuthBanner() {
       {/* Not keyed by link: the per-link Dismiss stays the same element when the next link
           slides in, so keyboard focus survives a dismissal. The paste field is per link. */}
       <RequestBody
-        req={req} signIn={signIn} isMobile={isMobile} tap={tap} tapBtn={tapBtn} form={form}
+        req={req} signIn={signIn} isMobile={isMobile} tap={tap} tapBtn={tapBtn} form={form} openRef={openRef} bodyRef={bodyRef}
         onCb={(cb) => patchForm(req.id, { cb })}
         onSubmit={(raw) => void submit(req.id, raw)}
         onDismiss={several ? () => void dismiss(false) : undefined}
@@ -227,13 +257,15 @@ export function AuthBanner() {
   );
 }
 
-function RequestBody({ req, signIn, isMobile, tap, tapBtn, form, onCb, onSubmit, onDismiss }: {
+function RequestBody({ req, signIn, isMobile, tap, tapBtn, form, openRef, bodyRef, onCb, onSubmit, onDismiss }: {
   req: AuthRequest;
   signIn: boolean;
   isMobile: boolean;
   tap: number | undefined;
   tapBtn: (b: React.CSSProperties) => React.CSSProperties;
   form: Form;
+  openRef: React.RefObject<HTMLAnchorElement>;
+  bodyRef: React.RefObject<HTMLDivElement>;
   onCb: (cb: string) => void;
   onSubmit: (raw: string) => void;
   /** Set only when several links are queued; a lone link has the header's Dismiss. */
@@ -241,13 +273,14 @@ function RequestBody({ req, signIn, isMobile, tap, tapBtn, form, onCb, onSubmit,
 }) {
   const { cb, busy, err } = form;
   return (
-    <div data-testid="auth-banner-body" style={{ minHeight: 0, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>
+    <div ref={bodyRef} data-testid="auth-banner-body" style={{ minHeight: 0, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>
       <div data-testid="auth-banner-url" style={{ font: `400 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-secondary)', margin: '8px 0', wordBreak: 'break-all', overflowWrap: 'anywhere' }}>{req.url}</div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         {/* A real anchor (not window.open) so a PWA opens the SYSTEM browser — Safari
             on iOS, the default browser on Mac — instead of an in-app browser. On the
             daemon's own device the localhost OAuth callback then returns automatically. */}
         <a
+          ref={openRef}
           href={req.url}
           target="_blank"
           rel="noopener noreferrer"
@@ -269,7 +302,11 @@ function RequestBody({ req, signIn, isMobile, tap, tapBtn, form, onCb, onSubmit,
           <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
             {/* Pasting IS the action: a phone user's only step is paste, so forward on paste
                 rather than making them find and tap Forward as well. */}
+            {/* Keyed by link: when the sign-in on screen leaves while this field has focus, the
+                next one must not inherit the focus, or a paste meant for the old one would be
+                forwarded under the new one's id. */}
             <input
+              key={req.id}
               value={cb}
               onChange={(e) => onCb(e.target.value)}
               onPaste={(e) => { const t = e.clipboardData.getData('text'); if (t.trim()) { e.preventDefault(); onCb(t.trim()); onSubmit(t); } }}
