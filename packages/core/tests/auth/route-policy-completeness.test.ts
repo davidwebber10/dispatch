@@ -20,6 +20,10 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/os/mcp/:system',
   'GET /api/os/mcp/:system',
   'DELETE /api/os/mcp/:system',
+  // The shared integrations (integrations/shared-proxy.ts): a thread, role run, Chat or Talk key on loopback only.
+  'POST /api/integrations/mcp/:name',
+  'GET /api/integrations/mcp/:name',
+  'DELETE /api/integrations/mcp/:name',
   // The company model relay (os/model-relay.ts): a company-model thread's own key on loopback only.
   'POST /api/os-model/anthropic/v1/messages',
   'POST /api/os-model/anthropic/v1/messages/count_tokens',

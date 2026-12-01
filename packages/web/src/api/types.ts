@@ -423,11 +423,19 @@ export interface ToolStatus { name: string; description: string; kind: 'binary' 
 /** GET /api/tools. `checkedAt` is when the CLI auth checks last ran (null until the first run). */
 export interface ToolsResponse { tools: ToolStatus[]; checkedAt: string | null }
 
-export interface Integration { id: string; name: string; type: 'stdio' | 'remote'; command: string | null; args: string[]; url: string | null; headers: Record<string, string>; env: Record<string, string>; enabled: boolean; createdAt: string; updatedAt: string; createdBy?: Creator | null }
+/** A remote integration's sign-in settings (core integrations/remote-auth.ts). The client secret is only ever a ${NAME} reference. */
+export interface IntegrationAuth { oauth?: boolean; clientId?: string; clientSecret?: string; scopes?: string; callbackPort?: number; hiddenTools?: string[] }
+/** The owner's view of a remote integration's shared copy (core integrations/shared-proxy.ts). */
+export interface IntegrationStatus {
+  state: 'idle' | 'starting' | 'connected' | 'needs_sign_in' | 'signing_in' | 'error';
+  message?: string; since?: string; lastStart?: { at: string; ok: boolean };
+  signedInAt?: string; tokenExpiresAt?: string; tools?: number; warning?: string;
+}
+export interface Integration { id: string; name: string; type: 'stdio' | 'remote'; command: string | null; args: string[]; url: string | null; headers: Record<string, string>; env: Record<string, string>; enabled: boolean; createdAt: string; updatedAt: string; createdBy?: Creator | null; auth?: IntegrationAuth | null; status?: IntegrationStatus }
 export type AddIntegrationInput =
-  | { type: 'remote'; name: string; url: string; headers?: Record<string, string>; env?: Record<string, string> }
+  | { type: 'remote'; name: string; url: string; headers?: Record<string, string>; env?: Record<string, string>; auth?: IntegrationAuth | null }
   | { type: 'stdio'; name: string; command: string; args?: string[]; env?: Record<string, string> };
-export interface IntegrationsExport { version: 1; integrations: Omit<Integration, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>[] }
+export interface IntegrationsExport { version: 1; integrations: Omit<Integration, 'id' | 'createdAt' | 'updatedAt' | 'createdBy' | 'status'>[] }
 
 // Analytics (usage, throughput, personal stats) — mirrors core packages/core/src/analytics/queries.ts
 // and packages/core/src/routes/analytics.ts.

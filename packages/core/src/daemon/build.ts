@@ -56,6 +56,7 @@ import { jsonCompression } from '../http/compress.js';
 import { OsConnectionsProvider } from '../integrations/os-provider.js';
 import { notePersonMessage } from '../os/idle-info.js';
 import { createOsToolsRouter, OsToolCatalog, osSystemServerSpecs, systemsForSpawn } from '../os/tools-proxy.js';
+import { SharedIntegrations, noBrowserDir } from '../integrations/shared-proxy.js';
 import { ClaudeCliLogin, planOf } from '../auth/claude-cli-login.js';
 import { useCleanClaudeLogin, isHostedBox } from '../os/hosted-mode.js';
 import { boxLog } from '../os/box-log.js';
@@ -72,7 +73,7 @@ import { IntegrationsService, type IntegrationLauncher } from '../integrations/s
 import { HeartbeatService } from '../platform/heartbeat.js';
 import { bestEffort, compactLimits, diskUse } from '../platform/fleet-stats.js';
 import { imageToolsNote } from '../tools/image-tools.js';
-import { childEnv } from '../platform/inherited-env.js';
+import { childEnv, inheritedEnv } from '../platform/inherited-env.js';
 import { platform } from '../platform/index.js';
 import { UsageRecorder } from '../usage/recorder.js';
 import { closeInterruptedTurns } from '../analytics/recorder.js';
@@ -162,6 +163,8 @@ export interface BuildDaemonOptions {
   shimEnv?: Record<string, string>;
 
   // Test seams, as `createApp` always had them.
+  /** Test seam: run the shared integrations (integrations/shared-proxy.ts) with this bridge path and server command. */
+  sharedIntegrations?: { bridgePath: string; command: { command: string; args: string[] }; mcpRemoteConfigDir?: string };
   /** Directory for bundled CLI tools (defaults to <dataDir>/tools). */
   toolsDir?: string;
   /** The plugins folder (defaults to <dataDir>/plugins). */
@@ -286,6 +289,12 @@ export function resolveRepoRoot(): string {
  * when the compiled launcher.js isn't there (a tsx dev run), so those integrations keep
  * their plain spec rather than point a harness at a missing file.
  */
+/** The stdio bridge a harness without loopback HTTP runs for a shared integration (os/os-mcp-bridge.ts); null under tsx. */
+function integrationBridgePath(): string | null {
+  const p = fileURLToPath(new URL('../os/os-mcp-bridge.js', import.meta.url));
+  return fs.existsSync(p) ? p : null;
+}
+
 function integrationLauncher(secretsDir: string): IntegrationLauncher | null {
   const launcherPath = fileURLToPath(new URL('../integrations/launcher.js', import.meta.url));
   return fs.existsSync(launcherPath) ? { nodePath: process.execPath, launcherPath, secretsDir } : null;
@@ -643,7 +652,36 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // ── Secrets, integrations, tools and the spawn env ──────────────────────────
   // Doppler secrets: token-backed connection + per-spawn injection (DOPPLER_* env +
   // an MCP server) so Claude Code / Codex agents can add & retrieve secrets.
-  const integrationsService = new IntegrationsService(db, integrationLauncher(dataDir), () => { const st = secretsService.status(); return st.connected && st.enabled; });
+  const sharedSeam = opts.sharedIntegrations;
+  const integrationsService = new IntegrationsService(db, integrationLauncher(dataDir), () => { const st = secretsService.status(); return st.connected && st.enabled; },
+    { ...(sharedSeam?.mcpRemoteConfigDir ? { mcpRemoteConfigDir: () => sharedSeam.mcpRemoteConfigDir! } : {}), noBrowserDir: () => noBrowserDir(dataDir) });
+  // One shared copy of each remote integration (integrations/shared-proxy.ts). Only with the built bridge
+  // (a tsx dev run keeps the per-thread servers) and once the daemon's address is known.
+  const sharedBridge = sharedSeam?.bridgePath ?? integrationBridgePath();
+  const sharedIntegrations = sharedBridge ? new SharedIntegrations({
+    list: () => integrationsService.list(),
+    signInOf: (i) => integrationsService.signInOf(i),
+    resolve: async (names) => {
+      const st = secretsService.status();
+      const out: Record<string, string> = {};
+      for (const n of names) {
+        let v: string | null = null;
+        if (st.connected && st.enabled) { try { v = await secretsService.getSecret(n); } catch { v = null; } }
+        // The fallback is the environment a child gets, never a credential of the daemon's own.
+        if (typeof v !== 'string') v = inheritedEnv(env)[n] ?? null;
+        if (typeof v === 'string') out[n] = v;
+      }
+      return out;
+    },
+    dataDir,
+    env,
+    ...(sharedSeam ? { command: sharedSeam.command } : {}),
+    serving: () => env.DISPATCH_SHARED_INTEGRATIONS !== '0',
+  }) : null;
+  // DISPATCH_SHARED_INTEGRATIONS=0 puts every thread back on its own copy (the way back, docs/integrations.md).
+  if (sharedIntegrations && sharedBridge) {
+    integrationsService.setShared({ specFor: (i) => (daemonApi && env.DISPATCH_SHARED_INTEGRATIONS !== '0' ? sharedIntegrations.specFor(i, daemonApi, sharedBridge) : null) });
+  }
   // Tools brokered by OS, resolved per spawn (design §4.2.1).
   const osConnections = new OsConnectionsProvider({ baseUrl: env.OS_BASE_URL, boxToken: osBoxToken(env), ownerEmail: env.DISPATCH_OWNER_EMAIL });
   // OS's tool list: which company systems get a server (os/tools-proxy.ts). Follows every change of OS's answer.
@@ -818,7 +856,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
-    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, pushService, ledgerService,
+    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, ledgerService,
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
@@ -909,6 +947,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       usageGauge.stop();
       boxHeartbeat.stop();
       osConnections.stop();
+      sharedIntegrations?.stopAll();
       stopAuthWatch();
       stopChatSignedOut();
       threadAutoNamer.dispose();

@@ -532,6 +532,11 @@ function initializeSchema(db: Database.Database): void {
   migrate(db, '023-plugin-assist-estimate', () => db.exec(`
     ALTER TABLE plugin_assist ADD COLUMN cost_estimated INTEGER DEFAULT 0;
   `));
+  // Sign-in settings of a remote integration (integrations/remote-auth.ts): JSON, NULL when none.
+  migrate(db, '024-integration-auth', () => {
+    const cols = db.prepare('PRAGMA table_info(integrations)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'auth')) db.exec('ALTER TABLE integrations ADD COLUMN auth TEXT');
+  });
   // W1-E: the four lookups that scanned the whole table (threads of a project, threads by status,
   // the run of a thread, the runs of a schedule).
   migrate(db, 'w1e-indexes', () => db.exec(`

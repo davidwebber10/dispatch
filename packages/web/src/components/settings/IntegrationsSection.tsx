@@ -14,6 +14,7 @@ import {
 import { useSubPage } from './subPageNav';
 import { Button } from '../ui';
 import { fontVar } from '../../lib/fontSize';
+import { AuthFields, SignInGroup, authFrom, emptyAuthDraft, secretNotRef, statusLine, type AuthDraft } from './IntegrationSignIn';
 
 const mono: React.CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: fontVar(11.5) };
 const oneLine: React.CSSProperties = { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
@@ -64,6 +65,8 @@ export function IntegrationsSection() {
   const [command, setCommand] = useState('');
   const [args, setArgs] = useState('');
   const [env, setEnv] = useState('');
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authDraft, setAuthDraft] = useState<AuthDraft>(emptyAuthDraft);
   const [removing, setRemoving] = useState<Integration | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const page = useSubPage('integrations');
@@ -76,12 +79,21 @@ export function IntegrationsSection() {
     setLoaded(true);
   }, []);
   useEffect(() => { void reload(); }, [reload]);
+  // The list follows each row's status while it is open: faster while a row starts or signs in
+  // (a thread can start a row at any time, and a sign-in can end while the list is open).
+  const moving = list.some((i) => i.enabled && (i.status?.state === 'starting' || i.status?.state === 'signing_in'));
+  const hasRemote = list.some((i) => i.type === 'remote' && i.enabled);
+  useEffect(() => {
+    if (page.openId || !hasRemote) return;
+    const t = setInterval(() => { void reload(); }, moving ? 5000 : 15000);
+    return () => clearInterval(t);
+  }, [moving, hasRemote, page.openId, reload]);
   // Status only: the store's loadStatus() would also pull every secret value into the page.
   useEffect(() => { api.getSecretsStatus().then((status) => useSecrets.setState({ status })).catch(() => {}); }, []);
   const dopplerOn = !!doppler?.connected && doppler.enabled;
   const dopplerWhere = doppler?.project && doppler?.config ? ` (${doppler.project}/${doppler.config})` : '';
 
-  const canAdd = !busy && /^[a-zA-Z0-9_-]+$/.test(name.trim()) && (advanced ? !!command.trim() : /^https?:\/\//.test(url.trim()));
+  const canAdd = !busy && /^[a-zA-Z0-9_-]+$/.test(name.trim()) && (advanced ? !!command.trim() : /^https?:\/\//.test(url.trim()) && !secretNotRef(authDraft));
   const ordered = [...list.filter((i) => i.enabled), ...list.filter((i) => !i.enabled)];
   const current = page.openId ? list.find((i) => i.id === page.openId) ?? null : null;
 
@@ -91,16 +103,16 @@ export function IntegrationsSection() {
     setBusy(true); setSheetErr('');
     const inputData: AddIntegrationInput = advanced
       ? { type: 'stdio', name: name.trim(), command: command.trim(), args: args.split(' ').filter(Boolean), env: parseKV(env) }
-      : { type: 'remote', name: name.trim(), url: url.trim(), headers: parseKV(headers) };
+      : { type: 'remote', name: name.trim(), url: url.trim(), headers: parseKV(headers), ...(authFrom(authDraft) ? { auth: authFrom(authDraft) } : {}) };
     try {
       await api.addIntegration(inputData);
-      setName(''); setUrl(''); setHeaders(''); setCommand(''); setArgs(''); setEnv('');
+      setName(''); setUrl(''); setHeaders(''); setCommand(''); setArgs(''); setEnv(''); setAuthDraft(emptyAuthDraft); setAuthOpen(false);
       setSheet(false);
       await reload();
     } catch (e) {
       // A typed-in secret is refused with advice to use a ${NAME} reference: show that text, not the generic line.
       const detail = e instanceof Error ? e.message.split(' — ').slice(1).join(' — ') : '';
-      setSheetErr(/looks like a secret/.test(detail) ? detail : 'Could not add. Check that the name is unique and the inputs are valid.');
+      setSheetErr(/looks like a secret|\$\{NAME\}|port|scope|client id|hidden tool/.test(detail) ? detail : 'Could not add. Check that the name is unique and the inputs are valid.');
     }
     setBusy(false);
   }
@@ -145,7 +157,7 @@ export function IntegrationsSection() {
       <div data-testid="integration-page" ref={page.top}>
         <SettingsSubPage title={current.name} icon={remote ? Globe : Terminal} backLabel="Integrations" onBack={isMobile ? undefined : page.close}
           subtitle={<>{remote ? 'Remote' : 'Local command'} · <span data-testid="integration-creator">Added by {describeCreator(current.createdBy)}</span></>}
-          description={remote ? 'A server on the web that Dispatch reaches by its URL.' : 'A program that Dispatch starts on this Mac for each thread.'}>
+          description={remote ? 'A server on the web that Dispatch reaches by its URL. Dispatch runs one shared copy for every thread.' : 'A program that Dispatch starts on this Mac for each thread.'}>
           <SettingsGroup>
             <SettingsRow label="On" hint="Every new agent thread gets its tools."
               control={<Toggle on={current.enabled} label={`${current.name} on`} onClick={() => void toggle(current)} />} />
@@ -168,6 +180,7 @@ export function IntegrationsSection() {
               </SettingsRow>
             )}
           </SettingsGroup>
+          {remote && <SignInGroup integration={current} isMobile={isMobile} onChanged={reload} />}
           {err && <div style={errText}>{err}</div>}
           <SettingsGroup>
             <SettingsRow label="Remove integration" danger onClick={() => setRemoving(current)} />
@@ -196,15 +209,22 @@ export function IntegrationsSection() {
         <EmptyState action={addButton('Add an integration…')}>No integrations yet. Add one to give every agent thread its tools.</EmptyState>
       ) : (
         <SettingsGroup title="Integrations" action={addButton('Add…')} footer={footer}>
-          {ordered.map((i) => (
+          {ordered.map((i) => {
+            // A problem with the sign-in or the connection shows on the row itself, not only inside a thread.
+            const line = i.enabled ? statusLine(i.status) : null;
+            const problem = line && (i.status?.state === 'needs_sign_in' || i.status?.state === 'error') ? line : null;
+            return (
             <div key={i.id} data-testid="integration-row" data-name={i.name}>
               <SettingsRow icon={i.type === 'remote' ? Globe : Terminal}
                 label={<span style={{ color: i.enabled ? undefined : 'var(--color-text-tertiary)' }}>{i.name}</span>} ariaLabel={`${i.name}, ${i.enabled ? 'on' : 'off'}`}
-                hint={<span style={{ ...oneLine, ...mono }}>{target(i)}</span>}
+                hint={problem
+                  ? <span data-testid="integration-row-problem" style={{ ...oneLine, color: problem.color }}>{problem.text}{i.status?.message ? ` · ${i.status.message}` : ''}</span>
+                  : <span style={{ ...oneLine, ...mono }}>{target(i)}</span>}
                 control={<Toggle on={i.enabled} label={`${i.name} on`} onClick={() => void toggle(i)} />}
                 onClick={() => page.open(i.id, i.name)} />
             </div>
-          ))}
+            );
+          })}
         </SettingsGroup>
       )}
       {err && <div style={errText}>{err}</div>}
@@ -234,6 +254,10 @@ export function IntegrationsSection() {
               {(id) => <textarea id={id} value={headers} onChange={(e) => setHeaders(e.target.value)} rows={2} placeholder="Authorization=Bearer ${MY_TOKEN}"
                 style={{ ...fieldFor(isMobile), ...mono, width: '100%', height: 'auto', minHeight: 56, padding: '7px 9px', resize: 'vertical' }} />}
             </Field>
+            <Button variant="ghost" size="sm" aria-expanded={authOpen} onClick={() => setAuthOpen(!authOpen)} style={{ alignSelf: 'flex-start' }}>
+              {authOpen ? 'Hide sign-in settings' : 'Sign-in settings…'}
+            </Button>
+            {authOpen && <AuthFields draft={authDraft} onChange={setAuthDraft} isMobile={isMobile} />}
           </>
         ) : (
           <>

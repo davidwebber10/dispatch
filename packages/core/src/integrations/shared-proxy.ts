@@ -1,0 +1,703 @@
+/**
+ * One shared copy of each remote integration, run by the daemon (docs/integrations.md "One shared copy").
+ *
+ * Before this, every thread (and Chat, and Talk) ran its own `npx mcp-remote` pair per remote row. Now
+ * the daemon runs ONE mcp-remote per enabled remote row and speaks MCP to it over stdio. A thread reaches
+ * it through the loopback route POST /api/integrations/mcp/<name> with its own key, the same pattern as
+ * the company tools on a hosted box (os/tools-proxy.ts):
+ *
+ *   thread CLI --HTTP + thread key (or the stdio bridge)--> daemon route --stdio JSON-RPC--> mcp-remote --> server
+ *
+ * The daemon owns the connection, so it is also the one place that:
+ *   - signs in (signIn: a run that may open a browser on this Mac, then the normal copy starts),
+ *   - knows when a sign-in is missing or ended, and shows it on the card (status),
+ *   - hides the tools the row hides (and passes --ignore-tool too).
+ *
+ * The normal copy never opens a browser: its PATH starts with a folder whose `open` does nothing, and
+ * when mcp-remote asks for a sign-in anyway (a refresh that failed, access taken back) the daemon stops
+ * it and marks the row "needs sign-in". Only the Sign in button starts a run with a real browser.
+ *
+ * JSON-RPC ids: every request a thread sends gets a daemon id on the way in and its own id back on the
+ * way out, so many threads share one session. Each thread's `initialize` is answered from the shared
+ * session's own answer; `notifications/tools/list_changed` from the server goes to every open event
+ * stream of that row.
+ */
+import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as readline from 'node:readline';
+import type { Integration } from '../db/integrations.js';
+import type { McpServerSpec } from '../mcp/injection.js';
+import { buildLaunch, integrationLogPath, openIntegrationLog, pipeRedacted, pruneIntegrationLogs, redactor, unsafeValues, type LaunchSpec } from './launcher.js';
+import { filterHiddenTools, toolHidden, type SignInFacts } from './remote-auth.js';
+import { findSecretRefs } from './secret-refs.js';
+import { inheritedEnv } from '../platform/inherited-env.js';
+
+type Json = Record<string, any>;
+
+export type SharedState = 'idle' | 'starting' | 'connected' | 'needs_sign_in' | 'signing_in' | 'error';
+
+/** What the card shows. No value from a token or a secret is ever in it. */
+export interface IntegrationStatus {
+  state: SharedState;
+  /** Plain words for the person. */
+  message?: string;
+  /** When the state last changed (ISO). */
+  since?: string;
+  /** The last start of the shared copy: when, and whether it connected. */
+  lastStart?: { at: string; ok: boolean };
+  /** When mcp-remote last wrote this row's sign-in (a sign-in or a refresh), ISO. */
+  signedInAt?: string;
+  /** When the current access token ends (it is refreshed before then if it can be), ISO. */
+  tokenExpiresAt?: string;
+  /** How many tools threads get (after the hidden ones). */
+  tools?: number;
+  /** The last problem with a refresh, while the connection still works. */
+  warning?: string;
+}
+
+export interface SharedProxyDeps {
+  /** The current rows (read at each use, so a change applies at the next start). */
+  list: () => Integration[];
+  /** mcp-remote's sign-in facts for a row (IntegrationsService.signInOf). */
+  signInOf: (i: Integration) => SignInFacts;
+  /** Each `${NAME}` the row references, resolved (Doppler first, then the daemon env). Names it could not find are left out. */
+  resolve: (names: string[]) => Promise<Record<string, string>>;
+  /** The daemon's data folder: logs go to <dir>/logs/integrations, the no-browser folder to <dir>/run. */
+  dataDir: string;
+  env?: NodeJS.ProcessEnv;
+  spawn?: typeof nodeSpawn;
+  /** Tests: replace `npx -y mcp-remote@…` with another command (args after it are mcp-remote's). */
+  command?: { command: string; args: string[] };
+  /** Wait for the server's `initialize` answer (ms). */
+  startTimeoutMs?: number;
+  /** Wait for the person to finish a sign-in in the browser (ms). */
+  signInTimeoutMs?: number;
+  /** Wait for one forwarded request other than a tool call (ms). */
+  callTimeoutMs?: number;
+  /** Wait for one tool call (ms). Default 30 minutes. */
+  toolCallTimeoutMs?: number;
+  /** Tests: the most a thread request waits for its row to start (ms). */
+  ensureWaitMs?: number;
+  /** Whether threads use the shared copy now (false under DISPATCH_SHARED_INTEGRATIONS=0): Sign in then starts no copy after it. */
+  serving?: () => boolean;
+  /** After a failed start, wait this long before the next try (ms). */
+  retryAfterMs?: number;
+}
+
+/** The protocol version the daemon's own session asks for, and the versions it answers a thread with. */
+const PROTOCOL = '2025-06-18';
+/** The most requests that may wait on one shared session, and the most messages in one batch. */
+const MAX_PENDING = 256;
+export const MAX_BATCH = 32;
+const KNOWN_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
+
+/** The marker mcp-remote 0.14.3 prints before it opens a browser for a sign-in. */
+const AUTH_MARKER = /Please authorize this client by visiting/;
+const REFRESH_FAILED = /Proactive token refresh failed|Token refresh failed|refresh.*(invalid_grant|failed)/i;
+const NO_BROWSER = /Could not open a browser automatically/;
+
+/** A row's start settings: a change means the shared copy starts again. */
+function fingerprint(i: Integration): string {
+  return JSON.stringify([i.url, i.headers, i.env, i.auth]);
+}
+
+/** The words a person reads when a row needs a sign-in. */
+export function signInNeededMessage(name: string, reason?: string): string {
+  const why = reason === 'expired' ? 'The sign-in ended' : reason === 'scopes_changed' ? 'The requested scopes changed since the last sign-in' : reason === 'refused' ? 'The server asked for a new sign-in' : 'It is not signed in yet';
+  return `${why}. Open Settings > Integrations > ${name} and click Sign in.`;
+}
+
+/** The instructions a thread's server gets while the row needs a sign-in. */
+function signInNotice(name: string): string {
+  return `The "${name}" integration needs a sign-in, so it has no tools right now. If a request needs it, tell the person to open Settings > Integrations > ${name} in Dispatch and click Sign in. Its tools then reach new threads (and this one, if the harness loads new tools while it runs).`;
+}
+
+class Connection {
+  state: SharedState = 'idle';
+  message: string | undefined;
+  since = new Date().toISOString();
+  lastStart: { at: string; ok: boolean } | undefined;
+  warning: string | undefined;
+  tools: number | undefined;
+  child: ChildProcess | null = null;
+  init: Json | null = null;
+  print = '';
+  mode: 'normal' | 'sign_in' = 'normal';
+  failedAt = 0;
+  /** When the server refused the sign-in (the marker): no new start until a newer sign-in is saved. */
+  refusedAt = 0;
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (m: Json) => void; timer: NodeJS.Timeout }>();
+  ready: Promise<void> | null = null;
+  stopping = false;
+  /** Moves on at every start and stop; a start whose generation is gone stops where it is. */
+  gen = 0;
+
+  constructor(readonly id: string, readonly name: string) {}
+
+  send(m: Json): void { try { this.child?.stdin?.write(JSON.stringify(m) + '\n'); } catch { /* the exit handler ends the pending */ } }
+
+  request(method: string, params: unknown, timeoutMs: number): Promise<Json> {
+    // One shared session serves every thread: a bound on what may wait at once.
+    if (this.pending.size >= MAX_PENDING) return Promise.resolve({ error: { code: -32000, message: `Too many requests to the ${this.name} server at once. Try again shortly.` } });
+    return new Promise((resolve) => {
+      const id = this.nextId++;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        resolve({ error: { code: -32001, message: `No answer from the ${this.name} server in ${Math.round(timeoutMs / 1000)} s.` } });
+      }, timeoutMs);
+      timer.unref?.();
+      this.pending.set(id, { resolve, timer });
+      this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
+    });
+  }
+
+  /** The daemon id of a request a thread sent, for `notifications/cancelled`. */
+  answer(m: Json): boolean {
+    const p = typeof m.id === 'number' ? this.pending.get(m.id) : undefined;
+    if (!p) return false;
+    clearTimeout(p.timer);
+    this.pending.delete(m.id);
+    p.resolve(m);
+    return true;
+  }
+
+  failAll(message: string): void {
+    for (const [id, p] of this.pending) { clearTimeout(p.timer); p.resolve({ error: { code: -32000, message } }); this.pending.delete(id); }
+  }
+
+}
+
+export class SharedIntegrations {
+  private conns = new Map<string, Connection>();
+  /** Per row: the exit of the last stopped child's process group. A new copy of the row waits for it (the callback port). */
+  private exiting = new Map<string, Promise<void>>();
+  /** Per row: the thread requests held right now (admission bound, MAX_PENDING). */
+  private held = new Map<string, number>();
+  private listeners = new Set<(name: string) => void>();
+  private readonly startTimeoutMs: number;
+  private readonly signInTimeoutMs: number;
+  private readonly callTimeoutMs: number;
+  private readonly retryAfterMs: number;
+  private readonly toolCallTimeoutMs: number;
+
+  constructor(private deps: SharedProxyDeps) {
+    this.startTimeoutMs = deps.startTimeoutMs ?? 90_000;
+    this.signInTimeoutMs = deps.signInTimeoutMs ?? 330_000;
+    this.callTimeoutMs = deps.callTimeoutMs ?? 180_000;
+    this.retryAfterMs = deps.retryAfterMs ?? 30_000;
+    // A tool call may run long, and an answer given up on can hide a write that still happens.
+    this.toolCallTimeoutMs = deps.toolCallTimeoutMs ?? 30 * 60_000;
+  }
+
+  /** A thread's server entry for a remote row: loopback HTTP with the key, or the stdio bridge. */
+  specFor(i: Integration, daemonApi: string, bridgePath: string): McpServerSpec | null {
+    if (i.type !== 'remote' || !i.url || !daemonApi) return null;
+    const route = `/api/integrations/mcp/${encodeURIComponent(i.name)}`;
+    return {
+      name: i.name,
+      command: process.execPath,
+      args: [bridgePath],
+      env: { DISPATCH_API: daemonApi, DISPATCH_MCP_PATH: route, DISPATCH_MCP_NAME: i.name },
+      authEnv: true,
+      http: { url: `${daemonApi.replace(/\/+$/, '')}${route}` },
+    };
+  }
+
+  /** The row a name serves: enabled and remote, else null. */
+  rowNamed(name: string): Integration | null {
+    return this.deps.list().find((r) => r.name === name && r.enabled && r.type === 'remote' && !!r.url) ?? null;
+  }
+
+  onListChanged(cb: (name: string) => void): () => void { this.listeners.add(cb); return () => this.listeners.delete(cb); }
+  private listChanged(name: string): void { for (const cb of this.listeners) { try { cb(name); } catch { /* a listener never breaks the proxy */ } } }
+
+  private conn(i: Integration): Connection {
+    let c = this.conns.get(i.id);
+    if (c && c.name !== i.name) { void this.stopConn(c); c = undefined; }
+    if (!c) { c = new Connection(i.id, i.name); this.conns.set(i.id, c); }
+    return c;
+  }
+
+  private set(c: Connection, state: SharedState, message?: string): void {
+    if (c.state !== state || c.message !== message) c.since = new Date().toISOString();
+    c.state = state;
+    c.message = message;
+  }
+
+  /** The card's facts for a remote row (null for a local command row). */
+  status(i: Integration): IntegrationStatus | null {
+    if (i.type !== 'remote') return null;
+    const c = this.conns.get(i.id);
+    let facts: SignInFacts | null = null;
+    try { facts = this.deps.signInOf(i); } catch { facts = null; }
+    let state: SharedState = c?.state ?? 'idle';
+    let message = c?.message;
+    // Not started yet: an OAuth row with no usable sign-in says so before any thread asks.
+    if ((!c || c.state === 'idle') && i.auth?.oauth && facts?.state === 'needs_sign_in') {
+      state = 'needs_sign_in';
+      message = signInNeededMessage(i.name, facts.reason);
+    }
+    const iso = (n?: number) => (typeof n === 'number' && Number.isFinite(n) ? new Date(n).toISOString() : undefined);
+    const hasTokens = facts && (facts.state === 'signed_in' || facts.savedAt !== undefined);
+    return {
+      state,
+      ...(message ? { message } : {}),
+      ...(c?.since && c.state !== 'idle' ? { since: c.since } : {}),
+      ...(c?.lastStart ? { lastStart: c.lastStart } : {}),
+      ...(hasTokens && facts?.savedAt ? { signedInAt: iso(facts.savedAt) } : {}),
+      ...(hasTokens && facts?.expiresAt ? { tokenExpiresAt: iso(facts.expiresAt) } : {}),
+      ...(c?.tools !== undefined && c.state === 'connected' ? { tools: c.tools } : {}),
+      ...(c?.warning ? { warning: c.warning } : {}),
+    };
+  }
+
+  /** Stop the copies of rows that are gone, off, renamed or changed; the next use starts them again. */
+  sync(): void {
+    const rows = new Map(this.deps.list().map((r) => [r.id, r]));
+    for (const c of [...this.conns.values()]) {
+      const r = rows.get(c.id);
+      if (!r || !r.enabled || r.type !== 'remote' || r.name !== c.name || (c.print !== '' && c.print !== fingerprint(r))) {
+        const name = c.name;
+        void this.stopConn(c);
+        this.conns.delete(c.id);
+        this.listChanged(name);
+      }
+    }
+  }
+
+  stopAll(): void { for (const c of this.conns.values()) void this.stopConn(c); this.conns.clear(); }
+
+  /**
+   * Stop the connection's child and every start in flight (the generation moves on). The child runs
+   * in its own process group (npx, then mcp-remote under it), so the whole group gets the signal, and
+   * a KILL after a grace period. Resolves when the group leader has exited.
+   */
+  private stopConn(c: Connection, opts: { keepReady?: boolean } = {}): Promise<void> {
+    c.gen++;
+    c.stopping = true;
+    const child = c.child;
+    c.child = null;
+    c.init = null;
+    // Inside a chain that starts the next copy itself (Sign in), `ready` stays set, so a thread's
+    // request waits for that copy instead of starting one of its own.
+    if (!opts.keepReady) c.ready = null;
+    c.failAll(`The ${c.name} connection stopped.`);
+    if (!child) return this.exiting.get(c.id) ?? Promise.resolve();
+    return this.trackExit(c.id, endChild(child));
+  }
+
+  /** Remember a row's process group cleanup; the next copy of the row waits for all of it. */
+  private trackExit(id: string, ending: Promise<void>): Promise<void> {
+    const before = this.exiting.get(id) ?? Promise.resolve();
+    const tracked: Promise<void> = Promise.all([before, ending]).then(() => { if (this.exiting.get(id) === tracked) this.exiting.delete(id); });
+    this.exiting.set(id, tracked);
+    return tracked;
+  }
+
+  /** The connection is still the one for its row, and the row is still on: the current row, else null. */
+  private ownRow(c: Connection): Integration | null {
+    if (this.conns.get(c.id) !== c) return null;
+    const r = this.deps.list().find((x) => x.id === c.id);
+    return r && r.enabled && r.type === 'remote' && r.url && r.name === c.name ? r : null;
+  }
+
+  /** Run `start` as the connection's one start in flight. */
+  private run(c: Connection, body: () => Promise<void>): Promise<void> {
+    const p: Promise<void> = body().finally(() => { if (c.ready === p) c.ready = null; });
+    c.ready = p;
+    return p;
+  }
+
+  /**
+   * Start the shared copy if it is not running (and not held back), and wait for it up to `waitMs`.
+   * Returns the connection; its state says whether it is usable.
+   */
+  async ensure(i: Integration, waitMs: number): Promise<Connection> {
+    const c = this.conn(i);
+    if (c.child && c.print !== fingerprint(i)) await this.stopConn(c);
+    if (c.state === 'connected' && c.child) return c;
+    if (c.state === 'signing_in') return c; // the sign-in run starts the normal copy when it ends
+    if (c.state === 'needs_sign_in' && c.refusedAt) {
+      const saved = this.deps.signInOf(i).savedAt ?? 0;
+      if (saved <= c.refusedAt) return c;
+      c.refusedAt = 0;
+    }
+    if (!c.ready) {
+      if (c.state === 'error' && Date.now() - c.failedAt < this.retryAfterMs) return c;
+      this.run(c, () => this.start(c, i, 'normal'));
+    }
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([c.ready, new Promise<void>((r) => { timer = setTimeout(r, waitMs); timer.unref?.(); })]);
+    if (timer) clearTimeout(timer);
+    return c;
+  }
+
+  /**
+   * The Sign in button: stop the shared copy, run mcp-remote once with a real browser and a long
+   * sign-in wait, and when it connects, start the normal copy again. Returns at once. A second click
+   * while a sign-in runs changes nothing.
+   */
+  signIn(i: Integration): IntegrationStatus | null {
+    if (i.type !== 'remote' || !i.url) return null;
+    const c = this.conn(i);
+    if (c.state === 'signing_in') return this.status(i);
+    const stopped = this.stopConn(c);
+    const gen = c.gen; // any later stop (row off, removed, changed) moves it on
+    c.refusedAt = 0;
+    this.set(c, 'signing_in', 'Starting the sign-in…');
+    this.run(c, async () => {
+      await stopped;
+      const row = this.ownRow(c);
+      if (c.gen !== gen || !row) return;
+      await this.start(c, row, 'sign_in');
+      if (c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in') return;
+      // Signed in: the run that may open a browser ends; the normal copy starts with the new sign-in.
+      // `starting` and the kept `ready` make a thread's request in this gap wait for that copy.
+      if (this.deps.serving && !this.deps.serving()) {
+        // Threads run their own copies (the way back): no shared copy would have a user.
+        await this.stopConn(c, { keepReady: true });
+        this.set(c, 'idle', undefined);
+        return;
+      }
+      this.set(c, 'starting', undefined);
+      await this.stopConn(c, { keepReady: true });
+      const now = this.ownRow(c);
+      if (c.gen !== gen + 2 || !now) return;
+      await this.start(c, now, 'normal');
+    });
+    return this.status(i);
+  }
+
+  /** A tool list the thread may see (the row's hidden tools left out). */
+  private visibleTools(i: Integration, result: Json | undefined): Json {
+    const tools = Array.isArray(result?.tools) ? filterHiddenTools(result!.tools as Json[], i.auth?.hiddenTools) : [];
+    return { ...(result ?? {}), tools };
+  }
+
+  private async start(c: Connection, i: Integration, mode: 'normal' | 'sign_in'): Promise<void> {
+    // This start's generation: a stop (row changed, turned off, removed, Sign in) moves it on, and
+    // every step below checks it after each wait, so a stale start never spawns or publishes.
+    const gen = ++c.gen;
+    const live = () => c.gen === gen && this.conns.get(c.id) === c;
+    c.mode = mode;
+    c.print = fingerprint(i); // from now on a change of the row stops this start
+    c.stopping = false;
+    c.warning = undefined;
+    if (mode === 'normal' && i.auth?.oauth) {
+      const facts = this.deps.signInOf(i);
+      if (facts.state !== 'signed_in') { this.set(c, 'needs_sign_in', signInNeededMessage(i.name, facts.reason)); return; }
+    }
+    this.set(c, mode === 'sign_in' ? 'signing_in' : 'starting', mode === 'sign_in' ? 'Starting the sign-in…' : undefined);
+    const exiting = this.exiting.get(c.id);
+    if (exiting) await exiting; // the previous copy's process group (and its callback port) is gone first
+    if (!live()) return;
+
+    const tpl: LaunchSpec = { name: i.name, type: 'remote', url: i.url, headers: i.headers, env: i.env, ...(i.auth ? { auth: i.auth } : {}) };
+    const names = findSecretRefs(i);
+    let values: Record<string, string> = {};
+    try { values = names.length ? await this.deps.resolve(names) : {}; } catch { values = {}; }
+    if (!live()) return;
+    const missing = names.filter((n) => !Object.hasOwn(values, n));
+    if (missing.length) return this.failStart(c, `Cannot resolve ${missing.map((n) => '${' + n + '}').join(', ')}: not set in Doppler or the daemon environment.`);
+    const unsafe = unsafeValues(tpl, values);
+    if (unsafe.length) return this.failStart(c, `Refusing to start: ${unsafe.join('; ')}.`);
+
+    const plan = buildLaunch(tpl, values);
+    const pkgArgs = plan.args.slice(2); // after `-y mcp-remote@…`
+    const head = this.deps.command ?? { command: npxPath(), args: plan.args.slice(0, 2) };
+    const args = [...head.args, ...pkgArgs, ...(mode === 'sign_in' ? ['--auth-timeout', String(Math.ceil(this.signInTimeoutMs / 1000) - 30)] : [])];
+    // The daemon's environment without its own credentials (the same rule as every child it starts).
+    const base = inheritedEnv(this.deps.env ?? process.env);
+    const nodeDir = path.dirname(process.execPath);
+    // The row's own PATH (a literal env entry) is kept, behind the no-browser folder and node's folder.
+    const pathParts = [...(mode === 'normal' ? [noBrowserDir(this.deps.dataDir)] : []), nodeDir, plan.env.PATH ?? base.PATH ?? ''].filter(Boolean);
+    const env = { ...base, ...plan.env, PATH: pathParts.join(path.delimiter) };
+
+    let child: ChildProcess;
+    try {
+      // Its own process group, so a stop reaches mcp-remote behind npx too.
+      child = (this.deps.spawn ?? nodeSpawn)(head.command, args, { stdio: ['pipe', 'pipe', 'pipe'], env, detached: process.platform !== 'win32' });
+    } catch (e) {
+      return this.failStart(c, `Could not start mcp-remote (${(e as NodeJS.ErrnoException)?.code ?? 'failed'}).`);
+    }
+    c.child = child;
+    c.print = fingerprint(i);
+    c.init = null;
+    c.tools = undefined;
+    // One log per child (named by its pid), so a later start never removes the details the card points to.
+    const logFile = integrationLogPath(this.deps.dataDir, `${i.name}-shared`, child.pid ?? process.pid);
+
+    // stderr: to the row's 0600 log, redacted; and read for the sign-in markers.
+    let log: ReturnType<typeof openIntegrationLog> | null = null;
+    try { pruneIntegrationLogs(this.deps.dataDir, `${i.name}-shared`); } catch { /* best effort */ }
+    try { log = openIntegrationLog(logFile); } catch { log = null; }
+    const redact = redactor(Object.values(values));
+    log?.write(`--- ${new Date().toISOString()} ${mode === 'sign_in' ? 'sign-in run' : 'shared copy'} started ---\n`);
+    if (child.stderr) {
+      pipeRedacted(child.stderr, redact, (text) => {
+        log?.write(text);
+        if (c.child !== child) return;
+        if (AUTH_MARKER.test(text)) {
+          if (mode === 'normal') {
+            // A refresh failed or access was taken back: never a browser tab from a thread.
+            c.refusedAt = Date.now();
+            this.set(c, 'needs_sign_in', signInNeededMessage(i.name, 'refused'));
+            void this.stopConn(c);
+            this.listChanged(i.name);
+          } else {
+            this.set(c, 'signing_in', 'Finish the sign-in in the browser window that opened on this computer.');
+          }
+        } else if (mode === 'sign_in' && NO_BROWSER.test(text)) {
+          this.set(c, 'signing_in', `No browser opened on this computer. The sign-in link is in ${logFile}.`);
+        } else if (REFRESH_FAILED.test(text)) {
+          c.warning = `A token refresh failed at ${new Date().toISOString()}. If the sign-in ends, the card says so.`;
+        }
+      });
+    }
+    child.stdin?.on('error', () => { /* exit handles it */ });
+    if (child.stdout) {
+      const rl = readline.createInterface({ input: child.stdout });
+      rl.on('line', (line) => this.fromServer(c, child, line));
+    }
+    const exited = new Promise<void>((resolve) => {
+      child.once('error', (e) => {
+        if (c.child === child) { c.child = null; c.failAll(`The ${i.name} connection could not start.`); this.failStart(c, `Could not start mcp-remote (${(e as NodeJS.ErrnoException)?.code ?? 'failed'}).`); }
+        log?.close();
+        resolve();
+      });
+      child.once('close', () => log?.close());
+      child.once('exit', (code, signal) => {
+        log?.write(`--- ${new Date().toISOString()} exited ${signal ? `on ${signal}` : `with code ${code}`} ---\n`);
+        log?.close();
+        if (c.child === child) {
+          c.child = null;
+          c.init = null;
+          c.failAll(`The ${i.name} connection stopped.`);
+          // npx may exit while mcp-remote under it lives on (and holds the callback port): end the group.
+          void this.trackExit(c.id, endChild(child));
+          if (!c.stopping && c.state !== 'needs_sign_in') {
+            c.failedAt = Date.now();
+            this.set(c, 'error', `The connection stopped (${signal ? `signal ${signal}` : `exit code ${code}`}). Dispatch starts it again at the next use. Details are in ${logFile}.`);
+            this.listChanged(i.name);
+          }
+        }
+        resolve();
+      });
+    });
+
+    const init = await Promise.race([
+      c.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'dispatch', version: '1' } }, mode === 'sign_in' ? this.signInTimeoutMs : this.startTimeoutMs),
+      exited.then(() => ({ error: { message: 'exited' } }) as Json),
+    ]);
+    if (c.child !== child || !live()) {
+      c.lastStart = { at: new Date().toISOString(), ok: false };
+      if (c.child !== child) void endChild(child); // a stale start ends the child it spawned
+      return; // stopped, or it exited (the exit handler set the state)
+    }
+    if (!init.result) {
+      // Not the server's words, not even in the log: an upstream error can echo a literal header.
+      const code = typeof init.error?.code === 'number' ? init.error.code : 'none';
+      log?.write(`--- initialize failed: ${init.error?.message === 'exited' ? 'the process exited' : `JSON-RPC error code ${code}`} ---\n`);
+      void this.stopConn(c);
+      return this.failStart(c, mode === 'sign_in'
+        ? 'The sign-in did not finish in time. Click Sign in to try again.'
+        : `The server did not answer the start request. Details are in ${logFile}.`);
+    }
+    c.init = init.result;
+    c.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    const list = await c.request('tools/list', {}, this.startTimeoutMs);
+    // The child may have gone (or asked for a sign-in) while the list was on its way.
+    if (c.child !== child || !live()) {
+      c.lastStart = { at: new Date().toISOString(), ok: false };
+      if (c.child !== child) void endChild(child);
+      return;
+    }
+    if (mode === 'sign_in' && i.auth?.oauth && this.deps.signInOf(i).state !== 'signed_in') {
+      // The server let the run in without a sign-in, so no token was saved; an OAuth row would stay held back.
+      c.lastStart = { at: new Date().toISOString(), ok: false };
+      void this.stopConn(c);
+      return this.failStart(c, 'The sign-in is not complete: the server answered without asking for one, so no token was saved. '
+        + 'If this server needs no sign-in, turn off "Signs in with OAuth" for this row. If a tool asks for a sign-in later, the card says so.');
+    }
+    c.lastStart = { at: new Date().toISOString(), ok: true };
+    if (Array.isArray(list.result?.tools)) c.tools = filterHiddenTools(list.result.tools, i.auth?.hiddenTools).length;
+    this.set(c, 'connected', undefined);
+    this.listChanged(i.name);
+  }
+
+  private failStart(c: Connection, message: string): void {
+    c.failedAt = Date.now();
+    c.lastStart = { at: new Date().toISOString(), ok: false };
+    this.set(c, 'error', message);
+  }
+
+  /** One line from mcp-remote's stdout. */
+  private fromServer(c: Connection, child: ChildProcess, line: string): void {
+    let m: Json;
+    try { m = JSON.parse(line); } catch { return; }
+    if (!m || typeof m !== 'object') return;
+    if (m.id !== undefined && m.id !== null && (m.result !== undefined || m.error !== undefined)) { c.answer(m); return; }
+    if (typeof m.method !== 'string') return;
+    if (m.id !== undefined && m.id !== null) {
+      // A request from the server. The daemon declared no client capability, so only ping and roots answer.
+      const reply = m.method === 'ping' ? { result: {} } : m.method === 'roots/list' ? { result: { roots: [] } } : { error: { code: -32601, message: 'Method not found' } };
+      if (c.child === child) c.send({ jsonrpc: '2.0', id: m.id, ...reply });
+      return;
+    }
+    if (m.method === 'notifications/tools/list_changed') {
+      void c.request('tools/list', {}, this.startTimeoutMs).then((list) => {
+        const row = this.deps.list().find((r) => r.id === c.id);
+        if (Array.isArray(list.result?.tools)) c.tools = filterHiddenTools(list.result.tools, row?.auth?.hiddenTools).length;
+      });
+      this.listChanged(c.name);
+    }
+  }
+
+  /**
+   * One JSON-RPC message from a thread for row `i`. Null: a notification (nothing to answer). A
+   * thread's `notifications/cancelled` is not passed on: the request runs to its end and the answer
+   * is dropped by the harness.
+   */
+  async handle(i: Integration, msg: Json): Promise<Json | null> {
+    // Admission: every request held for a row counts, also while it waits for the row to start.
+    const held = this.held.get(i.id) ?? 0;
+    if (held >= MAX_PENDING) {
+      const id = msg && typeof msg === 'object' ? msg.id : null;
+      return id === undefined || id === null ? null : { jsonrpc: '2.0', id, error: { code: -32000, message: `Too many requests to the ${i.name} server at once. Try again shortly.` } };
+    }
+    this.held.set(i.id, held + 1);
+    try { return await this.handleOne(i, msg); } finally {
+      const n = (this.held.get(i.id) ?? 1) - 1;
+      if (n <= 0) this.held.delete(i.id); else this.held.set(i.id, n);
+    }
+  }
+
+  private async handleOne(i: Integration, msg: Json): Promise<Json | null> {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } };
+    const id = msg.id;
+    const method = typeof msg.method === 'string' ? msg.method : '';
+    if (id === undefined || id === null) return null; // notifications (initialized, cancelled) end here
+    const ok = (result: Json): Json => ({ jsonrpc: '2.0', id, result });
+    const toolError = (text: string): Json => ok({ isError: true, content: [{ type: 'text', text }] });
+
+    if (method === 'ping') return ok({});
+    if (method === 'initialize') {
+      const c = await this.ensure(i, this.deps.ensureWaitMs ?? 10_000);
+      const asked = typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion : PROTOCOL;
+      const proto = KNOWN_PROTOCOLS.has(asked) ? asked : PROTOCOL;
+      if (c.state === 'connected' && c.init) {
+        return ok({
+          // The version the shared session agreed with the server: the proxy speaks that one.
+          protocolVersion: typeof c.init.protocolVersion === 'string' ? c.init.protocolVersion : PROTOCOL,
+          capabilities: forwardedCapabilities(c.init.capabilities),
+          serverInfo: c.init.serverInfo ?? { name: i.name, version: '1' },
+          ...(typeof c.init.instructions === 'string' ? { instructions: c.init.instructions } : {}),
+        });
+      }
+      const pending = c.state === 'needs_sign_in' || c.state === 'signing_in';
+      return ok({
+        protocolVersion: proto,
+        capabilities: { tools: { listChanged: true } },
+        serverInfo: { name: i.name, version: '1' },
+        instructions: pending ? signInNotice(i.name) : `The "${i.name}" integration is still connecting. Its tools arrive when it is ready.`,
+      });
+    }
+
+    const c = await this.ensure(i, this.deps.ensureWaitMs ?? (method === 'tools/call' ? 30_000 : 25_000));
+    const live = c.state === 'connected' && !!c.child;
+    if (method === 'tools/list') {
+      if (!live) return ok({ tools: [] });
+      const a = await c.request('tools/list', msg.params ?? {}, this.callTimeoutMs);
+      return a.result ? ok(this.visibleTools(i, a.result)) : { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: 'tools/list failed' } };
+    }
+    if (method === 'tools/call') {
+      const name = typeof msg.params?.name === 'string' ? msg.params.name : '';
+      if (toolHidden(i.auth?.hiddenTools, name)) return toolError(`The tool "${name}" is turned off for the ${i.name} integration in Dispatch.`);
+      if (!live) {
+        return toolError(c.state === 'needs_sign_in' || c.state === 'signing_in'
+          ? `The ${i.name} integration needs a sign-in. ${signInNeededMessage(i.name)}`
+          : `The ${i.name} integration is not connected: ${c.message ?? 'it did not start'}.`);
+      }
+      const a = await c.request('tools/call', msg.params ?? {}, this.toolCallTimeoutMs);
+      if (a.result) return ok(a.result);
+      return { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: 'tools/call failed' } };
+    }
+    const emptyLists: Record<string, Json> = { 'resources/list': { resources: [] }, 'resources/templates/list': { resourceTemplates: [] }, 'prompts/list': { prompts: [] } };
+    if (!live) {
+      if (emptyLists[method]) return ok(emptyLists[method]);
+      return { jsonrpc: '2.0', id, error: { code: -32000, message: `The ${i.name} integration is not connected.` } };
+    }
+    const a = await c.request(method, msg.params, this.callTimeoutMs);
+    if (a.result !== undefined) return ok(a.result);
+    if (emptyLists[method] && a.error?.code === -32601) return ok(emptyLists[method]);
+    return { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: `${method} failed` } };
+  }
+}
+
+/**
+ * The server's capabilities, cut to what the proxy passes on: tools (with list_changed, which it
+ * forwards), resources and prompts without subscriptions or change notices (it does not route those),
+ * completions. Logging and experimental parts are left out.
+ */
+export function forwardedCapabilities(raw: unknown): Json {
+  const caps = raw && typeof raw === 'object' ? (raw as Json) : {};
+  const out: Json = { tools: { listChanged: true } };
+  if (caps.resources && typeof caps.resources === 'object') out.resources = {};
+  if (caps.prompts && typeof caps.prompts === 'object') out.prompts = {};
+  if (caps.completions && typeof caps.completions === 'object') out.completions = {};
+  return out;
+}
+
+/**
+ * End a child and its process group (npx, then mcp-remote under it): TERM, then KILL after a grace
+ * period. Resolves when the group leader exited (or after 5 s).
+ */
+function endChild(child: ChildProcess): Promise<void> {
+  try { child.stdin?.end(); } catch { /* gone */ }
+  const signal = (sig: NodeJS.Signals) => {
+    try { if (child.pid) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch { /* gone */ } }
+  };
+  // The group, not only its leader: npx can exit before mcp-remote under it lets go of the callback port.
+  const groupAlive = (): boolean => {
+    if (!child.pid || process.platform === 'win32') return child.exitCode === null && child.signalCode === null;
+    try { process.kill(-child.pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+  };
+  signal('SIGTERM');
+  return new Promise<void>((resolve) => {
+    const startedAt = Date.now();
+    let killed = false;
+    const tick = setInterval(() => {
+      if (!groupAlive()) { clearInterval(tick); resolve(); return; }
+      const waited = Date.now() - startedAt;
+      if (!killed && waited >= 3_000) { killed = true; signal('SIGKILL'); }
+      if (waited >= 6_000) { clearInterval(tick); resolve(); }
+    }, 100);
+    // Referenced on purpose: at daemon shutdown the process stays until the group is gone or the deadline passes.
+  });
+}
+
+/** npx next to the node that runs the daemon (launchd's PATH may not have it), else from PATH. */
+function npxPath(): string {
+  const beside = path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'npx.cmd' : 'npx');
+  return fs.existsSync(beside) ? beside : 'npx';
+}
+
+/**
+ * A folder whose `open` (and `xdg-open`) does nothing and fails, put first on the shared copy's PATH:
+ * the `open` package mcp-remote uses on macOS runs `open` from PATH, so the normal copy can never pop
+ * a browser tab. (On Linux the package runs its own bundled xdg-open; there the daemon's stop on the
+ * sign-in marker is the guard.)
+ */
+export function noBrowserDir(dataDir: string): string {
+  const dir = path.join(dataDir, 'run', 'no-browser');
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const name of ['open', 'xdg-open']) {
+      const file = path.join(dir, name);
+      if (!fs.existsSync(file)) fs.writeFileSync(file, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+    }
+  } catch { /* the marker guard still applies */ }
+  return dir;
+}

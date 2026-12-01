@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { v4 as uuid } from 'uuid';
 import type Database from 'better-sqlite3';
 import * as integrationsDb from '../db/integrations.js';
@@ -6,13 +7,27 @@ import type { Creator } from '../auth/creator.js';
 import type { McpServerSpec } from '../mcp/injection.js';
 import { findSecretRefs, refsIn, literalSecretProblem, looksSecretName } from './secret-refs.js';
 import { launcherArgs, MCP_REMOTE_PACKAGE, type LaunchSpec } from './launcher.js';
+import { mcpRemoteArgs, mcpRemoteConfigDir, normalizeRemoteAuth, readSignIn, validateRemoteAuth, type RemoteAuth } from './remote-auth.js';
 
 /** Where the integration launcher lives and which Doppler connection it reads (see launcher.ts). */
 export interface IntegrationLauncher { nodePath: string; launcherPath: string; secretsDir: string }
 
 export type AddIntegrationInput =
-  | { type: 'remote'; name: string; url: string; headers?: Record<string, string>; env?: Record<string, string> }
+  | { type: 'remote'; name: string; url: string; headers?: Record<string, string>; env?: Record<string, string>; auth?: RemoteAuth | null }
   | { type: 'stdio'; name: string; command: string; args?: string[]; env?: Record<string, string> };
+
+/**
+ * The daemon's shared copy of remote integrations (shared-proxy.ts): the server entry a thread gets
+ * for a row, or null to keep the per-thread server.
+ */
+export interface SharedIntegrationRoute { specFor(i: Integration): McpServerSpec | null }
+
+export interface IntegrationsServiceOptions {
+  /** mcp-remote's folder of sign-ins (remote-auth.ts mcpRemoteConfigDir); read at each check. */
+  mcpRemoteConfigDir?: () => string;
+  /** A folder whose `open` fails (shared-proxy.ts noBrowserDir): put first on PATH of a per-thread OAuth copy. */
+  noBrowserDir?: () => string;
+}
 
 export type ExportedIntegration = Omit<Integration, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>;
 export interface IntegrationsExport { version: 1; integrations: ExportedIntegration[] }
@@ -114,7 +129,33 @@ export class IntegrationsService {
    * `refsAvailable`: true when a `${NAME}` reference can resolve (Doppler is connected). Without it a typed-in value is the only
    * way to give a server its key, so it is allowed (SEC-17 refuses a literal only where a reference can be used instead).
    */
-  constructor(private db: Database.Database, private launcher: IntegrationLauncher | null = null, private refsAvailable: () => boolean = () => true) {}
+  private shared: SharedIntegrationRoute | null = null;
+
+  constructor(
+    private db: Database.Database,
+    private launcher: IntegrationLauncher | null = null,
+    private refsAvailable: () => boolean = () => true,
+    private opts: IntegrationsServiceOptions = {},
+  ) {}
+
+  /** Serve remote rows through the daemon's shared copy (null: every thread runs its own). */
+  setShared(shared: SharedIntegrationRoute | null): void { this.shared = shared; }
+
+  /** Whether mcp-remote has a usable sign-in for this remote row (remote-auth.ts readSignIn). */
+  signInOf(i: Integration) {
+    return readSignIn(i.url ?? '', i.headers, i.auth, this.configDirOf(i));
+  }
+
+  /** Where mcp-remote keeps this row's sign-in: the row's own literal MCP_REMOTE_CONFIG_DIR or HOME wins, as in its process. */
+  private configDirOf(i: Integration): string {
+    const literal = (v: unknown) => (typeof v === 'string' && v.trim() && !refsIn(v).length ? v.trim() : undefined);
+    const dir = literal(i.env?.MCP_REMOTE_CONFIG_DIR);
+    if (dir) return mcpRemoteConfigDir({ MCP_REMOTE_CONFIG_DIR: dir });
+    // The daemon's own MCP_REMOTE_CONFIG_DIR (inherited by the child) wins over a row's HOME, as in mcp-remote.
+    const home = literal(i.env?.HOME);
+    if (home && !this.opts.mcpRemoteConfigDir && !process.env.MCP_REMOTE_CONFIG_DIR) return mcpRemoteConfigDir({}, home);
+    return this.opts.mcpRemoteConfigDir?.() ?? mcpRemoteConfigDir();
+  }
 
   /** Returns an error string if the input is invalid, else null. */
   static validate(input: any): string | null {
@@ -122,10 +163,16 @@ export class IntegrationsService {
     if (typeof input.name !== 'string' || !NAME_RE.test(input.name)) return 'name must match ^[a-zA-Z0-9_-]+$ (no spaces)';
     if (input.type === 'remote') {
       if (typeof input.url !== 'string' || !/^https?:\/\//.test(input.url)) return 'remote requires an http(s) url';
-      return null;
+      // The sign-in folder must be known before a start, so it cannot come from a secret reference.
+      for (const k of ['MCP_REMOTE_CONFIG_DIR', 'HOME']) {
+        const v = input.env && typeof input.env === 'object' ? (input.env as Record<string, unknown>)[k] : undefined;
+        if (typeof v === 'string' && refsIn(v).length) return `env ${k} of a remote integration cannot be a \${NAME} reference`;
+      }
+      return validateRemoteAuth(input.auth);
     }
     if (input.type === 'stdio') {
       if (typeof input.command !== 'string' || !input.command.trim()) return 'stdio requires a command';
+      if (input.auth !== undefined && input.auth !== null) return 'sign-in settings are for a remote integration only';
       return null;
     }
     return `unknown integration type: ${String(input.type)}`;
@@ -155,8 +202,21 @@ export class IntegrationsService {
       headers: input.type === 'remote' ? (input.headers ?? {}) : {},
       env: input.env ?? {},
       createdBy: createdBy ?? null,
+      auth: input.type === 'remote' ? normalizeRemoteAuth(input.auth) : null,
     });
   }
+
+  /** Replace a remote row's sign-in settings (null clears them). Null when there is no such row. */
+  updateAuth(id: string, auth: unknown): Integration | null {
+    const row = integrationsDb.getById(this.db, id);
+    if (!row) return null;
+    if (row.type !== 'remote') throw new Error('sign-in settings are for a remote integration only');
+    const err = validateRemoteAuth(auth);
+    if (err) throw new Error(err);
+    return integrationsDb.setAuth(this.db, id, normalizeRemoteAuth(auth));
+  }
+
+  getById(id: string): Integration | null { return integrationsDb.getById(this.db, id); }
 
   remove(id: string): { removed: boolean } { integrationsDb.remove(this.db, id); return { removed: true }; }
 
@@ -180,8 +240,14 @@ export class IntegrationsService {
             specs.push(this.launched(i) ?? { name: i.name, command: i.command, args: i.args, ...(Object.keys(i.env).length ? { env: i.env } : {}) });
           } else {
             if (!i.url) continue;
-            const headerArgs = Object.entries(i.headers).flatMap(([k, v]) => ['--header', `${k}:${v}`]);
-            specs.push(this.launched(i) ?? { name: i.name, command: 'npx', args: ['-y', MCP_REMOTE_PACKAGE, i.url, ...headerArgs], ...(Object.keys(i.env).length ? { env: i.env } : {}) });
+            // An OAuth row with no usable sign-in never runs per thread: mcp-remote would open a browser tab.
+            const signedIn = !i.auth?.oauth || this.signInOf(i).state === 'signed_in';
+            const perThread: McpServerSpec | null = signedIn
+              ? this.launched(i) ?? { name: i.name, command: 'npx', args: ['-y', MCP_REMOTE_PACKAGE, ...mcpRemoteArgs(i.url, i.headers, i.auth)], ...(Object.keys(i.env).length ? { env: i.env } : {}) }
+              : null;
+            const shared = this.shared?.specFor(i) ?? null;
+            if (shared) specs.push({ ...shared, integration: i.name, sharedFallback: perThread });
+            else if (perThread) specs.push(perThread);
           }
         } catch { /* skip a malformed row rather than break a spawn */ }
       }
@@ -195,13 +261,15 @@ export class IntegrationsService {
    * same path a plain spec uses, and reach the server by inheritance through the launcher.
    */
   private launched(i: Integration): McpServerSpec | null {
-    if (!this.launcher || !findSecretRefs(i).length) return null;
+    // An OAuth row always runs through the launcher (when there is one): it puts the no-browser folder first on PATH.
+    const oauth = i.type === 'remote' && !!i.auth?.oauth;
+    if (!this.launcher || (!findSecretRefs(i).length && !oauth)) return null;
     const refEnv: Record<string, string> = {};
     const literalEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(i.env)) (refsIn(String(v)).length ? refEnv : literalEnv)[k] = v;
     const tpl: LaunchSpec = i.type === 'stdio'
       ? { name: i.name, type: 'stdio', command: i.command, args: i.args, env: refEnv }
-      : { name: i.name, type: 'remote', url: i.url, headers: i.headers, env: refEnv };
+      : { name: i.name, type: 'remote', url: i.url, headers: i.headers, env: refEnv, ...(i.auth ? { auth: i.auth } : {}), ...(oauth && this.opts.noBrowserDir ? { noBrowserDir: this.opts.noBrowserDir() } : {}) };
     return {
       name: i.name, command: this.launcher.nodePath, args: launcherArgs(this.launcher.launcherPath, this.launcher.secretsDir, tpl),
       ...(Object.keys(literalEnv).length ? { env: literalEnv } : {}),
@@ -219,7 +287,7 @@ export class IntegrationsService {
       if (!e || typeof e.name !== 'string' || existing.has(e.name.toLowerCase())) { if (e?.name) skipped.push(e.name); continue; }
       const input: AddIntegrationInput = e.type === 'stdio'
         ? { type: 'stdio', name: e.name, command: e.command ?? '', args: e.args, env: e.env }
-        : { type: 'remote', name: e.name, url: e.url ?? '', headers: e.headers, env: e.env };
+        : { type: 'remote', name: e.name, url: e.url ?? '', headers: e.headers, env: e.env, ...(e.auth ? { auth: e.auth } : {}) };
       const problem = this.validateInput(input);
       if (problem) { skipped.push(e.name); reasons.push({ name: e.name, reason: problem }); continue; }
       this.add(input, createdBy); existing.add(e.name.toLowerCase()); added.push(e.name);
