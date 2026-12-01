@@ -26,6 +26,8 @@ export interface DaemonSockets {
   events: WebSocketServer;
   terminal: WebSocketServer;
   structured: WebSocketServer;
+  /** 4.18.0: the audio of a pipeline voice session (PCM16 frames both ways). */
+  voice: WebSocketServer;
   all: WebSocketServer[];
 }
 
@@ -34,7 +36,8 @@ export function createDaemonSockets(): DaemonSockets {
   const events = createClientWss(wsMaxPayload(), { deflate: true }); // JSON text: permessage-deflate (ws/client-wss.ts)
   const terminal = createClientWss(wsTerminalMaxPayload()); // typed and pasted input comes through this one
   const structured = createClientWss(wsMaxPayload(), { deflate: true });
-  return { events, terminal, structured, all: [events, terminal, structured] };
+  const voice = createClientWss(256 * 1024); // audio frames of about 40 ms: no deflate
+  return { events, terminal, structured, voice, all: [events, terminal, structured, voice] };
 }
 
 export interface UpgradeInputs {
@@ -55,6 +58,8 @@ export interface UpgradeInputs {
   terminalMonitor: TerminalMonitor;
   /** The fallback manager of the structured socket. */
   claudeManager: IStructuredManager;
+  /** 4.18.0: hand a voice audio socket to the voice service (voice/service.ts attachAudio). */
+  voiceAudio?: (sessionId: string, ws: import('ws').WebSocket) => void;
 }
 
 /**
@@ -178,6 +183,12 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
           (tid) => sessionService.getPendingPermission(tid),
           i.statusService, // W3-C: the status header and the live status frame
         );
+      });
+    } else if (target.route.id === 'voice-audio') {
+      sockets.voice.handleUpgrade(request, socket, head, (ws) => {
+        // The owner's microphone: a credential-free program may not send it (it may only watch a terminal).
+        if (!allowInput || !id || !i.voiceAudio) { ws.close(4403, 'not allowed'); return; }
+        i.voiceAudio(id, ws);
       });
     } else if (target.route.id === 'terminal' || target.route.id === 'terminal-legacy') {
       sockets.terminal.handleUpgrade(request, socket, head, (ws) => {

@@ -208,7 +208,7 @@ export function businessGuard(method: string): RequestHandler {
 // ── WebSockets ───────────────────────────────────────────────────────────────────────────────────────
 
 export interface SocketRoute {
-  id: 'events' | 'structured' | 'terminal' | 'terminal-legacy';
+  id: 'events' | 'structured' | 'terminal' | 'terminal-legacy' | 'voice-audio';
   /** Matched against the PATH (no query, mount prefix stripped), anchored at both ends. */
   path: RegExp;
   business: 'allow' | 'refuse';
@@ -223,6 +223,8 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { id: 'structured', path: /^\/api\/terminals\/([^/]+)\/structured-ws$/, business: 'allow' },
   { id: 'terminal', path: /^\/api\/terminals\/([^/]+)\/ws$/, business: 'refuse' },
   { id: 'terminal-legacy', path: /^\/api\/sessions\/([^/]+)\/terminal$/, business: 'refuse' },
+  // 4.18.0: the audio of a pipeline voice session (Cartesia, ElevenLabs, Deepgram). Owner only, as every voice route.
+  { id: 'voice-audio', path: /^\/api\/voice\/session\/([^/]+)\/audio$/, business: 'allow' },
 ];
 
 /** The socket a path names, with its id parameter; null when it names none. */

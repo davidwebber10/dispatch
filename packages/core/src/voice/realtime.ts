@@ -21,7 +21,7 @@ const WSS = 'wss://api.openai.com/v1';
 export const REALTIME_TRANSCRIBE_MODEL = 'gpt-4o-transcribe';
 const VOICE_NAME = 'marin';
 
-export function realtimeSessionConfig(input: Pick<CreateCallInput, 'model' | 'instructions' | 'tools'>): Record<string, unknown> {
+export function realtimeSessionConfig(input: Pick<CreateCallInput, 'model' | 'instructions' | 'tools' | 'voice'>): Record<string, unknown> {
   return {
     type: 'realtime',
     model: input.model,
@@ -35,7 +35,7 @@ export function realtimeSessionConfig(input: Pick<CreateCallInput, 'model' | 'in
         // DV-4 (4.18.0): 300 ms (was 500). Measured: first word 1.42 s median against 1.62 s.
         turn_detection: { type: 'server_vad', silence_duration_ms: 300, create_response: true, interrupt_response: true },
       },
-      output: { voice: VOICE_NAME },
+      output: { voice: input.voice || VOICE_NAME },
     },
     tools: input.tools,
     tool_choice: 'auto',

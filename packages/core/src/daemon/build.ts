@@ -113,6 +113,7 @@ import { createDeliveryOutbox, subscribeDeliveryOutbox } from '../delivery/wirin
 import { wireRestoredQuestions } from '../sessions/boot-reconcile.js';
 import { EndlessService, limitsFromEnv, startEndless } from '../endless/service.js';
 import { createThreadTarget, type ThreadDeps } from '../voice/targets/thread.js';
+import { mindSpawner } from '../voice/pipeline/mind.js';
 import { VoiceService } from '../voice/service.js';
 import { wireChatThreadSignedOut } from '../endless/signed-out.js';
 import { normalizeBasePath, stripBasePath } from './base-path.js';
@@ -602,6 +603,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     db, secrets: secretsService, broadcaster, chat: () => opts.endless ?? endless, env,
     thread: (id) => (voiceThreadDeps.terminal(id) ? createThreadTarget(id, voiceThreadDeps) : null),
     finalOutput: (id) => sessionService.finalOutput(id),
+    // 4.18.0: the mind of the pipeline providers, on the default Claude account, in Chat's folder.
+    mindSpawn: mindSpawner({ cwd: agentDirFor(dataDir, 'chat'), env: () => claudeLogins.processEnv() }),
   });
   voice.threadProject = (id) => sessionService.getTerminal(id)?.sessionId ?? null;
   // Chat's sign-in pill (endless/signed-out.ts): a thread Chat started that stops on its login is recorded.
@@ -900,6 +903,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const onUpgrade = createUpgradeHandler({
     sockets, basePath, boxToken: auth.boxToken, ownerPeerOk: auth.ownerPeerOk, profile: profileNow, threadFacts: gateState.facts.thread, accessGate: auth.accessGate, devices: auth.devices,
     sessionService, statusService, ptyManager, terminalMonitor, claudeManager: harnesses.claude,
+    voiceAudio: (id, ws) => voice.attachAudio(id, ws),
   });
   return {
     app, services, basePath, webDist: servesWeb ? webDist : null,

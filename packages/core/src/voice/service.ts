@@ -19,10 +19,15 @@ import type Database from 'better-sqlite3';
 import * as appState from '../db/app-state.js';
 import type { EventBroadcaster } from '../ws/events.js';
 import type { EndlessService } from '../endless/service.js';
-import { voiceCostUsd } from '../analytics/pricing.js';
+import { voiceCostUsd, voicePipelineCostUsd } from '../analytics/pricing.js';
+import type { WebSocket as WsSocket } from 'ws';
 import { recordSurfaceTurn } from '../analytics/surfaces.js';
 import { VoiceSession, IDLE_END_MS } from './session.js';
-import { VoiceProviderError, type VoiceEndReason, type VoiceProvider, type VoiceProviderId, type VoiceState, type VoiceUsage } from './types.js';
+import { VoiceProviderError, type VoiceEndReason, type VoiceKeyName, type VoiceProvider, type VoiceProviderId, type VoiceState, type VoiceUsage } from './types.js';
+import { createPipelineProvider } from './pipeline/provider.js';
+import { PipelineControl } from './pipeline/control.js';
+import type { ChildLike } from './pipeline/mind.js';
+import { CURATED, DEFAULT_VOICE_OF, listVoices, previewWav, SAMPLE_RATE, type VoiceInfo, type VoiceListProvider } from './pipeline/speech.js';
 import { sessionTools } from './prompt.js';
 import { cardFor } from './prompt/cards.js';
 import { chatPort, createChatTarget } from './targets/chat.js';
@@ -62,8 +67,17 @@ export const NO_KEY_MESSAGE = 'Pick a voice key in Settings.';
 export const DEFAULT_VOICE: VoiceSettings = { provider: 'realtime', model: 'gpt-realtime-2.1', secretName: '' };
 
 export class VoiceError extends Error {
-  constructor(message: string, readonly status: number, readonly code: string) { super(message); }
+  constructor(message: string, readonly status: number, readonly code: string, readonly extra?: Record<string, unknown>) { super(message); }
 }
+
+/** 4.18.0: the keys of the speech vendors (the OpenAI key stays `secretName`), the voice of each provider, the speech-to-text. */
+export interface ProviderSettings { keys: { cartesia: string; elevenlabs: string; deepgram: string }; voices: Partial<Record<VoiceProviderId, string>>; stt: 'openai' | 'deepgram' }
+export const PROVIDER_STATE_KEY = 'voice_providers';
+const VENDOR_KEYS = ['cartesia', 'elevenlabs', 'deepgram'] as const;
+const KEY_NAMES: VoiceKeyName[] = ['openai', 'cartesia', 'elevenlabs', 'deepgram'];
+const VOICE_ID_RE = /^[A-Za-z0-9._:-]{1,120}$/;
+const VOICES_TTL_MS = 3_600_000;
+const KEY_LABEL: Record<VoiceKeyName, string> = { openai: 'OpenAI', cartesia: 'Cartesia', elevenlabs: 'ElevenLabs', deepgram: 'Deepgram' };
 
 interface SecretsLike { getSecret(name: string): Promise<string | null> }
 
@@ -89,6 +103,10 @@ export interface VoiceServiceOptions {
   now?: () => number;
   /** A thread's final output (read_thread). */
   finalOutput?: (terminalId: string) => string;
+  /** 4.18.0: start the pipeline mind (`claude` on the owner's login). Absent: pipeline providers cannot start a call. */
+  mindSpawn?: (args: string[]) => ChildLike;
+  /** The HTTP client of the speech vendors (tests). */
+  speech?: { fetch?: typeof fetch };
 }
 
 export { chatPort } from './targets/chat.js';
@@ -127,14 +145,21 @@ export class VoiceService {
   private target: TargetView | null = null;
   private sessionMeta: { provider: VoiceProviderId; model: string } | null = null;
   private keyKnown: { at: number; name: string; state: VoiceKeyState } | null = null;
+  /** The state of each secret name, read at most each KEY_CHECK_MS. */
+  private keyStates = new Map<string, { at: number; state: VoiceKeyState }>();
+  private voiceLists = new Map<string, { at: number; list: { source: 'api' | 'curated'; voices: VoiceInfo[] } }>();
   /** The tool catalog, from the newest runner that captured it. */
   private catalog: { at: number; tools: CatalogTool[] } | null = null;
 
   constructor(private readonly o: VoiceServiceOptions) {
     this.now = o.now ?? Date.now;
+    const pipelineDeps = { spawnMind: o.mindSpawn, ...(o.speech?.fetch ? { fetch: o.speech.fetch } : {}) };
     const list = o.providers ?? [
       createRealtimeProvider(),
       createLiveProvider(),
+      createPipelineProvider('cartesia', pipelineDeps),
+      createPipelineProvider('elevenlabs', pipelineDeps),
+      createPipelineProvider('deepgram', pipelineDeps),
     ];
     this.providers = new Map(list.map((p) => [p.id, p]));
     initVoiceSchema(o.db);
@@ -152,7 +177,62 @@ export class VoiceService {
     return { provider, model, secretName: typeof raw.secretName === 'string' && SECRET_RE.test(raw.secretName) ? raw.secretName : '' };
   }
 
-  setSettings(change: { provider?: unknown; model?: unknown; secretName?: unknown }): VoiceSettings {
+  providerSettings(): ProviderSettings {
+    let raw: any = {};
+    try { raw = JSON.parse(appState.get(this.o.db, PROVIDER_STATE_KEY) ?? '{}') ?? {}; } catch { /* the defaults */ }
+    const keys = { cartesia: '', elevenlabs: '', deepgram: '' };
+    for (const k of VENDOR_KEYS) if (typeof raw.keys?.[k] === 'string' && SECRET_RE.test(raw.keys[k])) keys[k] = raw.keys[k];
+    const voices: ProviderSettings['voices'] = {};
+    for (const [p, v] of Object.entries(raw.voices ?? {})) if (this.providers.has(p as VoiceProviderId) && typeof v === 'string' && VOICE_ID_RE.test(v)) voices[p as VoiceProviderId] = v;
+    return { keys, voices, stt: raw.stt === 'deepgram' ? 'deepgram' : 'openai' };
+  }
+
+  /** Both records, as the browser sees them: the secret NAME of each key, never a value. */
+  allSettings(): Record<string, unknown> {
+    const s = this.settings();
+    const p = this.providerSettings();
+    return { ...s, keys: { openai: s.secretName, ...p.keys }, voices: p.voices, stt: p.stt };
+  }
+
+  /** The route's change: a provider whose key is not there cannot be picked (409). */
+  async updateSettings(change: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (typeof change.provider === 'string' && this.providers.get(change.provider as VoiceProviderId)?.kind === 'pipeline') {
+      // The keys of the same change count.
+      const tmp = { ...change };
+      delete tmp.provider;
+      if (Object.keys(tmp).length) this.setSettings(tmp as never);
+      const state = await this.providerKeyState(this.providers.get(change.provider as VoiceProviderId)!);
+      if (state !== 'ok') throw new VoiceError(`${this.providers.get(change.provider as VoiceProviderId)!.label} needs a key. Pick its secret first.`, 409, 'no_key', { provider: change.provider });
+    }
+    this.setSettings(change as never);
+    return this.allSettings();
+  }
+
+  setSettings(change: { provider?: unknown; model?: unknown; secretName?: unknown; keys?: unknown; voice?: unknown; stt?: unknown }): VoiceSettings {
+    if (change.keys !== undefined || change.voice !== undefined || change.stt !== undefined) {
+      const p = this.providerSettings();
+      if (change.keys !== undefined) {
+        if (!change.keys || typeof change.keys !== 'object') throw new VoiceError('keys must be an object of secret names.', 400, 'bad_setting');
+        for (const [k, v] of Object.entries(change.keys as Record<string, unknown>)) {
+          if (k === 'openai') { change = { ...change, secretName: v }; continue; }
+          if (!(VENDOR_KEYS as readonly string[]).includes(k)) throw new VoiceError('That key is not known.', 400, 'bad_setting');
+          const name = typeof v === 'string' ? v.trim() : null;
+          if (name === null || (name !== '' && !SECRET_RE.test(name))) throw new VoiceError('That is not the name of a secret.', 400, 'bad_setting');
+          p.keys[k as (typeof VENDOR_KEYS)[number]] = name;
+        }
+        this.keyStates.clear();
+      }
+      if (change.voice !== undefined) {
+        const v = change.voice as { provider?: unknown; id?: unknown } | null;
+        if (!v || typeof v.provider !== 'string' || !this.providers.has(v.provider as VoiceProviderId) || typeof v.id !== 'string' || !VOICE_ID_RE.test(v.id)) throw new VoiceError('That voice is not valid.', 400, 'bad_setting');
+        p.voices[v.provider as VoiceProviderId] = v.id;
+      }
+      if (change.stt !== undefined) {
+        if (change.stt !== 'openai' && change.stt !== 'deepgram') throw new VoiceError('Speech-to-text must be openai or deepgram.', 400, 'bad_setting');
+        p.stt = change.stt;
+      }
+      appState.set(this.o.db, PROVIDER_STATE_KEY, JSON.stringify(p));
+    }
     const cur = this.settings();
     const next: VoiceSettings = { ...cur };
     if (change.provider !== undefined) {
@@ -170,6 +250,7 @@ export class VoiceService {
       if (name === null || (name !== '' && !SECRET_RE.test(name))) throw new VoiceError('That is not the name of a secret.', 400, 'bad_setting');
       next.secretName = name;
       this.keyKnown = null;
+      this.keyStates.clear();
     }
     appState.set(this.o.db, VOICE_STATE_KEY, JSON.stringify(next));
     return next;
@@ -194,15 +275,59 @@ export class VoiceService {
     return this.keyKnown!.state;
   }
 
+  /** The secret name of a key. */
+  private secretOf(k: VoiceKeyName): string { return k === 'openai' ? this.settings().secretName : this.providerSettings().keys[k]; }
+
+  /** The value of a key, read now. Null: none picked, or no value. It goes to the provider only. */
+  private async keyValue(k: VoiceKeyName): Promise<string | null> {
+    const name = this.secretOf(k);
+    if (!name) { this.keyStates.set(name, { at: this.now(), state: 'none' }); return null; }
+    let v: string | null = null;
+    try { v = await this.o.secrets.getSecret(name); } catch { /* Doppler is not connected, or the secret is not there */ }
+    v = (v || (this.o.env ?? process.env)[name] || '').trim() || null;
+    this.keyStates.set(name, { at: this.now(), state: v ? 'ok' : 'missing' });
+    return v;
+  }
+
+  private async keyStateOf(k: VoiceKeyName): Promise<VoiceKeyState> {
+    const name = this.secretOf(k);
+    if (!name) return 'none';
+    const known = this.keyStates.get(name);
+    if (known && this.now() - known.at < KEY_CHECK_MS) return known.state;
+    await this.keyValue(k);
+    return this.keyStates.get(name)!.state;
+  }
+
+  /** A provider's keys: a pipeline provider needs its speech key and the speech-to-text key. */
+  private async providerKeyState(p: VoiceProvider): Promise<VoiceKeyState> {
+    if (p.kind !== 'pipeline') return this.keyStateOf(p.keyName ?? 'openai');
+    const a = await this.keyStateOf(p.keyName ?? (p.id as VoiceKeyName));
+    if (a !== 'ok') return a;
+    return this.keyStateOf(this.providerSettings().stt);
+  }
+
   // --- status ------------------------------------------------------------
   async status(): Promise<Record<string, unknown>> {
     const s = this.session && !this.session.isEnded ? this.session : null;
-    const keyState = await this.keyState();
+    const openaiState = await this.keyState();
+    const picked = this.providers.get(this.settings().provider);
+    // The state of the key that Talk needs now: the picked provider's (4.17.0: always the OpenAI key).
+    const keyState = picked && picked.kind === 'pipeline' ? await this.providerKeyState(picked) : openaiState;
+    const keyStates: Record<string, VoiceKeyState> = {};
+    for (const k of KEY_NAMES) keyStates[k] = k === 'openai' ? openaiState : await this.keyStateOf(k);
+    const providers = [];
+    for (const p of this.providers.values()) {
+      providers.push({
+        id: p.id, label: p.label, models: p.models, kind: p.kind ?? 'webrtc', needsKey: p.keyName ?? 'openai',
+        keyState: await this.providerKeyState(p), defaultVoice: DEFAULT_VOICE_OF[p.id as VoiceListProvider] ?? '',
+      });
+    }
     return {
       keyState,
       keySet: keyState === 'ok',
-      settings: this.settings(),
-      providers: [...this.providers.values()].map((p) => ({ id: p.id, label: p.label, models: p.models })),
+      settings: this.allSettings(),
+      keyStates,
+      providers,
       idleEndSeconds: Math.round(IDLE_END_MS / 1000),
       session: s && this.sessionMeta ? { id: s.id, state: s.state, provider: this.sessionMeta.provider, model: this.sessionMeta.model, startedAt: s.startedAt, target: this.target } : null,
       usage: this.usageSummary(),
@@ -248,15 +373,33 @@ export class VoiceService {
     return { kind: t.kind, id: t.id, label: t.kind === 'chat' ? 'Chat' : spokenName(t.info()?.label ?? '', 'Thread') };
   }
 
-  async start(input: { sdp: unknown; project?: unknown; target?: unknown }): Promise<{ id: string; sdp: string; provider: VoiceProviderId; model: string; target: TargetView }> {
-    const sdp = typeof input.sdp === 'string' ? input.sdp : '';
-    if (!sdp.trim() || !/^v=0/m.test(sdp)) throw new VoiceError('An SDP offer is required.', 400, 'bad_offer');
-    if (sdp.length > MAX_SDP) throw new VoiceError('The SDP offer is too large.', 400, 'bad_offer');
-    const { target, project } = this.resolve(input.target, input.project);
-    const key = await this.key();
-    if (!key) throw new VoiceError(NO_KEY_MESSAGE, 409, 'no_key');
+  async start(input: { sdp?: unknown; project?: unknown; target?: unknown; transport?: unknown }): Promise<{ id: string; sdp?: string; transport?: 'ws'; audio?: { sampleRate: number; format: 'pcm16' }; provider: VoiceProviderId; model: string; target: TargetView }> {
     const settings = this.settings();
     const provider = this.providers.get(settings.provider)!;
+    const pipeline = provider.kind === 'pipeline';
+    const sdp = typeof input.sdp === 'string' ? input.sdp : '';
+    if (!pipeline) {
+      if (!sdp.trim() || !/^v=0/m.test(sdp)) throw new VoiceError('An SDP offer is required.', 400, 'bad_offer');
+      if (sdp.length > MAX_SDP) throw new VoiceError('The SDP offer is too large.', 400, 'bad_offer');
+    }
+    const { target, project } = this.resolve(input.target, input.project);
+    const prov = this.providerSettings();
+    let key: string | null;
+    let keys: { tts: string; stt: string } | undefined;
+    if (pipeline) {
+      const tts = await this.keyValue(provider.keyName ?? (provider.id as VoiceKeyName));
+      const stt = await this.keyValue(prov.stt);
+      if (!tts || !stt) {
+        const which = !tts ? (provider.keyName ?? (provider.id as VoiceKeyName)) : prov.stt;
+        throw new VoiceError(`Voice needs a ${KEY_LABEL[which]} key. Pick its secret in Settings > Voice.`, 409, 'no_key', { provider: provider.id, key: which });
+      }
+      key = tts;
+      keys = { tts, stt };
+    } else {
+      key = await this.key();
+      if (!key) throw new VoiceError(NO_KEY_MESSAGE, 409, 'no_key', { provider: provider.id });
+    }
+    const voice = prov.voices[provider.id] || DEFAULT_VOICE_OF[provider.id as VoiceListProvider] || undefined;
     // One session at a time: a session left open on another device ends when a new one starts.
     if (this.session && !this.session.isEnded) await this.session.end('replaced');
 
@@ -266,12 +409,16 @@ export class VoiceService {
     try { context = target.context(); } catch (err) { console.warn('[voice] the context could not be built; the session starts without it:', err instanceof Error ? err.message : err); }
     let call: Awaited<ReturnType<VoiceProvider['createCall']>>;
     try {
-      call = await provider.createCall({ key, model: settings.model, offerSdp: sdp, instructions: provider.instructions({ context, card }), tools: sessionTools(card, target.caps), backend: card.backend() });
+      call = await provider.createCall({
+        key, model: settings.model, offerSdp: pipeline ? '' : sdp, instructions: provider.instructions({ context, card }), tools: sessionTools(card, target.caps), backend: card.backend(),
+        ...(voice ? { voice } : {}), ...(keys ? { keys, stt: prov.stt } : {}),
+      });
     } catch (err) {
       if (err instanceof VoiceProviderError) {
         console.warn(`[voice] the provider refused the call (${err.status}): ${err.message}`);
         // A 401 has its own code: the browser then sends the owner to Settings > Voice.
-        if (err.status === 401) throw new VoiceError('The voice key was refused by the provider.', 502, 'key_refused');
+        if (err.status === 401) throw new VoiceError('The voice key was refused by the provider.', 502, 'key_refused', { provider: provider.id });
+        if (err.status === 503) throw new VoiceError(err.message, 503, 'unavailable', { provider: provider.id });
         throw new VoiceError(`The voice provider refused the call: ${err.message}`, 502, 'provider');
       }
       console.warn('[voice] the call could not be made:', err instanceof Error ? err.message : err);
@@ -298,7 +445,54 @@ export class VoiceService {
     this.target = this.view(target);
     this.broadcast(id, 'connecting');
     this.broadcastTarget(id);
+    if (pipeline) return { id, transport: 'ws', audio: { sampleRate: SAMPLE_RATE, format: 'pcm16' }, provider: provider.id, model: settings.model, target: this.target };
     return { id, sdp: call.answerSdp, provider: provider.id, model: settings.model, target: this.target };
+  }
+
+  /**
+   * The browser's audio socket of a pipeline session: binary frames are the owner's microphone
+   * (PCM16 24 kHz), a text frame {type:'played'} says that the voice's audio has played. The voice
+   * goes back as binary frames, and {type:'clear'} drops what the browser still has to play.
+   */
+  attachAudio(id: string, ws: Pick<WsSocket, 'on' | 'send' | 'close'> & { readyState?: number }): void {
+    const s = this.session;
+    const control = this.control;
+    if (!s || s.id !== id || s.isEnded || !(control && typeof (control as Partial<PipelineControl>).attach === 'function')) { try { ws.close(4404, 'no such voice session'); } catch { /* gone */ } return; }
+    const c = control as unknown as Pick<PipelineControl, 'attach' | 'detach' | 'audioIn' | 'played'>;
+    c.attach({ send: (d) => { if (ws.readyState === undefined || ws.readyState === 1) ws.send(d); } });
+    ws.on('message', (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
+      const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
+      if (isBinary) { c.audioIn(buf); return; }
+      try { if (JSON.parse(buf.toString('utf8'))?.type === 'played') c.played(); } catch { /* not JSON */ }
+    });
+    ws.on('close', () => c.detach());
+  }
+
+  /** The voices of a provider, for Settings > Voice. Kept an hour. */
+  async voices(provider: unknown): Promise<{ source: 'api' | 'curated'; voices: VoiceInfo[] }> {
+    const p = typeof provider === 'string' ? this.providers.get(provider as VoiceProviderId) : undefined;
+    if (!p || !(provider as string in CURATED)) throw new VoiceError('That voice API is not known.', 400, 'bad_setting');
+    const id = p.id as VoiceListProvider;
+    if (CURATED[id].length && (id === 'deepgram' || id === 'realtime' || id === 'live')) return { source: 'curated', voices: CURATED[id] };
+    const keyName = p.keyName ?? 'openai';
+    const key = await this.keyValue(keyName);
+    if (!key) throw new VoiceError(`${p.label} needs a key to list its voices.`, 409, 'no_key', { provider: p.id });
+    const cached = this.voiceLists.get(`${id}:${this.secretOf(keyName)}`);
+    if (cached && this.now() - cached.at < VOICES_TTL_MS) return cached.list;
+    const list = await listVoices(id, key, this.o.speech ?? {});
+    if (list.source === 'api') this.voiceLists.set(`${id}:${this.secretOf(keyName)}`, { at: this.now(), list });
+    return list;
+  }
+
+  /** A short sample of a voice, as WAV bytes. The key stays here. */
+  async preview(provider: unknown, voice: unknown): Promise<Buffer> {
+    const p = typeof provider === 'string' ? this.providers.get(provider as VoiceProviderId) : undefined;
+    if (!p) throw new VoiceError('That voice API is not known.', 400, 'bad_setting');
+    if (typeof voice !== 'string' || !VOICE_ID_RE.test(voice)) throw new VoiceError('That voice is not valid.', 400, 'bad_setting');
+    const key = await this.keyValue(p.keyName ?? 'openai');
+    if (!key) throw new VoiceError(`${p.label} needs a key for a preview.`, 409, 'no_key', { provider: p.id });
+    try { return await previewWav(p.id as VoiceListProvider, key, voice, this.o.speech ?? {}); }
+    catch (err) { throw new VoiceError(err instanceof Error ? err.message : 'The preview failed.', 502, 'provider', { provider: p.id }); }
   }
 
   /**
@@ -379,7 +573,10 @@ export class VoiceService {
     const endedAt = this.now();
     // The Realtime API bills tokens, so its "seconds" are the length of the session; GPT-Live reports the seconds it billed.
     const seconds = provider === 'live' && usage.seconds > 0 ? usage.seconds : Math.max(0, (endedAt - startedAt) / 1000);
-    const cost = voiceCostUsd({ model, usage: { ...usage, seconds }, transcribeModel: provider === 'realtime' ? REALTIME_TRANSCRIBE_MODEL : undefined, backendModel: provider === 'live' ? LIVE_BACKEND_MODEL : undefined });
+    const pipeline = this.providers.get(provider)?.kind === 'pipeline';
+    const cost = pipeline
+      ? voicePipelineCostUsd({ provider, stt: this.providerSettings().stt, usage })
+      : voiceCostUsd({ model, usage: { ...usage, seconds }, transcribeModel: provider === 'realtime' ? REALTIME_TRANSCRIBE_MODEL : undefined, backendModel: provider === 'live' ? LIVE_BACKEND_MODEL : undefined });
     this.o.db.prepare('UPDATE voice_sessions SET ended_at = ?, seconds = ?, reason = ?, usage = ?, cost_usd = ? WHERE id = ?')
       .run(endedAt, seconds, reason, JSON.stringify(usage), cost, id);
     // Analytics tracking (2026-11-28): the session as one closed turn in the usage ledger (surface
@@ -389,7 +586,9 @@ export class VoiceService {
     recordSurfaceTurn(this.o.db, {
       surface: 'voice', key: id, terminalId: 'voice', projectId: project ?? '', provider: 'openai', model,
       endedAt: new Date(endedAt).toISOString(), durationMs: seconds * 1000, outcome: reason === 'error' ? 'error' : 'idle',
-      tokens: { input: usage.textIn + usage.audioIn, output: usage.textOut + usage.audioOut, cacheRead: usage.cachedTextIn + usage.cachedAudioIn, cacheCreate: 0 },
+      tokens: pipeline
+        ? { input: usage.mindIn ?? 0, output: usage.mindOut ?? 0, cacheRead: usage.mindCachedIn ?? 0, cacheCreate: 0 }
+        : { input: usage.textIn + usage.audioIn, output: usage.textOut + usage.audioOut, cacheRead: usage.cachedTextIn + usage.cachedAudioIn, cacheCreate: 0 },
       reportedCostUsd: cost,
     });
   }

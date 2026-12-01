@@ -10,7 +10,7 @@
  * (`--tools ""`), loads no user settings, hooks or plugins (`--setting-sources ""`), and its
  * permission requests allow only `mcp__voice__*`.
  */
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import type { VoiceTool } from '../types.js';
 
 export const MIND_MODEL = 'claude-haiku-5-5';
@@ -199,4 +199,12 @@ export class ClaudeMind {
       this.text = '';
     }
   }
+}
+
+/** The real spawn of the mind: `claude` with the owner's login env (daemon wiring). */
+export function mindSpawner(o: { cwd: string; env: () => Record<string, string>; command?: string }): (args: string[]) => ChildLike {
+  return (args) => {
+    const opts = { command: o.command ?? 'claude', cwd: o.cwd };
+    return spawn(opts.command, args, { cwd: opts.cwd, env: o.env(), stdio: ['pipe', 'pipe', 'pipe'] });
+  };
 }
