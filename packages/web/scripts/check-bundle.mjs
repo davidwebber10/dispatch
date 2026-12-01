@@ -11,7 +11,8 @@
 //     and the CSS of all of them (the desktop path also holds the thread view: the desktop shows a
 //     thread at once);
 //   - the phone's path holds the desktop shell or the reverse, or a path holds a chunk that must
-//     load on demand (Settings, the Control Plane, Analytics, the terminal, the editors, the game);
+//     load on demand (Settings, the Control Plane, Analytics, the terminal, the editors, the game,
+//     the voice session);
 //   - a chunk of a first-paint path is not announced in index.html (the entry script or a
 //     modulepreload link that applies to that width): the browser would then find it one round
 //     trip late.
@@ -78,9 +79,12 @@ export const ON_DEMAND = [
   'src/components/setup/SetupWizard.tsx',
   'src/components/update/blaster/Blaster.tsx',
   'src/lib/highlightLanguages.ts',
+  // The voice session (4.18): WebRTC, the bar, the Inbox pop-up, the problem modal. The first paint
+  // has only the Talk key and the session's small store (components/voice/store.ts, TalkKey.tsx).
+  'src/components/voice/voiceChunk.ts',
 ];
-/** Chunk names that load on demand (vendor groups with no manifest source). */
-export const ON_DEMAND_NAMES = ['terminal', 'views'];
+/** Chunk names that load on demand (vendor groups with no manifest source, and the "voice" group). */
+export const ON_DEMAND_NAMES = ['terminal', 'views', 'voice'];
 
 const size = (buf) => ({
   raw: buf.length,
