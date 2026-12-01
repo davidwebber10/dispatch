@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { VoiceBar, VoiceNotice, VoiceProblemModal } from './VoiceBar';
 import { useUI } from '../../stores/ui';
-import { voiceProblem, VOICE_PROBLEM_KINDS, type VoiceSession } from '../../hooks/useVoiceSession';
+import { voiceProblem, VOICE_PROBLEM_KINDS, type VoiceSession } from './useVoiceSession';
 
 function mk(over: Partial<VoiceSession> = {}): VoiceSession {
   return {

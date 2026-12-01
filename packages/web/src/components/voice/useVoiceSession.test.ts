@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
 import { useVoiceSession, voiceEndedLine, VOICE_PING_MS, VOICE_INTERRUPT_MUTE_MS, VOICE_LOST_MS } from './useVoiceSession';
-import { dispatchServerEvent } from '../plugins/sdk';
+import { dispatchServerEvent } from '../../plugins/sdk';
 
 // The browser parts that jsdom does not have: a peer connection, a microphone, an audio context.
 class FakePeer extends EventTarget {

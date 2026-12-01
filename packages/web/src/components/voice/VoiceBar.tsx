@@ -1,6 +1,6 @@
 import { useEffect, useRef, type CSSProperties, type MouseEvent } from 'react';
 import { Microphone, Stop, X } from '@phosphor-icons/react';
-import type { VoicePhase, VoiceSession } from '../../hooks/useVoiceSession';
+import type { VoicePhase, VoiceSession } from './useVoiceSession';
 import { useUI } from '../../stores/ui';
 import { fontVar } from '../../lib/fontSize';
 import { Modal } from '../common/Modal';

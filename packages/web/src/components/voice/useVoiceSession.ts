@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, apiRequest } from '../api/client';
-import { apiPath } from '../lib/basePath';
-import { events } from '../plugins/sdk';
-import type { VoiceSessionAnswer, VoiceState, VoiceStatus } from '../api/voice';
+import { ApiError, apiRequest } from '../../api/client';
+import { apiPath } from '../../lib/basePath';
+import { events } from '../../plugins/sdk';
+import type { VoiceSessionAnswer, VoiceState, VoiceStatus } from '../../api/voice';
 
 /**
  * Chat voice mode: one live voice session of this browser.
@@ -17,7 +17,7 @@ import type { VoiceSessionAnswer, VoiceState, VoiceStatus } from '../api/voice';
 export type VoicePhase = 'idle' | Exclude<VoiceState, 'ended'> | 'no_key' | 'error';
 
 /**
- * Why voice cannot work, for the voice modal (components/endless/VoiceBar.tsx, VoiceProblemModal).
+ * Why voice cannot work, for the voice modal (components/voice/VoiceBar.tsx, VoiceProblemModal).
  * The key kinds come from the daemon's status: the browser gets the NAME of the picked secret and a
  * state word, never the key.
  */

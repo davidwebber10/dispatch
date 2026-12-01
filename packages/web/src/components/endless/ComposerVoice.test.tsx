@@ -3,14 +3,14 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import { Composer } from './EndlessColumn';
 import { useEndless } from '../../stores/endless';
 import { useUI } from '../../stores/ui';
-import { voiceProblem, type VoiceSession } from '../../hooks/useVoiceSession';
+import { voiceProblem, type VoiceSession } from '../voice/useVoiceSession';
 import type { Dictation } from '../../hooks/useDictation';
 
 // Voice mode in the Chat composer: the Talk key beside the mic, and the voice bar that takes the
-// composer's place while a session lives. The session hook has its own test (hooks/useVoiceSession.test.ts);
+// composer's place while a session lives. The session hook has its own test (components/voice/useVoiceSession.test.ts);
 // here it is a stand-in whose state the test sets.
 const voice = vi.hoisted(() => ({ current: null as unknown as VoiceSession }));
-vi.mock('../../hooks/useVoiceSession', async (orig) => ({ ...(await orig<typeof import('../../hooks/useVoiceSession')>()), useVoiceSession: () => voice.current }));
+vi.mock('../voice/useVoiceSession', async (orig) => ({ ...(await orig<typeof import('../voice/useVoiceSession')>()), useVoiceSession: () => voice.current }));
 const dictation = vi.hoisted(() => ({ current: null as Dictation | null }));
 vi.mock('../../hooks/useDictation', async (orig) => {
   const actual = await orig<typeof import('../../hooks/useDictation')>();
