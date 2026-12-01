@@ -480,6 +480,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'POST /api/voice/session': chat,
   'POST /api/voice/session/:id/ping': chat,
   'POST /api/voice/session/:id/interrupt': chat,
+  'POST /api/voice/session/:id/target': chat,
   'POST /api/voice/session/:id/end': chat,
 
   // ── the page itself ─────────────────────────────────────────────────────────────────────────────
