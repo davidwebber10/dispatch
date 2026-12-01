@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
+import { memo, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { X } from '@phosphor-icons/react';
 import type { Terminal } from '../../../api/types';
 import { api, type ContentBlock } from '../../../api/client';
@@ -18,6 +18,9 @@ import { textToSend } from '../../../lib/slashEscape';
 import { MODEL_IMAGE_MIME, fileToBase64 } from '../../../lib/image-attach';
 import { fontVar } from '../../../lib/fontSize';
 import { askLook } from './askLook';
+import { TalkKey, VoiceSlot } from '../../voice/TalkKey';
+import { useVoiceTarget } from '../../voice/store';
+import { useViewing } from '../../../stores/viewing';
 
 export interface ComposerProps {
   terminalId: string;
@@ -68,6 +71,11 @@ export const Composer = memo(function Composer({ terminalId, sessionId, tab, bus
     const next = (draftRef.current ? draftRef.current + ' ' : '') + text;
     draftRef.current = next; setDraft(next);
   });
+
+  // Talk (4.18): the voice session can talk to this thread. It follows the screen: when this thread
+  // becomes the one on screen while a session is live elsewhere, the session moves here (DV-8).
+  const voiceTarget = useMemo(() => ({ kind: 'thread', id: terminalId }) as const, [terminalId]);
+  useVoiceTarget(voiceTarget, useViewing((s) => s.id === terminalId));
 
   function doSend() {
     // A command typed in the box (/model, /compact…) is Dispatch's to run, never the model's.
@@ -219,6 +227,8 @@ export const Composer = memo(function Composer({ terminalId, sessionId, tab, bus
         {/* The shared composer (composer/PillComposer.tsx): + | text | mic | ↑, on desktop and phone. */}
         <input ref={fileInputRef} type="file" multiple style={{ display: 'none' }} onChange={(e) => { void attachFiles(e.target.files); e.currentTarget.value = ''; }} />
         <div style={{ maxWidth: 768, margin: '0 auto' }}>
+          {/* While the voice session talks to this thread, the voice bar is here in place of the box. */}
+          <VoiceSlot target={voiceTarget} label={tab?.label} mobile={isMobile}>
           <PillComposer
             focusSignal={focusSignal}
             value={draft}
@@ -242,7 +252,9 @@ export const Composer = memo(function Composer({ terminalId, sessionId, tab, bus
             menuExtra={slash.plusRow}
             slash={slash.overlay}
             look={askLook() ? 'os' : undefined}
+            beforeMic={<TalkKey target={voiceTarget} mobile={isMobile} />}
           />
+          </VoiceSlot>
         </div>
 
         {footer}
