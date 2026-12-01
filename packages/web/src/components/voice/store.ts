@@ -98,9 +98,10 @@ export function talk(target: VoiceTargetRef): void {
   useVoice.setState({ owner: voiceKey(target) });
   if (chunk) { void chunk.voiceEngine.start(target); return; }
   // The chunk is not here yet: make the audio parts and ask for the microphone now, in the tap.
+  // Both transports need the microphone (WebRTC, and the pipeline's WebSocket).
   voiceAudio();
   const md = navigator.mediaDevices;
-  const mic = window.isSecureContext === false || !md?.getUserMedia || typeof RTCPeerConnection === 'undefined' ? null : md.getUserMedia(VOICE_MIC);
+  const mic = window.isSecureContext === false || !md?.getUserMedia ? null : md.getUserMedia(VOICE_MIC);
   mic?.catch(() => { /* the session reads the error */ });
   const handoff: VoiceHandoff = { ctx: voiceContext(), mic };
   loadVoice().then((m) => m.voiceEngine.start(target, handoff), () => {
