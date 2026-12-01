@@ -17,8 +17,9 @@ if (mode === 'exit') process.exit(3);
 // "wrapper": like npx, a child in the same process group that ignores TERM; this process exits on TERM at once.
 if (mode === 'wrapper') {
   const { spawn } = await import('node:child_process');
-  const kid = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: 'ignore' });
-  if (process.env.FAKE_RECORD) fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ grandchild: kid.pid }) + '\n');
+  // The grandchild records itself only after its TERM handler is in place, so a stop must use KILL.
+  const kid = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('fs').appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ grandchild: process.pid }) + '\\n'); setInterval(() => {}, 1000)"], { stdio: 'ignore', env: process.env });
+  void kid;
   process.on('SIGTERM', () => process.exit(0));
 }
 // "init-error": initialize answers an error that echoes a header; "exit-on-list": exits at the first tools/list.

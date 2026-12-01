@@ -169,6 +169,8 @@ export class SharedIntegrations {
   private conns = new Map<string, Connection>();
   /** Per row: the exit of the last stopped child's process group. A new copy of the row waits for it (the callback port). */
   private exiting = new Map<string, Promise<void>>();
+  /** Per row: the thread requests held right now (admission bound, MAX_PENDING). */
+  private held = new Map<string, number>();
   private listeners = new Set<(name: string) => void>();
   private readonly startTimeoutMs: number;
   private readonly signInTimeoutMs: number;
@@ -534,6 +536,20 @@ export class SharedIntegrations {
    * is dropped by the harness.
    */
   async handle(i: Integration, msg: Json): Promise<Json | null> {
+    // Admission: every request held for a row counts, also while it waits for the row to start.
+    const held = this.held.get(i.id) ?? 0;
+    if (held >= MAX_PENDING) {
+      const id = msg && typeof msg === 'object' ? msg.id : null;
+      return id === undefined || id === null ? null : { jsonrpc: '2.0', id, error: { code: -32000, message: `Too many requests to the ${i.name} server at once. Try again shortly.` } };
+    }
+    this.held.set(i.id, held + 1);
+    try { return await this.handleOne(i, msg); } finally {
+      const n = (this.held.get(i.id) ?? 1) - 1;
+      if (n <= 0) this.held.delete(i.id); else this.held.set(i.id, n);
+    }
+  }
+
+  private async handleOne(i: Integration, msg: Json): Promise<Json | null> {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } };
     const id = msg.id;
     const method = typeof msg.method === 'string' ? msg.method : '';

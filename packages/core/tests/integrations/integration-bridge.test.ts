@@ -33,6 +33,17 @@ describe('the stdio bridge for a shared integration', () => {
     expect(JSON.parse(out[0])).toEqual({ jsonrpc: '2.0', id: 5, result: { tools: [] } });
   });
 
+  it('never sends the key over another scheme or to another host', async () => {
+    const out: string[] = [];
+    for (const api of ['https://127.0.0.1', 'http://example.com']) {
+      const b = createBridge({ api, system: '', integration: { path: '/api/integrations/mcp/docs', name: 'docs' }, write: (l) => out.push(l), headers: () => ({ authorization: 'Bearer k' }) });
+      await b.line(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'x' } }));
+      b.stop();
+    }
+    expect(out).toHaveLength(2);
+    for (const l of out) expect(JSON.parse(l).result.isError).toBe(true);
+  });
+
   it('daemon away: a local initialize named for the integration, and a plain error that names it', async () => {
     const out: string[] = [];
     const fetchImpl = vi.fn(async () => ({ status: 404, text: async () => '' }));

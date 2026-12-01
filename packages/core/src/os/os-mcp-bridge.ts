@@ -76,7 +76,13 @@ const localInit = (system: string) => ({
 export function httpPost(url: string, headers: Record<string, string>, body: string): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
-    const req = http.request({ hostname: u.hostname, port: u.port, path: `${u.pathname}${u.search}`, method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) } }, (res) => {
+    // Plain HTTP to this machine only: never send the thread key to another scheme or host.
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    if (u.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1'].includes(host)) {
+      reject(new Error('the integration route is plain HTTP on this machine only'));
+      return;
+    }
+    const req = http.request(u, { method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) } }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
