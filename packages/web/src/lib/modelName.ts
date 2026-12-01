@@ -66,7 +66,7 @@ export interface ModelOption { value: string; label: string; hint?: string }
 /**
  * The switcher's list for a thread type: the same models the New Thread modal offers (HARNESSES,
  * the user's OpenCode list, or for Codex the installed CLI's list when the daemon sent one), minus
- * "Default" — a live switch needs a concrete model. A model
+ * "Default": a live switch needs a concrete model. A model
  * the thread runs that the list lacks (a newer Grok, an OpenRouter id since removed) is kept on
  * top, so the current pick is always visible; a full Claude id whose family alias is listed is not.
  */
