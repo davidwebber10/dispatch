@@ -676,6 +676,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     dataDir,
     env,
     ...(sharedSeam ? { command: sharedSeam.command } : {}),
+    serving: () => env.DISPATCH_SHARED_INTEGRATIONS !== '0',
   }) : null;
   // DISPATCH_SHARED_INTEGRATIONS=0 puts every thread back on its own copy (the way back, docs/integrations.md).
   if (sharedIntegrations && sharedBridge) {

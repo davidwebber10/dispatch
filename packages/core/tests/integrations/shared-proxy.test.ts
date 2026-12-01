@@ -110,6 +110,40 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(spawnSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('after a refused sign-in, a newer saved sign-in lets the copy start again', async () => {
+    mode = 'auth';
+    const row = add('docs');
+    await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    await until(() => proxy.status(row)?.state === 'needs_sign_in');
+    await proxy.handle(row, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    mode = 'normal';
+    await new Promise((r) => setTimeout(r, 20));
+    signIn(); // a newer token file, written by a sign-in somewhere else
+    const r = await proxy.handle(row, { jsonrpc: '2.0', id: 3, method: 'tools/list' });
+    expect(spawnSpy).toHaveBeenCalledTimes(2);
+    expect(r?.result.tools).toHaveLength(2);
+  });
+
+  it('with the shared copy switched off, Sign in signs in and starts no copy after it', async () => {
+    mode = 'signin-flow';
+    proxy.stopAll();
+    spawnSpy = vi.fn((cmd: string, args: string[], o: any) => spawn(cmd, args, { ...o, env: { ...o.env, FAKE_MODE: mode, FAKE_RECORD: record } }));
+    proxy = new SharedIntegrations({
+      list: () => svc.list(), signInOf: (i) => svc.signInOf(i), resolve: async () => ({}), dataDir: root,
+      env: { PATH: process.env.PATH }, spawn: spawnSpy as never, command: { command: process.execPath, args: [FAKE] }, startTimeoutMs: 5_000, signInTimeoutMs: 5_000, retryAfterMs: 0,
+      serving: () => false,
+    });
+    const row = add('docs', { oauth: true });
+    signIn();
+    proxy.signIn(row);
+    await until(() => proxy.status(svc.list()[0])?.state === 'idle' && spawnSpy.mock.calls.length === 1);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    const child = spawnSpy.mock.results[0].value;
+    expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+  });
+
   it('Sign in: a run with a browser allowed and a long wait, then the normal copy starts', async () => {
     mode = 'signin-flow';
     const row = add('docs', { oauth: true });

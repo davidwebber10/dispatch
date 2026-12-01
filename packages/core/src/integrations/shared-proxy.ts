@@ -79,6 +79,8 @@ export interface SharedProxyDeps {
   toolCallTimeoutMs?: number;
   /** Tests: the most a thread request waits for its row to start (ms). */
   ensureWaitMs?: number;
+  /** Whether threads use the shared copy now (false under DISPATCH_SHARED_INTEGRATIONS=0): Sign in then starts no copy after it. */
+  serving?: () => boolean;
   /** After a failed start, wait this long before the next try (ms). */
   retryAfterMs?: number;
 }
@@ -353,6 +355,12 @@ export class SharedIntegrations {
       if (c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in') return;
       // Signed in: the run that may open a browser ends; the normal copy starts with the new sign-in.
       // `starting` and the kept `ready` make a thread's request in this gap wait for that copy.
+      if (this.deps.serving && !this.deps.serving()) {
+        // Threads run their own copies (the way back): no shared copy would have a user.
+        await this.stopConn(c, { keepReady: true });
+        this.set(c, 'idle', undefined);
+        return;
+      }
       this.set(c, 'starting', undefined);
       await this.stopConn(c, { keepReady: true });
       const now = this.ownRow(c);
@@ -442,7 +450,7 @@ export class SharedIntegrations {
             this.set(c, 'signing_in', 'Finish the sign-in in the browser window that opened on this computer.');
           }
         } else if (mode === 'sign_in' && NO_BROWSER.test(text)) {
-          this.set(c, 'signing_in', 'No browser opened on this computer. The sign-in link is in the integration log.');
+          this.set(c, 'signing_in', `No browser opened on this computer. The sign-in link is in ${logFile}.`);
         } else if (REFRESH_FAILED.test(text)) {
           c.warning = `A token refresh failed at ${new Date().toISOString()}. If the sign-in ends, the card says so.`;
         }

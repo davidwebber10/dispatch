@@ -41,7 +41,10 @@ describe('the stdio bridge for a shared integration', () => {
       b.stop();
     }
     expect(out).toHaveLength(2);
-    for (const l of out) expect(JSON.parse(l).result.isError).toBe(true);
+    for (const l of out) {
+      expect(JSON.parse(l).result.isError).toBe(true);
+      expect(JSON.parse(JSON.parse(l).result.content[0].text).message).toMatch(/plain HTTP on this machine only/);
+    }
   });
 
   it('with a non-local address, neither the POST nor the event stream sends a request', async () => {

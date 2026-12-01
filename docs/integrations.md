@@ -101,7 +101,9 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   owner's browser and a caller with no key get 403. A turned-off or removed row is 404. Which servers
   a process gets is its own tools file; the route is not a boundary between processes of one OS user,
   which can read `mcp-remote`'s token files anyway (the guards here target mistakes, not an attacker).
-- **Bounds:** at most 32 messages in one batch, and at most 256 requests waiting on one row at once.
+- **Bounds:** at most 32 messages in one batch, and at most 256 requests held for one row at once
+  (also while the row starts). A known limit: a request whose caller went away keeps its place until
+  the server answers (at most 30 minutes for a tool call).
 - **A thread with no key of its own** (a CLI coordinator) keeps its own per-thread copy, as before.
 - **The daemon answers each thread's `initialize`** from the shared session's answer, maps the
   JSON-RPC ids, and passes `notifications/tools/list_changed` on through the route's event stream
@@ -116,7 +118,8 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   route takes the large JSON body cap, as a per-thread server had no cap. The stdio bridge posts with
   `node:http`, which has no deadline of its own (Node's `fetch` gives up after five minutes).
 - **The way back:** set `DISPATCH_SHARED_INTEGRATIONS=0` in the daemon's environment and restart it.
-  Every thread then runs its own copy again, as before this change.
+  Every thread then runs its own copy again, as before this change. Sign in still works then: it signs in and starts
+  no shared copy after it.
 - **Not passed on:** a thread's `notifications/cancelled` (the request runs to its end), server
   requests other than `ping` and `roots/list` (the daemon declares no client capability), and resource
   subscriptions, prompt and resource change notices and log messages. A thread's `initialize` answer
