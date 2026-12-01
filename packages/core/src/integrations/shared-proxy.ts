@@ -28,7 +28,7 @@ import path from 'node:path';
 import * as readline from 'node:readline';
 import type { Integration } from '../db/integrations.js';
 import type { McpServerSpec } from '../mcp/injection.js';
-import { buildLaunch, integrationLogPath, openIntegrationLog, pipeRedacted, redactor, unsafeValues, type LaunchSpec } from './launcher.js';
+import { buildLaunch, integrationLogPath, openIntegrationLog, pipeRedacted, pruneIntegrationLogs, redactor, unsafeValues, type LaunchSpec } from './launcher.js';
 import { filterHiddenTools, toolHidden, type SignInFacts } from './remote-auth.js';
 import { findSecretRefs } from './secret-refs.js';
 
@@ -353,6 +353,7 @@ export class SharedIntegrations {
 
     // stderr: to the row's 0600 log, redacted; and read for the sign-in markers.
     let log: ReturnType<typeof openIntegrationLog> | null = null;
+    try { pruneIntegrationLogs(this.deps.dataDir, `${i.name}-shared`); } catch { /* best effort */ }
     try { log = openIntegrationLog(integrationLogPath(this.deps.dataDir, `${i.name}-shared`)); } catch { log = null; }
     log?.write(`--- ${new Date().toISOString()} ${mode === 'sign_in' ? 'sign-in run' : 'shared copy'} started ---\n`);
     if (child.stderr) {

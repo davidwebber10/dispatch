@@ -2,9 +2,10 @@
 
 **Settings → Integrations** holds MCP servers you add once and every agent thread gets:
 
-- **Remote** — a URL plus optional headers. Dispatch runs it through
+- **Remote** — a URL plus optional headers and sign-in settings. Dispatch runs it through
   `npx -y mcp-remote@0.14.3 <url> --header <Name>:<value>` (the version is pinned in `packages/core/src/integrations/launcher.ts`).
-- **Local command** — a command, args and optional env, run as a stdio MCP server.
+  The daemon runs ONE shared copy of each remote integration for every thread (see "One shared copy" below).
+- **Local command** — a command, args and optional env, run as a stdio MCP server, one per thread.
 
 ## How a thread gets them
 
@@ -79,6 +80,77 @@ command line, and `mcp-remote` fills in `${NAME}` from its environment.
 An integration without refs runs exactly as it did before. A Doppler change takes effect
 the next time the server starts. The launcher is part of the built daemon (`dist/`); under
 `pnpm dev` (tsx) integrations keep their plain, unresolved spec.
+
+## One shared copy of each remote integration
+
+Before, every thread (and Chat, and Talk) ran its own `npx mcp-remote` pair for each remote row. Now
+the daemon runs one `mcp-remote` per enabled remote row and every thread talks to it through the
+daemon (`packages/core/src/integrations/shared-proxy.ts`):
+
+```
+thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integrations/mcp/<name>
+           --stdio JSON-RPC--> one mcp-remote per row --> the remote server
+```
+
+- **No extra process per thread where the harness allows it.** Claude Code, the Codex CLI, Codex
+  Pretty and OpenCode get a loopback HTTP entry with the thread key as a reference. Grok, the Codex
+  CLI view and Chat run `dist/os/os-mcp-bridge.js` (about 50 MB) with `DISPATCH_MCP_PATH`.
+- **Who may call the route:** a thread key, a role run, Chat and Talk's tool runner, from a loopback
+  address only. The owner's browser and a caller with no key get 403. A turned-off or removed row is 404.
+- **A thread with no key of its own** (a CLI coordinator) keeps its own per-thread copy, as before.
+- **The daemon answers each thread's `initialize`** from the shared session's answer, maps the
+  JSON-RPC ids, and passes `notifications/tools/list_changed` on through the route's event stream
+  (GET with `Accept: text/event-stream`). A harness that loads new tools while it runs (Claude Code,
+  OpenCode) gets a row's tools as soon as it connects or signs in; Codex gets them at its next start.
+- **When it starts and stops:** at the first use, and again after it stopped. A change to the row
+  (settings, on/off, remove) stops the copy; the next use starts it with the new settings. The
+  daemon stops every copy when it stops.
+- **Its stderr** goes to `~/.dispatch/logs/integrations/<name>-shared.<daemon pid>.log` (0600,
+  redacted, rotated like the per-thread logs).
+- **The way back:** set `DISPATCH_SHARED_INTEGRATIONS=0` in the daemon's environment and restart it.
+  Every thread then runs its own copy again, as before this change.
+- **Not passed on:** a thread's `notifications/cancelled` (the request runs to its end), and server
+  requests other than `ping` and `roots/list` (the daemon declares no client capability).
+
+## Sign-in for a remote integration
+
+A remote row can carry sign-in settings. Set them when you add the row (**Sign-in settings…**) or
+later on its page:
+
+| Setting | What it does | mcp-remote flag |
+| --- | --- | --- |
+| Signs in with OAuth | The row signs in with a browser. Threads never start that sign-in. | none (Dispatch's own) |
+| Client ID | Your own OAuth client, for a server without dynamic client registration. | `--static-oauth-client-info` |
+| Client secret | Only a `${NAME}` reference to a secret in Doppler; a typed-in value is refused. | inside the client info |
+| Scopes | The scope request, as one line separated by spaces. A change asks for a new sign-in. | `--static-oauth-client-metadata` |
+| Callback port | A fixed port for the redirect URI registered on your client (`http://localhost:PORT/oauth/callback`). | the argument after the URL |
+| Hidden tools | Tool names (or `*` patterns) threads never get. Nothing is hidden unless you list it. | `--ignore-tool`, and the daemon also filters |
+
+- **The client secret** never sits on a command line or in a file: the client info JSON on the
+  command line holds `${NAME}`, the daemon resolves `NAME` from Doppler (else its own environment)
+  into the `mcp-remote` process environment, and `mcp-remote` fills it in. A value with a quote, a
+  backslash or a control character is refused, because `mcp-remote` puts it into JSON text.
+- **Sign in.** The button on an OAuth row's page runs `mcp-remote` once, with a browser on the
+  computer that runs Dispatch and a 5-minute wait. When it connects, the normal shared copy starts
+  with the new sign-in. The sign-in lands in `mcp-remote`'s own folder (`~/.mcp-auth/mcp-remote-v1/`,
+  or `MCP_REMOTE_CONFIG_DIR`), named by the MD5 of the URL and the header templates, so an earlier
+  sign-in for the same URL is reused.
+- **The shared copy never opens a browser.** Its `PATH` starts with a folder whose `open` does
+  nothing. An OAuth row with no usable sign-in (no token file, an expired token with no refresh token,
+  or changed scopes, by the same rule `mcp-remote` uses) does not start at all. When the server asks
+  for a new sign-in while the copy runs (a refresh failed, or access was taken back), the daemon
+  stops the copy and marks the row; it does not start it again until a newer sign-in is saved.
+- **What a thread sees then:** the server stays, with no tools, and its instructions tell the agent
+  to ask the person to sign in. A tool call returns the same text.
+- **What the card shows:** connected (with the tool count), needs sign-in (and why), signing in, or
+  not connected (with the reason and the log path); the time of the last sign-in or token refresh;
+  and the last start with its result. The list shows a problem on the row itself.
+- **Known limits.** The browser opens on the computer that runs the daemon, so a sign-in from a phone
+  needs that computer. On Linux, `mcp-remote` opens its own bundled `xdg-open`, so the no-browser
+  folder does not apply there; the stop on a sign-in request still does. Under privilege separation
+  the sign-in lives in the daemon user's home, which is where the shared copy reads it.
+- Per-thread copies (a thread with no key, or `DISPATCH_SHARED_INTEGRATIONS=0`) get the same flags.
+  An OAuth row with no usable sign-in is left out of them, so they cannot open browser tabs either.
 
 ## Company tools on a hosted box (one server per system)
 
