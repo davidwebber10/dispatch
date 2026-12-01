@@ -101,11 +101,13 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
   // The Inbox card direction (toolLook.ts): a call that posts an Inbox card draws the card it sent.
   const inboxCards = inboxCardOn();
   // `tail`: the strip is the last thing in the timeline (only the final flush passes it).
-  const flushMach = (tail = false) => {
+  // `turnFailed`: the item that closes the strip is a turn that ended in error (a `result` with
+  // isError): the one case its fold row is red (owner 2026-11-30).
+  const flushMach = (tail = false, turnFailed = false) => {
     if (mach && mach.nodes.length > 0 && group) {
       const pairs = mach.pairs;
       group.nodes.push(fold && pairs.length > 0
-        ? <ActivityFold key={`m-${mach.key}`} foldKey={mach.key} nodes={mach.nodes} pairs={pairs} onViewFile={onViewFile} live={tail && !!ext?.turnRunning} forceOpen={!!ext?.foldOpen?.(pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool])))} />
+        ? <ActivityFold key={`m-${mach.key}`} foldKey={mach.key} nodes={mach.nodes} pairs={pairs} onViewFile={onViewFile} live={tail && !!ext?.turnRunning} turnFailed={turnFailed} forceOpen={!!ext?.foldOpen?.(pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool])))} />
         : <MachineryBlock key={`m-${mach.key}`} nodes={mach.nodes} />);
     }
     mach = null;
@@ -336,7 +338,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
 
     // A non-machinery node closes any open machinery strip first, so the bordered block
     // ends exactly where the prose resumes.
-    flushMach();
+    flushMach(false, it.kind === 'result' && !!it.isError);
     if (!group) group = { key: id, nodes: [] };
     // The group's React key is its FIRST item's key, set once (owner 2026-11-27). It was the
     // LAST item's key, set again on every push, so each new line of a turn that still streams

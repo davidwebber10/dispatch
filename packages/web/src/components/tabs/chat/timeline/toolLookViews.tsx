@@ -10,7 +10,7 @@ import { editDiffStat } from '../../ToolCall';
 import { fontVar } from '../../../../lib/fontSize';
 import { stepKind, stepPhrase, fmtSecs, type FoldStats, type StepKind } from './activityFold';
 import type { ToolPair } from './leaves';
-import { argPairs, callState, errorLine, exitCode, mcpParts, parseObj, resultFailed, resultSize, toolLook, type CallState, type Chip, type ToolLook } from './toolLook';
+import { argPairs, callState, errorLine, exitCode, mcpParts, parseObj, quietExit, resultSize, stepFailed, toolLook, type CallState, type Chip, type ToolLook } from './toolLook';
 import { Marquee } from '../../../common/Marquee';
 
 /**
@@ -24,6 +24,10 @@ const SANS = (px: number, w = 400) => `${w} ${fontVar(px)} var(--font-sans)`;
 const MONO = (px: number, w = 400) => `${w} ${fontVar(px)} var(--font-mono)`;
 const HAIR = '1px solid color-mix(in srgb, var(--color-hover) 55%, transparent)';
 const C_ERR = 'var(--color-status-red)';
+// The words of a failed step: quiet, not red (owner 2026-11-30). Its chip says it failed.
+const C_ERR_TEXT = 'var(--color-text-tertiary)';
+// A failed step's mark is amber; red is for a turn that ended in error.
+const C_WARN = 'var(--color-status-amber)';
 const C_ADD = 'color-mix(in srgb, var(--color-status-green) 60%, var(--color-text-primary))';
 const ACCENT = 'var(--color-accent)';
 const ellipsis: CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 };
@@ -71,7 +75,7 @@ const dir = (p: string) => { const s = p.split('/').filter(Boolean); s.pop(); re
 export function describeCall(tool: ConvItem, result?: ConvItem): CallView {
   const kind = stepKind(tool.toolName);
   const p = parseObj(tool.toolInput) ?? {};
-  const state = callState(result);
+  const state = callState(result, tool);
   const live = state === 'running';
   const file = tool.toolFile ?? (typeof p.file_path === 'string' ? p.file_path : typeof p.path === 'string' ? p.path : undefined);
   let icon = KIND_ICON[kind];
@@ -108,10 +112,13 @@ export function describeCall(tool: ConvItem, result?: ConvItem): CallView {
     if (pairs.length && (tool.toolName ?? '') !== 'TodoWrite') summary = { text: pairs.map((x) => `${x.key} ${x.value}`).join(' · '), pairs };
   }
   const chips: Chip[] = [];
+  const quiet = state === 'ok' ? quietExit(tool, result) : null;
   if (state === 'error') {
-    chips.push({ text: 'Failed', tone: 'err' });
+    // One label (owner 2026-11-30): the exit code when the result states one, else "Failed".
     const code = exitCode(result?.text);
-    if (code !== null) chips.push({ text: `exit ${code}`, tone: 'err' });
+    chips.push({ text: code !== null && code !== 0 ? `exit ${code}` : 'Failed', tone: 'warn' });
+  } else if (quiet) {
+    chips.push({ text: quiet, tone: 'muted' });
   } else if (state === 'ok') {
     const d = editDiffStat(tool.toolName, tool.toolInput);
     if (d) { chips.push({ text: `+${d.add}`, tone: 'add' }); if (d.del) chips.push({ text: `−${d.del}`, tone: 'del' }); }
@@ -133,10 +140,10 @@ const TONE: Record<Chip['tone'], { fg: string; bg: string }> = {
   err: { fg: C_ERR, bg: 'color-mix(in srgb, var(--color-status-red) 13%, transparent)' },
   warn: { fg: 'var(--color-status-amber)', bg: 'color-mix(in srgb, var(--color-status-amber) 13%, transparent)' },
 };
-export function ChipView({ chip, plain = false }: { chip: Chip; plain?: boolean }) {
+export function ChipView({ chip, plain = false, testId = 'tool-chip' }: { chip: Chip; plain?: boolean; testId?: string }) {
   const t = TONE[chip.tone];
   return (
-    <span data-testid="tool-chip" style={{ flexShrink: 0, font: MONO(10.5, 500), color: t.fg, background: plain ? 'none' : t.bg, borderRadius: 'var(--radius-pill)', padding: plain ? 0 : '1px 7px', lineHeight: fontVar(16), whiteSpace: 'nowrap' }}>{chip.text}</span>
+    <span data-testid={testId} style={{ flexShrink: 0, font: MONO(10.5, 500), color: t.fg, background: plain ? 'none' : t.bg, borderRadius: 'var(--radius-pill)', padding: plain ? 0 : '1px 7px', lineHeight: fontVar(16), whiteSpace: 'nowrap' }}>{chip.text}</span>
   );
 }
 function Chips({ chips, plain }: { chips: Chip[]; plain?: boolean }) {
@@ -150,7 +157,7 @@ function Caret({ open, show }: { open: boolean; show: boolean }) {
 function KindIcon({ v, size = 15, color }: { v: CallView; size?: number; color?: string }) {
   if (v.state === 'running') return <span style={{ width: size, height: size, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Spinner size={Math.round(size * 0.8)} /></span>;
   const I = v.icon;
-  return <I size={size} weight="regular" color={color ?? (v.state === 'error' ? C_ERR : 'var(--color-text-secondary)')} style={{ flexShrink: 0 }} />;
+  return <I size={size} weight="regular" color={color ?? 'var(--color-text-secondary)'} style={{ flexShrink: 0 }} />;
 }
 /** The args: "Property properties/3141 · Date range 7daysAgo to today", keys quieter than values. */
 function Summary({ v, lines, size = 12 }: { v: CallView; lines: number; size?: number }) {
@@ -168,7 +175,7 @@ function Summary({ v, lines, size = 12 }: { v: CallView; lines: number; size?: n
 }
 function Title({ v, size = 13, weight = 500 }: { v: CallView; size?: number; weight?: number }) {
   return (
-    <span style={{ ...ellipsis, font: SANS(size, weight), color: v.state === 'error' ? C_ERR : 'var(--color-text-primary)' }}>
+    <span style={{ ...ellipsis, font: SANS(size, weight), color: 'var(--color-text-primary)' }}>
       {v.server && <span style={{ color: 'var(--color-text-secondary)', fontWeight: 400 }}>{v.server} · </span>}
       {v.title}
     </span>
@@ -198,26 +205,25 @@ function hover(on: boolean) {
 
 /** The outer frame of one call (its row and its open shelf), per look. */
 export function callFrameStyle(look: ToolLook, tool: ConvItem, result?: ConvItem): CSSProperties {
-  const state = callState(result);
+  const state = callState(result, tool);
   if (look === 'cards') {
     return {
       overflow: 'hidden', margin: '0 16px', borderRadius: 'var(--radius-lg)', background: 'var(--color-elevated)',
-      border: `1px solid ${state === 'error' ? 'color-mix(in srgb, var(--color-status-red) 45%, var(--color-border))' : 'var(--color-border)'}`,
+      border: `1px solid ${state === 'error' ? 'color-mix(in srgb, var(--color-status-amber) 45%, var(--color-border))' : 'var(--color-border)'}`,
     };
   }
   if (look === 'spotlight' && state !== 'ok') {
     return {
       overflow: 'hidden', margin: '6px 16px', borderRadius: 'var(--radius-lg)',
-      background: state === 'error' ? 'color-mix(in srgb, var(--color-status-red) 7%, var(--color-elevated))' : 'color-mix(in srgb, var(--color-accent) 6%, var(--color-elevated))',
-      border: `1px solid ${state === 'error' ? 'color-mix(in srgb, var(--color-status-red) 45%, transparent)' : 'color-mix(in srgb, var(--color-accent) 45%, transparent)'}`,
+      background: state === 'error' ? 'color-mix(in srgb, var(--color-status-amber) 7%, var(--color-elevated))' : 'color-mix(in srgb, var(--color-accent) 6%, var(--color-elevated))',
+      border: `1px solid ${state === 'error' ? 'color-mix(in srgb, var(--color-status-amber) 45%, transparent)' : 'color-mix(in srgb, var(--color-accent) 45%, transparent)'}`,
     };
   }
-  void tool;
   return { overflow: 'hidden', position: 'relative' };
 }
 /** The open shelf's margin inside a call frame. */
-export function shelfMargin(look: ToolLook, result?: ConvItem): string {
-  if (look === 'cards' || (look === 'spotlight' && callState(result) !== 'ok')) return '0 10px 10px';
+export function shelfMargin(look: ToolLook, result?: ConvItem, tool?: ConvItem): string {
+  if (look === 'cards' || (look === 'spotlight' && callState(result, tool) !== 'ok')) return '0 10px 10px';
   if (look === 'rail') return '2px 20px 8px 46px';
   if (look === 'compact' || look === 'G') return '2px 20px 6px 41px';
   return '4px 20px 8px';
@@ -241,7 +247,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
             <Chips chips={v.chips} />
             {runningMeta}
           </span>
-          {v.error ? <span style={{ ...clamp(2), font: SANS(12), color: C_ERR }}>{v.error}</span> : <Summary v={v} lines={2} />}
+          {v.error ? <span style={{ ...clamp(2), font: SANS(12), color: C_ERR_TEXT }}>{v.error}</span> : <Summary v={v} lines={2} />}
         </span>
         <span style={{ paddingTop: 4 }}><Caret open={open} show={expandable} /></span>
       </button>
@@ -252,7 +258,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
     const dot = v.state === 'running'
       ? <span className="tool-rail-live" style={{ width: 10, height: 10, borderRadius: 'var(--radius-pill)', background: ACCENT, boxShadow: '0 0 0 4px color-mix(in srgb, var(--color-accent) 22%, transparent)' }} />
       : v.state === 'error'
-        ? <WarningCircle size={14} weight="fill" color={C_ERR} />
+        ? <WarningCircle size={14} weight="fill" color={C_WARN} />
         : <span style={{ width: 8, height: 8, borderRadius: 'var(--radius-pill)', background: 'var(--color-pane)', border: '1.5px solid var(--color-text-tertiary)' }} />;
     return (
       <button type="button" data-testid="tool-row" data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '6px 20px', gap: 12, alignItems: 'flex-start' }}>
@@ -266,14 +272,14 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
             <Chips chips={v.chips} plain />
             {runningMeta}
           </span>
-          {v.error ? <span style={{ ...ellipsis, font: SANS(12), color: C_ERR }}>{v.error}</span> : <Summary v={v} lines={1} />}
+          {v.error ? <span style={{ ...ellipsis, font: SANS(12), color: C_ERR_TEXT }}>{v.error}</span> : <Summary v={v} lines={1} />}
         </span>
       </button>
     );
   }
 
   if (look === 'cards') {
-    const tint = v.state === 'error' ? 'var(--color-status-red)' : v.kind === 'mcp' ? 'var(--color-status-blue)' : v.kind === 'edit' ? 'var(--color-status-green)' : v.kind === 'run' ? 'var(--color-status-amber)' : 'var(--color-text-tertiary)';
+    const tint = v.state === 'error' ? C_WARN : v.kind === 'mcp' ? 'var(--color-status-blue)' : v.kind === 'edit' ? 'var(--color-status-green)' : v.kind === 'run' ? 'var(--color-status-amber)' : 'var(--color-text-tertiary)';
     return (
       <button type="button" data-testid="tool-row" data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 11, alignItems: 'flex-start' }}>
         <span style={{ width: 30, height: 30, borderRadius: 'var(--radius-md)', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: `color-mix(in srgb, ${tint} 16%, transparent)` }}>
@@ -287,7 +293,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
             <Caret open={open} show={expandable} />
           </span>
           {v.server && <span style={{ font: SANS(11.5), color: 'var(--color-text-tertiary)' }}>{v.server}</span>}
-          {v.error ? <span style={{ ...clamp(2), font: SANS(12), color: C_ERR }}>{v.error}</span> : <Summary v={v} lines={2} />}
+          {v.error ? <span style={{ ...clamp(2), font: SANS(12), color: C_ERR_TEXT }}>{v.error}</span> : <Summary v={v} lines={2} />}
           {v.chips.length > 0 && <span style={{ marginTop: 3 }}><Chips chips={v.chips} /></span>}
         </span>
       </button>
@@ -296,7 +302,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
 
   if (look === 'spotlight' && v.state !== 'ok') {
     // The running call and a failed call are lit: a card with the whole command or args.
-    const lit = v.state === 'running' ? ACCENT : C_ERR;
+    const lit = v.state === 'running' ? ACCENT : C_WARN;
     return (
       <button type="button" data-testid="tool-row" data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 10, alignItems: 'flex-start' }}>
         <span style={{ paddingTop: 1 }}><KindIcon v={v} size={16} color={lit} /></span>
@@ -310,7 +316,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
           {v.summary && (
             <span style={{ display: 'block', padding: '6px 9px', borderRadius: 'var(--radius-sm)', background: 'var(--color-code-bg, var(--color-pane))', font: v.summary.mono ? MONO(11.5) : SANS(12), color: 'var(--color-text-secondary)', ...clamp(3) }}>{v.summary.text}</span>
           )}
-          {v.error && <span style={{ ...clamp(3), font: MONO(11.5), color: C_ERR }}>{v.error}</span>}
+          {v.error && <span style={{ ...clamp(3), font: MONO(11.5), color: C_ERR_TEXT }}>{v.error}</span>}
           {v.state === 'running' && <span aria-hidden className="tool-spot-bar" style={{ height: 2, borderRadius: 'var(--radius-xs)', background: `color-mix(in srgb, ${ACCENT} 20%, transparent)`, overflow: 'hidden', position: 'relative' }} />}
         </span>
       </button>
@@ -320,11 +326,11 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
   // compact (and a settled spotlight row): one dense line.
   return (
     <button type="button" data-testid="tool-row" data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '0 20px', height: 28, gap: 8 }}>
-      <RailIcon on={look === 'G'}><KindIcon v={v} size={13} color={v.state === 'error' ? C_ERR : 'var(--color-text-tertiary)'} /></RailIcon>
-      <span style={{ ...ellipsis, flexShrink: 0, maxWidth: '60%', font: SANS(12.5, 500), color: v.state === 'error' ? C_ERR : 'var(--color-text-secondary)' }}>
+      <RailIcon on={look === 'G'}><KindIcon v={v} size={13} color="var(--color-text-tertiary)" /></RailIcon>
+      <span style={{ ...ellipsis, flexShrink: 0, maxWidth: '60%', font: SANS(12.5, 500), color: 'var(--color-text-secondary)' }}>
         {v.server && <span style={{ fontWeight: 400, color: 'var(--color-text-tertiary)' }}>{v.server} · </span>}{v.title}
       </span>
-      {v.error ? <span style={{ ...ellipsis, flex: '1 1 auto', font: SANS(12), color: C_ERR, opacity: 0.85 }}>{v.error}</span> : v.summary ? <span style={{ flex: '1 1 auto', minWidth: 0, display: 'flex' }}><Summary v={v} lines={1} size={11.5} /></span> : <span style={{ flex: 1 }} />}
+      {v.error ? <span style={{ ...ellipsis, flex: '1 1 auto', font: SANS(12), color: C_ERR_TEXT }}>{v.error}</span> : v.summary ? <span style={{ flex: '1 1 auto', minWidth: 0, display: 'flex' }}><Summary v={v} lines={1} size={11.5} /></span> : <span style={{ flex: 1 }} />}
       <Chips chips={v.chips} plain />
       {runningMeta}
     </button>
@@ -340,12 +346,12 @@ export function LookGroupHeader({ look, pairs, open, running, onClick }: { look:
   const noun: Record<StepKind, string> = { read: 'Read', edit: 'Edited', run: 'Ran', search: 'Ran', web: 'Fetched', agent: 'Ran', mcp: '', other: '' };
   const unit: Record<StepKind, string> = { read: 'files', edit: 'files', run: 'commands', search: 'searches', web: 'pages', agent: 'helper agents', mcp: 'calls', other: 'calls' };
   const title = kind === 'mcp' ? `${first.title} ×${n}` : noun[kind] ? `${noun[kind]} ${n} ${unit[kind]}` : `${first.title} ×${n}`;
-  const failed = pairs.filter((p) => resultFailed(p.result)).length;
+  const failed = pairs.filter((p) => stepFailed(p.tool, p.result)).length;
   const lines = pairs.reduce((s, p) => s + (p.result?.text?.split('\n').length ?? 0), 0);
   const chips: Chip[] = [];
-  if (failed) chips.push({ text: `${failed} failed`, tone: 'err' });
+  if (failed) chips.push({ text: `${failed} failed`, tone: 'warn' });
   if (!running) chips.push({ text: kind === 'read' ? `${lines.toLocaleString()} lines` : `${n} done`, tone: 'muted' });
-  const v: CallView = { ...first, title, state: running ? 'running' : failed ? 'error' : 'ok', chips, summary: undefined, error: undefined };
+  const v: CallView = { ...first, title, state: running ? 'running' : 'ok', chips, summary: undefined, error: undefined };
   const names = pairs.slice(0, 4).map((p) => describeCall(p.tool, p.result).title.replace(/^(Read|Edited|Wrote|Reading|Editing) /, '')).join(', ');
   const preview = n > 4 ? `${names} +${n - 4}` : names;
   const rail = look === 'rail';
@@ -473,30 +479,41 @@ export interface LookFoldProps {
   pairs: ToolPair[];
   /** The open strip (MachineryBlock, bare). */
   body: ReactNode;
-  /** The failed calls, drawn under a closed fold. */
-  errors: ReactNode;
   /** The running call, drawn under a closed fold (spotlight only). */
   liveCall?: ReactNode;
+  /** The turn ended in error right after this strip: the one case the fold row is red. */
+  turnFailed?: boolean;
 }
 
-export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, pairs, body, errors, liveCall }: LookFoldProps) {
+/**
+ * "1 failed" on a fold row (owner 2026-11-30): a failed step stays inside its fold and the row
+ * counts it, amber. Red only when the turn itself ended in error.
+ */
+export function FailedBadge({ count, turnFailed, plain = false }: { count: number; turnFailed?: boolean; plain?: boolean }) {
+  if (!count) return null;
+  return <ChipView testId="fold-failed-badge" plain={plain} chip={{ text: `${count} failed`, tone: turnFailed ? 'err' : 'warn' }} />;
+}
+
+export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, pairs, body, liveCall, turnFailed = false }: LookFoldProps) {
   const failed = s.errors.length > 0;
   const meta = [secs !== undefined ? fmtSecs(secs) : '', `${s.steps} step${s.steps !== 1 ? 's' : ''}`].filter(Boolean).join(' · ');
   const label = s.running ? `Working: ${live}, ${meta}` : summary;
+  const badge = <FailedBadge count={s.errors.length} turnFailed={turnFailed} />;
   const icon = s.running
     ? <span style={{ width: 16, flexShrink: 0, display: 'flex', justifyContent: 'center' }}><Spinner size={12} /></span>
-    : failed
+    : turnFailed
       ? <WarningCircle size={16} weight="fill" color={C_ERR} style={{ flexShrink: 0 }} />
       : <CheckCircle size={16} weight={look === 'rail' ? 'regular' : 'fill'} color="var(--color-text-tertiary)" style={{ flexShrink: 0 }} />;
   const text = s.running
     ? <>
         {/* The live step and the settled line scroll to their end with a fade (Marquee), as in the shipped look (fe91b7ae). */}
         <Marquee text={live} style={{ flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)' }} />
+        {badge}
         <span style={{ flexShrink: 0, font: MONO(11.5), color: 'var(--color-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>
       </>
     : <>
         <Marquee text={summary} style={{ flex: look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G' ? '0 1 auto' : '1 1 auto', font: SANS(13) }} />
-        {failed && <ChipView chip={{ text: `${s.errors.length} failed`, tone: 'err' }} />}
+        {badge}
         {s.diff && <span style={{ flexShrink: 0, font: MONO(11), color: C_ADD }}>+{s.diff.add} −{s.diff.del}</span>}
         {look !== 'cards' && look !== 'labeled' && <KindStack pairs={pairs} />}
         {(look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G') && <span style={{ flex: 1 }} />}
@@ -510,7 +527,8 @@ export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, 
   const shell = (style: CSSProperties, head: ReactNode) => (
     <div data-testid="activity-fold" data-look={look} data-open={open || undefined} data-running={s.running || undefined} style={{ display: 'flex', flexDirection: 'column', ...style }}>
       {head}
-      {open ? body : <>{look === 'spotlight' && s.running && liveCall}{failed && <div data-testid="activity-fold-errors">{errors}</div>}</>}
+      {/* A failed step is not drawn under a closed fold (owner 2026-11-30): the row counts it. */}
+      {open ? body : look === 'spotlight' && s.running && liveCall}
     </div>
   );
 
@@ -520,7 +538,7 @@ export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, 
       row({ minHeight: 44, padding: '0 20px' }, !s.running && <KindStack pairs={pairs} size={13} />));
   }
   if (look === 'cards') {
-    return shell({ margin: '0 -4px', borderRadius: 'var(--radius-xl)', border: '1px solid var(--color-border)', background: 'color-mix(in srgb, var(--color-elevated) 55%, transparent)', overflow: 'hidden', paddingBottom: open || failed ? 4 : 0 },
+    return shell({ margin: '0 -4px', borderRadius: 'var(--radius-xl)', border: '1px solid var(--color-border)', background: 'color-mix(in srgb, var(--color-elevated) 55%, transparent)', overflow: 'hidden', paddingBottom: open ? 4 : 0 },
       row({ minHeight: 42, padding: '0 14px' }, !s.running && <KindStack pairs={pairs} size={13} />));
   }
   // rail, compact, spotlight: no band. The fold row is a quiet line on the text column.

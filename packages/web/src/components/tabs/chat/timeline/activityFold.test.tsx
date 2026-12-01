@@ -86,7 +86,7 @@ describe('the words and the counts', () => {
 });
 
 describe('the fold in the timeline', () => {
-  it('folds the strip, never the prose, and keeps a failure in sight', () => {
+  it('folds the strip, never the prose, and counts a failure on the fold row', () => {
     const a = call('Read', { file_path: '/x.ts' });
     const b = call('Bash', { command: 'tsc', description: 'Typecheck' });
     render(<View items={[say('before'), a, res(a.toolId!), b, res(b.toolId!, 'boom', true), say('after')]} />);
@@ -94,7 +94,9 @@ describe('the fold in the timeline', () => {
     expect(screen.getByText('before')).toBeInTheDocument();
     expect(screen.getByText('after')).toBeInTheDocument();
     expect(screen.getByText('2 steps · 1 read')).toBeInTheDocument();
-    expect(screen.getByTestId('activity-fold-errors')).toHaveTextContent('error');
+    // 4.17.1: the failed step stays inside the fold; the row counts it.
+    expect(screen.queryByTestId('activity-fold-errors')).toBeNull();
+    expect(screen.getByTestId('fold-failed-badge')).toHaveTextContent('1 failed');
     expect(screen.queryByText(/file_path/)).toBeNull();
   });
 

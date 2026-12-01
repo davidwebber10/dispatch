@@ -116,7 +116,8 @@ export interface Chip { text: string; tone: ChipTone }
 
 /** The first line of a failed result that says what went wrong. */
 export function errorLine(text?: string): string | undefined {
-  const line = (text ?? '').split('\n').map((l) => l.trim()).find((l) => l && !/^<\/?tool_use_error>$/.test(l));
+  // The "Exit code 1" line is skipped: the row's exit chip says it once (owner 2026-11-30).
+  const line = (text ?? '').split('\n').map((l) => l.trim()).find((l) => l && !/^<\/?tool_use_error>$/.test(l) && !EXIT_LINE.test(l));
   return line ? line.replace(/<\/?tool_use_error>/g, '').slice(0, 160) : undefined;
 }
 
@@ -164,9 +165,40 @@ export function resultFailed(result?: ConvItem): boolean {
   return t.startsWith('<tool_use_error>') || /^(?:Error: )?Exit code [1-9]\d*\b/.test(t);
 }
 
+/** The first line of a result names its exit code ("Exit code 1"): the chip says it, so the row does not. */
+export const EXIT_LINE = /^(?:Error: )?exit (?:code|status)[:\s]+\d+\s*$/i;
+
+/**
+ * A shell call whose exit 1 is an answer, not a failure (owner 2026-11-30): grep, rg, find and
+ * test/[ with nothing on stderr found nothing ("no match"); diff and cmp with exit 1 found a
+ * difference ("differs"). The program that decides the exit is the last stage of the last command.
+ * Null: a real failure, or not such a call.
+ */
+export function quietExit(tool?: ConvItem, result?: ConvItem): 'no match' | 'differs' | null {
+  if (!tool || !result || exitCode(result.text) !== 1) return null;
+  const p = parseObj(tool.toolInput) ?? {};
+  const raw = typeof p.command === 'string' ? p.command : Array.isArray(p.command) ? p.command.join(' ') : tool.toolDetail ?? '';
+  const cmd = raw.replace(/^(?:bash|zsh|sh) -lc /, '').replace(/^['"]|['"]$/g, '').trim();
+  if (!cmd || cmd.includes('\n')) return null;
+  const last = cmd.split(/&&|\|\||;/).pop()!.split('|').pop()!.trim();
+  const words = last.split(/\s+/).filter((w) => !/^\w+=/.test(w) && w !== 'command' && w !== 'sudo');
+  const prog = (words[0] ?? '').split('/').pop()!;
+  const git = prog === 'git' ? words[1] : '';
+  if (prog === 'diff' || prog === 'cmp' || git === 'diff') return 'differs';
+  if (!['grep', 'egrep', 'fgrep', 'rg', 'ag', 'find', 'test', '['].includes(prog) && git !== 'grep') return null;
+  // Nothing past the exit line: a message there is on stderr, a real error.
+  const rest = (result.text ?? '').split('\n').map((l) => l.trim()).filter((l) => l && !EXIT_LINE.test(l));
+  return rest.length === 0 ? 'no match' : null;
+}
+
+/** A call that failed in the reader's sense: its result failed and it is not a quiet exit. */
+export function stepFailed(tool: ConvItem | undefined, result?: ConvItem): boolean {
+  return resultFailed(result) && !quietExit(tool, result);
+}
+
 export type CallState = 'running' | 'ok' | 'error';
-export function callState(result?: ConvItem): CallState {
-  return !result ? 'running' : resultFailed(result) ? 'error' : 'ok';
+export function callState(result?: ConvItem, tool?: ConvItem): CallState {
+  return !result ? 'running' : stepFailed(tool, result) ? 'error' : 'ok';
 }
 
 // ---- The Inbox card direction -----------------------------------------------------------------

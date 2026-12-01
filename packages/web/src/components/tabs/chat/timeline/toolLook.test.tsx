@@ -77,8 +77,9 @@ describe('names and summaries in words', () => {
     const v = describeCall(t, res(t.toolId!, 'Exit code 2\nFAIL x', true));
     expect(v.title).toBe('Run the tests');
     expect(v.state).toBe('error');
-    expect(v.chips.map((c) => c.text)).toEqual(['Failed', 'exit 2']);
-    expect(v.error).toBe('Exit code 2');
+    // One label (4.17.1): the exit code says it failed, so no "Failed" beside it.
+    expect(v.chips.map((c) => c.text)).toEqual(['exit 2']);
+    expect(v.error).toBe('FAIL x');
   });
 });
 
@@ -90,8 +91,9 @@ describe('every direction draws the same calls', () => {
       render(<View items={[say('Start'), a, res(a.toolId!, '{"rowCount":3}'), b, res(b.toolId!, 'x'), c, res(c.toolId!, 'boom', true), say('End')]} />);
       const fold = screen.getByTestId('activity-fold');
       expect(fold.getAttribute('data-look')).toBe(look);
-      // Closed: only the failed call is drawn.
-      expect(screen.getAllByTestId('tool-row')).toHaveLength(1);
+      // Closed: no call is drawn, not even the failed one (4.17.1); the fold row counts it.
+      expect(screen.queryAllByTestId('tool-row')).toHaveLength(0);
+      expect(screen.getByTestId('fold-failed-badge').textContent).toBe('1 failed');
       fireEvent.click(screen.getByTestId('activity-fold-row'));
       expect(screen.getAllByTestId('tool-row').length).toBe(3);
       expect(screen.getByText('Run report')).toBeTruthy();
@@ -178,6 +180,7 @@ describe('G: compact rows on an icon rail', () => {
     setToolLookForTest('G'); fakeLayout();
     const c = call('Grep', { pattern: 'x' });
     render(<View items={[say('Start'), c, res(c.toolId!, 'boom', true), say('End')]} />);
+    fireEvent.click(screen.getByTestId('activity-fold-row'));
     expect(document.querySelectorAll('[data-rail-icon]').length).toBe(1);
     expect(document.querySelectorAll('[data-rail-seg]')).toHaveLength(0);
   });
@@ -281,7 +284,7 @@ describe('G: the fold row text and a failed call', () => {
     const t = call('Bash', { command: 'pnpm test', description: 'Run the tests' });
     const v = describeCall(t, res(t.toolId!, 'Exit code 1\nFAIL a\nFAIL b'));
     expect(v.state).toBe('error');
-    expect(v.chips.map((c) => c.text)).toEqual(['Failed', 'exit 1']);
+    expect(v.chips.map((c) => c.text)).toEqual(['exit 1']);
     const r = call('Read', { file_path: '/r/missing.ts' });
     const w = describeCall(r, res(r.toolId!, '<tool_use_error>File does not exist.</tool_use_error>'));
     expect(w.state).toBe('error');
@@ -298,15 +301,102 @@ describe('G: the fold row text and a failed call', () => {
     expect(z.state).toBe('ok');
   });
 
-  it('in the timeline, a failed Chat result reads Failed and stays in sight under the closed fold', () => {
+  it('in the timeline, a failed Chat result counts on the fold row and reads exit 1 inside the fold', () => {
     setToolLookForTest('G');
     const a = call('Bash', { command: 'false', description: 'Fail on purpose' });
     const b = call('Read', { file_path: '/r/a.ts' });
     render(<View items={[say('Start'), a, res(a.toolId!, 'Exit code 1\nx\ny'), b, res(b.toolId!, 'a\nb'), say('End')]} />);
     const row = screen.getByTestId('activity-fold-row');
     expect(row.textContent).toMatch(/1 failed/);
-    const errs = screen.getByTestId('activity-fold-errors');
-    expect(errs.textContent).toMatch(/Failed/);
-    expect(errs.textContent).not.toMatch(/lines out/);
+    fireEvent.click(row);
+    const failed = screen.getAllByTestId('tool-row')[0];
+    expect(failed.textContent).toMatch(/exit 1/);
+    expect(failed.textContent).not.toMatch(/lines out/);
+  });
+});
+
+// Owner 2026-11-30 (4.17.1): "This makes it look like the activity majorly failed but it's one tool
+// call that failed." One failed step stays inside its fold, the fold row counts it in a quiet amber
+// badge, one label says what failed, and red is kept for a turn that ended in error.
+describe('one failed step reads in proportion', () => {
+  const RED = 'var(--color-status-red)';
+  const AMBER = 'var(--color-status-amber)';
+  const bash = (cmd: string, desc?: string) => call('Bash', { command: cmd, ...(desc ? { description: desc } : {}) });
+  const steps = () => {
+    const a = call('Read', { file_path: '/r/a.ts' });
+    const f = bash('grep -rn family-doc tests/pdp', 'Find family-doc PDP tests');
+    const c = call('Read', { file_path: '/r/c.ts' });
+    return { a, f, c, items: [a, res(a.toolId!, 'a'), f, res(f.toolId!, 'Exit code 1\ngrep: tests/pdp: No such file or directory', true), c, res(c.toolId!, 'c')] };
+  };
+  for (const look of ['G', 'current'] as ToolLook[]) {
+    it(`${look}: a settled fold draws no row of its own for the failed step, and its badge is amber, not red`, () => {
+      setToolLookForTest(look);
+      const { items } = steps();
+      render(<View items={[say('Start'), ...items, say('End')]} />);
+      expect(screen.queryByTestId('activity-fold-errors')).toBeNull();
+      expect(screen.queryAllByTestId('tool-row')).toHaveLength(0);
+      expect(screen.queryByText('Find family-doc PDP tests')).toBeNull();
+      const row = screen.getByTestId('activity-fold-row');
+      const badge = screen.getByTestId('fold-failed-badge');
+      expect(badge.textContent).toBe('1 failed');
+      expect(badge.style.color).toBe(AMBER);
+      expect(row.innerHTML).not.toContain(RED);
+    });
+    it(`${look}: a running fold with one failed step shows the badge, and the failed step stays inside`, () => {
+      setToolLookForTest(look);
+      const { items } = steps();
+      const live = bash("sed -i '' s/a/b/ x.ts");
+      render(<View items={[say('Start'), ...items, live]} />);
+      expect(screen.getByTestId('activity-fold').dataset.running).toBe('true');
+      expect(screen.queryByTestId('activity-fold-errors')).toBeNull();
+      expect(screen.queryByText('Find family-doc PDP tests')).toBeNull();
+      expect(screen.getByTestId('fold-failed-badge').textContent).toBe('1 failed');
+      expect(screen.getByTestId('activity-fold-row').innerHTML).not.toContain(RED);
+    });
+  }
+  it('G: inside the open fold, the failed step has one chip and a title that is not red', () => {
+    setToolLookForTest('G');
+    const { items } = steps();
+    render(<View items={[say('Start'), ...items, say('End')]} />);
+    fireEvent.click(screen.getByTestId('activity-fold-row'));
+    const row = screen.getAllByTestId('tool-row')[1];
+    const chips = row.querySelectorAll('[data-testid="tool-chip"]');
+    expect([...chips].map((c) => c.textContent)).toEqual(['exit 1']);
+    expect(row.textContent).not.toMatch(/Exit code 1/);
+    expect(row.textContent).not.toMatch(/Failed/);
+    const title = screen.getByText('Find family-doc PDP tests');
+    expect(title.closest('span')!.getAttribute('style') ?? '').not.toContain(RED);
+  });
+  it('a turn that ended in error is red on its fold row', () => {
+    setToolLookForTest('G');
+    const { items } = steps();
+    render(<View items={[say('Start'), ...items, { kind: 'result', isError: true, text: 'Turn ended with an error' }]} />);
+    const row = screen.getByTestId('activity-fold-row');
+    expect(row.innerHTML).toContain(RED);
+    expect(screen.getByTestId('fold-failed-badge').style.color).toBe(RED);
+  });
+  it('a search that found nothing reads "no match", not failed, and is not counted', () => {
+    setToolLookForTest('G');
+    for (const cmd of ['grep -rn needle src', 'rg needle', 'cd /repo && rg -l needle src', 'find . -name x | grep y', '[ -f x ]', 'test -d build']) {
+      const t = bash(cmd);
+      const v = describeCall(t, res(t.toolId!, 'Exit code 1', true));
+      expect(v.state, cmd).toBe('ok');
+      expect(v.chips.map((c) => c.text), cmd).toEqual(['no match']);
+      expect(v.chips[0].tone).toBe('muted');
+    }
+    const d = bash('diff a.txt b.txt');
+    expect(describeCall(d, res(d.toolId!, 'Exit code 1\n1c1\n< a\n---\n> b', true)).chips.map((c) => c.text)).toEqual(['differs']);
+    // A message on stderr, or an exit code past 1, is a real failure.
+    const e = bash('grep -rn needle missing/');
+    expect(describeCall(e, res(e.toolId!, 'Exit code 2\ngrep: missing/: No such file or directory', true)).state).toBe('error');
+    const s = bash('grep -rn needle missing/');
+    expect(describeCall(s, res(s.toolId!, 'Exit code 1\ngrep: missing/: No such file or directory', true)).state).toBe('error');
+    const o = bash('pnpm test');
+    expect(describeCall(o, res(o.toolId!, 'Exit code 1', true)).state).toBe('error');
+    // Not counted on the fold row.
+    const g = bash('rg needle'); const r = call('Read', { file_path: '/r/z.ts' });
+    render(<View items={[say('Start'), r, res(r.toolId!, 'z'), g, res(g.toolId!, 'Exit code 1', true), say('End')]} />);
+    expect(screen.queryByTestId('fold-failed-badge')).toBeNull();
+    expect(screen.getByTestId('activity-fold-row').innerHTML).not.toContain(RED);
   });
 });

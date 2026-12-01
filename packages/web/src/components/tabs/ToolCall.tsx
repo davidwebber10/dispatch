@@ -180,7 +180,7 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
       {/* A company tool that needs the person's consent first (a company system's `not_connected`): the Connect card, inline. */}
       {(() => { const nc = err ? notConnectedOf(out) : null; return nc ? <ConnectCard compact label={nc.label} connect={nc.connect} /> : null; })()}
       {open && expandable && (
-        <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-elevated)', overflow: 'hidden', margin: look === 'current' ? '4px 20px 8px' : shelfMargin(look, result) }}>
+        <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-elevated)', overflow: 'hidden', margin: look === 'current' ? '4px 20px 8px' : shelfMargin(look, result, tool) }}>
           {view ? view.expanded(tool, result) : (
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '6px 8px 0', background: 'var(--color-pane)' }}>
