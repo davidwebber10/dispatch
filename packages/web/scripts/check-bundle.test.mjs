@@ -97,6 +97,17 @@ describe('checkBundle', () => {
     expect(checkBundle(dist).errors.some((e) => e.startsWith('desktop:'))).toBe(false);
   });
 
+  it('fails when a path holds the voice chunk (4.18: the voice session loads on demand)', () => {
+    const voice = (m) => ({ ...m, 'src/components/voice/voiceChunk.ts': { file: file('assets/voice-AAA.js', 2000), name: 'voice', src: 'src/components/voice/voiceChunk.ts', isDynamicEntry: true, imports: ['index.html'] } });
+    build({ manifest: voice });
+    expect(checkBundle(dist).errors).toEqual([]);
+    build({ manifest: voice, phoneImports: ['src/components/voice/voiceChunk.ts'] });
+    expect(checkBundle(dist).errors.some((e) => e.startsWith('phone: the first-paint path holds src/components/voice/voiceChunk.ts'))).toBe(true);
+    // A "voice" chunk with no source module of its own (a shared group) must load on demand too.
+    build({ manifest: (m) => ({ ...m, '_voice-BBB.js': { file: file('assets/voice-BBB.js', 1000), name: 'voice' } }), phoneImports: ['_voice-BBB.js'] });
+    expect(checkBundle(dist).errors.some((e) => e.startsWith('phone: the first-paint path holds the "voice" chunk'))).toBe(true);
+  });
+
   it('fails when the build has no "views" chunk for the desktop', () => {
     build({ manifest: (m) => { delete m['_views-AAA.js']; return m; } });
     expect(checkBundle(dist).errors).toContain('desktop: the build has no "views" chunk');

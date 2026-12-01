@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { CaretDoubleDown, CaretUp, CaretDown, CaretLeft, CaretRight, ArrowElbowDownLeft, MagnifyingGlass, Keyboard, X, type Icon } from '@phosphor-icons/react';
@@ -26,6 +26,9 @@ import { DocViewer } from '../endless/DocViewer';
 import { useThreadDocChips } from '../threadDocs';
 import { useActiveTheme } from '../../themes/apply';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
+import { TalkKey, VoiceSlot } from '../voice/TalkKey';
+import { useVoice, useVoiceTarget } from '../voice/store';
+import { useViewing } from '../../stores/viewing';
 
 type SoftKey = { label: string; seq: string; title?: string; Icon?: Icon };
 // Slash commands live in a searchable sheet behind the "/" key. Run-commands end
@@ -295,6 +298,14 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [mobileInput, setMobileInput, clearMobileInput] = useDraft(terminalId);
+  // Talk (4.18) on an agent's CLI thread, not on a plain shell. The phone has the key before the mic;
+  // the desktop has it in the thread's floating controls (TabHost.tsx). While the session talks to this
+  // thread the voice bar takes the phone composer's place, or sits under the terminal on a desktop.
+  const talkable = !!termType && termType !== 'shell';
+  const voiceTarget = useMemo(() => ({ kind: 'thread', id: terminalId }) as const, [terminalId]);
+  const threadName = useTabs((s) => findTerminal(s.byProject, terminalId)?.label) ?? meta?.label;
+  useVoiceTarget(talkable ? voiceTarget : null, useViewing((s) => s.id === terminalId));
+  const voiceHere = useVoice((s) => talkable && s.owner === terminalId && (s.live || !!s.problem || !!s.message));
   // The phone composer's dock (2026-11-07): the empty box's height, measured; the box grows over the terminal.
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const [dockH, setDockH] = useState<number | null>(null);
@@ -1122,6 +1133,11 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
           <UploadTray uploads={uploader.uploads} onCancel={uploader.cancel} />
         </div>
       )}
+      {voiceHere && !isMobile && (
+        <div style={{ flexShrink: 0, padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <VoiceSlot target={voiceTarget} label={threadName} />
+        </div>
+      )}
       <TurnFooter terminalId={terminalId}>
         {footer}
       </TurnFooter>
@@ -1136,6 +1152,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
         <div ref={composerOverlayRef} data-testid="term-composer-overlay" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 9, padding: '4px 8px 8px', paddingBottom: 'calc(8px + var(--composer-safe-bottom, env(safe-area-inset-bottom)))', }}>
           {keysOpen && <KeysPager pages={keyPages(sheetKeysFor(meta?.type))} onKey={(seq) => sockRef.current?.send(seq)} onClose={() => setKeysOpen(false)} />}
           <input ref={termFileInputRef} type="file" accept="image/*" multiple style={{ display: 'none' }} onChange={(e) => { onFiles(e.target.files); e.currentTarget.value = ''; }} />
+          <VoiceSlot target={voiceTarget} label={threadName} mobile>
           <PillComposer
             pluginContext={{ surface: 'terminal', terminalId: terminalId }}
             floating={tall}
@@ -1203,8 +1220,10 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
             textareaProps={{ autoCapitalize: 'off', autoComplete: 'off', autoCorrect: ptyAutocorrect ? 'on' : 'off', spellCheck: ptyAutocorrect }}
             maxHeight={boxH ?? undefined}
             onTallChange={setTall}
+            beforeMic={talkable ? <TalkKey target={voiceTarget} mobile /> : undefined}
             mobile
           />
+          </VoiceSlot>
         </div>
         </div>
       )}

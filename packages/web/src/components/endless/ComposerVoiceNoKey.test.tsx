@@ -3,6 +3,8 @@ import { render, screen, fireEvent, act, waitFor, cleanup } from '@testing-libra
 import { Composer } from './EndlessColumn';
 import { useEndless } from '../../stores/endless';
 import { useUI } from '../../stores/ui';
+import { loadVoice, resetVoiceForTest } from '../voice/store';
+import { voiceEngine } from '../voice/useVoiceSession';
 
 // Talk with no usable voice key, with the real session hook (ComposerVoice.test.tsx uses a stand-in):
 // the tap opens the voice modal, asks for no microphone, and the composer, dictation and Chat stay as they are.
@@ -39,6 +41,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  voiceEngine.resetForTest();
+  resetVoiceForTest();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   act(() => { useEndless.setState(saved, true); });
@@ -46,6 +50,8 @@ afterEach(() => {
 
 /** Let the open requests be answered. */
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+/** Chat opens: the voice chunk loads when the browser is idle (store.ts, prefetchVoice), and reads the status. */
+const opened = () => act(async () => { await loadVoice(); await new Promise((r) => setTimeout(r, 0)); });
 const statusReads = () => calls.filter((c) => c.url === '/api/voice/status').length;
 
 for (const state of ['none', 'missing']) {
@@ -53,7 +59,7 @@ for (const state of ['none', 'missing']) {
     it('opens the voice modal and asks for no microphone', async () => {
       keyState = state;
       render(<Composer />);
-      await settle();
+      await opened();
       expect(statusReads()).toBe(1);
       expect(screen.queryByRole('dialog')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Talk' }));
@@ -72,7 +78,7 @@ for (const state of ['none', 'missing']) {
     it('leaves the composer, dictation and Talk usable', async () => {
       keyState = state;
       render(<Composer />);
-      await settle();
+      await opened();
       fireEvent.click(screen.getByRole('button', { name: 'Talk' }));
       await settle();
       const box = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
@@ -91,7 +97,7 @@ for (const state of ['none', 'missing']) {
       keyState = state;
       const requestSettings = vi.spyOn(useUI.getState(), 'requestSettings').mockImplementation(() => {});
       render(<Composer />);
-      await settle();
+      await opened();
       fireEvent.click(screen.getByRole('button', { name: 'Talk' }));
       fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
       expect(requestSettings).toHaveBeenCalledWith('voice');

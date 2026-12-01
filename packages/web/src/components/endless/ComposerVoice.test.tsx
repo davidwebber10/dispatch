@@ -3,46 +3,47 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import { Composer } from './EndlessColumn';
 import { useEndless } from '../../stores/endless';
 import { useUI } from '../../stores/ui';
-import { voiceProblem, type VoiceSession } from '../../hooks/useVoiceSession';
+import { voiceEngine, voiceProblem } from '../voice/useVoiceSession';
+import { useVoice, loadVoice, resetVoiceForTest, type VoiceView } from '../voice/store';
 import type { Dictation } from '../../hooks/useDictation';
 
 // Voice mode in the Chat composer: the Talk key beside the mic, and the voice bar that takes the
-// composer's place while a session lives. The session hook has its own test (hooks/useVoiceSession.test.ts);
-// here it is a stand-in whose state the test sets.
-const voice = vi.hoisted(() => ({ current: null as unknown as VoiceSession }));
-vi.mock('../../hooks/useVoiceSession', async (orig) => ({ ...(await orig<typeof import('../../hooks/useVoiceSession')>()), useVoiceSession: () => voice.current }));
+// composer's place while a session lives. The session has its own test (components/voice/useVoiceSession.test.ts);
+// here the test sets the session's store, and the session's controls are spies.
 const dictation = vi.hoisted(() => ({ current: null as Dictation | null }));
 vi.mock('../../hooks/useDictation', async (orig) => {
   const actual = await orig<typeof import('../../hooks/useDictation')>();
   return { ...actual, useDictation: (cb: (t: string) => void) => dictation.current ?? actual.useDictation(cb) };
 });
 
-function mkVoice(over: Partial<VoiceSession> = {}): VoiceSession {
-  return {
-    state: 'idle', live: false, message: null, problem: null, muted: false,
-    start: vi.fn().mockResolvedValue(undefined), end: vi.fn(), interrupt: vi.fn(), setMuted: vi.fn(), dismiss: vi.fn(), getAnalyser: () => null,
-    ...over,
-  };
+/** The session's state, as the store has it, for Chat (the owner). */
+function setVoice(over: Partial<VoiceView> = {}) {
+  act(() => { useVoice.setState({ owner: 'chat', ...over }); });
 }
+const controls = () => voiceEngine as unknown as Record<'start' | 'end' | 'interrupt' | 'setMuted' | 'dismiss', ReturnType<typeof vi.fn>>;
 
 let saved: ReturnType<typeof useEndless.getState>;
-beforeEach(() => {
+beforeEach(async () => {
   localStorage.clear();
   saved = useEndless.getState();
   useEndless.setState({ filter: null, projects: [], turn: { status: 'idle', error: null } });
-  voice.current = mkVoice();
   dictation.current = null;
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  vi.spyOn(voiceEngine, 'readStatus').mockResolvedValue(null);
+  for (const k of ['start', 'end', 'interrupt', 'setMuted', 'dismiss'] as const) vi.spyOn(voiceEngine, k).mockImplementation((() => undefined) as never);
+  // The voice chunk is loaded, as the idle prefetch does when Chat opens.
+  await act(async () => { await loadVoice(); });
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  resetVoiceForTest();
   act(() => { useEndless.setState(saved, true); });
 });
 
 describe('Chat composer: voice mode', () => {
   it('Talk is always on screen when voice is not live: with no key, with a problem, and after an error', () => {
     for (const over of [{}, { state: 'no_key' as const, problem: voiceProblem('no_key') }, { state: 'error' as const, problem: voiceProblem('no_webrtc') }]) {
-      voice.current = mkVoice(over);
+      setVoice(over);
       const { unmount } = render(<Composer />);
       expect(screen.getByRole('button', { name: 'Talk' })).toBeInTheDocument();
       unmount();
@@ -58,11 +59,11 @@ describe('Chat composer: voice mode', () => {
     expect(talk.style.padding).toBe('0px');
     expect(talk.style.width).toBe(mic.style.width);
     fireEvent.click(talk);
-    expect(voice.current.start).toHaveBeenCalledWith(null);
+    expect(controls().start).toHaveBeenCalledWith({ kind: 'chat', project: null });
   });
 
   it('a live session puts the voice bar in place of the composer', () => {
-    voice.current = mkVoice({ state: 'listening', live: true });
+    setVoice({ state: 'listening', live: true });
     render(<Composer />);
     expect(screen.getByTestId('voice-bar')).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Listening');
@@ -70,11 +71,11 @@ describe('Chat composer: voice mode', () => {
     expect(screen.queryByRole('button', { name: 'Dictate' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Talk' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'End voice' }));
-    expect(voice.current.end).toHaveBeenCalled();
+    expect(controls().end).toHaveBeenCalled();
   });
 
   it('the phone bar has the large End', () => {
-    voice.current = mkVoice({ state: 'speaking', live: true });
+    setVoice({ state: 'speaking', live: true });
     render(<Composer mobile />);
     expect(screen.getByTestId('voice-bar')).toHaveAttribute('data-mobile', '1');
     expect(parseInt(screen.getByRole('button', { name: 'End voice' }).style.height, 10)).toBeGreaterThanOrEqual(44);
@@ -83,11 +84,11 @@ describe('Chat composer: voice mode', () => {
   it('a running Chat turn can still be stopped from the voice bar', () => {
     const stop = vi.fn().mockResolvedValue(undefined);
     useEndless.setState({ turn: { status: 'running', error: null }, stop });
-    voice.current = mkVoice({ state: 'thinking', live: true });
+    setVoice({ state: 'thinking', live: true });
     render(<Composer />);
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(stop).toHaveBeenCalledTimes(1);
-    expect(voice.current.end).not.toHaveBeenCalled();
+    expect(controls().end).not.toHaveBeenCalled();
   });
 
   it('while a dictation records there is no Talk key: the two never run together', () => {
@@ -99,7 +100,7 @@ describe('Chat composer: voice mode', () => {
 
   it('no voice key: a modal opens Settings > Voice, and Talk stays on screen', () => {
     const requestSettings = vi.spyOn(useUI.getState(), 'requestSettings').mockImplementation(() => {});
-    voice.current = mkVoice({ state: 'no_key', problem: voiceProblem('no_key') });
+    setVoice({ state: 'no_key', problem: voiceProblem('no_key') });
     render(<Composer />);
     expect(screen.getByRole('dialog', { name: 'Voice needs an OpenAI key' })).toBeInTheDocument();
     expect(screen.queryByRole('note')).toBeNull();
@@ -110,14 +111,14 @@ describe('Chat composer: voice mode', () => {
   });
 
   it('a session that ended with an error: a modal, not a line', () => {
-    voice.current = mkVoice({ problem: voiceProblem('lost') });
+    setVoice({ problem: voiceProblem('lost') });
     render(<Composer />);
     expect(screen.getByRole('dialog', { name: 'Voice connection lost' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('a session that ended for silence leaves one plain line above the composer', () => {
-    voice.current = mkVoice({ message: 'Voice ended after 3 minutes of silence.' });
+    setVoice({ message: 'Voice ended after 3 minutes of silence.' });
     render(<Composer />);
     expect(screen.getByText('Voice ended after 3 minutes of silence.')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument();
@@ -127,7 +128,7 @@ describe('Chat composer: voice mode', () => {
 describe('Chat composer: a voice send during Talk (option C, 4.17.0)', () => {
   it('shows the pop-up above the voice bar while Talk is live, and Open goes to the Inbox item', async () => {
     const { dispatchServerEvent, events } = await import('../../plugins/sdk');
-    voice.current = mkVoice({ state: 'listening', live: true });
+    setVoice({ state: 'listening', live: true });
     render(<Composer />);
     expect(screen.queryByTestId('voice-toast')).toBeNull();
     act(() => { dispatchServerEvent({ type: 'voice:send', sessionId: 's1', item: { id: 'd1', kind: 'url', title: 'PW-4182', url: 'https://jira.example.com/browse/PW-4182', at: 1 } } as never); });
@@ -148,5 +149,21 @@ describe('Chat composer: a voice send during Talk (option C, 4.17.0)', () => {
     render(<Composer />);
     act(() => { dispatchServerEvent({ type: 'voice:send', sessionId: 's1', item: { id: 'd1', kind: 'url', title: 'PW-4182', url: 'https://x.example.com', at: 1 } } as never); });
     expect(screen.queryByTestId('voice-toast')).toBeNull();
+  });
+});
+
+describe('Chat composer: one session for the app (4.18)', () => {
+  it('a session that talks to a thread shows no bar in Chat: Chat keeps its composer and its Talk key', () => {
+    useVoice.setState({ owner: 't1', state: 'listening', live: true });
+    render(<Composer />);
+    expect(screen.queryByTestId('voice-bar')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Talk' })).toBeInTheDocument();
+  });
+
+  it('Chat shows no "Talking to" line: the bar is as in 4.17', () => {
+    setVoice({ state: 'listening', live: true, target: { kind: 'chat', id: 'chat', label: 'Chat' } });
+    render(<Composer />);
+    expect(screen.queryByTestId('voice-target')).toBeNull();
   });
 });
