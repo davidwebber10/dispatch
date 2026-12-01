@@ -37,6 +37,9 @@ const byArrival = (a: AuthRequest, b: AuthRequest) => a.createdAt.localeCompare(
 interface Form { cb: string; err: string | null; busy: boolean }
 const EMPTY_FORM: Form = { cb: '', err: null, busy: false };
 
+/** How far apart a retired sign-in and its replacement can be, by the server's clock. */
+const REPLACE_WINDOW_MS = 5000;
+
 const errText = (e: any) => String(e?.message ?? e).replace(/^.*? failed: \d+ — /, '');
 
 const primary: React.CSSProperties = { height: 30, padding: '0 14px', background: 'var(--color-accent)', border: 'none', borderRadius: 'var(--radius-sm)', color: 'var(--color-on-accent)', fontWeight: 600, fontSize: fontVar(12), cursor: 'pointer' };
@@ -57,7 +60,14 @@ export function AuthBanner() {
   // user off it; the index is the fallback when that link leaves (dismissed, timed out), so
   // the card shows the one that took its place instead of jumping back to the first.
   const [at, setAt] = useState<{ id: string | null; index: number }>({ id: null, index: 0 });
-  const wantId = unseen?.id ?? at.id;
+  // A CLI that restarts its sign-in (an MCP reconnect) retires the link on screen and opens a
+  // new one from the same thread. The server sends the two events back to back, so the card
+  // first falls back to another link. Remember the thread, and show its new link when it lands.
+  const [follow, setFollow] = useState<{ terminalId: string; leftAt: number } | null>(null);
+  const successor = follow
+    ? pending.find((r) => r.terminalId === follow.terminalId && Math.abs(Date.parse(r.createdAt) - follow.leftAt) <= REPLACE_WINDOW_MS)
+    : undefined;
+  const wantId = unseen?.id ?? successor?.id ?? at.id;
   const found = pending.findIndex((r) => r.id === wantId);
   const index = found >= 0 ? found : Math.max(0, Math.min(at.index, pending.length - 1));
   const req = pending[index] as AuthRequest | undefined;
@@ -65,12 +75,17 @@ export function AuthBanner() {
   // and the next arrival would then win the stale index instead of keeping this link.
   // An empty list starts over, so the next burst opens on 1 of N, not on the old last index.
   useEffect(() => {
+    if (at.id && !pending.some((r) => r.id === at.id)) {
+      const left = requests.find((r) => r.id === at.id);
+      if (left?.terminalId) setFollow({ terminalId: left.terminalId, leftAt: Date.parse(left.updatedAt) });
+    }
+    if (successor && req?.id === successor.id) setFollow(null);
     if (req) {
       if (req.id !== at.id || index !== at.index) setAt({ id: req.id, index });
     } else if (at.id !== null || at.index !== 0) {
       setAt({ id: null, index: 0 });
     }
-  }, [req, index, at.id, at.index]);
+  }, [req, index, at.id, at.index, pending, requests, successor]);
   useEffect(() => {
     if (unseen) setMinimizedIds(null);
   }, [unseen]);
@@ -130,6 +145,7 @@ export function AuthBanner() {
     const target = pending[i];
     if (!target) return;
     setAt({ id: target.id, index: i });
+    setFollow(null); // The user chose a link; a late replacement must not pull them off it.
     // The arrow just pressed turns disabled at an end, and a disabled button drops focus to the
     // page. Hand it to the other arrow so the keyboard user stays in the pager.
     if (i === 0) focusAfter.current = 'next';

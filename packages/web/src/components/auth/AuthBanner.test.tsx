@@ -535,6 +535,31 @@ describe('several links at once', () => {
     expect(screen.getByTestId('auth-banner-body').scrollTop).toBe(0);
   });
 
+  test('a sign-in replaced by its thread (a CLI restart) shows the replacement, not another link', () => {
+    const t1 = (id: string, n: number, extra: Record<string, unknown> = {}) =>
+      link(id, n, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env', terminalId: 't1', ...extra });
+    useAuth.setState({ requests: [t1('x', 2), link('y', 1)] } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(screen.getByText(/Open in browser/)).toHaveAttribute('href', 'https://id.example.com/oauth/authorize?s=x');
+    // The server retires x, then sends x2 from the same thread.
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('x', 2, { status: 'completed', updatedAt: '2026-12-01T10:00:04.000Z' }) } as never); });
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: t1('x2', 3) } as never); });
+    expect(screen.getByText(/Open in browser/)).toHaveAttribute('href', 'https://id.example.com/oauth/authorize?s=x2');
+    expect(screen.getByText('2 of 2')).toBeInTheDocument();
+  });
+
+  test('a link from the same thread long after does not pull the user off the link they chose', () => {
+    const t1 = (id: string, extra: Record<string, unknown>) =>
+      link(id, 0, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env', terminalId: 't1', ...extra });
+    useAuth.setState({ requests: [t1('x', { createdAt: '2026-12-01T10:00:02.000Z' }), link('y', 1)] } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('x', { createdAt: '2026-12-01T10:00:02.000Z', status: 'completed', updatedAt: '2026-12-01T10:00:03.000Z' }) } as never); });
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: t1('x3', { createdAt: '2026-12-01T10:05:00.000Z' }) } as never); });
+    expect(screen.getByText(/Open in browser/)).toHaveAttribute('href', 'https://docs.example.com/page-y');
+  });
+
   test('the per-link Dismiss keeps keyboard focus when the next link slides in', async () => {
     useAuth.setState({ requests: three() } as never);
     render(<AuthBanner />);
