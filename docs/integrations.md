@@ -107,8 +107,10 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
 - **When it starts and stops:** at the first use, and again after it stopped. A change to the row
   (settings, on/off, remove) stops the copy; the next use starts it with the new settings. The
   daemon stops every copy when it stops.
-- **Its stderr** goes to `~/.dispatch/logs/integrations/<name>-shared.<daemon pid>.log` (0600,
-  redacted, rotated like the per-thread logs).
+- **Its stderr** goes to `~/.dispatch/logs/integrations/<name>-shared.<child pid>.log`, one file per
+  start (0600, redacted, rotated and pruned like the per-thread logs: the 5 newest finished runs stay).
+- **Limits of one request:** a tool call may take up to 30 minutes; other requests 3 minutes. The
+  route takes the large JSON body cap, as a per-thread server had no cap.
 - **The way back:** set `DISPATCH_SHARED_INTEGRATIONS=0` in the daemon's environment and restart it.
   Every thread then runs its own copy again, as before this change.
 - **Not passed on:** a thread's `notifications/cancelled` (the request runs to its end), server
@@ -146,6 +148,9 @@ later on its page:
   or changed scopes, by the same rule `mcp-remote` uses) does not start at all. When the server asks
   for a new sign-in while the copy runs (a refresh failed, or access was taken back), the daemon
   stops the copy and marks the row; it does not start it again until a newer sign-in is saved.
+- **Scopes not pinned:** `mcp-remote` then also compares the stored scope request with the scope the
+  server hints at, which Dispatch cannot see before a start. The card can say signed in until the
+  first start, which then stops with "The server asked for a new sign-in". Pin the scopes to avoid it.
 - **What a thread sees then:** the server stays, with no tools, and its instructions tell the agent
   to ask the person to sign in. A tool call returns the same text.
 - **What the card shows:** connected (with the tool count), needs sign-in (and why), signing in, or

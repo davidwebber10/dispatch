@@ -203,6 +203,24 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(spawnSpy).not.toHaveBeenCalled();
   });
 
+  it('requests during the switch from the sign-in run to the normal copy start no extra copy', async () => {
+    mode = 'signin-flow';
+    const row = add('docs', { oauth: true });
+    signIn();
+    proxy.signIn(row);
+    let n = 0;
+    while (!(proxy.status(row)?.state === 'connected' && starts().length >= 2) && n++ < 400) {
+      void proxy.handle(row, { jsonrpc: '2.0', id: n, method: 'tools/list' });
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    expect(spawnSpy).toHaveBeenCalledTimes(2);
+    const children = spawnSpy.mock.results.map((r) => r.value);
+    proxy.stopAll();
+    await until(() => children.every((ch: any) => ch.exitCode !== null || ch.signalCode !== null));
+    expect(children.every((ch: any) => ch.exitCode !== null || ch.signalCode !== null)).toBe(true);
+  });
+
   it('two Sign in clicks start one sign-in run', async () => {
     mode = 'signin-flow';
     const row = add('docs', { oauth: true });

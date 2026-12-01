@@ -73,12 +73,12 @@ export interface SharedProxyDeps {
   startTimeoutMs?: number;
   /** Wait for the person to finish a sign-in in the browser (ms). */
   signInTimeoutMs?: number;
-  /** Wait for one forwarded request (ms). */
+  /** Wait for one forwarded request other than a tool call (ms). */
   callTimeoutMs?: number;
+  /** Wait for one tool call (ms). Default 30 minutes. */
+  toolCallTimeoutMs?: number;
   /** After a failed start, wait this long before the next try (ms). */
   retryAfterMs?: number;
-  /** A row's status changed (the page reloads its list). */
-  onStatus?: (id: string, status: IntegrationStatus) => void;
 }
 
 /** The protocol version the daemon's own session asks for, and the versions it answers a thread with. */
@@ -169,12 +169,15 @@ export class SharedIntegrations {
   private readonly signInTimeoutMs: number;
   private readonly callTimeoutMs: number;
   private readonly retryAfterMs: number;
+  private readonly toolCallTimeoutMs: number;
 
   constructor(private deps: SharedProxyDeps) {
     this.startTimeoutMs = deps.startTimeoutMs ?? 90_000;
     this.signInTimeoutMs = deps.signInTimeoutMs ?? 330_000;
     this.callTimeoutMs = deps.callTimeoutMs ?? 180_000;
     this.retryAfterMs = deps.retryAfterMs ?? 30_000;
+    // A tool call may run long, and an answer given up on can hide a write that still happens.
+    this.toolCallTimeoutMs = deps.toolCallTimeoutMs ?? 30 * 60_000;
   }
 
   /** A thread's server entry for a remote row: loopback HTTP with the key, or the stdio bridge. */
@@ -210,9 +213,6 @@ export class SharedIntegrations {
     if (c.state !== state || c.message !== message) c.since = new Date().toISOString();
     c.state = state;
     c.message = message;
-    const row = this.deps.list().find((r) => r.id === c.id);
-    const st = row ? this.status(row) : null;
-    if (st) { try { this.deps.onStatus?.(c.id, st); } catch { /* best effort */ } }
   }
 
   /** The card's facts for a remote row (null for a local command row). */
@@ -263,28 +263,18 @@ export class SharedIntegrations {
    * in its own process group (npx, then mcp-remote under it), so the whole group gets the signal, and
    * a KILL after a grace period. Resolves when the group leader has exited.
    */
-  private stopConn(c: Connection): Promise<void> {
+  private stopConn(c: Connection, opts: { keepReady?: boolean } = {}): Promise<void> {
     c.gen++;
     c.stopping = true;
     const child = c.child;
     c.child = null;
     c.init = null;
-    c.ready = null;
+    // Inside a chain that starts the next copy itself (Sign in), `ready` stays set, so a thread's
+    // request waits for that copy instead of starting one of its own.
+    if (!opts.keepReady) c.ready = null;
     c.failAll(`The ${c.name} connection stopped.`);
     if (!child) return c.exitWait ?? Promise.resolve();
-    try { child.stdin?.end(); } catch { /* gone */ }
-    const signal = (sig: NodeJS.Signals) => {
-      try { if (child.pid) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch { /* gone */ } }
-    };
-    signal('SIGTERM');
-    const done = child.exitCode !== null || child.signalCode !== null;
-    const wait = done ? Promise.resolve() : new Promise<void>((resolve) => {
-      const kill = setTimeout(() => signal('SIGKILL'), 3_000);
-      kill.unref?.();
-      const give = setTimeout(resolve, 5_000);
-      give.unref?.();
-      child.once('exit', () => { clearTimeout(kill); clearTimeout(give); resolve(); });
-    });
+    const wait = endChild(child);
     const tracked: Promise<void> = wait.then(() => { if (c.exitWait === tracked) c.exitWait = null; });
     c.exitWait = tracked;
     return tracked;
@@ -339,8 +329,9 @@ export class SharedIntegrations {
       await this.start(c, i, 'sign_in');
       if (c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in') return;
       // Signed in: the run that may open a browser ends; the normal copy starts with the new sign-in.
-      await this.stopConn(c);
-      c.state = 'idle';
+      // `starting` and the kept `ready` make a thread's request in this gap wait for that copy.
+      this.set(c, 'starting', undefined);
+      await this.stopConn(c, { keepReady: true });
       await this.start(c, i, 'normal');
     });
     return this.status(i);
@@ -387,7 +378,6 @@ export class SharedIntegrations {
     const nodeDir = path.dirname(process.execPath);
     const pathParts = [...(mode === 'normal' ? [noBrowserDir(this.deps.dataDir)] : []), nodeDir, base.PATH ?? ''].filter(Boolean);
     const env = { ...base, ...plan.env, PATH: pathParts.join(path.delimiter) };
-    const logFile = integrationLogPath(this.deps.dataDir, `${i.name}-shared`);
 
     let child: ChildProcess;
     try {
@@ -400,6 +390,8 @@ export class SharedIntegrations {
     c.print = fingerprint(i);
     c.init = null;
     c.tools = undefined;
+    // One log per child (named by its pid), so a later start never removes the details the card points to.
+    const logFile = integrationLogPath(this.deps.dataDir, `${i.name}-shared`, child.pid ?? process.pid);
 
     // stderr: to the row's 0600 log, redacted; and read for the sign-in markers.
     let log: ReturnType<typeof openIntegrationLog> | null = null;
@@ -461,6 +453,7 @@ export class SharedIntegrations {
     ]);
     if (c.child !== child || !live()) {
       c.lastStart = { at: new Date().toISOString(), ok: false };
+      if (c.child !== child) void endChild(child); // a stale start ends the child it spawned
       return; // stopped, or it exited (the exit handler set the state)
     }
     if (!init.result) {
@@ -477,6 +470,7 @@ export class SharedIntegrations {
     // The child may have gone (or asked for a sign-in) while the list was on its way.
     if (c.child !== child || !live()) {
       c.lastStart = { at: new Date().toISOString(), ok: false };
+      if (c.child !== child) void endChild(child);
       return;
     }
     c.lastStart = { at: new Date().toISOString(), ok: true };
@@ -564,7 +558,7 @@ export class SharedIntegrations {
           ? `The ${i.name} integration needs a sign-in. ${signInNeededMessage(i.name)}`
           : `The ${i.name} integration is not connected: ${c.message ?? 'it did not start'}.`);
       }
-      const a = await c.request('tools/call', msg.params ?? {}, this.callTimeoutMs);
+      const a = await c.request('tools/call', msg.params ?? {}, this.toolCallTimeoutMs);
       if (a.result) return ok(a.result);
       return { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: 'tools/call failed' } };
     }
@@ -592,6 +586,26 @@ export function forwardedCapabilities(raw: unknown): Json {
   if (caps.prompts && typeof caps.prompts === 'object') out.prompts = {};
   if (caps.completions && typeof caps.completions === 'object') out.completions = {};
   return out;
+}
+
+/**
+ * End a child and its process group (npx, then mcp-remote under it): TERM, then KILL after a grace
+ * period. Resolves when the group leader exited (or after 5 s).
+ */
+function endChild(child: ChildProcess): Promise<void> {
+  try { child.stdin?.end(); } catch { /* gone */ }
+  const signal = (sig: NodeJS.Signals) => {
+    try { if (child.pid) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch { /* gone */ } }
+  };
+  if (child.exitCode !== null || child.signalCode !== null) { signal('SIGTERM'); return Promise.resolve(); }
+  signal('SIGTERM');
+  return new Promise<void>((resolve) => {
+    const kill = setTimeout(() => signal('SIGKILL'), 3_000);
+    kill.unref?.();
+    const give = setTimeout(resolve, 5_000);
+    give.unref?.();
+    child.once('exit', () => { clearTimeout(kill); clearTimeout(give); resolve(); });
+  });
 }
 
 /** npx next to the node that runs the daemon (launchd's PATH may not have it), else from PATH. */

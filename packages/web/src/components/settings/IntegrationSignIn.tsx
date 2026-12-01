@@ -154,7 +154,7 @@ export function SignInGroup({ integration, isMobile, onChanged }: { integration:
             {facts && <span style={{ display: 'block' }}>{facts}</span>}
             {!line && <span style={{ display: 'block' }}>One shared copy runs in Dispatch and starts when a thread first uses it.</span>}
           </>}
-          control={(integration.auth?.oauth || status?.state === 'needs_sign_in' || status?.state === 'signing_in') && (
+          control={(integration.auth?.oauth || status?.state === 'needs_sign_in' || status?.state === 'signing_in' || status?.state === 'error') && (
             <Button size="sm" variant={status?.state === 'needs_sign_in' ? 'primary' : 'ghost'} disabled={busy || !canSignIn} onClick={() => void signIn()}>
               {status?.state === 'signing_in' ? 'Signing in…' : status?.state === 'needs_sign_in' ? 'Sign in' : 'Sign in again'}
             </Button>

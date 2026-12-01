@@ -79,6 +79,13 @@ export function IntegrationsSection() {
     setLoaded(true);
   }, []);
   useEffect(() => { void reload(); }, [reload]);
+  // While a row starts or signs in, the list follows it (the row's own page polls faster).
+  const moving = list.some((i) => i.enabled && (i.status?.state === 'starting' || i.status?.state === 'signing_in'));
+  useEffect(() => {
+    if (!moving || page.openId) return;
+    const t = setInterval(() => { void reload(); }, 5000);
+    return () => clearInterval(t);
+  }, [moving, page.openId, reload]);
   // Status only: the store's loadStatus() would also pull every secret value into the page.
   useEffect(() => { api.getSecretsStatus().then((status) => useSecrets.setState({ status })).catch(() => {}); }, []);
   const dopplerOn = !!doppler?.connected && doppler.enabled;

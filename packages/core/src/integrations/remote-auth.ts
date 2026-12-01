@@ -33,7 +33,8 @@ export interface RemoteAuth {
 const KEYS = new Set(['oauth', 'clientId', 'clientSecret', 'scopes', 'callbackPort', 'hiddenTools']);
 const ONE_REF = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
 const CLIENT_ID = /^[A-Za-z0-9._:@\-/+=~]{1,512}$/;
-const TOOL_PATTERN = /^[A-Za-z0-9_.:*\-]{1,128}$/;
+// Not starting with "-": mcp-remote would read such a name as one of its own flags (--silent, --debug).
+const TOOL_PATTERN = /^[A-Za-z0-9_.:*][A-Za-z0-9_.:*\-]{0,127}$/;
 
 /** An error for the person, or null. `undefined`/`null` is "no settings". */
 export function validateRemoteAuth(input: unknown): string | null {
@@ -60,7 +61,7 @@ export function validateRemoteAuth(input: unknown): string | null {
     if (!Array.isArray(a.hiddenTools)) return 'hidden tools must be a list of tool names';
     for (const t of a.hiddenTools) {
       if (typeof t !== 'string') return 'hidden tools must be a list of tool names';
-      if (t.trim() && !TOOL_PATTERN.test(t.trim())) return `hidden tool "${t.slice(0, 40)}" is not a tool name (letters, digits, _ . : - and *)`;
+      if (t.trim() && !TOOL_PATTERN.test(t.trim())) return `hidden tool "${t.slice(0, 40)}" is not a tool name (letters, digits, _ . : - and *, not starting with -)`;
     }
   }
   return null;

@@ -28,6 +28,7 @@ describe('shared integration routes', () => {
     const db = new Database(':memory:'); initSchema(db);
     sessionsDb.create(db, { id: 'S', provider: 'claude-code', name: 's', workingDir: '/tmp' });
     terminalsDb.create(db, { id: 'w', sessionId: 'S', type: 'claude-code', label: 'w', config: { transport: 'structured', role: 'agent' } });
+    terminalsDb.create(db, { id: 'rr', sessionId: 'S', type: 'claude-code', label: 'rr', config: { transport: 'structured', role: 'agent', roleRun: 'nightly' } });
     app = createApp({ db, skipPty: true, secretsDir: root, sharedIntegrations: { bridgePath: '/dist/bridge.js', command: { command: process.execPath, args: [FAKE] }, mcpRemoteConfigDir: path.join(root, 'auth') } });
     key = app.locals.keys.mint({ kind: 'thread', terminalId: 'w' }).key;
     const add = await request(app).post('/api/integrations').send({ type: 'remote', name: 'docs', url: 'https://mcp.example.com/mcp', auth: { hiddenTools: ['delete*'] } });
@@ -82,6 +83,37 @@ describe('shared integration routes', () => {
     expect(host.status).toBe(403);
     const stream = await request(app).get('/api/integrations/mcp/docs').set('Authorization', `Bearer ${key}`).set('Accept', 'text/event-stream').set('X-Forwarded-For', '203.0.113.9');
     expect(stream.status).toBe(403);
+  });
+
+  it('a role run may call it; a tool call body above 1 MiB is not refused by the body cap', async () => {
+    const rr = app.locals.keys.mint({ kind: 'thread', terminalId: 'rr' }).key;
+    expect((await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, rr)).status).toBe(200);
+    const big = 'x'.repeat(1_200_000);
+    const r = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'readThing', arguments: { big } } });
+    expect(r.status).toBe(200);
+    expect(r.body.result.content[0].text).toContain('called readThing');
+  });
+
+  it('the event stream carries tools/list_changed from the server to a thread', async () => {
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    const port = (server.address() as any).port;
+    const ac = new AbortController();
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/integrations/mcp/docs`, { headers: { authorization: `Bearer ${key}`, accept: 'text/event-stream' }, signal: ac.signal });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      // The first use connects the shared copy, which announces its tools.
+      void fetch(`http://127.0.0.1:${port}/api/integrations/mcp/docs`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+      let text = '';
+      const end = Date.now() + 5000;
+      while (!text.includes('notifications/tools/list_changed') && Date.now() < end) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += new TextDecoder().decode(value);
+      }
+      expect(text).toContain('notifications/tools/list_changed');
+    } finally { ac.abort(); server.close(); }
   });
 
   it('GET without the event-stream Accept header is 405; DELETE is 405', async () => {

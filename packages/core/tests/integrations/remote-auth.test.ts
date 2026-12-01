@@ -26,6 +26,8 @@ describe('remote sign-in settings', () => {
     expect(validateRemoteAuth({ scopes: 'a\nb' })).toMatch(/scope/i);
     expect(validateRemoteAuth({ hiddenTools: 'x' })).toMatch(/hidden tools/i);
     expect(validateRemoteAuth({ hiddenTools: ['ok', 'has space'] })).toMatch(/hidden tool/i);
+    expect(validateRemoteAuth({ hiddenTools: ['--silent'] })).toMatch(/hidden tool/i);
+    expect(validateRemoteAuth({ hiddenTools: ['-x'] })).toMatch(/hidden tool/i);
     expect(validateRemoteAuth({ oauth: 'yes' })).toMatch(/oauth/i);
     expect(validateRemoteAuth({ other: 1 })).toMatch(/unknown/i);
   });
