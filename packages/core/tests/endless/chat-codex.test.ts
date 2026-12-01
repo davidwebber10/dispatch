@@ -86,6 +86,20 @@ describe('the Chat harness setting', () => {
     expect((await get()).harness).toBe('claude'); // a refused change changes nothing
   });
 
+  it('takes a model the installed Codex lists, even one the plain pattern would refuse', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-'));
+    const prior = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = home;
+    try {
+      fs.writeFileSync(path.join(home, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'vendor/model-v2', visibility: 'list' }] }));
+      await put({ harness: 'codex', model: 'vendor/model-v2' }).expect(200);
+      await put({ harness: 'codex', model: 'vendor/other' }).expect(400);
+    } finally {
+      if (prior === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prior;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('a daemon with no Codex manager offers Claude only, and refuses Codex', async () => {
     const other = make({ codexManager: undefined });
     const a = mount(other);

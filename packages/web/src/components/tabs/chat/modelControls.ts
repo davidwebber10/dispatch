@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Terminal } from '../../../api/types';
+import type { HarnessSettingsResponse, Terminal } from '../../../api/types';
 import { api } from '../../../api/client';
 import { useActiveModel, useActiveModelFor } from '../../../stores/activeModel';
 import { useTabs } from '../../../stores/tabs';
@@ -50,19 +50,31 @@ export function useEffortInfo(harness: SlashHarness | null, savedEffort: string 
   return undefined;
 }
 
-/** The user's OpenCode model list, loaded once per page (it arrives with the harness settings). */
-let opencodeCache: NamedModel[] | null = null;
-export function useOpencodeModels(enabled: boolean): NamedModel[] {
-  const [list, setList] = useState<NamedModel[]>(opencodeCache ?? []);
+/**
+ * The model list the daemon sends for a thread type (with the harness settings): the user's OpenCode list, or the
+ * Codex models the installed CLI offers. Empty for every other type, and for Codex until it arrives (the switcher then
+ * shows the built-in list). Asked again after five minutes, so a newer Codex shows its models without a reload.
+ */
+let daemonLists: { at: number; p: Promise<HarnessSettingsResponse | null> } | null = null;
+let lastLists: HarnessSettingsResponse | null = null;
+const NONE: NamedModel[] = [];
+export function useDaemonModels(type: string | undefined): NamedModel[] {
+  const key = type === 'opencode' ? 'opencodeModels' : type === 'codex' ? 'codexModels' : null;
+  // The list is kept with the key it is for, so a type change never shows the other type's list.
+  const [got, setGot] = useState<{ key: string; list: NamedModel[] } | null>(key && lastLists?.[key] ? { key, list: lastLists[key]! } : null);
   useEffect(() => {
-    if (!enabled || opencodeCache) return;
+    if (!key) return;
+    if (!daemonLists || Date.now() - daemonLists.at > 300_000) {
+      // A failed ask is not kept: the next mount asks again.
+      const p: Promise<HarnessSettingsResponse | null> = Promise.resolve().then(() => api.getHarnessSettings()).then((hs) => (lastLists = hs))
+        .catch(() => { if (daemonLists?.p === p) daemonLists = null; return lastLists; });
+      daemonLists = { at: Date.now(), p };
+    }
     let live = true;
-    api.getHarnessSettings()
-      .then((hs) => { opencodeCache = hs?.opencodeModels ?? []; if (live) setList(opencodeCache); })
-      .catch(() => {});
+    void daemonLists.p.then((hs) => { if (live) setGot({ key, list: hs?.[key] ?? NONE }); });
     return () => { live = false; };
-  }, [enabled]);
-  return list;
+  }, [key]);
+  return key && got?.key === key ? got.list : NONE;
 }
 
 export interface ThreadModelControls {
@@ -82,7 +94,7 @@ export interface ThreadModelControls {
 export function useThreadModelControls(tab: Pick<Terminal, 'id' | 'sessionId' | 'type' | 'config'>): ThreadModelControls {
   const harness = harnessOf(tab.type);
   const active = useActiveModelFor(tab);
-  const opencodeModels = useOpencodeModels(tab.type === 'opencode');
+  const opencodeModels = useDaemonModels(tab.type);
   const options = useMemo(() => modelOptionsFor(tab.type, opencodeModels, active), [tab.type, opencodeModels, active]);
   const saved = (tab.config as { effort?: unknown } | undefined)?.effort;
   const effort = useEffortInfo(harness, typeof saved === 'string' && saved ? saved : null, active);

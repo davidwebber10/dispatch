@@ -65,18 +65,19 @@ export interface ModelOption { value: string; label: string; hint?: string }
 
 /**
  * The switcher's list for a thread type: the same models the New Thread modal offers (HARNESSES,
- * or the user's OpenCode list), minus "Default" — a live switch needs a concrete model. A model
+ * the user's OpenCode list, or for Codex the installed CLI's list when the daemon sent one), minus
+ * "Default": a live switch needs a concrete model. A model
  * the thread runs that the list lacks (a newer Grok, an OpenRouter id since removed) is kept on
  * top, so the current pick is always visible; a full Claude id whose family alias is listed is not.
  */
 export function modelOptionsFor(type: string | undefined, opencodeModels: NamedModel[] = [], running?: string): ModelOption[] {
   const harness = HARNESSES.find((h) => h.type === type);
-  const list: NamedModel[] = type === 'opencode'
-    ? opencodeModels
-    : (harness?.models ?? []).filter((m): m is NamedModel => !!m.model);
+  // `opencodeModels` is the daemon's list for the harness: OpenCode's always, Codex's when it sent one.
+  const fromDaemon = type === 'opencode' || (type === 'codex' && opencodeModels.length > 0);
+  const list: NamedModel[] = fromDaemon ? opencodeModels : (harness?.models ?? []).filter((m): m is NamedModel => !!m.model);
   const opts: ModelOption[] = list.map((m) => ({
     value: m.model,
-    label: type === 'opencode' ? m.label : friendlyModelName(m.model) ?? m.label,
+    label: fromDaemon ? m.label : friendlyModelName(m.model) ?? m.label,
     hint: m.model,
   }));
   if (running && !opts.some((o) => o.value === running)) {

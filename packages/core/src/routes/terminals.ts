@@ -587,8 +587,9 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   });
 
   // GET /api/codex/model-efforts — the efforts each Codex model takes, as the running app-server reports them
-  // (they differ by model). `live` is null when no Codex app-server is running; the client then uses the
-  // built-in table (providers/codex-efforts.ts). `defaults` is the effort each model runs at when none is sent.
+  // (they differ by model), over the installed CLI's model cache (providers/codex-models.ts). `live` is null when
+  // neither has a list; the client then uses the built-in table (providers/codex-efforts.ts). `defaults` is the
+  // effort each model runs at when none is sent.
   router.get('/codex/model-efforts', async (_req, res) => {
     try { const live = await sessionService.codexModelEfforts(); res.json({ live, defaults: live ? sessionService.codexModelDefaults() : null }); }
     catch (e: any) { res.status(400).json({ error: clientMessage(e) }); }

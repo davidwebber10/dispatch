@@ -1,7 +1,22 @@
-import type { ProviderName, TerminalType } from '../api/types';
-import { HARNESSES } from '../../../core/src/providers/catalog';
+import type { HarnessSettingsResponse, ProviderName, TerminalType } from '../api/types';
+import { HARNESSES, type Harness } from '../../../core/src/providers/catalog';
 export { HARNESSES, defaultModeFor } from '../../../core/src/providers/catalog';
 export type { Harness } from '../../../core/src/providers/catalog';
+
+type DaemonLists = Pick<HarnessSettingsResponse, 'opencodeModels' | 'codexModels' | 'codexDefaultModel'>;
+
+/**
+ * The models a menu offers for a harness. OpenCode's list is a daemon setting; Codex's is what the installed CLI
+ * offers (the daemon reads its model cache), with "Default" naming the model the CLI's config runs. Codex falls back
+ * to HARNESSES when the daemon sent no list (an older daemon, or the settings not loaded yet). The rest ship in HARNESSES.
+ */
+export function harnessModels(h: Harness, hs: Partial<DaemonLists> | null | undefined): { label: string; model: string | null }[] {
+  if (h.id === 'opencode') return hs?.opencodeModels ?? [];
+  if (h.id !== 'codex') return h.models;
+  const def = hs?.codexDefaultModel?.label;
+  const named = hs?.codexModels?.length ? hs.codexModels : h.models.filter((m) => m.model !== null);
+  return [{ label: def ? `Default (${def})` : 'Default', model: null }, ...named];
+}
 
 /** Wire types for the agent CLIs — everything except the plain shell. */
 export const AGENT_TYPES: TerminalType[] = HARNESSES.filter((h) => h.provider !== null).map((h) => h.type);
