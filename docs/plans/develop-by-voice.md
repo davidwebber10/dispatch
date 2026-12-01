@@ -42,9 +42,10 @@ or adds these points.
    port type, the Chat words in `prompt.ts`, and the Chat-only setup in `service.ts`.
 2. **No tested setup gives a first sound under 1 s with `gpt-realtime-2.1`.** Measured medians: 1.62 s
    today, 1.42 s with a 300 ms wait, 1.13 s with a 200 ms wait. The model itself needs 0.5 to 1.2 s.
-3. **Fable is fast enough to be the mind.** A warm Claude Code process gave the first text of
-   `claude-fable-5-2` after 0.35 to 0.95 s at low effort (0.35 to 0.40 s in the runs with a context)
-   and 0.49 to 0.72 s at medium effort.
+3. **Fable alone is not a faster voice.** In a first probe with simple questions, a warm Claude Code
+   process gave the first text of `claude-fable-5-2` after 0.35 to 0.95 s. The end-to-end spike
+   (section 5.2) then gave the first audio after 1.7 to 3.7 s: Fable thinks first on a question of
+   judgment, and the speech model that was at hand is slow. The place of Fable is behind the voice.
 4. **A CLI thread is reachable with code that exists.** `SessionService.sendThreadMessage` types into a
    PTY, the status hooks give progress, and the transcript file gives the text. Questions, approvals
    and interrupt do not exist for a PTY.
@@ -422,20 +423,18 @@ a speech-to-text service with fast turn detection, and that is one more vendor a
 speech stream to the browser (today the audio goes from OpenAI to the browser by WebRTC), and barge-in
 in our own code. Size: L.
 
+The spike of 2026-11-30 did not confirm this sum (section 5.2).
+
 **Decided (DV-3, option A).** 4.18 ships on the Realtime mind, because the engine and the
 targets are the same work for each mind. The Fable mind starts now as a separate spike with a pass
 mark: median first word of 1.2 s or less on the eval set, and no worse on the task checks. When it
 passes, it ships as a choice in Settings > Voice, and the phone test decides the default.
 
-### 5.2 The spike (DV-3)
-
-The spike runs on 2026-11-30. This section gets its result.
-
 ### 5.1 The minds compared
 
 | | Realtime, `gpt-realtime-2.1` (today) | Realtime mini | GPT-Live | Claude mind (Fable) |
 |---|---|---|---|---|
-| First word, median | 1.4 to 1.6 s measured | 1.1 to 1.2 s measured | 1.3 to 2.2 s (`docs/voice-mode.md`) | 0.8 to 1.4 s, a sum of parts |
+| First word | 1.4 to 1.6 s (median, measured) | 1.1 to 1.2 s (median, measured) | 1.3 to 2.2 s (`docs/voice-mode.md`) | 1.7 to 3.7 s measured with OpenAI speech (section 5.2). About 1.4 s by sum with a fast speech vendor, not measured |
 | Thinks with | The speech model | A smaller speech model | A small text model | Fable 5.2 (or Haiku, Opus) |
 | Barge-in and turns | The provider | The provider | The provider, full duplex | Our code |
 | Vendors | OpenAI | OpenAI | OpenAI | Speech vendors and Anthropic |
@@ -447,6 +446,70 @@ million tokens; user audio is 1 token per 100 ms, voice audio 1 token per 50 ms)
 ($0.14 for a talk of 2 minutes); Deepgram Flux $0.0065 a minute; ElevenLabs Flash $40 and Deepgram
 Aura-2 $30 per million characters; Fable 5.2 $8 and $40 per million tokens with cache reads at $0.20.
 The Claude estimate assumes 12 minutes of voice speech in an hour, and Claude on the owner's plan.
+
+### 5.2 The spike (DV-3, 2026-11-30)
+
+**What ran.** A script outside the repository, with keys that Doppler already had. Speech clips (made
+with `say`) went in real time to AssemblyAI streaming speech-to-text (`assemblyai-stt-3-7-realtime-agent`,
+mode `min_latency`). At the end of the turn, the transcript went to a warm `claude -p` process
+(stream-json, the owner's login, no tools, a context of about 5,000 characters). The first complete
+clause of the answer went to the OpenAI Speech API. All times are from the last loud sample of the
+clip. Two questions: one of judgment ("should we ship on Friday?") and one that the context answers.
+The cost was under $0.20, estimated.
+
+**The mark:** a median first word of 1.2 s or less.
+
+| Mind | Speech model | Runs | First audio after the end of speech |
+|---|---|---|---|
+| `claude-fable-5-2`, low effort | `tts-1` | 6 | 2.16 to 3.69 s |
+| `claude-fable-5-2`, low effort | `gpt-4o-mini-tts` | 4 | 1.70 to 2.61 s |
+| `claude-fable-5-2`, medium effort | `tts-1` | 4 | 2.08 to 4.75 s |
+| `claude-opus-5-5`, low effort | `tts-1` | 4 | 2.05 to 2.89 s |
+| `claude-haiku-5-5`, low effort | `tts-1` | 6 | 1.58 to 2.77 s |
+
+**Result: the Fable mind did not pass.** The parts say why:
+
+| Part | Measured | Note |
+|---|---|---|
+| End of turn, with the transcript in hand | 0.29 to 0.45 s, median 0.34 s | Faster than the Realtime `server_vad` at 300 ms (0.44 to 0.50 s), and far faster than the `gpt-4o-transcribe` transcript (1.0 to 1.2 s) |
+| Fable, low effort: transcript to first text | 0.51 to 2.05 s, median 0.71 s (10 runs) | The question of judgment took up to 2.0 s, because Fable thinks first. The first probe (0.35 to 0.40 s) had only simple questions |
+| Fable, medium effort | 0.71 to 2.24 s (4 runs) | |
+| Opus 5.5, low effort | 0.35 to 0.93 s (4 runs) | |
+| Haiku 5.5, low effort | 0.31 to 0.53 s, median 0.38 s (6 runs) | |
+| First text to the first complete clause | 0.07 to 0.37 s | |
+| OpenAI Speech API: request to first audio bytes | 0.42 to 2.36 s | The slowest and least steady part. OpenAI shuts these models down on 2027-01-06 |
+
+What this means:
+
+1. **Fable as the mind of each turn is not faster than the Realtime voice.** Without any speech model,
+   its median is already 0.34 + 0.71 + 0.22 = 1.27 s. With a fast speech vendor (0.1 s by the vendors'
+   claims) the median is about 1.4 s, the same as the Realtime model with the 300 ms wait, and the slow
+   runs are near 2.8 s.
+2. **A Haiku front is the one path under 1 s.** 0.34 + 0.38 + 0.12 = 0.84 s before speech, so about
+   0.95 s with a fast speech vendor. That figure is a sum, not a measurement.
+3. **The speech model decides.** The OpenAI Speech API is too slow and it ends in January 2027. A
+   Claude front needs Cartesia, ElevenLabs or Deepgram for speech, and the owner has no key for them
+   in Doppler.
+4. **The turn detection of AssemblyAI is a gain by itself.** The engine could use it for the confirm
+   gate and the records with any mind.
+
+So Fable gets its place behind the voice: the agent that the owner talks to (sections 3.2 and 3.5),
+and the answer to a hard question through `ask`, with a spoken lead-in while it thinks. What stays
+open is decision DV-9.
+
+Limits: few runs, one evening, clips from `say`, no tool definitions in the Claude process, and the
+speech time is the first bytes of the HTTP answer on a warm connection.
+
+**DV-9 (open). The Fable spike did not pass. What comes next for the mind of the voice?**
+- A. Stay with the OpenAI Realtime voice as the front. Fable answers hard questions through `ask`
+  (phase 2, already in the plan). No new vendor.
+- B. A second spike: a Claude front on Haiku 5.5 with Fable behind it, with a fast speech vendor. It
+  needs one new key (Cartesia, ElevenLabs or Deepgram) through Inbox > Send a secret. 4.18 does not
+  wait for it.
+- C. Stop the work on a Claude front.
+- Recommendation: B. It is the one path with a sum under 1 s, the spike is one script, and the engine
+  does not change.
+- With no answer: A.
 
 ## 6. The browser
 
@@ -547,7 +610,7 @@ Two levels, both in the repository.
 
 | Slice | Scope | Size |
 |---|---|---|
-| The Fable mind | Section 5, if the spike passed | L |
+| A Claude front with Fable behind | Only after decision DV-9 and a second spike that passes the mark (section 5.2) | L |
 | Spoken names | A path becomes a spoken name and back; the word list for the speech-to-text model | M |
 | Spoken results and `show` | Diff and test summaries from code; "show me" opens the thing on the screen | M |
 | Side questions | `target.ask` for a thread: a forked, read-only copy answers | M (a spike first: the cost of a resume) |
@@ -632,7 +695,7 @@ of the recommended option of each decision.
 |---|---|---|---|
 | DV-1 | Do your own spoken words need a yes before they go to a thread? | B. Echo, then go | Section 3.4. This changes the rule of 2026-11-28 ("only a spoken yes starts work") for one case: the owner's own words to the target he talks to. A brief, a risky word, an approval and a stop keep the yes |
 | DV-2 | What does the voice say when the agent finishes? | A. The agent's own line | Section 3.5: the `Spoken:` line, then the `report_status` summary, then the scrubbed reply |
-| DV-3 | When does Fable become the mind of the voice? | A. A spike now, beside 4.18 | Section 5.2 has the result of the spike. It ships as a choice in Settings > Voice when it passes the mark |
+| DV-3 | When does Fable become the mind of the voice? | A. A spike now, beside 4.18 | The spike ran on 2026-11-30 (section 5.2). It did not pass the mark, so no Fable mind ships in 4.18. Decision DV-9 is open: what comes next |
 | DV-4 | How long does the voice wait after you stop? | A. 300 ms and a tick | `silence_duration_ms: 300`; the tick is a local sound in the browser. The eval set and a phone test check it before release |
 | DV-5 | Do CLI threads get Talk in 4.18? | A. Yes, the basic form | Slice 5: send, progress, turn end. No question cards and no stop by voice on a CLI thread yet |
 | DV-6 | The voice code in the browser | A. Load on demand | Section 6: one lazy `voice` chunk in `ON_DEMAND`; first paint gets only the Talk key |
