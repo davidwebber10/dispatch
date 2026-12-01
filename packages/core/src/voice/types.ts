@@ -34,6 +34,8 @@ export interface VoiceUsage {
   /** GPT-Live: tokens of the backend model that runs the tools. */
   backendIn: number; backendCachedIn: number; backendOut: number;
   responses: number;
+  /** 4.18.0 pipeline providers: seconds of the owner's audio sent to speech-to-text, characters sent to speech, the mind's tokens. */
+  sttSeconds?: number; ttsChars?: number; mindIn?: number; mindCachedIn?: number; mindOut?: number;
 }
 
 export const emptyUsage = (): VoiceUsage => ({
