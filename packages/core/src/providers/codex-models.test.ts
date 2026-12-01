@@ -152,4 +152,12 @@ describe('CodexModelSource', () => {
     fs.writeFileSync(path.join(dir, 'config.toml'), 'model = "gpt-9.9-other"\n');
     expect(codexMenuPayload(new CodexModelSource(() => dir)).codexDefaultModel).toEqual({ model: 'gpt-9.9-other', label: 'GPT-9.9 Other' });
   });
+
+  it('names the hosted default on a hosted box, where a thread with no model runs that one', () => {
+    writeCache(fixture());
+    fs.writeFileSync(path.join(dir, 'config.toml'), 'model = "gpt-9.2-nova"\n');
+    const hosted = { OS_BASE_URL: 'https://os.example.test', OS_BOX_TOKEN: 'test-token', DISPATCH_CODEX_DEFAULT_MODEL: 'gpt-9-dust' };
+    expect(codexMenuPayload(new CodexModelSource(() => dir), hosted).codexDefaultModel).toEqual({ model: 'gpt-9-dust', label: 'GPT-9 Dust' });
+    expect(codexMenuPayload(new CodexModelSource(() => dir), {}).codexDefaultModel?.model).toBe('gpt-9.2-nova');
+  });
 });

@@ -61,7 +61,7 @@ function modelsOf(h: Harness, data: HarnessSettingsResponse): { label: string; m
 /** The row's value: the default model's name. OpenCode always pins a real model, so its "unset" is the first of its list. */
 function modelValue(h: Harness, s: HarnessSettingsEntry, data: HarnessSettingsResponse): string {
   const models = modelsOf(h, data);
-  if (!s.defaultModel) return h.id === 'opencode' ? models[0]?.label ?? 'None' : 'Default';
+  if (!s.defaultModel) return h.id === 'opencode' ? models[0]?.label ?? 'None' : models.find((m) => m.model === null)?.label ?? 'Default';
   return models.find((m) => m.model === s.defaultModel)?.label ?? shortId(s.defaultModel);
 }
 

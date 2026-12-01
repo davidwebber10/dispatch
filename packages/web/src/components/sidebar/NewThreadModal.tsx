@@ -261,7 +261,8 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     (h: Harnesses, hs: HarnessSettingsResponse | null) => harnessModels(h, hs),
     [],
   );
-  const models = modelsFor(spec, harnessSettings);
+  // An added Codex account has its own folder and no config of the CLI login: its "Default" is not that login's model.
+  const models = modelsFor(spec, accountProvider === 'codex' && effectiveAccountId !== 'cli' && harnessSettings ? { ...harnessSettings, codexDefaultModel: null } : harnessSettings);
   // A Codex Pretty thread runs on the shared app-server, which cannot take a per-thread login: an added Codex account is CLI-mode only.
   const prettyDisabled = !spec.modes.includes('pretty') || (accountProvider === 'codex' && effectiveAccountId !== 'cli');
   const cliDisabled = !spec.modes.includes('cli');

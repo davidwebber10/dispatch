@@ -57,19 +57,24 @@ export function useEffortInfo(harness: SlashHarness | null, savedEffort: string 
  */
 let daemonLists: { at: number; p: Promise<HarnessSettingsResponse | null> } | null = null;
 let lastLists: HarnessSettingsResponse | null = null;
+const NONE: NamedModel[] = [];
 export function useDaemonModels(type: string | undefined): NamedModel[] {
   const key = type === 'opencode' ? 'opencodeModels' : type === 'codex' ? 'codexModels' : null;
-  const [list, setList] = useState<NamedModel[]>((key && lastLists?.[key]) || []);
+  // The list is kept with the key it is for, so a type change never shows the other type's list.
+  const [got, setGot] = useState<{ key: string; list: NamedModel[] } | null>(key && lastLists?.[key] ? { key, list: lastLists[key]! } : null);
   useEffect(() => {
     if (!key) return;
     if (!daemonLists || Date.now() - daemonLists.at > 300_000) {
-      daemonLists = { at: Date.now(), p: Promise.resolve().then(() => api.getHarnessSettings()).then((hs) => (lastLists = hs)).catch(() => lastLists) };
+      // A failed ask is not kept: the next mount asks again.
+      const p: Promise<HarnessSettingsResponse | null> = Promise.resolve().then(() => api.getHarnessSettings()).then((hs) => (lastLists = hs))
+        .catch(() => { if (daemonLists?.p === p) daemonLists = null; return lastLists; });
+      daemonLists = { at: Date.now(), p };
     }
     let live = true;
-    void daemonLists.p.then((hs) => { if (live) setList(hs?.[key] ?? []); });
+    void daemonLists.p.then((hs) => { if (live) setGot({ key, list: hs?.[key] ?? NONE }); });
     return () => { live = false; };
   }, [key]);
-  return key ? list : [];
+  return key && got?.key === key ? got.list : NONE;
 }
 
 export interface ThreadModelControls {

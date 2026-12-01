@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { codexHome } from '../platform/codex-home.js';
 import { HARNESSES, modelLabel } from './catalog.js';
+import { hostedCodexDefaultModel } from '../structured/codex-fast.js';
 
 export interface CodexModel {
   model: string;
@@ -84,6 +85,8 @@ export function parseCodexModelsCache(json: unknown): CodexModel[] | null {
 /**
  * The top-level `model` of a Codex `config.toml`, or null. Only the lines before the first table header count
  * (`model` under `[profiles.x]` is a profile's, not the default). A basic or literal string, or a bare word.
+ * A line reader, not a TOML parser: a multi-line value before `model`, a quoted key, a `profile` or a project's own
+ * config can make it miss or misname the model. It only names "Default" in the menu; the CLI decides what runs.
  */
 export function parseCodexConfigModel(toml: string): string | null {
   for (const raw of toml.split(/\r?\n/)) {
@@ -161,13 +164,13 @@ export class CodexModelSource {
 export const codexModelSource = new CodexModelSource();
 
 /** What the menus get: the label "Default" shows, and the concrete models. */
-export function codexMenuPayload(src: CodexModelSource = codexModelSource): {
+export function codexMenuPayload(src: CodexModelSource = codexModelSource, env: NodeJS.ProcessEnv = process.env): {
   codexModels: { label: string; model: string }[];
   codexDefaultModel: { model: string; label: string } | null;
 } {
   const l = src.list();
-  const def = l.defaultModel
-    ? { model: l.defaultModel, label: l.models.find((m) => m.model === l.defaultModel)?.label ?? modelLabel(l.defaultModel) }
-    : null;
+  // A hosted box runs its own default for a thread with no model (thread-spawner), not the config's.
+  const runs = hostedCodexDefaultModel(env) ?? l.defaultModel;
+  const def = runs ? { model: runs, label: l.models.find((m) => m.model === runs)?.label ?? modelLabel(runs) } : null;
   return { codexModels: l.models.map((m) => ({ label: m.label, model: m.model })), codexDefaultModel: def };
 }
