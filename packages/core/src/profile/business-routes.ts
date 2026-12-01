@@ -362,6 +362,11 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'DELETE /api/integrations/:id': refuse('integration.delete', NO_INTEGRATIONS),
   'GET /api/integrations/export': refuse('integration.export', NO_INTEGRATIONS),
   'POST /api/integrations/import': refuse('integration.import', NO_INTEGRATIONS),
+  'POST /api/integrations/:id/sign-in': refuse('integration.update', NO_INTEGRATIONS),
+  // A business thread gets no integration of the person's own (os/hosted-mcp-policy.ts), so no thread calls these there.
+  'POST /api/integrations/mcp/:name': refuse('integration.use', NO_INTEGRATIONS),
+  'GET /api/integrations/mcp/:name': refuse('integration.use', NO_INTEGRATIONS),
+  'DELETE /api/integrations/mcp/:name': refuse('integration.use', NO_INTEGRATIONS),
   'GET /api/tools': allow(),
   'PUT /api/appearance/icons': allow(),
 

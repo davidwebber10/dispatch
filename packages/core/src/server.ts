@@ -76,7 +76,8 @@ interface CreateAppOptions {
    */
   managers?: Map<string, IStructuredManager>;
   /** Test seam: the daemon's clock (the idle-process reaper reads it). */
-  clock?: () => number;
+  clock?: () => number;  /** Test seam: run the shared integrations (integrations/shared-proxy.ts) with this bridge path and server command. */
+  sharedIntegrations?: { bridgePath: string; command: { command: string; args: string[] }; mcpRemoteConfigDir?: string };
 }
 
 /**

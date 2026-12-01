@@ -12,7 +12,7 @@ import { getProvider } from '../providers/registry.js';
 import { dispatchClaudeSettings, businessClaudeEnv } from '../providers/claude-code.js';
 import { PTYManager } from '../pty/manager.js';
 import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
-import { composeInjection, type McpServerSpec } from '../mcp/injection.js';
+import { composeInjection, unkeyedSpecs, type McpServerSpec } from '../mcp/injection.js';
 import { readCodexSessionModel } from './codex-sessions.js';
 import { platform } from '../platform/index.js';
 import { maxLiveThreadsPerProject } from '../caps.js';
@@ -298,8 +298,9 @@ export class ThreadSpawner {
       const prompts: string[] = [];
       const sec = this.wiring.secretsServerSpec?.();
       if (sec?.spec) { specs.push(sec.spec); if (sec.prompt) prompts.push(sec.prompt); }
+      // A thread with no key of its own cannot call the daemon's shared integrations: it runs its own copy.
       const intgSpecs = this.wiring.integrationsSpecs?.() ?? [];
-      specs.push(...intgSpecs);
+      specs.push(...(sk ? intgSpecs : unkeyedSpecs(intgSpecs)));
       if (this.isPeerEligible(terminal.type)) {
         specs.push(this.agencyServerSpec(terminalId, terminal.session_id, effectiveSpawnDepth(config), !!sk, reportsStatus(config)));
         prompts.push(this.peerPromptFor(terminal));
@@ -488,7 +489,7 @@ export class ThreadSpawner {
     const sec = this.wiring.secretsServerSpec?.();
     if (sec?.spec) { specs.push(sec.spec); if (sec.prompt) prompts.push(sec.prompt); }
     const intgSpecs = this.wiring.integrationsSpecs?.() ?? [];
-    specs.push(...intgSpecs);
+    specs.push(...(sk ? intgSpecs : unkeyedSpecs(intgSpecs)));
     if (this.isPeerEligible(terminal.type)) {
       specs.push(this.agencyServerSpec(terminal.id, terminal.session_id, effectiveSpawnDepth(config), !!sk, reportsStatus(config)));
       prompts.push(this.peerPromptFor(terminal));
