@@ -97,8 +97,14 @@ test('a single request still reads as a plain Dismiss', () => {
     { id: 'a', url: 'https://id.example.com/oauth/authorize?x=1', source: 'browser-env', terminalId: null, cwd: null, status: 'pending', error: null, createdAt: '', updatedAt: '' },
   ] } as never);
   render(<AuthBanner />);
-  expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
   expect(screen.queryByText(/1 of/)).not.toBeInTheDocument();
+  // One link on screen dismisses that link only: the bulk call would also clear a link
+  // that reached the server after the user last looked.
+  completeAuth.mockReset().mockResolvedValue({});
+  dismissAllAuth.mockReset();
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  expect(completeAuth).toHaveBeenCalledWith('a');
+  expect(dismissAllAuth).not.toHaveBeenCalled();
 });
 
 test('pasting a callback URL forwards it at once, with no Forward tap', async () => {
@@ -192,13 +198,15 @@ describe('minimize', () => {
     expect(screen.getByPlaceholderText(/localhost/)).toBeInTheDocument();
   });
 
-  test('the pill still offers Dismiss', async () => {
+  test('the pill still offers Dismiss, for that one link', async () => {
     dismissAllAuth.mockReset().mockResolvedValue({ completed: 1 });
+    completeAuth.mockReset().mockResolvedValue({});
     useAuth.setState({ requests: [awsReq] });
     render(<AuthBanner />);
     fireEvent.click(screen.getByRole('button', { name: 'Minimize' }));
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(dismissAllAuth).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('a1'));
+    expect(dismissAllAuth).not.toHaveBeenCalled();
   });
 
   test('a different request re-opens the banner', () => {
@@ -212,7 +220,7 @@ describe('minimize', () => {
 
 describe('Dismiss failure', () => {
   test('the error belongs to the request it failed for, not the next one', async () => {
-    dismissAllAuth.mockReset().mockRejectedValue(new Error('boom'));
+    completeAuth.mockReset().mockRejectedValue(new Error('boom'));
     useAuth.setState({ requests: [awsReq] });
     render(<AuthBanner />);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
@@ -230,7 +238,7 @@ describe('Dismiss failure', () => {
   });
 
   test('shows the server error instead of dropping it', async () => {
-    dismissAllAuth.mockReset().mockRejectedValue(new Error('POST /api/auth-requests/complete-all failed: 500 — database is locked'));
+    completeAuth.mockReset().mockRejectedValue(new Error('POST /api/auth-requests/a1/complete failed: 500 — database is locked'));
     useAuth.setState({ requests: [awsReq] });
     render(<AuthBanner />);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
@@ -239,7 +247,7 @@ describe('Dismiss failure', () => {
   });
 
   test('a failure from the minimized pill expands the banner so the error is seen', async () => {
-    dismissAllAuth.mockReset().mockRejectedValue(new Error('network down'));
+    completeAuth.mockReset().mockRejectedValue(new Error('network down'));
     useAuth.setState({ requests: [awsReq] });
     render(<AuthBanner />);
     fireEvent.click(screen.getByRole('button', { name: 'Minimize' }));
@@ -390,6 +398,120 @@ describe('several links at once', () => {
     expect(screen.queryByText(/Open in browser/)).not.toBeInTheDocument();
     // A new link re-opens the card.
     act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: link('d', 4) } as never); });
-    expect(screen.getByText(/Open in browser/)).toBeInTheDocument();
+    // ...on the new link, not on the one that was on screen before the minimize.
+    expect(openHref()).toBe('https://docs.example.com/page-d');
+    expect(screen.getByText('4 of 4')).toBeInTheDocument();
+  });
+
+  test('after a fallback, a new arrival does not move the card off the link on screen', async () => {
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('c', 3, { status: 'completed' }) } as never); });
+    expect(openHref()).toBe('https://docs.example.com/page-b');
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: link('d', 4) } as never); });
+    expect(openHref()).toBe('https://docs.example.com/page-b');
+    expect(screen.getByText('2 of 3')).toBeInTheDocument();
+  });
+
+  test('a link leaving ahead of the one on screen does not make Dismiss skip a link', () => {
+    useAuth.setState({ requests: [link('e', 5), link('d', 4), ...three()] } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(openHref()).toBe('https://docs.example.com/page-c');
+    // 'a' is replaced (a CLI restarted its sign-in), so 'c' moves up to 2 of 4.
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('a', 1, { status: 'completed' }) } as never); });
+    expect(screen.getByText('2 of 4')).toBeInTheDocument();
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('c', 3, { status: 'completed' }) } as never); });
+    expect(openHref()).toBe('https://docs.example.com/page-d');
+  });
+
+  test('a new burst after the list emptied starts on 1 of N', () => {
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    act(() => { useAuth.setState({ requests: [] }); });
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: link('x', 6) } as never); });
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: link('y', 7) } as never); });
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: link('z', 8) } as never); });
+    expect(screen.getByText('1 of 3')).toBeInTheDocument();
+    expect(openHref()).toBe('https://docs.example.com/page-x');
+  });
+
+  test('a failed Dismiss all shows on every link it was about', async () => {
+    dismissAllAuth.mockReset().mockRejectedValue(new Error('POST /api/auth-requests/complete-all failed: 500 — database is locked'));
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss all' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('database is locked');
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('database is locked');
+  });
+
+  test('a typed callback, its error and a running Forward survive a minimize', async () => {
+    let fail: (e: Error) => void = () => {};
+    forwardAuthCallback.mockReset().mockImplementation(() => new Promise((_, rej) => { fail = rej; }));
+    const signIn = link('a', 1, { url: 'https://id.example.com/oauth/authorize?s=a', source: 'browser-env' });
+    useAuth.setState({ requests: [signIn] } as never);
+    render(<AuthBanner />);
+    fireEvent.change(screen.getByPlaceholderText(/localhost/), { target: { value: 'localhost:1/cb?code=a' } });
+    fireEvent.click(screen.getByText('Forward'));
+    fireEvent.click(screen.getByRole('button', { name: 'Minimize' }));
+    fireEvent.click(screen.getByRole('button', { name: /Sign-in pending/ }));
+    expect(screen.getByText('Forwarding…')).toBeDisabled();
+    await act(async () => { fail(new Error('POST /api/auth-requests/a/callback failed: 400 — no longer waiting')); });
+    expect(await screen.findByRole('alert')).toHaveTextContent('no longer waiting');
+    fireEvent.click(screen.getByRole('button', { name: 'Minimize' }));
+    fireEvent.click(screen.getByRole('button', { name: /Sign-in pending/ }));
+    expect((screen.getByPlaceholderText(/localhost/) as HTMLInputElement).value).toBe('localhost:1/cb?code=a');
+    expect(screen.getByRole('alert')).toHaveTextContent('no longer waiting');
+  });
+
+  test('a forward that fails after paging away still shows its error on its link', async () => {
+    let fail: (e: Error) => void = () => {};
+    forwardAuthCallback.mockReset().mockImplementation(() => new Promise((_, rej) => { fail = rej; }));
+    const signIn = (id: string, n: number) => link(id, n, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env' });
+    useAuth.setState({ requests: [signIn('b', 2), signIn('a', 1)] } as never);
+    render(<AuthBanner />);
+    fireEvent.paste(screen.getByPlaceholderText(/localhost/), { clipboardData: { getData: () => 'localhost:1/cb?code=a' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    await act(async () => { fail(new Error('boom')); });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous link' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('boom');
+  });
+
+  test('Opened shows on a single link too', () => {
+    useAuth.setState({ requests: [link('a', 1, { status: 'opened' })] } as never);
+    render(<AuthBanner />);
+    expect(screen.getByText('Opened')).toBeInTheDocument();
+  });
+
+  test('keyboard focus stays in the pager at either end, and the count is announced', () => {
+    useAuth.setState({ requests: [link('b', 2), link('a', 1)] } as never);
+    render(<AuthBanner />);
+    const next = screen.getByRole('button', { name: 'Next link' });
+    const prev = screen.getByRole('button', { name: 'Previous link' });
+    next.focus();
+    fireEvent.click(next);
+    expect(document.activeElement).toBe(prev);
+    fireEvent.click(prev);
+    expect(document.activeElement).toBe(next);
+    expect(screen.getByText('1 of 2')).toHaveAttribute('aria-live', 'polite');
+  });
+
+  test('the per-link Dismiss keeps keyboard focus when the next link slides in', async () => {
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    const btn = screen.getByRole('button', { name: 'Dismiss this link' });
+    btn.focus();
+    fireEvent.click(btn);
+    await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('a'));
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('a', 1, { status: 'completed' }) } as never); });
+    expect(openHref()).toBe('https://docs.example.com/page-b');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Dismiss this link' }));
   });
 });
