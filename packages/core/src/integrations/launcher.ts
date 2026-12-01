@@ -39,6 +39,7 @@ import path from 'path';
 import type { Readable } from 'stream';
 import { SecretsService, type DopplerStatus } from '../secrets/service.js';
 import { findSecretRefs, refsIn, substituteSecretRefs } from './secret-refs.js';
+import { mcpRemoteArgs, type RemoteAuth } from './remote-auth.js';
 
 /** The integration's templates — `${NAME}` refs unresolved. */
 /** The pinned bridge for remote integrations: `npx -y mcp-remote` with no version ran whatever was newest at every spawn (SEC-16). Raise this on purpose, after a look at the release. */
@@ -53,6 +54,8 @@ export interface LaunchSpec {
   url?: string | null;
   headers?: Record<string, string>;
   env?: Record<string, string>;
+  /** A remote row's sign-in settings (remote-auth.ts); its client secret is a `${NAME}` template. */
+  auth?: RemoteAuth | null;
 }
 
 /** The child to spawn. `env` is added to the launcher's own env and is the only place a value goes. */
@@ -102,13 +105,10 @@ export function buildLaunch(spec: LaunchSpec, values: Record<string, string>): L
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(spec.env ?? {})) env[k] = substituteSecretRefs(String(v), values);
   if (spec.type === 'stdio') return { command: spec.command ?? '', args: spec.args ?? [], env };
-  const headers = Object.entries(spec.headers ?? {});
-  for (const [, v] of headers) for (const name of refsIn(String(v))) if (Object.hasOwn(values, name)) env[name] = values[name];
-  return {
-    command: 'npx',
-    args: ['-y', MCP_REMOTE_PACKAGE, spec.url ?? '', ...headers.flatMap(([k, v]) => ['--header', `${k}:${v}`])],
-    env,
-  };
+  // mcp-remote fills `${NAME}` in a header value and in the client info JSON from its own env.
+  const templates = [...Object.values(spec.headers ?? {}), ...(spec.auth?.clientSecret ? [spec.auth.clientSecret] : [])];
+  for (const v of templates) for (const name of refsIn(String(v))) if (Object.hasOwn(values, name)) env[name] = values[name];
+  return { command: 'npx', args: ['-y', MCP_REMOTE_PACKAGE, ...mcpRemoteArgs(spec.url ?? '', spec.headers ?? {}, spec.auth)], env };
 }
 
 /** The start of every stderr line about one integration, kept to one line. */
@@ -134,8 +134,11 @@ function missingLine(spec: LaunchSpec, missing: string[], st: DopplerStatus | nu
 function unsafeValues(spec: LaunchSpec, values: Record<string, string>): string[] {
   const problems: string[] = [];
   const headerRefs = new Set(spec.type === 'remote' ? Object.values(spec.headers ?? {}).flatMap((v) => refsIn(String(v))) : []);
+  // mcp-remote puts the client secret into its JSON text as it is, before it parses it.
+  const jsonRefs = new Set(spec.type === 'remote' && spec.auth?.clientSecret ? refsIn(spec.auth.clientSecret) : []);
   for (const [name, v] of Object.entries(values)) {
-    if (headerRefs.has(name) && /[\r\n\0]/.test(v)) problems.push('${' + name + '} has a CR, LF or NUL, which a header value cannot hold');
+    if (jsonRefs.has(name) && /["\\\u0000-\u001f]/.test(v)) problems.push('${' + name + '} has a quote, a backslash or a control character, which the client secret cannot hold');
+    else if (headerRefs.has(name) && /[\r\n\0]/.test(v)) problems.push('${' + name + '} has a CR, LF or NUL, which a header value cannot hold');
     else if (v.includes('\0')) problems.push('${' + name + '} has a NUL byte');
   }
   // A NUL typed into the template itself isn't secret, but spawn's error would quote the whole substituted value.
