@@ -1,6 +1,7 @@
 # Develop by voice: one voice engine for Chat, Pretty threads and CLI threads
 
-Date: 2026-11-30. Base: `main` at `c1dfec8e` (Dispatch 4.17.0). Status: plan only. No code is changed.
+Date: 2026-11-30. Base: `main` at `c1dfec8e` (Dispatch 4.17.0). Status: approved plan. The owner decided DV-1 to DV-8 on
+2026-11-30 (section 11). This document changes no code.
 
 Owner goal, in his words: "How do we make a really excellent develop by voice." "Get fable involved.
 Really high quality smart fast voice chat and any learnings can be applied to chat voice as well. But
@@ -21,15 +22,15 @@ or adds these points.
 | # | Point | Brief or builder code today | This plan |
 |---|---|---|---|
 | 1 | One target interface | `ThreadTarget` is a second interface beside `ChatPort` | One `VoiceTarget`. Chat, Pretty and CLI each implement it. The session knows no other type (section 4) |
-| 2 | Confirm rule | Read-back and yes for each instruction | Keep it for 4.18, but as one policy table in the engine. Recommended change: "echo, then go" for the owner's own words (decision DV-1) |
-| 3 | What the voice says when a turn ends | Not said | The thread's own short line, not a summary by the voice model (section 3.5, decision DV-2) |
+| 2 | Confirm rule | Read-back and yes for each instruction | One policy table in the engine. Decided (DV-1): "echo, then go" for the owner's own words. A read-back and a yes stay for risky words, a brief, an approval and a stop |
+| 3 | What the voice says when a turn ends | Not said | The thread's own short line, not a summary by the voice model (section 3.5; decided, DV-2) |
 | 4 | Spoken progress | `narrate()` on status edges, inside the thread adapter | A Narrator in the engine, with a budget in code. Each target only sends events (section 3.6) |
 | 5 | The record of the talk | Not said | Each voice line and voice tool call goes into the log of the target. A sent message has a `via: 'voice'` mark |
 | 6 | A change of thread | Not said | The same call moves to the new target with `session.update`. Measured: 52 ms (section 2.2) |
 | 7 | The Talk UI | Not said | One lazy `voice` chunk for Chat, threads and terminals. The session lives above the views (section 6) |
 | 8 | Chat as a requirement | `VoiceService.start` answers 503 when Chat is not available | The engine starts without Chat. The tool setup moves out of `EndlessService` |
-| 9 | CLI threads | "A later CLI/PTY adapter" | The same thread adapter, with capability flags. Basic CLI voice can ship in 4.18 (decision DV-5) |
-| 10 | The wait after speech | 500 ms | 300 ms and a tick sound. Measured gain: about 0.2 s (decision DV-4) |
+| 9 | CLI threads | "A later CLI/PTY adapter" | The same thread adapter, with capability flags. Basic CLI voice ships in 4.18 (decided, DV-5) |
+| 10 | The wait after speech | 500 ms | 300 ms and a tick sound. Measured gain: about 0.2 s (decided, DV-4) |
 | 11 | The word "stop" | `saidStop` stops Chat's turn | "Stop" alone stops the voice. Only "stop the thread" asks to stop work, and that needs a yes |
 | 12 | Approval cards | Only `AskUserQuestion` cards | Also allow or deny cards of a tool call |
 | 13 | Fable | Not in the brief | Three places for Fable (section 5). A Fable mind is a slice of its own, behind the same provider interface |
@@ -65,7 +66,7 @@ and has no `voice/hub.js`. So the daemon build on this Mac is older than 4.17.0.
 | A lookup | A lead-in at once, the answer within 5 s median | Lead-in after 1.1 to 1.7 s, answer transcript after 2.5 to 8.9 s (`docs/voice-mode.md`) |
 | A tool that takes time | One short update after 4 s, then silence until the result | Done (`STILL_MS`) |
 | Code, links, paths, ids | Never aloud. They go to the screen or the Inbox | Done for Chat (`speakable.ts`, `send_to_user`) |
-| An instruction to a thread | In the thread 1.5 s after the yes | New |
+| An instruction to a thread | In the thread 1.5 s after the end of the echo | New |
 | A change of thread | 0.5 s or less, no new call | New. `session.update` measured at 52 ms |
 | Progress | One line at most each 30 s. Never while the owner speaks | New |
 | A mis-heard word | The owner hears what was heard before a risky send | New |
@@ -151,7 +152,7 @@ spoken names: a path becomes a short spoken name, and a spoken name finds the pa
 
 - **Hands busy.** A session must stay open while a thread works. Silence costs nothing with the
   Realtime models (no response, no tokens). So in 4.18 the silence limit does not run while the thread
-  of the session works. The session maximum still applies, and decision DV-7 raises it.
+  of the session works. The session maximum still applies: 55 minutes (decided, DV-7).
 - **Several threads.** One session, one target at a time. The bar shows the name of the target. "Switch
   to the release thread" moves the target and the screen. Other threads that need the owner are
   announced by one short line ("The release thread has a question."), never by their content. Phase 2
@@ -206,12 +207,13 @@ For Chat the middle row is today's flow: the voice writes a brief and Chat start
 
 One table in the engine (`voice/policy.ts`) holds every rule. A target cannot skip it.
 
-| Action | Rule in 4.18 |
+| Action | Rule in 4.18 (DV-1 decided: option B) |
 |---|---|
 | A lookup, `find_tool`, a read tool, `send_to_user` | No yes |
-| The owner's words to a target | Read-back and a spoken yes (decision DV-1 can change this row) |
+| The owner's words to a target | Echo, then go (below) |
+| The owner's words with a risky word, or typed into a CLI thread that is in a turn | Read-back and a spoken yes |
 | A brief to a target | Read-back and a spoken yes, always |
-| An answer to a question card | The engine matches the words to an option (`question.ts`), reads the pick back, then a yes |
+| An answer to a question card | `matchPick` (`question.ts`) finds the option in the owner's words. Echo, then go. A yes when the option has a risky word, or when the code found no match and the voice model named the option |
 | Allow a tool call | Says the tool and its target in plain words, then a yes. "No" denies at once |
 | Interrupt the turn of a thread | Only after "stop the thread" or like words, then a yes |
 | Stop the voice | At once |
@@ -219,6 +221,20 @@ One table in the engine (`voice/policy.ts`) holds every rule. A target cannot sk
 
 The yes is today's gate: a new utterance of the owner, heard after the voice asked, that is a plain
 yes. The engine reads its own transcript.
+
+**Echo, then go.** The rule is code in the engine, in the same gate.
+
+1. The voice says the instruction back in eight words or fewer, from the words of the transcript:
+   "Adding the retry to upload." The first message after a change of target starts with the name of
+   the thread.
+2. The engine holds the message. The window is 1.5 s, and it starts when the voice stops (the
+   `assistant_speech` edge). With no speech of the voice in 4 s, the window starts then.
+3. "No", "wait", "stop" or "scratch that" in the window drops the message (`isNo`), and the voice
+   says that nothing was sent.
+4. Any other new utterance in the window also drops the held message. The words are then one new
+   instruction with the old one, and the echo starts again.
+5. Silence to the end of the window sends the message.
+6. The text that goes is the daemon's transcript (section 3.2), never the echo.
 
 Risky words make a read-back and a yes in every mode: push, force, merge, release, tag, deploy,
 publish, delete, remove, drop, reset, revert, rebase, send, email, pay, production, migrate, secret.
@@ -406,10 +422,14 @@ a speech-to-text service with fast turn detection, and that is one more vendor a
 speech stream to the browser (today the audio goes from OpenAI to the browser by WebRTC), and barge-in
 in our own code. Size: L.
 
-**Recommendation (decision DV-3).** 4.18 ships on the Realtime mind, because the engine and the
+**Decided (DV-3, option A).** 4.18 ships on the Realtime mind, because the engine and the
 targets are the same work for each mind. The Fable mind starts now as a separate spike with a pass
 mark: median first word of 1.2 s or less on the eval set, and no worse on the task checks. When it
 passes, it ships as a choice in Settings > Voice, and the phone test decides the default.
+
+### 5.2 The spike (DV-3)
+
+The spike runs on 2026-11-30. This section gets its result.
 
 ### 5.1 The minds compared
 
@@ -441,10 +461,10 @@ The Claude estimate assumes 12 minutes of voice speech in an hour, and Claude on
   The chunk is fetched early, when a thread opens and the browser is idle.
 - **Limits.** The phone path is at 296.2 of 297 kB, the desktop near 367 kB. The Talk key must stay
   under 0.8 kB on the phone path. If it does not fit, the owner's rule applies: raise the limit to the
-  measured size (decision DV-6).
+  measured size. The voice chunk itself loads on demand (decided, DV-6).
 - **The bar shows the target.** "Talking to: Release 4.18". A change of target shows there first.
 - **Follow the screen.** When the owner opens another thread, the session moves to it and the voice
-  says its name. The first message after a move names the thread in the read-back (decision DV-8).
+  says its name. The first message after a move names the thread in the echo (decided, DV-8).
 
 ## 7. Privacy
 
@@ -474,7 +494,7 @@ Sizes: S is about one builder session, M two to three, L more.
 | 3. The policy and the Narrator | The confirm table, the generalized gate, the `Spoken:` line, the Narrator, the stop-word rule | M |
 | 4. The browser | The store, the lazy chunk, the Talk key in the thread composer, the target in the bar, retarget | M |
 | 5. The CLI target, basic | The same adapter with the CLI capabilities: send, progress, turn end | S |
-| 6. Tuning | 300 ms wait, the tick, target columns in `voice_sessions` and Analytics | S |
+| 6. Tuning | 300 ms wait, the tick, the 55-minute maximum, target columns in `voice_sessions` and Analytics | S |
 | 7. The eval set and live tests | Section 8.1. A phone test by the owner | M |
 
 Slice 1 comes first and alone: everything else builds on it. Slices 2, 3 and 4 can then run in
@@ -488,11 +508,13 @@ parallel. Slice 5 can move to 4.18.1 without harm.
    interrupt tool.
 4. On a Pretty Claude thread: "what are you doing" gets an answer from the activity, and no message
    goes to the thread.
-5. An instruction is read back in the words of the transcript. After a yes it is in the thread within
-   1.5 s, with the voice mark. After a no, nothing is in the thread.
-6. A risky word ("push it") always makes a read-back and a yes.
-7. A question card is read aloud with its options. "The second one" picks option 2, the voice reads it
-   back, and after a yes the thread gets the answer. "Something blue" makes the voice ask again.
+5. An instruction with no risky word: the voice says a short echo, and 1.5 s after the echo the
+   transcript text is in the thread, with the voice mark. "No" in that window: nothing is in the
+   thread. New words in that window: the held message is dropped and a new echo comes.
+6. A risky word ("push it") always makes a read-back and a yes. A brief always does.
+7. A question card is read aloud with its options. "The second one" picks option 2, the voice says
+   the pick, and the thread gets the answer after the window. "Something blue" makes the voice ask
+   again. An option with a risky word needs a yes.
 8. "Stop" while the voice speaks stops the voice, and the thread still works. "Stop the thread" and a
    yes interrupts the turn.
 9. When the turn ends, the voice says the `Spoken:` line. With no such line it says the summary.
@@ -502,10 +524,12 @@ parallel. Slice 5 can move to 4.18.1 without harm.
     says the new name.
 12. A Codex thread and an Antigravity thread: send and turn end work, and the voice says in plain
     words what it cannot do there.
-13. A CLI Claude thread: the instruction is typed into the terminal after the yes, and the turn end is
-    said.
+13. A CLI Claude thread: the instruction is typed into the terminal after the echo window, and the
+    turn end is said. When the terminal is in a turn, the voice asks first and types only after a yes.
 14. The first-paint check passes. The voice chunk is not in a first-paint path.
-15. First word: median 1.5 s or less on the eval set with the 300 ms wait.
+15. First word: median 1.5 s or less on the eval set with the 300 ms wait. The tick plays when the
+    state goes from `hearing` to `thinking`.
+17. A session ends at 55 minutes, not at 30.
 16. No text with a path, a link or a code block reaches the provider from a thread (a test on the
     adapter with hostile text).
 
@@ -599,69 +623,32 @@ neutral and `thread-target.ts` holds no gate. These steps keep one engine.
     on demand, and give the hook a target in place of a project. Do not copy `VoiceBar` for threads.
 11. **Tests that hold the line.** Acceptance tests 2 and 3, and the parity run of the 4.17 voice tests.
 
-## 11. Owner decisions
+## 11. Owner decisions (decided 2026-11-30)
 
-Each decision has its options, the recommendation, and what happens with no answer.
+The owner read the plan and said: "seems good lets roll". The coordinator recorded that as approval
+of the recommended option of each decision.
 
-**DV-1. Do your own spoken words need a yes before they go to a thread?**
-This changes one case of the 2026-11-28 rule "only a spoken yes starts work". A brief that the voice
-wrote keeps its yes in every option.
-- A. Always. The voice reads each instruction back and waits for a yes. The builder builds this now.
-- B. Echo, then go. The voice says your words back in short form and sends after 1.5 s, unless you say
-  no. A full read-back and a yes stay for risky words and for a brief.
-- C. Straight through, with no echo.
-- Recommendation: B. Option A adds a second utterance and some seconds to each instruction, and that
-  is the "project manager" feel. A typed message needs no yes either.
-- With no answer: A.
+| ID | Decision | Decided | What it means for the build |
+|---|---|---|---|
+| DV-1 | Do your own spoken words need a yes before they go to a thread? | B. Echo, then go | Section 3.4. This changes the rule of 2026-11-28 ("only a spoken yes starts work") for one case: the owner's own words to the target he talks to. A brief, a risky word, an approval and a stop keep the yes |
+| DV-2 | What does the voice say when the agent finishes? | A. The agent's own line | Section 3.5: the `Spoken:` line, then the `report_status` summary, then the scrubbed reply |
+| DV-3 | When does Fable become the mind of the voice? | A. A spike now, beside 4.18 | Section 5.2 has the result of the spike. It ships as a choice in Settings > Voice when it passes the mark |
+| DV-4 | How long does the voice wait after you stop? | A. 300 ms and a tick | `silence_duration_ms: 300`; the tick is a local sound in the browser. The eval set and a phone test check it before release |
+| DV-5 | Do CLI threads get Talk in 4.18? | A. Yes, the basic form | Slice 5: send, progress, turn end. No question cards and no stop by voice on a CLI thread yet |
+| DV-6 | The voice code in the browser | A. Load on demand | Section 6: one lazy `voice` chunk in `ON_DEMAND`; first paint gets only the Talk key |
+| DV-7 | How long may one voice session last? | B. 55 minutes | `MAX_SESSION_MS` becomes 55 minutes. The silence limit does not run while the thread of the session works |
+| DV-8 | Does Talk follow the thread on the screen? | A. Yes | The session moves on the same call and says the name. The first echo after a move names the thread |
 
-**DV-2. What does the voice say when the agent finishes?**
-- A. The agent's own short line. Each voice message asks the agent for a `Spoken:` line; the thread
-  view hides it.
-- B. The voice model's own summary of the reply (today's way for Chat).
-- Recommendation: A. You hear the agent, not a second model that retells it.
-- With no answer: B.
+The options that were not chosen:
 
-**DV-3. When does Fable become the mind of the voice?**
-- A. A spike starts now, beside 4.18. It ships as a choice in Settings > Voice when it passes the mark
-  (median first word of 1.2 s or less). It needs one more vendor key for speech-to-text and speech.
-- B. After 4.18 is out.
-- C. Not at all: the voice stays on the OpenAI Realtime model.
-- Recommendation: A. The engine work of 4.18 is the same for each mind, and Fable gave its first text
-  in 0.35 to 0.72 s.
-- With no answer: B.
-
-**DV-4. How long does the voice wait after you stop?**
-- A. 300 ms, and a tick sound when it heard you. Measured first word: 1.42 s (median).
-- B. 500 ms as today, and the tick. Measured: 1.62 s.
-- C. 200 ms. Measured: 1.13 s. It can cut you off in a pause.
-- Recommendation: A, checked on the eval set and on your phone before release.
-- With no answer: B.
-
-**DV-5. Do CLI threads get Talk in 4.18?**
-- A. Yes, the basic form: you speak, the text is typed into the terminal after your yes, and the voice
-  says when the turn ends. No question cards and no stop by voice yet.
-- B. No. All CLI voice comes in 4.19.
-- Recommendation: A. The same adapter serves both, so the cost is small.
-- With no answer: slice 5 is built last and ships in 4.18 only when it is ready.
-
-**DV-6. The voice code in the browser: load on demand, or raise the limits?**
-- A. Load on demand. First paint gets only the Talk key. The first tap on Talk can take a moment more.
-- B. Put it in the first-paint path and raise both limits to the measured size.
-- Recommendation: A. The phone path has 0.8 kB left, and voice is about 44 kB of source.
-- With no answer: A.
-
-**DV-7. How long may one voice session last?**
-- A. 30 minutes, as today.
-- B. 55 minutes. The provider's own limit is 60.
-- Recommendation: B. A coding session with a thread runs longer than a talk with Chat, and silence
-  costs nothing.
-- With no answer: A.
-
-**DV-8. Does Talk follow the thread on the screen?**
-- A. Yes. When you open another thread, Talk moves to it and says its name.
-- B. No. Talk stays with its thread until you say "switch to" or tap Talk in another thread.
-- Recommendation: A. A read-back names the thread, so a message cannot go to the wrong one unseen.
-- With no answer: A.
+- DV-1: A (always a read-back and a yes), C (straight through, no echo).
+- DV-2: B (the voice model's own summary).
+- DV-3: B (after 4.18), C (never).
+- DV-4: B (500 ms), C (200 ms).
+- DV-5: B (all CLI voice in 4.19).
+- DV-6: B (raise the first-paint limits).
+- DV-7: A (30 minutes).
+- DV-8: B (Talk stays with its thread until told).
 
 ## 12. Sources
 
