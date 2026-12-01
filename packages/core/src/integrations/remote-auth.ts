@@ -166,5 +166,8 @@ export function toolHidden(patterns: readonly string[] | undefined, name: string
 
 export function filterHiddenTools<T>(tools: readonly T[], patterns: readonly string[] | undefined): T[] {
   if (!patterns?.length) return [...tools];
-  return tools.filter((t) => !(t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string' && toolHidden(patterns, (t as { name: string }).name)));
+  return tools.filter((t) => {
+    const name = t && typeof t === 'object' ? (t as unknown as { name?: unknown }).name : undefined;
+    return !(typeof name === 'string' && toolHidden(patterns, name));
+  });
 }

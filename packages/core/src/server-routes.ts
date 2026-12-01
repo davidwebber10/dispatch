@@ -64,6 +64,7 @@ import { ThreadConfigStore } from './sessions/thread-config.js';
 import { readClaudeToken, fetchClaudeProfile } from './limits/claude-usage.js';
 import { createStateRouter } from './routes/state.js';
 import { createIntegrationsRouter } from './routes/integrations.js';
+import type { SharedIntegrations } from './integrations/shared-proxy.js';
 import { createPushRouter } from './routes/push.js';
 import { createToolsRouter } from './routes/tools.js';
 import { createUpdateRouter } from './routes/update.js';
@@ -99,6 +100,8 @@ export interface ApiRouteDeps {
   assistAccounts?: Pick<AccountsStore, 'has' | 'defaultId'>;
   secretsService: SecretsService;
   integrationsService: IntegrationsService;
+  /** The daemon's shared copy of remote integrations (integrations/shared-proxy.ts); absent in a bare app. */
+  sharedIntegrations?: SharedIntegrations | null;
   pushService: PushService;
   ledgerService: LedgerService;
   toolsBase: string;
@@ -296,7 +299,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
     }));
   }
   mount('/api/state', createStateRouter(d.db));
-  mount('/api/integrations', createIntegrationsRouter(d.integrationsService));
+  mount('/api/integrations', createIntegrationsRouter(d.integrationsService, d.sharedIntegrations ?? null));
   mount('/api/push', createPushRouter(d.pushService));
   mount('/api/tools', createToolsRouter({ base: d.toolsBase, prober: d.toolsAuth }));
   mount('/api/update', createUpdateRouter(d.broadcaster, d.repoRoot, d.db));

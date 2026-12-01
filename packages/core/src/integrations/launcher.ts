@@ -131,7 +131,7 @@ function missingLine(spec: LaunchSpec, missing: string[], st: DopplerStatus | nu
  * Checked BEFORE spawning: Node's own error for a NUL in env (ERR_INVALID_ARG_VALUE) quotes
  * the value. A header value also cannot hold CR or LF.
  */
-function unsafeValues(spec: LaunchSpec, values: Record<string, string>): string[] {
+export function unsafeValues(spec: LaunchSpec, values: Record<string, string>): string[] {
   const problems: string[] = [];
   const headerRefs = new Set(spec.type === 'remote' ? Object.values(spec.headers ?? {}).flatMap((v) => refsIn(String(v))) : []);
   // mcp-remote puts the client secret into its JSON text as it is, before it parses it.

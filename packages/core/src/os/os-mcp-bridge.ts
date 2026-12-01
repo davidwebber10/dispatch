@@ -14,6 +14,9 @@
 // `tools/list` is empty, a tools call returns a plain error, and the bridge tries again in the
 // background. When the list comes back it sends `notifications/tools/list_changed`.
 //
+// The same bridge serves a shared integration (integrations/shared-proxy.ts): with DISPATCH_MCP_PATH
+// (/api/integrations/mcp/<name>) and DISPATCH_MCP_NAME it posts to that route instead.
+//
 // After `initialize` it also opens the route's event stream (GET, Accept: text/event-stream) and passes
 // each notification on it to the CLI: `list_changed` when the person connected this system mid-thread.
 import * as readline from 'node:readline';
@@ -28,6 +31,8 @@ export interface BridgeOptions {
   api: string;
   /** The OS system this bridge serves (DISPATCH_OS_SYSTEM). */
   system: string;
+  /** A shared integration instead: the daemon route (DISPATCH_MCP_PATH) and the server's name (DISPATCH_MCP_NAME). */
+  integration?: { path: string; name: string };
   write: (line: string) => void;
   fetchImpl?: typeof fetch;
   headers?: (url: string) => Record<string, string> | undefined;
@@ -64,8 +69,13 @@ const localInit = (system: string) => ({
 });
 
 /** The plain text of an error answer from the daemon or OS. */
-function plainError(status: number, body: any): string {
+function plainError(status: number, body: any, integration?: string): string {
   if (body && typeof body.message === 'string' && body.message) return body.message;
+  if (integration) {
+    if (status === 403 || status === 401) return "This thread's Dispatch key is not valid for the integration. Start the thread again.";
+    if (status === 404) return `The ${integration} integration is turned off or removed in Dispatch.`;
+    return `The ${integration} integration failed (HTTP ${status}).`;
+  }
   if (status === 404) return `Company tools are turned off for you in ${PLATFORM_NAME}.`;
   if (status === 401) return `${PLATFORM_NAME} did not accept this box. Ask your administrator.`;
   if (status === 403) return "This thread's Dispatch key is not valid for company tools. Start the thread again.";
@@ -73,8 +83,11 @@ function plainError(status: number, body: any): string {
 }
 
 export function createBridge(opts: BridgeOptions) {
-  const url = `${opts.api.replace(/\/+$/, '')}/api/os/mcp/${encodeURIComponent(opts.system)}`;
-  const LOCAL_INIT = localInit(opts.system);
+  const intg = opts.integration;
+  const url = intg ? `${opts.api.replace(/\/+$/, '')}${intg.path}` : `${opts.api.replace(/\/+$/, '')}/api/os/mcp/${encodeURIComponent(opts.system)}`;
+  const LOCAL_INIT = intg
+    ? { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: true } }, serverInfo: { name: intg.name, version: '1' }, instructions: `The "${intg.name}" integration of Dispatch is not reachable right now.` }
+    : localInit(opts.system);
   const doFetch = opts.fetchImpl ?? fetch;
   const headers = opts.headers ?? ((u: string) => authHeaders(u, {}));
   let protocolVersion: string | null = null;
@@ -184,12 +197,12 @@ export function createBridge(opts: BridgeOptions) {
       return;
     }
     if (msg.method === 'tools/call') {
-      const code = r.status === 404 ? 'not_permitted' : r.status === 502 || r.status >= 500 ? 'os_unreachable' : 'tool_failed';
-      send({ jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: code, message: plainError(r.status, r.body) }) }] } });
+      const code = r.status === 404 ? 'not_permitted' : r.status === 502 || r.status >= 500 ? (intg ? 'unreachable' : 'os_unreachable') : 'tool_failed';
+      send({ jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: code, message: plainError(r.status, r.body, intg?.name) }) }] } });
       if (r.status >= 500) scheduleListRetry();
       return;
     }
-    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: plainError(r.status, r.body) } });
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: plainError(r.status, r.body, intg?.name) } });
   }
 
   return {
@@ -218,8 +231,10 @@ export function createBridge(opts: BridgeOptions) {
 function main(): void {
   const api = process.env.DISPATCH_API || `http://127.0.0.1:${process.env.DISPATCH_PORT || 3456}`;
   const system = process.env.DISPATCH_OS_SYSTEM || '';
-  if (!system) { process.stderr.write('DISPATCH_OS_SYSTEM is not set\n'); process.exit(2); }
-  const bridge = createBridge({ api, system, write: (l) => process.stdout.write(l + '\n'), retryMs: 30_000, stream: true });
+  const mcpPath = process.env.DISPATCH_MCP_PATH || '';
+  const integration = /^\/api\/integrations\/mcp\/[^/]+$/.test(mcpPath) ? { path: mcpPath, name: process.env.DISPATCH_MCP_NAME || 'integration' } : undefined;
+  if (!system && !integration) { process.stderr.write('DISPATCH_OS_SYSTEM (or DISPATCH_MCP_PATH) is not set\n'); process.exit(2); }
+  const bridge = createBridge({ api, system, ...(integration ? { integration } : {}), write: (l) => process.stdout.write(l + '\n'), retryMs: 30_000, stream: true });
   const rl = readline.createInterface({ input: process.stdin });
   // Requests run concurrently (a slow tool must not hold a tools/list); each answer carries its id.
   rl.on('line', (l) => { void bridge.line(l); });

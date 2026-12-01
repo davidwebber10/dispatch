@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+// A stand-in for mcp-remote in the shared-proxy tests: a stdio MCP server that records how it was
+// started (FAKE_RECORD: a JSON line per start with argv, PATH and the env names it was asked about).
+// FAKE_MODE: "normal" (default), "auth" (prints the sign-in marker and never answers), "signin-flow",
+// "exit" (exits at once with code 3), "listchange" (sends tools/list_changed after initialized).
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const mode = process.env.FAKE_MODE || 'normal';
+if (process.env.FAKE_RECORD) {
+  fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({
+    argv: process.argv.slice(2), path: process.env.PATH, secret: process.env.FAKE_SECRET_NAME ? process.env[process.env.FAKE_SECRET_NAME] ?? null : null,
+  }) + '\n');
+}
+if (mode === 'exit') process.exit(3);
+// "signin-flow": only the sign-in run (it has --auth-timeout) asks for the browser, then it answers.
+if (mode === 'auth' || (mode === 'signin-flow' && process.argv.includes('--auth-timeout'))) {
+  process.stderr.write('\nPlease authorize this client by visiting:\nhttps://auth.example.com/authorize?x=1\n\n');
+}
+const send = (m) => process.stdout.write(JSON.stringify(m) + '\n');
+const tools = [
+  { name: 'readThing', description: 'read', inputSchema: { type: 'object' } },
+  { name: 'deleteThing', description: 'delete', inputSchema: { type: 'object' } },
+];
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (mode === 'auth') return;
+  if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '9' }, instructions: 'fake instructions' } });
+  else if (m.method === 'notifications/initialized') { if (mode === 'listchange') setTimeout(() => send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }), 20); }
+  else if (m.method === 'tools/list') send({ jsonrpc: '2.0', id: m.id, result: { tools } });
+  else if (m.method === 'tools/call') send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `called ${m.params?.name} ${JSON.stringify(m.params?.arguments ?? {})}` }] } });
+  else if (m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });
+});
+rl.on('close', () => process.exit(0));
