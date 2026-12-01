@@ -221,6 +221,43 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(children.every((ch: any) => ch.exitCode !== null || ch.signalCode !== null)).toBe(true);
   });
 
+  it('a row turned off during a sign-in leaves no copy running', async () => {
+    mode = 'signin-flow';
+    const row = add('docs', { oauth: true });
+    signIn();
+    proxy.signIn(row);
+    await until(() => spawnSpy.mock.calls.length >= 1);
+    await until(() => proxy.status(svc.list()[0])?.state === 'starting' || spawnSpy.mock.calls.length >= 2, 3000);
+    svc.setEnabled(row.id, false);
+    proxy.sync();
+    await new Promise((r) => setTimeout(r, 1500));
+    const children = spawnSpy.mock.results.map((r) => r.value);
+    expect(children.every((ch: any) => ch.exitCode !== null || ch.signalCode !== null)).toBe(true);
+  });
+
+  it('a sign-in whose row was turned off before it began starts nothing', async () => {
+    const row = add('docs', { oauth: true });
+    proxy.signIn(row);
+    svc.setEnabled(row.id, false);
+    proxy.sync();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(spawnSpy).not.toHaveBeenCalled();
+  });
+
+  it('a stop ends the whole process group, also a child that ignores TERM after its parent left', async () => {
+    mode = 'wrapper';
+    const row = add('docs');
+    await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    await until(() => starts().some((x: any) => x.grandchild));
+    const gc = starts().find((x: any) => x.grandchild).grandchild as number;
+    svc.setEnabled(row.id, false);
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    expect(alive(gc)).toBe(true);
+    proxy.sync();
+    await until(() => !alive(gc), 8000);
+    expect(alive(gc)).toBe(false);
+  }, 15000);
+
   it('two Sign in clicks start one sign-in run', async () => {
     mode = 'signin-flow';
     const row = add('docs', { oauth: true });

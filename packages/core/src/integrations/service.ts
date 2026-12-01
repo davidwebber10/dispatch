@@ -150,8 +150,10 @@ export class IntegrationsService {
   private configDirOf(i: Integration): string {
     const literal = (v: unknown) => (typeof v === 'string' && v.trim() && !refsIn(v).length ? v.trim() : undefined);
     const dir = literal(i.env?.MCP_REMOTE_CONFIG_DIR);
+    if (dir) return mcpRemoteConfigDir({ MCP_REMOTE_CONFIG_DIR: dir });
+    // The daemon's own MCP_REMOTE_CONFIG_DIR (inherited by the child) wins over a row's HOME, as in mcp-remote.
     const home = literal(i.env?.HOME);
-    if (dir || home) return mcpRemoteConfigDir({ ...(dir ? { MCP_REMOTE_CONFIG_DIR: dir } : {}) }, home ?? os.homedir());
+    if (home && !this.opts.mcpRemoteConfigDir && !process.env.MCP_REMOTE_CONFIG_DIR) return mcpRemoteConfigDir({}, home);
     return this.opts.mcpRemoteConfigDir?.() ?? mcpRemoteConfigDir();
   }
 
@@ -161,6 +163,11 @@ export class IntegrationsService {
     if (typeof input.name !== 'string' || !NAME_RE.test(input.name)) return 'name must match ^[a-zA-Z0-9_-]+$ (no spaces)';
     if (input.type === 'remote') {
       if (typeof input.url !== 'string' || !/^https?:\/\//.test(input.url)) return 'remote requires an http(s) url';
+      // The sign-in folder must be known before a start, so it cannot come from a secret reference.
+      for (const k of ['MCP_REMOTE_CONFIG_DIR', 'HOME']) {
+        const v = input.env && typeof input.env === 'object' ? (input.env as Record<string, unknown>)[k] : undefined;
+        if (typeof v === 'string' && refsIn(v).length) return `env ${k} of a remote integration cannot be a \${NAME} reference`;
+      }
       return validateRemoteAuth(input.auth);
     }
     if (input.type === 'stdio') {

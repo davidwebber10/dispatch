@@ -72,9 +72,9 @@ describe('shared integration routes', () => {
     expect(list.body.result.tools).toHaveLength(1);
   });
 
-  it('a report turn\'s key, and a request relayed by a proxy on this machine, are refused', async () => {
+  it('a request relayed by a proxy on this machine is refused; any Chat key may call (its tools file decides)', async () => {
     const report = app.locals.keys.mint({ kind: 'chat', startedBy: 'report' }).key;
-    expect((await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, report)).status).toBe(403);
+    expect((await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, report)).status).toBe(200);
     for (const [h, v] of [['X-Forwarded-For', '203.0.113.9'], ['Forwarded', 'for=203.0.113.9'], ['Tailscale-User-Login', 'a@example.com']]) {
       const r = await request(app).post('/api/integrations/mcp/docs').set('Authorization', `Bearer ${key}`).set(h, v).send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
       expect(r.status).toBe(403);
@@ -114,6 +114,13 @@ describe('shared integration routes', () => {
       }
       expect(text).toContain('notifications/tools/list_changed');
     } finally { ac.abort(); server.close(); }
+  });
+
+  it('a batch above 32 messages is refused; X-Forwarded-Proto alone marks a relayed request', async () => {
+    const many = Array.from({ length: 33 }, (_, n) => ({ jsonrpc: '2.0', id: n, method: 'ping' }));
+    expect((await rpc(many)).status).toBe(400);
+    const r = await request(app).post('/api/integrations/mcp/docs').set('Authorization', `Bearer ${key}`).set('X-Forwarded-Proto', 'https').send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+    expect(r.status).toBe(403);
   });
 
   it('GET without the event-stream Accept header is 405; DELETE is 405', async () => {

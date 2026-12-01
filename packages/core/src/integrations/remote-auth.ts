@@ -148,8 +148,15 @@ export function readSignIn(url: string, headers: Record<string, string>, auth: R
   } catch { return { state: 'needs_sign_in', reason: 'none' }; }
   // mcp-remote's schema needs access_token and token_type, and reads expires_at as a number.
   if (!tokens || typeof tokens !== 'object' || typeof tokens.access_token !== 'string' || typeof tokens.token_type !== 'string') return { state: 'needs_sign_in', reason: 'none' };
+  // As mcp-remote: expires_at is coerced to a number (a value that is not one makes the file unusable),
+  // and an expiry of 0 or none skips the expiry check.
   const rawExp = tokens.expires_at;
-  const expiresAt = typeof rawExp === 'number' ? rawExp : typeof rawExp === 'string' && rawExp.trim() && Number.isFinite(Number(rawExp)) ? Number(rawExp) : undefined;
+  let expiresAt: number | undefined;
+  if (rawExp !== undefined && rawExp !== null) {
+    const n = typeof rawExp === 'number' ? rawExp : typeof rawExp === 'string' && rawExp.trim() ? Number(rawExp) : NaN;
+    if (!Number.isFinite(n)) return { state: 'needs_sign_in', reason: 'none', savedAt };
+    expiresAt = n || undefined;
+  }
   if (auth?.scopes && typeof tokens.requested_scope === 'string' && tokens.requested_scope !== auth.scopes) {
     return { state: 'needs_sign_in', reason: 'scopes_changed', savedAt, expiresAt };
   }

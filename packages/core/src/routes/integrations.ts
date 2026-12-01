@@ -5,7 +5,7 @@ import { allowRule } from '../auth/key-rules.js';
 import { creatorOf } from '../auth/creator.js';
 import { principalOf } from '../auth/request-principal.js';
 import { maskIntegration, type IntegrationsService, type AddIntegrationInput, type IntegrationsExport } from '../integrations/service.js';
-import type { SharedIntegrations } from '../integrations/shared-proxy.js';
+import { MAX_BATCH, type SharedIntegrations } from '../integrations/shared-proxy.js';
 import { isLoopbackAddress } from '../files/reveal.js';
 import type { Rule } from '../auth/route-policy.js';
 
@@ -16,7 +16,7 @@ import type { Rule } from '../auth/route-policy.js';
 export function directLoopback(req: Request): boolean {
   if (!isLoopbackAddress(req.socket?.remoteAddress)) return false;
   const h = req.headers;
-  if (['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host', 'tailscale-user-login', 'tailscale-funnel-request', 'cf-access-jwt-assertion'].some((n) => h[n] !== undefined)) return false;
+  if (['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server', 'via', 'tailscale-user-login', 'tailscale-funnel-request', 'cf-access-jwt-assertion'].some((n) => h[n] !== undefined)) return false;
   const host = String(h.host ?? '').toLowerCase().replace(/:\d+$/, '');
   return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
 }
@@ -98,16 +98,14 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
   // ── The MCP route of a shared integration (shared-proxy.ts) ───────────────────────────────────
   // A thread (or Chat, or Talk's tool runner) on this machine with its own key. The owner and a
   // caller with no key get 403: the route exists for threads.
-  const notReport: Rule = (req, ctx) => (ctx.principal.kind === 'chat' && ctx.principal.startedBy === 'report'
-    ? { ok: false, status: 403, error: 'out_of_scope', message: 'A report turn does not use integrations.' }
-    : onLoopback(req, ctx));
-  const mcpRules = { thread: onLoopback, roleRun: onLoopback, chat: notReport, summarizer: onLoopback };
+  const mcpRules = { thread: onLoopback, roleRun: onLoopback, chat: onLoopback, summarizer: onLoopback };
   const callerOk = (req: Request, res: Response): boolean => {
     try {
       const p = principalOf(req);
-      // A thread or role run, a Chat turn the person started, and Talk's tool runner (a summarizer key).
-      // A report turn's key is not: that turn gets the memory server only.
-      const kindOk = p.kind === 'thread' || (p.kind === 'chat' && p.startedBy !== 'report');
+      // A thread or role run, and any Chat key (a turn, a report turn that may resume a full turn after a
+      // usage limit, Talk's runner). Which servers a process gets is its tools file; this route is not a
+      // boundary inside one OS user, whose processes can read mcp-remote's token files anyway.
+      const kindOk = p.kind === 'thread' || p.kind === 'chat';
       if (kindOk && directLoopback(req)) return true;
     } catch { /* below */ }
     res.status(403).json({ error: 'thread_only', message: 'Only a thread on this machine calls the integration route.' });
@@ -124,6 +122,7 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
     if (!row || !shared) return;
     const body = req.body;
     if (Array.isArray(body)) {
+      if (body.length > MAX_BATCH) return void res.status(400).json({ error: 'batch_too_large', message: `At most ${MAX_BATCH} messages in one batch.` });
       const out = (await Promise.all(body.map((m) => shared.handle(row, m)))).filter((x) => x !== null);
       return void (out.length ? res.json(out) : res.status(202).end());
     }

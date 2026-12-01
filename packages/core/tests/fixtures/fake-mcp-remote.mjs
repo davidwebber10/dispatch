@@ -14,6 +14,13 @@ if (process.env.FAKE_RECORD) {
   }) + '\n');
 }
 if (mode === 'exit') process.exit(3);
+// "wrapper": like npx, a child in the same process group that ignores TERM; this process exits on TERM at once.
+if (mode === 'wrapper') {
+  const { spawn } = await import('node:child_process');
+  const kid = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: 'ignore' });
+  if (process.env.FAKE_RECORD) fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ grandchild: kid.pid }) + '\n');
+  process.on('SIGTERM', () => process.exit(0));
+}
 // "init-error": initialize answers an error that echoes a header; "exit-on-list": exits at the first tools/list.
 // "signin-flow": only the sign-in run (it has --auth-timeout) asks for the browser, then it answers.
 if (mode === 'auth' || (mode === 'signin-flow' && process.argv.includes('--auth-timeout'))) {

@@ -83,6 +83,9 @@ export interface SharedProxyDeps {
 
 /** The protocol version the daemon's own session asks for, and the versions it answers a thread with. */
 const PROTOCOL = '2025-06-18';
+/** The most requests that may wait on one shared session, and the most messages in one batch. */
+const MAX_PENDING = 256;
+export const MAX_BATCH = 32;
 const KNOWN_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 
 /** The marker mcp-remote 0.14.3 prints before it opens a browser for a sign-in. */
@@ -126,14 +129,14 @@ class Connection {
   stopping = false;
   /** Moves on at every start and stop; a start whose generation is gone stops where it is. */
   gen = 0;
-  /** The last stopped child's exit, awaited before the next child starts (its callback port). */
-  exitWait: Promise<void> | null = null;
 
   constructor(readonly id: string, readonly name: string) {}
 
   send(m: Json): void { try { this.child?.stdin?.write(JSON.stringify(m) + '\n'); } catch { /* the exit handler ends the pending */ } }
 
   request(method: string, params: unknown, timeoutMs: number): Promise<Json> {
+    // One shared session serves every thread: a bound on what may wait at once.
+    if (this.pending.size >= MAX_PENDING) return Promise.resolve({ error: { code: -32000, message: `Too many requests to the ${this.name} server at once. Try again shortly.` } });
     return new Promise((resolve) => {
       const id = this.nextId++;
       const timer = setTimeout(() => {
@@ -164,6 +167,8 @@ class Connection {
 
 export class SharedIntegrations {
   private conns = new Map<string, Connection>();
+  /** Per row: the exit of the last stopped child's process group. A new copy of the row waits for it (the callback port). */
+  private exiting = new Map<string, Promise<void>>();
   private listeners = new Set<(name: string) => void>();
   private readonly startTimeoutMs: number;
   private readonly signInTimeoutMs: number;
@@ -247,7 +252,7 @@ export class SharedIntegrations {
     const rows = new Map(this.deps.list().map((r) => [r.id, r]));
     for (const c of [...this.conns.values()]) {
       const r = rows.get(c.id);
-      if (!r || !r.enabled || r.type !== 'remote' || r.name !== c.name || c.print !== (r ? fingerprint(r) : '')) {
+      if (!r || !r.enabled || r.type !== 'remote' || r.name !== c.name || (c.print !== '' && c.print !== fingerprint(r))) {
         const name = c.name;
         void this.stopConn(c);
         this.conns.delete(c.id);
@@ -273,11 +278,18 @@ export class SharedIntegrations {
     // request waits for that copy instead of starting one of its own.
     if (!opts.keepReady) c.ready = null;
     c.failAll(`The ${c.name} connection stopped.`);
-    if (!child) return c.exitWait ?? Promise.resolve();
-    const wait = endChild(child);
-    const tracked: Promise<void> = wait.then(() => { if (c.exitWait === tracked) c.exitWait = null; });
-    c.exitWait = tracked;
+    if (!child) return this.exiting.get(c.id) ?? Promise.resolve();
+    const before = this.exiting.get(c.id) ?? Promise.resolve();
+    const tracked: Promise<void> = Promise.all([before, endChild(child)]).then(() => { if (this.exiting.get(c.id) === tracked) this.exiting.delete(c.id); });
+    this.exiting.set(c.id, tracked);
     return tracked;
+  }
+
+  /** The connection is still the one for its row, and the row is still on: the current row, else null. */
+  private ownRow(c: Connection): Integration | null {
+    if (this.conns.get(c.id) !== c) return null;
+    const r = this.deps.list().find((x) => x.id === c.id);
+    return r && r.enabled && r.type === 'remote' && r.url && r.name === c.name ? r : null;
   }
 
   /** Run `start` as the connection's one start in flight. */
@@ -321,18 +333,22 @@ export class SharedIntegrations {
     const c = this.conn(i);
     if (c.state === 'signing_in') return this.status(i);
     const stopped = this.stopConn(c);
+    const gen = c.gen; // any later stop (row off, removed, changed) moves it on
     c.refusedAt = 0;
     this.set(c, 'signing_in', 'Starting the sign-in…');
     this.run(c, async () => {
       await stopped;
-      const gen = c.gen;
-      await this.start(c, i, 'sign_in');
+      const row = this.ownRow(c);
+      if (c.gen !== gen || !row) return;
+      await this.start(c, row, 'sign_in');
       if (c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in') return;
       // Signed in: the run that may open a browser ends; the normal copy starts with the new sign-in.
       // `starting` and the kept `ready` make a thread's request in this gap wait for that copy.
       this.set(c, 'starting', undefined);
       await this.stopConn(c, { keepReady: true });
-      await this.start(c, i, 'normal');
+      const now = this.ownRow(c);
+      if (c.gen !== gen + 2 || !now) return;
+      await this.start(c, now, 'normal');
     });
     return this.status(i);
   }
@@ -347,8 +363,9 @@ export class SharedIntegrations {
     // This start's generation: a stop (row changed, turned off, removed, Sign in) moves it on, and
     // every step below checks it after each wait, so a stale start never spawns or publishes.
     const gen = ++c.gen;
-    const live = () => c.gen === gen;
+    const live = () => c.gen === gen && this.conns.get(c.id) === c;
     c.mode = mode;
+    c.print = fingerprint(i); // from now on a change of the row stops this start
     c.stopping = false;
     c.warning = undefined;
     if (mode === 'normal' && i.auth?.oauth) {
@@ -356,7 +373,8 @@ export class SharedIntegrations {
       if (facts.state !== 'signed_in') { this.set(c, 'needs_sign_in', signInNeededMessage(i.name, facts.reason)); return; }
     }
     this.set(c, mode === 'sign_in' ? 'signing_in' : 'starting', mode === 'sign_in' ? 'Starting the sign-in…' : undefined);
-    if (c.exitWait) await c.exitWait; // the previous copy (and its callback port) is gone first
+    const exiting = this.exiting.get(c.id);
+    if (exiting) await exiting; // the previous copy's process group (and its callback port) is gone first
     if (!live()) return;
 
     const tpl: LaunchSpec = { name: i.name, type: 'remote', url: i.url, headers: i.headers, env: i.env, ...(i.auth ? { auth: i.auth } : {}) };
@@ -427,9 +445,11 @@ export class SharedIntegrations {
     }
     const exited = new Promise<void>((resolve) => {
       child.once('error', (e) => {
-        if (c.child === child) { c.child = null; this.failStart(c, `Could not start mcp-remote (${(e as NodeJS.ErrnoException)?.code ?? 'failed'}).`); }
+        if (c.child === child) { c.child = null; c.failAll(`The ${i.name} connection could not start.`); this.failStart(c, `Could not start mcp-remote (${(e as NodeJS.ErrnoException)?.code ?? 'failed'}).`); }
+        log?.close();
         resolve();
       });
+      child.once('close', () => log?.close());
       child.once('exit', (code, signal) => {
         log?.write(`--- ${new Date().toISOString()} exited ${signal ? `on ${signal}` : `with code ${code}`} ---\n`);
         log?.close();
@@ -457,8 +477,9 @@ export class SharedIntegrations {
       return; // stopped, or it exited (the exit handler set the state)
     }
     if (!init.result) {
-      // The server's own words go to the 0600 log only: an upstream error can echo a header.
-      log?.write(`--- initialize failed: ${redact(String(init.error?.message ?? 'no answer')).slice(0, 2000)} ---\n`);
+      // Not the server's words, not even in the log: an upstream error can echo a literal header.
+      const code = typeof init.error?.code === 'number' ? init.error.code : 'none';
+      log?.write(`--- initialize failed: ${init.error?.message === 'exited' ? 'the process exited' : `JSON-RPC error code ${code}`} ---\n`);
       void this.stopConn(c);
       return this.failStart(c, mode === 'sign_in'
         ? 'The sign-in did not finish in time. Click Sign in to try again.'
@@ -597,14 +618,22 @@ function endChild(child: ChildProcess): Promise<void> {
   const signal = (sig: NodeJS.Signals) => {
     try { if (child.pid) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch { /* gone */ } }
   };
-  if (child.exitCode !== null || child.signalCode !== null) { signal('SIGTERM'); return Promise.resolve(); }
+  // The group, not only its leader: npx can exit before mcp-remote under it lets go of the callback port.
+  const groupAlive = (): boolean => {
+    if (!child.pid || process.platform === 'win32') return child.exitCode === null && child.signalCode === null;
+    try { process.kill(-child.pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+  };
   signal('SIGTERM');
   return new Promise<void>((resolve) => {
-    const kill = setTimeout(() => signal('SIGKILL'), 3_000);
-    kill.unref?.();
-    const give = setTimeout(resolve, 5_000);
-    give.unref?.();
-    child.once('exit', () => { clearTimeout(kill); clearTimeout(give); resolve(); });
+    const startedAt = Date.now();
+    let killed = false;
+    const tick = setInterval(() => {
+      if (!groupAlive()) { clearInterval(tick); resolve(); return; }
+      const waited = Date.now() - startedAt;
+      if (!killed && waited >= 3_000) { killed = true; signal('SIGKILL'); }
+      if (waited >= 6_000) { clearInterval(tick); resolve(); }
+    }, 100);
+    tick.unref?.();
   });
 }
 

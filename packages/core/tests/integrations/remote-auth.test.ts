@@ -118,6 +118,12 @@ describe('the token file rule (pinned to mcp-remote 0.14.3)', () => {
       write({ access_token: 'a', token_type: 'Bearer', expires_at: String(now - 1) });
       expect(readSignIn(url, {}, null, dir, now)).toMatchObject({ state: 'needs_sign_in', reason: 'expired' });
     });
+    it('an expires_at that is not a number makes the file unusable; 0 means no expiry (as mcp-remote)', () => {
+      write({ access_token: 'a', token_type: 'Bearer', expires_at: 'soon' });
+      expect(readSignIn(url, {}, null, dir).state).toBe('needs_sign_in');
+      write({ access_token: 'a', token_type: 'Bearer', expires_at: 0 });
+      expect(readSignIn(url, {}, null, dir).state).toBe('signed_in');
+    });
     it('an unreadable file counts as no sign-in', () => {
       fs.writeFileSync(file(), '{not json');
       expect(readSignIn(url, {}, null, dir).state).toBe('needs_sign_in');

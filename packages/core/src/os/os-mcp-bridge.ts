@@ -20,6 +20,7 @@
 // After `initialize` it also opens the route's event stream (GET, Accept: text/event-stream) and passes
 // each notification on it to the CLI: `list_changed` when the person connected this system mid-thread.
 import * as readline from 'node:readline';
+import http from 'node:http';
 import { PLATFORM_NAME } from './platform-name.js';
 import { authHeaders } from '../overseer/agency-shared.js';
 import { serverNameFor } from './os-servers.js';
@@ -67,6 +68,24 @@ const localInit = (system: string) => ({
   serverInfo: { name: serverNameFor(system), version: '1' },
   instructions: `Company tools from ${PLATFORM_NAME}.`,
 });
+
+/**
+ * A POST with node:http, which has no response deadline of its own: Node's fetch gives up after five
+ * minutes without headers, and a shared integration's tool call may take up to thirty (shared-proxy.ts).
+ */
+export function httpPost(url: string, headers: Record<string, string>, body: string): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = http.request({ hostname: u.hostname, port: u.port, path: `${u.pathname}${u.search}`, method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
 
 /** The plain text of an error answer from the daemon or OS. */
 function plainError(status: number, body: any, integration?: string): string {
@@ -136,15 +155,18 @@ export function createBridge(opts: BridgeOptions) {
   }
 
   async function post(msg: Json): Promise<{ status: number; body: any }> {
+    if (intg && !opts.fetchImpl) return parsed(await httpPost(url, { 'content-type': 'application/json', ...(protocolVersion ? { 'mcp-protocol-version': protocolVersion } : {}), ...(headers(url) ?? {}) }, JSON.stringify(msg)));
     const res = await doFetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(protocolVersion ? { 'mcp-protocol-version': protocolVersion } : {}), ...(headers(url) ?? {}) },
       body: JSON.stringify(msg),
     });
-    const text = await res.text();
+    return parsed({ status: res.status, text: await res.text() });
+  }
+  function parsed(r: { status: number; text: string }): { status: number; body: any } {
     let body: any = null;
-    try { body = text ? JSON.parse(text) : null; } catch { body = { message: text.slice(0, 300) }; }
-    return { status: res.status, body };
+    try { body = r.text ? JSON.parse(r.text) : null; } catch { body = { message: r.text.slice(0, 300) }; }
+    return { status: r.status, body };
   }
 
   const send = (m: unknown) => opts.write(JSON.stringify(m));

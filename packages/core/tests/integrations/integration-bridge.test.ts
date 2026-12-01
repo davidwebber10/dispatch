@@ -15,6 +15,24 @@ describe('the stdio bridge for a shared integration', () => {
     expect(JSON.parse(out[0])).toEqual({ jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'read' }] } });
   });
 
+  it('without a fetch seam it posts with node:http (no five-minute deadline) to the integration route', async () => {
+    const http = await import('node:http');
+    const seen: string[] = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => { seen.push(`${req.method} ${req.url} ${req.headers.authorization}`); const m = JSON.parse(body); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { tools: [] } })); });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as any).port;
+    const out: string[] = [];
+    const b = createBridge({ api: `http://127.0.0.1:${port}`, system: '', integration: { path: '/api/integrations/mcp/docs', name: 'docs' }, write: (l) => out.push(l), headers: () => ({ authorization: 'Bearer k' }) });
+    await b.line(JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' }));
+    server.close();
+    expect(seen).toEqual(['POST /api/integrations/mcp/docs Bearer k']);
+    expect(JSON.parse(out[0])).toEqual({ jsonrpc: '2.0', id: 5, result: { tools: [] } });
+  });
+
   it('daemon away: a local initialize named for the integration, and a plain error that names it', async () => {
     const out: string[] = [];
     const fetchImpl = vi.fn(async () => ({ status: 404, text: async () => '' }));

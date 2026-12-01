@@ -121,6 +121,11 @@ describe('IntegrationsService: remote sign-in settings', () => {
     expect(decodeLaunchSpec(spec.args[4])).toMatchObject({ auth: { oauth: true }, noBrowserDir: '/nb' });
   });
 
+  it('a remote row cannot name its sign-in folder with a secret reference', () => {
+    expect(() => s.add({ type: 'remote', name: 'r', url: URL1, env: { HOME: '${SOME_HOME}' } })).toThrow(/HOME/);
+    expect(() => s.add({ type: 'remote', name: 'r', url: URL1, env: { MCP_REMOTE_CONFIG_DIR: '${D}' } })).toThrow(/MCP_REMOTE_CONFIG_DIR/);
+  });
+
   it('export and import carry the settings', () => {
     s.add({ type: 'remote', name: 'docs', url: URL1, auth: { oauth: true, hiddenTools: ['x'] } });
     const doc = s.export();

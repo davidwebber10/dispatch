@@ -252,7 +252,7 @@ test('a status refresh keeps an unsaved edit of the sign-in settings', async () 
 });
 
 test('a remote row whose start failed offers Sign in even without the OAuth switch', async () => {
-  vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: [{ ...INTEGRATIONS[0], status: { state: 'error', message: 'The sign-in did not finish in time. Click Sign in to try again.' } }] });
+  vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: [{ ...INTEGRATIONS[0], status: { state: 'error', message: 'The sign-in did not finish in time. Click Sign in to try again.', signedInAt: '2026-01-01T00:00:00Z' } }] });
   render(<IntegrationsSection />);
   await waitFor(() => expect(screen.getByText('linear')).toBeInTheDocument());
   fireEvent.click(screen.getByRole('button', { name: /^linear/ }));

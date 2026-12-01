@@ -79,13 +79,15 @@ export function IntegrationsSection() {
     setLoaded(true);
   }, []);
   useEffect(() => { void reload(); }, [reload]);
-  // While a row starts or signs in, the list follows it (the row's own page polls faster).
+  // The list follows each row's status while it is open: faster while a row starts or signs in
+  // (a thread can start a row at any time, and a sign-in can end while the list is open).
   const moving = list.some((i) => i.enabled && (i.status?.state === 'starting' || i.status?.state === 'signing_in'));
+  const hasRemote = list.some((i) => i.type === 'remote' && i.enabled);
   useEffect(() => {
-    if (!moving || page.openId) return;
-    const t = setInterval(() => { void reload(); }, 5000);
+    if (page.openId || !hasRemote) return;
+    const t = setInterval(() => { void reload(); }, moving ? 5000 : 15000);
     return () => clearInterval(t);
-  }, [moving, page.openId, reload]);
+  }, [moving, hasRemote, page.openId, reload]);
   // Status only: the store's loadStatus() would also pull every secret value into the page.
   useEffect(() => { api.getSecretsStatus().then((status) => useSecrets.setState({ status })).catch(() => {}); }, []);
   const dopplerOn = !!doppler?.connected && doppler.enabled;

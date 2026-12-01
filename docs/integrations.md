@@ -95,10 +95,13 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
 - **No extra process per thread where the harness allows it.** Claude Code, the Codex CLI, Codex
   Pretty and OpenCode get a loopback HTTP entry with the thread key as a reference. Grok, the Codex
   CLI view and Chat run `dist/os/os-mcp-bridge.js` (about 50 MB) with `DISPATCH_MCP_PATH`.
-- **Who may call the route:** a thread key, a role run, a Chat turn the person started, and Talk's
-  tool runner, made directly on this machine (a loopback peer, a loopback Host, and no header that a
-  proxy such as `tailscale serve` adds). A Chat report turn, the owner's browser and a caller with no
-  key get 403. A turned-off or removed row is 404.
+- **Who may call the route:** a thread key, a role run, and a Chat key (a Chat turn, a report turn
+  that can resume a full turn after a usage limit, Talk's tool runner), made directly on this machine
+  (a loopback peer, a loopback Host, and no header that a proxy such as `tailscale serve` adds). The
+  owner's browser and a caller with no key get 403. A turned-off or removed row is 404. Which servers
+  a process gets is its own tools file; the route is not a boundary between processes of one OS user,
+  which can read `mcp-remote`'s token files anyway (the guards here target mistakes, not an attacker).
+- **Bounds:** at most 32 messages in one batch, and at most 256 requests waiting on one row at once.
 - **A thread with no key of its own** (a CLI coordinator) keeps its own per-thread copy, as before.
 - **The daemon answers each thread's `initialize`** from the shared session's answer, maps the
   JSON-RPC ids, and passes `notifications/tools/list_changed` on through the route's event stream
@@ -110,7 +113,8 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
 - **Its stderr** goes to `~/.dispatch/logs/integrations/<name>-shared.<child pid>.log`, one file per
   start (0600, redacted, rotated and pruned like the per-thread logs: the 5 newest finished runs stay).
 - **Limits of one request:** a tool call may take up to 30 minutes; other requests 3 minutes. The
-  route takes the large JSON body cap, as a per-thread server had no cap.
+  route takes the large JSON body cap, as a per-thread server had no cap. The stdio bridge posts with
+  `node:http`, which has no deadline of its own (Node's `fetch` gives up after five minutes).
 - **The way back:** set `DISPATCH_SHARED_INTEGRATIONS=0` in the daemon's environment and restart it.
   Every thread then runs its own copy again, as before this change.
 - **Not passed on:** a thread's `notifications/cancelled` (the request runs to its end), server
@@ -163,8 +167,9 @@ later on its page:
   sign-in folder; where shared sign-ins live on such a box is not designed yet.
 - Per-thread copies (a thread with no key, or `DISPATCH_SHARED_INTEGRATIONS=0`) get the same flags.
   An OAuth row with no usable sign-in is left out of them, and an OAuth row that is in them runs
-  through the launcher with the no-browser folder first on its `PATH`, so they cannot open browser
-  tabs either. A row's own literal `MCP_REMOTE_CONFIG_DIR` or `HOME` decides where its sign-in is read.
+  through the launcher with the no-browser folder first on its `PATH`, so on macOS they cannot open
+  browser tabs either. On Linux and WSL such a copy can still open one when its sign-in is refused
+  (the bundled opener ignores `PATH`); the shared copy is the fix there. A row's own literal `MCP_REMOTE_CONFIG_DIR` or `HOME` decides where its sign-in is read.
 
 ## Company tools on a hosted box (one server per system)
 
