@@ -57,6 +57,7 @@ const REQUIRED_FIELDS: Record<KnownServerEventType, Record<string, FieldKind>> =
   'plugin:updates': { updates: 'array' },
   'voice:state': { id: 'string', state: 'string' },
   'voice:send': { sessionId: 'string', item: 'object' },
+  'voice:target': { id: 'string' },
 };
 
 function isKind(v: unknown, kind: FieldKind): boolean {
