@@ -113,6 +113,64 @@ Median first sound: 1.5 s (0.95 to 1.92 s). The window after the echo is 0.5 to 
 the plan's 1.5 s: the daemon learns that the voice stopped from the provider's events or from the
 length of the audio.
 
+## Voice providers and voices (4.18.0)
+
+Owner: "lets add all those as providers please. and then you can pick which provider you want to
+use" and "and voice selection as well in settings". The providers are more `VoiceProvider`s of the
+one engine. The session, the policy table, echo then go, the spoken yes and the lookups do not change.
+
+| Provider | Kind | Audio path | Mind | Keys (secret NAMES in Settings > Voice) |
+|---|---|---|---|---|
+| OpenAI Realtime (default) | webrtc | browser to OpenAI | `gpt-realtime-2.1` | OpenAI |
+| GPT-Live | webrtc | browser to OpenAI | GPT-Live and its backend | OpenAI |
+| Cartesia Sonic | pipeline | browser to daemon socket | Haiku 5.5 | Cartesia, plus OpenAI or Deepgram for speech-to-text |
+| ElevenLabs Flash | pipeline | browser to daemon socket | Haiku 5.5 | ElevenLabs, plus OpenAI or Deepgram |
+| Deepgram Aura | pipeline | browser to daemon socket | Haiku 5.5 | Deepgram, plus OpenAI or Deepgram |
+
+A pipeline call (`voice/pipeline/`):
+
+- **Speech-to-text** (`stt.ts`): OpenAI Realtime transcription (`gpt-4o-transcribe`) or Deepgram
+  `nova-3` streaming. Both end a turn after 300 ms of silence.
+- **The mind** (`mind.ts`): a warm `claude` process on the default Claude account, model
+  `claude-haiku-5-5`, stream-json. The voice tools are an in-process ("sdk") MCP server: each
+  tools/list and tools/call comes to the daemon on the control channel, so the mind calls the
+  session's own tools through the one policy table. No built-in tool, no user settings, and only
+  `mcp__voice__*` may run.
+- **Speech** (`speech.ts`): Cartesia `sonic-2`, ElevenLabs `eleven_flash_v2_5`, Deepgram Aura-2, each
+  streamed as PCM16 24 kHz, one sentence at a time (`splitter.ts`; the first chunk may end at a comma).
+- **The control** (`control.ts`): one `VoiceControl`. Owner speech stops the voice (barge-in): the
+  speech is aborted, the browser drops its queue (`{type:'clear'}`), the mind stops its turn. The
+  end of the voice's speech is the browser's `{type:'played'}` note, or the length of the audio.
+- **The socket**: `/api/voice/session/<id>/audio`. Up: the microphone as PCM16 24 kHz. Down: the
+  voice as PCM16 24 kHz, and `clear`.
+
+Keys: each key is the NAME of a secret, read at the start of a call. A key goes in a request header
+of the vendor only: never into a URL, an answer, an event or a log line. A pipeline provider whose
+speech key or speech-to-text key has no value shows "Needs key" and cannot be picked (409 `no_key`).
+
+Voices: `GET /api/voice/voices?provider=` (Cartesia and ElevenLabs from their APIs, kept an hour;
+Deepgram Aura-2 and the OpenAI voices from curated lists), `POST /api/voice/preview` (a short WAV,
+made with the provider's key; OpenAI voices with `gpt-4o-mini-tts`).
+
+Cost (estimates, `analytics/pricing.ts voicePipelineCostUsd`): speech-to-text by the minute (OpenAI
+$0.006, Deepgram $0.0077) and speech by 1,000 characters (Cartesia $0.03, ElevenLabs $0.05, Deepgram
+$0.03). The Haiku mind runs on the owner's Claude plan.
+
+### Measurements of the pipeline parts (2026-11-30)
+
+No Cartesia, ElevenLabs or Deepgram key is in Doppler, so no pipeline provider ran end to end. The
+parts with keys were measured with the built modules (speech clips made with `say`, streamed in real time):
+
+| Clip | OpenAI speech-to-text: final words after the end of the audio | Haiku 5.5 (warm): first text | First sentence |
+|---|---|---|---|
+| "What are you doing right now?" | 0.90 s | 0.30 s | 0.39 s |
+| "Add a line at the end of the readme..." | 1.06 s | 0.39 s | 0.56 s |
+| "Ask me with a question card..." | 0.83 s | 0.44 s | 0.50 s |
+
+So with OpenAI speech-to-text the first sentence is ready 1.3 to 1.5 s after the owner stops, before
+the speech vendor starts. The vendors state 0.1 to 0.3 s to the first audio. Deepgram's own
+speech-to-text should end the turn sooner; that is not measured.
+
 ## The hybrid voice (4.17.0)
 
 Owner goal: "I want to TALK to Chat, not talk to its project manager." The voice now looks things up
