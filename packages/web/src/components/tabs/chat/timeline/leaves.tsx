@@ -1,5 +1,6 @@
 import { memo, useEffect, useState, type ReactNode } from 'react';
-import { Sparkle, Brain, CaretRight, CheckCircle, WarningCircle, ArrowBendDownRight, ArrowClockwise } from '@phosphor-icons/react';
+import { Sparkle, Brain, CaretRight, CheckCircle, WarningCircle, ArrowBendDownRight, ArrowClockwise, Microphone } from '@phosphor-icons/react';
+import { voiceLineText } from '../../../voice/voiceText';
 import type { ConvItem } from '../../../../api/types';
 import { friendlyModelName } from '../../../../lib/modelName';
 import { ClaudeLogin } from '../../../endless/ClaudeLogin';
@@ -225,7 +226,8 @@ export function EmptyState({ model }: { model?: string }) {
 // `relayName` overrides the Dispatch name: a thread Chat started reads "via Chat".
 // `sendState` (W2-I): the bubble was added at Send, before the daemon's echo. 'sending' dims it;
 // 'failed' adds a "Not sent" line and, when the surface can send again, a Retry button.
-export const UserBubble = memo(function UserBubble({ text, source, grouped = false, relayName, renderText, sendState, onRetry }: { text: string; source?: 'user' | 'coordinator'; grouped?: boolean; relayName?: string; renderText?: (text: string) => ReactNode; sendState?: 'sending' | 'failed'; onRetry?: () => void }) {
+// `voice` (4.18): the owner said it by voice. A small Voice mark under the bubble says so.
+export const UserBubble = memo(function UserBubble({ text, source, grouped = false, relayName, renderText, sendState, onRetry, voice = false }: { text: string; source?: 'user' | 'coordinator'; grouped?: boolean; relayName?: string; renderText?: (text: string) => ReactNode; sendState?: 'sending' | 'failed'; onRetry?: () => void; voice?: boolean }) {
   const dispatchName = useDispatchName();
   const viaCoordinator = source === 'coordinator';
   const ask = askLook();
@@ -272,6 +274,11 @@ export const UserBubble = memo(function UserBubble({ text, source, grouped = fal
       >
         {renderText ? renderText(text) : text}
       </div>
+      {voice && (
+        <span data-testid="thread-voice-mark" title="Sent by voice" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, font: `500 ${fontVar(11)} var(--font-sans)`, color: 'var(--color-text-tertiary)' }}>
+          <Microphone size={12} weight="bold" />Voice
+        </span>
+      )}
       {sendState === 'failed' && (
         <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 8, font: `500 ${fontVar(12)} var(--font-sans)`, color: 'var(--color-status-red)' }}>
           <WarningCircle size={14} weight="fill" />
@@ -288,6 +295,16 @@ export const UserBubble = memo(function UserBubble({ text, source, grouped = fal
           )}
         </div>
       )}
+    </div>
+  );
+});
+
+/** One line of a voice talk with the thread (4.18): small and muted, not a bubble. */
+export const VoiceLine = memo(function VoiceLine({ who, text, failed }: { who: 'owner' | 'voice' | 'tool'; text: string; failed?: boolean }) {
+  return (
+    <div data-testid="voice-line" style={{ display: 'flex', alignItems: 'flex-start', gap: 7, padding: '2px 6px', minWidth: 0, fontSize: fontVar(12), lineHeight: 1.45, color: failed ? 'var(--color-status-red)' : 'var(--color-text-tertiary)' }}>
+      <Microphone size={13} weight="bold" style={{ flexShrink: 0, marginTop: 2 }} aria-hidden />
+      <span style={{ minWidth: 0, wordBreak: 'break-word' }}>{voiceLineText(who, text)}</span>
     </div>
   );
 });

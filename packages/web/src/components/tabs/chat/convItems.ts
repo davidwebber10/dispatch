@@ -123,6 +123,11 @@ export function daemonSystemItems(e: any): ConvItem[] | null {
     const b = e.block ?? {};
     return [{ kind: 'notice', text: `Blocked by the safety check: ${typeof b.title === 'string' ? b.title.replace(/^Wants to /, '') : 'an action'}${typeof b.detail === 'string' && b.detail ? ` (${b.detail.slice(0, 120)})` : ''}` }];
   }
+  // One line of a voice talk with this thread (4.18). A row that does not fit the shape shows nothing.
+  if (e.subtype === 'voice') {
+    const ok = (e.who === 'owner' || e.who === 'voice' || e.who === 'tool') && typeof e.text === 'string' && e.text.trim();
+    return ok ? [{ kind: 'system', systemKind: 'voice', voiceWho: e.who, text: e.text, ...(e.ok === false ? { isError: true } : {}) }] : [];
+  }
   if (e.subtype === 'permission_blocked_resolved') {
     return [{ kind: 'notice', text: e.decision === 'allow' ? 'You allowed the blocked action.' : 'You kept the action blocked.' }];
   }

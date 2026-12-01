@@ -10,7 +10,8 @@ import { ChatImage } from '../../../ChatImage';
 import { ToolResult } from '../../ToolCall';
 import { uiKeyOf } from '../../../../hooks/useToolUIState';
 import { rowKey } from './stableId';
-import { AssistantTurn, MachineryBlock, ToolGroup, UserBubble, AssistantText, Thinking, ResultFooter, TaskNotice, type ToolPair } from './leaves';
+import { AssistantTurn, MachineryBlock, ToolGroup, UserBubble, AssistantText, Thinking, ResultFooter, TaskNotice, VoiceLine, type ToolPair } from './leaves';
+import { stripSpokenLine, stripVoiceSuffix } from '../../../voice/voiceText';
 import { ActivityFold, foldsActivity } from './activityFold';
 import { inboxCardOn, isInboxSend } from './toolLook';
 import { InboxSentCard } from './InboxSentCard';
@@ -167,9 +168,11 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
       if (rows.length > 0 && !lastRowWasUser) {
         rows.push(<div key={`sep-${id}`} aria-hidden style={{ height: 1, background: 'var(--color-hover)', flexShrink: 0 }} />);
       }
+      // A message the owner said by voice (4.18): the daemon's voice paragraph is hidden, a Voice mark says it.
+      const said = stripVoiceSuffix(it.text ?? '');
       rows.push(
         <MessageScroller.Item key={id} messageId={id} style={{ display: 'flex', flexDirection: 'column' }}>
-          {frame([it], <UserBubble text={it.text ?? ''} source={it.source} grouped={lastRowWasUser} relayName={relayName} renderText={ext?.plainText} sendState={it.sendState} onRetry={it.sendState === 'failed' && it.localId && ext?.retrySend ? () => ext.retrySend!(it.localId!) : undefined} />)}
+          {frame([it], <UserBubble text={said.text} voice={said.voice} source={it.source} grouped={lastRowWasUser} relayName={relayName} renderText={ext?.plainText} sendState={it.sendState} onRetry={it.sendState === 'failed' && it.localId && ext?.retrySend ? () => ext.retrySend!(it.localId!) : undefined} />)}
         </MessageScroller.Item>,
       );
       lastRowWasUser = true;
@@ -270,7 +273,8 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
 
     let node: React.ReactNode = null;
     if (custom !== undefined) node = custom;
-    else if (it.kind === 'assistant') node = ext?.prose ? ext.prose(it.text ?? '', it) : <AssistantText text={it.text ?? ''} />;
+    // The agent's "Spoken:" line (4.18) is for the voice: the view hides it.
+    else if (it.kind === 'assistant') { const t = stripSpokenLine(it.text ?? ''); node = ext?.prose ? ext.prose(t, it) : <AssistantText text={t} />; }
     else if (it.kind === 'image') node = <ChatImage src={it.imageUrl ?? ''} alt={it.imageAlt} note={it.imageNote} />;
     else if (it.kind === 'thinking') node = <Thinking id={uiKeyOf(it)} text={it.text ?? ''} />;
     else if (it.kind === 'tool') {
@@ -332,6 +336,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     // one continuous turn into two.
     else if (it.kind === 'notice') node = <TaskNotice text={it.text ?? ''} />;
     else if (it.kind === 'system' && it.systemKind === 'model' && it.text) node = <ModelNotice model={it.text} />;
+    else if (it.kind === 'system' && it.systemKind === 'voice' && it.voiceWho && it.text) node = <VoiceLine who={it.voiceWho} text={it.text} failed={it.isError} />;
     if (node == null) continue;
 
     // A non-machinery node closes any open machinery strip first, so the bordered block
