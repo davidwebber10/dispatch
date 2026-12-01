@@ -1,16 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, apiRequest } from '../../api/client';
 import { apiPath } from '../../lib/basePath';
 import { events } from '../../plugins/sdk';
-import type { VoiceSessionAnswer, VoiceState, VoiceStatus } from '../../api/voice';
+import { useUI } from '../../stores/ui';
+import { useNavigation } from '../../stores/navigation';
+import type { VoiceRetargetAnswer, VoiceSessionAnswer, VoiceState, VoiceStatus, VoiceTargetInfo, VoiceTargetRef } from '../../api/voice';
+import { useVoice, voiceAudio, voiceContext, voiceKey, VOICE_MIC, type VoiceHandoff, type VoiceView } from './store';
+import { playTick } from './tick';
 
 /**
- * Chat voice mode: one live voice session of this browser.
+ * Voice: the one live voice session of this page (4.17 Chat Talk, 4.18 every thread).
  *
  * The browser talks to the voice provider by WebRTC. The daemon does the SDP exchange
  * (POST /api/voice/session), so the browser never holds an API key or a token, and it sends no
  * HTTP request to the provider: every request here goes to the daemon. The session's state comes
- * from the daemon's `voice:state` events.
+ * from the daemon's `voice:state` events, its target from `voice:target`.
+ *
+ * The session lives above the views: it is a module, and its state is the store in store.ts. A view
+ * that leaves the screen does not end it. This module is in the "voice" chunk (voiceChunk.ts).
  */
 
 /** `idle`: no session. `no_key`: no usable voice key (no secret is picked, or the picked secret has no value). `error`: voice did not start. The rest: a live session. */
@@ -70,8 +76,8 @@ export interface VoiceSession {
   /** Why voice cannot work, or why it stopped with an error: the voice modal shows it. Null: nothing is wrong. */
   problem: VoiceProblem | null;
   muted: boolean;
-  /** Call it in the user's tap: the microphone request and the audio need the tap. */
-  start(project: string | null): Promise<void>;
+  /** Call it in the user's tap: the microphone request and the audio need the tap (store.ts `talk` does that). */
+  start(target: VoiceTargetRef, handoff?: VoiceHandoff): Promise<void>;
   end(): void;
   /** Stop the voice in the middle of a sentence. */
   interrupt(): void;
@@ -97,8 +103,10 @@ export const VOICE_INTERRUPT_MUTE_MS = 1500;
 export const VOICE_LOST_MS = 5_000;
 /** Used for the line of a silent session until the daemon's status says the real limit. */
 const DEFAULT_IDLE_SECONDS = 180;
+/** A `voice:target` for a target that this browser asked for this recently is the echo of that ask, not a switch by voice. */
+const ECHO_MS = 5_000;
 
-const sessionPath = (id: string, action: 'ping' | 'interrupt' | 'end') => `/api/voice/session/${encodeURIComponent(id)}/${action}`;
+const sessionPath = (id: string, action: 'ping' | 'interrupt' | 'end' | 'target') => `/api/voice/session/${encodeURIComponent(id)}/${action}`;
 
 /** The line for a session that ended. Null: the user ended it, so there is nothing to say. */
 export function voiceEndedLine(reason: unknown, error: unknown, idleSeconds: number): string | null {
@@ -143,359 +151,417 @@ function iceGathered(pc: RTCPeerConnection, maxMs: number): Promise<void> {
   });
 }
 
+const stopTracks = (s: MediaStream) => { try { s.getTracks().forEach((t) => t.stop()); } catch { /* already stopped */ } };
+const isTargetInfo = (t: unknown): t is VoiceTargetInfo => {
+  const v = t as Partial<VoiceTargetInfo> | null;
+  return !!v && (v.kind === 'chat' || v.kind === 'thread') && typeof v.id === 'string' && typeof v.label === 'string';
+};
+
 type WakeLock = { release(): Promise<void> };
 type EarlyEvent = { id: string; state: string; reason?: unknown; error?: unknown };
 
-export function useVoiceSession(): VoiceSession {
-  const [state, setState] = useState<VoicePhase>('idle');
-  const [message, setMessage] = useState<string | null>(null);
-  const [problem, setProblem] = useState<VoiceProblem | null>(null);
-  const [muted, setMutedState] = useState(false);
+// ---- The session: one per page. -------------------------------------------------------------
 
-  /** Goes up at each start and each teardown: an awaited step of an older start sees that it is stale. */
-  const runRef = useRef(0);
-  const liveRef = useRef(false);
-  const idRef = useRef<string | null>(null);
-  /** Events that arrive before the POST answers with the session id. */
-  const earlyRef = useRef<EarlyEvent[]>([]);
-  const idleSecondsRef = useRef(DEFAULT_IDLE_SECONDS);
-  /** The state of the voice key in the daemon's last status answer. Null: not known (no answer yet, or an answer with no key state). */
-  const keyStateRef = useRef<string | null>(null);
-  /** The NAME of the picked secret in the last status (never its value), for the words of an empty key. */
-  const secretNameRef = useRef('');
-  const mutedRef = useRef(false);
-  const streamRef = useRef<MediaStream | null>(null);
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  /** One element for the hook's life: iOS lets an element play that a tap started. */
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const micAnalyserRef = useRef<AnalyserNode | null>(null);
-  const voiceAnalyserRef = useRef<AnalyserNode | null>(null);
-  const pingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const lostRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+/** Goes up at each start and each teardown: an awaited step of an older start sees that it is stale. */
+let run = 0;
+let live = false;
+let sessionId: string | null = null;
+/** Events that arrive before the POST answers with the session id. */
+let early: EarlyEvent[] = [];
+let idleSeconds = DEFAULT_IDLE_SECONDS;
+/** The state of the voice key in the daemon's last status answer. Null: not known (no answer yet, or an answer with no key state). */
+let keyState: string | null = null;
+/** The NAME of the picked secret in the last status (never its value), for the words of an empty key. */
+let secretName = '';
+let muted = false;
+let stream: MediaStream | null = null;
+let pc: RTCPeerConnection | null = null;
+let audioCtx: AudioContext | null = null;
+let micAnalyser: AnalyserNode | null = null;
+let voiceAnalyser: AnalyserNode | null = null;
+let pingTimer: ReturnType<typeof setInterval> | null = null;
+let lostTimer: ReturnType<typeof setTimeout> | null = null;
+let wake: WakeLock | null = null;
+/** The target this browser asked for last. */
+let want: VoiceTargetRef | null = null;
+/** The targets this browser asked for, and when: their `voice:target` is an echo. */
+let asked: { key: string; at: number }[] = [];
 
-  // Keep the screen on while the session lives, as dictation does (hooks/useDictation.ts): a locked
-  // phone stops the microphone. The browser drops the lock when the page hides.
-  const wakeRef = useRef<WakeLock | null>(null);
-  const lockScreen = useCallback(async () => {
-    try {
-      const wl = (navigator as unknown as { wakeLock?: { request(t: 'screen'): Promise<WakeLock> } }).wakeLock;
-      if (wl && !wakeRef.current) wakeRef.current = await wl.request('screen');
-      // The session ended while the request was open.
-      if (!liveRef.current) { const w = wakeRef.current; wakeRef.current = null; void w?.release().catch(() => { /* already released */ }); }
-    } catch { /* not supported, or refused (low power mode): voice still works */ }
-  }, []);
-  const unlockScreen = useCallback(() => {
-    const w = wakeRef.current;
-    wakeRef.current = null;
-    void w?.release().catch(() => { /* already released */ });
-  }, []);
+const set = (p: Partial<VoiceView>) => useVoice.setState(p);
+const setPhase = (state: VoicePhase) => set({ state, live: LIVE.has(state) });
 
-  /** A POST with no answer to wait for. A failure is not shown: the daemon's own timers end the session. */
-  const post = useCallback((id: string, action: 'interrupt' | 'end') => {
-    void (async () => { try { await apiRequest<unknown>(sessionPath(id, action), { method: 'POST' }); } catch { /* see above */ } })();
-  }, []);
+// Keep the screen on while the session lives, as dictation does (hooks/useDictation.ts): a locked
+// phone stops the microphone. The browser drops the lock when the page hides.
+async function lockScreen() {
+  try {
+    const wl = (navigator as unknown as { wakeLock?: { request(t: 'screen'): Promise<WakeLock> } }).wakeLock;
+    if (wl && !wake) wake = await wl.request('screen');
+    // The session ended while the request was open.
+    if (!live) { const w = wake; wake = null; void w?.release().catch(() => { /* already released */ }); }
+  } catch { /* not supported, or refused (low power mode): voice still works */ }
+}
+function unlockScreen() {
+  const w = wake;
+  wake = null;
+  void w?.release().catch(() => { /* already released */ });
+}
 
-  /** Read the daemon's status: the idle limit, and the state of the voice key. Null: no answer, or an answer with no key state. */
-  const readStatus = useCallback(async (): Promise<string | null> => {
-    try {
-      const s = await apiRequest<VoiceStatus>('/api/voice/status');
-      if (typeof s?.idleEndSeconds === 'number') idleSecondsRef.current = s.idleEndSeconds;
-      if (typeof s?.settings?.secretName === 'string') secretNameRef.current = s.settings.secretName;
-      if (typeof s?.keyState === 'string') { keyStateRef.current = s.keyState; return s.keyState; }
-    } catch { /* what was known stays */ }
-    return null;
-  }, []);
-  // Read it when Chat opens, so the first tap on Talk already knows if a key is there.
-  useEffect(() => { void readStatus(); }, [readStatus]);
+/** A POST with no answer to wait for. A failure is not shown: the daemon's own timers end the session. */
+function post(id: string, action: 'interrupt' | 'end') {
+  void (async () => { try { await apiRequest<unknown>(sessionPath(id, action), { method: 'POST' }); } catch { /* see above */ } })();
+}
 
-  /** Close everything this browser holds for the session. It sends nothing to the daemon. */
-  const teardown = useCallback(() => {
-    runRef.current += 1;
-    liveRef.current = false;
-    idRef.current = null;
-    earlyRef.current = [];
-    if (pingRef.current) { clearInterval(pingRef.current); pingRef.current = null; }
-    if (lostRef.current) { clearTimeout(lostRef.current); lostRef.current = null; }
-    unlockScreen();
-    const pc = pcRef.current; pcRef.current = null;
-    try { pc?.close(); } catch { /* already closed */ }
-    try { streamRef.current?.getTracks().forEach((t) => t.stop()); } catch { /* already stopped */ }
-    streamRef.current = null;
-    if (audioRef.current) { try { audioRef.current.pause(); } catch { /* not playing */ } audioRef.current.srcObject = null; }
-    try { void audioCtxRef.current?.close(); } catch { /* already closed */ }
-    audioCtxRef.current = null; micAnalyserRef.current = null; voiceAnalyserRef.current = null;
-  }, [unlockScreen]);
+/** Read the daemon's status: the idle limit, and the state of the voice key. Null: no answer, or an answer with no key state. */
+async function readStatus(): Promise<string | null> {
+  try {
+    const s = await apiRequest<VoiceStatus>('/api/voice/status');
+    if (typeof s?.idleEndSeconds === 'number') idleSeconds = s.idleEndSeconds;
+    if (typeof s?.settings?.secretName === 'string') secretName = s.settings.secretName;
+    if (typeof s?.keyState === 'string') { keyState = s.keyState; return s.keyState; }
+  } catch { /* what was known stays */ }
+  return null;
+}
 
-  /** The session is over: close it here and say why. A lost connection or an error opens the modal; a normal end is one line. */
-  const finish = useCallback((reason: unknown, error?: unknown) => {
-    teardown();
-    setState('idle');
-    if (reason === 'lost') { setMessage(null); setProblem(voiceProblem('lost')); return; }
-    if (reason === 'error') { setMessage(null); setProblem(voiceProblem('session_error', typeof error === 'string' ? error : null)); return; }
-    setMessage(voiceEndedLine(reason, error, idleSecondsRef.current));
-  }, [teardown]);
+/** Close everything this browser holds for the session. It sends nothing to the daemon. */
+function teardown() {
+  run += 1;
+  live = false;
+  sessionId = null;
+  early = [];
+  want = null;
+  asked = [];
+  if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+  if (lostTimer) { clearTimeout(lostTimer); lostTimer = null; }
+  unlockScreen();
+  const p = pc; pc = null;
+  try { p?.close(); } catch { /* already closed */ }
+  if (stream) stopTracks(stream);
+  stream = null;
+  const el = document.querySelector<HTMLAudioElement>('audio[data-voice]') ?? null;
+  if (el) { try { el.pause(); } catch { /* not playing */ } el.srcObject = null; }
+  try { void audioCtx?.close(); } catch { /* already closed */ }
+  audioCtx = null; micAnalyser = null; voiceAnalyser = null;
+}
 
-  /** The words for a key state that is not `ok`. */
-  const keyProblem = useCallback((keyState: string | null) => (
-    keyState === 'missing' || (keyState !== 'none' && secretNameRef.current)
-      ? voiceProblem('missing_key', secretNameRef.current) : voiceProblem('no_key')
-  ), []);
+/** The session is over: close it here and say why. A lost connection or an error opens the modal; a normal end is one line. */
+function finish(reason: unknown, error?: unknown) {
+  teardown();
+  setPhase('idle');
+  set({ target: null });
+  if (reason === 'lost') { set({ message: null, problem: voiceProblem('lost') }); return; }
+  if (reason === 'error') { set({ message: null, problem: voiceProblem('session_error', typeof error === 'string' ? error : null) }); return; }
+  set({ message: voiceEndedLine(reason, error, idleSeconds) });
+}
 
-  const applyState = useCallback((next: string, reason?: unknown, error?: unknown) => {
-    if (next === 'ended') finish(reason, error);
-    else if (LIVE.has(next)) setState(next as VoicePhase);
-  }, [finish]);
+/** The words for a key state that is not `ok`. */
+const keyProblem = (k: string | null) => (
+  k === 'missing' || (k !== 'none' && secretName) ? voiceProblem('missing_key', secretName) : voiceProblem('no_key')
+);
 
+function applyState(next: string, reason?: unknown, error?: unknown) {
+  if (next === 'ended') { finish(reason, error); return; }
+  if (!LIVE.has(next)) return;
+  // The owner was heard: a soft local tick at once, before the voice answers.
+  if (next === 'thinking' && useVoice.getState().state === 'hearing') playTick(audioCtx);
+  setPhase(next as VoicePhase);
+}
+
+/** The daemon's target. A change that this browser did not ask for is a switch by voice: the bar and the screen follow it. */
+function confirmTarget(t: VoiceTargetInfo, byEvent: boolean) {
+  set({ target: t });
+  if (!byEvent) return;
+  const key = voiceKey(t);
+  const now = Date.now();
+  asked = asked.filter((a) => now - a.at < ECHO_MS);
+  if (key === useVoice.getState().owner || asked.some((a) => a.key === key)) return;
+  want = t.kind === 'thread' ? { kind: 'thread', id: t.id } : { kind: 'chat', project: null };
+  set({ owner: key });
+  if (t.kind === 'thread') useUI.getState().requestOpenTab(t.id);
+  else useNavigation.getState().navigate({ view: 'chat' });
+}
+
+let listening = false;
+/** The page-wide listeners, once: the daemon's events, the page going away, the page coming back. */
+function listen() {
+  if (listening) return;
+  listening = true;
   // The daemon's `voice:state` events, for this session only. The app feeds every server event to this bus.
-  useEffect(() => events.on('voice:state', (e) => {
+  events.on('voice:state', (e) => {
     const v = e as unknown as { id?: unknown; state?: unknown; reason?: unknown; error?: unknown };
-    if (!liveRef.current || typeof v.id !== 'string' || typeof v.state !== 'string') return;
-    if (!idRef.current) { earlyRef.current.push({ id: v.id, state: v.state, reason: v.reason, error: v.error }); return; }
-    if (v.id === idRef.current) applyState(v.state, v.reason, v.error);
-  }), [applyState]);
+    if (!live || typeof v.id !== 'string' || typeof v.state !== 'string') return;
+    if (!sessionId) { early.push({ id: v.id, state: v.state, reason: v.reason, error: v.error }); return; }
+    if (v.id === sessionId) applyState(v.state, v.reason, v.error);
+  });
+  events.on('voice:target', (e) => {
+    const v = e as unknown as { id?: unknown; target?: unknown };
+    if (live && sessionId && v.id === sessionId && isTargetInfo(v.target)) confirmTarget(v.target, true);
+  });
+  // The page goes away (a reload, a closed tab): a beacon still reaches the daemon then.
+  window.addEventListener('pagehide', () => {
+    if (!live) return;
+    const id = sessionId;
+    teardown();
+    setPhase('idle');
+    if (!id) return;
+    try { if (navigator.sendBeacon?.(apiPath(sessionPath(id, 'end')))) return; } catch { /* fall through */ }
+    post(id, 'end');
+  });
+  // Back on screen: the browser dropped the wake lock when the page hid, so take it again.
+  document.addEventListener('visibilitychange', () => {
+    if (!live || document.hidden) return;
+    wake = null;
+    void lockScreen();
+  });
+}
 
-  /** A tap for the waveform. It never stops the session: voice works with no AudioContext. */
-  const tap = useCallback((stream: MediaStream): AnalyserNode | null => {
-    try {
-      const ctx = audioCtxRef.current;
-      if (!ctx) return null;
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 1024;
-      ctx.createMediaStreamSource(stream).connect(analyser);
-      return analyser;
-    } catch { return null; }
-  }, []);
+/** A tap for the waveform. It never stops the session: voice works with no AudioContext. */
+function analyse(s: MediaStream): AnalyserNode | null {
+  try {
+    const ctx = audioCtx;
+    if (!ctx) return null;
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(s).connect(analyser);
+    return analyser;
+  } catch { return null; }
+}
 
-  const start = useCallback(async (project: string | null) => {
-    if (liveRef.current) return;
-    setMessage(null); setProblem(null);
-    // The microphone needs a secure context. On a plain http address of the LAN there is no
-    // mediaDevices at all, so no retry can ever ask for the microphone.
-    if (window.isSecureContext === false || !navigator.mediaDevices?.getUserMedia) {
-      setState('error'); setProblem(voiceProblem('insecure'));
-      return;
-    }
-    if (typeof RTCPeerConnection === 'undefined') {
-      setState('error'); setProblem(voiceProblem('no_webrtc'));
-      return;
-    }
-    const run = ++runRef.current;
-    const stale = () => runRef.current !== run;
-    // The last status said that there is no usable key: open the modal at once and do not ask for the
-    // microphone. The status is read again first, because the owner can have picked a key since then.
-    // When a key is there now, the start goes on. A last status of "ok" that is no longer true is the 409 below.
-    const known = keyStateRef.current;
-    const checkKey = known !== null && known !== 'ok';
-    if (checkKey) { setState('no_key'); setProblem(keyProblem(known)); }
-    else {
-      liveRef.current = true;
-      mutedRef.current = false; setMutedState(false);
-      setState('connecting');
-      void lockScreen();
-      // The idle limit, for the line of a silent session. Not awaited: the microphone request stays in the tap.
-      void readStatus();
-    }
-    // The element and the audio context are made in the tap, so iOS lets them play later.
-    if (!audioRef.current) {
-      const el = document.createElement('audio');
-      el.autoplay = true;
-      el.setAttribute('playsinline', '');
-      el.style.display = 'none';
-      document.body.appendChild(el);
-      audioRef.current = el;
-    }
-    // A start that still checks the key can have made a context: this tap takes its place.
-    try { void audioCtxRef.current?.close(); } catch { /* already closed */ }
-    try {
-      const Ctx = (globalThis as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext
-        ?? (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      audioCtxRef.current = Ctx ? new Ctx() : null;
-      // Safari can make it suspended: the tap lets it run.
-      void audioCtxRef.current?.resume?.()?.catch(() => { /* the waveform stays flat */ });
-    } catch { audioCtxRef.current = null; }
+/** Ask the daemon to move the session to `target`. */
+async function postTarget(id: string, target: VoiceTargetRef): Promise<void> {
+  const key = voiceKey(target);
+  asked.push({ key, at: Date.now() });
+  try {
+    const r = await apiRequest<VoiceRetargetAnswer>(sessionPath(id, 'target'), { method: 'POST', body: JSON.stringify({ target }) });
+    if (sessionId === id && isTargetInfo(r?.target)) confirmTarget(r.target, false);
+  } catch {
+    // 404: the session is gone; its end comes by the state event or the ping. 400: the daemon does
+    // not take this target. The bar goes back to the target that the session has.
+    if (sessionId !== id || !want || voiceKey(want) !== key) return;
+    const cur = useVoice.getState().target;
+    if (cur) { want = null; set({ owner: voiceKey(cur) }); }
+  }
+}
 
-    if (checkKey) {
-      const now = await readStatus();
-      // Dismissed, or a newer tap took over: that one owns the audio context now.
-      if (stale()) return;
-      // Still no usable key: the modal stays, with the words of the state now. No answer at all: go on, and the session request says what is wrong.
-      if (now !== null && now !== 'ok') { teardown(); setProblem(keyProblem(now)); return; }
-      setProblem(null);
-      liveRef.current = true;
-      mutedRef.current = false; setMutedState(false);
-      setState('connecting');
-      void lockScreen();
-    }
+async function start(target: VoiceTargetRef, handoff?: VoiceHandoff): Promise<void> {
+  /** What the tap made before this module was loaded, given back when the start stops. */
+  const giveBack = () => {
+    try { void handoff?.ctx?.close(); } catch { /* closed */ }
+    void handoff?.mic?.then(stopTracks, () => {});
+  };
+  if (live) { giveBack(); return; }
+  listen();
+  want = target;
+  asked = [{ key: voiceKey(target), at: Date.now() }];
+  set({ owner: voiceKey(target), target: null, message: null, problem: null });
+  // The microphone needs a secure context. On a plain http address of the LAN there is no
+  // mediaDevices at all, so no retry can ever ask for the microphone.
+  if (window.isSecureContext === false || !navigator.mediaDevices?.getUserMedia) {
+    giveBack();
+    setPhase('error'); set({ problem: voiceProblem('insecure') });
+    return;
+  }
+  if (typeof RTCPeerConnection === 'undefined') {
+    giveBack();
+    setPhase('error'); set({ problem: voiceProblem('no_webrtc') });
+    return;
+  }
+  const myRun = ++run;
+  const stale = () => run !== myRun;
+  const begin = (readAgain: boolean) => {
+    live = true;
+    muted = false; set({ muted: false });
+    setPhase('connecting');
+    void lockScreen();
+    // The idle limit, for the line of a silent session. Not awaited: the microphone request stays in the tap.
+    if (readAgain) void readStatus();
+  };
+  // The last status said that there is no usable key: open the modal at once and do not ask for the
+  // microphone. The status is read again first, because the owner can have picked a key since then.
+  // When a key is there now, the start goes on. A last status of "ok" that is no longer true is the 409 below.
+  const known = keyState;
+  const checkKey = known !== null && known !== 'ok';
+  if (checkKey) { setPhase('no_key'); set({ problem: keyProblem(known) }); }
+  else begin(true);
+  // The element and the audio context are made in the tap, so iOS lets them play later.
+  const audio = voiceAudio();
+  // A start that still checks the key can have made a context: this tap takes its place.
+  try { void audioCtx?.close(); } catch { /* already closed */ }
+  audioCtx = handoff ? handoff.ctx : voiceContext();
+  const micAsked = handoff?.mic ?? null;
 
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    } catch (err) {
-      if (stale()) return;
-      teardown();
-      setState('error'); setProblem(micProblem(err));
-      return;
-    }
-    // Ended while the browser asked for the microphone: teardown ran before this stream existed.
-    if (stale()) { stream.getTracks().forEach((t) => t.stop()); return; }
-    streamRef.current = stream;
-    stream.getAudioTracks().forEach((t) => { t.enabled = !mutedRef.current; });
-    micAnalyserRef.current = tap(stream);
+  if (checkKey) {
+    const now = await readStatus();
+    // Dismissed, or a newer tap took over: that one owns the audio context now.
+    if (stale()) { void micAsked?.then(stopTracks, () => {}); return; }
+    // Still no usable key: the modal stays, with the words of the state now. No answer at all: go on, and the session request says what is wrong.
+    if (now !== null && now !== 'ok') { teardown(); void micAsked?.then(stopTracks, () => {}); set({ problem: keyProblem(now) }); return; }
+    set({ problem: null });
+    begin(false);
+  }
 
-    try {
-      const pc = new RTCPeerConnection();
-      pcRef.current = pc;
-      pc.addEventListener('track', (e) => {
-        const remote = e.streams[0] ?? new MediaStream([e.track]);
-        const el = audioRef.current;
-        if (el) { el.srcObject = remote; void el.play()?.catch(() => { /* autoplay starts it */ }); }
-        voiceAnalyserRef.current = tap(remote);
-      });
-      // Failed, closed or disconnected for a few seconds: the session is lost. A short drop that comes back is not.
-      pc.addEventListener('connectionstatechange', () => {
-        if (pcRef.current !== pc) return;
-        const s = pc.connectionState;
-        if (s !== 'failed' && s !== 'closed' && s !== 'disconnected') {
-          if (lostRef.current) { clearTimeout(lostRef.current); lostRef.current = null; }
-          return;
-        }
-        if (lostRef.current) return;
-        lostRef.current = setTimeout(() => {
-          lostRef.current = null;
-          if (pcRef.current !== pc) return;
-          const id = idRef.current;
-          finish('lost');
-          if (id) post(id, 'end');
-        }, VOICE_LOST_MS);
-      });
-      for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
-      // The provider expects this channel in the offer. Nothing is sent on it from here.
-      pc.createDataChannel('oai-events');
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      await iceGathered(pc, ICE_WAIT_MS);
-      if (stale()) return;
-      const answer = await apiRequest<VoiceSessionAnswer>('/api/voice/session', {
-        method: 'POST', body: JSON.stringify({ sdp: pc.localDescription?.sdp ?? offer.sdp ?? '', project }),
-      });
-      // Ended while the daemon worked: the session it made has no browser now.
-      if (stale()) { post(answer.id, 'end'); return; }
-      idRef.current = answer.id;
-      await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-      if (stale()) return;
-      let missed = 0;
-      pingRef.current = setInterval(() => {
-        const id = idRef.current;
-        if (!id) return;
-        void (async () => {
-          try {
-            // The answer names the state: a `voice:state` event that was missed (the events socket was down) is made up here.
-            const r = await apiRequest<{ state?: unknown } | undefined>(sessionPath(id, 'ping'), { method: 'POST' });
-            if (idRef.current === id && typeof r?.state === 'string') applyState(r.state);
-          }
-          // The daemon does not know the session (it restarted, or it ended the session and the event was missed).
-          // A daemon that does not answer at all can no longer end the call: after three missed pings the browser ends it.
-          catch (err) {
-            if (idRef.current !== id) return;
-            if (err instanceof ApiError && err.status === 404) { finish('lost'); return; }
-            missed += 1;
-            if (missed >= VOICE_PING_MISSES) finish('lost');
-            return;
-          }
-          missed = 0;
-        })();
-      }, VOICE_PING_MS);
-      const early = earlyRef.current.filter((e) => e.id === answer.id);
-      earlyRef.current = [];
-      for (const e of early) { if (idRef.current !== answer.id) break; applyState(e.state, e.reason, e.error); }
-    } catch (err) {
-      if (stale()) return;
-      const id = idRef.current;
-      teardown();
-      if (id) post(id, 'end');
-      // 409: no usable voice key. The next tap reads the status before it asks for the microphone.
-      if (err instanceof ApiError && err.status === 409) {
-        keyStateRef.current = secretNameRef.current ? 'missing' : 'none';
-        setState('no_key'); setProblem(keyProblem(keyStateRef.current));
+  let s: MediaStream;
+  try {
+    s = await (micAsked ?? navigator.mediaDevices.getUserMedia(VOICE_MIC));
+  } catch (err) {
+    if (stale()) return;
+    teardown();
+    setPhase('error'); set({ problem: micProblem(err) });
+    return;
+  }
+  // Ended while the browser asked for the microphone: teardown ran before this stream existed.
+  if (stale()) { stopTracks(s); return; }
+  stream = s;
+  s.getAudioTracks().forEach((t) => { t.enabled = !muted; });
+  micAnalyser = analyse(s);
+
+  try {
+    const peer = new RTCPeerConnection();
+    pc = peer;
+    peer.addEventListener('track', (e) => {
+      const remote = e.streams[0] ?? new MediaStream([e.track]);
+      audio.srcObject = remote;
+      void audio.play()?.catch(() => { /* autoplay starts it */ });
+      voiceAnalyser = analyse(remote);
+    });
+    // Failed, closed or disconnected for a few seconds: the session is lost. A short drop that comes back is not.
+    peer.addEventListener('connectionstatechange', () => {
+      if (pc !== peer) return;
+      const c = peer.connectionState;
+      if (c !== 'failed' && c !== 'closed' && c !== 'disconnected') {
+        if (lostTimer) { clearTimeout(lostTimer); lostTimer = null; }
         return;
       }
-      const p = startProblem(err);
-      setState(p.settings ? 'no_key' : 'error'); setProblem(p);
-    }
-  }, [applyState, finish, keyProblem, lockScreen, post, readStatus, tap, teardown]);
-
-  const end = useCallback(() => {
-    const id = idRef.current;
-    teardown();
-    if (id) post(id, 'end');
-    setState('idle'); setMessage(null); setProblem(null);
-  }, [post, teardown]);
-
-  const interrupt = useCallback(() => {
-    const id = idRef.current;
-    if (!id) return;
-    post(id, 'interrupt');
-    // Silence at once. One voice API stops the speech by a command, the other only by an instruction that
-    // takes a moment: the sound that still comes in that moment is not played.
-    const el = audioRef.current;
-    if (el) {
-      el.muted = true;
-      setTimeout(() => { if (audioRef.current === el) el.muted = false; }, VOICE_INTERRUPT_MUTE_MS);
-    }
-  }, [post]);
-
-  const setMuted = useCallback((next: boolean) => {
-    mutedRef.current = next;
-    streamRef.current?.getAudioTracks().forEach((t) => { t.enabled = !next; });
-    setMutedState(next);
-  }, []);
-
-  const dismiss = useCallback(() => {
-    // A start that still checks the key holds no session: it stops here and closes its audio context.
-    if (!liveRef.current) teardown();
-    setMessage(null); setProblem(null);
-    setState((s) => (s === 'no_key' || s === 'error' ? 'idle' : s));
-  }, [teardown]);
-
-  const getAnalyser = useCallback((source: 'mic' | 'voice') => (source === 'mic' ? micAnalyserRef.current : voiceAnalyserRef.current), []);
-
-  // Unmount (the user left Chat): end the session and remove the audio element.
-  useEffect(() => () => {
-    const id = idRef.current;
-    teardown();
-    if (id) post(id, 'end');
-    audioRef.current?.remove();
-    audioRef.current = null;
-  }, [post, teardown]);
-
-  // The page goes away (a reload, a closed tab): a beacon still reaches the daemon then.
-  useEffect(() => {
-    const onPageHide = () => {
-      if (!liveRef.current) return;
-      const id = idRef.current;
-      teardown();
-      setState('idle');
+      if (lostTimer) return;
+      lostTimer = setTimeout(() => {
+        lostTimer = null;
+        if (pc !== peer) return;
+        const id = sessionId;
+        finish('lost');
+        if (id) post(id, 'end');
+      }, VOICE_LOST_MS);
+    });
+    for (const track of s.getAudioTracks()) peer.addTrack(track, s);
+    // The provider expects this channel in the offer. Nothing is sent on it from here.
+    peer.createDataChannel('oai-events');
+    const offer = await peer.createOffer();
+    await peer.setLocalDescription(offer);
+    await iceGathered(peer, ICE_WAIT_MS);
+    if (stale()) return;
+    const answer = await apiRequest<VoiceSessionAnswer>('/api/voice/session', {
+      method: 'POST', body: JSON.stringify({ sdp: peer.localDescription?.sdp ?? offer.sdp ?? '', target }),
+    });
+    // Ended while the daemon worked: the session it made has no browser now.
+    if (stale()) { post(answer.id, 'end'); return; }
+    sessionId = answer.id;
+    if (isTargetInfo(answer.target)) confirmTarget(answer.target, false);
+    await peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+    if (stale()) return;
+    let missed = 0;
+    pingTimer = setInterval(() => {
+      const id = sessionId;
       if (!id) return;
-      try { if (navigator.sendBeacon?.(apiPath(sessionPath(id, 'end')))) return; } catch { /* fall through */ }
-      post(id, 'end');
-    };
-    window.addEventListener('pagehide', onPageHide);
-    return () => window.removeEventListener('pagehide', onPageHide);
-  }, [post, teardown]);
+      void (async () => {
+        try {
+          // The answer names the state: a `voice:state` event that was missed (the events socket was down) is made up here.
+          const r = await apiRequest<{ state?: unknown } | undefined>(sessionPath(id, 'ping'), { method: 'POST' });
+          if (sessionId === id && typeof r?.state === 'string') applyState(r.state);
+        }
+        // The daemon does not know the session (it restarted, or it ended the session and the event was missed).
+        // A daemon that does not answer at all can no longer end the call: after three missed pings the browser ends it.
+        catch (err) {
+          if (sessionId !== id) return;
+          if (err instanceof ApiError && err.status === 404) { finish('lost'); return; }
+          missed += 1;
+          if (missed >= VOICE_PING_MISSES) finish('lost');
+          return;
+        }
+        missed = 0;
+      })();
+    }, VOICE_PING_MS);
+    const mine = early.filter((e) => e.id === answer.id);
+    early = [];
+    for (const e of mine) { if (sessionId !== answer.id) break; applyState(e.state, e.reason, e.error); }
+    // The owner moved to another view while the session started: the daemon hears of it now.
+    if (sessionId === answer.id && want && voiceKey(want) !== voiceKey(answer.target ?? target)) void postTarget(answer.id, want);
+  } catch (err) {
+    if (stale()) return;
+    const id = sessionId;
+    teardown();
+    if (id) post(id, 'end');
+    // 409: no usable voice key. The next tap reads the status before it asks for the microphone.
+    if (err instanceof ApiError && err.status === 409) {
+      keyState = secretName ? 'missing' : 'none';
+      setPhase('no_key'); set({ problem: keyProblem(keyState) });
+      return;
+    }
+    const p = startProblem(err);
+    setPhase(p.settings ? 'no_key' : 'error'); set({ problem: p });
+  }
+}
 
-  // Back on screen: the browser dropped the wake lock when the page hid, so take it again.
-  const live = LIVE.has(state);
-  useEffect(() => {
-    if (!live) return;
-    const onVisibility = () => {
-      if (document.hidden) return;
-      wakeRef.current = null;
-      void lockScreen();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [live, lockScreen]);
+/** Move the live session to `target`: the bar moves at once, the daemon is told (no new call). */
+async function retarget(target: VoiceTargetRef): Promise<void> {
+  want = target;
+  set({ owner: voiceKey(target) });
+  const id = sessionId;
+  // Still starting: the start sends it after the daemon's answer.
+  if (!id || !live) return;
+  await postTarget(id, target);
+}
 
-  return { state, live, message, problem, muted, start, end, interrupt, setMuted, dismiss, getAnalyser };
+function end() {
+  const id = sessionId;
+  teardown();
+  if (id) post(id, 'end');
+  setPhase('idle'); set({ message: null, problem: null, target: null });
+}
+
+function interrupt() {
+  const id = sessionId;
+  if (!id) return;
+  post(id, 'interrupt');
+  // Silence at once. One voice API stops the speech by a command, the other only by an instruction that
+  // takes a moment: the sound that still comes in that moment is not played.
+  const el = voiceAudio();
+  el.muted = true;
+  setTimeout(() => { el.muted = false; }, VOICE_INTERRUPT_MUTE_MS);
+}
+
+function setMuted(next: boolean) {
+  muted = next;
+  stream?.getAudioTracks().forEach((t) => { t.enabled = !next; });
+  set({ muted: next });
+}
+
+function dismiss() {
+  // A start that still checks the key holds no session: it stops here and closes its audio context.
+  if (!live) teardown();
+  const s = useVoice.getState().state;
+  set({ message: null, problem: null });
+  if (s === 'no_key' || s === 'error') setPhase('idle');
+}
+
+const getAnalyser = (source: 'mic' | 'voice') => (source === 'mic' ? micAnalyser : voiceAnalyser);
+
+/** Test hook: a new page. */
+function resetForTest() {
+  teardown();
+  keyState = null; secretName = ''; idleSeconds = DEFAULT_IDLE_SECONDS; muted = false;
+}
+
+/** The session's controls. Call them through this object (tests spy on it). */
+export const voiceEngine = { start, retarget, end, interrupt, setMuted, dismiss, getAnalyser, readStatus, resetForTest };
+
+/** The session for a view: the store's state and the controls. */
+export function useVoiceSession(): VoiceSession {
+  const v = useVoice();
+  return {
+    ...v,
+    start: (t, h) => voiceEngine.start(t, h),
+    end: () => voiceEngine.end(),
+    interrupt: () => voiceEngine.interrupt(),
+    setMuted: (m) => voiceEngine.setMuted(m),
+    dismiss: () => voiceEngine.dismiss(),
+    getAnalyser: (s) => voiceEngine.getAnalyser(s),
+  };
 }

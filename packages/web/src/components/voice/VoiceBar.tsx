@@ -61,22 +61,26 @@ function VoiceWave({ voice, height }: { voice: VoiceSession; height: number }) {
 }
 
 /**
- * Chat in voice mode: this bar takes the composer's place (EndlessColumn.tsx, Composer).
+ * Voice mode: this bar takes the composer's place (Chat, a Pretty thread) or sits under the terminal
+ * (a CLI thread). VoicePanel.tsx draws it for the view that owns the session.
  *
- *   [Mute]  state label + live waveform  [Stop]  [End]
+ *   [Mute]  state label (+ "Talking to: <thread>") + live waveform  [Stop]  [End]
  *
  * - A tap on the bar's body (not on a button) stops the voice in the middle of a sentence.
  * - End is the main control. On a phone it is 48px tall and wide enough for a thumb.
  * - Stop shows while Chat runs a turn, so the turn can still be stopped: the composer's own Stop
- *   key is not on screen in voice mode.
+ *   key is not on screen in voice mode. Chat only: a thread is stopped by voice, with a yes.
+ * - `target`: the name of the thread that the session talks to. Chat shows none.
  */
-export function VoiceBar({ voice, mobile = false, turnBusy = false, onStopTurn }: {
+export function VoiceBar({ voice, mobile = false, turnBusy = false, onStopTurn, target }: {
   voice: VoiceSession;
   /** The phone layout: larger keys, the label above the waveform. */
   mobile?: boolean;
   /** Chat runs a turn. */
   turnBusy?: boolean;
   onStopTurn?: () => void;
+  /** The thread's name: "Talking to: <name>". */
+  target?: string;
 }) {
   const key = mobile ? 44 : 32;
   const resting = voice.muted && (voice.state === 'listening' || voice.state === 'hearing');
@@ -101,9 +105,12 @@ export function VoiceBar({ voice, mobile = false, turnBusy = false, onStopTurn }
         {voice.muted && <span aria-hidden="true" data-testid="voice-muted-slash" style={{ position: 'absolute', width: 2, height: mobile ? 26 : 22, borderRadius: 'var(--radius-xs)', background: 'currentColor', boxShadow: '0 0 0 1.5px var(--color-hover)', transform: 'rotate(-45deg)' }} />}
       </button>
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: mobile ? 'column' : 'row', alignItems: mobile ? 'stretch' : 'center', gap: mobile ? 2 : 10 }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flex: 'none', padding: mobile ? '0 2px' : '0 0 0 2px' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flex: target ? '0 1 auto' : 'none', maxWidth: mobile ? undefined : '60%', padding: mobile ? '0 2px' : '0 0 0 2px' }}>
           <span role="status" aria-live="polite" style={{ flex: 'none', font: `500 ${fontVar(mobile ? 14 : 13.5)} var(--font-sans)`, color: 'var(--color-text-primary)', whiteSpace: 'nowrap' }}>{label}</span>
-          {voice.state === 'speaking' && (
+          {target && (
+            <span data-testid="voice-target" title={`Talking to: ${target}`} style={{ minWidth: 0, fontSize: fontVar(12), color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Talking to: {target}</span>
+          )}
+          {!target && voice.state === 'speaking' && (
             <span style={{ minWidth: 0, fontSize: fontVar(12), color: 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Tap to interrupt</span>
           )}
         </div>

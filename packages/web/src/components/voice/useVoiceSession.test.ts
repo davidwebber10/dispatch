@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
-import { useVoiceSession, voiceEndedLine, VOICE_PING_MS, VOICE_INTERRUPT_MUTE_MS, VOICE_LOST_MS } from './useVoiceSession';
+import { useVoiceSession, voiceEngine, voiceEndedLine, VOICE_PING_MS, VOICE_INTERRUPT_MUTE_MS, VOICE_LOST_MS } from './useVoiceSession';
+import { useVoice, resetVoiceForTest, loadVoice, talk, useVoiceTarget } from './store';
 import { dispatchServerEvent } from '../../plugins/sdk';
+import { useUI } from '../../stores/ui';
+import type { VoiceTargetRef } from '../../api/voice';
 
 // The browser parts that jsdom does not have: a peer connection, a microphone, an audio context.
 class FakePeer extends EventTarget {
@@ -33,8 +36,14 @@ let getUserMedia: ReturnType<typeof vi.fn>;
 let beacon: ReturnType<typeof vi.fn>;
 let wakeRelease: ReturnType<typeof vi.fn>;
 let wakeRequest: ReturnType<typeof vi.fn>;
+/** Oscillators made by the audio context: the tick. */
+let oscillators: number;
 
 const json = (status: number, body: unknown) => ({ status, body });
+const CHAT: VoiceTargetRef = { kind: 'chat', project: null };
+const CHAT_INFO = { kind: 'chat', id: 'chat', label: 'Chat' };
+const T1: VoiceTargetRef = { kind: 'thread', id: 't1' };
+const T1_INFO = { kind: 'thread', id: 't1', label: 'Release 4.18' };
 const callsTo = (path: string, method = 'POST') => calls.filter((c) => c.url === path && c.method === method);
 
 beforeEach(() => {
@@ -42,7 +51,8 @@ beforeEach(() => {
   calls = [];
   answers = {
     'GET /api/voice/status': () => json(200, { idleEndSeconds: 240 }),
-    'POST /api/voice/session': () => json(201, { id: 'v1', sdp: 'v=0\r\no=answer', provider: 'realtime', model: 'gpt-realtime-2.1' }),
+    'POST /api/voice/session': () => json(201, { id: 'v1', sdp: 'v=0\r\no=answer', provider: 'realtime', model: 'gpt-realtime-2.1', target: CHAT_INFO }),
+    'POST /api/voice/session/v1/target': () => json(200, { ok: true, target: T1_INFO }),
     'POST /api/voice/session/v1/ping': () => json(200, { ok: true }),
     'POST /api/voice/session/v1/interrupt': () => json(200, { ok: true }),
     'POST /api/voice/session/v1/end': () => json(200, { ok: true }),
@@ -55,10 +65,15 @@ beforeEach(() => {
   }));
   vi.stubGlobal('RTCPeerConnection', FakePeer);
   vi.stubGlobal('MediaStream', class { constructor(public tracks: unknown[] = []) {} });
+  oscillators = 0;
   vi.stubGlobal('AudioContext', class {
     close = vi.fn();
+    currentTime = 0;
+    destination = {};
     createMediaStreamSource() { return { connect() {} }; }
     createAnalyser() { return { fftSize: 0, frequencyBinCount: 32, getByteFrequencyData() {} }; }
+    createOscillator() { oscillators += 1; return { type: '', frequency: { value: 0, setValueAtTime() {} }, connect: (n: unknown) => n, start() {}, stop() {} }; }
+    createGain() { return { gain: { value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: (n: unknown) => n }; }
   });
   micTrack = { kind: 'audio', enabled: true, stop: vi.fn() };
   getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [micTrack], getAudioTracks: () => [micTrack] });
@@ -74,8 +89,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Unmount while the browser mocks are still in place: the hook releases them on its way out.
+  // A new page for the next test, while the browser mocks are still in place: the session releases them.
   cleanup();
+  voiceEngine.resetForTest();
+  resetVoiceForTest();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -83,9 +100,9 @@ afterEach(() => {
 
 const state = (id: string, s: string, extra: Record<string, unknown> = {}) => act(() => { dispatchServerEvent({ type: 'voice:state', id, state: s, ...extra }); });
 
-async function started(project: string | null = null) {
+async function started(target: VoiceTargetRef = CHAT) {
   const hook = renderHook(() => useVoiceSession());
-  await act(async () => { await hook.result.current.start(project); });
+  await act(async () => { await hook.result.current.start(target); });
   return hook;
 }
 
@@ -96,9 +113,9 @@ describe('useVoiceSession: start', () => {
   });
 
   it('posts the offer SDP to the daemon and applies the answer', async () => {
-    const { result } = await started('p1');
+    const { result } = await started({ kind: 'chat', project: 'p1' });
     const pc = FakePeer.made[0];
-    expect(callsTo('/api/voice/session')).toEqual([{ url: '/api/voice/session', method: 'POST', body: { sdp: 'v=0\r\no=offer', project: 'p1' } }]);
+    expect(callsTo('/api/voice/session')).toEqual([{ url: '/api/voice/session', method: 'POST', body: { sdp: 'v=0\r\no=offer', target: { kind: 'chat', project: 'p1' } } }]);
     expect(pc.remoteDescription).toEqual({ type: 'answer', sdp: 'v=0\r\no=answer' });
     expect(pc.tracks).toEqual([micTrack]);
     expect(result.current.live).toBe(true);
@@ -131,7 +148,7 @@ describe('useVoiceSession: start', () => {
     vi.stubGlobal('RTCPeerConnection', Slow);
     const { result } = renderHook(() => useVoiceSession());
     let done = false;
-    act(() => { void result.current.start(null).then(() => { done = true; }); });
+    act(() => { void result.current.start(CHAT).then(() => { done = true; }); });
     await act(async () => { await vi.advanceTimersByTimeAsync(1900); });
     expect(callsTo('/api/voice/session')).toHaveLength(0);
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
@@ -224,7 +241,7 @@ describe('useVoiceSession: start', () => {
     });
     const { result } = renderHook(() => useVoiceSession());
     let run!: Promise<void>;
-    act(() => { run = result.current.start(null); });
+    act(() => { run = result.current.start(CHAT); });
     await waitFor(() => expect(callsTo('/api/voice/session')).toHaveLength(1));
     act(() => { result.current.end(); });
     expect(result.current.state).toBe('idle');
@@ -237,16 +254,15 @@ describe('useVoiceSession: start', () => {
 
 describe('useVoiceSession: the voice key', () => {
   const status = (keyState: string) => () => json(200, { idleEndSeconds: 240, keyState, keySet: keyState === 'ok', settings: { provider: 'realtime', model: 'gpt-realtime-2.1', secretName: keyState === 'none' ? '' : 'OPENAI_VOICE' } });
-  /** Let the status request of the mount be answered. */
-  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  /** The voice chunk loads (the idle prefetch when a view opens): it reads the status. */
   async function mounted() {
     const hook = renderHook(() => useVoiceSession());
-    await settle();
+    await act(async () => { await loadVoice(); await new Promise((r) => setTimeout(r, 0)); });
     expect(callsTo('/api/voice/status', 'GET')).toHaveLength(1);
     return hook;
   }
 
-  it('reads the status when Chat opens, before any tap', async () => {
+  it('reads the status when the voice chunk loads, before any tap', async () => {
     await mounted();
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(FakePeer.made).toHaveLength(0);
@@ -256,7 +272,7 @@ describe('useVoiceSession: the voice key', () => {
     it(`key state "${keyState}": Talk shows the problem, asks for no microphone and starts nothing`, async () => {
       answers['GET /api/voice/status'] = status(keyState);
       const { result } = await mounted();
-      await act(async () => { await result.current.start('p1'); });
+      await act(async () => { await result.current.start({ kind: 'chat', project: 'p1' }); });
       expect(result.current.state).toBe('no_key');
       expect(result.current.live).toBe(false);
       expect(result.current.message).toBeNull();
@@ -270,7 +286,7 @@ describe('useVoiceSession: the voice key', () => {
       // The notice goes away, and the next tap is still held.
       act(() => { result.current.dismiss(); });
       expect(result.current.state).toBe('idle');
-      await act(async () => { await result.current.start('p1'); });
+      await act(async () => { await result.current.start({ kind: 'chat', project: 'p1' }); });
       expect(result.current.state).toBe('no_key');
       expect(getUserMedia).not.toHaveBeenCalled();
     });
@@ -280,7 +296,7 @@ describe('useVoiceSession: the voice key', () => {
     answers['GET /api/voice/status'] = status('none');
     const { result } = await mounted();
     let run!: Promise<void>;
-    act(() => { run = result.current.start(null); });
+    act(() => { run = result.current.start(CHAT); });
     expect(result.current.state).toBe('no_key');
     expect(result.current.problem?.kind).toBe('no_key');
     await act(async () => { await run; });
@@ -291,7 +307,7 @@ describe('useVoiceSession: the voice key', () => {
   it('key state "ok": Talk asks for the microphone and starts the session', async () => {
     answers['GET /api/voice/status'] = status('ok');
     const { result } = await mounted();
-    await act(async () => { await result.current.start('p1'); });
+    await act(async () => { await result.current.start({ kind: 'chat', project: 'p1' }); });
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(callsTo('/api/voice/session')).toHaveLength(1);
     expect(result.current.live).toBe(true);
@@ -300,11 +316,11 @@ describe('useVoiceSession: the voice key', () => {
   it('a key that the owner picked after the last status: the next tap starts voice', async () => {
     answers['GET /api/voice/status'] = status('none');
     const { result } = await mounted();
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     expect(result.current.state).toBe('no_key');
     // The owner picks a secret in Settings > Voice. This hook is still mounted and knows nothing of it.
     answers['GET /api/voice/status'] = status('ok');
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(callsTo('/api/voice/session')).toHaveLength(1);
     expect(result.current.state).toBe('connecting');
@@ -317,12 +333,12 @@ describe('useVoiceSession: the voice key', () => {
     answers['GET /api/voice/status'] = status('ok');
     answers['POST /api/voice/session'] = () => json(409, { error: 'Pick a voice key in Settings.', code: 'no_key' });
     const { result } = await mounted();
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     expect(result.current.state).toBe('no_key');
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(micTrack.stop).toHaveBeenCalled();
     answers['GET /api/voice/status'] = status('missing');
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     expect(result.current.state).toBe('no_key');
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(callsTo('/api/voice/session')).toHaveLength(1);
@@ -333,7 +349,7 @@ describe('useVoiceSession: the voice key', () => {
     const { result } = await mounted();
     answers['GET /api/voice/status'] = status('ok');
     let run!: Promise<void>;
-    act(() => { run = result.current.start(null); });
+    act(() => { run = result.current.start(CHAT); });
     expect(result.current.state).toBe('no_key');
     act(() => { result.current.dismiss(); });
     await act(async () => { await run; });
@@ -345,7 +361,7 @@ describe('useVoiceSession: the voice key', () => {
   it('a daemon that gives no key state: Talk goes on as before', async () => {
     answers['GET /api/voice/status'] = () => { throw new TypeError('Failed to fetch'); };
     const { result } = await mounted();
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(callsTo('/api/voice/session')).toHaveLength(1);
     expect(result.current.live).toBe(true);
@@ -354,7 +370,7 @@ describe('useVoiceSession: the voice key', () => {
   it('no usable key breaks nothing else: no audio plays, no call is open, and the page keeps no microphone', async () => {
     answers['GET /api/voice/status'] = status('none');
     const { result, unmount } = await mounted();
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     expect(micTrack.stop).not.toHaveBeenCalled(); // there was no track to stop
     expect(result.current.muted).toBe(false);
     unmount();
@@ -390,7 +406,7 @@ describe('useVoiceSession: the state', () => {
     });
     const { result } = renderHook(() => useVoiceSession());
     let run!: Promise<void>;
-    act(() => { run = result.current.start(null); });
+    act(() => { run = result.current.start(CHAT); });
     await waitFor(() => expect(callsTo('/api/voice/session')).toHaveLength(1));
     state('v1', 'listening');
     expect(result.current.state).toBe('connecting');
@@ -470,7 +486,7 @@ describe('useVoiceSession: the controls', () => {
   it('sends a heartbeat every 15 seconds while the session lives, and none after the end', async () => {
     vi.useFakeTimers();
     const { result } = renderHook(() => useVoiceSession());
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     expect(VOICE_PING_MS).toBe(15_000);
     expect(callsTo('/api/voice/session/v1/ping')).toHaveLength(0);
     await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_PING_MS); });
@@ -485,7 +501,7 @@ describe('useVoiceSession: the controls', () => {
   it('a heartbeat the daemon does not know (404) ends the session as lost', async () => {
     vi.useFakeTimers();
     const { result } = renderHook(() => useVoiceSession());
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     answers['POST /api/voice/session/v1/ping'] = () => json(404, { error: 'That voice session is not open.' });
     await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_PING_MS); });
     expect(result.current.state).toBe('idle');
@@ -495,7 +511,7 @@ describe('useVoiceSession: the controls', () => {
   it('a daemon that does not answer three heartbeats in a row ends the session in the browser, so the call cannot stay open', async () => {
     vi.useFakeTimers();
     const { result } = renderHook(() => useVoiceSession());
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     answers['POST /api/voice/session/v1/ping'] = () => { throw new TypeError('Failed to fetch'); };
     await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_PING_MS * 2); });
     expect(result.current.live).toBe(true); // two misses: a short network drop is not the end
@@ -509,7 +525,7 @@ describe('useVoiceSession: the controls', () => {
   it('a heartbeat that answers again clears the misses', async () => {
     vi.useFakeTimers();
     const { result } = renderHook(() => useVoiceSession());
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     const ok = answers['POST /api/voice/session/v1/ping'];
     answers['POST /api/voice/session/v1/ping'] = () => { throw new TypeError('Failed to fetch'); };
     await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_PING_MS * 2); });
@@ -551,7 +567,7 @@ describe('useVoiceSession: the controls', () => {
   it('interrupt silences the voice at once, and lets it play again after a moment', async () => {
     vi.useFakeTimers();
     const { result } = renderHook(() => useVoiceSession());
-    await act(async () => { await result.current.start(null); });
+    await act(async () => { await result.current.start(CHAT); });
     const el = document.querySelector('audio') as HTMLAudioElement;
     expect(el.muted).toBe(false);
     act(() => { result.current.interrupt(); });
@@ -560,12 +576,13 @@ describe('useVoiceSession: the controls', () => {
     expect(el.muted).toBe(false);
   });
 
-  it('unmount ends the session', async () => {
+  it('unmount keeps the session: it lives above the views (4.18)', async () => {
     const { unmount } = await started();
     unmount();
-    expect(micTrack.stop).toHaveBeenCalled();
-    expect(FakePeer.made[0].closed).toBe(true);
-    await waitFor(() => expect(callsTo('/api/voice/session/v1/end')).toHaveLength(1));
+    expect(micTrack.stop).not.toHaveBeenCalled();
+    expect(FakePeer.made[0].closed).toBe(false);
+    expect(callsTo('/api/voice/session/v1/end')).toHaveLength(0);
+    expect(useVoice.getState().live).toBe(true);
   });
 
   it('pagehide sends the end as a beacon', async () => {
@@ -594,5 +611,153 @@ describe('useVoiceSession: the controls', () => {
     const audio = document.querySelector('audio') as HTMLAudioElement;
     expect(audio.autoplay).toBe(true);
     expect(audio.hasAttribute('playsinline')).toBe(true);
+  });
+});
+
+describe('voice session: the target (4.18)', () => {
+  const target = (id: string, t: Record<string, unknown>) => act(() => { dispatchServerEvent({ type: 'voice:target', id, target: t } as never); });
+
+  it('a thread start posts the thread as the target, and the store has the target of the answer', async () => {
+    answers['POST /api/voice/session'] = () => json(201, { id: 'v1', sdp: 'v=0', target: T1_INFO });
+    await started(T1);
+    expect(callsTo('/api/voice/session')[0].body).toEqual({ sdp: 'v=0\r\no=offer', target: T1 });
+    expect(useVoice.getState().target).toEqual(T1_INFO);
+    expect(useVoice.getState().owner).toBe('t1');
+  });
+
+  it('follows the voice:target events of its own session only', async () => {
+    await started();
+    target('v1', T1_INFO);
+    expect(useVoice.getState().target).toEqual(T1_INFO);
+    target('other', CHAT_INFO);
+    expect(useVoice.getState().target).toEqual(T1_INFO);
+  });
+
+  it('retarget moves the session with no new call: POST /target, and the bar moves at once', async () => {
+    await started();
+    let run!: Promise<void>;
+    act(() => { run = voiceEngine.retarget(T1); });
+    expect(useVoice.getState().owner).toBe('t1');
+    await act(async () => { await run; });
+    expect(callsTo('/api/voice/session/v1/target')).toEqual([{ url: '/api/voice/session/v1/target', method: 'POST', body: { target: T1 } }]);
+    expect(callsTo('/api/voice/session')).toHaveLength(1);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(FakePeer.made).toHaveLength(1);
+    expect(useVoice.getState().target).toEqual(T1_INFO);
+  });
+
+  it('a retarget during the start goes to the daemon after the answer', async () => {
+    let answer!: (v: unknown) => void;
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const real = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/voice/session') {
+        calls.push({ url, method: 'POST', body: JSON.parse(String(init?.body)) });
+        await new Promise((r) => { answer = r; });
+        return { ok: true, status: 201, redirected: false, headers: { get: () => 'application/json' }, json: async () => ({ id: 'v1', sdp: 'v=0', target: CHAT_INFO }) } as unknown as Response;
+      }
+      return real(url, init);
+    });
+    const { result } = renderHook(() => useVoiceSession());
+    let run!: Promise<void>;
+    act(() => { run = result.current.start(CHAT); });
+    await waitFor(() => expect(callsTo('/api/voice/session')).toHaveLength(1));
+    await act(async () => { await voiceEngine.retarget(T1); });
+    expect(callsTo('/api/voice/session/v1/target')).toHaveLength(0);
+    await act(async () => { answer(undefined); await run; });
+    await waitFor(() => expect(callsTo('/api/voice/session/v1/target')).toHaveLength(1));
+    expect(callsTo('/api/voice/session/v1/target')[0].body).toEqual({ target: T1 });
+    await waitFor(() => expect(useVoice.getState().target).toEqual(T1_INFO));
+  });
+
+  it('a target that the daemon refuses: the bar goes back to the target it has', async () => {
+    answers['POST /api/voice/session/v1/target'] = () => json(400, { error: 'That thread cannot take voice.', code: 'bad_target' });
+    await started();
+    await act(async () => { await voiceEngine.retarget(T1); });
+    expect(useVoice.getState().owner).toBe('chat');
+    expect(useVoice.getState().target).toEqual(CHAT_INFO);
+    expect(useVoice.getState().live).toBe(true);
+  });
+
+  it('a switch that the voice made ("switch to the release thread") moves the bar and opens the thread', async () => {
+    const open = vi.spyOn(useUI.getState(), 'requestOpenTab').mockImplementation(() => {});
+    await started();
+    target('v1', { kind: 'thread', id: 't9', label: 'Release' });
+    expect(useVoice.getState().owner).toBe('t9');
+    expect(open).toHaveBeenCalledWith('t9');
+  });
+
+  it('the echo of a switch that this browser asked for opens nothing', async () => {
+    const open = vi.spyOn(useUI.getState(), 'requestOpenTab').mockImplementation(() => {});
+    await started();
+    await act(async () => { await voiceEngine.retarget(T1); });
+    await act(async () => { await voiceEngine.retarget(CHAT); });
+    // A late event for the first switch.
+    target('v1', T1_INFO);
+    expect(useVoice.getState().owner).toBe('chat');
+    expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe('voice session: the Talk tap (store.talk)', () => {
+  it('before the chunk is loaded: the microphone request and the audio context start in the tap, and the session takes them over', async () => {
+    let made = 0;
+    const Base = globalThis.AudioContext as unknown as new () => object;
+    vi.stubGlobal('AudioContext', class extends Base { constructor() { super(); made += 1; } });
+    act(() => { talk(T1); });
+    // In the tap itself, before any await.
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(made).toBe(1);
+    expect(document.querySelector('audio')).not.toBeNull();
+    await waitFor(() => expect(callsTo('/api/voice/session')).toHaveLength(1));
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(made).toBe(1);
+    expect(FakePeer.made[0].tracks).toEqual([micTrack]);
+    expect(useVoice.getState().owner).toBe('t1');
+  });
+
+  it('a tap on Talk in another view while live moves the session there (no second call)', async () => {
+    await act(async () => { await loadVoice(); });
+    await act(async () => { talk(CHAT); await new Promise((r) => setTimeout(r, 0)); });
+    await waitFor(() => expect(useVoice.getState().live).toBe(true));
+    await waitFor(() => expect(FakePeer.made[0]?.remoteDescription).not.toBeNull());
+    await act(async () => { talk(T1); await new Promise((r) => setTimeout(r, 0)); });
+    await waitFor(() => expect(callsTo('/api/voice/session/v1/target')).toHaveLength(1));
+    expect(callsTo('/api/voice/session')).toHaveLength(1);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('voice session: the screen moves, the session follows (DV-8)', () => {
+  it('a thread that becomes the view on screen takes a live session', async () => {
+    await started();
+    renderHook(() => useVoiceTarget(T1, true));
+    await waitFor(() => expect(callsTo('/api/voice/session/v1/target')).toHaveLength(1));
+    expect(useVoice.getState().owner).toBe('t1');
+  });
+
+  it('a thread that is not on screen, or no live session: nothing moves', async () => {
+    renderHook(() => useVoiceTarget(T1, true));
+    expect(useVoice.getState().owner).toBeNull();
+    await started();
+    renderHook(() => useVoiceTarget({ kind: 'thread', id: 't2' }, false));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(callsTo('/api/voice/session/v1/target')).toHaveLength(0);
+    expect(useVoice.getState().owner).toBe('chat');
+  });
+});
+
+describe('voice session: the tick', () => {
+  it('plays one soft local tick when the state goes from hearing to thinking, and no other time', async () => {
+    await started();
+    state('v1', 'listening');
+    state('v1', 'thinking');
+    expect(oscillators).toBe(0);
+    state('v1', 'hearing');
+    state('v1', 'thinking');
+    expect(oscillators).toBe(1);
+    state('v1', 'speaking');
+    state('v1', 'listening');
+    expect(oscillators).toBe(1);
   });
 });
