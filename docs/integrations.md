@@ -147,8 +147,9 @@ later on its page:
   and the last start with its result. The list shows a problem on the row itself.
 - **Known limits.** The browser opens on the computer that runs the daemon, so a sign-in from a phone
   needs that computer. On Linux, `mcp-remote` opens its own bundled `xdg-open`, so the no-browser
-  folder does not apply there; the stop on a sign-in request still does. Under privilege separation
-  the sign-in lives in the daemon user's home, which is where the shared copy reads it.
+  folder does not apply there; the stop on a sign-in request still does. Under privilege separation the
+  shared copy runs as the agent user, like every child of the daemon, so it reads that user's
+  sign-in folder; where shared sign-ins live on such a box is not designed yet.
 - Per-thread copies (a thread with no key, or `DISPATCH_SHARED_INTEGRATIONS=0`) get the same flags.
   An OAuth row with no usable sign-in is left out of them, so they cannot open browser tabs either.
 

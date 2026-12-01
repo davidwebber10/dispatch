@@ -54,6 +54,7 @@ const SPAWN_SITES = [
   'git/exec.ts',
   'inbox/write-file.ts', // `git check-ignore` after a secret file is written (child_process.execFile)
   'integrations/launcher.ts',
+  'integrations/shared-proxy.ts', // the daemon's one mcp-remote per remote integration (child_process.spawn)
   'limits/claude-get-usage.ts',
   'limits/claude-usage.ts',
   'limits/codex-poll.ts',
