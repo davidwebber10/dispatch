@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Terminal } from '../../../api/types';
+import type { HarnessSettingsResponse, Terminal } from '../../../api/types';
 import { api } from '../../../api/client';
 import { useActiveModel, useActiveModelFor } from '../../../stores/activeModel';
 import { useTabs } from '../../../stores/tabs';
@@ -55,28 +55,18 @@ export function useEffortInfo(harness: SlashHarness | null, savedEffort: string 
  * Codex models the installed CLI offers. Empty for every other type, and for Codex until it arrives (the switcher then
  * shows the built-in list). Asked again after five minutes, so a newer Codex shows its models without a reload.
  */
-type DaemonLists = { opencode: NamedModel[]; codex: NamedModel[] };
-let daemonLists: { at: number; p: Promise<DaemonLists> } | null = null;
-let daemonListsNow: DaemonLists | null = null;
-function loadDaemonLists(): Promise<DaemonLists> {
-  if (!daemonLists || Date.now() - daemonLists.at > 5 * 60_000) {
-    daemonLists = {
-      at: Date.now(),
-      p: Promise.resolve().then(() => api.getHarnessSettings())
-        .then((hs) => (daemonListsNow = { opencode: hs?.opencodeModels ?? [], codex: hs?.codexModels ?? [] }))
-        .catch(() => daemonListsNow ?? { opencode: [], codex: [] }),
-    };
-  }
-  return daemonLists.p;
-}
-export function resetDaemonModelsCache(): void { daemonLists = null; daemonListsNow = null; }
+let daemonLists: { at: number; p: Promise<HarnessSettingsResponse | null> } | null = null;
+let lastLists: HarnessSettingsResponse | null = null;
 export function useDaemonModels(type: string | undefined): NamedModel[] {
-  const key = type === 'opencode' ? 'opencode' : type === 'codex' ? 'codex' : null;
-  const [list, setList] = useState<NamedModel[]>((key && daemonListsNow?.[key]) || []);
+  const key = type === 'opencode' ? 'opencodeModels' : type === 'codex' ? 'codexModels' : null;
+  const [list, setList] = useState<NamedModel[]>((key && lastLists?.[key]) || []);
   useEffect(() => {
     if (!key) return;
+    if (!daemonLists || Date.now() - daemonLists.at > 300_000) {
+      daemonLists = { at: Date.now(), p: Promise.resolve().then(() => api.getHarnessSettings()).then((hs) => (lastLists = hs)).catch(() => lastLists) };
+    }
     let live = true;
-    void loadDaemonLists().then((l) => { if (live) setList(l[key]); });
+    void daemonLists.p.then((hs) => { if (live) setList(hs?.[key] ?? []); });
     return () => { live = false; };
   }, [key]);
   return key ? list : [];
