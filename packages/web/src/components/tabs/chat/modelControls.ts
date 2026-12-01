@@ -50,19 +50,36 @@ export function useEffortInfo(harness: SlashHarness | null, savedEffort: string 
   return undefined;
 }
 
-/** The user's OpenCode model list, loaded once per page (it arrives with the harness settings). */
-let opencodeCache: NamedModel[] | null = null;
-export function useOpencodeModels(enabled: boolean): NamedModel[] {
-  const [list, setList] = useState<NamedModel[]>(opencodeCache ?? []);
+/**
+ * The model list the daemon sends for a thread type (with the harness settings): the user's OpenCode list, or the
+ * Codex models the installed CLI offers. Empty for every other type, and for Codex until it arrives (the switcher then
+ * shows the built-in list). Asked again after five minutes, so a newer Codex shows its models without a reload.
+ */
+type DaemonLists = { opencode: NamedModel[]; codex: NamedModel[] };
+let daemonLists: { at: number; p: Promise<DaemonLists> } | null = null;
+let daemonListsNow: DaemonLists | null = null;
+function loadDaemonLists(): Promise<DaemonLists> {
+  if (!daemonLists || Date.now() - daemonLists.at > 5 * 60_000) {
+    daemonLists = {
+      at: Date.now(),
+      p: Promise.resolve().then(() => api.getHarnessSettings())
+        .then((hs) => (daemonListsNow = { opencode: hs?.opencodeModels ?? [], codex: hs?.codexModels ?? [] }))
+        .catch(() => daemonListsNow ?? { opencode: [], codex: [] }),
+    };
+  }
+  return daemonLists.p;
+}
+export function resetDaemonModelsCache(): void { daemonLists = null; daemonListsNow = null; }
+export function useDaemonModels(type: string | undefined): NamedModel[] {
+  const key = type === 'opencode' ? 'opencode' : type === 'codex' ? 'codex' : null;
+  const [list, setList] = useState<NamedModel[]>((key && daemonListsNow?.[key]) || []);
   useEffect(() => {
-    if (!enabled || opencodeCache) return;
+    if (!key) return;
     let live = true;
-    api.getHarnessSettings()
-      .then((hs) => { opencodeCache = hs?.opencodeModels ?? []; if (live) setList(opencodeCache); })
-      .catch(() => {});
+    void loadDaemonLists().then((l) => { if (live) setList(l[key]); });
     return () => { live = false; };
-  }, [enabled]);
-  return list;
+  }, [key]);
+  return key ? list : [];
 }
 
 export interface ThreadModelControls {
@@ -82,7 +99,7 @@ export interface ThreadModelControls {
 export function useThreadModelControls(tab: Pick<Terminal, 'id' | 'sessionId' | 'type' | 'config'>): ThreadModelControls {
   const harness = harnessOf(tab.type);
   const active = useActiveModelFor(tab);
-  const opencodeModels = useOpencodeModels(tab.type === 'opencode');
+  const opencodeModels = useDaemonModels(tab.type);
   const options = useMemo(() => modelOptionsFor(tab.type, opencodeModels, active), [tab.type, opencodeModels, active]);
   const saved = (tab.config as { effort?: unknown } | undefined)?.effort;
   const effort = useEffortInfo(harness, typeof saved === 'string' && saved ? saved : null, active);

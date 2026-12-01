@@ -150,6 +150,26 @@ describe('NewThreadModal', () => {
     expect(input.config).toEqual({ model: 'gpt-6.1-sol' });
   });
 
+  it('lists the models the installed Codex offers, and names the model Default runs', async () => {
+    vi.mocked(api.getHarnessSettings).mockResolvedValueOnce({
+      settings: {}, opencodeKey: { secret: 'K', present: true }, opencodeModels: [],
+      codexModels: [{ label: 'GPT-9.2 Nova', model: 'gpt-9.2-nova' }, { label: 'GPT-9 Dust', model: 'gpt-9-dust' }],
+      codexDefaultModel: { model: 'gpt-9.2-nova', label: 'GPT-9.2 Nova' },
+    });
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    const combo = await screen.findByRole('combobox', { name: 'Model' });
+    await waitFor(() => expect(combo).toHaveTextContent('Default (GPT-9.2 Nova)'));
+    fireEvent.click(combo);
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/^Default \(GPT-9\.2 Nova\)/), expect.stringMatching(/^GPT-9\.2 Nova/), expect.stringMatching(/^GPT-9 Dust/),
+    ]);
+    fireEvent.click(screen.getAllByRole('option')[2]);
+    start();
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect(lastInput().config).toEqual({ model: 'gpt-9-dust' });
+  });
+
   describe('auto-archive row', () => {
     it('is always visible, reads Off, and hides the duration control until switched on', () => {
       render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);

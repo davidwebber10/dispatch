@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { X, type Icon as PhosphorIcon } from '@phosphor-icons/react';
 import { api } from '../../api/client';
 import type { HarnessSettingsEntry, HarnessSettingsResponse, OpencodeCatalogEntry, OpencodeModel, ProviderStatus } from '../../api/types';
-import { HARNESSES, defaultModeFor, type Harness } from '../../lib/harnesses';
+import { HARNESSES, defaultModeFor, harnessModels, type Harness } from '../../lib/harnesses';
 import { DEFAULT_AUTO_ARCHIVE_MS, toDuration, fromDuration, type DurationUnit } from '../../lib/autoArchive';
 import {
   Toggle, SettingsPage, SettingsGroup, SettingsRow, SettingsSubPage, StatusMark,
@@ -52,10 +52,10 @@ function archiveWords(ms: number): string {
   return `${value} ${value === 1 ? unit.replace(/s$/, '') : unit}`;
 }
 
-/** The models a harness offers: OpenCode's list is the curated setting, the others ship theirs. */
+/** The models a harness offers: OpenCode's list is the curated setting, Codex's the installed CLI's, the others ship theirs. */
 function modelsOf(h: Harness, data: HarnessSettingsResponse): { label: string; model: string | null }[] {
-  // The `?? []` covers a browser that refreshed onto this bundle before the daemon restarted onto the route that serves the list.
-  return h.id === 'opencode' ? data.opencodeModels ?? [] : h.models;
+  // harnessModels covers a browser that refreshed onto this bundle before the daemon restarted onto the route that serves the list.
+  return harnessModels(h, data);
 }
 
 /** The row's value: the default model's name. OpenCode always pins a real model, so its "unset" is the first of its list. */

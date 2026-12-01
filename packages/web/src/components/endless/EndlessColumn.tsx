@@ -26,6 +26,7 @@ import { usePickerRequest } from '../../stores/pickerRequest';
 import { ChatModelSwitcher } from './ChatModelSwitcher';
 import { useChatSettings } from './useChatSettings';
 import { chatActiveModel, chatModelOptions, modelChange, slashHarnessOf } from './chatHarness';
+import { useDaemonModels } from '../tabs/chat/modelControls';
 import { useDictation } from '../../hooks/useDictation';
 import { useVoiceSession } from '../../hooks/useVoiceSession';
 import { VoiceBar, VoiceNotice, VoiceProblemModal } from './VoiceBar';
@@ -257,7 +258,8 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
   };
   // The harness in use (Claude or Codex) decides the models and efforts of the "/" menu, as it does the card's.
   const chatHarness = slashHarnessOf(chat.settings);
-  const chatModels = chatModelOptions(chat.settings);
+  const chatCodexModels = useDaemonModels(chatHarness === 'codex' ? 'codex' : undefined);
+  const chatModels = chatModelOptions(chat.settings, chatCodexModels);
   const slash = useSlashMenu({
     surface: 'chat', harness: chatHarness, value: text, setValue: setText, mobile,
     model: chat.settings ? chatActiveModel(chat.settings) : null, effort: chat.settings?.effort ?? null,

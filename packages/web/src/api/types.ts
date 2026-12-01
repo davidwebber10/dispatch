@@ -396,6 +396,10 @@ export interface HarnessSettingsResponse {
   opencodeKey: { secret: string; present: boolean };
   /** The EFFECTIVE OpenCode picker list: the user's, else the daemon's curated defaults. */
   opencodeModels: OpencodeModel[];
+  /** The Codex models the installed CLI offers (its model cache, else the built-in list). Absent on an older daemon. */
+  codexModels?: OpencodeModel[];
+  /** The model Codex's config runs for "Default", or null when it names none. Absent on an older daemon. */
+  codexDefaultModel?: { model: string; label: string } | null;
   overseerWorkers?: { byType: Record<string, { harness?: string; model?: string }> };
 }
 /** A row of OpenRouter's catalog, as served by GET /api/settings/harnesses/opencode/catalog. */

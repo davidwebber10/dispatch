@@ -1,5 +1,5 @@
 import type { ChatSettings } from '../../api/types';
-import { friendlyModelName, modelOptionsFor, type ModelOption } from '../../lib/modelName';
+import { friendlyModelName, modelOptionsFor, type ModelOption, type NamedModel } from '../../lib/modelName';
 import type { SlashHarness } from '../../lib/slash';
 
 /**
@@ -28,12 +28,12 @@ export function chatModelName(s: ChatSettings | null | undefined): string | unde
   return friendlyModelName(s.model ?? s.defaultModel);
 }
 
-/** The models the card and `/model` offer for the harness in use. */
-export function chatModelOptions(s: ChatSettings | null | undefined): ModelOption[] {
+/** The models the card and `/model` offer for the harness in use. `codexModels`: the installed Codex's list, when the daemon sent one. */
+export function chatModelOptions(s: ChatSettings | null | undefined, codexModels: NamedModel[] = []): ModelOption[] {
   if (harnessOf(s) === 'codex') {
     return [
       { value: CODEX_DEFAULT_VALUE, label: 'Codex default', hint: 'The model in your Codex config' },
-      ...modelOptionsFor('codex', [], s?.model ?? undefined),
+      ...modelOptionsFor('codex', codexModels, s?.model ?? undefined),
     ];
   }
   return modelOptionsFor('claude-code', [], s?.model ?? s?.defaultModel);

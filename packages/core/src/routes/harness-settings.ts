@@ -6,6 +6,7 @@ import { readHarnessSettings, updateHarnessSettings, opencodeKeySecretName, open
 import { readOverseerWorkers, updateOverseerWorkers } from '../settings/overseer-workers.js';
 import { loadCatalog, searchCatalog } from '../settings/openrouter-catalog.js';
 import { clientMessage } from '../http/client-message.js';
+import { codexMenuPayload } from '../providers/codex-models.js';
 
 /** The narrow secrets surface this router needs (SecretsService satisfies it). */
 export interface SecretsLike {
@@ -23,6 +24,8 @@ export interface HarnessSettingsRouterOptions {
  *      VALUE never crosses this wire — presence is a boolean, per the transcription pattern.
  *      Also `opencodeModels`: the EFFECTIVE picker list (the user's, else the curated
  *      defaults), so the web never has to know the defaults.
+ *      Also `codexModels`: the Codex models the installed CLI offers (its model cache, else the
+ *      built-in list), and `codexDefaultModel`: the model its config runs for "Default", or null.
  * PUT  /api/settings/harnesses — field-wise merge per harness (null clears a field). Fires
  *      `onChanged` so the server wiring re-resolves the opencode spawn env immediately —
  *      renaming the secret takes effect on the very next spawn, no restart.
@@ -40,7 +43,7 @@ export function createHarnessSettingsRouter(db: Database.Database, secrets?: Sec
     return { secret, present };
   };
 
-  const payload = async () => ({ settings: withHostedDefaults(readHarnessSettings(db)), opencodeKey: await keyStatus(), opencodeModels: opencodeModels(db), overseerWorkers: readOverseerWorkers(db) });
+  const payload = async () => ({ settings: withHostedDefaults(readHarnessSettings(db)), opencodeKey: await keyStatus(), opencodeModels: opencodeModels(db), ...codexMenuPayload(), overseerWorkers: readOverseerWorkers(db) });
 
   router.get('/', async (_req, res) => {
     res.json(await payload());

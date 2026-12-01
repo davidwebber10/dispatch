@@ -12,7 +12,7 @@ import { timeAgo } from '../../lib/time';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { DEFAULT_AUTO_ARCHIVE_MS, fromDuration, toDuration, type DurationUnit } from '../../lib/autoArchive';
 import type { CcRecentSession, CodexRecentSession, HarnessSettingsResponse, ProviderName, ProviderStatus, Terminal } from '../../api/types';
-import { HARNESSES, LOGIN_COMMAND, IN_APP_SIGN_IN, defaultModeFor, type Harness as Harnesses } from '../../lib/harnesses';
+import { HARNESSES, LOGIN_COMMAND, IN_APP_SIGN_IN, defaultModeFor, harnessModels, type Harness as Harnesses } from '../../lib/harnesses';
 import type { AccountsView, AccountProvider } from '../../api/types';
 import { Select } from '../common/Select';
 import { useProjects } from '../../stores/projects';
@@ -255,11 +255,10 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const canResume = !handoff && (spec.capabilities?.resume ?? (harness === 'claude' || harness === 'codex'));
   // Without the CLI the mode is always Pretty: `showMode` still sends the transport, the row is hidden.
   const showMode = harness !== 'terminal';
-  /** The models a harness offers. OpenCode's list is a daemon-side setting (Settings →
-   *  Harnesses → OpenCode) that arrives with the harness settings; every other harness
-   *  ships its list in HARNESSES. */
+  /** The models a harness offers. OpenCode's list (a daemon setting) and Codex's (what the
+   *  installed CLI offers) arrive with the harness settings; the others ship in HARNESSES. */
   const modelsFor = useCallback(
-    (h: Harnesses, hs: HarnessSettingsResponse | null) => (h.id === 'opencode' ? hs?.opencodeModels ?? [] : h.models),
+    (h: Harnesses, hs: HarnessSettingsResponse | null) => harnessModels(h, hs),
     [],
   );
   const models = modelsFor(spec, harnessSettings);
