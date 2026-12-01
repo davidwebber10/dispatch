@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { api } from '../../api/client';
 import { useAuth } from '../../stores/auth';
 import { useTabs, findTerminal } from '../../stores/tabs';
@@ -25,6 +25,17 @@ function isSignIn(req: AuthRequest): boolean {
   return AUTH_SIGNALS.some((s) => hay.includes(s));
 }
 
+const isOutstanding = (r: AuthRequest) => r.status === 'pending' || r.status === 'opened';
+
+/**
+ * Arrival order, oldest first. The store keeps the newest first AND moves a request to the
+ * front each time it changes, so opening a link put it straight back on top: the card could
+ * never get past the first one. Ordering by createdAt keeps "2 of 3" on the same link.
+ */
+const byArrival = (a: AuthRequest, b: AuthRequest) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+
+const errText = (e: any) => String(e?.message ?? e).replace(/^.*? failed: \d+ — /, '');
+
 const primary: React.CSSProperties = { height: 30, padding: '0 14px', background: 'var(--color-accent)', border: 'none', borderRadius: 'var(--radius-sm)', color: 'var(--color-on-accent)', fontWeight: 600, fontSize: fontVar(12), cursor: 'pointer' };
 const ghost: React.CSSProperties = { height: 28, padding: '0 12px', background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text-secondary)', fontSize: fontVar(12), cursor: 'pointer' };
 
@@ -33,56 +44,57 @@ export function AuthBanner() {
   // zustand a new array every render, so its snapshot never settles and React loops until
   // it throws "Maximum update depth exceeded".
   const requests = useAuth((s) => s.requests);
-  const pending = requests.filter((r) => r.status === 'pending' || r.status === 'opened');
-  const req = pending[0];
+  const pending = useMemo(() => requests.filter(isOutstanding).sort(byArrival), [requests]);
+  // Which link is on screen. Kept by id so a status change or a new arrival never moves the
+  // user off it; the index is the fallback when that link leaves (dismissed, timed out), so
+  // the card shows the one that took its place instead of jumping back to the first.
+  const [at, setAt] = useState<{ id: string | null; index: number }>({ id: null, index: 0 });
+  const found = pending.findIndex((r) => r.id === at.id);
+  const index = found >= 0 ? found : Math.max(0, Math.min(at.index, pending.length - 1));
+  const req = pending[index] as AuthRequest | undefined;
   // Resolve which agent/mission needs auth (falls back to generic copy if the
   // terminal's project tabs haven't been loaded, or this request predates terminalId).
   const agentLabel = useTabs((s) => (req?.terminalId ? findTerminal(s.byProject, req.terminalId)?.label : undefined));
-  const [cb, setCb] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  // Which request the user minimized. Keyed by id so a NEW sign-in re-opens the banner: a
-  // pending login the user has never seen must not stay hidden behind an old minimize.
-  const [minimizedFor, setMinimizedFor] = useState<string | null>(null);
-  // Tagged with the request it failed for, so a later request never shows a stale error.
+  // The ids that were outstanding when the user minimized. A link outside that set re-opens
+  // the card: a pending login the user has never seen must not stay hidden behind an old minimize.
+  const [minimizedIds, setMinimizedIds] = useState<string[] | null>(null);
+  // Tagged with the request it failed for, so another link never shows a stale error.
   const [dismissFail, setDismissFail] = useState<{ id: string; msg: string } | null>(null);
   const isMobile = useIsMobile();
   if (!req) return null;
-  const minimized = minimizedFor === req.id;
+  const minimized = minimizedIds !== null && pending.every((r) => minimizedIds.includes(r.id));
   const dismissErr = dismissFail?.id === req.id ? dismissFail.msg : null;
+  const several = pending.length > 1;
+  const goTo = (i: number) => {
+    const target = pending[i];
+    if (target) setAt({ id: target.id, index: i });
+  };
 
   // Dismiss used to be `void api.dismissAllAuth()`: a failed call changed nothing on screen,
   // so the banner just looked stuck. Show the server's { error } text and let the user retry.
   // Failing from the pill expands the banner, since the message lives in the card.
   const dismissAll = async () => {
     const id = req.id;
+    const snap = minimizedIds;
     setDismissFail(null);
     try {
       await api.dismissAllAuth();
     } catch (e: any) {
-      setDismissFail({ id, msg: String(e?.message ?? e).replace(/^.*? failed: \d+ — /, '') });
-      // Only re-open the request that failed; a late rejection must not expand a newer one.
-      setMinimizedFor((m) => (m === id ? null : m));
+      setDismissFail({ id, msg: errText(e) });
+      // Only expand the minimize that was current; a late rejection must not expand a newer one.
+      setMinimizedIds((m) => (m === snap ? null : m));
     }
   };
 
-  // On success the request leaves 'pending' and the banner closes by itself. On failure it
-  // stays, so say why (the route's { error } text) instead of the old silent `void` drop.
-  const submit = async (raw = cb) => {
-    // Safari's address bar copies `localhost:39461/…` without its scheme. The daemon adds it
-    // too, but doing it here works against a daemon that predates that fix.
-    const trimmed = raw.trim();
-    if (!trimmed || busy) return;
-    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-    setBusy(true);
-    setErr(null);
+  // One link only. The server sends auth:updated, the link leaves the list, and the card
+  // shows the one that slid into its place.
+  const dismissOne = async () => {
+    const id = req.id;
+    setDismissFail(null);
     try {
-      await api.forwardAuthCallback(req.id, url);
-      setCb('');
+      await api.completeAuth(id);
     } catch (e: any) {
-      setErr(String(e?.message ?? e).replace(/^.*? failed: \d+ — /, ''));
-    } finally {
-      setBusy(false);
+      setDismissFail({ id, msg: errText(e) });
     }
   };
 
@@ -100,7 +112,8 @@ export function AuthBanner() {
   const frame: React.CSSProperties = isMobile
     ? { position: 'fixed', top: belowHeader, left: 8, right: 8, zIndex: 200 }
     : { position: 'fixed', top: 48, left: '50%', transform: 'translateX(-50%)', zIndex: 200, width: 560, maxWidth: '92vw' };
-  const dismissLabel = pending.length > 1 ? 'Dismiss all' : 'Dismiss';
+  const dismissLabel = several ? 'Dismiss all' : 'Dismiss';
+  const navBtn = (disabled: boolean): React.CSSProperties => ({ ...tapBtn(ghost), flexShrink: 0, ...(disabled ? { opacity: 0.45, cursor: 'default' } : null) });
 
   if (minimized) {
     // A small pill so the user can keep working while the sign-in is pending. Tapping the
@@ -108,13 +121,13 @@ export function AuthBanner() {
     return (
       <div data-testid="auth-banner" style={{ ...frame, ...(isMobile ? { left: 'auto' } : { left: 'auto', right: 16, transform: 'none' }), maxWidth: 'calc(100vw - 16px)', boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 4, background: 'var(--color-elevated)', border: '1px solid color-mix(in srgb, var(--color-status-yellow) 45%, var(--color-border))', borderRadius: 'var(--radius-2xl)', padding: 2, boxShadow: '0 8px 24px -8px var(--color-shadow-strong)' }}>
         <button
-          onClick={() => setMinimizedFor(null)}
+          onClick={() => setMinimizedIds(null)}
           aria-label={`${signIn ? 'Sign-in pending' : 'Link to open'}${agentLabel ? ` — ${agentLabel}` : ''}`}
           style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, minHeight: 44, padding: '0 10px 0 12px', background: 'none', border: 'none', color: 'var(--color-text-primary)', fontSize: fontVar(12), fontWeight: 600, cursor: 'pointer' }}
         >
           <span>{signIn ? '🔑' : '🔗'}</span>
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {signIn ? 'Sign-in pending' : 'Link to open'}{agentLabel ? ` — ${agentLabel}` : ''}{pending.length > 1 ? ` (${pending.length})` : ''}
+            {signIn ? 'Sign-in pending' : 'Link to open'}{agentLabel ? ` — ${agentLabel}` : ''}{several ? ` (${pending.length})` : ''}
           </span>
         </button>
         <button onClick={() => void dismissAll()} aria-label={dismissLabel} style={{ ...tapBtn(ghost), minHeight: 44, minWidth: 44, borderRadius: 'var(--radius-2xl)', flexShrink: 0 }}>✕</button>
@@ -136,21 +149,68 @@ export function AuthBanner() {
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
         <span style={{ color: 'var(--color-status-yellow)' }}>{signIn ? '🔑' : '🔗'}</span>
         <span style={{ fontWeight: 600, fontSize: fontVar(13), minWidth: 0, overflowWrap: 'anywhere' }}>{label}</span>
-        {pending.length > 1 && (
-          <span style={{ font: `500 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-tertiary)', flexShrink: 0 }}>1 of {pending.length}</span>
-        )}
-        <button onClick={() => setMinimizedFor(req.id)} aria-label="Minimize" title="Minimize" style={{ marginLeft: 'auto', flexShrink: 0, ...tapBtn(ghost) }}>
+        <button onClick={() => setMinimizedIds(pending.map((r) => r.id))} aria-label="Minimize" title="Minimize" style={{ marginLeft: 'auto', flexShrink: 0, ...tapBtn(ghost) }}>
           –
         </button>
-        {/* Dismiss clears the whole queue, not just the top one: a burst used to cost one
-            tap each, with the next appearing the instant you cleared the last. */}
+        {/* Dismiss all clears the whole queue: a burst used to cost one tap each, with the
+            next appearing the instant you cleared the last. Each link has its own Dismiss below. */}
         <button onClick={() => void dismissAll()} style={{ flexShrink: 0, ...tapBtn(ghost) }}>
           {dismissLabel}
         </button>
       </div>
+      {several && (
+        // Outside the scrolling body, so the pager stays put on a phone.
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexShrink: 0 }}>
+          <button onClick={() => goTo(index - 1)} disabled={index === 0} aria-label="Previous link" title="Previous link" style={navBtn(index === 0)}>‹</button>
+          <span style={{ font: `500 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-tertiary)' }}>{index + 1} of {pending.length}</span>
+          <button onClick={() => goTo(index + 1)} disabled={index === pending.length - 1} aria-label="Next link" title="Next link" style={navBtn(index === pending.length - 1)}>›</button>
+          {req.status === 'opened' && <span style={{ fontSize: fontVar(11), color: 'var(--color-text-tertiary)' }}>Opened</span>}
+        </div>
+      )}
       {dismissErr && <div role="alert" style={{ marginTop: 6, fontSize: fontVar(11), color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{dismissErr}</div>}
-      <div data-testid="auth-banner-body" style={{ minHeight: 0, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>
-        <div data-testid="auth-banner-url" style={{ font: `400 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-secondary)', margin: '8px 0', wordBreak: 'break-all', overflowWrap: 'anywhere' }}>{req.url}</div>
+      {/* Keyed by link, so a half-typed callback or its error never carries over to the next one. */}
+      <RequestBody key={req.id} req={req} signIn={signIn} isMobile={isMobile} tap={tap} tapBtn={tapBtn} onDismiss={several ? () => void dismissOne() : undefined} />
+    </div>
+  );
+}
+
+function RequestBody({ req, signIn, isMobile, tap, tapBtn, onDismiss }: {
+  req: AuthRequest;
+  signIn: boolean;
+  isMobile: boolean;
+  tap: number | undefined;
+  tapBtn: (b: React.CSSProperties) => React.CSSProperties;
+  /** Set only when several links are queued; a lone link has the header's Dismiss. */
+  onDismiss?: () => void;
+}) {
+  const [cb, setCb] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  // On success the request leaves 'pending' and the banner closes by itself. On failure it
+  // stays, so say why (the route's { error } text) instead of the old silent `void` drop.
+  const submit = async (raw = cb) => {
+    // Safari's address bar copies `localhost:39461/…` without its scheme. The daemon adds it
+    // too, but doing it here works against a daemon that predates that fix.
+    const trimmed = raw.trim();
+    if (!trimmed || busy) return;
+    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.forwardAuthCallback(req.id, url);
+      setCb('');
+    } catch (e: any) {
+      setErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div data-testid="auth-banner-body" style={{ minHeight: 0, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>
+      <div data-testid="auth-banner-url" style={{ font: `400 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-secondary)', margin: '8px 0', wordBreak: 'break-all', overflowWrap: 'anywhere' }}>{req.url}</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         {/* A real anchor (not window.open) so a PWA opens the SYSTEM browser — Safari
             on iOS, the default browser on Mac — instead of an in-app browser. On the
             daemon's own device the localhost OAuth callback then returns automatically. */}
@@ -158,35 +218,38 @@ export function AuthBanner() {
           href={req.url}
           target="_blank"
           rel="noopener noreferrer"
-          onClick={() => { void api.markAuthOpened(req.id); }}
+          onClick={() => { void api.markAuthOpened(req.id).catch(() => {}); }}
           style={{ ...primary, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', textDecoration: 'none', lineHeight: '30px', ...(tap ? { height: 'auto', minHeight: tap } : null) }}
         >
           Open in browser ↗
         </a>
-        {signIn && (
-          <>
-            <div style={{ marginTop: 10, fontSize: fontVar(11), color: 'var(--color-text-tertiary)' }}>{usesPlainWording()
-              ? 'After you sign in, your browser shows a page that may not load. Copy the address of that page and paste it here:'
-              : <>On this Mac it returns automatically. From another device (e.g. iPhone), copy the <code>localhost</code> URL Safari lands on and paste it here:</>}</div>
-            <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-              {/* Pasting IS the action: a phone user's only step is paste, so forward on paste
-                  rather than making them find and tap Forward as well. */}
-              <input
-                value={cb}
-                onChange={(e) => setCb(e.target.value)}
-                onPaste={(e) => { const t = e.clipboardData.getData('text'); if (t.trim()) { e.preventDefault(); setCb(t.trim()); void submit(t); } }}
-                onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }}
-                placeholder={usesPlainWording() ? 'Paste the address here' : 'http://localhost:…/callback?code=…'}
-                autoCapitalize="off" autoCorrect="off" spellCheck={false} inputMode="url"
-                // 16px on a phone: anything smaller makes iOS zoom the page on focus.
-                style={{ flex: 1, minWidth: 0, height: tap ?? 30, padding: '0 10px', background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text-primary)', fontFamily: 'var(--font-mono)', fontWeight: 400, fontSize: isMobile ? fontVarInput(16) : fontVar(11) }}
-              />
-              <button onClick={() => void submit()} disabled={busy} style={{ flexShrink: 0, ...tapBtn(ghost) }}>{busy ? 'Forwarding…' : 'Forward'}</button>
-            </div>
-            {err && <div role="alert" style={{ marginTop: 6, fontSize: fontVar(11), color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{err}</div>}
-          </>
+        {onDismiss && (
+          <button onClick={onDismiss} aria-label="Dismiss this link" style={tapBtn(ghost)}>Dismiss</button>
         )}
       </div>
+      {signIn && (
+        <>
+          <div style={{ marginTop: 10, fontSize: fontVar(11), color: 'var(--color-text-tertiary)' }}>{usesPlainWording()
+            ? 'After you sign in, your browser shows a page that may not load. Copy the address of that page and paste it here:'
+            : <>On this Mac it returns automatically. From another device (e.g. iPhone), copy the <code>localhost</code> URL Safari lands on and paste it here:</>}</div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+            {/* Pasting IS the action: a phone user's only step is paste, so forward on paste
+                rather than making them find and tap Forward as well. */}
+            <input
+              value={cb}
+              onChange={(e) => setCb(e.target.value)}
+              onPaste={(e) => { const t = e.clipboardData.getData('text'); if (t.trim()) { e.preventDefault(); setCb(t.trim()); void submit(t); } }}
+              onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }}
+              placeholder={usesPlainWording() ? 'Paste the address here' : 'http://localhost:…/callback?code=…'}
+              autoCapitalize="off" autoCorrect="off" spellCheck={false} inputMode="url"
+              // 16px on a phone: anything smaller makes iOS zoom the page on focus.
+              style={{ flex: 1, minWidth: 0, height: tap ?? 30, padding: '0 10px', background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text-primary)', fontFamily: 'var(--font-mono)', fontWeight: 400, fontSize: isMobile ? fontVarInput(16) : fontVar(11) }}
+            />
+            <button onClick={() => void submit()} disabled={busy} style={{ flexShrink: 0, ...tapBtn(ghost) }}>{busy ? 'Forwarding…' : 'Forward'}</button>
+          </div>
+          {err && <div role="alert" style={{ marginTop: 6, fontSize: fontVar(11), color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{err}</div>}
+        </>
+      )}
     </div>
   );
 }

@@ -3,11 +3,13 @@ import { test, expect, beforeEach, afterEach, describe, vi } from 'vitest';
 
 const dismissAllAuth = vi.fn().mockResolvedValue({ completed: 3 });
 const forwardAuthCallback = vi.fn();
+const completeAuth = vi.fn().mockResolvedValue({});
+const markAuthOpened = vi.fn().mockResolvedValue({});
 vi.mock('../../api/client', () => ({
   api: {
     dismissAllAuth: () => dismissAllAuth(),
-    completeAuth: vi.fn(),
-    markAuthOpened: vi.fn(),
+    completeAuth: (...a: unknown[]) => completeAuth(...a),
+    markAuthOpened: (...a: unknown[]) => markAuthOpened(...a),
     forwardAuthCallback: (...a: unknown[]) => forwardAuthCallback(...a),
   },
 }));
@@ -255,4 +257,139 @@ test('desktop keeps the old centred overlay at top 48', () => {
   expect(bannerEl().style.left).toBe('50%');
   expect(bannerEl().style.width).toBe('560px');
   setWidth(prev);
+});
+
+// ---- Several links at once ------------------------------------------------------------------
+// The card used to show only the first pending link. Opening it put it back on top (the store
+// moves an updated request to the front), so the others could only be reached by Dismiss all.
+describe('several links at once', () => {
+  const link = (id: string, n: number, extra: Record<string, unknown> = {}) => ({
+    id, url: `https://docs.example.com/page-${id}`, source: 'system-opener', terminalId: null, cwd: null,
+    status: 'pending', error: null, createdAt: `2026-12-01T10:00:0${n}.000Z`, updatedAt: `2026-12-01T10:00:0${n}.000Z`, ...extra,
+  });
+  const openHref = () => screen.getByText(/Open in browser/).getAttribute('href');
+  // The store keeps the newest first, like the server list.
+  const three = () => [link('c', 3), link('b', 2), link('a', 1)];
+
+  beforeEach(() => {
+    completeAuth.mockReset().mockResolvedValue({});
+    markAuthOpened.mockReset().mockResolvedValue({});
+    dismissAllAuth.mockReset().mockResolvedValue({ completed: 3 });
+  });
+
+  test('steps through every link in arrival order with Previous and Next', () => {
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    expect(screen.getByText('1 of 3')).toBeInTheDocument();
+    expect(openHref()).toBe('https://docs.example.com/page-a');
+    expect(screen.getByRole('button', { name: 'Previous link' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(screen.getByText('2 of 3')).toBeInTheDocument();
+    expect(openHref()).toBe('https://docs.example.com/page-b');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(screen.getByText('3 of 3')).toBeInTheDocument();
+    expect(openHref()).toBe('https://docs.example.com/page-c');
+    expect(screen.getByRole('button', { name: 'Next link' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous link' }));
+    expect(openHref()).toBe('https://docs.example.com/page-b');
+  });
+
+  test('a single link shows no pager', () => {
+    useAuth.setState({ requests: [link('a', 1)] } as never);
+    render(<AuthBanner />);
+    expect(screen.queryByRole('button', { name: 'Next link' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Previous link' })).not.toBeInTheDocument();
+  });
+
+  test('opening a link keeps it in place and leaves the others reachable', () => {
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    fireEvent.click(screen.getByText(/Open in browser/));
+    expect(markAuthOpened).toHaveBeenCalledWith('b');
+    // The server answers with auth:updated; the store moves 'b' to the front of its list.
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('b', 2, { status: 'opened' }) } as never); });
+    expect(screen.getByText('2 of 3')).toBeInTheDocument();
+    expect(openHref()).toBe('https://docs.example.com/page-b');
+    expect(screen.getByText('Opened')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(openHref()).toBe('https://docs.example.com/page-c');
+    expect(screen.queryByText('Opened')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous link' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Previous link' }));
+    expect(openHref()).toBe('https://docs.example.com/page-a');
+  });
+
+  test('Dismiss on one link clears only that link and shows the next one', async () => {
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss this link' }));
+    await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('b'));
+    expect(dismissAllAuth).not.toHaveBeenCalled();
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('b', 2, { status: 'completed' }) } as never); });
+    expect(screen.getByText('2 of 2')).toBeInTheDocument();
+    expect(openHref()).toBe('https://docs.example.com/page-c');
+    // Dismiss all is still there for the rest.
+    expect(screen.getByRole('button', { name: 'Dismiss all' })).toBeInTheDocument();
+  });
+
+  test('dismissing the last link in the list steps back to the one before it', async () => {
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss this link' }));
+    await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('c'));
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('c', 3, { status: 'completed' }) } as never); });
+    expect(screen.getByText('2 of 2')).toBeInTheDocument();
+    expect(openHref()).toBe('https://docs.example.com/page-b');
+  });
+
+  test('a failed single dismiss shows why on that link only', async () => {
+    completeAuth.mockReset().mockRejectedValue(new Error('POST /api/auth-requests/a/complete failed: 404 — Auth request not found'));
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss this link' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Auth request not found');
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  test('each link names the thread it came from', () => {
+    useAuth.setState({ requests: [link('b', 2, { terminalId: 't2' }), link('a', 1, { terminalId: 't1' })] } as never);
+    useTabs.setState({ byProject: { p: [{ id: 't1', label: 'Docs thread' } as any, { id: 't2', label: 'Preview thread' } as any] } });
+    render(<AuthBanner />);
+    expect(screen.getByText('Link to open — Docs thread')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    expect(screen.getByText('Link to open — Preview thread')).toBeInTheDocument();
+  });
+
+  test('a callback paste goes to the sign-in on screen, and the field is fresh for the next one', async () => {
+    forwardAuthCallback.mockReset().mockResolvedValue({});
+    const signIn = (id: string, n: number) => link(id, n, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env' });
+    useAuth.setState({ requests: [signIn('b', 2), signIn('a', 1)] } as never);
+    render(<AuthBanner />);
+    const first = screen.getByPlaceholderText(/localhost/) as HTMLInputElement;
+    fireEvent.change(first, { target: { value: 'localhost:1/cb?code=a' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+    const second = screen.getByPlaceholderText(/localhost/) as HTMLInputElement;
+    expect(second.value).toBe('');
+    fireEvent.paste(second, { clipboardData: { getData: () => 'localhost:2/cb?code=b' } });
+    await waitFor(() => expect(forwardAuthCallback).toHaveBeenCalledWith('b', 'http://localhost:2/cb?code=b'));
+  });
+
+  test('a minimized card stays minimized when a link it already counted is opened', () => {
+    useAuth.setState({ requests: three() } as never);
+    render(<AuthBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Minimize' }));
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('a', 1, { status: 'opened' }) } as never); });
+    expect(screen.queryByText(/Open in browser/)).not.toBeInTheDocument();
+    // A new link re-opens the card.
+    act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: link('d', 4) } as never); });
+    expect(screen.getByText(/Open in browser/)).toBeInTheDocument();
+  });
 });
