@@ -32,6 +32,10 @@ describe('PageSeal', () => {
     const other = host.sealHost({ t: 'older-res', vid: 'v2', rid: 'r2', ok: true, items: [], hasMore: false, next: 1 }) as Record<string, unknown>;
     const { vid: _w, ...wrong } = other;
     expect(await page.openRoom(wrong)).toBeNull();
+    // A malformed page to me: the room cannot check it now, so I turn it into a failure (my request never hangs).
+    const bad = host.sealHost({ t: 'older-res', vid: 'v1', rid: 'r3', ok: true, items: [{ no: 'id' }], hasMore: true, next: 1 } as never) as Record<string, unknown>;
+    const { vid: _x, ...badToMe } = bad;
+    expect(await page.openRoom(badToMe)).toEqual({ t: 'older-res', rid: 'r3', ok: false, error: 'The older messages could not be shown.' });
   });
 
   it('refuses plain content frames (protocol 2 has none) and keeps the plain ones with no text', async () => {

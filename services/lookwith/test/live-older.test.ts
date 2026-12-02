@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as pathJoin, resolve } from 'node:path';
 import WebSocket from 'ws';
+import { sealSock } from './seal-sock';
 
 const ROOT = resolve(__dirname, '..');
 const PORT = 8900 + Math.floor(Math.random() * 90);
@@ -27,7 +28,7 @@ function pinParts(pin: string) {
 async function create(shareId: string, over: Record<string, unknown> = {}) {
   return fetch(`${BASE}/api/shares/${shareId}`, {
     method: 'POST', headers: AUTH,
-    body: JSON.stringify({ id: shareId, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', ...pinParts(PIN), ...over }),
+    body: JSON.stringify({ v: 2, id: shareId, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', ...pinParts(PIN), ...over }),
   });
 }
 async function join(shareId: string, pin = PIN, name = 'Ana', ip = freshIp()): Promise<{ status: number; cookie: string | null }> {
@@ -61,8 +62,9 @@ class Sock {
   close() { this.ws.close(); }
 }
 const wsUrl = (shareId: string, op: string) => `ws://127.0.0.1:${PORT}/api/shares/${shareId}/${op}`;
-const host = (shareId: string) => new Sock(wsUrl(shareId, 'host'), { authorization: `Bearer ${SECRET}` });
-const viewer = (shareId: string, cookie: string) => new Sock(wsUrl(shareId, 'ws'), { cookie });
+// Protocol 2: the host plays the daemon and a viewer the page, with the real seals (seal-sock.ts).
+const host = (shareId: string) => sealSock(new Sock(`${wsUrl(shareId, 'host')}?v=2`, { authorization: `Bearer ${SECRET}` }), 'host', shareId);
+const viewer = (shareId: string, cookie: string) => sealSock(new Sock(wsUrl(shareId, 'ws'), { cookie }), 'viewer', shareId);
 
 beforeAll(async () => {
   const dir = mkdtempSync(pathJoin(tmpdir(), 'lw-test-'));

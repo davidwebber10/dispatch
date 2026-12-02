@@ -46,7 +46,7 @@ function pinParts(pin: string) {
 async function create(token: string, over: Record<string, unknown> = {}) {
   return fetch(`${BASE}/api/shares`, {
     method: 'POST', headers: auth(token),
-    body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 3_600_000, title: 'T', ...pinParts(PIN), ...over }),
+    body: JSON.stringify({ v: 2, id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 3_600_000, title: 'T', ...pinParts(PIN), ...over }),
   });
 }
 async function createId(token: string): Promise<string> {
@@ -77,7 +77,8 @@ class Sock {
   }
   close() { this.ws.close(); }
 }
-const host = (id: string, token: string) => new Sock(`ws://127.0.0.1:${PORT}/api/shares/${id}/host`, { authorization: `Bearer ${token}` });
+// Protocol 2 (`?v=2`). These tests send only plain frames (busy), so the socket does not seal.
+const host = (id: string, token: string) => new Sock(`ws://127.0.0.1:${PORT}/api/shares/${id}/host?v=2`, { authorization: `Bearer ${token}` });
 
 beforeAll(async () => {
   const dir = mkdtempSync(pathJoin(tmpdir(), 'lw-hosted-'));
@@ -118,6 +119,15 @@ describe('lookwith hosted relay (live)', () => {
     const bad = await fetch(`${BASE}/api/installs`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': freshIp() }, body: JSON.stringify({ ts: Date.now(), nonce: 'x' }) });
     expect([400, 201]).toContain(bad.status); // a random nonce passes 4 bits 1 time in 16
     expect(typeof (await register())).toBe('string');
+  });
+
+  it('an older daemon (no v: 2) gets 426 upgrade_required before any quota is spent', async () => {
+    const a = await register();
+    const r = await create(a, { v: undefined });
+    expect(r.status).toBe(426);
+    expect(r.headers.get('x-lw-error')).toBe('upgrade_required');
+    for (let i = 0; i < 3; i++) await createId(a); // the refused create took no slot
+    expect(await (await fetch(`${BASE}/api/health`)).json()).toMatchObject({ protocol: 2 });
   });
 
   it('Fable M1: a build file is cached for good; a missing one is 404, never the page with a year of cache', async () => {

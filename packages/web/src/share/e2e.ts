@@ -131,7 +131,10 @@ export class PageSeal {
     const body = await this.open(viewerDraft ? this.v : this.h, aad, e);
     if (!isObj(body)) return null;
     const { e: _e, vid: _vid, ...plain } = raw;
-    const out = checkBody(t, { ...body, ...plain, t });
+    let out = checkBody(t, { ...body, ...plain, t });
+    // A malformed answer to my request: I learn that it failed (else my request waits for ever).
+    if (!out && t === 'older-res' && typeof raw.rid === 'string') out = { t, rid: raw.rid, ok: false, error: 'The older messages could not be shown.' };
+    if (!out && t === 'files-res' && typeof raw.rid === 'string') out = { t, rid: raw.rid, path: this.filesPaths.get(raw.rid) ?? '', ok: false, error: 'The file could not be shown.' };
     if (!out) return null;
     this.guard.commit(sender, slot, e.n);
     // A snapshot starts the stream again: the frames after it (the room's log) may come again at a reconnect.

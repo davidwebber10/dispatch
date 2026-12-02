@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join as pathJoin, resolve } from 'node:path';
 import WebSocket from 'ws';
 import { KEEPALIVE } from '../src/protocol';
+import { sealSock } from './seal-sock';
 
 const ROOT = resolve(__dirname, '..');
 const PORT = 8600 + Math.floor(Math.random() * 90);
@@ -69,8 +70,9 @@ class Sock {
   }
 }
 const wsUrl = (id: string, op: string) => `ws://127.0.0.1:${PORT}/api/shares/${id}/${op}`;
-const host = (id: string) => new Sock(wsUrl(id, 'host'), { authorization: `Bearer ${SECRET}` });
-const viewer = (id: string, cookie: string) => new Sock(wsUrl(id, 'ws'), { cookie });
+// Protocol 2: the host plays the daemon and a viewer the page, with the real seals (seal-sock.ts); `wire` is the raw text.
+const host = (id: string) => sealSock(new Sock(`${wsUrl(id, 'host')}?v=2`, { authorization: `Bearer ${SECRET}` }), 'host', id);
+const viewer = (id: string, cookie: string) => sealSock(new Sock(wsUrl(id, 'ws'), { cookie }), 'viewer', id);
 const until = async (f: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
   while (!f()) { if (Date.now() > end) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 50)); }
@@ -79,7 +81,7 @@ const until = async (f: () => boolean, ms = 5000) => {
 async function newShare(id: string): Promise<string> {
   const pinSalt = randomBytes(16).toString('hex');
   const pinHash = createHash('sha256').update(pinSalt + PIN).digest('hex');
-  const c = await fetch(`${BASE}/api/shares/${id}`, { method: 'POST', headers: AUTH, body: JSON.stringify({ id, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', pinSalt, pinHash }) });
+  const c = await fetch(`${BASE}/api/shares/${id}`, { method: 'POST', headers: AUTH, body: JSON.stringify({ v: 2, id, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', pinSalt, pinHash }) });
   expect(c.status).toBe(201);
   const j = await fetch(`${BASE}/api/shares/${id}/join`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': `10.9.0.${Math.floor(Math.random() * 250)}` }, body: JSON.stringify({ pin: PIN, name: 'Ana' }) });
   expect(j.status).toBe(200);
@@ -115,7 +117,7 @@ describe('relay restart (live)', () => {
     await v.open();
     v.send(KEEPALIVE.ping);
     h.send(KEEPALIVE.ping);
-    await until(() => v.raw.includes(KEEPALIVE.pong) && h.raw.includes(KEEPALIVE.pong));
+    await until(() => v.wire.includes(KEEPALIVE.pong) && h.wire.includes(KEEPALIVE.pong));
     // A ping is not a frame of the room: the host gets no echo of it, the viewers no presence.
     expect(h.frames.filter((f) => f.t !== 'viewers' && f.t !== 'pong')).toEqual([]);
     h.ws.close(); v.ws.close();
