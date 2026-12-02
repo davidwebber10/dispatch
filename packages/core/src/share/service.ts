@@ -476,6 +476,12 @@ export class ShareService {
       const ids = listLiveShares(this.d.db).map((r) => r.id);
       for (const id of ids) this.endLocal(id);
       this.dropInstall(before.url, ids);
+    } else if (before.url && before.url !== this.d.config.effective().url) {
+      // Another server (Fable re-review M-4): each live share made on the earlier one ends there (DELETE with that
+      // server's secret: it never goes to the new server), and here. A link never outlives the server it names.
+      const rows = listLiveShares(this.d.db).filter((r) => (r.server ?? before.url) === before.url);
+      for (const r of rows) this.endLocal(r.id);
+      this.deleteOn(before.url, before.secret, rows.map((r) => r.id));
     }
     this.secretsCache = null;
     this.checkSecret();
@@ -518,6 +524,15 @@ export class ShareService {
       await this.registering;
     }
     this.server();
+  }
+
+  /** DELETE shares on a server this daemon no longer uses, with that server's own secret (best effort). */
+  private deleteOn(url: string, secret: string | null, ids: string[]): void {
+    if (!secret || !ids.length) return;
+    const f = this.d.fetch ?? fetch;
+    for (const id of ids) {
+      void f(`${url}/api/shares/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${secret}` }, redirect: 'error', signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    }
   }
 
   private dropInstall(url: string | null, shareIds: string[] = []): void {

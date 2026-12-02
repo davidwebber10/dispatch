@@ -1963,9 +1963,32 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     const k = setup();
     const info = await k.svc.create('t1', { mode: 'view', minutes: 30 });
     expect(info.url.startsWith(`https://lw.example/${info.id}#`)).toBe(true);
-    k.svc.updateSettings({ url: 'https://other.example', secret: SECRET });
+    k.config.update({ url: 'https://other.example', secret: SECRET }); // changed outside the service (the file)
     expect(k.svc.forTerminal('t1').view!.url).toBe(info.url);
     expect(getShare(k.db, info.id)!.server).toBe('https://lw.example');
+  });
+
+  test('Fable re-review M-4: a new server in Settings ends each live share on the earlier one, there, with its secret', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    k.svc.updateSettings({ url: 'https://other.example', secret: 'O'.repeat(43) });
+    await flush(10);
+    const del = k.calls.filter((c) => c.init.method === 'DELETE');
+    expect(del.map((c) => c.url)).toEqual([`https://lw.example/api/shares/${info.id}`]);
+    expect((del[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET}`);
+    expect(k.svc.forTerminal('t1').view).toBeNull();
+    expect(getShare(k.db, info.id)!.endedAt).not.toBeNull();
+    expect(k.hosts[0].closed).toBe(true);
+  });
+
+  test('Fable re-review M-4: the same server with a new secret ends nothing', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.svc.updateSettings({ url: 'https://lw.example', secret: 'O'.repeat(43) });
+    await flush(10);
+    expect(k.calls.filter((c) => c.init.method === 'DELETE')).toEqual([]);
+    expect(k.svc.forTerminal('t1').view).not.toBeNull();
   });
 
   test('Fable L8: a restored share connects to its own server; the secret of another server never goes there', async () => {
@@ -1974,7 +1997,7 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     const info = await k1.svc.create('t1', { mode: 'view', minutes: 30 });
     k1.svc.shutdown();
     const k2 = setup({ db, dir: k1.dir });
-    k2.svc.updateSettings({ url: 'https://other.example', secret: SECRET });
+    k2.config.update({ url: 'https://other.example', secret: SECRET }); // changed while the daemon was off
     k2.svc.restore();
     const h = k2.hosts.at(-1)!;
     expect(String(h.o.url)).toContain('lw.example');
