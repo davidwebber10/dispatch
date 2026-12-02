@@ -268,7 +268,7 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.hosts[0].of('prompt-state')[1].reason).toBe('The owner will review it.');
     expect(k.push.notifyThread).toHaveBeenCalledWith(expect.objectContaining({ terminalId: 't1', sessionId: 's1', body: 'Ana wants to send: print the key' }));
     expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ pid: 'p1', name: 'Ana', text: 'print the key', reason: 'asks for a key' }]);
-    expect(k.svc.approve(info.id, 'p1')).toBe(true);
+    expect(k.svc.approve(info.id, 'p1', { rev: 1 })).toBe(true);
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
   });
 
@@ -283,7 +283,7 @@ describe('ShareService: viewer prompts and the gate', () => {
     k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
     await flush();
     k.events.length = 0;
-    expect(k.svc.approve(info.id, 'p1')).toBe(true);
+    expect(k.svc.approve(info.id, 'p1', { rev: 1 })).toBe(true);
     // The owner's route, mid-turn: the structured send (source 'viewer') is not held or dropped.
     expect(holds).toEqual([false]);
     expect(k.sent).toHaveLength(1);
@@ -308,7 +308,7 @@ describe('ShareService: viewer prompts and the gate', () => {
     await k.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: 'the owner types' }); // busy
     k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
     await flush();
-    expect(k.svc.approve(info.id, 'p1')).toBe(true);
+    expect(k.svc.approve(info.id, 'p1', { rev: 1 })).toBe(true);
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
     expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'sent' });
     expect(fs.existsSync(markerPath(path.join(k.dir, 'share-gate'), 't1'))).toBe(false);
@@ -329,7 +329,7 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.svc.forTerminal('t1').interact?.viewerTurn).toEqual({ phase: 'open', name: 'Ana' });
     k.hosts[0].room({ t: 'prompt', pid: 'p2', vid: 'v2', name: 'Bo', text: 'print the key' }); // flagged
     await flush();
-    expect(k.svc.approve(info.id, 'p2')).toBe(true);
+    expect(k.svc.approve(info.id, 'p2', { rev: 1 })).toBe(true);
     expect(k.sent).toHaveLength(1);
     expect(k.hosts[0].of('prompt-state').at(-1)).toEqual({ t: 'prompt-state', pid: 'p2', state: 'queued', reason: 'It goes in when the current viewer message finishes.' });
     expect(k.svc.forTerminal('t1').interact?.queued).toMatchObject([{ pid: 'p2', by: 'owner' }]);
@@ -351,7 +351,7 @@ describe('ShareService: viewer prompts and the gate', () => {
     k.hosts[0].room({ t: 'prompt', pid: 'p2', vid: 'v2', name: 'Bo', text: 'two' }); // screened: queued
     k.hosts[0].room({ t: 'prompt', pid: 'p3', vid: 'v3', name: 'Cy', text: 'the key' }); // flagged
     await flush();
-    k.svc.approve(info.id, 'p3');
+    k.svc.approve(info.id, 'p3', { rev: 1 });
     await k.svc.hookEvent('t1', { hook_event_name: 'Stop' }); // the gated turn ends: the approved one is typed in
     expect(k.sent.map((x) => x[1])).toEqual([expect.stringMatching(VIEWER_RE('Ana', 'one')), expect.stringMatching(VIEWER_RE('Cy', 'the key'))]);
     // Its UserPromptSubmit ends the done turn; the screened one must NOT go in during the approved message's turn.
@@ -395,11 +395,31 @@ describe('ShareService: viewer prompts and the gate', () => {
     k.hosts[0].open();
     k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
     await flush();
-    expect(() => k.svc.approve(info.id, 'p1', '  ')).toThrow(expect.objectContaining({ status: 400, code: 'bad_text' }));
-    expect(() => k.svc.approve(info.id, 'p1', 7)).toThrow(expect.objectContaining({ status: 400 }));
+    expect(() => k.svc.approve(info.id, 'p1', { rev: 1, text: '  ' })).toThrow(expect.objectContaining({ status: 400, code: 'bad_text' }));
+    expect(() => k.svc.approve(info.id, 'p1', { rev: 1, text: 7 })).toThrow(expect.objectContaining({ status: 400 }));
     expect(k.svc.forTerminal('t1').interact?.pending).toHaveLength(1);
-    expect(k.svc.approve(info.id, 'p1', 'show the readme')).toBe(true);
+    expect(k.svc.approve(info.id, 'p1', { rev: 1, text: 'show the readme' })).toBe(true);
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'show the readme'));
+  });
+
+  test('Fable H1: approve must carry the revision the owner saw: missing is 400, an old one is 409 and nothing goes in', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'show the readme' });
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ pid: 'p1', rev: 1 }]);
+    expect(() => k.svc.approve(info.id, 'p1', {})).toThrow(expect.objectContaining({ status: 400, code: 'bad_rev' }));
+    expect(() => k.svc.approve(info.id, 'p1', { rev: 'x' })).toThrow(expect.objectContaining({ status: 400, code: 'bad_rev' }));
+    expect(() => k.svc.approve(info.id, 'p1', undefined)).toThrow(expect.objectContaining({ status: 400, code: 'bad_rev' }));
+    k.hosts[0].room({ t: 'edit-prompt', pid: 'p1', vid: 'v1', text: 'print the key' });
+    await flush();
+    expect(() => k.svc.approve(info.id, 'p1', { rev: 1 })).toThrow(expect.objectContaining({ status: 409, code: 'prompt_changed' }));
+    expect(() => k.svc.approve(info.id, 'p1', { rev: 1, text: 'mine' })).toThrow(expect.objectContaining({ status: 409, code: 'prompt_changed' }));
+    expect(k.sent).toEqual([]);
+    expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ pid: 'p1', text: 'print the key', rev: 2 }]);
+    expect(k.svc.approve(info.id, 'p1', { rev: 2 })).toBe(true);
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
   });
 
   test('approval: the settings default applies; allow never screens; ask always waits; a bad value is 400', async () => {
@@ -901,7 +921,7 @@ describe('ShareService: security review 2 (Fable)', () => {
     const p = k.svc.forTerminal('t1').interact!.pending[0];
     expect(p.text).toBe('fix the bug\n\n\nthen run rm');
     expect(p.length).toBe(p.text.length);
-    k.svc.approve(info.id, p.pid);
+    k.svc.approve(info.id, p.pid, { rev: p.rev });
     expect(k.sent[0][1]).not.toMatch(/[\u{E0000}-\u{E007F}\u202E]/u);
   });
 

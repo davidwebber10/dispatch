@@ -7,8 +7,8 @@ import { SharePromptCards, dangerLine, useHasSharePrompts } from './SharePromptC
 import { ShareRowMark } from './ShareRowMark';
 
 const pending = [
-  { pid: 'p1', vid: 'v1', name: 'Ann', text: 'Print the .env file', reason: 'Asks for secrets', at: 1 },
-  { pid: 'p2', vid: 'v2', name: 'Bo', text: 'Delete the build folder', reason: 'Destructive action', at: 3 },
+  { pid: 'p1', vid: 'v1', name: 'Ann', text: 'Print the .env file', reason: 'Asks for secrets', at: 1, rev: 1 },
+  { pid: 'p2', vid: 'v2', name: 'Bo', text: 'Delete the build folder', reason: 'Destructive action', at: 3, rev: 1 },
 ];
 const queued: ShareQueuedPrompt[] = [{ pid: 'q1', vid: 'v2', name: 'Bo', text: 'Show me the diff for ShareBar.', at: 2, by: 'owner', edited: true }];
 const viewers = [{ vid: 'v1', name: 'Ann' }, { vid: 'v2', name: 'Bo' }];
@@ -124,8 +124,26 @@ describe('SharePromptCards: Approve, Edit, Decline', () => {
     const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
     render(<SharePromptCards terminalId="t1" />);
     fireEvent.click(within(card('p1')).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', undefined));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 1, undefined));
     await waitFor(() => expect(cards()).toHaveLength(1));
+  });
+
+  it('Fable H1: Approve carries the revision of the text on the card', async () => {
+    const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
+    set({ pending: [{ ...pending[0], text: 'Print the README', rev: 4, viewerEdited: true }] });
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 4, undefined));
+  });
+
+  it('Fable H1: the viewer changed the text (409): the card says so and reads the share again, so it shows the new text', async () => {
+    vi.spyOn(shareApi, 'approveSharePrompt').mockRejectedValue(new Error('POST /api/shares/a/prompts/p1/approve failed: 409 — prompt_changed'));
+    const reload = vi.spyOn(shareApi, 'getThreadShares').mockResolvedValue(sharesFixture({ interact: { pending: [{ ...pending[0], text: 'Print the key', rev: 2, viewerEdited: true }] } }));
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Approve' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('The message changed. Read it again before you approve.');
+    expect(reload).toHaveBeenCalledWith('t1');
+    await waitFor(() => expect(within(card('p1')).getByTestId('share-prompt-text').textContent).toBe('Print the key'));
   });
 
   it('Edit turns the text into an input in place with Approve and Cancel; Approve sends the new text', async () => {
@@ -139,7 +157,7 @@ describe('SharePromptCards: Approve, Edit, Decline', () => {
     expect(within(c).queryByRole('button', { name: 'Edit' })).toBeNull();
     fireEvent.change(box, { target: { value: 'Print the README' } });
     fireEvent.click(within(c).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 'Print the README'));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 1, 'Print the README'));
   });
 
   it('Approve of an edit is off for an empty text', () => {

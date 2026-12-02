@@ -21,7 +21,8 @@ export type ShareServerSettings = {
 
 /** `length`: the characters of `text`, from the daemon (security review M5); older daemons do not send it.
  *  `viewerEdited`: the viewer changed the text after sending it. */
-export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number; viewerEdited?: boolean };
+/** `rev`: the text's revision (Fable H1). Approve sends it back; the daemon refuses another one with 409 `prompt_changed`. */
+export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number; viewerEdited?: boolean; rev: number };
 /**
  * A prompt let in that has not gone in yet. `by`: who let it in ('filter' the AI check passed it, 'allow' the link
  * lets every message in: both wait for an idle thread, as a gated viewer turn needs its own turn; 'owner' approved
@@ -65,6 +66,8 @@ const SHARE_ERRORS: Record<string, string> = {
   no_viewer_turn: "No viewer's message is running now.",
   no_such_prompt: 'That message is no longer waiting.',
   bad_text: 'The edited message is empty or too long.',
+  prompt_changed: 'The message changed. Read it again before you approve.',
+  bad_rev: 'Reload the page, then approve again.',
 };
 /** The machine code of a share error: the `error` field of the answer, which the client puts after " — ". */
 export function shareErrorCode(e: unknown): string | null {
@@ -144,12 +147,13 @@ export const shareApi = {
   /** End one link. The other mode's link stays on. */
   stopThreadShare: (terminalId: string, mode: ShareMode) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/${mode}`, { method: 'DELETE' }),
   /** `text`: the owner's edit; the daemon cleans it like a viewer's message and answers 400 `bad_text` for an empty one. */
-  approveSharePrompt: (shareId: string, pid: string, text?: string) =>
+  /** `rev`: the revision of the text the owner saw (Fable H1). `text`: the owner's edit. */
+  approveSharePrompt: (shareId: string, pid: string, rev: number, text?: string) =>
     apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/approve`,
-      text === undefined ? { method: 'POST' } : { method: 'POST', body: json({ text }) }),
+      { method: 'POST', body: json(text === undefined ? { rev } : { rev, text }) }),
   declineSharePrompt: (shareId: string, pid: string) =>
     apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/decline`, { method: 'POST' }),
 };
 
 /** Approve a waiting viewer message, with the owner's edit of its text when `text` is given. */
-export const approvePrompt = (shareId: string, pid: string, text?: string) => shareApi.approveSharePrompt(shareId, pid, text);
+export const approvePrompt = (shareId: string, pid: string, rev: number, text?: string) => shareApi.approveSharePrompt(shareId, pid, rev, text);

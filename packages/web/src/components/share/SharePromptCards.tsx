@@ -169,7 +169,8 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
     const now = useShares.getState().live[terminalId]?.interact;
     if (now) useShares.getState().put(terminalId, 'interact', { ...now, pending: now.pending.filter((x) => x.pid !== pid) });
   };
-  const approve = (p: SharePendingPrompt, text?: string) => run(p.pid, () => approvePrompt(share.id, p.pid, text), () => { dropPending(p.pid); setEditing(null); });
+  // The revision of the text on this card (Fable H1): a viewer edit since then is 409, and run() reads the share again.
+  const approve = (p: SharePendingPrompt, text?: string) => run(p.pid, () => approvePrompt(share.id, p.pid, p.rev, text), () => { dropPending(p.pid); setEditing(null); });
   const decline = (p: SharePendingPrompt) => run(p.pid, () => shareApi.declineSharePrompt(share.id, p.pid), () => dropPending(p.pid));
   const stopTurn = () => run('running', () => shareApi.stopViewerTurn(terminalId), () => void useShares.getState().loadThread(terminalId));
 

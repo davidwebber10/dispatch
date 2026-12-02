@@ -17,7 +17,7 @@ import {
 import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
 import { HostConnection, hostSocketUrl, type HostConnectionOptions } from './host.js';
 import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
-import { PromptEditError, PromptPipeline, editedPromptText, type ApprovalMode, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike } from './pipeline.js';
+import { PromptEditError, PromptPipeline, PromptStaleError, editedPromptText, type ApprovalMode, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike } from './pipeline.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
@@ -45,7 +45,7 @@ export interface ShareInfo {
    * The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. `text` has its
    * hidden characters removed (exactly what the thread will get); `length` is its full length in characters.
    */
-  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number; viewerEdited?: boolean }[];
+  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number; viewerEdited?: boolean; rev: number }[];
   /**
    * The prompts let in that have not gone in yet, in the order they will go. `by`: who let it in ('filter' the AI
    * check passed it, 'allow' the share lets every prompt in: both wait for an idle thread, as a gated viewer turn
@@ -315,7 +315,7 @@ export class ShareService {
       kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
-      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at, viewerEdited }) => ({ pid, vid, name, text, length, reason, at, ...(viewerEdited ? { viewerEdited } : {}) })),
+      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at, viewerEdited, rev }) => ({ pid, vid, name, text, length, reason, at, ...(viewerEdited ? { viewerEdited } : {}), rev })),
       queued: this.pipeline.queued(row.id),
       interactAllowed: this.interactAllowed(row.terminalId),
       viewerTurn: row.mode === 'interact' ? this.viewerTurnOf(row.terminalId) : null,
@@ -490,15 +490,23 @@ export class ShareService {
   }
 
   /**
-   * The owner approves a waiting prompt (POST /api/shares/:id/prompts/:pid/approve). `text` (optional, the JSON
-   * body's): the owner's edit, cleaned like a viewer prompt; a bad one is 400 `bad_text` and the prompt still waits.
+   * The owner approves a waiting prompt (POST /api/shares/:id/prompts/:pid/approve). `body` is the JSON body:
+   * `rev` (required, Fable H1) is the revision of the text the owner's card showed: missing or not a whole number is
+   * 400 `bad_rev`, another revision than the waiting one is 409 `prompt_changed` (nothing goes in). `text` (optional):
+   * the owner's edit, cleaned like a viewer prompt; a bad one is 400 `bad_text` and the prompt still waits.
    */
-  approve(shareId: string, pid: string, text?: unknown): boolean {
-    if (text === undefined) return this.pipeline.approve(shareId, pid);
-    const e = editedPromptText(text);
-    if ('error' in e) throw new ShareError(400, 'bad_text', e.error);
-    try { return this.pipeline.approve(shareId, pid, e.text); } catch (err) {
+  approve(shareId: string, pid: string, body: unknown): boolean {
+    const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as { rev?: unknown; text?: unknown };
+    let text: string | undefined;
+    if (b.text !== undefined) {
+      const e = editedPromptText(b.text);
+      if ('error' in e) throw new ShareError(400, 'bad_text', e.error);
+      text = e.text;
+    }
+    if (typeof b.rev !== 'number' || !Number.isSafeInteger(b.rev) || b.rev < 1) throw new ShareError(400, 'bad_rev', 'rev must be the revision of the message you saw.');
+    try { return this.pipeline.approve(shareId, pid, b.rev, text); } catch (err) {
       if (err instanceof PromptEditError) throw new ShareError(400, 'bad_text', err.message);
+      if (err instanceof PromptStaleError) throw new ShareError(409, 'prompt_changed', err.message);
       throw err;
     }
   }

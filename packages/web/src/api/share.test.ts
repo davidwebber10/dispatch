@@ -84,22 +84,27 @@ test('an older daemon: { share } goes under its own mode, and a wrapped POST ans
 test('approve and decline POST to the prompt routes of the share', async () => {
   mockJson({ ok: true });
   mockJson({ ok: true });
-  await shareApi.approveSharePrompt('abc', 'p1');
+  await shareApi.approveSharePrompt('abc', 'p1', 1);
   await shareApi.declineSharePrompt('abc', 'p2');
   expect(call(0)[0]).toBe('/api/shares/abc/prompts/p1/approve');
   expect(call(0)[1].method).toBe('POST');
   expect(call(1)[0]).toBe('/api/shares/abc/prompts/p2/decline');
 });
 
-test('approve with an edit sends { text }; approvePrompt is the same call; no edit sends no body', async () => {
+test('approve always sends the revision the owner saw (Fable H1), with { text } for an edit; approvePrompt is the same call', async () => {
   mockJson({ ok: true });
   mockJson({ ok: true });
-  await shareApi.approveSharePrompt('abc', 'p1', 'my words');
-  await approvePrompt('a b', 'p/2');
+  await shareApi.approveSharePrompt('abc', 'p1', 2, 'my words');
+  await approvePrompt('a b', 'p/2', 3);
   expect(call(0)[0]).toBe('/api/shares/abc/prompts/p1/approve');
-  expect(JSON.parse(String(call(0)[1].body))).toEqual({ text: 'my words' });
+  expect(JSON.parse(String(call(0)[1].body))).toEqual({ rev: 2, text: 'my words' });
   expect(call(1)[0]).toBe('/api/shares/a%20b/prompts/p%2F2/approve');
-  expect(call(1)[1].body).toBeUndefined();
+  expect(JSON.parse(String(call(1)[1].body))).toEqual({ rev: 3 });
+});
+
+test('shareErrorText: a changed message (409) and a missing revision are in plain words', () => {
+  expect(shareErrorText(new Error('POST /api/shares/a/prompts/p/approve failed: 409 — prompt_changed'))).toBe('The message changed. Read it again before you approve.');
+  expect(shareErrorText(new Error('POST /api/shares/a/prompts/p/approve failed: 400 — bad_rev'))).toBe('Reload the page, then approve again.');
 });
 
 test('shareErrorText: a bad edit is in plain words', () => {
