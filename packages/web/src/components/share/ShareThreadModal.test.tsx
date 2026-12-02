@@ -50,26 +50,106 @@ describe('ShareThreadModal', () => {
     // No tool checkboxes in View only.
     expect(screen.queryByRole('checkbox')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Start sharing' }));
-    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: 120, approval: 'filter' }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: 120, approval: 'filter', history: false }));
     await screen.findByTestId('share-active');
   });
 
-  it('new share in Interact: the checked groups become the tool names', async () => {
+  it('new share in Interact: no tool is on by default; the checked groups become the tool names', async () => {
     setup();
     const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue({ share: shareFixture({ mode: 'interact' }) });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await screen.findByTestId('share-new');
     fireEvent.click(screen.getByRole('radio', { name: 'Interact' }));
     const checks = screen.getByRole('group', { name: 'Tools a viewer may use' });
-    expect((within(checks).getByRole('checkbox', { name: /Read files/ }) as HTMLInputElement).checked).toBe(true);
-    expect((within(checks).getByRole('checkbox', { name: /Web/ }) as HTMLInputElement).checked).toBe(true);
-    expect((within(checks).getByRole('checkbox', { name: /Run commands/ }) as HTMLInputElement).checked).toBe(false);
-    fireEvent.click(within(checks).getByRole('checkbox', { name: /Web/ }));
-    fireEvent.click(within(checks).getByRole('checkbox', { name: /Run commands/ }));
+    for (const box of within(checks).getAllByRole('checkbox')) expect((box as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(within(checks).getByRole('checkbox', { name: /Read project files/ }));
+    fireEvent.click(within(checks).getByRole('checkbox', { name: /Fetch web pages/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Start sharing' }));
     await waitFor(() => expect(start).toHaveBeenCalledWith('t1', {
-      mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'Bash', 'BashOutput', 'KillShell'], minutes: 120, approval: 'filter',
+      mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebFetch'], minutes: 120, approval: 'filter', history: false,
     }));
+  });
+
+  it('Edit and Run are full control of this Mac: off unless the policy is Ask me every time', async () => {
+    setup();
+    const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue({ share: shareFixture({ mode: 'interact' }) });
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-new');
+    fireEvent.click(screen.getByRole('radio', { name: 'Interact' }));
+    const checks = screen.getByRole('group', { name: 'Tools a viewer may use' });
+    const run = within(checks).getByRole('checkbox', { name: /Run commands/ }) as HTMLInputElement;
+    expect(run.disabled).toBe(true);
+    expect(within(checks).getByTestId('share-danger-run').textContent).toContain('Full control of this Mac');
+    expect(checks.textContent).toContain('Needs Ask me every time');
+    fireEvent.click(screen.getByRole('radio', { name: /Ask me every time/ }));
+    expect(run.disabled).toBe(false);
+    fireEvent.click(run);
+    // Leaving "Ask me every time" takes the full-control tools away again.
+    fireEvent.click(screen.getByRole('radio', { name: /AI filter/ }));
+    expect((within(checks).getByRole('checkbox', { name: /Run commands/ }) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: /Ask me every time/ }));
+    fireEvent.click(within(checks).getByRole('checkbox', { name: /Run commands/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start sharing' }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ approval: 'ask', tools: ['Bash', 'BashOutput', 'KillShell'] })));
+  });
+
+  it('one box per MCP server of the thread, never Dispatch, secrets or Inbox', async () => {
+    setup();
+    const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue({ share: shareFixture({ mode: 'interact' }) });
+    const tab = { ...claudeTab, config: { toolsAvailable: ['Atlassian', 'dispatch', 'doppler', 'plugin-previews', 'Mossad'] } } as unknown as Terminal;
+    render(<ShareThreadModal tab={tab} onClose={() => {}} />);
+    await screen.findByTestId('share-new');
+    fireEvent.click(screen.getByRole('radio', { name: 'Interact' }));
+    const checks = screen.getByRole('group', { name: 'Tools a viewer may use' });
+    const names = within(checks).getAllByRole('checkbox').map((c) => c.closest('label')!.textContent ?? '').filter((t) => t.startsWith('MCP'));
+    expect(names.map((t) => t.split('The tools')[0])).toEqual(['MCP: Atlassian', 'MCP: Mossad']);
+    fireEvent.click(within(checks).getByRole('checkbox', { name: /MCP: Atlassian/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start sharing' }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ tools: ['mcp__Atlassian__*'] })));
+  });
+
+  it('Include earlier messages is off by default and goes in the POST body', async () => {
+    setup();
+    const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue({ share: shareFixture() });
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-new');
+    const toggle = screen.getByRole('switch', { name: 'Include earlier messages' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByTestId('share-new').textContent).toContain('Earlier messages can hold secrets or file contents.');
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Start sharing' }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ history: true })));
+  });
+
+  it('Forever is for View only: Interact disables it and says why', async () => {
+    setup();
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-new');
+    pickOption('Duration', 'Forever');
+    fireEvent.click(screen.getByRole('radio', { name: 'Interact' }));
+    // The Forever pick falls back to the 2 hours default.
+    expect(screen.getByRole('combobox', { name: 'Duration' }).textContent).toContain('2 hours');
+    expect(screen.getByTestId('share-needs-end').textContent).toBe('Interact shares need an end time');
+    expect(screen.queryByTestId('share-forever-warning')).toBeNull();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Duration' }));
+    expect(within(screen.getByRole('listbox')).getByRole('option', { name: 'Forever' }).getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('a running viewer turn shows Stop the viewer\'s turn, which POSTs stop-turn', async () => {
+    setup({ share: shareFixture({ mode: 'interact', expiresAt: Date.now() + 3_600_000, viewerTurn: { vid: 'a', name: 'Ann' } }) });
+    const stopTurn = vi.spyOn(shareApi, 'stopViewerTurn').mockResolvedValue({ ok: true });
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    expect((await screen.findByTestId('share-viewer-turn')).textContent).toContain("Ann's message is running.");
+    fireEvent.click(screen.getByRole('button', { name: "Stop the viewer's turn" }));
+    await waitFor(() => expect(stopTurn).toHaveBeenCalledWith('t1'));
+  });
+
+  it('no Stop the viewer\'s turn while no viewer turn runs', async () => {
+    setup({ share: shareFixture({ mode: 'interact', expiresAt: Date.now() + 3_600_000 }) });
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-active');
+    expect(screen.queryByTestId('share-viewer-turn')).toBeNull();
+    expect(screen.getByTestId('share-history').textContent).toBe('Viewers see only what happens after sharing started');
   });
 
   it('Forever shows the warning and posts minutes null', async () => {
@@ -81,7 +161,7 @@ describe('ShareThreadModal', () => {
     pickOption('Duration', 'Forever');
     expect(screen.getByTestId('share-forever-warning').textContent).toBe('Anyone with the link and PIN can join until you stop sharing.');
     fireEvent.click(screen.getByRole('button', { name: 'Start sharing' }));
-    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: null, approval: 'filter' }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: null, approval: 'filter', history: false }));
   });
 
   it('Interact is greyed out with a hint on a thread that is not Claude', async () => {
@@ -101,12 +181,16 @@ describe('ShareThreadModal', () => {
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await screen.findByTestId('share-active');
     expect(screen.getByTestId('share-link').textContent).toBe('https://lookwith.me/abcdefghjkmn');
-    expect(screen.getByTestId('share-pin').textContent).toBe('123456');
+    // The raw 8 characters show as XXXX-XXXX, and Copy PIN copies the dashed form.
+    expect(screen.getByTestId('share-pin').textContent).toBe('K7PM-3QX9');
+    expect(screen.getByTestId('share-pin-hint').textContent).toBe('Send the PIN separately from the link for more safety.');
     fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
     fireEvent.click(screen.getByRole('button', { name: 'Copy PIN' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy link and PIN' }));
     expect(copyText).toHaveBeenCalledWith('https://lookwith.me/abcdefghjkmn');
-    expect(copyText).toHaveBeenCalledWith('123456');
-    expect(screen.getByTestId('share-summary').textContent).toContain('Interact · Read files');
+    expect(copyText).toHaveBeenCalledWith('K7PM-3QX9');
+    expect(copyText).toHaveBeenCalledWith('https://lookwith.me/abcdefghjkmn\nPIN: K7PM-3QX9');
+    expect(screen.getByTestId('share-summary').textContent).toContain('Interact · AI filter · Read project files');
     expect(screen.getByTestId('share-viewers').textContent).toContain('Ann, Bo');
     expect(screen.getByTestId('share-status').textContent).toMatch(/Offline/);
     expect(screen.getByTestId('share-time-left').textContent).toMatch(/1 h 05 min left/);
@@ -130,7 +214,8 @@ describe('ShareThreadModal', () => {
     expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
     fireEvent.click(screen.getByRole('radio', { name: 'Interact' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(change).toHaveBeenCalledWith('t1', { mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'WebFetch'], approval: 'filter' }));
+    // No tools by default, and a share with no end time gets one: Interact needs an end time.
+    await waitFor(() => expect(change).toHaveBeenCalledWith('t1', { mode: 'interact', tools: [], approval: 'filter', minutes: 480 }));
   });
 
   it('Stop sharing asks first, then deletes the share', async () => {
@@ -184,7 +269,7 @@ describe('ShareThreadModal', () => {
   });
 
   it('a live share: switching to Always allow needs the confirm, then PATCHes the approval', async () => {
-    setup({ share: shareFixture({ mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS'], approval: 'filter' }) });
+    setup({ share: shareFixture({ mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS'], approval: 'filter', expiresAt: Date.now() + 3_600_000 }) });
     const change = vi.spyOn(shareApi, 'changeThreadShare').mockResolvedValue({ share: shareFixture() });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await screen.findByTestId('share-active');
@@ -197,7 +282,7 @@ describe('ShareThreadModal', () => {
   });
 
   it('a live share: Ask me every time saves with no confirm', async () => {
-    setup({ share: shareFixture({ mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS'], approval: 'filter' }) });
+    setup({ share: shareFixture({ mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS'], approval: 'filter', expiresAt: Date.now() + 3_600_000 }) });
     const change = vi.spyOn(shareApi, 'changeThreadShare').mockResolvedValue({ share: shareFixture() });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await screen.findByTestId('share-active');

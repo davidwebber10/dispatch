@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareApi } from '../../api/share';
 import { shareSettingsFixture } from '../../test/shareFixture';
 import { pickOption } from '../../test/select';
-import { DEPLOY_COMMAND, SHARING_DOCS_URL, SharingSection } from './SharingSection';
+import { DEPLOY_COMMAND, ROTATE_COMMAND, SHARING_DOCS_URL, SharingSection } from './SharingSection';
 import { settingsSection } from './sections';
 
 vi.mock('../../lib/clipboard', () => ({ copyText: vi.fn(async () => {}) }));
@@ -62,11 +62,38 @@ describe('Settings > Sharing', () => {
     await screen.findByTestId('share-secret-saved');
     fireEvent.click(screen.getByRole('radio', { name: 'Interact' }));
     await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { mode: 'interact' } }));
-    pickOption('Default duration', 'Forever');
-    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { minutes: null } }));
+    pickOption('Default duration', '8 hours');
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { minutes: 480 } }));
     const checks = screen.getByRole('group', { name: 'Tools a viewer may use' });
-    fireEvent.click(within(checks).getByRole('checkbox', { name: /Edit files/ }));
-    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'WebFetch', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit'] } }));
+    for (const box of within(checks).getAllByRole('checkbox')) expect((box as HTMLInputElement).checked).toBe(false);
+    expect((within(checks).getByRole('checkbox', { name: /Edit project files/ }) as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(within(checks).getByRole('checkbox', { name: /Web search/ }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { tools: ['WebSearch'] } }));
+  });
+
+  it('Forever is off for an Interact default', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture({ defaults: { mode: 'interact', minutes: 120, tools: [], approval: 'filter' } }));
+    render(<SharingSection />);
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Default duration' }));
+    expect(within(screen.getByRole('listbox')).getByRole('option', { name: 'Forever' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByText('Interact shares need an end time')).toBeTruthy();
+  });
+
+  it('a policy other than Ask me every time takes Edit and Run out of the default tools', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture({ defaults: { mode: 'interact', minutes: 120, tools: ['WebSearch', 'Bash', 'BashOutput', 'KillShell'], approval: 'ask' } }));
+    const put = vi.spyOn(shareApi, 'putShareServerSettings').mockImplementation(async (p) => shareSettingsFixture({ defaults: { ...shareSettingsFixture().defaults, ...p.defaults } }));
+    render(<SharingSection />);
+    const group = await screen.findByRole('radiogroup', { name: 'Viewer messages' });
+    fireEvent.click(within(group).getByRole('radio', { name: /AI filter/ }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { approval: 'filter', tools: ['WebSearch'] } }));
+  });
+
+  it('Rotate secret shows the command with Copy', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture());
+    render(<SharingSection />);
+    expect((await screen.findByTestId('share-rotate-command')).textContent).toBe(ROTATE_COMMAND);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy rotate command' }));
+    expect(copyText).toHaveBeenCalledWith(ROTATE_COMMAND);
   });
 
   it('shows the deploy command with Copy and a link to the guide', async () => {

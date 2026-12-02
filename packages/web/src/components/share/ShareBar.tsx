@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Broadcast, Eye, EyeSlash } from '@phosphor-icons/react';
+import { Broadcast, Eye, EyeSlash, Hourglass } from '@phosphor-icons/react';
 import { useTabs, findTerminal } from '../../stores/tabs';
 import { useLiveShare } from '../../stores/shares';
 import { useShareSocket } from '../../hooks/useShareSocket';
@@ -10,6 +10,9 @@ import type { ShareFrame } from '../../api/share-socket';
 import { IconButton } from '../ui';
 import { ShareThreadModal } from './ShareThreadModal';
 import { createDraftThrottle, ownerDraftsOn, setOwnerDraftsOn, useViewerDrafts, type LiveDraft } from './liveDrafts';
+
+/** Shown over the bar while a viewer's turn runs (security review): the owner's message queues behind it. */
+export const VIEWER_TURN_NOTICE = "A viewer's message is running. Your message waits until it ends.";
 
 /** The owner's color in the bar. The daemon sends the owner's pointer as #0090ff (spec); this is the theme's blue. */
 const OWNER_COLOR = 'var(--color-status-blue)';
@@ -116,6 +119,14 @@ export function ShareBar({ terminalId, ownerDraft, safeBottom = false }: { termi
   const modeTag = share.mode === 'view' ? 'View only' : 'Interact';
 
   return (
+    <>
+    {share.viewerTurn && (
+      <div role="status" data-testid="share-viewer-turn-notice"
+        style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, padding: '6px 14px', borderTop: '1px solid var(--color-border)', background: 'color-mix(in srgb, var(--color-status-yellow) 10%, var(--color-pane))', fontSize: fontVar(12.5), color: 'var(--color-text-primary)' }}>
+        <Hourglass size={14} weight="bold" color="var(--color-status-yellow)" style={{ flexShrink: 0 }} />
+        {VIEWER_TURN_NOTICE}
+      </div>
+    )}
     <section aria-label="Share" data-testid="share-bar"
       style={{ flexShrink: 0, borderTop: '1px solid var(--color-border)', background: 'var(--color-pane)', padding: safeBottom ? '6px 12px max(6px, var(--composer-safe-bottom, env(safe-area-inset-bottom)))' : '6px 12px', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexWrap: 'wrap' }}>
       <IconButton size="sm" label="Share settings" icon={<Broadcast size={15} weight="bold" color="var(--color-accent)" />} onClick={() => setOpen(true)} />
@@ -146,5 +157,6 @@ export function ShareBar({ terminalId, ownerDraft, safeBottom = false }: { termi
       )}
       {open && <ShareThreadModal tab={tab} onClose={() => setOpen(false)} />}
     </section>
+    </>
   );
 }

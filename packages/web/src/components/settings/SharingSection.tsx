@@ -6,7 +6,7 @@ import { useHint } from '../../stores/hint';
 import { copyText } from '../../lib/clipboard';
 import { fontVar } from '../../lib/fontSize';
 import {
-  DEFAULT_SHARE_GROUPS, DEFAULT_SHARE_MINUTES, SHARE_DURATIONS, durationFromValue, durationValue, groupsForTools, toolsForGroups, type ShareToolGroupKey,
+  DEFAULT_SHARE_MINUTES, INTERACT_NEEDS_END, SHARE_DURATIONS, durationFromValue, durationValue, withoutDanger,
 } from '../../lib/shareTools';
 import { Segmented } from '../common/Segmented';
 import { Select } from '../common/Select';
@@ -16,6 +16,7 @@ import { ApprovalPolicy, DEFAULT_APPROVAL } from '../share/ApprovalPolicy';
 import { SettingsGroup, SettingsPage, SettingsRow, StatusMark, codeChip, fieldFor } from './ui';
 
 export const DEPLOY_COMMAND = './bin/dispatch share-server deploy --domain <your-domain>';
+export const ROTATE_COMMAND = './bin/dispatch share-server rotate';
 export const SHARING_DOCS_URL = 'https://github.com/davidwebber10/dispatch/blob/main/docs/sharing.md';
 
 /**
@@ -60,8 +61,8 @@ export function SharingSection() {
     catch (e) { setTest({ ok: false, error: e instanceof Error ? e.message : String(e) }); }
     finally { setTesting(false); }
   };
-  const copyCommand = async () => {
-    try { await copyText(DEPLOY_COMMAND); useHint.getState().show('Command copied'); } catch { useHint.getState().show('Could not copy'); }
+  const copyCommand = async (cmd: string) => {
+    try { await copyText(cmd); useHint.getState().show('Command copied'); } catch { useHint.getState().show('Could not copy'); }
   };
 
   if (loadError) {
@@ -74,7 +75,8 @@ export function SharingSection() {
   if (!settings) return <SettingsPage><span style={{ fontSize: fontVar(13), color: 'var(--color-text-tertiary)' }}>Loading…</span></SettingsPage>;
 
   const d = settings.defaults;
-  const groups: ShareToolGroupKey[] = d.tools.length ? groupsForTools(d.tools) : DEFAULT_SHARE_GROUPS;
+  const approval = d.approval ?? DEFAULT_APPROVAL;
+  const tools = d.tools ?? [];
   const serverDirty = url.trim() !== (settings.url ?? '') || secret !== '';
 
   return (
@@ -120,13 +122,17 @@ export function SharingSection() {
         <SettingsRow label="Duration" control={(
           <Select ariaLabel="Default duration" value={durationValue(d.minutes === undefined ? DEFAULT_SHARE_MINUTES : d.minutes)}
             onChange={(v) => void put({ defaults: { minutes: durationFromValue(v) } })}
-            options={SHARE_DURATIONS.map((x) => ({ value: durationValue(x.minutes), label: x.label }))} style={{ width: 160 }} />
-        )} />
+            options={SHARE_DURATIONS.map((x) => ({ value: durationValue(x.minutes), label: x.label, disabled: x.minutes === null && d.mode === 'interact' }))} style={{ width: 160 }} />
+        )} hint={d.mode === 'interact' ? INTERACT_NEEDS_END : 'Forever is for View only shares.'} />
         <SettingsRow label="Viewer messages" hint="In Interact: what happens to a viewer's message before it reaches the thread.">
-          <ApprovalPolicy value={d.approval ?? DEFAULT_APPROVAL} onChange={(a) => void put({ defaults: { approval: a } })} />
+          <ApprovalPolicy value={approval} onChange={(a) => {
+            // Edit and Run need "Ask me every time": another policy takes them away.
+            const kept = a === 'ask' ? tools : withoutDanger(tools);
+            void put({ defaults: { approval: a, ...(kept.length !== tools.length ? { tools: kept } : {}) } });
+          }} />
         </SettingsRow>
-        <SettingsRow label="Tools in Interact" hint="What a viewer's prompt may use.">
-          <ShareToolChecks value={groups} onChange={(g) => void put({ defaults: { tools: toolsForGroups(g) } })} />
+        <SettingsRow label="Tools in Interact" hint="What a viewer's prompt may use. None by default. MCP servers are picked per share.">
+          <ShareToolChecks value={tools} approval={approval} onChange={(t) => void put({ defaults: { tools: t } })} />
         </SettingsRow>
       </SettingsGroup>
 
@@ -134,12 +140,18 @@ export function SharingSection() {
         <SettingsRow label="One command" hint="Run it in the Dispatch folder on this Mac. It deploys a Cloudflare Worker on your domain and saves the address and secret here.">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <code data-testid="share-deploy-command" style={{ ...codeChip, padding: '5px 8px', overflow: 'auto', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>{DEPLOY_COMMAND}</code>
-            <IconButton size="sm" label="Copy command" icon={<Copy size={14} />} onClick={() => void copyCommand()} />
+            <IconButton size="sm" label="Copy command" icon={<Copy size={14} />} onClick={() => void copyCommand(DEPLOY_COMMAND)} />
           </div>
           <a href={SHARING_DOCS_URL} target="_blank" rel="noreferrer noopener"
             style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: fontVar(12.5), color: 'var(--color-accent)', textDecoration: 'none' }}>
             Read the sharing guide <ArrowSquareOut size={13} />
           </a>
+        </SettingsRow>
+        <SettingsRow label="Rotate secret" hint="Makes a new owner secret, puts it on the server and saves it here. The old secret stops working. Run it in the Dispatch folder on this Mac.">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <code data-testid="share-rotate-command" style={{ ...codeChip, padding: '5px 8px', overflow: 'auto', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>{ROTATE_COMMAND}</code>
+            <IconButton size="sm" label="Copy rotate command" icon={<Copy size={14} />} onClick={() => void copyCommand(ROTATE_COMMAND)} />
+          </div>
         </SettingsRow>
       </SettingsGroup>
     </SettingsPage>

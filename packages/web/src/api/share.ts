@@ -29,13 +29,17 @@ export type ShareInfo = {
   viewers: ShareViewer[];
   pending: SharePendingPrompt[];
   interactAllowed: boolean;       // false for non-Claude harnesses
+  history: boolean;               // viewers also see the messages from before the share started
+  /** A viewer's prompt is running now (its turn ends at the thread's next idle). Not in the written
+   *  contract yet: the web reads it when the daemon sends it, and shows nothing without it. */
+  viewerTurn?: { vid: string; name: string } | null;
 };
 
 /** PUT /api/settings/share-server. The secret is write-only: it goes in, it never comes back. */
 export type ShareServerSettingsPatch = { url?: string; secret?: string; defaults?: Partial<ShareServerSettings['defaults']> };
 export type ShareServerTest = { ok: boolean; version?: string; error?: string };
 /** POST /api/terminals/:tid/share. `minutes: null` is Forever. */
-export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval };
+export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean };
 /** PATCH /api/terminals/:tid/share. `minutes` sets the end time again from now; null is Forever. */
 export type ShareChangeInput = { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ShareApproval };
 
@@ -54,6 +58,8 @@ export const shareApi = {
     apiRequest<{ share: ShareInfo }>(`/api/terminals/${tid(terminalId)}/share`, { method: 'POST', body: json(input) }),
   changeThreadShare: (terminalId: string, input: ShareChangeInput) =>
     apiRequest<{ share: ShareInfo }>(`/api/terminals/${tid(terminalId)}/share`, { method: 'PATCH', body: json(input) }),
+  /** Stop the viewer's turn that runs now (the owner's brake). */
+  stopViewerTurn: (terminalId: string) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/stop-turn`, { method: 'POST' }),
   stopThreadShare: (terminalId: string) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share`, { method: 'DELETE' }),
   approveSharePrompt: (shareId: string, pid: string) =>
     apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/approve`, { method: 'POST' }),

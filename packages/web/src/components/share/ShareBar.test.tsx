@@ -7,7 +7,7 @@ import { useViewing } from '../../stores/viewing';
 import { shareFixture } from '../../test/shareFixture';
 import { setShareSocketFactory, type ShareSocketLike } from '../../api/share-socket';
 import { DRAFT_STALE_MS } from './liveDrafts';
-import { ShareBar } from './ShareBar';
+import { ShareBar, VIEWER_TURN_NOTICE } from './ShareBar';
 
 let sockets: (ShareSocketLike & { sent: string[]; url: string })[] = [];
 function fakeWs(url: string) {
@@ -60,6 +60,16 @@ describe('ShareBar', () => {
     useShares.setState({ live: { t1: shareFixture({ mode: 'interact', approval: 'allow' }) } });
     render(<ShareBar terminalId="t1" />);
     expect(screen.getByTestId('share-bar-allow').textContent).toBe('Always allow');
+  });
+
+  it("while a viewer's turn runs, the owner sees that their message waits", () => {
+    const { unmount } = render(<ShareBar terminalId="t1" />);
+    expect(screen.queryByTestId('share-viewer-turn-notice')).toBeNull();
+    unmount();
+    useShares.setState({ live: { t1: shareFixture({ mode: 'interact', viewerTurn: { vid: 'a', name: 'Ann' } }) } });
+    render(<ShareBar terminalId="t1" />);
+    expect(screen.getByTestId('share-viewer-turn-notice').textContent).toBe(VIEWER_TURN_NOTICE);
+    expect(VIEWER_TURN_NOTICE).toBe("A viewer's message is running. Your message waits until it ends.");
   });
 
   it('no typing switch on a CLI thread (no ownerDraft)', () => {

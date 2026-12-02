@@ -43,7 +43,7 @@ const other = { ...claude, id: 't4', label: 'Update the README', config: {} } as
 
 const viewers = [{ vid: 'v1', name: 'Jeff Hill' }, { vid: 'v2', name: 'Jason Detamore' }];
 const share = (over: Partial<ShareInfo> = {}): ShareInfo => ({
-  id: 'k3m9q2wz7hxa', terminalId: 't1', url: 'https://lookwith.me/k3m9q2wz7hxa', pin: '482913', kind: 'pretty',
+  id: 'k3m9q2wz7hxa', terminalId: 't1', url: 'https://lookwith.me/k3m9q2wz7hxa', pin: 'HT4WN8RZ', kind: 'pretty',
   mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'WebFetch'], expiresAt: NOW + (65 * 60 + 12) * 1000, createdAt: NOW - 55 * 60_000,
   hostOnline: true, viewers, pending: [], interactAllowed: true, ...over,
 });

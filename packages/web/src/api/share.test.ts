@@ -44,13 +44,13 @@ test('the thread share routes use GET, POST, PATCH and DELETE on /api/terminals/
   mockJson({ share: { id: 'a' } });
   mockJson({ ok: true });
   await shareApi.getThreadShare('t1');
-  await shareApi.startThreadShare('t1', { mode: 'interact', tools: ['Read'], minutes: null, approval: 'ask' });
+  await shareApi.startThreadShare('t1', { mode: 'interact', tools: ['Read'], minutes: 60, approval: 'ask', history: false });
   await shareApi.changeThreadShare('t1', { minutes: 60 });
   await shareApi.stopThreadShare('t1');
   expect(call(0)[0]).toBe('/api/terminals/t1/share');
   expect(call(0)[1].method).toBe('GET');
   expect(call(1)[1].method).toBe('POST');
-  expect(JSON.parse(call(1)[1].body as string)).toEqual({ mode: 'interact', tools: ['Read'], minutes: null, approval: 'ask' });
+  expect(JSON.parse(call(1)[1].body as string)).toEqual({ mode: 'interact', tools: ['Read'], minutes: 60, approval: 'ask', history: false });
   expect(call(2)[1].method).toBe('PATCH');
   expect(JSON.parse(call(2)[1].body as string)).toEqual({ minutes: 60 });
   expect(call(3)[1].method).toBe('DELETE');

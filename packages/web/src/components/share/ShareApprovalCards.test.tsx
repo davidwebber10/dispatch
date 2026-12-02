@@ -19,6 +19,16 @@ beforeEach(() => {
 afterEach(() => { useShares.setState({ live: {}, started: false }); });
 
 describe('ShareApprovalCards', () => {
+  it('shows the full text of a long prompt (up to 8 KB) in a scroll box', () => {
+    const long = 'x'.repeat(8192);
+    useShares.setState({ live: { t1: shareFixture({ pending: [{ ...pending[0], text: long }] }) } });
+    render(<ShareApprovalCards terminalId="t1" />);
+    const box = screen.getByTestId('share-approval-text');
+    expect(box.textContent).toBe(long);
+    expect(box.style.overflow).toBe('auto');
+    expect(box.style.maxHeight).toBe('240px');
+  });
+
   it('shows one card per pending prompt: name, text, reason, Approve and Decline', () => {
     render(<ShareApprovalCards terminalId="t1" />);
     const cards = screen.getAllByTestId('share-approval');

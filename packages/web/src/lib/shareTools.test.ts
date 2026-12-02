@@ -1,31 +1,58 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SHARE_GROUPS, SHARE_DURATIONS, groupsForTools, timeLeft, toolsForGroups, toolsSummary } from './shareTools';
+import {
+  DEFAULT_SHARE_TOOLS, SHARE_DURATIONS, SHARE_TOOL_GROUPS, groupsForTools, mcpServerTool, mcpServersIn, offerableMcpServer,
+  formatSharePin, shareLinkAndPin, SHARE_PIN_ALPHABET, timeLeft, toolsForGroups, toolsSummary, withGroup, withoutDanger,
+} from './shareTools';
 
-describe('share tool groups', () => {
-  it('map each group to the tool names of the spec table', () => {
+describe('share tool groups (security review)', () => {
+  it('map each group to its tool names', () => {
     expect(toolsForGroups(['read'])).toEqual(['Read', 'Grep', 'Glob', 'LS']);
-    expect(toolsForGroups(['web'])).toEqual(['WebSearch', 'WebFetch']);
+    expect(toolsForGroups(['websearch'])).toEqual(['WebSearch']);
+    expect(toolsForGroups(['webfetch'])).toEqual(['WebFetch']);
     expect(toolsForGroups(['edit'])).toEqual(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
     expect(toolsForGroups(['run'])).toEqual(['Bash', 'BashOutput', 'KillShell']);
-    expect(toolsForGroups(['mcp'])).toEqual(['mcp__*']);
   });
 
   it('keep the table order whatever order the groups come in', () => {
-    expect(toolsForGroups(['web', 'read'])).toEqual(['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'WebFetch']);
+    expect(toolsForGroups(['webfetch', 'read'])).toEqual(['Read', 'Grep', 'Glob', 'LS', 'WebFetch']);
   });
 
-  it('default to Read files and Web', () => {
-    expect(DEFAULT_SHARE_GROUPS).toEqual(['read', 'web']);
+  it('default to no tools', () => {
+    expect(DEFAULT_SHARE_TOOLS).toEqual([]);
+  });
+
+  it('mark only Edit and Run as full control', () => {
+    expect(SHARE_TOOL_GROUPS.filter((g) => g.danger).map((g) => g.key)).toEqual(['edit', 'run']);
   });
 
   it('read the groups back from a tools list, a group only when all its names are there', () => {
-    expect(groupsForTools(toolsForGroups(['read', 'mcp']))).toEqual(['read', 'mcp']);
+    expect(groupsForTools(toolsForGroups(['read', 'run']))).toEqual(['read', 'run']);
     expect(groupsForTools(['Read', 'Grep'])).toEqual([]);
     expect(groupsForTools([])).toEqual([]);
   });
 
+  it('add and take away one group, the MCP entries kept', () => {
+    const t = withGroup([mcpServerTool('jira')], 'websearch', true);
+    expect(t).toEqual(['WebSearch', 'mcp__jira__*']);
+    expect(withGroup(t, 'websearch', false)).toEqual(['mcp__jira__*']);
+  });
+
+  it('take away the full-control groups', () => {
+    expect(withoutDanger(toolsForGroups(['read', 'edit', 'run']))).toEqual(['Read', 'Grep', 'Glob', 'LS']);
+  });
+
+  it('give one entry per MCP server and never a wildcard for every server', () => {
+    expect(mcpServerTool('jira')).toBe('mcp__jira__*');
+    expect(mcpServersIn(['Read', 'mcp__jira__*', 'mcp__*'])).toEqual(['jira']);
+  });
+
+  it('never offer the Dispatch, secrets or Inbox servers', () => {
+    for (const s of ['dispatch', 'doppler', 'plugin-previews', 'inbox', 'secrets-vault']) expect(offerableMcpServer(s)).toBe(false);
+    expect(offerableMcpServer('Atlassian')).toBe(true);
+  });
+
   it('summarise a tools list in group labels', () => {
-    expect(toolsSummary(toolsForGroups(['read', 'web']))).toBe('Read files, Web');
+    expect(toolsSummary([...toolsForGroups(['read', 'websearch']), 'mcp__jira__*'])).toBe('Read project files, Web search, MCP jira');
     expect(toolsSummary([])).toBe('No tools');
   });
 });
@@ -44,5 +71,20 @@ describe('share durations', () => {
     expect(timeLeft(now + 4 * 60_000 + 10_000, now)).toBe('4 min left');
     expect(timeLeft(now + 65 * 60_000, now)).toBe('1 h 05 min left');
     expect(timeLeft(now + (2 * 1440 + 180) * 60_000, now)).toBe('2 d 3 h left');
+  });
+});
+
+describe('share PIN', () => {
+  it('shows the raw 8 characters as XXXX-XXXX', () => {
+    expect(formatSharePin('K7PM3QX9')).toBe('K7PM-3QX9');
+    expect(formatSharePin('k7pm3qx9')).toBe('K7PM-3QX9');
+    expect(formatSharePin('K7PM-3QX9')).toBe('K7PM-3QX9');
+  });
+  it('the alphabet has no look-alikes', () => {
+    for (const c of 'IL O01') expect(SHARE_PIN_ALPHABET.includes(c)).toBe(false);
+    expect(SHARE_PIN_ALPHABET).toHaveLength(31);
+  });
+  it('Copy link and PIN gives two lines', () => {
+    expect(shareLinkAndPin('https://x.me/a', 'K7PM3QX9')).toBe('https://x.me/a\nPIN: K7PM-3QX9');
   });
 });

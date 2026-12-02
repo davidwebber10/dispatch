@@ -44,7 +44,7 @@ export function ShareApprovalCards({ terminalId }: { terminalId: string }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: fontVar(13.5), color: 'var(--color-text-primary)' }}>
             <UserCircle size={16} /> {p.name} wants to send:
           </div>
-          <div data-testid="share-approval-text" style={{ padding: '8px 10px', background: 'var(--color-pane)', borderRadius: 'var(--radius-sm)', fontSize: fontVar(13), lineHeight: 1.5, color: 'var(--color-text-primary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 180, overflow: 'auto' }}>
+          <div data-testid="share-approval-text" style={{ padding: '8px 10px', background: 'var(--color-pane)', borderRadius: 'var(--radius-sm)', fontSize: fontVar(13), lineHeight: 1.5, color: 'var(--color-text-primary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 240, overflow: 'auto', overscrollBehavior: 'contain' }} tabIndex={0} aria-label={`Message from ${p.name}`}>
             {p.text}
           </div>
           {p.reason && <span style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>Reason: {p.reason}</span>}
