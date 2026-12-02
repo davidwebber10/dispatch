@@ -2065,6 +2065,35 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     expect(k.svc.forTerminal('t1').notice).toMatchObject({ mode: 'view', code: 'e2e_upgrade' });
   });
 
+  for (const structured of [true, false]) {
+    test(`Fable re-review 2 (L-2 regression): a viewer who joins a quiet ${structured ? 'Pretty' : 'CLI'} share counts from a fresh clock`, async () => {
+      const real = Date.now();
+      let t = real - 600_000; // the share went quiet 10 minutes ago
+      const k = setup({ now: () => t, threads: { t1: { structured } } });
+      const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 60 });
+      k.hosts[0].open();
+      const seal = k.hosts[0].o.seal!;
+      // What the room stores: the frames sealed then, by the daemon's clock then.
+      const old = k.hosts[0].sent.filter((f) => f.t === 'snapshot' || f.t === 'meta').map((f) => JSON.parse(JSON.stringify(seal.sealHost(f))));
+      t = real;
+      const before = k.hosts[0].sent.length;
+      k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+      const fresh = k.hosts[0].sent.slice(before).filter((f) => f.t === 'meta');
+      expect(fresh).toHaveLength(1);
+      const row = getShare(k.db, info.id)!;
+      const page = await PageSeal.create(info.id, row.key!, row.pin); page.vid = 'v1';
+      for (const f of [...old, JSON.parse(JSON.stringify(seal.sealHost(fresh[0])))]) await page.openRoom(f);
+      const files = await page.sealViewer({ t: 'files', rid: 'r1', op: 'list', path: '' });
+      const p = await page.sealViewer({ t: 'prompt', text: 'hi' });
+      expect(seal.openRoom({ ...files, vid: 'v1' } as never)).not.toBeNull();
+      expect(seal.openRoom({ ...p, pid: 'p1', vid: 'v1', name: 'Ana' } as never)).not.toBeNull();
+      // The same viewers list again (no new vid): no new meta.
+      const n = k.hosts[0].of('meta').length;
+      k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+      expect(k.hosts[0].of('meta')).toHaveLength(n);
+    });
+  }
+
   test('Fable re-review M-1: a new prompt that came too late gets a notice that its writer\'s page opens, with the floor', async () => {
     const k = setup();
     const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });

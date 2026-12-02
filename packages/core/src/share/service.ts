@@ -1474,7 +1474,11 @@ export class ShareService {
     const from = { mode: l.row.mode, shareId: l.row.id };
     switch (f.t) {
       case 'viewers':
+        const known = new Set(l.viewers.map((v) => v.vid));
         l.viewers = cleanViewers(f.list);
+        // A new viewer counts from my clock, taken from my sealed frames (Fable re-review 2): the room's stored ones
+        // may be old on a quiet share. One fresh sealed meta frame gives it the clock now.
+        if (l.viewers.some((v) => !known.has(v.vid))) this.sendMeta(l);
         for (const vid of [...l.activity.keys()]) if (!l.viewers.some((v) => v.vid === vid)) l.activity.delete(vid);
         this.sendOwners(tid, { t: 'viewers', list: l.viewers, ...from });
         this.changed(tid, l.row.mode);
