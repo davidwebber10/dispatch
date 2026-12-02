@@ -38,4 +38,7 @@ export interface Env {
   INSTALL_HOST_BYTES_PER_DAY?: string;
   REGISTRATIONS_PER_DAY?: string;
   REGISTRATIONS_PER_IP_PER_DAY?: string;
+  /** A room writes its counts every N messages and reports them every M (defaults 50 and 1000). */
+  METER_PERSIST_EVERY?: string;
+  METER_FLUSH_EVERY?: string;
 }

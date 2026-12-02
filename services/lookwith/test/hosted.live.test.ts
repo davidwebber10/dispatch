@@ -1,0 +1,184 @@
+// The hosted relay (HOSTED=1) under `wrangler dev --local`: the real Worker, ShareRoom and Budget objects.
+// Test prices drive the meter to its top level within a few dozen messages.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as pathJoin, resolve } from 'node:path';
+import WebSocket from 'ws';
+
+const ROOT = resolve(__dirname, '..');
+const PORT = 8800 + Math.floor(Math.random() * 90);
+const BASE = `http://127.0.0.1:${PORT}`;
+const RELAY_KEY = randomBytes(32).toString('hex');
+const OPERATOR = randomBytes(32).toString('hex');
+const PIN = 'K7Q2M4XP';
+let proc: ChildProcess | null = null;
+let log = '';
+let ipSeq = 0;
+const freshIp = () => `10.9.${Math.floor(++ipSeq / 250)}.${ipSeq % 250}`;
+
+function pow(bits = 4) {
+  const ts = Date.now();
+  for (let n = 0; ; n++) {
+    const h = createHash('sha256').update(`lookwith-install:${ts}:${n}`).digest();
+    let z = 0;
+    for (const b of h) { if (b === 0) { z += 8; continue; } z += Math.clz32(b) - 24; break; }
+    if (z >= bits) return { ts, nonce: String(n) };
+  }
+}
+async function register(): Promise<string> {
+  const r = await fetch(`${BASE}/api/installs`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': freshIp() }, body: JSON.stringify(pow()) });
+  expect(r.status).toBe(201);
+  return ((await r.json()) as { token: string }).token;
+}
+const auth = (token: string) => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json' });
+function pinParts(pin: string) {
+  const pinSalt = randomBytes(16).toString('hex');
+  return { pinSalt, pinHash: createHash('sha256').update(pinSalt + pin).digest('hex') };
+}
+async function create(token: string, over: Record<string, unknown> = {}) {
+  return fetch(`${BASE}/api/shares`, {
+    method: 'POST', headers: auth(token),
+    body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 3_600_000, title: 'T', ...pinParts(PIN), ...over }),
+  });
+}
+async function createId(token: string): Promise<string> {
+  const r = await create(token);
+  expect(r.status).toBe(201);
+  return ((await r.json()) as { id: string }).id;
+}
+
+class Sock {
+  ws: WebSocket;
+  frames: any[] = [];
+  closed: { code: number; reason: string } | null = null;
+  constructor(url: string, headers: Record<string, string>) {
+    this.ws = new WebSocket(url, { headers });
+    this.ws.on('message', (d) => { this.frames.push(JSON.parse(String(d))); });
+    this.ws.on('close', (code, reason) => { this.closed = { code, reason: String(reason) }; });
+  }
+  open() { return new Promise<void>((res, rej) => { this.ws.once('open', () => res()); this.ws.once('error', rej); this.ws.once('unexpected-response', (_q, r) => rej(new Error(`status ${r.statusCode}`))); }); }
+  send(f: unknown) { this.ws.send(JSON.stringify(f)); }
+  async next(t: string, timeout = 5000): Promise<any> {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      const i = this.frames.findIndex((f) => f.t === t);
+      if (i >= 0) return this.frames.splice(i, 1)[0];
+      if (Date.now() > deadline) throw new Error(`no ${t} frame; got ${JSON.stringify(this.frames.map((f) => f.t))}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  close() { this.ws.close(); }
+}
+const host = (id: string, token: string) => new Sock(`ws://127.0.0.1:${PORT}/api/shares/${id}/host`, { authorization: `Bearer ${token}` });
+
+beforeAll(async () => {
+  const dir = mkdtempSync(pathJoin(tmpdir(), 'lw-hosted-'));
+  writeFileSync(pathJoin(dir, 'index.html'), '<!doctype html><title>viewer</title>');
+  mkdirSync(pathJoin(ROOT, '.wrangler'), { recursive: true });
+  const cfg = pathJoin(ROOT, '.wrangler', `test-hosted-${PORT}.jsonc`);
+  writeFileSync(cfg, JSON.stringify({
+    name: 'lookwith-hosted-test', main: '../src/index.ts', compatibility_date: '2026-10-01',
+    assets: { directory: dir, binding: 'ASSETS', not_found_handling: 'single-page-application', run_worker_first: ['/api/*'] },
+    durable_objects: { bindings: [{ name: 'ROOM', class_name: 'ShareRoom' }, { name: 'BUDGET', class_name: 'Budget' }] },
+    migrations: [{ tag: 'v1', new_sqlite_classes: ['ShareRoom'] }, { tag: 'v2', new_sqlite_classes: ['Budget'] }],
+    vars: {
+      HOSTED: '1', POW_BITS: '4', METER_PERSIST_EVERY: '2', METER_FLUSH_EVERY: '5',
+      DAILY_BUDGET_USD: '1', NEW_POOL_USD: '1', PRICE_WS_MESSAGE_PER_MILLION: '30000',
+      PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0', INSTALL_MESSAGES_PER_DAY: '1000000',
+    },
+  }));
+  proc = spawn('npx', ['wrangler', 'dev', '--local', '--config', cfg, '--port', String(PORT), '--ip', '127.0.0.1',
+    '--var', `RELAY_KEY:${RELAY_KEY}`, '--var', `OPERATOR_SECRET:${OPERATOR}`, '--persist-to', pathJoin(dir, 'state')], { cwd: ROOT, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+  proc.stdout?.on('data', (d) => { log += d; });
+  proc.stderr?.on('data', (d) => { log += d; });
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    try { if ((await fetch(`${BASE}/api/health`)).ok) break; } catch { /* not up yet */ }
+    if (Date.now() > deadline) throw new Error(`wrangler dev did not start:\n${log}`);
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}, 70_000);
+
+afterAll(() => { proc?.kill('SIGTERM'); if (process.env.LW_LOG) writeFileSync(process.env.LW_LOG, log); });
+
+describe('lookwith hosted relay (live)', () => {
+  it('health says hosted and normal; a registration needs a proof of work', async () => {
+    expect(await (await fetch(`${BASE}/api/health`)).json()).toMatchObject({ ok: true, hosted: true, relay: 'normal' });
+    const bad = await fetch(`${BASE}/api/installs`, { method: 'POST', headers: { 'cf-connecting-ip': freshIp() }, body: JSON.stringify({ ts: Date.now(), nonce: 'x' }) });
+    expect([400, 201]).toContain(bad.status); // a random nonce passes 4 bits 1 time in 16
+    expect(typeof (await register())).toBe('string');
+  });
+
+  it('a room belongs to the install that made it; an unknown id is 404', async () => {
+    const a = await register();
+    const b = await register();
+    const id = await createId(a);
+    expect((await fetch(`${BASE}/api/shares/${id}`, { method: 'PATCH', headers: auth(b), body: JSON.stringify({ title: 'x' }) })).status).toBe(404);
+    expect((await fetch(`${BASE}/api/shares/${id}`, { method: 'DELETE', headers: auth(b) })).status).toBe(404);
+    await expect(host(id, b).open()).rejects.toThrow(/404/);
+    expect((await fetch(`${BASE}/api/shares/${id}`, { method: 'PATCH', headers: auth(a), body: JSON.stringify({ title: 'y' }) })).status).toBe(200);
+    const h = host(id, a);
+    await h.open();
+    await h.next('viewers');
+    const join = await fetch(`${BASE}/api/shares/${id}/join`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': freshIp() }, body: JSON.stringify({ pin: PIN, name: 'Ana' }) });
+    expect(join.status).toBe(200);
+    h.close();
+    expect((await fetch(`${BASE}/api/shares/aaaaaaaaaaaa/info`)).status).toBe(404);
+    expect((await fetch(`${BASE}/api/shares/${id}`, { method: 'DELETE', headers: auth(a) })).status).toBe(200);
+  });
+
+  it('3 live shares per install, then 429 install_quota (final for the daemon)', async () => {
+    const a = await register();
+    for (let i = 0; i < 3; i++) await createId(a);
+    const r = await create(a);
+    expect(r.status).toBe(429);
+    expect(r.headers.get('x-lw-error')).toBe('install_quota');
+    expect(await r.json()).toMatchObject({ error: 'install_quota' });
+  });
+
+  it('the operator bans an install: its rooms end with banned, its creates are refused', async () => {
+    const a = await register();
+    const id = await createId(a);
+    const h = host(id, a);
+    await h.open();
+    expect((await fetch(`${BASE}/api/operator/status`, { headers: { authorization: 'Bearer nope' } })).status).toBe(404);
+    const end = await fetch(`${BASE}/api/operator/end`, { method: 'POST', headers: { authorization: `Bearer ${OPERATOR}` }, body: JSON.stringify({ shareId: id, ban: true }) });
+    expect(end.status).toBe(200);
+    expect(await end.json()).toMatchObject({ ok: true, banned: true });
+    expect((await h.next('ended')).reason).toBe('banned');
+    const r = await create(a);
+    expect(r.status).toBe(403);
+    const status = await (await fetch(`${BASE}/api/operator/status`, { headers: { authorization: `Bearer ${OPERATOR}` } })).json();
+    expect(status).toMatchObject({ level: 'normal' });
+  });
+
+  it('the meter climbs with host messages: the room ends with budget, health says full, creates get relay_budget, a sweep ends the rest', async () => {
+    const a = await register();
+    const b = await register();
+    const id = await createId(a);
+    const other = await createId(b);
+    const h2 = host(other, b);
+    await h2.open();
+    await h2.next('viewers');
+    const h = host(id, a);
+    await h.open();
+    await h.next('viewers');
+    // 30,000 USD per million = 0.03 per message: the end level (0.867 of 1 USD) comes at about 29 messages.
+    for (let i = 0; i < 40 && !h.closed; i++) { h.send({ t: 'busy', busy: i % 2 === 0 }); await new Promise((r) => setTimeout(r, 15)); }
+    expect((await h.next('ended', 8000)).reason).toBe('budget');
+    expect(await (await fetch(`${BASE}/api/health`)).json()).toMatchObject({ relay: 'full' });
+    const r = await create(b);
+    expect(r.status).toBe(503);
+    expect(r.headers.get('x-lw-error')).toBe('relay_budget');
+    expect((await h2.next('ended', 8000)).reason).toBe('budget'); // reached by the sweep at create
+  }, 30_000);
+
+  it('DELETE /api/installs/me revokes the token', async () => {
+    const a = await register();
+    expect((await fetch(`${BASE}/api/installs/me`, { method: 'DELETE', headers: auth(a) })).status).toBe(200);
+    expect((await create(a)).status).toBe(403);
+  });
+});

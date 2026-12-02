@@ -188,7 +188,10 @@ export class ShareRoom extends DurableObject<Env> {
 
     if (op === '' && req.method === 'POST' && owner) return this.ctx.blockConcurrencyWhile(() => this.create(req, id, install));
     // One install can never change, end or host another install's room (a legacy room has no install: refused).
-    if (owner && !(await this.sameInstall(install))) return json({ error: 'not_found' }, 404);
+    if (owner && !(await this.sameInstall(install))) {
+      await req.arrayBuffer().catch(() => null); // read the body first: workerd fails a response sent before it
+      return json({ error: 'not_found' }, 404);
+    }
     if (op === '' && req.method === 'PATCH' && owner) return this.patch(req);
     if (op === '' && req.method === 'DELETE' && owner) {
       if (await this.loadMeta()) await this.end('revoked');
@@ -535,7 +538,10 @@ export class ShareRoom extends DurableObject<Env> {
 
   private meterOf(): RoomMeter | null {
     if (this.meter === undefined) {
-      this.meter = isHosted(this.env) && this.env.BUDGET ? new RoomMeter(this.ctx.storage, (d, final) => this.report(d, final)) : null;
+      const every = (v: string | undefined) => (Number(v) >= 1 ? Math.floor(Number(v)) : undefined);
+      this.meter = isHosted(this.env) && this.env.BUDGET
+        ? new RoomMeter(this.ctx.storage, (d, final) => this.report(d, final), { persistEvery: every(this.env.METER_PERSIST_EVERY), flushEvery: every(this.env.METER_FLUSH_EVERY) })
+        : null;
     }
     return this.meter;
   }
