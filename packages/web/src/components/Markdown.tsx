@@ -376,7 +376,7 @@ export const Markdown = React.memo(function Markdown({ source, ledger, docs: own
   };
   return (
     <>
-      <div className="md-view" style={{ minWidth: 0 }} onClick={onClick} onAuxClick={onAuxClick} onKeyDown={onKeyDown} dangerouslySetInnerHTML={{ __html: html }} />
+      <div className="md-view" data-share-md="" style={{ minWidth: 0 }} onClick={onClick} onAuxClick={onAuxClick} onKeyDown={onKeyDown} dangerouslySetInnerHTML={{ __html: html }} />
       {lightbox && <ImageLightbox src={lightbox.src} alt={lightbox.alt} onClose={closeLightbox} />}
     </>
   );

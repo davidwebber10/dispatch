@@ -7,6 +7,7 @@
 // because the viewer's terminal has the host's size.
 
 import type { PresenceRect } from './anchors';
+import type { Edge } from './offscreen';
 
 export type Cell = { col: number; row: number };
 export type CellRange = { start: Cell; end: Cell };
@@ -17,6 +18,8 @@ export interface CellGrid {
   rows: number;
   buffer: { active: { viewportY: number; baseY: number } };
   getSelectionPosition(): { start: { x: number; y: number }; end: { x: number; y: number } } | undefined;
+  /** Scroll the viewport so this buffer line is at the top (xterm's Terminal has it). */
+  scrollToLine?(line: number): void;
 }
 
 function cellSize(term: CellGrid, screen: HTMLElement) {
@@ -77,4 +80,17 @@ export function rectsFromCells(container: HTMLElement, term: CellGrid, screen: H
     out.push({ x: p.x, y: p.y, width: (c1 - c0) * cw, height: ch });
   }
   return out;
+}
+
+/** A cell's row scrolled out of the terminal's viewport: above or below it (null = on screen). */
+export function cellEdge(term: CellGrid, cell: Cell): Edge | null {
+  const b = term.buffer.active;
+  const vrow = cell.row + b.baseY - b.viewportY;
+  return vrow < 0 ? 'above' : vrow >= term.rows ? 'below' : null;
+}
+
+/** Scroll the terminal so a cell's row is in the middle of its viewport. */
+export function scrollToCell(term: CellGrid, cell: Cell): void {
+  const b = term.buffer.active;
+  term.scrollToLine?.(Math.max(0, Math.min(b.baseY, cell.row + b.baseY - Math.floor(term.rows / 2))));
 }

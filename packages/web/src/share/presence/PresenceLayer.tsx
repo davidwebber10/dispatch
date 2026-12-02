@@ -1,7 +1,11 @@
 import { useEffect, useLayoutEffect, useReducer, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowDown, ArrowUp } from '@phosphor-icons/react';
 import type { Anchor, Range, Who } from '../protocol';
 import type { CellGrid } from './cli';
-import { resolverFor, type PresenceKind } from './resolve';
+import type { Dock, Point } from './anchors';
+import { centeredScrollTop, edgeOf, initials, rowSlots, type Edge } from './offscreen';
+import { resolverFor, scrollContainer, type PresenceKind } from './resolve';
 
 /** One other person on the share: their pointer and their highlight (null = none). */
 export interface PresencePeer {
@@ -100,6 +104,7 @@ function GlidePointer({ who, x, y, labelDy, idle }: { who: Who; x: number; y: nu
   return (
     <div
       ref={el}
+      aria-hidden="true"
       className={`presence-pointer${idle ? ' presence-pointer--idle' : ''}`}
       data-presence-peer={who.id}
       style={{ transform: `translate(${pos.current?.x ?? x}px, ${pos.current?.y ?? y}px)` }}
@@ -157,20 +162,37 @@ export function PresenceLayer({ peers, container, kind = 'pretty', term = null, 
     seen.current.set(p.who.id, { key, at });
     const age = now - at;
     if (age > staleMs) return [];
-    const point = p.cursor ? resolver.point(p.cursor) : null;
+    const place = p.cursor ? resolver.place(p.cursor) : null;
+    let point: Point | null = null;
+    let dock: Dock | undefined;
+    let edge: Edge | null = null;
+    let reveal: (() => void) | null = null;
+    if (place?.kind === 'point') {
+      point = place.point;
+      dock = place.dock;
+      // Drawn, but scrolled out of this reader's view: a marker on the edge brings it to the middle.
+      edge = container.clientHeight > 0 ? edgeOf(point.y, container.scrollTop, container.clientHeight) : null;
+      const y = point.y;
+      if (edge) reveal = () => scrollContainer(container, centeredScrollTop(y, container.clientHeight, container.scrollHeight));
+    } else if (place?.kind === 'edge') {
+      edge = place.edge;
+      reveal = place.reveal;
+    }
     const rects = p.sel ? resolver.rects(p.sel) : [];
-    if (!point && rects.length === 0) return [];
-    return [{ p, point, rects, idle: age > idleMs }];
+    if (!point && !edge && rects.length === 0) return [];
+    return [{ p, point, dock, edge, reveal, rects, idle: age > idleMs }];
   });
   for (const id of [...seen.current.keys()]) if (!live.has(id)) seen.current.delete(id);
   const withPoint = drawn.filter((d) => d.point);
   const dys = stackLabels(withPoint.map((d) => d.point!));
+  const edges = drawn.filter((d) => d.edge && d.reveal);
 
   return (
-    <div className="presence-layer" aria-hidden="true">
+    <div className="presence-layer">
       {drawn.map(({ p, rects, idle }) => rects.map((r, i) => (
         <div
           key={`${p.who.id}-sel-${i}`}
+          aria-hidden="true"
           className={`presence-sel${idle ? ' presence-sel--idle' : ''}`}
           style={{ transform: `translate(${r.x}px, ${r.y}px)`, width: r.width, height: r.height, background: `color-mix(in srgb, ${p.who.color} 26%, transparent)` }}
         />
@@ -178,8 +200,81 @@ export function PresenceLayer({ peers, container, kind = 'pretty', term = null, 
       {withPoint.map(({ p, point, idle }, i) => (
         <GlidePointer key={p.who.id} who={p.who} x={point!.x} y={point!.y} labelDy={dys[i]} idle={idle} />
       ))}
+      {withPoint.map(({ p, point, dock }, i) => dock && p.cursor && (
+        <DockMarker
+          key={`${p.who.id}-dock`}
+          who={p.who}
+          label={dock.label}
+          x={point!.x}
+          y={point!.y + dys[i]}
+          onOpen={() => { resolver.open(p.cursor!); redraw(); }}
+        />
+      ))}
+      {edges.length > 0 && <EdgeMarkers container={container} edges={edges.map((d) => ({ who: d.p.who, edge: d.edge!, reveal: d.reveal!, idle: d.idle }))} />}
     </div>
   );
+}
+
+/**
+ * A pointer docked on a closed part (a tool call or a step fold this reader has not opened): their
+ * colour dot and where they are ("in output"). A click opens it on this page only; nothing is synced.
+ */
+function DockMarker({ who, label, x, y, onOpen }: { who: Who; label: string; x: number; y: number; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      className="presence-dock"
+      data-presence-dock={who.id}
+      aria-label={`Open it: ${who.name} is ${label}`}
+      title={`${who.name} is ${label}. Click to open it.`}
+      style={{ transform: `translate(${x + 14}px, ${y + 40}px)` }}
+      onClick={onOpen}
+    >
+      <span className="presence-dock__dot" style={{ background: who.color }} />
+      {label}
+    </button>
+  );
+}
+
+const EDGE_SIZE = 34;
+const EDGE_GAP = 6;
+const EDGE_INSET = 8;
+
+/**
+ * People whose pointer is above or below this reader's view: a circle in their colour with their
+ * initials and an arrow, pinned to the top or the bottom edge of the scroller, side by side. A click
+ * scrolls their pointer to the middle of the view. Drawn on the page (fixed), not in the scroller.
+ */
+function EdgeMarkers({ container, edges }: { container: HTMLElement; edges: { who: Who; edge: Edge; reveal: () => void; idle: boolean }[] }) {
+  if (typeof document === 'undefined') return null;
+  const cr = container.getBoundingClientRect();
+  if (cr.width <= 0 || cr.height <= 0) return null;
+  const center = cr.left + cr.width / 2;
+  const row = (which: Edge) => {
+    const list = edges.filter((e) => e.edge === which);
+    const xs = rowSlots(list.length, center, EDGE_SIZE, EDGE_GAP);
+    return list.map((e, i) => {
+      const Arrow = which === 'above' ? ArrowUp : ArrowDown;
+      return (
+        <button
+          key={`${e.who.id}-${which}`}
+          type="button"
+          className={`presence-edge presence-edge--${which}${e.idle ? ' presence-edge--idle' : ''}`}
+          data-presence-edge={which}
+          data-presence-peer={e.who.id}
+          aria-label={`Show ${e.who.name}'s pointer (${which})`}
+          title={`${e.who.name} is ${which === 'above' ? 'above' : 'below'}. Click to scroll there.`}
+          style={{ left: xs[i], top: which === 'above' ? cr.top + EDGE_INSET : cr.bottom - EDGE_INSET, width: EDGE_SIZE }}
+          onClick={e.reveal}
+        >
+          {which === 'above' && <Arrow size={12} weight="bold" color={e.who.color} className="presence-edge__arrow" />}
+          <span className="presence-edge__dot" style={{ background: e.who.color }}>{initials(e.who.name)}</span>
+          {which === 'below' && <Arrow size={12} weight="bold" color={e.who.color} className="presence-edge__arrow" />}
+        </button>
+      );
+    });
+  };
+  return createPortal(<div className="presence-edges">{row('above')}{row('below')}</div>, document.body);
 }
 
 /**
