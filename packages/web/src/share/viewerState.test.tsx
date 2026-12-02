@@ -1,6 +1,6 @@
 // The viewer page draws the thread state with the owner's own components, through ChatBody (one renderer,
 // owner 2026-12-02: "the relay did not show compaction event").
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { PrettyView } from './PrettyView';
 
@@ -57,6 +57,23 @@ describe('the viewer draws the thread state', () => {
     expect(screen.queryAllByTestId('tool-row').length).toBeGreaterThanOrEqual(2);
     rerender(<PrettyView scopeId="share:tc" items={items} busy={false} thread={{ ...idle, toolCalls: false }} />);
     expect(screen.queryAllByTestId('tool-row')).toHaveLength(0);
+  });
+
+  // Smooth reveal of live text (owner 2026-12-02): the live row shows its text at the owner's pace, not at once.
+  it('live text reveals over a few frames, as on the owner page', async () => {
+    const queued: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => queued.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    try {
+      const words = 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda';
+      const items = [user('go')];
+      const { container, rerender } = render(<PrettyView items={items} busy live={[]} />);
+      rerender(<PrettyView items={items} busy live={[{ kind: 'assistant', text: words, uuid: 'live-b0' }]} />);
+      expect(container.textContent).not.toContain('lambda');
+      for (let k = 0; k < 500 && queued.length; k++) act(() => { queued.shift()!(0); });
+      // The owner's AssistantText parses a streaming text on a throttle (leaves.tsx STREAM_QUIET_MS).
+      await waitFor(() => expect(container.textContent).toContain(words), { timeout: 2000 });
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('busy with no state frame (an older daemon): the Working row, as before', () => {

@@ -12,6 +12,7 @@ import { ImageViewerHost } from '../components/ChatImage';
 import { ViewerColors } from './viewerColors';
 import { ShareNameRows } from './ViewerBubble';
 import { useShareChatSource, type SenderOf } from './useShareChatSource';
+import { useRevealedLive } from './useRevealedLive';
 
 export type { SenderOf } from './useShareChatSource';
 
@@ -69,7 +70,9 @@ const NO_ANSWER = () => false;
 export function PrettyView({ items, busy, connected = true, live, thread = null, ownerName = 'The owner', onContainer, overlay, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)', scopeId = 'share', paging, following = false }: PrettyViewProps) {
   // A name row on every human message, as the owner's chat draws while it shares (ViewerBubble.tsx).
   const nameRows = useMemo(() => ({ youColor }), [youColor]);
-  const { source, colors, question, turnRunning, loginItem, hidden } = useShareChatSource({ items, busy, connected, streaming: live, thread, paging }, senderOf);
+  // Live text at the owner's reveal pace (useRevealedLive.ts, the same pacing as the owner's chat).
+  const streaming = useRevealedLive(live);
+  const { source, colors, question, turnRunning, loginItem, hidden } = useShareChatSource({ items, busy, connected, streaming, thread, paging }, senderOf);
   const colorOf = useCallback((name: string) => colors.get(name), [colors]);
   // The presence anchors (`data-share-item`, the journal seq) come from renderTimeline itself
   // (shareItemAttr), the same anchors the owner's chat carries. Signed out: the read-only notice takes the
