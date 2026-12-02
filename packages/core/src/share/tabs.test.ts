@@ -220,6 +220,17 @@ describe('Files: listing and reading', () => {
     for (const p of ['src/big.txt', 'src/link.txt', 'src/hard.ts', 'src/bin.dat']) expect((await f.read(proj, p)).ok, p).toBe(false);
   });
 
+  test('the repository\'s own config never runs a command: core.fsmonitor stays off for the switch and the list', async () => {
+    const marker = path.join(tmp, 'out', 'ran');
+    const hook = path.join(tmp, 'out', 'fsmonitor.sh');
+    fs.writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    git('config', 'core.fsmonitor', hook);
+    expect(filesProblem(proj, home)).toBeNull();
+    expect((await files().list(proj, '')).ok).toBe(true);
+    expect((await files().read(proj, 'src/a.ts')).ok).toBe(true);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   test('a large folder: at most the entry limit, with more: true', async () => {
     const many = path.join(proj, 'many');
     fs.mkdirSync(many);
