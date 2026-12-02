@@ -30,8 +30,11 @@ import { ShareBar } from '../src/components/share/ShareBar';
 import { Composer } from '../src/components/tabs/chat/Composer';
 import { SharingSection } from '../src/components/settings/SharingSection';
 import { UserBubble, AssistantText } from '../src/components/tabs/chat/timeline/leaves';
+import { applyTheme } from '../src/themes/apply';
+import { dispatchLight } from '../src/themes/dispatchLight';
 
 const q = new URLSearchParams(location.search);
+if (q.get('theme') === 'light') applyTheme(dispatchLight, dispatchLight.accent ?? '');
 const scene = q.get('scene') ?? 'menu';
 const mobile = window.innerWidth < 700;
 const NOW = Date.now();
