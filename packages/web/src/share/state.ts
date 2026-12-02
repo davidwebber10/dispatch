@@ -1,5 +1,6 @@
-import type {
-  EndReason, PresenceFrame, PromptState, RoomToViewerFrame, ShareConfig, ShareKind, Viewer, Who,
+import {
+  LIMITS, colorFor, isAnchor, isRange,
+  type Anchor, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
 } from './protocol';
 import { foldItems, upsertItems } from './items';
 
@@ -58,6 +59,37 @@ export type ShareAction =
   | { type: 'dismiss'; localId: string }
   | { type: 'ended'; reason: EndReason };
 
+// ---- untrusted input: every frame field is checked and copied, unknown keys are dropped -----------
+
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const ROW_LIMIT = 1_000_000;
+
+/** A person from a frame: a plain-text name (40 characters), a hex colour (else the id's own colour). */
+export function cleanWho(w: unknown): Who | null {
+  if (!w || typeof w !== 'object') return null;
+  const o = w as Record<string, unknown>;
+  if (typeof o.id !== 'string' || !o.id || o.id.length > 64) return null;
+  // eslint-disable-next-line no-control-regex
+  const name = typeof o.name === 'string' ? o.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, LIMITS.nameMaxChars) : '';
+  const color = typeof o.color === 'string' && HEX_COLOR.test(o.color) ? o.color : colorFor(o.id);
+  return { id: o.id, name: name || 'Someone', color };
+}
+
+/** An anchor from a frame, clamped (fractions to -0.5..1.5, cells to the buffer range), or null. */
+export function cleanAnchor(a: unknown): Anchor | null {
+  if (!isAnchor(a)) return null;
+  if ('item' in a) return { item: a.item, fx: clamp(a.fx, -0.5, 1.5), fy: clamp(a.fy, -0.5, 1.5) };
+  return { col: clamp(a.col, 0, 9999), row: clamp(a.row, -ROW_LIMIT, ROW_LIMIT) };
+}
+
+export function cleanRange(r: unknown): Range | null {
+  if (!isRange(r)) return null;
+  if ('item' in r) return { item: r.item, start: r.start, end: r.end };
+  const cell = (c: { col: number; row: number }) => ({ col: clamp(c.col, 0, 9999), row: clamp(c.row, -ROW_LIMIT, ROW_LIMIT) });
+  return { start: cell(r.start), end: cell(r.end) };
+}
+
 const PROMPT_ERRORS = new Set(['rate-limited', 'view-only', 'too-long', 'host-offline']);
 
 function patchPrompt(list: MyPrompt[], match: (p: MyPrompt) => boolean, patch: Partial<MyPrompt>): MyPrompt[] {
@@ -83,7 +115,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
   switch (f.t) {
     case 'hello':
       return {
-        ...s, connected: true, me: { id: f.vid, name: f.name, color: f.color }, kind: f.kind, config: f.config,
+        ...s, connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
         hostOnline: f.hostOnline, title: f.config.title || s.title, notice: null,
       };
     case 'snapshot':
@@ -94,10 +126,12 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
       return { ...s, items: upsertItems(s.items, incoming), drafts: draftsAfterMessages(s.drafts, incoming) };
     }
     case 'draft': {
-      if (s.me && f.who.id === s.me.id) return s;
+      const who = cleanWho(f.who);
+      if (!who || (s.me && who.id === s.me.id)) return s;
+      const text = typeof f.text === 'string' ? f.text.slice(0, LIMITS.promptMaxBytes) : '';
       const drafts = { ...s.drafts };
-      if (!f.text) delete drafts[f.who.id];
-      else drafts[f.who.id] = { who: f.who, text: f.text, at: now };
+      if (!text) delete drafts[who.id];
+      else drafts[who.id] = { who, text, at: now };
       return { ...s, drafts };
     }
     case 'busy':
@@ -109,11 +143,14 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
     case 'config':
       return { ...s, config: f.config, title: f.config.title || s.title };
     case 'presence': {
-      if (s.me && f.who.id === s.me.id) return s;
+      const who = cleanWho(f.who);
+      if (!who || (s.me && who.id === s.me.id)) return s;
+      const cursor = cleanAnchor(f.cursor);
+      const sel = cleanRange(f.sel);
       const peers = { ...s.peers };
-      if (f.cursor === null && f.sel === null) delete peers[f.who.id];
-      else peers[f.who.id] = { ...f, at: now };
-      return { ...s, peers, ownerName: f.who.id === 'owner' ? f.who.name : s.ownerName };
+      if (cursor === null && sel === null) delete peers[who.id];
+      else peers[who.id] = { t: 'presence', who, cursor, sel, at: now };
+      return { ...s, peers, ownerName: who.id === 'owner' ? who.name : s.ownerName };
     }
     case 'viewers': {
       const ids = new Set(f.list.map((v) => v.vid));

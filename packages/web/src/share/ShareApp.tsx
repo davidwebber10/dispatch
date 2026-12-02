@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import { Clock, Eye, ChatCircleDots, LinkBreak, WifiSlash } from '@phosphor-icons/react';
-import { PRESENCE_COLORS, colorFor, type Who } from './protocol';
+import { LIMITS, PRESENCE_COLORS, colorFor, type Who } from './protocol';
 import { getInfo, getMe } from './api';
 import { Gate } from './Gate';
 import { PrettyView } from './PrettyView';
@@ -20,7 +20,7 @@ const CliView = lazy(() => import('./CliView').then((m) => ({ default: m.CliView
 /** The owner's pointer colour (spec: the daemon sends the owner's presence as #0090ff). */
 const OWNER_COLOR = PRESENCE_COLORS[5];
 
-type Phase = { t: 'loading' } | { t: 'missing' } | { t: 'gate'; title: string; locked: boolean } | { t: 'live' };
+type Phase = { t: 'loading' } | { t: 'missing' } | { t: 'gate'; locked: boolean } | { t: 'live' };
 
 export function EndedScreen({ reason }: { reason?: string }) {
   return (
@@ -55,6 +55,15 @@ function Header({ s }: { s: ShareState }) {
   );
 }
 
+/** The longest prefix of `text` within `max` UTF-8 bytes (a viewer frame over 8 KB closes the socket). */
+export function truncateBytes(text: string, max: number): string {
+  const enc = new TextEncoder();
+  if (enc.encode(text).length <= max) return text;
+  let lo = 0, hi = text.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (enc.encode(text.slice(0, mid)).length <= max) lo = mid; else hi = mid - 1; }
+  return text.slice(0, lo);
+}
+
 /** A sent prompt leaves the tray once the thread shows it. */
 function visiblePrompts(prompts: MyPrompt[], items: unknown[], me: Who | null): MyPrompt[] {
   if (!prompts.some((p) => p.state === 'sent')) return prompts;
@@ -73,6 +82,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const localSeq = useRef(0);
 
   const interact = s.config?.mode === 'interact' && !s.ended;
+  useEffect(() => { document.title = s.title ? `${s.title} — shared thread` : 'Shared thread'; }, [s.title]);
   const ownerName = s.ownerName ?? 'The owner';
 
   usePresenceSender(container, (u) => { send({ t: 'presence', cursor: u.cursor, sel: u.sel }); }, { kind: s.kind ?? 'pretty', term, enabled: !s.ended && s.connected });
@@ -85,7 +95,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
     return null;
   }, [s.connected, send]);
 
-  const onDraft = useCallback((text: string) => { if (interact) send({ t: 'draft', text }); }, [interact, send]);
+  const onDraft = useCallback((text: string) => { if (interact) send({ t: 'draft', text: truncateBytes(text, LIMITS.promptMaxBytes - 64) }); }, [interact, send]);
 
   if (s.ended) return <EndedScreen reason={ENDED_COPY[s.ended]} />;
 
@@ -136,9 +146,8 @@ export function ShareApp({ id }: { id: string }) {
     try {
       const info = await getInfo(id);
       if (!info.exists) { setPhase({ t: 'missing' }); return; }
-      if (info.title) document.title = `${info.title} — shared thread`;
       const me = await getMe(id);
-      setPhase(me.ok ? { t: 'live' } : { t: 'gate', title: info.title ?? '', locked: info.locked === true });
+      setPhase(me.ok ? { t: 'live' } : { t: 'gate', locked: info.locked === true });
     } catch {
       setPhase({ t: 'missing' });
     }
@@ -149,7 +158,7 @@ export function ShareApp({ id }: { id: string }) {
   switch (phase.t) {
     case 'loading': return <main className="share-center"><span className="share-shimmer">Loading…</span></main>;
     case 'missing': return <EndedScreen />;
-    case 'gate': return <Gate id={id} title={phase.title} locked={phase.locked} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
+    case 'gate': return <Gate id={id} locked={phase.locked} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
     case 'live': return <LiveShare id={id} onSignedOut={() => void check()} />;
   }
 }

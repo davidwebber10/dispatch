@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CircleNotch, LockKey } from '@phosphor-icons/react';
-import { LIMITS, cleanName } from './protocol';
+import { LIMITS } from './protocol';
 import { join } from './api';
 
 export const NAME_KEY = 'lookwith:name';
@@ -12,18 +12,24 @@ function saveName(n: string) {
   try { localStorage.setItem(NAME_KEY, n); } catch { /* private mode */ }
 }
 
+/** The relay's name rule: after NFKC, 1 to 40 letters, digits, spaces and . - _ . Returns the clean name or null. */
+export function validName(raw: string): string | null {
+  const n = raw.normalize('NFKC').trim().replace(/\s+/g, ' ');
+  return /^[\p{L}\p{N} ._-]{1,40}$/u.test(n) ? n : null;
+}
+export const NAME_RULE = 'Use 1 to 40 letters, digits, spaces and . - _ for your name.';
+
 export const digitsOnly = (s: string) => s.replace(/\D/g, '').slice(0, 6);
 
 export interface GateProps {
   id: string;
-  title: string;
   locked?: boolean;
   onJoined: (name: string) => void;
   onEnded: () => void;
 }
 
 /** The PIN gate: the viewer's name (required, remembered) and the 6-digit PIN the owner gave them. */
-export function Gate({ id, title, locked = false, onJoined, onEnded }: GateProps) {
+export function Gate({ id, locked = false, onJoined, onEnded }: GateProps) {
   const [name, setName] = useState(loadName);
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
@@ -31,13 +37,14 @@ export function Gate({ id, title, locked = false, onJoined, onEnded }: GateProps
   const [lockedFor, setLockedFor] = useState<number | null>(null);
   const pinRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
-  const cleaned = cleanName(name);
+  const cleaned = validName(name);
 
   useEffect(() => { pinRef.current?.focus(); }, []);
 
   const submit = async (p = pin) => {
     if (busy) return;
-    if (!cleaned) { setError('Type your name. The owner and the others see it.'); nameRef.current?.focus(); return; }
+    if (!name.trim()) { setError('Type your name. The owner and the others see it.'); nameRef.current?.focus(); return; }
+    if (!cleaned) { setError(NAME_RULE); nameRef.current?.focus(); return; }
     if (p.length !== 6) { setError('The PIN has 6 digits.'); pinRef.current?.focus(); return; }
     setBusy(true);
     setError(null);
@@ -64,7 +71,7 @@ export function Gate({ id, title, locked = false, onJoined, onEnded }: GateProps
     <main className="share-center">
       <form className="share-card share-gate" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }} aria-describedby={error ? 'gate-error' : undefined}>
         <div className="share-gate__icon"><LockKey size={22} weight="duotone" /></div>
-        <h1 className="share-gate__title">{title || 'A shared thread'}</h1>
+        <h1 className="share-gate__title">A shared thread</h1>
         <p className="share-gate__lead">Someone shared a live thread with you. Type your name and the PIN they gave you.</p>
         <label className="share-field">
           <span className="share-field__label">Your name</span>

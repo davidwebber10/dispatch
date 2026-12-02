@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
-import { Gate, digitsOnly } from './Gate';
+import { Gate, digitsOnly, validName } from './Gate';
+import { truncateBytes } from './ShareApp';
+import { cleanAnchor, cleanWho } from './state';
+import { safeMarkdownHtml } from './PrettyView';
 import { ShareBar } from './ShareBar';
 import { useDraftSender } from './drafts';
 import { shareIdFrom } from './Splash';
@@ -23,7 +26,7 @@ describe('the PIN gate', () => {
   const setup = () => {
     const onJoined = vi.fn();
     const onEnded = vi.fn();
-    render(<Gate id="abcdefgh2345" title="Fix the build" onJoined={onJoined} onEnded={onEnded} />);
+    render(<Gate id="abcdefgh2345" onJoined={onJoined} onEnded={onEnded} />);
     return { onJoined, onEnded, pin: screen.getByLabelText('PIN') as HTMLInputElement, name: screen.getByLabelText('Your name') as HTMLInputElement };
   };
 
@@ -74,6 +77,25 @@ describe('the PIN gate', () => {
   });
 
   it('digitsOnly', () => { expect(digitsOnly('a1b2c3d4e5f6g7')).toBe('123456'); });
+
+  it('the name rule matches the relay: letters, digits, space . - _, 1 to 40, NFKC', async () => {
+    expect(validName('  Ana  María ')).toBe('Ana María');
+    expect(validName('Ｂｏ')).toBe('Bo'); // NFKC folds full-width letters
+    expect(validName('j.doe_2-x')).toBe('j.doe_2-x');
+    expect(validName('<b>hi</b>')).toBeNull();
+    expect(validName('a'.repeat(41))).toBeNull();
+    mockFetch(() => ({ status: 200, body: {} }));
+    const { name, pin } = setup();
+    fireEvent.change(name, { target: { value: 'Ana!' } });
+    fireEvent.change(pin, { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Join' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Use 1 to 40 letters, digits, spaces and . - _');
+  });
+
+  it('the gate shows no thread title', () => {
+    setup();
+    expect(screen.getByRole('heading')).toHaveTextContent('A shared thread');
+  });
 });
 
 describe('live drafts', () => {
@@ -156,6 +178,35 @@ describe('ShareBar', () => {
     render(<ShareBar people={people} hostOnline={false} mode="view" drafts={[]} />);
     expect(screen.getByText('Offline')).toBeInTheDocument();
     expect(screen.getByText('View only')).toBeInTheDocument();
+  });
+});
+
+describe('untrusted frame content', () => {
+  it('who: a bad colour falls back to the id colour, a name is plain and capped', () => {
+    expect(cleanWho({ id: 'v1', name: 'Ana', color: 'url(https://evil/x)' })?.color).toMatch(/^#[0-9a-f]{6}$/);
+    expect(cleanWho({ id: 'v1', name: 'x'.repeat(100), color: '#123456', extra: 1 })).toEqual({ id: 'v1', name: 'x'.repeat(40), color: '#123456' });
+    expect(cleanWho({ name: 'no id' })).toBeNull();
+  });
+
+  it('anchors are clamped and stripped of unknown keys', () => {
+    expect(cleanAnchor({ item: '1', fx: 1.4, fy: -0.2, evil: 1 })).toEqual({ item: '1', fx: 1.4, fy: -0.2 });
+    expect(cleanAnchor({ item: '1', fx: 99, fy: 0 })).toBeNull(); // out of the protocol range: dropped
+    expect(cleanAnchor({ col: 3, row: -5, x: 1 })).toEqual({ col: 3, row: -5 });
+  });
+
+  it('markdown goes through the sanitizer and remote images are never kept', () => {
+    const html = safeMarkdownHtml('hi <img src="https://evil.example/p.png" alt="pix"> <script>alert(1)</script> ![a](data:image/png;base64,AAAA)');
+    expect(html).not.toContain('evil.example');
+    expect(html).not.toContain('<script');
+    expect(html).toContain('pix');
+    expect(html).toContain('src="data:image/png;base64,AAAA"');
+  });
+
+  it('a draft never exceeds 8 KB', () => {
+    const t = 'é'.repeat(9000);
+    const out = truncateBytes(t, 8128);
+    expect(new TextEncoder().encode(out).length).toBeLessThanOrEqual(8128);
+    expect(truncateBytes('short', 10)).toBe('short');
   });
 });
 

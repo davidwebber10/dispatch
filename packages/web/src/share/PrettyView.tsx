@@ -1,8 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import DOMPurify from 'dompurify';
 import { ArrowBendDownRight, CaretRight, CheckCircle, CircleNotch, Wrench, XCircle } from '@phosphor-icons/react';
 import type { ConvItem } from '../api/types';
 import { renderMarkdown } from '../lib/markdown';
+import { sanitize } from '../lib/sanitizeMarkdown';
 import { loadLanguage } from '../lib/highlight';
 import { foldItems, type ViewItem } from './items';
 
@@ -18,10 +18,29 @@ export function toolSummary(name: string | undefined, input: string | undefined)
   return name === 'Grep' && str('path') ? `${line} in ${str('path')}` : line;
 }
 
+/** A `data:image/…` URL; the only image source the viewer shows (item content is untrusted). */
+export const isDataImage = (src: string | undefined): src is string => typeof src === 'string' && /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src);
+
+/**
+ * Sanitized Markdown (the app's chokepoint, lib/sanitizeMarkdown.ts), then every <img> whose source is
+ * not a data: image is replaced by its alt text, on inert markup: a remote image is never requested.
+ */
+export function safeMarkdownHtml(text: string, missing?: (lang: string) => void): string {
+  const html = sanitize(renderMarkdown(text, missing));
+  if (!html.includes('<img')) return html;
+  const box = document.createElement('template');
+  box.innerHTML = html;
+  for (const img of box.content.querySelectorAll('img')) {
+    if (isDataImage(img.getAttribute('src') ?? undefined)) continue;
+    img.replaceWith(document.createTextNode(img.getAttribute('alt') || '[image]'));
+  }
+  return box.innerHTML;
+}
+
 const Markdown = memo(function Markdown({ text }: { text: string }) {
   const [, setTick] = useState(0);
   const missing: string[] = [];
-  const html = DOMPurify.sanitize(renderMarkdown(text, (lang) => missing.push(lang)), { ADD_ATTR: ['target', 'rel'] });
+  const html = safeMarkdownHtml(text, (lang) => { missing.push(lang); });
   useEffect(() => {
     if (!missing.length) return;
     let live = true;
@@ -82,9 +101,9 @@ function Row({ it, results }: { it: ViewItem; results: Map<string, ConvItem> }):
     case 'tool':
       return <ToolRow item={it} result={it.toolId ? results.get(it.toolId) : undefined} />;
     case 'image':
-      return it.imageUrl
+      return isDataImage(it.imageUrl)
         ? <div className={it.imageFromUser ? 'share-user' : 'share-assistant'}><img className="share-image" src={it.imageUrl} alt={it.imageAlt ?? 'Image'} /></div>
-        : <div className="share-assistant"><span className="chat-image-note">{it.imageNote ?? 'Image'}</span></div>;
+        : <div className="share-assistant"><span className="chat-image-note">{it.imageNote ?? 'Image not shown'}</span></div>;
     case 'notice':
       return <div className="share-notice">{it.text}</div>;
     case 'system':
