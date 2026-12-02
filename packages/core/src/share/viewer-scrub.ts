@@ -43,7 +43,13 @@ function rules(ctx: ScrubContext): { re: RegExp; to: string }[] {
   const ports = [...new Set((ctx.ports ?? []).filter((p) => Number.isInteger(p) && p > 0))];
   if (ports.length) r.push({ re: new RegExp(`https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):(?:${ports.join('|')})(?![0-9])${REST}`, 'gi'), to: DISPATCH_TOKEN });
   const home = ctx.home?.replace(/\/+$/, '');
-  if (home && home.length > 1) r.push({ re: new RegExp(`${esc(home)}${END}`, 'g'), to: '~' });
+  if (home && home.length > 1) {
+    r.push({ re: new RegExp(`${esc(home)}${END}`, 'g'), to: '~' });
+    // Claude Code's project folder names the folder with every character that is not a letter or a digit as a
+    // dash: ~/.claude/projects/-Users-owner-Sites-app (Fable review L5). That form ends at a dash or a separator.
+    const dashed = home.replace(/[^A-Za-z0-9]/g, '-');
+    r.push({ re: new RegExp(`${esc(dashed)}(?=$|-|[/\\s'"\`<>():\\]\\[,;\\\\])`, 'g'), to: '~' });
+  }
   compiled.set(ctx, r);
   return r;
 }

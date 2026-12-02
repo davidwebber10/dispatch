@@ -27,6 +27,13 @@ describe('scrubText: the owner\'s home, the daemon\'s own URL and its folders', 
     expect(scrubText('http://[::1]:3997/x', CTX)).toBe(DISPATCH_TOKEN);
   });
 
+  test("the home in Claude's project-folder form (every / and . a -) goes too (Fable review L5)", () => {
+    expect(scrubText('/Users/owner/.claude/projects/-Users-owner-Sites-app/s.jsonl', CTX)).toBe('~/.claude/projects/~-Sites-app/s.jsonl');
+    expect(scrubText('dir -Users-owner', CTX)).toBe('dir ~');
+    expect(scrubText('-Users-ownerX-a', CTX)).toBe('-Users-ownerX-a');
+    expect(scrubText('/Users/david.webber/.claude/projects/-Users-david-webber-x/', { home: '/Users/david.webber' })).toBe('~/.claude/projects/~-x/');
+  });
+
   test('a folder outside home (the agent run dir) becomes [dispatch]', () => {
     expect(scrubText('/var/run/dispatch-agent/hooks/t1.json', CTX)).toBe(DISPATCH_TOKEN);
   });
