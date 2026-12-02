@@ -88,6 +88,7 @@ export class PTYManager extends EventEmitter {
     if (cols !== managed.process.cols) managed.buffer.trimToNow();
     managed.resizeGen++;
     managed.process.resize(cols, rows);
+    this.emit('resize', sessionId, cols, rows); // a shared CLI thread's viewers follow the size (share/service.ts)
   }
 
   getSize(sessionId: string): { cols: number; rows: number } | null {
