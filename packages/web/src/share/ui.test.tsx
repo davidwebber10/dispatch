@@ -69,6 +69,28 @@ describe('the PIN gate', () => {
     expect(pin).toBeDisabled();
   });
 
+  it('name taken: says so in plain words and focuses the name', async () => {
+    mockFetch(() => ({ status: 409, body: { error: 'name_taken' } }));
+    const { pin, name } = setup();
+    fireEvent.change(name, { target: { value: 'Ana' } });
+    fireEvent.change(pin, { target: { value: 'AAAA2222' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Someone in this share already uses the name Ana. Type another name.');
+    expect(document.activeElement).toBe(name);
+  });
+
+  it('a name that mixes scripts or copies a reserved name is refused before the request', async () => {
+    const fetchFn = mockFetch(() => ({ status: 200, body: {} }));
+    const { pin, name } = setup();
+    fireEvent.change(name, { target: { value: 'The owner.' } });
+    fireEvent.change(pin, { target: { value: 'K7Q2M4XP' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Join' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Some names, like "Owner", are taken');
+    fireEvent.change(name, { target: { value: 'D\u0430vid' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Join' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('one alphabet');
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it('ended: hands over to the ended screen', async () => {
     mockFetch(() => ({ status: 410, body: { error: 'ended' } }));
     const { onEnded, pin, name } = setup();

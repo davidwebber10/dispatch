@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 // room.ts imports `cloudflare:workers`; give the pure helpers a stand-in base class.
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
-const { mergeItems, capSnapshot, appendB64, tailB64 } = await import('../src/room');
-const { parseViewerFrame, cleanName, isShareConfig, colorFor, PRESENCE_COLORS, OWNER_COLOR, LIMITS, SHARE_ID_RE, normalizePin, isValidPin, formatPin, pickConfig } = await import('../src/protocol');
+const { mergeItems, capSnapshot, appendB64, tailB64, recordWrongPin } = await import('../src/room');
+const { parseViewerFrame, cleanName, nameKey, isShareConfig, colorFor, PRESENCE_COLORS, OWNER_COLOR, LIMITS, SHARE_ID_RE, normalizePin, isValidPin, formatPin, pickConfig } = await import('../src/protocol');
 const { hashPin, safeEqual, randomId, sha256Hex } = await import('../src/crypto');
 
 describe('mergeItems', () => {
@@ -77,6 +77,26 @@ describe('cleanName / isShareConfig / colors', () => {
     expect(cleanName('x\u2028y')).toBeNull();
     expect(cleanName('José Ü. Lee-Kim')).toBe('José Ü. Lee-Kim');
   });
+  it('refuses names that mix scripts (look-alike letters)', () => {
+    expect(cleanName('D\u0430vid Webber')).toBeNull(); // Cyrillic a in a Latin name
+    expect(cleanName('\u0391lice')).toBeNull(); // Greek capital alpha
+    expect(cleanName('Ivan \u0418\u0432\u0430\u043d')).toBeNull();
+    expect(cleanName('\u0418\u0432\u0430\u043d')).toBe('\u0418\u0432\u0430\u043d'); // all Cyrillic is fine
+    expect(cleanName('\u5c71\u7530 \u305f\u308d\u3046')).toBe('\u5c71\u7530 \u305f\u308d\u3046'); // Han + Hiragana (Japanese) is one writing system
+    expect(cleanName('R2-D2')).toBe('R2-D2');
+  });
+  it('refuses reserved names after trailing punctuation and a leading "the "', () => {
+    for (const bad of ['Owner.', 'owner..', 'The owner', 'THE OWNER.', 'host', 'The Host', 'Dispatch', 'admin_', 'System-']) expect(cleanName(bad)).toBeNull();
+    expect(cleanName('The David.', ['David'])).toBeNull();
+    expect(cleanName('the david w', ['David W.'])).toBeNull(); // the owner name is compared the same way
+    expect(cleanName('Theo')).toBe('Theo');
+    expect(cleanName('The Rock')).toBe('The Rock');
+    expect(cleanName('Hosta')).toBe('Hosta');
+  });
+  it('gives one key for names that read the same', () => {
+    expect(nameKey('The Ana.')).toBe(nameKey('ana'));
+    expect(nameKey('Ana')).not.toBe(nameKey('Anna'));
+  });
   it('checks configs', () => {
     expect(isShareConfig({ mode: 'view', tools: [], expiresAt: null, title: 't' })).toBe(true);
     expect(isShareConfig({ mode: 'edit', tools: [], expiresAt: null, title: 't' })).toBe(false);
@@ -90,6 +110,48 @@ describe('cleanName / isShareConfig / colors', () => {
   it('whitelists config fields', () => {
     const base = { mode: 'view' as const, tools: [], expiresAt: null, title: 't' };
     expect(pickConfig({ mode: 'interact', pinHash: 'x' } as never, base)).toEqual({ ...base, mode: 'interact' });
+  });
+});
+
+describe('PIN lock counters', () => {
+  const fresh = () => ({ wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, lockedIps: [] } as any);
+  it('locks one IP after 5 wrong PINs in the window', () => {
+    const m = fresh();
+    for (let i = 0; i < 5; i++) expect(recordWrongPin(m, '1.1.1.1', 1000 + i)).toBe('wrong');
+    expect(m.ipLockedUntil['1.1.1.1']).toBe(1004 + LIMITS.pinLockMs);
+    expect(m.globalLockedUntil).toBe(0);
+  });
+  it('an IP that was locked before never counts toward the share-wide lock again', () => {
+    const m = fresh();
+    let now = 0;
+    // One IP: lock, wait out the lock, lock again, many times. Its later guesses stay out of the share lock.
+    for (let round = 0; round < 12; round++) {
+      for (let i = 0; i < 5; i++) recordWrongPin(m, '6.6.6.6', now += 1);
+      now += LIMITS.pinLockMs + 1;
+    }
+    expect(m.globalWrong.length).toBeLessThanOrEqual(LIMITS.pinWrongPerWindow);
+    expect(m.globalLockedUntil).toBe(0);
+  });
+  it('a locked-before IP does not add to the share-wide count, a new IP does', () => {
+    const m = fresh();
+    m.lockedIps = ['6.6.6.6'];
+    m.globalWrong = Array.from({ length: LIMITS.pinWrongGlobalPerWindow - 1 }, () => 1);
+    recordWrongPin(m, '6.6.6.6', 2);
+    expect(m.globalLockedUntil).toBe(0);
+    recordWrongPin(m, '7.7.7.7', 3);
+    expect(m.globalLockedUntil).toBe(3 + LIMITS.pinLockMs);
+  });
+  it('the total still ends the share, from any IP', () => {
+    const m = fresh();
+    m.wrongTotal = LIMITS.pinWrongTotal - 1;
+    m.lockedIps = ['6.6.6.6'];
+    expect(recordWrongPin(m, '6.6.6.6', 1)).toBe('ended');
+  });
+  it('reads an older record with no lockedIps', () => {
+    const m = fresh();
+    delete m.lockedIps;
+    for (let i = 0; i < 5; i++) recordWrongPin(m, '1.1.1.1', i);
+    expect(m.lockedIps).toEqual(['1.1.1.1']);
   });
 });
 

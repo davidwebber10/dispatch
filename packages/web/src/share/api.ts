@@ -30,6 +30,7 @@ export type JoinResult =
   | { ok: false; error: 'wrong-pin' }
   | { ok: false; error: 'bad-pin-format' }
   | { ok: false; error: 'bad-name' }
+  | { ok: false; error: 'name-taken' }
   | { ok: false; error: 'locked'; minutes: number }
   | { ok: false; error: 'rate-limited' }
   | { ok: false; error: 'full' }
@@ -53,6 +54,7 @@ export async function join(id: string, pin: string, name: string): Promise<JoinR
     if (body.error === 'rate_limited') return { ok: false, error: 'rate-limited' };
     return { ok: false, error: 'locked', minutes: Math.max(1, Math.ceil((body.retryAfterMs ?? 600_000) / 60_000)) };
   }
+  if (r.status === 409 && body.error === 'name_taken') return { ok: false, error: 'name-taken' };
   if (r.status === 410 || r.status === 404) return { ok: false, error: 'ended' };
   return { ok: false, error: 'bad-request' };
 }

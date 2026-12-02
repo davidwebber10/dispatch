@@ -116,7 +116,8 @@ export const LIMITS = {
   pinWrongPerWindow: 5,
   pinWindowMs: 10 * 60 * 1000,
   pinLockMs: 10 * 60 * 1000,
-  /** Wrong PINs from all IPs within the window lock the share for everyone (backstop). */
+  /** Wrong PINs from all IPs within the window lock the share for everyone (backstop). An IP that was
+   *  locked once no longer counts here, so one IP cannot lock the share alone. */
   pinWrongGlobalPerWindow: 30,
   /** Wrong PINs in total end the share. */
   pinWrongTotal: 100,
@@ -207,15 +208,43 @@ export function parseHostFrame(raw: string): HostFrame | null {
   return v as unknown as HostFrame;
 }
 
-/** Names: letters (any script), digits, space, . - _ after NFKC; 1-40 chars; reserved names refused. */
-export const RESERVED_NAMES = ['owner', 'dispatch', 'system', 'admin', 'assistant', 'claude'];
+/**
+ * Names: letters (any script), digits, space, . - _ after NFKC; 1-40 chars. Refused: a name that
+ * mixes scripts (a Cyrillic "а" in a Latin name reads like the Latin one), and a reserved name, also
+ * with trailing punctuation or a leading "the " ("Owner.", "The owner"). The owner's name is reserved too.
+ */
+export const RESERVED_NAMES = ['owner', 'host', 'dispatch', 'system', 'admin', 'assistant', 'claude'];
+
+/** The form two names are compared in: lower case, no leading "the ", no trailing . - _ or spaces. */
+export function nameKey(name: string): string {
+  return name.normalize('NFKC').toLowerCase().replace(/ +/g, ' ').trim().replace(/^the /, '').replace(/[ ._-]+$/, '');
+}
+
+/** The writing systems a name may not mix. Han, kana and Hangul count as one (Japanese and Korean names use them together). */
+const SCRIPTS: [string, RegExp][] = [
+  ['latin', /\p{Script=Latin}/u], ['cyrillic', /\p{Script=Cyrillic}/u], ['greek', /\p{Script=Greek}/u],
+  ['armenian', /\p{Script=Armenian}/u], ['georgian', /\p{Script=Georgian}/u], ['hebrew', /\p{Script=Hebrew}/u],
+  ['arabic', /\p{Script=Arabic}/u], ['devanagari', /\p{Script=Devanagari}/u], ['thai', /\p{Script=Thai}/u],
+  ['cjk', /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u],
+];
+function mixesScripts(n: string): boolean {
+  const seen = new Set<string>();
+  for (const c of n) {
+    if (!/\p{L}/u.test(c)) continue;
+    seen.add(SCRIPTS.find(([, re]) => re.test(c))?.[0] ?? 'other');
+    if (seen.size > 1) return true;
+  }
+  return false;
+}
+
 export function cleanName(name: unknown, reserved: string[] = []): string | null {
   if (typeof name !== 'string') return null;
   const n = name.normalize('NFKC').replace(/ +/g, ' ').replace(/^ +| +$/g, '');
   if (n.length < 1 || n.length > LIMITS.nameMaxChars) return null;
   if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u.test(n)) return null;
-  const low = n.toLowerCase();
-  if ([...RESERVED_NAMES, ...reserved.map((r) => r.toLowerCase())].includes(low)) return null;
+  if (mixesScripts(n)) return null;
+  const key = nameKey(n);
+  if (!key || [...RESERVED_NAMES, ...reserved.map(nameKey)].includes(key)) return null;
   return n;
 }
 

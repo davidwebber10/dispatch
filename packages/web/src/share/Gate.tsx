@@ -12,9 +12,11 @@ function saveName(n: string) {
   try { localStorage.setItem(NAME_KEY, n); } catch { /* private mode */ }
 }
 
-/** The relay's name rule (protocol cleanName: NFKC, 1 to 40 letters, digits, spaces and . - _, not reserved). */
+/** The relay's name rule (protocol cleanName: NFKC, 1 to 40 letters, digits, spaces and . - _, one script, not reserved). */
 export function validName(raw: string): string | null { return cleanName(raw); }
-export const NAME_RULE = 'Use 1 to 40 letters, digits, spaces and . - _ for your name. Some names, like "Owner", are taken.';
+export const NAME_RULE = 'Use 1 to 40 letters, digits, spaces and . - _ for your name, all from one alphabet. Some names, like "Owner", are taken.';
+/** Another person in the room uses this name already (the relay compares names without case). */
+export const nameTakenText = (name: string) => `Someone in this share already uses the name ${name}. Type another name.`;
 export const PIN_RULE = 'The PIN has 8 letters and digits, like K7Q2-M4XP. It never uses 0, O, 1, I or L.';
 
 /** What the PIN field holds: upper case, no spaces or dashes, letters and digits only, 8 at most. */
@@ -59,6 +61,7 @@ export function Gate({ id, locked = false, onJoined, onEnded }: GateProps) {
       case 'locked': setLockedFor(r.minutes); setError(`Too many wrong PINs. Try again in ${r.minutes} ${r.minutes === 1 ? 'minute' : 'minutes'}.`); setPin(''); break;
       case 'bad-pin-format': setError(PIN_RULE); break;
       case 'bad-name': setError(NAME_RULE); nameRef.current?.focus(); break;
+      case 'name-taken': setError(nameTakenText(cleaned)); nameRef.current?.focus(); break;
       case 'rate-limited': setError('Too many tries. Wait a minute.'); break;
       case 'full': setError('This share is full.'); break;
       case 'ended': onEnded(); break;

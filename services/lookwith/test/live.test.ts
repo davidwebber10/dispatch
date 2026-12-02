@@ -254,6 +254,23 @@ describe('lookwith relay (live)', () => {
     expect((await join(s, PIN, 'Ana-María O.')).status).toBe(200);
   });
 
+  it('refuses a name that a person in the room already uses (409 name_taken)', async () => {
+    const s = id('taken');
+    await create(s, { ownerName: 'David' });
+    const first = await join(s, PIN, 'Ana');
+    expect(first.status).toBe(200);
+    const v = viewer(s, first.cookie!);
+    await v.open();
+    await v.next('hello');
+    const r = await fetch(`${BASE}/api/shares/${s}/join`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': freshIp() }, body: JSON.stringify({ pin: PIN, name: 'the ana.' }) });
+    expect(r.status).toBe(409);
+    expect(await r.json()).toEqual({ error: 'name_taken' });
+    expect((await join(s, 'AAAAAAAA', 'Ana')).status).toBe(401); // a wrong PIN learns nothing about names
+    expect((await join(s, PIN, 'Bo')).status).toBe(200);
+    for (const bad of ['Owner.', 'The owner', 'D\u0430vid']) expect((await join(s, PIN, bad)).status).toBe(400);
+    v.close();
+  });
+
   it('PATCH cannot replace the PIN; an expired share refuses joins', async () => {
     const s = id('patch');
     await create(s);
