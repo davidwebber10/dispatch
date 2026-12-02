@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { LIMITS, type ShareMode } from './protocol.js';
+import { LIMITS, PROTOCOL_VERSION, type ShareMode } from './protocol.js';
 import { DEFAULT_SHARE_TOOLS, toolsProblem } from './tool-gate.js';
 import { APPROVAL_MODES, DEFAULT_APPROVAL, type ApprovalMode } from './pipeline.js';
 import { RELAY_WORDS } from './install.js';
@@ -331,9 +331,11 @@ export async function testShareServer(c: { url: string | null; secret: string | 
   try {
     const h = await fetchImpl(`${c.url}/api/health`, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
     if (!h.ok) return { ok: false, error: `The server answered ${h.status} to /api/health.` };
-    const body = (await h.json().catch(() => null)) as { ok?: unknown; version?: unknown } | null;
+    const body = (await h.json().catch(() => null)) as { ok?: unknown; version?: unknown; protocol?: unknown } | null;
     if (!body || body.ok !== true) return { ok: false, error: 'The server is not a Dispatch share server.' };
     if (typeof body.version === 'string') version = body.version;
+    // Protocol 2 (end-to-end encryption): an older server cannot carry this daemon's links.
+    if (typeof body.protocol !== 'number' || body.protocol < PROTOCOL_VERSION) return { ok: false, ...(version ? { version } : {}), error: RELAY_WORDS.relay_outdated };
   } catch (err) {
     return { ok: false, error: `Cannot reach the server: ${err instanceof Error ? err.message : String(err)}` };
   }

@@ -304,7 +304,8 @@ export class ShareRoom extends DurableObject<Env> {
     this.heldImages.clear();
     await this.saveMeta(m);
     if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
-    return json({ ok: true }, 201);
+    // The daemon checks the version: an older relay (no `protocol`) cannot carry sealed frames, and it ends the room.
+    return json({ ok: true, protocol: PROTOCOL_VERSION }, 201);
   }
 
   private async applyConfig(m: Meta, patch: Partial<ShareConfig>): Promise<ShareConfig | null> {

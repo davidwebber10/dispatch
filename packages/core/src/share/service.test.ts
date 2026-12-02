@@ -8,9 +8,10 @@ import { initSchema } from '../db/schema.js';
 import { MessageJournal } from '../journal/journal.js';
 import { ShareServerConfigStore } from './config.js';
 import { hashPin } from './ids.js';
-import { OWNER_WHO, ShareService, type HostLike, type ShareThread } from './service.js';
+import { OWNER_WHO, ShareService, ownerNameHash, type HostLike, type ShareThread } from './service.js';
 import type { HostConnectionOptions } from './host.js';
 import { getShare, insertShare } from './store.js';
+import { PageSeal } from '../../../web/src/share/e2e.js';
 import { TurnStore, markerPath } from './turns.js';
 import { applyLive, cleanLive, isValidPin, type LiveText } from './protocol.js';
 
@@ -63,7 +64,7 @@ function setup(opts: SetupOpts = {}) {
   const manager = new EventEmitter();
   const hosts: FakeHost[] = [];
   const calls: { url: string; init: RequestInit }[] = [];
-  const fetchImpl = vi.fn(async (url: string, init: RequestInit) => { calls.push({ url, init }); return opts.fetch ? opts.fetch(url, init) : new Response('{"ok":true}', { status: 200 }); });
+  const fetchImpl = vi.fn(async (url: string, init: RequestInit) => { calls.push({ url, init }); return opts.fetch ? opts.fetch(url, init) : new Response('{"ok":true,"protocol":2}', { status: 200 }); });
   const turns = new TurnStore(db, path.join(dir, 'share-gate'));
   const interrupts: string[] = [];
   const events: unknown[] = [];
@@ -116,7 +117,10 @@ describe('ShareService: create, change, stop', () => {
     expect(k.calls[0].init.method).toBe('POST');
     expect((k.calls[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET}`);
     const body = JSON.parse(String(k.calls[0].init.body));
-    expect(body).toMatchObject({ id: info.id, kind: 'cli', mode: 'interact', tools: ['Read'], title: 'My thread', ownerName: 'David' });
+    // Protocol 2: no title, no tool names, no owner name to the relay (the name only as its salted hash).
+    expect(body).toMatchObject({ v: 2, id: info.id, kind: 'cli', mode: 'interact', tools: [], title: '', ownerNameHash: ownerNameHash(body.pinSalt, 'David') });
+    expect(body).not.toHaveProperty('ownerName');
+    expect(JSON.stringify(body)).not.toContain('My thread');
     expect(body.pinHash).toBe(hashPin(body.pinSalt, info.pin));
     expect(isValidPin(info.pin)).toBe(true);
     expect(body).not.toHaveProperty('pin');
@@ -124,11 +128,14 @@ describe('ShareService: create, change, stop', () => {
     expect(info.history).toBe(false);
     expect(info.viewerTurn).toBeNull();
     expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'images', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'queued', 'tabs', 'terminalId', 'tools', 'url', 'viewers'].sort());
-    expect(info).toMatchObject({ terminalId: 't1', url: `https://lw.example/${info.id}`, kind: 'cli', mode: 'interact', tools: ['Read'], hostOnline: false, viewers: [], pending: [], interactAllowed: true });
+    // The key is only in the link's fragment, never in a request to the relay.
+    expect(info.url).toMatch(new RegExp(`^https://lw\\.example/${info.id}#k=[A-Za-z0-9_-]{43}$`));
+    expect(JSON.stringify(k.calls)).not.toContain(info.url.split('#k=')[1]);
+    expect(info).toMatchObject({ terminalId: 't1', kind: 'cli', mode: 'interact', tools: ['Read'], hostOnline: false, viewers: [], pending: [], interactAllowed: true });
     expect(info.expiresAt! - info.createdAt).toBe(30 * 60_000);
     expect(k.hosts).toHaveLength(1);
     expect(k.hosts[0].started).toBe(1);
-    expect(k.hosts[0].o.url).toBe(`wss://lw.example/api/shares/${info.id}/host`);
+    expect(k.hosts[0].o.url).toBe(`wss://lw.example/api/shares/${info.id}/host?v=2`);
     expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
     // A second interact share of the same thread: 409 'exists', no new room.
     await expect(k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 })).rejects.toMatchObject({ status: 409, code: 'exists' });
@@ -161,7 +168,7 @@ describe('ShareService: create, change, stop', () => {
     expect(p.approval).toBe('ask');
     expect(getShare(k.db, info.id)?.approval).toBe('ask');
     expect(k.calls[1].init.method).toBe('PATCH');
-    expect(JSON.parse(String(k.calls[1].init.body))).toEqual({ mode: 'view', tools: ['Read'], expiresAt: p.expiresAt, title: 'My thread', images: false, tabs: [] });
+    expect(JSON.parse(String(k.calls[1].init.body))).toEqual({ mode: 'view', tools: [], expiresAt: p.expiresAt, title: '', images: false, tabs: [] });
     // The mode is fixed at create; a PATCH to a mode with no live share is 404.
     await expect(k.svc.patch('t1', 'view', { mode: 'interact' })).rejects.toMatchObject({ status: 400, code: 'mode_fixed' });
     expect(await k.svc.patch('t1', 'view', { mode: 'view' })).toMatchObject({ mode: 'view' });
@@ -763,10 +770,10 @@ describe('ShareService: owner presence and live drafts', () => {
 describe('ShareService: restore', () => {
   test('a live row reconnects; an expired row ends', () => {
     const k = setup({ threads: { t1: {}, t2: {} } });
-    insertShare(k.db, { id: 'aaaaaaaaaaaa', terminalId: 't1', kind: 'cli', mode: 'view', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'AAAABBBB', expiresAt: Date.now() + 60_000, createdAt: Date.now() });
-    insertShare(k.db, { id: 'bbbbbbbbbbbb', terminalId: 't2', kind: 'cli', mode: 'view', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'CCCCDDDD', expiresAt: Date.now() - 1, createdAt: Date.now() - 10 });
+    insertShare(k.db, { id: 'aaaaaaaaaaaa', terminalId: 't1', kind: 'cli', mode: 'view', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'AAAABBBB', key: 'K'.repeat(43), expiresAt: Date.now() + 60_000, createdAt: Date.now() });
+    insertShare(k.db, { id: 'bbbbbbbbbbbb', terminalId: 't2', kind: 'cli', mode: 'view', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'CCCCDDDD', key: 'K'.repeat(43), expiresAt: Date.now() - 1, createdAt: Date.now() - 10 });
     k.svc.restore();
-    expect(k.hosts.map((h) => h.o.url)).toEqual(['wss://lw.example/api/shares/aaaaaaaaaaaa/host']);
+    expect(k.hosts.map((h) => h.o.url)).toEqual(['wss://lw.example/api/shares/aaaaaaaaaaaa/host?v=2']);
     expect(getShare(k.db, 'bbbbbbbbbbbb')?.endedAt).not.toBeNull();
     expect(k.svc.list().map((s) => s.id)).toEqual(['aaaaaaaaaaaa']);
   });
@@ -1009,7 +1016,7 @@ describe('ShareService: security review 2026-12-01', () => {
 
   test('item 11: a relay 404/410 on PATCH ends the share for good; 429 is an error; restore never re-creates', async () => {
     let status = 200;
-    const k = setup({ fetch: async () => new Response('{}', { status }) });
+    const k = setup({ fetch: async () => new Response('{"protocol":2}', { status }) });
     const info = await k.svc.create('t1', { mode: 'view', minutes: 30 });
     status = 410;
     await expect(k.svc.patch('t1', 'view', { minutes: 60 })).rejects.toMatchObject({ status: 410 });
@@ -1066,7 +1073,7 @@ describe('ShareService: two shares per thread (owner decision 2026-12-01)', () =
     const k = await both();
     expect(k.view.id).not.toBe(k.interact.id);
     expect(k.view.pin).not.toBe(k.interact.pin);
-    expect(k.hosts.map((h) => h.o.url)).toEqual([`wss://lw.example/api/shares/${k.view.id}/host`, `wss://lw.example/api/shares/${k.interact.id}/host`]);
+    expect(k.hosts.map((h) => h.o.url)).toEqual([`wss://lw.example/api/shares/${k.view.id}/host?v=2`, `wss://lw.example/api/shares/${k.interact.id}/host?v=2`]);
     const both2 = k.svc.forTerminal('t1');
     expect(both2.view?.id).toBe(k.view.id);
     expect(both2.interact?.id).toBe(k.interact.id);
@@ -1456,15 +1463,28 @@ describe('ShareService: what a viewer never gets (e2e leaks 2026-12-01), Hide se
 // ── viewer images (spec 2026-12-01-share-viewer-images-design.md, Fable review H1, H3, M3, M5, Low) ───────────────
 describe('ShareService: viewer images', () => {
   const IMAGE_ID = '0123456789abcdef0123456789abcdef';
+  /** An image of viewer v2 (the mock relay seals it with v2's vid). */
+  const IMAGE_ID2 = 'fedcba9876543210fedcba9876543210';
   const RAW = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
   const CANON = Buffer.from('canonical-png-bytes');
   function imgSetup(over: SetupOpts = {}) {
     const decode = vi.fn(async () => ({ mediaType: 'image/png' as const, data: CANON, width: 4, height: 3 }));
+    // Protocol 2: the relay holds the upload as the page sealed it (the share's key, viewer v1's vid).
+    let db: Database.Database | null = null;
+    const pages = new Map<string, Promise<PageSeal>>();
+    const sealed = async (url: string) => {
+      const id = /\/api\/shares\/([a-z2-7]{12})\/images\//.exec(url)![1];
+      const vid = url.endsWith(IMAGE_ID2) ? 'v2' : 'v1';
+      const row = getShare(db!, id)!;
+      if (!pages.has(`${id}:${vid}`)) pages.set(`${id}:${vid}`, PageSeal.create(id, row.key!, row.pin).then((p) => { p.vid = vid; return p; }));
+      return (await pages.get(`${id}:${vid}`)!).sealImage(RAW);
+    };
     const k = setup({
       threads: { t1: { structured: true } },
-      fetch: async (url) => (url.includes('/images/') ? new Response(RAW, { status: 200, headers: { 'content-type': 'image/png' } }) : new Response('{"ok":true}', { status: 200 })),
+      fetch: async (url) => (url.includes('/images/') ? new Response(await sealed(url) as BodyInit, { status: 200, headers: { 'content-type': 'application/octet-stream' } }) : new Response('{"ok":true,"protocol":2}', { status: 200 })),
       decode, ...over,
     });
+    db = k.db;
     return { ...k, decode };
   }
   const imagePrompt = (text = 'look') => ({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text, imageId: IMAGE_ID });
@@ -1597,7 +1617,7 @@ describe('ShareService: viewer images', () => {
     const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask', images: true });
     k.hosts[0].open();
     k.hosts[0].room(imagePrompt('words'));
-    k.hosts[0].room({ ...imagePrompt('more words'), pid: 'p2', vid: 'v2', name: 'Bo' });
+    k.hosts[0].room({ ...imagePrompt('more words'), pid: 'p2', vid: 'v2', name: 'Bo', imageId: IMAGE_ID2 });
     await flush(5);
     expect(() => k.svc.approve(info.id, 'p2', { rev: 1, text: '', image: false })).toThrow(expect.objectContaining({ status: 400, code: 'bad_text' }));
     expect(k.svc.approve(info.id, 'p1', { rev: 1, image: false })).toBe(true);
@@ -1653,13 +1673,13 @@ describe('ShareService: viewer images', () => {
   });
 
   test('a relay answer that is not the image (404, too big) or a decode refusal blocks the message', async () => {
-    const gone = imgSetup({ fetch: async (url) => (url.includes('/images/') ? new Response('{}', { status: 404 }) : new Response('{"ok":true}')) });
+    const gone = imgSetup({ fetch: async (url) => (url.includes('/images/') ? new Response('{}', { status: 404 }) : new Response('{"ok":true,"protocol":2}')) });
     await gone.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, images: true });
     gone.hosts[0].open();
     gone.hosts[0].room(imagePrompt());
     await flush(5);
     expect(gone.hosts[0].of('prompt-state').at(-1)).toMatchObject({ state: 'blocked', reason: 'The image could not be fetched. Attach it again.' });
-    const big = imgSetup({ fetch: async (url) => (url.includes('/images/') ? new Response(new Uint8Array(1_572_865), { status: 200 }) : new Response('{"ok":true}')) });
+    const big = imgSetup({ fetch: async (url) => (url.includes('/images/') ? new Response(new Uint8Array(1_572_865), { status: 200 }) : new Response('{"ok":true,"protocol":2}')) });
     await big.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, images: true });
     big.hosts[0].open();
     big.hosts[0].room(imagePrompt());
@@ -1801,5 +1821,120 @@ describe('ShareService: live text (2026-12-02)', () => {
     k.setLive('t2', [{ key: 'b9', kind: 'text', text: 'cli text ' }]);
     await flush(150);
     expect(k.hosts[1].of('live')).toEqual([]);
+  });
+});
+
+// ── end-to-end encryption (protocol 2, Fable review items 6-10) ───────────────────────────────────────────────
+describe('ShareService: end-to-end encryption (protocol 2)', () => {
+  const keyOf = (url: string) => url.split('#k=')[1];
+
+  test('each link gets its own key; the host socket gets the seal; a new link after End has a new key', async () => {
+    const k = setup();
+    const a = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    const b = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    expect(keyOf(a.url)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(keyOf(a.url)).not.toBe(keyOf(b.url));
+    expect(k.hosts[0].o.seal).toBeDefined();
+    expect(getShare(k.db, a.id)?.key).toBe(keyOf(a.url));
+    await k.svc.stop('t1', 'view');
+    expect(getShare(k.db, a.id)?.key).toBeNull(); // wiped at the end
+    const c = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    expect(keyOf(c.url)).not.toBe(keyOf(a.url));
+  });
+
+  test('an older relay (no protocol 2 in the create answer): 502 relay_outdated, and the room is ended there', async () => {
+    const k = setup({ fetch: async () => new Response('{"ok":true}', { status: 200 }) });
+    await expect(k.svc.create('t1', { mode: 'view', minutes: 30 })).rejects.toMatchObject({ status: 502, code: 'relay_outdated' });
+    await flush();
+    expect(k.calls.map((c) => c.init.method)).toEqual(['POST', 'DELETE']);
+    expect(k.svc.list()).toEqual([]);
+    expect(k.hosts).toHaveLength(0);
+  });
+
+  test('on open: the sealed meta (title, owner name) goes first; a PATCH sends it again', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    expect(k.hosts[0].sent[0]).toEqual({ t: 'meta', title: 'My thread', ownerName: 'David' });
+    expect(k.hosts[0].sent[1].t).toBe('snapshot');
+    await k.svc.patch('t1', 'view', { minutes: 60 });
+    expect(k.hosts[0].of('meta')).toHaveLength(2);
+  });
+
+  test('the key is masked in every frame (a view viewer never gets the interact key)', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    const view = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    const inter = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.journal.append('t1', { kind: 'user', payload: { type: 'user', message: { content: [{ type: 'text', text: `the key is ${keyOf(inter.url)} and ${keyOf(view.url)}` }] } } });
+    k.svc.ownerFrame('t1', JSON.stringify({ t: 'draft', text: `pasting ${keyOf(inter.url)}` }));
+    await flush(30);
+    const all = JSON.stringify(k.hosts[0].sent);
+    expect(all).toContain('the key is'); // the item and the draft did go
+    expect(all).toContain('pasting');
+    expect(all).not.toContain(keyOf(inter.url));
+    expect(all).not.toContain(keyOf(view.url));
+  });
+
+  test('resync: the room asks, a new snapshot goes; again at once is refused (5 s floor)', async () => {
+    let now = 1_000_000;
+    const k = setup({ now: () => now });
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    const before = k.hosts[0].of('snapshot').length;
+    k.hosts[0].room({ t: 'resync' });
+    expect(k.hosts[0].of('snapshot')).toHaveLength(before + 1);
+    k.hosts[0].room({ t: 'resync' });
+    expect(k.hosts[0].of('snapshot')).toHaveLength(before + 1);
+    now += 5_000;
+    k.hosts[0].room({ t: 'resync' });
+    expect(k.hosts[0].of('snapshot')).toHaveLength(before + 2);
+  });
+
+  test('a viewer draft is checked here (the room cannot read it): a string within the cap, else dropped', async () => {
+    const k = setup();
+    const owner = new FakeWs();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.svc.ownerSocket(owner as never, 't1');
+    k.hosts[0].open();
+    const who = { id: 'v1', name: 'Ana', color: '#e5484d' };
+    k.hosts[0].room({ t: 'draft', who, text: 'typing' });
+    k.hosts[0].room({ t: 'draft', who, text: { html: '<b>' } });
+    k.hosts[0].room({ t: 'draft', who, text: 'x'.repeat(9000) });
+    const drafts = owner.sent.filter((f) => f.t === 'draft');
+    expect(drafts.map((f) => f.text)).toEqual(['typing']);
+  });
+
+  test('restore: a live row from before protocol 2 (no key) ends, with words for the owner', () => {
+    const k = setup({ threads: { t1: {} } });
+    insertShare(k.db, { id: 'aaaaaaaaaaaa', terminalId: 't1', kind: 'cli', mode: 'view', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'AAAABBBB', expiresAt: Date.now() + 60_000, createdAt: Date.now() });
+    k.svc.restore();
+    expect(k.hosts).toHaveLength(0);
+    expect(getShare(k.db, 'aaaaaaaaaaaa')?.endedAt).not.toBeNull();
+    expect(k.calls.map((c) => c.init.method)).toEqual(['DELETE']);
+    expect(k.svc.forTerminal('t1').notice).toMatchObject({ mode: 'view', code: 'e2e_upgrade' });
+  });
+
+  test('an image that does not open for the prompt’s writer (another vid) is blocked, never decoded', async () => {
+    const pages = new Map<string, PageSeal>();
+    let db: Database.Database | null = null;
+    const decode = vi.fn(async () => ({ mediaType: 'image/png' as const, data: Buffer.from('x'), width: 1, height: 1 }));
+    const k = setup({
+      threads: { t1: { structured: true } }, decode,
+      fetch: async (url) => {
+        if (!url.includes('/images/')) return new Response('{"ok":true,"protocol":2}');
+        const id = /\/api\/shares\/([a-z2-7]{12})\//.exec(url)![1];
+        const row = getShare(db!, id)!;
+        if (!pages.has(id)) { const p = await PageSeal.create(id, row.key!, row.pin); p.vid = 'someone-else'; pages.set(id, p); }
+        return new Response(await pages.get(id)!.sealImage(Buffer.from([0x89, 0x50, 0x4e, 0x47])) as BodyInit, { status: 200 });
+      },
+    });
+    db = k.db;
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'filter', images: true });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'look', imageId: '0123456789abcdef0123456789abcdef' });
+    await flush(10);
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'blocked' });
+    expect(decode).not.toHaveBeenCalled();
   });
 });

@@ -12,6 +12,8 @@ export const RELAY_WORDS: Record<string, string> = {
   install_quota: `This Mac has used its part of the free relay for today. ${OWN}`,
   banned: `The free relay stopped taking shares from this Mac. ${OWN}`,
   relay_closed: `The free relay is not open yet. ${OWN}`,
+  e2e_upgrade: 'This link ended when Dispatch updated: links are now end-to-end encrypted. Make a new link.',
+  relay_outdated: 'The share server runs an older version that cannot carry encrypted links. Update it, then share again.',
   relay_signup_full: `The free relay takes no new installs today. Try again tomorrow, or use your own: Settings → Sharing → Use my own server.`,
 };
 

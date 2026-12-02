@@ -56,9 +56,11 @@ describe('create and the host socket (protocol 2)', () => {
     expect(res.headers.get('x-lw-error')).toBe('upgrade_required');
   });
 
-  it('keeps no title, no tools and no owner name in plain', async () => {
+  it('keeps no title, no tools and no owner name in plain; the answer names the protocol (the daemon checks it)', async () => {
     const { r, storage } = setup();
-    expect((await create(r, { ownerName: 'David Webber', ownerNameHash: createHash('sha256').update(`${SALT}|${nameKey('David Webber')}`).digest('hex') })).status).toBe(201);
+    const res = await create(r, { ownerName: 'David Webber', ownerNameHash: createHash('sha256').update(`${SALT}|${nameKey('David Webber')}`).digest('hex') });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ ok: true, protocol: 2 });
     const meta = JSON.stringify(storage.map.get('meta'));
     expect(meta).not.toContain('Secret project');
     expect(meta).not.toContain('Read');

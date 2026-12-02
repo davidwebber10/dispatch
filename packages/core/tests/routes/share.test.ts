@@ -24,7 +24,7 @@ async function fakeRelay() {
     req.on('end', () => {
       calls.push({ method: req.method!, url: req.url!, auth: req.headers.authorization, body });
       res.writeHead(req.method === 'POST' ? 201 : 200, { 'content-type': 'application/json' });
-      res.end(req.url === '/api/health' ? '{"ok":true,"version":"1.0.0","protocol":1}' : '{"ok":true}');
+      res.end(req.url === '/api/health' ? '{"ok":true,"version":"1.0.0","protocol":2}' : '{"ok":true,"protocol":2}');
     });
   });
   server.on('upgrade', (req, socket, head) => wss.handleUpgrade(req, socket, head, (ws) => hosts.push(ws)));
@@ -87,7 +87,9 @@ describe('thread share routes', () => {
     const created = await request(app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'view', tools: [], minutes: 30 });
     expect(created.status).toBe(200);
     const s = created.body.share;
-    expect(s).toMatchObject({ terminalId: 'term', kind: 'cli', mode: 'view', interactAllowed: false, url: `${relay.url}/${s.id}` });
+    expect(s).toMatchObject({ terminalId: 'term', kind: 'cli', mode: 'view', interactAllowed: false });
+    // The end-to-end key rides in the link's fragment only (protocol 2).
+    expect(s.url.startsWith(`${relay.url}/${s.id}#k=`)).toBe(true);
     expect(s.pin).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
     expect(relay.calls[0]).toMatchObject({ method: 'POST', url: `/api/shares/${s.id}`, auth: `Bearer ${SECRET}` });
     await until(() => relay.hosts.length === 1);
@@ -178,7 +180,7 @@ describe('the free relay (hosted)', () => {
   test('no server of my own: Settings say the free relay; Test connection reads its day state; my own server turns it off', async () => {
     const server = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(req.url === '/api/health' ? '{"ok":true,"version":"1.0.0","protocol":1,"hosted":true,"relay":"degraded"}' : '{"ok":true}');
+      res.end(req.url === '/api/health' ? '{"ok":true,"version":"1.0.0","protocol":2,"hosted":true,"relay":"degraded"}' : '{"ok":true,"protocol":2}');
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
     cleanups.push(() => { server.close(); server.closeAllConnections(); });

@@ -144,7 +144,7 @@ describe('testShareServer', () => {
   });
 
   test('health then owner with the Bearer secret: ok and the version', async () => {
-    const f = vi.fn(async (url: string) => (url.endsWith('/api/health') ? res(200, { ok: true, version: '1.0.0', protocol: 1 }) : res(200, { ok: true })));
+    const f = vi.fn(async (url: string) => (url.endsWith('/api/health') ? res(200, { ok: true, version: '1.0.0', protocol: 2 }) : res(200, { ok: true })));
     expect(await testShareServer({ url: 'https://a.example', secret: SECRET }, f as never)).toEqual({ ok: true, version: '1.0.0' });
     expect(f.mock.calls[0][0]).toBe('https://a.example/api/health');
     expect(f.mock.calls[1][0]).toBe('https://a.example/api/owner');
@@ -154,8 +154,17 @@ describe('testShareServer', () => {
     expect((f.mock.calls[1][1] as RequestInit).redirect).toBe('error');
   });
 
+  test('an older server (protocol 1, or none) cannot carry end-to-end links: an error that says to update it', async () => {
+    for (const protocol of [1, undefined]) {
+      const f = vi.fn(async (url: string) => (url.endsWith('/api/health') ? res(200, { ok: true, version: '0.9.0', protocol }) : res(200, { ok: true })));
+      const r = await testShareServer({ url: 'https://a.example', secret: SECRET }, f as never);
+      expect(r).toMatchObject({ ok: false, version: '0.9.0' });
+      expect(r.error).toMatch(/older version/);
+    }
+  });
+
   test('a refused secret or an unreachable server is an error with the version when known', async () => {
-    const refused = vi.fn(async (url: string) => (url.endsWith('/api/health') ? res(200, { ok: true, version: '1.0.0' }) : res(401, { error: 'unauthorized' })));
+    const refused = vi.fn(async (url: string) => (url.endsWith('/api/health') ? res(200, { ok: true, version: '1.0.0', protocol: 2 }) : res(401, { error: 'unauthorized' })));
     const r = await testShareServer({ url: 'https://a.example', secret: SECRET }, refused as never);
     expect(r.ok).toBe(false);
     expect(r.version).toBe('1.0.0');

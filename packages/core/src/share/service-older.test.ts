@@ -55,7 +55,7 @@ function setup(structured = true, now?: () => number, secrets: string[] = [KNOWN
     knownSecrets: () => secrets, alwaysSecrets: () => [],
     gate: { ownHosts: ['mac'], ownPorts: [3456], lookup: async () => ['93.184.215.14'] },
     broadcast: () => {},
-    fetch: (async () => new Response('{"ok":true}', { status: 200 })) as never,
+    fetch: (async () => new Response('{"ok":true,"protocol":2}', { status: 200 })) as never,
     connect: (o) => { const h = new FakeHost(o); hosts.push(h); return h; },
     itemsBatchMs: 5,
     ...(now ? { now } : {}),

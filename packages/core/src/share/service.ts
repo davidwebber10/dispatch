@@ -10,8 +10,9 @@ import type Database from 'better-sqlite3';
 import type { WebSocket } from 'ws';
 import type { AssistRunner } from '../assist/run.js';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import {
-  IMAGE_LIMITS, LIMITS, OWNER_COLOR, SCROLL_LIMITS, cleanAnchor, cleanRange, cleanScroll, isAnchor, isImageId, isRange,
+  IMAGE_LIMITS, KEY_FRAGMENT, LIMITS, OWNER_COLOR, PROTOCOL_VERSION, SCROLL_LIMITS, cleanAnchor, nameKey, cleanRange, cleanScroll, isAnchor, isImageId, isRange,
   type CreateShareBody, type HostPromptFrame, type ShareImagesSetting, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
 } from './protocol.js';
 import { ShareInputError, ShareServerConfigStore, comboProblem, testHostedRelay, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
@@ -21,7 +22,8 @@ import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
 import { PromptEditError, PromptPipeline, PromptStaleError, VIEWER_REASONS, editedPromptText, imagesAllowed, type ApprovalMode, type ImageMeta, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike, type ViewerPrompt } from './pipeline.js';
 import { ImageDecoder, ImageRefused, type CanonicalImage } from './image-decode.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
-import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
+import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, saveSeen, updateShare, type ShareRow } from './store.js';
+import { ShareSeal, newShareKey } from './e2e.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, viewerShown, type ShareItem } from './content.js';
 import { SHARED_VIEWER_APPROVED_NOTE, SHARED_VIEWER_REMINDER, viewerMessage, viewerMessageBlocks, viewerTagOf, type ViewerBlock, type ViewerImage } from './viewer-prefix.js';
@@ -34,6 +36,15 @@ import type { AvailableTab, ShareTabSource } from './tabs.js';
 import { LiveStream, liveText, type LiveSource } from './live.js';
 import { LIVE_LIMITS, type StateFrame } from './protocol.js';
 import type { ThreadViewState } from '../journal/recorder.js';
+
+/** The fewest milliseconds between two snapshots the room asked for (`resync`; the room asks at most every 10 s). */
+const RESYNC_MIN_MS = 5_000;
+const RELAY_OUTDATED = 'The share server runs an older version that cannot carry encrypted links. Update it (dispatch share-server deploy), then share again.';
+
+/** hex SHA-256(pinSalt + '|' + nameKey(name)): the relay refuses a viewer name with this hash, never learning the name. */
+export function ownerNameHash(pinSalt: string, name: string): string {
+  return createHash('sha256').update(`${pinSalt}|${nameKey(name)}`, 'utf8').digest('hex');
+}
 
 export interface ShareInfo {
   id: string; terminalId: string; url: string; pin: string;
@@ -223,6 +234,10 @@ function textOf(payload: unknown): string {
 interface Live {
   row: ShareRow;
   conn: HostLike;
+  /** The share's end-to-end sealing (e2e.ts): the host socket seals and opens with it; a viewer's image opens with it. */
+  seal: ShareSeal | null;
+  /** The last snapshot sent because the room asked (resync), for the throttle. */
+  resyncAt: number;
   viewers: Viewer[];
   expiry: ReturnType<typeof setTimeout> | null;
   ptyChunks: string[];
@@ -493,7 +508,8 @@ export class ShareService {
     let url = '';
     try { url = this.d.config.effective().url ?? ''; } catch { /* an unreadable share-server.json: no link */ }
     return {
-      id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}` : '', pin: row.pin,
+      // The key rides in the fragment (`#k=`): a browser never sends it to the relay (protocol 2, e2e.ts).
+      id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}${row.key ? `#${KEY_FRAGMENT}=${row.key}` : ''}` : '', pin: row.pin,
       kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, images: row.images, tabs: [...row.tabs], expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
@@ -631,21 +647,29 @@ export class ShareService {
     const row: Omit<ShareRow, 'endedAt'> = {
       id: newShareId(), terminalId, kind, mode, tools, approval, history: p.history === true, maskSecrets: p.maskSecrets ?? defaults.maskSecrets, images, tabs,
       startSeq: kind === 'pretty' ? (this.d.journal?.page(terminalId, { limit: 1 }).lastSeq ?? 0) : 0,
-      pin: newPin(), expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
+      pin: newPin(), key: newShareKey(), seen: {}, expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
     };
     const pinSalt = newPinSalt();
     const ownerName = this.ownerName();
+    // Protocol 2 (e2e.ts): the relay gets no title, no tool names and no owner name (only its salted hash, so a
+    // viewer cannot join under it). The viewers get the title and the name in the sealed meta frame.
     const create: CreateShareBody & ShareImagesSetting = {
-      id: row.id, kind: row.kind, mode: row.mode, tools: row.tools, expiresAt: row.expiresAt, title: this.title(terminalId), tabs,
-      pinSalt, pinHash: hashPin(pinSalt, row.pin), ...(ownerName ? { ownerName } : {}), images,
+      v: PROTOCOL_VERSION, id: row.id, kind: row.kind, mode: row.mode, tools: [], expiresAt: row.expiresAt, title: '', tabs,
+      pinSalt, pinHash: hashPin(pinSalt, row.pin), ...(ownerName ? { ownerNameHash: ownerNameHash(pinSalt, ownerName) } : {}), images,
     };
+    let got: { id?: unknown; protocol?: unknown } | null;
     if (this.d.config.effective().hosted) {
       // The free relay picks and signs the id (an unknown id never wakes a room there).
-      const got = (await (await this.relay('POST', null, create)).json().catch(() => null)) as { id?: unknown } | null;
+      got = (await (await this.relay('POST', null, create)).json().catch(() => null)) as { id?: unknown; protocol?: unknown } | null;
       if (typeof got?.id !== 'string' || !/^[a-z2-7]{12}$/.test(got.id)) throw new ShareError(502, 'share_server_error', 'The free relay did not send a share id.');
       row.id = got.id;
     } else {
-      await this.relay('POST', row.id, create);
+      got = (await (await this.relay('POST', row.id, create)).json().catch(() => null)) as { protocol?: unknown } | null;
+    }
+    // An older relay takes the create but cannot carry sealed frames (and would keep a plain title): end it there.
+    if (typeof got?.protocol !== 'number' || got.protocol < PROTOCOL_VERSION) {
+      void this.relay('DELETE', row.id).catch(() => {});
+      throw new ShareError(502, 'relay_outdated', RELAY_OUTDATED);
     }
     this.notices.delete(`${terminalId}:${mode}`);
     // A second create in this mode raced this one while the relay answered: keep the first, end ours.
@@ -688,7 +712,8 @@ export class ShareService {
     // computer's alone. A tab turned off goes from the room (and its cache) in this same PATCH: a failure is the
     // owner's to see (Fable, item 4).
     try {
-      await this.relay('PATCH', row.id, { mode, tools, expiresAt, title: this.title(terminalId), images, tabs });
+      // Protocol 2: no title and no tool names to the relay (the viewers get the title sealed, in the meta frame).
+      await this.relay('PATCH', row.id, { mode, tools: [], expiresAt, title: '', images, tabs });
     } catch (err) {
       // The relay no longer has it: the share is over for good (never re-created under the same id or PIN).
       if (err instanceof ShareError && err.code === 'share_gone') this.endLocal(row.id);
@@ -698,7 +723,7 @@ export class ShareService {
     updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets, images, tabs, history });
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
-    if (l) { l.row = next; this.armExpiry(l); }
+    if (l) { l.row = next; this.armExpiry(l); this.sendMeta(l); }
     // History went off while live: the blocks that stream now send no more live text (Fable review L6).
     if (l && row.history && !history) for (const k of this.openBlockKeys(next)) l.liveSkip.add(k);
     // Show earlier messages changed: the room gets a new snapshot (masked like every frame). The viewers' pages and
@@ -814,6 +839,13 @@ export class ShareService {
   /** Restore the live shares at daemon start: reconnect each, end the ones that expired. */
   restore(): void {
     for (const row of listLiveShares(this.d.db)) {
+      // A share from before end-to-end encryption (no key): its viewers' pages cannot open sealed frames, and its
+      // room would keep a plain title. It ends; the owner makes a new link (the notice says so).
+      if (!row.key) {
+        void this.relay('DELETE', row.id).catch(() => {});
+        this.endLocal(row.id, 'e2e_upgrade');
+        continue;
+      }
       if (row.expiresAt !== null && row.expiresAt <= this.now()) {
         void this.relay('DELETE', row.id).catch(() => {});
         this.endLocal(row.id);
@@ -830,11 +862,19 @@ export class ShareService {
     if (this.stopped || this.live.has(row.id)) return;
     const { url, secret } = this.server();
     if (this.knownSecret === undefined) this.knownSecret = secret;
+    // Every frame is sealed after the mask (ViewerFrames → maskFrame → HostConnection.send → seal).
+    const seal = row.key ? new ShareSeal({
+      shareId: row.id, key: row.key, pin: row.pin, seen: row.seen,
+      onPromptSeen: (seen) => { try { saveSeen(this.d.db, row.id, seen); } catch { /* kept in memory */ } },
+    }) : null;
     const opts: HostConnectionOptions = {
+      ...(seal ? { seal } : {}),
       // Read at each connect (security review 2, L1): a rotated secret takes effect at the next connect. Only while
       // the server is still the one this socket goes to: a secret never goes to another host.
       url: hostSocketUrl(url, row.id), secret: () => { try { const c = this.d.config.effective(); return c.url === url ? c.secret : null; } catch { return null; } },
       onOpen: () => {
+        const lm = this.live.get(row.id);
+        if (lm) this.sendMeta(lm);
         this.sendSnapshot(row.id);
         const l0 = this.live.get(row.id);
         if (l0) { this.sendThreadState(l0, true); this.sendTabs(l0); l0.liveStream.reset(); this.scheduleLive(l0); }
@@ -859,7 +899,7 @@ export class ShareService {
       get bufferedAmount() { return raw.bufferedAmount ?? 0; },
     };
     const l: Live = {
-      row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
+      row, conn, seal, resyncAt: 0, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
       liveStream: new LiveStream(), liveTimer: null, liveAt: 0, liveSkip: row.history ? new Set() : this.openBlockKeys(row),
       draftTimes: [], presenceTimes: [], scrollTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
       lastState: null, olderTimes: new Map(), olderRoom: [], olderBytes: new Map(), olderRoomBytes: [],
@@ -1003,6 +1043,12 @@ export class ShareService {
     if (!l) return;
     l.ptyChunks = [];
     l.conn.send(this.snapshotOf(l.row));
+  }
+
+  /** The title and the owner's name, sealed (protocol 2): the room keeps the last one for a viewer who joins. */
+  private sendMeta(l: Live): void {
+    const ownerName = this.ownerName();
+    l.conn.send({ t: 'meta', title: this.title(l.row.terminalId), ...(ownerName ? { ownerName } : {}) });
   }
 
   private onJournalAppend(tid: string, seq: number): void {
@@ -1279,6 +1325,8 @@ export class ShareService {
       if (token) floor.push(token);
       // The PINs of every live share (security review 2, M9): a view viewer must never see the interact PIN.
       for (const l of this.live.values()) { const pin = l.row.pin; if (pin) floor.push(pin, `${pin.slice(0, 4)}-${pin.slice(4)}`); }
+      // The end-to-end keys of every live share: never in a frame (a view viewer must not get the interact key).
+      for (const l of this.live.values()) if (l.row.key) floor.push(l.row.key);
       const order = (v: string[]) => [...new Set(v)].sort((a, b) => b.length - a.length);
       this.secretsCache = { at: now, all: order([...long(this.d.knownSecrets), ...inboxSecrets, ...floor]), floor: order(floor) };
     }
@@ -1331,9 +1379,19 @@ export class ShareService {
         return;
       }
       case 'presence':
-      case 'draft':
         // Passed to the owner's open pages only: never stored, logged or put in the thread.
         this.sendOwners(tid, { ...f, ...from });
+        return;
+      case 'draft':
+        // Opened here (the room could not check its text): a string within the prompt cap, or dropped.
+        if (typeof f.text !== 'string' || Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) return;
+        this.sendOwners(tid, { ...f, ...from });
+        return;
+      case 'resync':
+        // The room's log of sealed frames since the snapshot is long (protocol 2): a new snapshot replaces it.
+        if (this.now() - l.resyncAt < RESYNC_MIN_MS) return;
+        l.resyncAt = this.now();
+        this.sendSnapshot(shareId);
         return;
       case 'files':
         void this.onFilesRequest(l, f);
@@ -1364,7 +1422,7 @@ export class ShareService {
     }
     this.sendState(shareId, p.pid, 'checking');
     let raw: Buffer;
-    try { raw = await this.fetchImage(shareId, imageId); } catch {
+    try { raw = await this.fetchImage(l, imageId, p.vid); } catch {
       this.sendState(shareId, p.pid, 'blocked', 'The image could not be fetched. Attach it again.');
       return;
     }
@@ -1379,8 +1437,19 @@ export class ShareService {
 
   private decoder: ImageDecoder | null = null;
 
-  /** The bytes of a viewer's upload from the relay (Fable review M5): the owner secret, no redirect, a time limit, a capped read. */
-  private async fetchImage(shareId: string, imageId: string): Promise<Buffer> {
+  /**
+   * The bytes of a viewer's upload from the relay (Fable review M5): the owner secret, no redirect, a time limit, a
+   * capped read. Protocol 2: the relay holds the sealed upload; it opens here with the vid of the prompt's writer.
+   */
+  private async fetchImage(l: Live, imageId: string, vid: string): Promise<Buffer> {
+    const sealed = await this.fetchImageBytes(l.row.id, imageId);
+    if (!l.seal) return sealed;
+    const opened = l.seal.openImage(sealed, vid);
+    if (!opened) throw new Error('the image did not open');
+    return opened;
+  }
+
+  private async fetchImageBytes(shareId: string, imageId: string): Promise<Buffer> {
     const { url, secret } = this.server();
     const res = await (this.d.fetch ?? fetch)(`${url}/api/shares/${shareId}/images/${imageId}`, {
       method: 'GET', headers: { Authorization: `Bearer ${secret}` }, redirect: 'error', signal: AbortSignal.timeout(15_000),

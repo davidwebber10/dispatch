@@ -119,7 +119,7 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
       try { await withTimeout(budget.release(installId, id)); } catch { /* it expires */ }
       return res;
     }
-    return json({ ok: true, id }, 201);
+    return json({ ok: true, id, protocol: PROTOCOL_VERSION }, 201);
   }
 
   // ---- one share: /api/shares/:id[/op] ----

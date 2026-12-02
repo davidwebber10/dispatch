@@ -758,6 +758,14 @@ function initializeSchema(db: Database.Database): void {
     const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
     if (!cols.some((c) => c.name === 'tabs')) db.exec("ALTER TABLE thread_shares ADD COLUMN tabs TEXT NOT NULL DEFAULT '[]'");
   });
+  // End-to-end encryption (protocol 2, 2026-12-02): the share's key (base64url, 32 bytes; it goes only into the link's
+  // `#k=`), wiped when the share ends, and the last prompt counter seen per viewer (a JSON object), so a replayed old
+  // prompt is refused after a daemon restart. A live row with no key is from protocol 1: it ends at restore.
+  migrate(db, 'thread-shares-e2e', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'e2e_key')) db.exec('ALTER TABLE thread_shares ADD COLUMN e2e_key TEXT');
+    if (!cols.some((c) => c.name === 'e2e_seen')) db.exec("ALTER TABLE thread_shares ADD COLUMN e2e_seen TEXT NOT NULL DEFAULT '{}'");
+  });
   migrate(db, 'share-tab-cards', () => db.exec(`
     CREATE TABLE IF NOT EXISTS share_tab_cards (
       plugin_id   TEXT NOT NULL,

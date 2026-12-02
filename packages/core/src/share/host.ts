@@ -5,22 +5,34 @@
 // no close event (a relay deploy, a network change); it is dropped and opened again, so the room gets a fresh
 // snapshot instead of frames that go nowhere.
 import WebSocket from 'ws';
-import { KEEPALIVE, type HostFrame, type RoomToHostFrame } from './protocol.js';
+import { KEEPALIVE, PROTOCOL_VERSION, type HostFrame, type RoomToHostFrame } from './protocol.js';
 
 export const MIN_BACKOFF_MS = 1000;
-/** The free relay's refusals that a retry cannot fix (hosted-routes.ts on the relay sends them in `x-lw-error`). */
-export const FINAL_CODES = new Set(['relay_budget', 'install_quota', 'banned']);
+/**
+ * The relay's refusals that a retry cannot fix, in `x-lw-error`: the free relay's (hosted-routes.ts), and
+ * upgrade_required (the room speaks another protocol version than this daemon).
+ */
+export const FINAL_CODES = new Set(['relay_budget', 'install_quota', 'banned', 'upgrade_required']);
 export const MAX_BACKOFF_MS = 30_000;
 
 export function nextBackoff(prev: number, min = MIN_BACKOFF_MS, max = MAX_BACKOFF_MS): number {
   return prev <= 0 ? min : Math.min(max, prev * 2);
 }
 
-/** `wss://<host>/api/shares/<id>/host` from the server URL. */
+/** `wss://<host>/api/shares/<id>/host?v=2` from the server URL (the room refuses another protocol version: 426). */
 export function hostSocketUrl(serverUrl: string, id: string): string {
   const u = new URL(serverUrl);
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${u.toString().replace(/\/+$/, '')}/api/shares/${id}/host`;
+  return `${u.toString().replace(/\/+$/, '')}/api/shares/${id}/host?v=${PROTOCOL_VERSION}`;
+}
+
+/**
+ * The share's end-to-end sealing (e2e.ts ShareSeal): every frame is sealed as it leaves (after the mask) and opened
+ * as it comes, so nothing else on this side sees a sealed frame.
+ */
+export interface HostSeal {
+  sealHost(frame: HostFrame): Record<string, unknown> | null;
+  openRoom(frame: unknown): RoomToHostFrame | null;
 }
 
 export interface HostConnectionOptions {
@@ -38,6 +50,8 @@ export interface HostConnectionOptions {
    * The connection stops (Fable review 5). Absent: the share is gone (onGone).
    */
   onFinal?(code: string): void;
+  /** Protocol 2: seal what goes, open what comes (e2e.ts). Absent: frames go and come as they are (tests). */
+  seal?: HostSeal;
   minBackoffMs?: number;
   maxBackoffMs?: number;
   /** Tests: the keepalive interval and timeout (default KEEPALIVE.everyMs / timeoutMs). */
@@ -84,7 +98,9 @@ export class HostConnection {
       if (String(data) === KEEPALIVE.pong) { this.answers = true; if (this.waitTimer) { clearTimeout(this.waitTimer); this.waitTimer = null; } return; }
       let f: unknown;
       try { f = JSON.parse(String(data)); } catch { return; }
-      if (f && typeof f === 'object' && typeof (f as { t?: unknown }).t === 'string') this.o.onFrame(f as RoomToHostFrame);
+      if (!f || typeof f !== 'object' || typeof (f as { t?: unknown }).t !== 'string') return;
+      const opened = this.o.seal ? this.o.seal.openRoom(f) : (f as RoomToHostFrame);
+      if (opened) this.o.onFrame(opened); // a frame that does not open (wrong key, replay, plain content) is dropped
     });
     ws.on('unexpected-response', (_req, res) => {
       if (res.statusCode === 404) gone = true;
@@ -162,7 +178,9 @@ export class HostConnection {
   send(frame: HostFrame): boolean {
     const ws = this.ws;
     if (!ws || !this.isOnline || ws.readyState !== WebSocket.OPEN) return false;
-    try { ws.send(JSON.stringify(frame)); return true; } catch { return false; }
+    const wire = this.o.seal ? this.o.seal.sealHost(frame) : frame;
+    if (!wire) return false; // too big to seal within the room's cap: never sent
+    try { ws.send(JSON.stringify(wire)); return true; } catch { return false; }
   }
 
   close(): void {

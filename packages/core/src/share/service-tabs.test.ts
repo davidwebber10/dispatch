@@ -63,7 +63,7 @@ function setup(opts: { source?: ReturnType<typeof fakeSource>; secrets?: string[
   };
   const hosts: FakeHost[] = [];
   const calls: { url: string; init: RequestInit }[] = [];
-  const fetchImpl = vi.fn(async (url: string, init: RequestInit) => { calls.push({ url, init }); return opts.fetch ? opts.fetch(url, init) : new Response('{"ok":true}', { status: 200 }); });
+  const fetchImpl = vi.fn(async (url: string, init: RequestInit) => { calls.push({ url, init }); return opts.fetch ? opts.fetch(url, init) : new Response('{"ok":true,"protocol":2}', { status: 200 }); });
   const source = opts.source ?? fakeSource();
   const svc = new ShareService({
     db, config, journal: new MessageJournal(db), managers: [new EventEmitter()],
@@ -136,7 +136,7 @@ describe('the switch per link', () => {
 
   test('PATCH while live: the relay gets the new list first, then the room gets the tabs at once; a failure changes nothing', async () => {
     let fail = false;
-    const k = setup({ fetch: async () => (fail ? new Response('{}', { status: 500 }) : new Response('{"ok":true}', { status: 200 })) });
+    const k = setup({ fetch: async () => (fail ? new Response('{}', { status: 500 }) : new Response('{"ok":true,"protocol":2}', { status: 200 })) });
     const info = await k.svc.create('t1', { mode: 'view', minutes: 30 });
     k.hosts[0].open();
     const on = await k.svc.patch('t1', 'view', { tabs: ['previews:inbox'] });

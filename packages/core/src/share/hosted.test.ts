@@ -173,7 +173,7 @@ describe('registration', () => {
   });
 
   test('revokeInstall: DELETE /api/installs/me with the token', async () => {
-    const f = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+    const f = vi.fn(async () => new Response('{"ok":true,"protocol":2}', { status: 200 }));
     await revokeInstall(HOSTED, TOKEN, f as never);
     expect(f).toHaveBeenCalledWith(`${HOSTED}/api/installs/me`, expect.objectContaining({ method: 'DELETE', headers: { Authorization: `Bearer ${TOKEN}` } }));
   });
@@ -305,8 +305,8 @@ let idSeq = 0;
 function okRelay(url: string, init: RequestInit): Response {
   if (url.endsWith('/api/installs')) return new Response(JSON.stringify({ installId: 'x', token: TOKEN }), { status: 201 });
   // The relay picks a new id each time: the first is RELAY_ID.
-  if (url.endsWith('/api/shares') && init.method === 'POST') return new Response(JSON.stringify({ ok: true, id: idSeq++ === 0 ? RELAY_ID : `abcdefg2${'abcdefghijklmnopqrstuvwxyz'[idSeq % 26]}${'abcdefghijklmnopqrstuvwxyz'[(idSeq >> 5) % 26]}aa` }), { status: 201 });
-  return new Response('{"ok":true}', { status: 200 });
+  if (url.endsWith('/api/shares') && init.method === 'POST') return new Response(JSON.stringify({ ok: true, protocol: 2, id: idSeq++ === 0 ? RELAY_ID : `abcdefg2${'abcdefghijklmnopqrstuvwxyz'[idSeq % 26]}${'abcdefghijklmnopqrstuvwxyz'[(idSeq >> 5) % 26]}aa` }), { status: 201 });
+  return new Response('{"ok":true,"protocol":2}', { status: 200 });
 }
 
 describe('ShareService on the free relay', () => {
@@ -317,8 +317,8 @@ describe('ShareService on the free relay', () => {
     expect(k.calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([`POST ${HOSTED}/api/installs`, `POST ${HOSTED}/api/shares`]);
     expect((k.calls[1].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
     expect(info.id).toBe(RELAY_ID);
-    expect(info.url).toBe(`${HOSTED}/${RELAY_ID}`);
-    expect(k.hosts[0].o.url).toBe(`wss://free.example/api/shares/${RELAY_ID}/host`);
+    expect(info.url).toMatch(new RegExp(`^${HOSTED}/${RELAY_ID}#k=[A-Za-z0-9_-]{43}$`));
+    expect(k.hosts[0].o.url).toBe(`wss://free.example/api/shares/${RELAY_ID}/host?v=2`);
     expect((k.hosts[0].o.secret as () => string | null)()).toBe(TOKEN);
     expect(k.config.installToken()).toBe(TOKEN);
     await k.svc.stop('t1', 'view');
