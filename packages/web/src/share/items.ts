@@ -60,24 +60,56 @@ function shown(it: ConvItem): boolean {
   return true;
 }
 
+/** A failed turn's line, without the owner's cost, tokens, time and turn count. */
+function withoutCost(it: ConvItem): ConvItem {
+  if (it.kind !== 'result') return it;
+  const { costUsd: _c, tokensIn: _i, tokensOut: _o, durationMs: _d, turns: _t, ...rest } = it;
+  return rest;
+}
+
+/** The ConvItems of one journal item, as the viewer shows them (tool results included). */
+function rowsOf(it: ShareItem): ViewItem[] {
+  const seq = typeof it.seq === 'number' ? it.seq : Number(it.id);
+  const rows: ViewItem[] = [];
+  for (const c of itemsFromEvent(it.payload, undefined, Number.isFinite(seq) ? seq : undefined)) {
+    if (!shown(c)) continue;
+    if (c.kind === 'user') {
+      const v = viewerOf(it.payload, c.text ?? '');
+      if (v) { rows.push({ ...c, text: v.text, viewerName: v.name }); continue; }
+    }
+    rows.push(withoutCost(c));
+  }
+  return rows;
+}
+
 export function foldItems(raw: unknown[]): Folded {
   const groups: ItemGroup[] = [];
   const results = new Map<string, ConvItem>();
   for (const it of raw) {
     if (!isShareItem(it)) continue;
-    const seq = typeof it.seq === 'number' ? it.seq : Number(it.id);
-    const conv = itemsFromEvent(it.payload, undefined, Number.isFinite(seq) ? seq : undefined);
     const rows: ViewItem[] = [];
-    for (const c of conv) {
+    for (const c of rowsOf(it)) {
       if (c.kind === 'tool-result') { if (c.toolId) results.set(c.toolId, c); continue; }
-      if (!shown(c)) continue;
-      if (c.kind === 'user') {
-        const v = viewerOf(it.payload, c.text ?? '');
-        if (v) { rows.push({ ...c, text: v.text, viewerName: v.name }); continue; }
-      }
       rows.push(c);
     }
     if (rows.length) groups.push({ id: it.id, rows });
   }
   return { groups, results };
+}
+
+/**
+ * The transcript for the owner's own timeline (renderTimeline, viewer parity 2026-12-01): every
+ * ConvItem in order, tool results included (the timeline pairs them), and the journal item each one
+ * came from (the presence anchor, `data-share-item`).
+ */
+export interface Timeline { items: ViewItem[]; itemOf: Map<ConvItem, string> }
+
+export function timelineOf(raw: unknown[]): Timeline {
+  const items: ViewItem[] = [];
+  const itemOf = new Map<ConvItem, string>();
+  for (const it of raw) {
+    if (!isShareItem(it)) continue;
+    for (const c of rowsOf(it)) { items.push(c); itemOf.set(c, it.id); }
+  }
+  return { items, itemOf };
 }

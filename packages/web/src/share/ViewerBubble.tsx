@@ -5,13 +5,13 @@ import { viewerInitials } from '../lib/shareViewers';
 /**
  * A message from another person in a shared thread (a share viewer, owner 2026-12-01). It is a human
  * message, so it sits on the right like the owner's bubble, in the green (accent) family, but in a
- * clear variation: a light accent tint with an accent border and normal text, and the sender's name
+ * clear variation: a plain raised surface with no border (owner 2026-12-01: "the green with a border is ugly") and normal text, and the sender's name
  * above it in their pointer color with a small initials dot. The owner's own messages keep the
  * normal user bubble. Theme tokens only, so it reads in light and dark. It takes no store, so the
  * owner's thread view and the viewer page draw the same bubble.
  */
-export const VIEWER_BUBBLE_BG = 'color-mix(in srgb, var(--color-accent) 20%, var(--color-base))';
-export const VIEWER_BUBBLE_BORDER = '1px solid color-mix(in srgb, var(--color-accent) 40%, transparent)';
+export const VIEWER_BUBBLE_BG = 'var(--color-elevated)';
+export const VIEWER_BUBBLE_BORDER = 'none';
 
 export function ViewerSender({ name, color = 'var(--color-accent)' }: { name: string; color?: string }) {
   return (

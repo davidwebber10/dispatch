@@ -8,8 +8,9 @@ import { findDocPaths, docName } from '../lib/docPaths';
 import { isLocalImageSrc, remoteImageHost } from '../lib/remoteImage';
 import { classifyLink, type LinkAction } from '../lib/docLinks';
 import { useNavigation } from '../stores/navigation';
-import { useThreadDocs } from './threadDocs';
+import { useThreadDocs } from './threadDocsContext';
 import { ImageLightbox, useViewerHost } from './ChatImage';
+import { dropNonDataImages, useDataImagesOnly } from '../lib/imagePolicy';
 
 /**
  * Shared markdown surface for the agent chat and the coordinator stream. Routing both
@@ -267,19 +268,22 @@ export const Markdown = React.memo(function Markdown({ source, ledger, docs: own
   // Changes when a highlight.js language that a code block here waited for is in (lib/highlight.ts).
   const [languages, setLanguages] = useState(0);
   const text = useThrottledValue(source, STREAM_RENDER_MS, streaming);
+  const dataOnly = useDataImagesOnly();
   const cache = useRef<BlockCache | null>(null);
   const { html, missing } = useMemo(() => {
     /** One block (or the full text): parse, ONE sanitize pass, then the chips and controls. */
     const toHtml = (md: string): BlockHtml => {
       const missing: string[] = [];
-      const safe = holdRemoteImages(sanitize(renderMarkdown(md, (l) => { if (!missing.includes(l)) missing.push(l); }), !!linkOf), loaded);
+      const clean0 = sanitize(renderMarkdown(md, (l) => { if (!missing.includes(l)) missing.push(l); }), !!linkOf);
+      // The share viewer page (lib/imagePolicy.ts): only data: images, never a "Load image" control.
+      const safe = holdRemoteImages(dataOnly ? dropNonDataImages(clean0) : clean0, loaded);
       const clean = openableImages(linkOf ? neutralizeLinks(safe, linkOf) : safe);
       const chipped = ledger ? chipifyHtml(clean, ledger.index) : clean;
       return { html: withDocs ? docifyHtml(chipped, accept) : chipped, missing };
     };
     if (!streaming) { cache.current = null; return toHtml(text); }
     // The kept HTML depends on everything that toHtml reads: a change of one of them empties it.
-    const deps = [ledger, withDocs, accept, linkOf, loaded, languages];
+    const deps = [ledger, withDocs, accept, linkOf, loaded, languages, dataOnly];
     const prev = cache.current && cache.current.deps.every((d, i) => d === deps[i]) ? cache.current.blocks : null;
     const blocks = splitMarkdownBlocks(text);
     const next = new Map<string, BlockHtml>();
@@ -295,7 +299,7 @@ export const Markdown = React.memo(function Markdown({ source, ledger, docs: own
     });
     cache.current = { deps, blocks: next };
     return { html, missing };
-  }, [text, streaming, ledger, withDocs, accept, linkOf, loaded, languages]);
+  }, [text, streaming, ledger, withDocs, accept, linkOf, loaded, languages, dataOnly]);
   // A code block in a language that is not loaded yet rendered plain: load it, then render again.
   const wanted = missing.join(' ');
   useEffect(() => {
