@@ -176,6 +176,24 @@ export const LIMITS = {
   maxRow: 10_000_000,
 } as const;
 
+// ---- keepalive (2026-12-02) ---------------------------------------------------------------------
+//
+// A socket can die with no close event: a relay deploy that leaves the connection hanging, a phone that slept,
+// a network change. The page and the daemon then wait forever on a socket that carries nothing (the viewer
+// froze on old content until a refresh). So each side sends `ping` on its socket; the room's runtime answers
+// `pong` at once, without waking the room (setWebSocketAutoResponse). A ping with no answer in `timeoutMs`
+// means the socket is dead: the side drops it and reconnects, and the reconnect brings a fresh snapshot.
+// A side counts on the answer only after the first pong on that socket: an older relay never answers.
+
+export const KEEPALIVE = {
+  ping: '{"t":"ping"}',
+  pong: '{"t":"pong"}',
+  /** A ping this often while the socket is open. */
+  everyMs: 20_000,
+  /** No pong this long after a ping: the socket is dead. */
+  timeoutMs: 10_000,
+} as const;
+
 // ---- PIN: 8 characters, letters and digits, no look-alikes; shown as XXXX-XXXX ----------------
 
 export const PIN_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';

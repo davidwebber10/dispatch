@@ -7,6 +7,7 @@ import {
   FILES_TAB, TAB_LIMITS, cleanCards, cleanFilesAnswer, cleanTabs, isTabId, type TabInfo, type ViewerFilesFrame,
   LIVE_LIMITS, cleanLive,
   cleanScroll, type ScrollFrame,
+  KEEPALIVE,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
@@ -87,6 +88,13 @@ export class ShareRoom extends DurableObject<Env> {
   private filesRoom: number[] = [];
   /** The owner's last scroll frame, in memory only (never stored), for a viewer who joins late. */
   private lastScroll: ScrollFrame | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Keepalive (protocol.ts KEEPALIVE): the runtime answers a ping at once, without waking the room. A page or a
+    // daemon whose ping gets no answer knows its socket died with no close (a deploy), and reconnects.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE.ping, KEEPALIVE.pong));
+  }
 
   // ---- storage ----------------------------------------------------------------------------------
 

@@ -101,6 +101,27 @@ describe('frames', () => {
     expect(s.ended).toBe('revoked');
   });
 
+  it('hello on a reconnect: the page is as after a refresh (no stale live text, cursors or drafts), my prompts stay', () => {
+    const hello = { t: 'hello' as const, vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty' as const, config, hostOnline: true };
+    let s = reduce(initialState, hello);
+    s = reduce(s, { t: 'live', seq: 4, blocks: [{ key: 'b1', kind: 'tool', at: 0, text: '{"command":"npm test"}', full: true, name: 'Bash', id: 't1' }] });
+    s = reduce(s, { t: 'presence', who: { id: 'owner', name: 'David', color: '#000' }, cursor: { col: 1, row: 1 }, sel: null });
+    s = reduce(s, { t: 'draft', who: { id: 'owner', name: 'David', color: '#000' }, text: 'typing' });
+    s = reduce(s, { t: 'scroll', item: '4', fy: 0.5, bottom: false });
+    s = act(s, { type: 'send', localId: 'l1', text: 'hi', now: 1 });
+    expect(s.live).toHaveLength(1);
+    s = act(s, { type: 'socket', open: false });
+    // The relay restarted; the frames that ended the step went while this page was away.
+    s = reduce(s, hello);
+    expect(s.live).toEqual([]);
+    expect(s.liveSeq).toBe(0);
+    expect(s.peers).toEqual({});
+    expect(s.drafts).toEqual({});
+    expect(s.ownerScroll).toBeNull();
+    expect(s.prompts).toHaveLength(1);
+    expect(s.ownerName).toBe('David');
+  });
+
   it('hello: learns the owner name before the owner moves', () => {
     const s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: true, ownerName: 'David' });
     expect(s.ownerName).toBe('David');
