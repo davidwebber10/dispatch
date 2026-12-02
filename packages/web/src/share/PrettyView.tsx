@@ -5,6 +5,9 @@ import { sanitize } from '../lib/sanitizeMarkdown';
 import { DataImagesOnly, dropNonDataImages } from '../lib/imagePolicy';
 import type { TimelineExtensions } from '../components/tabs/chat/timeline';
 import { ChatBody } from '../components/tabs/chat/ChatBody';
+import { AskQuestionCard } from '../components/tabs/chat/AskQuestionCard';
+import { SignedOutNotice } from './SignedOutNotice';
+import type { ThreadState } from './state';
 import { ImageViewerHost } from '../components/ChatImage';
 import { ViewerColors } from './viewerColors';
 import { ShareNameRows } from './ViewerBubble';
@@ -38,8 +41,12 @@ export interface PrettyViewProps {
   busy: boolean;
   /** The socket to the room is open (an empty transcript reads "Reconnecting…" until then). Default: open. */
   connected?: boolean;
-  /** Items that still stream (live text), already ConvItems: drawn after the finished ones. */
-  streaming?: ConvItem[];
+  /** Streaming items (liveItems.ts): drawn after the journal items, as the owner's chat draws a block in progress. */
+  live?: ConvItem[];
+  /** The room's last state frame: compaction, API retry, sign-in, a waiting question. Null: none came. */
+  thread?: ThreadState | null;
+  /** Who answers a question and signs in (the notices name them). */
+  ownerName?: string;
   /** Called with the scrolling element (the presence container). */
   onContainer?: (el: HTMLDivElement | null) => void;
   /** Drawn inside the scrolling element, after the items (the presence layer). */
@@ -53,14 +60,21 @@ export interface PrettyViewProps {
 }
 
 /** The read-only conversation. Each drawn unit is one `data-share-item` block (the presence anchor). */
-export function PrettyView({ items, busy, connected = true, streaming, onContainer, overlay, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)', scopeId = 'share' }: PrettyViewProps) {
+const NO_ANSWER = () => false;
+
+export function PrettyView({ items, busy, connected = true, live, thread = null, ownerName = 'The owner', onContainer, overlay, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)', scopeId = 'share' }: PrettyViewProps) {
   // A name row on every human message, as the owner's chat draws while it shares (ViewerBubble.tsx).
   const nameRows = useMemo(() => ({ youColor }), [youColor]);
-  const { source, colors } = useShareChatSource({ items, busy, connected, streaming }, senderOf);
+  const { source, colors, question, turnRunning, loginItem, hidden } = useShareChatSource({ items, busy, connected, streaming: live, thread }, senderOf);
   const colorOf = useCallback((name: string) => colors.get(name), [colors]);
   // The presence anchors (`data-share-item`, the journal seq) come from renderTimeline itself
-  // (shareItemAttr), the same anchors the owner's chat carries.
-  const ext = useMemo<TimelineExtensions>(() => ({ turnRunning: busy }), [busy]);
+  // (shareItemAttr), the same anchors the owner's chat carries. Signed out: the read-only notice takes the
+  // failed result's place, where the owner sees their SignedOutCard.
+  const ext = useMemo<TimelineExtensions>(() => ({ turnRunning, ...(loginItem ? { authCard: <SignedOutNotice ownerName={ownerName} /> } : {}) }), [turnRunning, loginItem, ownerName]);
+  // A question that waits: the owner's own card, read-only (the owner answers it).
+  const questionCard = question ? (question.length
+    ? <AskQuestionCard questions={question} onAnswer={NO_ANSWER} readOnly={`${ownerName} answers this question. The thread goes on after that.`} />
+    : <span data-testid="ask-read-only">A question waits for {ownerName}.</span>) : undefined;
 
   return (
     <ShareNameRows.Provider value={nameRows}>
@@ -68,7 +82,8 @@ export function PrettyView({ items, busy, connected = true, streaming, onContain
     <ViewerColors.Provider value={colorOf}>
     <ImageViewerHost>
     <div className="chat-scope share-pretty">
-      <ChatBody scopeId={scopeId} source={source} ext={ext} overlay={overlay} viewport={VIEWPORT} emptyText="No messages yet." onScrollerRef={onContainer} />
+      <ChatBody scopeId={scopeId} source={source} ext={ext} loginItem={loginItem} hidden={hidden} question={questionCard}
+        overlay={overlay} viewport={VIEWPORT} emptyText="No messages yet." onScrollerRef={onContainer} />
     </div>
     </ImageViewerHost>
     </ViewerColors.Provider>

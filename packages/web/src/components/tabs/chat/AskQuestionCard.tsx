@@ -30,8 +30,13 @@ function truncate(s: string, n: number): string {
  * the composer), or with no text asks the model for more context (onDeny 'discuss'). Dismiss
  * closes the question unanswered (onDeny 'dismiss'). Both are hidden when their handler is absent.
  */
-export function AskQuestionCard({ questions, onAnswer, onReply, onDeny }: {
+export function AskQuestionCard({ questions, onAnswer, onReply, onDeny, readOnly }: {
   questions: PermissionQuestion[];
+  /**
+   * The share viewer page (one renderer, 2026-12-02): the same card, read-only. The options show but do not
+   * take a tap, there is no Other, no Submit, no Discuss; this line says who answers.
+   */
+  readOnly?: string;
   /** Returning false means the host dropped the answer (another action is in flight), so the card unlocks. */
   onAnswer: (answers: Record<string, string>) => void | boolean;
   /** May return a promise: resolving false means the reply failed, and the card unlocks for another try. */
@@ -133,7 +138,7 @@ export function AskQuestionCard({ questions, onAnswer, onReply, onDeny }: {
           border: isSel ? '1px solid var(--color-accent)' : '1px solid var(--color-border)',
           background: isSel ? 'color-mix(in srgb, var(--color-accent) 16%, var(--color-elevated))' : 'var(--color-elevated)',
           color: 'var(--color-text-primary)', borderRadius: 'var(--radius-md)', padding: '9px 12px',
-          cursor: submitted ? 'default' : 'pointer', font: `400 ${fontVar(14)} var(--font-sans)`, opacity: submitted && !isSel ? 0.5 : 1, transition: 'background .12s, border-color .12s',
+          cursor: submitted || readOnly ? 'default' : 'pointer', font: `400 ${fontVar(14)} var(--font-sans)`, opacity: submitted && !isSel ? 0.5 : 1, transition: 'background .12s, border-color .12s',
         });
         const marker = (isSel: boolean) => (
           <span style={{ flexShrink: 0, width: 15, height: 15, borderRadius: multi ? 'var(--radius-xs)' : '50%', border: isSel ? '4px solid var(--color-accent)' : '1.5px solid var(--color-text-tertiary)', boxSizing: 'border-box' }} />
@@ -150,7 +155,7 @@ export function AskQuestionCard({ questions, onAnswer, onReply, onDeny }: {
                 const desc = optionDesc(o);
                 const isSel = chosen.includes(label);
                 return (
-                  <button key={oi} onClick={() => pick(qi, label, multi)} disabled={submitted} style={optionStyle(isSel)}>
+                  <button key={oi} onClick={() => pick(qi, label, multi)} disabled={submitted || !!readOnly} style={optionStyle(isSel)}>
                     <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       {marker(isSel)}
                       <span style={{ fontWeight: 500 }}>{label}</span>
@@ -159,12 +164,14 @@ export function AskQuestionCard({ questions, onAnswer, onReply, onDeny }: {
                   </button>
                 );
               })}
-              <button onClick={() => toggleOther(qi, multi)} disabled={submitted} style={optionStyle(otherOn)}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {marker(otherOn)}
-                  <span style={{ fontWeight: 500 }}>Other</span>
-                </span>
-              </button>
+              {!readOnly && (
+                <button onClick={() => toggleOther(qi, multi)} disabled={submitted} style={optionStyle(otherOn)}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {marker(otherOn)}
+                    <span style={{ fontWeight: 500 }}>Other</span>
+                  </span>
+                </button>
+              )}
               {otherOn && (
                 <input
                   aria-label={`Other answer for ${q.header ?? q.question}`}
@@ -197,6 +204,9 @@ export function AskQuestionCard({ questions, onAnswer, onReply, onDeny }: {
           </div>
         </div>
       )}
+      {readOnly ? (
+        <span data-testid="ask-read-only" style={{ fontSize: fontVar(12), color: 'var(--color-text-tertiary)' }}>{readOnly}</span>
+      ) : (
       <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
         <button
           onClick={submit}
@@ -218,6 +228,7 @@ export function AskQuestionCard({ questions, onAnswer, onReply, onDeny }: {
         )}
         <span style={{ fontSize: fontVar(12), color: 'var(--color-text-tertiary)' }}>or reply below to discuss</span>
       </div>
+      )}
     </div>
   );
 }
