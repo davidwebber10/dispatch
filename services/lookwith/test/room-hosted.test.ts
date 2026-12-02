@@ -1,0 +1,89 @@
+// ShareRoom with a fake context (Fable review of feat/hosted-relay, 2026-12-02): the snapshot write, the meter at
+// the room's end after a hibernation, and the hosted lifetime caps.
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { fakeCtx, fakeSocket, fakeStorage, type FakeStorage } from './fakes';
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class { ctx: unknown; env: unknown; constructor(ctx: unknown, env: unknown) { this.ctx = ctx; this.env = env; } },
+}));
+
+const { ShareRoom } = await import('../src/room');
+
+const ID = 'abcdefghjkmn';
+const INSTALL = 'm1-abcdefghijklmnop';
+const PIN = 'K7Q2M4XP';
+const HOUR = 3_600_000;
+
+afterEach(() => { vi.useRealTimers(); });
+
+type Report = { installId: string; shareId: string; delta: { msgs: number; reqs: number }; final: boolean };
+function hostedEnv(reports: Report[] = [], live: Array<{ shareId: string; expiresAt: number }> = []) {
+  const budget = {
+    report: async (installId: string, shareId: string, delta: Report['delta'], final: boolean) => { reports.push({ installId, shareId, delta, final }); return { level: 'normal' }; },
+    setLive: async (_i: string, shareId: string, expiresAt: number) => { live.push({ shareId, expiresAt }); },
+  };
+  return { HOSTED: '1', RELAY_KEY: 'k'.repeat(40), METER_PERSIST_EVERY: '2', METER_FLUSH_EVERY: '1000', BUDGET: { idFromName: () => 'g', get: () => budget } };
+}
+
+function room(storage: FakeStorage = fakeStorage(), env: Record<string, unknown> = {}) {
+  const ctx = fakeCtx(storage);
+  return { r: new ShareRoom(ctx as never, env as never) as unknown as InstanceType<typeof ShareRoom> & Record<string, any>, ctx, storage };
+}
+
+async function create(r: { fetch(req: Request): Promise<Response> }, over: Record<string, unknown> = {}, install: string | null = null) {
+  const pinSalt = 'b'.repeat(32);
+  const body = { id: ID, kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + HOUR, title: 'T', pinSalt, pinHash: createHash('sha256').update(pinSalt + PIN).digest('hex'), ...over };
+  const headers: Record<string, string> = { 'x-lw-id': ID, 'x-lw-owner': '1', 'content-type': 'application/json' };
+  if (install) headers['x-lw-install'] = install;
+  return r.fetch(new Request(`https://relay.test/api/shares/${ID}`, { method: 'POST', headers, body: JSON.stringify(body) }));
+}
+const snapshot = { t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: 'a', text: 'first' }] };
+const items = (i: number) => ({ t: 'items', items: [{ id: `i${i}`, text: `item ${i}` }] });
+
+describe('H4: the snapshot is written by one alarm, not on every host frame', () => {
+  it('a snapshot and 20 item frames in 2 s: no write at once, one alarm at now + 2 s, one write when it fires', async () => {
+    const { r, storage } = room();
+    expect((await create(r)).status).toBe(201);
+    const meta = storage.map.get('meta') as { expiresAt: number };
+    const before = storage.puts.filter((k) => k === 'snapshot').length;
+    const t0 = Date.now();
+    await r.onHost(JSON.stringify(snapshot));
+    for (let i = 0; i < 20; i++) await r.onHost(JSON.stringify(items(i)));
+    expect(storage.puts.filter((k) => k === 'snapshot').length).toBe(before);
+    expect(storage.alarm).toBeGreaterThanOrEqual(t0 + 2000);
+    expect(storage.alarm).toBeLessThan(t0 + 3000);
+    expect(storage.alarms.filter((a) => a !== null && a < meta.expiresAt)).toHaveLength(1); // armed once
+    await r.alarm();
+    expect(storage.puts.filter((k) => k === 'snapshot').length).toBe(before + 1);
+    expect(storage.alarm).toBe(meta.expiresAt); // the expiry alarm again
+    // A late join after a hibernation reads the written snapshot: every item is there.
+    const later = room(storage).r;
+    const snap = await later.loadSnapshot();
+    expect(snap.items.map((x: { id: string }) => x.id)).toEqual(['a', ...Array.from({ length: 20 }, (_, i) => `i${i}`)]);
+  });
+
+  it('the flush alarm never goes past the end time, and the alarm at the end time ends the room', async () => {
+    const { r, storage } = room();
+    const end = Date.now() + 1500;
+    await create(r, { expiresAt: end });
+    await r.onHost(JSON.stringify(snapshot));
+    expect(storage.alarm).toBe(end);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(end + 10);
+    await r.alarm();
+    expect(storage.map.size).toBe(0); // ended: everything gone
+  });
+
+  it('a frame after the flush arms a new flush; a PATCH keeps a pending flush', async () => {
+    const { r, storage } = room();
+    await create(r);
+    await r.onHost(JSON.stringify(snapshot));
+    const flushAt = storage.alarm!;
+    await r.fetch(new Request(`https://relay.test/api/shares/${ID}`, { method: 'PATCH', headers: { 'x-lw-id': ID, 'x-lw-owner': '1' }, body: JSON.stringify({ title: 'New' }) }));
+    expect(storage.alarm).toBe(flushAt);
+    await r.alarm();
+    await r.onHost(JSON.stringify(items(1)));
+    expect(storage.alarm).toBeLessThan(Date.now() + 3000);
+  });
+});

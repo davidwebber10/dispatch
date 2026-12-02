@@ -30,6 +30,9 @@ export interface Meta extends CreateShareBody {
   installId?: string;
 }
 
+/** The snapshot is written at most this often (one alarm; Fable review H4). */
+const SNAPSHOT_FLUSH_MS = 2000;
+
 /** At most this many IPs are kept in `lockedIps` (the oldest go first). */
 const LOCKED_IPS_MAX = 500;
 
@@ -75,6 +78,8 @@ export class ShareRoom extends DurableObject<Env> {
   private meta: Meta | null | undefined; // undefined = not loaded yet
   private snapshot: SnapshotFrame | null | undefined;
   private snapshotDirty = false;
+  /** When the armed snapshot flush runs (memory only: a wake arms a new one on the next frame). */
+  private flushAt: number | null = null;
   /** Hosted relay only: the budget meter and the host socket's limits (meter.ts). */
   private meter: RoomMeter | null | undefined;
   private hostLimiter: HostLimiter | null = null;
@@ -94,12 +99,21 @@ export class ShareRoom extends DurableObject<Env> {
     return this.snapshot;
   }
   /**
-   * Written at once (Fable review 1): the old 2 s timer kept the room from hibernating, and Cloudflare bills
-   * that wall-clock time. Puts in one event coalesce; a failed put stays dirty and the next frame writes again.
+   * The snapshot is written by the room's one alarm, at most every 2 s (Fable reviews 1 and H4): a timer kept the
+   * room from hibernating, and a write on every host frame was nearly all of the cost. The same alarm also ends
+   * the room at its end time (armAlarm picks the earlier of the two).
    */
   private scheduleFlush() {
     this.snapshotDirty = true;
-    void this.flush();
+    if (this.flushAt !== null) return;
+    this.flushAt = Date.now() + SNAPSHOT_FLUSH_MS;
+    void this.armAlarm();
+  }
+  /** One alarm for both: the snapshot flush (when armed) and the end time. */
+  private async armAlarm() {
+    const at = Math.min(this.flushAt ?? Infinity, this.meta?.expiresAt ?? Infinity);
+    if (at === Infinity) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(at);
   }
   private async flush() {
     if (!this.snapshotDirty || !this.snapshot || !this.meta) return;
@@ -164,6 +178,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.toViewers({ t: 'ended', reason });
     for (const ws of this.ctx.getWebSockets()) { try { ws.close(4001, reason); } catch { /* closed */ } }
     this.snapshotDirty = false;
+    this.flushAt = null;
     // Hosted: the counts go to the budget while the record (and its install) is still here.
     try { await this.meter?.close(); } catch { /* the budget is down */ }
     this.meter = undefined;
@@ -233,8 +248,7 @@ export class ShareRoom extends DurableObject<Env> {
     if (!isShareConfig(next)) return null;
     m.mode = next.mode; m.tools = next.tools; m.expiresAt = next.expiresAt; m.title = next.title;
     await this.saveMeta(m);
-    if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
-    else await this.ctx.storage.deleteAlarm();
+    await this.armAlarm();
     this.toViewers({ t: 'config', config: next });
     return next;
   }
@@ -588,8 +602,10 @@ export class ShareRoom extends DurableObject<Env> {
   async alarm() {
     const m = await this.loadMeta();
     if (!m) return;
-    if (m.expiresAt && m.expiresAt <= Date.now() + 1000) await this.end('expired');
-    else if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
+    if (m.expiresAt && m.expiresAt <= Date.now() + 1000) { await this.end('expired'); return; }
+    this.flushAt = null;
+    await this.flush();
+    await this.armAlarm();
   }
 }
 
