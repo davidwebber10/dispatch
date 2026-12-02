@@ -200,7 +200,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
             <CliView feed={feed} size={s.cliSize} theme={theme} onReady={(c, t) => { setContainer(c); setTerm(t); }} overlay={overlay} />
           </Suspense>
         ) : (
-          <PrettyView items={s.items} live={live} busy={s.busy} onContainer={setContainer} overlay={overlay} senderOf={senderOf} youColor={s.me?.color} />
+          <PrettyView items={s.items} live={live} busy={s.busy} onContainer={setContainer} overlay={overlay} senderOf={senderOf} youColor={s.me?.color} following={follow && pretty} />
         )}
       </div>
       <div className="share-bottom">

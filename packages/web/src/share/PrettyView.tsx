@@ -89,10 +89,15 @@ export interface PrettyViewProps {
   senderOf?: SenderOf;
   /** The reader's colour, for the "You" name row above their own messages. */
   youColor?: string;
+  /**
+   * The viewer follows the owner's scroll (useFollowScroll). The scroller's own stick-to-end is off then: at the
+   * end, every new piece of content (a running turn) took the view back to the end, over the follow scroll.
+   */
+  following?: boolean;
 }
 
 /** The read-only conversation. Each drawn unit is one `data-share-item` block (the presence anchor). */
-export function PrettyView({ items, live = NO_LIVE, busy, onContainer, overlay, footer, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)' }: PrettyViewProps) {
+export function PrettyView({ items, live = NO_LIVE, busy, onContainer, overlay, footer, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)', following = false }: PrettyViewProps) {
   // A name row on every human message, as the owner's chat draws while it shares (ViewerBubble.tsx).
   const nameRows = useMemo(() => ({ youColor }), [youColor]);
   const timeline = useMemo(() => timelineOf(items), [items]);
@@ -120,7 +125,7 @@ export function PrettyView({ items, live = NO_LIVE, busy, onContainer, overlay, 
     <ViewerColors.Provider value={colorOf}>
     <ImageViewerHost>
     <div ref={wrap} className="chat-scope share-pretty">
-      <MessageScroller.Provider autoScroll defaultScrollPosition="end" scrollEdgeThreshold={48}>
+      <MessageScroller.Provider autoScroll={!following} defaultScrollPosition="end" scrollEdgeThreshold={48}>
         <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
           <MessageScroller.Viewport className="share-scroll" aria-label="Shared thread" style={CHAT_VIEWPORT_STYLE}>
             {/* The owner's own column (timeline/column.ts, the boxes ChatView uses): same width, same line breaks. */}
