@@ -6,7 +6,6 @@ import { cleanAnchor, cleanWho } from './state';
 import { colorFor } from './protocol';
 import { safeMarkdownHtml, PrettyView } from './PrettyView';
 import { PersonBubble } from './PersonBubble';
-import { ShareBar } from './ShareBar';
 import { useDraftSender } from './drafts';
 import { shareIdFrom } from './Splash';
 import { shareIdFromPath, socketUrl } from './api';
@@ -203,37 +202,7 @@ describe('live drafts', () => {
   });
 });
 
-describe('ShareBar', () => {
-  const people = [
-    { id: 'owner', name: 'David Webber', color: '#0090ff' },
-    { id: 'v1', name: 'Ana', color: '#e5484d' },
-    { id: 'v2', name: 'Bo', color: '#46a758' },
-  ];
-
-  it('lists everyone with initials and colours, marks You, shows Live and the mode, and a fresh draft only', () => {
-    const now = Date.now();
-    const { container } = render(
-      <ShareBar people={people} selfId="v1" hostOnline mode="interact" drafts={[
-        { who: people[2], text: 'typing this', at: now },
-        { who: people[0], text: 'old', at: now - 6000 },
-      ]} />,
-    );
-    const avatars = [...container.querySelectorAll('.share-bar__avatar')].map((a) => a.textContent);
-    expect(avatars).toEqual(['DW', 'AN', 'BO']);
-    expect((container.querySelector('.share-bar__avatar') as HTMLElement).style.background).toBe('rgb(0, 144, 255)');
-    expect(container.querySelector('[data-person="v1"]')).toHaveTextContent('AnaYou');
-    expect(screen.getByText('Live')).toBeInTheDocument();
-    expect(screen.getByText('Interact')).toBeInTheDocument();
-    expect(screen.getByLabelText('Bo is typing: typing this')).toBeInTheDocument();
-    expect(container.querySelector('[data-person="owner"] .share-bar__draft')).toBeNull();
-  });
-
-  it('offline and view only', () => {
-    render(<ShareBar people={people} hostOnline={false} mode="view" drafts={[]} />);
-    expect(screen.getByText('Offline')).toBeInTheDocument();
-    expect(screen.getByText('View only')).toBeInTheDocument();
-  });
-});
+// The viewer share bar's tests are in ShareBar.test.tsx (people as circles, 2026-12-02).
 
 describe('untrusted frame content', () => {
   it('who: a bad colour falls back to the id colour, a name is plain and capped', () => {
