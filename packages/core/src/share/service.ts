@@ -231,6 +231,12 @@ function textOf(payload: unknown): string {
   return '';
 }
 
+/**
+ * The waits between tries of a DELETE that restore sends for a room that must end (an old protocol 1 room, an
+ * expired share, a thread that is gone). A relay that is down at the start still gets the DELETE when it is back.
+ */
+export const RELAY_DELETE_RETRY_MS = [5_000, 30_000, 120_000, 600_000, 1_800_000];
+
 /** The most prompts whose writer a live share remembers (the oldest goes first). */
 const PID_VID_MAX = 500;
 const VID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -883,20 +889,40 @@ export class ShareService {
       // A share from before end-to-end encryption (no key): its viewers' pages cannot open sealed frames, and its
       // room would keep a plain title. It ends; the owner makes a new link (the notice says so).
       if (!row.key) {
-        void this.relay('DELETE', row.id).catch(() => {});
+        this.deleteOnRelay(row.id);
         this.endLocal(row.id, 'e2e_upgrade');
         continue;
       }
       if (row.expiresAt !== null && row.expiresAt <= this.now()) {
-        void this.relay('DELETE', row.id).catch(() => {});
+        this.deleteOnRelay(row.id);
         this.endLocal(row.id);
         continue;
       }
       const thread = this.d.threads.get(row.terminalId);
-      if (!thread) { void this.relay('DELETE', row.id).catch(() => {}); this.endLocal(row.id); continue; }
+      if (!thread) { this.deleteOnRelay(row.id); this.endLocal(row.id); continue; }
       if (thread.status === 'working') this.busy.add(row.terminalId);
       try { this.goLive(row); } catch (err) { console.warn('[share] cannot restore share', row.id, err instanceof Error ? err.message : err); }
     }
+  }
+
+  /** The retry timers of deleteOnRelay (shutdown clears them). */
+  private deleteRetries = new Set<ReturnType<typeof setTimeout>>();
+  /**
+   * DELETE a room on the relay, with retries (deploy hygiene): a relay that is down or busy gets it again after each
+   * wait of RELAY_DELETE_RETRY_MS. A 404/410 (gone), a refused secret or an unset server ends the tries. Timers are
+   * unref'd: they never keep the daemon up.
+   */
+  private deleteOnRelay(id: string, attempt = 0): void {
+    if (this.stopped) return;
+    void this.relay('DELETE', id).catch((err: unknown) => {
+      const code = err instanceof ShareError ? err.code : '';
+      if (['share_gone', 'share_server_refused', 'share_server_not_configured'].includes(code)) return;
+      const wait = RELAY_DELETE_RETRY_MS[attempt];
+      if (wait === undefined || this.stopped) return;
+      const t = setTimeout(() => { this.deleteRetries.delete(t); this.deleteOnRelay(id, attempt + 1); }, wait);
+      (t as { unref?: () => void }).unref?.();
+      this.deleteRetries.add(t);
+    });
   }
 
   private goLive(row: ShareRow): void {
@@ -1886,6 +1912,8 @@ export class ShareService {
   /** The daemon stops: close the sockets, keep the shares (the next start restores them). */
   shutdown(): void {
     this.stopped = true;
+    for (const t of this.deleteRetries) clearTimeout(t);
+    this.deleteRetries.clear();
     for (const l of this.live.values()) {
       for (const t of [l.expiry, l.ptyTimer, l.itemsTimer, l.liveTimer]) if (t) clearTimeout(t);
       l.conn.close();

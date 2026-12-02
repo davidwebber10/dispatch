@@ -9,7 +9,7 @@ import { initSchema } from '../db/schema.js';
 import { MessageJournal } from '../journal/journal.js';
 import { ShareServerConfigStore } from './config.js';
 import { hashPin } from './ids.js';
-import { OWNER_WHO, ShareService, ownerNameHash, type HostLike, type ShareThread } from './service.js';
+import { OWNER_WHO, RELAY_DELETE_RETRY_MS, ShareService, ownerNameHash, type HostLike, type ShareThread } from './service.js';
 import type { HostConnectionOptions } from './host.js';
 import { getShare, insertShare } from './store.js';
 import { PageSeal } from '../../../web/src/share/e2e.js';
@@ -1960,7 +1960,7 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     const db = new Database(':memory:'); initSchema(db);
     const k1 = setup({ db });
     const info = await k1.svc.create('t1', { mode: 'view', minutes: 30 });
-    k1.svc.stop();
+    k1.svc.shutdown();
     const k2 = setup({ db, dir: k1.dir });
     k2.svc.updateSettings({ url: 'https://other.example', secret: SECRET });
     k2.svc.restore();
@@ -2028,6 +2028,37 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     expect(getShare(k.db, 'aaaaaaaaaaaa')?.endedAt).not.toBeNull();
     expect(k.calls.map((c) => c.init.method)).toEqual(['DELETE']);
     expect(k.svc.forTerminal('t1').notice).toMatchObject({ mode: 'view', code: 'e2e_upgrade' });
+  });
+
+  test('deploy hygiene: restore\'s DELETE of an old room retries with backoff until the relay answers; shutdown stops it', async () => {
+    vi.useFakeTimers();
+    try {
+      let fails = 2;
+      const k = setup({ threads: { t1: {} }, fetch: async (_u, init) => {
+        if (init.method === 'DELETE' && fails-- > 0) throw new Error('offline');
+        return new Response('{"ok":true}', { status: 200 });
+      } });
+      insertShare(k.db, { id: 'aaaaaaaaaaaa', terminalId: 't1', kind: 'cli', mode: 'view', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'AAAABBBB', expiresAt: Date.now() + 60_000, createdAt: Date.now() });
+      k.svc.restore();
+      const deletes = () => k.calls.filter((c) => c.init.method === 'DELETE').length;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deletes()).toBe(1);
+      await vi.advanceTimersByTimeAsync(RELAY_DELETE_RETRY_MS[0]);
+      expect(deletes()).toBe(2);
+      await vi.advanceTimersByTimeAsync(RELAY_DELETE_RETRY_MS[1]);
+      expect(deletes()).toBe(3); // answered: no more
+      await vi.advanceTimersByTimeAsync(RELAY_DELETE_RETRY_MS.reduce((a, b) => a + b, 0));
+      expect(deletes()).toBe(3);
+      // Never answers: shutdown stops the retries.
+      fails = 1000;
+      insertShare(k.db, { id: 'bbbbbbbbbbbb', terminalId: 't1', kind: 'cli', mode: 'interact', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'AAAABBBB', expiresAt: Date.now() + 60_000, createdAt: Date.now() });
+      k.svc.restore();
+      await vi.advanceTimersByTimeAsync(0);
+      const n = deletes();
+      k.svc.shutdown();
+      await vi.advanceTimersByTimeAsync(RELAY_DELETE_RETRY_MS.reduce((a, b) => a + b, 0) * 2);
+      expect(deletes()).toBe(n);
+    } finally { vi.useRealTimers(); }
   });
 
   test('an image that does not open for the prompt’s writer (another vid) is blocked, never decoded', async () => {
