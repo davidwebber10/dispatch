@@ -440,6 +440,43 @@ describe('RoomMeter', () => {
   });
 });
 
+describe('H2: HTTP requests count like messages', () => {
+  const zero = { msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 };
+  it('req() persists every N and reports every M on the same count as messages', async () => {
+    const storage = fakeStorage();
+    const reports: Array<typeof zero> = [];
+    const m = new M.RoomMeter(storage as never, async (d) => { reports.push(d); return 'normal'; }, { persistEvery: 5, flushEvery: 20, now: () => 1 });
+    await m.req(); // the wake check
+    reports.length = 0;
+    for (let i = 0; i < 5; i++) await m.req();
+    expect((storage.map.get('meter') as typeof zero).reqs).toBe(5);
+    for (let i = 0; i < 10; i++) await m.req();
+    for (let i = 0; i < 5; i++) await m.msg(1);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].reqs + reports[0].msgs).toBe(20);
+  });
+  it('requests count in the install quota', () => {
+    const q = B.quotasFrom({ INSTALL_MESSAGES_PER_DAY: '100' });
+    expect(B.installLevel({ ...zero, reqs: 100 }, q)).toBe('full');
+    expect(B.installLevel({ ...zero, reqs: 60, msgs: 40 }, q)).toBe('full');
+  });
+  it('a new install adds to the day sum only what the new-install pool has left', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    // 1 USD per million messages: the pool (0.10) is 100,000 messages; the day (0.50) is 500,000.
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0', NEW_POOL_USD: '0.1', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    for (let i = 0; i < 10; i++) {
+      const young = H.newInstallId(now - DAY) + i;
+      await b.report(young, `y${i}`, { ...zero, msgs: 100_000 }, false);
+    }
+    const st = await b.status() as { costUsd: number; newPoolCostUsd: number; level: string };
+    expect(st.newPoolCostUsd).toBeCloseTo(1, 5); // what the new installs used
+    expect(st.costUsd).toBeCloseTo(0.1, 5); // what reached the day sum
+    expect(st.level).toBe('normal');
+    const older = H.newInstallId(now - 30 * DAY);
+    expect((await b.admit(older, 'o', now + 3_600_000)).ok).toBe(true);
+  });
+});
+
 describe('HostLimiter', () => {
   it('counts frames and bytes before parse; over the rate is refused', () => {
     let t = 0;
@@ -552,6 +589,19 @@ describe('hosted Worker routes', () => {
     expect(r.status).toBe(403);
     expect(r.headers.get('x-lw-error')).toBe('banned');
     expect(roomFetch).not.toHaveBeenCalled();
+  });
+
+  it('H2: owner operations are rate limited per install, not only per IP', async () => {
+    const keys: string[] = [];
+    const API_LIMIT = { limit: async ({ key }: { key: string }) => { keys.push(key); return { success: !key.startsWith('install:') || keys.filter((k) => k === key).length <= 2 }; } };
+    const { env } = await hostedEnv({ API_LIMIT });
+    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
+    const id = await H.signedShareId(KEY);
+    const auth = { authorization: `Bearer ${token}` };
+    expect((await call(env, `/api/shares/${id}`, { method: 'PATCH', headers: auth, body: '{}', ip: '203.0.113.1' })).status).toBe(200);
+    expect((await call(env, `/api/shares/${id}`, { method: 'DELETE', headers: auth, ip: '203.0.113.2' })).status).toBe(200);
+    expect((await call(env, `/api/shares/${id}/host`, { headers: auth, ip: '203.0.113.3' })).status).toBe(429);
+    expect(keys.filter((k) => k === `install:${installId}`)).toHaveLength(3);
   });
 
   it('health reports the day state', async () => {

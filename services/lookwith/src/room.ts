@@ -200,7 +200,7 @@ export class ShareRoom extends DurableObject<Env> {
     const owner = req.headers.get('x-lw-owner') === '1'; // set only by the Worker after the secret check
     const ip = req.headers.get('x-lw-ip') ?? 'unknown'; // set only by the Worker
     const install = req.headers.get('x-lw-install'); // hosted: set only by the Worker after the token check
-    this.meterOf()?.req();
+    try { await this.meterOf()?.req(); } catch { /* the count is lost at most */ }
 
     if (op === '' && req.method === 'POST' && owner) return this.ctx.blockConcurrencyWhile(() => this.create(req, id, install));
     // One install can never change, end or host another install's room (a legacy room has no install: refused).

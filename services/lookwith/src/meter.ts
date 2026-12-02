@@ -58,8 +58,12 @@ export class RoomMeter {
     this.activeSince = end;
   }
 
-  /** An HTTP request to the room. */
-  req(): void { this.touch(); this.mem.reqs += 1; }
+  /** An HTTP request to the room: counted, persisted and reported like a message (Fable H2). */
+  async req(): Promise<Level> {
+    this.touch();
+    this.mem.reqs += 1;
+    return this.counted();
+  }
   /** A storage row written (the snapshot). */
   write(): void { this.mem.writes += 1; }
 
@@ -68,10 +72,15 @@ export class RoomMeter {
     this.touch();
     this.mem.msgs += 1;
     this.mem.bytes += bytes;
+    return this.counted();
+  }
+
+  /** Messages and requests: one count for the wake check, the persist and the report. */
+  private async counted(): Promise<Level> {
     if (!this.checked) {
       this.checked = true;
       await this.wakeCheck();
-    } else if (this.mem.msgs >= this.persistEvery) {
+    } else if (events(this.mem) >= this.persistEvery) {
       await this.persist(false);
     }
     return this.level;
@@ -79,7 +88,7 @@ export class RoomMeter {
 
   /** A socket closed: write the counts in memory to storage (a flush only when enough have gathered). */
   async save(): Promise<void> {
-    if (this.mem.msgs || this.mem.reqs || this.mem.writes) await this.persist(false);
+    if (events(this.mem) || this.mem.writes) await this.persist(false);
   }
 
   /** The room ends: everything goes to the Budget. */
@@ -109,7 +118,7 @@ export class RoomMeter {
   private async persist(final: boolean): Promise<void> {
     const m = this.takeMem();
     const total = addUsage((await this.storage.get<Usage>('meter')) ?? { ...ZERO }, m);
-    if (final || total.msgs >= this.flushEvery) {
+    if (final || events(total) >= this.flushEvery) {
       try {
         this.level = await this.report(total, final);
         await this.storage.delete('meter');
@@ -119,6 +128,8 @@ export class RoomMeter {
     await this.storage.put('meter', total);
   }
 }
+
+const events = (u: Usage): number => u.msgs + u.reqs;
 
 export interface HostLimits { framesPerSecond: number; bytesPerSecond: number; frameMaxBytes: number }
 

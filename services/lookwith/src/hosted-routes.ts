@@ -105,6 +105,8 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
       const installId = await installFromRequest(req, key);
       if (!installId) return json({ error: 'unauthorized' }, 401);
       if (op === '' && req.method === 'POST') return json({ error: 'not_found' }, 404); // creates go to POST /api/shares
+      // Per install, not only per IP (Fable H2): one token from many addresses is still one install.
+      if (await limited(env.API_LIMIT, `install:${installId}`)) return json({ error: 'rate_limited' }, 429);
       if (op === 'host') {
         // A final refusal here stops the daemon's retries (relay_budget, install_quota, banned in x-lw-error).
         let check: Awaited<ReturnType<ReturnType<typeof budgetStub>['hostCheck']>> | null = null;

@@ -94,7 +94,7 @@ export function quotasFrom(env: Partial<Env>): Quotas {
 /** An install at its quota gets no new share (and its rooms run degraded); at 150 % its rooms end. */
 export function installLevel(u: Usage, q: Quotas): Level {
   const ratio = Math.max(
-    q.messages > 0 ? u.msgs / q.messages : 0,
+    q.messages > 0 ? (u.msgs + u.reqs) / q.messages : 0, // a request counts like a message (Fable H2)
     q.roomSeconds > 0 ? u.activeMs / 1000 / q.roomSeconds : 0,
     q.hostBytes > 0 ? u.bytes / q.hostBytes : 0,
   );
@@ -105,7 +105,11 @@ export function installLevel(u: Usage, q: Quotas): Level {
 
 export const dayOf = (t: number): string => new Date(t).toISOString().slice(0, 10);
 
-interface DayRec { day: string; usage: Usage; pool: Usage; regs: number; regsByIp: Record<string, number>; pow: string[] }
+/**
+ * `usage` / `pool`: what all installs / the new installs used. `cost` / `poolCost`: the dollar sums the levels
+ * read. A new install adds to `cost` only what the pool had left (Fable H2): new installs cannot fill the day.
+ */
+interface DayRec { day: string; usage: Usage; pool: Usage; cost: number; poolCost: number; regs: number; regsByIp: Record<string, number>; pow: string[] }
 interface InstRec { day: string; usage: Usage }
 
 export type Refusal = { ok: false; status: number; error: string };
@@ -130,12 +134,15 @@ export class Budget extends DurableObject<Env> {
 
   private async day(): Promise<DayRec> {
     const today = dayOf(this.now());
-    if (!this.dayRec) this.dayRec = (await this.ctx.storage.get<DayRec>('day')) ?? null;
+    if (!this.dayRec) {
+      this.dayRec = (await this.ctx.storage.get<DayRec>('day')) ?? null;
+      if (this.dayRec) { this.dayRec.cost ??= 0; this.dayRec.poolCost ??= 0; } // a record of an older build
+    }
     if (!this.dayRec || this.dayRec.day !== today) {
       // A new UTC day: a new budget. Yesterday's per-install counts go (unused budget does not carry over).
       const old = await this.ctx.storage.list({ prefix: 'inst:' });
       if (old.size) await this.ctx.storage.delete([...old.keys()]);
-      this.dayRec = { day: today, usage: { ...ZERO }, pool: { ...ZERO }, regs: 0, regsByIp: {}, pow: [] };
+      this.dayRec = { day: today, usage: { ...ZERO }, pool: { ...ZERO }, cost: 0, poolCost: 0, regs: 0, regsByIp: {}, pow: [] };
       await this.ctx.storage.put('day', this.dayRec);
     }
     return this.dayRec;
@@ -152,8 +159,8 @@ export class Budget extends DurableObject<Env> {
     return age === null || age < HOSTED_CAPS.youngDays;
   }
 
-  private globalLevel(d: DayRec): Level { return levelFor(costOf(d.usage, this.prices), this.prices.dailyUsd); }
-  private poolLevel(d: DayRec): Level { return levelFor(costOf(d.pool, this.prices), this.prices.newPoolUsd); }
+  private globalLevel(d: DayRec): Level { return levelFor(d.cost, this.prices.dailyUsd); }
+  private poolLevel(d: DayRec): Level { return levelFor(d.poolCost, this.prices.newPoolUsd); }
   private relayLevel(d: DayRec, id: string): Level { return this.young(id) ? maxLevel(this.globalLevel(d), this.poolLevel(d)) : this.globalLevel(d); }
 
   private async live(id: string): Promise<Record<string, number>> {
@@ -255,8 +262,13 @@ export class Budget extends DurableObject<Env> {
   async report(installId: string, shareId: string, delta: Usage, final: boolean): Promise<{ level: Level }> {
     const u = cleanUsage(delta);
     const d = await this.day();
+    const c = costOf(u, this.prices);
     d.usage = addUsage(d.usage, u);
-    if (this.young(installId)) d.pool = addUsage(d.pool, u);
+    if (this.young(installId)) {
+      d.cost += Math.min(c, Math.max(0, this.prices.newPoolUsd - d.poolCost));
+      d.pool = addUsage(d.pool, u);
+      d.poolCost += c;
+    } else d.cost += c;
     const inst = await this.inst(installId);
     inst.usage = addUsage(inst.usage, u);
     await this.ctx.storage.put({ day: d, [`inst:${installId}`]: inst });
@@ -294,8 +306,8 @@ export class Budget extends DurableObject<Env> {
     let rooms = 0;
     for (const r of lives.values()) rooms += Object.keys(r).length;
     return {
-      day: d.day, level: this.globalLevel(d), costUsd: Number(costOf(d.usage, p).toFixed(4)), budgetUsd: p.dailyUsd,
-      newPoolCostUsd: Number(costOf(d.pool, p).toFixed(4)), newPoolUsd: p.newPoolUsd, usage: d.usage,
+      day: d.day, level: this.globalLevel(d), costUsd: Number(d.cost.toFixed(4)), budgetUsd: p.dailyUsd,
+      newPoolCostUsd: Number(d.poolCost.toFixed(4)), newPoolUsd: p.newPoolUsd, usage: d.usage,
       registrations: d.regs, liveInstalls: lives.size, liveRooms: rooms,
     };
   }

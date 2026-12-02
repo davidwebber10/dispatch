@@ -89,7 +89,7 @@ describe('H4: the snapshot is written by one alarm, not on every host frame', ()
 });
 
 describe('H1: the room reports its counts at the end, also after a hibernation', () => {
-  it('41 host frames, a hibernation, then the end-time alarm: every count reaches the Budget', async () => {
+  it('42 host frames, a hibernation, then the end-time alarm: every persisted count reaches the Budget', async () => {
     const reports: Report[] = [];
     const env = hostedEnv(reports);
     const storage = fakeStorage();
@@ -98,14 +98,15 @@ describe('H1: the room reports its counts at the end, also after a hibernation',
     expect((await create(r, { expiresAt: end }, INSTALL)).status).toBe(201);
     const host = fakeSocket({ role: 'host' });
     ctx.sockets.push({ tag: 'host', ws: host });
-    for (let i = 0; i < 41; i++) await r.webSocketMessage(host as never, JSON.stringify({ t: 'busy', busy: i % 2 === 0 }));
+    // The create's request was the wake check; 42 frames persist in pairs (METER_PERSIST_EVERY 2).
+    for (let i = 0; i < 42; i++) await r.webSocketMessage(host as never, JSON.stringify({ t: 'busy', busy: i % 2 === 0 }));
     // Hibernation: a new object on the same storage (the meter in memory is gone).
     const later = room(storage, env).r;
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(end + 10);
     await later.alarm();
     expect(reports.at(-1)!.final).toBe(true);
-    expect(reports.reduce((n, x) => n + x.delta.msgs, 0)).toBeGreaterThanOrEqual(41);
+    expect(reports.reduce((n, x) => n + x.delta.msgs, 0)).toBeGreaterThanOrEqual(42);
     expect(storage.map.size).toBe(0);
   });
 });
@@ -147,5 +148,16 @@ describe('H3: a hosted room keeps its lifetime cap through PATCH and the host co
     await create(r);
     await r.fetch(new Request(`https://relay.test/api/shares/${ID}`, { method: 'PATCH', headers: { 'x-lw-id': ID, 'x-lw-owner': '1' }, body: JSON.stringify({ expiresAt: null }) }));
     expect((storage.map.get('meta') as { expiresAt: number | null }).expiresAt).toBeNull();
+  });
+});
+
+describe('H2: HTTP requests to a hosted room reach the Budget', () => {
+  it('300 info requests: the requests are reported', async () => {
+    const reports: Report[] = [];
+    const { r } = room(fakeStorage(), { ...hostedEnv(reports), METER_FLUSH_EVERY: '50' });
+    await create(r, {}, INSTALL);
+    for (let i = 0; i < 300; i++) await r.fetch(new Request(`https://relay.test/api/shares/${ID}/info`, { headers: { 'x-lw-id': ID, 'x-lw-ip': 'ip' } }));
+    // No socket, no end: the counts reach the Budget on the request count alone.
+    expect(reports.reduce((n, x) => n + x.delta.reqs, 0)).toBeGreaterThanOrEqual(250);
   });
 });

@@ -167,6 +167,15 @@ describe('lookwith hosted relay (live)', () => {
     for (const id of ids) expect(((await (await fetch(`${BASE}/api/shares/${id}/info`, { headers: { 'cf-connecting-ip': freshIp() } })).json()) as { exists: boolean }).exists).toBe(false);
   }, 20_000);
 
+  it('Fable probe B: HTTP requests to a live room reach the Budget', async () => {
+    const t = await register();
+    const id = await createId(t);
+    const status = async () => ((await (await fetch(`${BASE}/api/operator/status`, { headers: { authorization: `Bearer ${OPERATOR}` } })).json()) as { usage: { reqs: number } }).usage.reqs;
+    const before = await status();
+    for (let i = 0; i < 100; i++) await fetch(`${BASE}/api/shares/${id}/info`, { headers: { 'cf-connecting-ip': freshIp() } });
+    expect((await status()) - before).toBeGreaterThanOrEqual(95);
+  }, 20_000);
+
   it('the meter climbs with host messages: the room ends with budget, health says full, creates get relay_budget, a sweep ends the rest', async () => {
     const a = await register();
     const b = await register();
