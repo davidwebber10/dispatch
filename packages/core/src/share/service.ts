@@ -26,7 +26,7 @@ import { capItems, shareItem, transcriptItems, viewerShown, type ShareItem } fro
 import { SHARED_VIEWER_APPROVED_NOTE, SHARED_VIEWER_REMINDER, viewerMessage, viewerMessageBlocks, viewerTagOf, type ViewerBlock, type ViewerImage } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
 import { normalizeClaude } from '../status/events.js';
-import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
+import { ViewerFrames, viewerItems, type ScrubContext } from './viewer-scrub.js';
 import { FILES_TAB, OLDER_LIMITS, TAB_LIMITS, isTabIds, type Card, type TabInfo } from './protocol.js';
 import { fetchDeniedStatic } from './gate-rules.js';
 import type { AvailableTab, ShareTabSource } from './tabs.js';
@@ -107,7 +107,11 @@ export interface ShareThread {
 }
 
 /** The host socket, as the service uses it (HostConnection; a test passes a fake). */
-export interface HostLike { start(): void; send(frame: HostFrame): boolean; close(): void; readonly online: boolean; reconnect?(): void }
+export interface HostLike {
+  start(): void; send(frame: HostFrame): boolean; close(): void; readonly online: boolean; reconnect?(): void;
+  /** The bytes the socket has not put on the wire yet (ws.bufferedAmount): older pages wait while it is high. */
+  readonly bufferedAmount?: number;
+}
 
 interface JournalLike {
   page(terminalId: string, opts?: { afterSeq?: number; beforeSeq?: number; limit?: number }): { items: { seq: number; kind: string; at: string; payload: unknown; truncated: boolean }[]; lastSeq: number; hasMore?: boolean };
@@ -249,6 +253,9 @@ interface Live {
   /** Older-page requests: recent times per viewer and for the whole share (rate limits). */
   olderTimes: Map<string, number[]>;
   olderRoom: number[];
+  /** Older-page bytes sent in the last minute (Fable review M2): per viewer, and for the whole share. */
+  olderBytes: Map<string, { at: number; n: number }[]>;
+  olderRoomBytes: { at: number; n: number }[];
 }
 
 /** The least time between two live frames of a share (LIVE_LIMITS.perSecond). */
@@ -261,8 +268,19 @@ const RID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 /** Older-page requests a viewer may make per second, and the whole share per minute. */
 const OLDER_PER_SECOND = 2;
 const OLDER_PER_MINUTE = 120;
-/** The items of one older page in UTF-8 bytes: under the relay's cap, with room for the mask and the frame. */
-const OLDER_PAGE_MAX_BYTES = OLDER_LIMITS.answerMaxBytes - 128 * 1024;
+/**
+ * The items of one older page in UTF-8 bytes, measured as they leave (after the viewer scrub and the mask, Fable
+ * review L2): under the relay's cap, with a little room (the secrets may change between the page and the send).
+ */
+const OLDER_PAGE_MAX_BYTES = OLDER_LIMITS.answerMaxBytes - 8 * 1024;
+/**
+ * Older-page bytes a minute (Fable review M2): one viewer, and the whole share. A request is refused (retryable)
+ * when a full page would pass either, so one guest can never take the owner's uplink from the live frames.
+ */
+const OLDER_VIEWER_BYTES_PER_MINUTE = 2 * 1024 * 1024;
+const OLDER_SHARE_BYTES_PER_MINUTE = 8 * 1024 * 1024;
+/** The owner socket's backlog past which no older page is built (the live frames and the keepalive go first). */
+const OLDER_BUFFERED_MAX = 512 * 1024;
 /** Journal pages one older request may read (a long run of rows a viewer never sees ends the page early). */
 const OLDER_READS_MAX = 5;
 
@@ -750,12 +768,13 @@ export class ShareService {
       reconnect: () => raw.reconnect?.(),
       send: (f) => out.send(f),
       get online() { return raw.online; },
+      get bufferedAmount() { return raw.bufferedAmount ?? 0; },
     };
     const l: Live = {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
       liveStream: new LiveStream(), liveTimer: null, liveAt: 0, liveSkip: row.history ? new Set() : this.openBlockKeys(row),
       draftTimes: [], presenceTimes: [], scrollTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
-      lastState: null, olderTimes: new Map(), olderRoom: [],
+      lastState: null, olderTimes: new Map(), olderRoom: [], olderBytes: new Map(), olderRoomBytes: [],
     };
     this.live.set(row.id, l);
     this.secretsCache = null; // the new PIN is masked from the first frame
@@ -847,12 +866,21 @@ export class ShareService {
    * `hasMore`: a row after the floor exists before `next`. Capped in bytes: the page stops before an item that would
    * pass the cap (an item over the cap alone is left out).
    */
-  olderPage(row: ShareRow, before: number, limit: number): { items: ShareItem[]; hasMore: boolean; next: number } {
+  olderPage(row: ShareRow, before: number, limit: number): { items: ShareItem[]; hasMore: boolean; next: number; bytes: number } {
     const j = this.d.journal;
     const floor = this.olderFloor(row);
     const tid = row.terminalId;
     let next = Math.max(floor, before);
-    if (!j || next <= floor + 1) return { items: [], hasMore: false, next: Math.min(next, before) };
+    if (!j || next <= floor + 1) return { items: [], hasMore: false, next: Math.min(next, before), bytes: 2 };
+    // Each item is measured as it will leave (Fable review L2): the viewer scrub, then the mask (an 8-character
+    // secret becomes 12 bytes), so the page the relay checks is never over its cap.
+    const secrets = this.secrets(row.maskSecrets);
+    const scrub = this.scrubContext();
+    const wire = (it: ShareItem): unknown | null => {
+      const shown = viewerItems([it]);
+      if (!shown.length) return null;
+      return (maskFrame({ t: 'items', items: shown } as HostFrame, secrets, scrub) as unknown as { items: unknown[] }).items[0];
+    };
     const max = Math.min(OLDER_LIMITS.pageMax, Math.max(1, Math.floor(limit)));
     const out: ShareItem[] = [];
     let bytes = 2;
@@ -866,7 +894,9 @@ export class ShareService {
         const r = rows[k];
         if (!viewerShown(r)) { next = r.seq; continue; }
         const it = this.shareItemOf(tid, r);
-        const size = Buffer.byteLength(JSON.stringify(it)) + 1;
+        const out1 = wire(it);
+        if (out1 === null) { next = r.seq; continue; } // a notice the frame path drops anyway
+        const size = Buffer.byteLength(JSON.stringify(out1)) + 1;
         if (size + 2 > OLDER_PAGE_MAX_BYTES) { next = r.seq; continue; } // alone over the cap: left out
         if (bytes + size > OLDER_PAGE_MAX_BYTES) { full = true; more = true; break; }
         bytes += size;
@@ -877,7 +907,7 @@ export class ShareService {
     }
     out.reverse();
     if (next <= floor + 1) more = false;
-    return { items: out, hasMore: more, next };
+    return { items: out, hasMore: more, next, bytes };
   }
 
   private sendSnapshot(shareId: string): void {
@@ -1396,7 +1426,7 @@ export class ShareService {
       || typeof f.before !== 'number' || !Number.isSafeInteger(f.before) || f.before < 1) return;
     const rid = f.rid; const vid = f.vid; const before = f.before;
     const limit = typeof f.limit === 'number' && Number.isSafeInteger(f.limit) && f.limit >= 1 ? f.limit : OLDER_LIMITS.pageMax;
-    const answer = (body: { ok: false; error: string } | { ok: true; items: ShareItem[]; hasMore: boolean; next: number }) => {
+    const answer = (body: { ok: false; error: string; retry?: true } | { ok: true; items: ShareItem[]; hasMore: boolean; next: number }) => {
       if (this.live.get(l.row.id) === l) l.conn.send({ t: 'older-res', vid, rid, ...body });
     };
     if (l.row.kind !== 'pretty' || !this.d.journal) return answer({ ok: false, error: 'This share has no older messages.' });
@@ -1404,12 +1434,24 @@ export class ShareService {
     const mine = l.olderTimes.get(vid) ?? [];
     l.olderTimes.set(vid, mine);
     while (l.olderRoom.length && now - l.olderRoom[0] >= 60_000) l.olderRoom.shift();
-    if (l.olderRoom.length >= OLDER_PER_MINUTE || !underRate(mine, now, OLDER_PER_SECOND)) return answer({ ok: false, error: 'Too many requests. Wait a moment.' });
+    if (l.olderRoom.length >= OLDER_PER_MINUTE || !underRate(mine, now, OLDER_PER_SECOND)) return answer({ ok: false, error: 'Too many requests. Wait a moment.', retry: true });
+    // The owner's uplink first (Fable review M2): a backlog on the socket, or a viewer or the share over its bytes a
+    // minute, refuses the page before it is built. The viewer may ask again later.
+    if ((l.conn.bufferedAmount ?? 0) > OLDER_BUFFERED_MAX) return answer({ ok: false, error: 'The owner’s connection is busy. Wait a moment.', retry: true });
+    const minute = (list: { at: number; n: number }[]) => { while (list.length && now - list[0].at >= 60_000) list.shift(); return list.reduce((n, x) => n + x.n, 0); };
+    const myBytes = l.olderBytes.get(vid) ?? [];
+    if (minute(myBytes) + OLDER_PAGE_MAX_BYTES > OLDER_VIEWER_BYTES_PER_MINUTE || minute(l.olderRoomBytes) + OLDER_PAGE_MAX_BYTES > OLDER_SHARE_BYTES_PER_MINUTE) {
+      return answer({ ok: false, error: 'Too many earlier messages at once. Wait a moment.', retry: true });
+    }
     l.olderRoom.push(now);
     if (l.olderTimes.size > 100) for (const k of l.olderTimes.keys()) if (k !== vid) l.olderTimes.delete(k);
-    let page: { items: ShareItem[]; hasMore: boolean; next: number };
+    let page: { items: ShareItem[]; hasMore: boolean; next: number; bytes: number };
     try { page = this.olderPage(l.row, before, limit); } catch { return answer({ ok: false, error: 'The owner’s computer could not answer.' }); }
-    answer({ ok: true, ...page });
+    myBytes.push({ at: now, n: page.bytes });
+    l.olderBytes.set(vid, myBytes);
+    l.olderRoomBytes.push({ at: now, n: page.bytes });
+    if (l.olderBytes.size > 100) for (const k of l.olderBytes.keys()) if (k !== vid) l.olderBytes.delete(k);
+    answer({ ok: true, items: page.items, hasMore: page.hasMore, next: page.next });
   }
 
   private sendState(shareId: string, pid: string, state: PromptState, reason?: string, text?: string): void {

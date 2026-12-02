@@ -14,7 +14,7 @@ import { ShareServerConfigStore } from './config.js';
 import { ShareService, type HostLike, type ShareThread } from './service.js';
 import type { HostConnectionOptions } from './host.js';
 import { TurnStore } from './turns.js';
-import { OLDER_LIMITS } from './protocol.js';
+import { OLDER_LIMITS, cleanOlderAnswer } from './protocol.js';
 
 const SECRET = 'S'.repeat(43);
 const KNOWN = 'sk-live-OLDERSECRET123';
@@ -22,6 +22,8 @@ const KNOWN = 'sk-live-OLDERSECRET123';
 class FakeHost implements HostLike {
   sent: any[] = [];
   online = false;
+  /** The socket's bytes not yet on the wire (HostConnection: ws.bufferedAmount). */
+  bufferedAmount = 0;
   closed = false;
   constructor(readonly o: HostConnectionOptions) {}
   start() {}
@@ -35,7 +37,7 @@ class FakeHost implements HostLike {
 let dirs: string[] = [];
 afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); dirs = []; });
 
-function setup(structured = true, now?: () => number) {
+function setup(structured = true, now?: () => number, secrets: string[] = [KNOWN]) {
   const db = new Database(':memory:');
   initSchema(db);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'share-older-'));
@@ -50,7 +52,7 @@ function setup(structured = true, now?: () => number) {
     pty: Object.assign(new EventEmitter(), { getBuffer: () => '', getSize: () => ({ cols: 80, rows: 24 }) }),
     threads: { get: (id) => threads[id] ?? null, send: () => {}, interrupt: () => {} },
     turns: new TurnStore(db, path.join(dir, 'share-gate')), ownerName: () => 'David',
-    knownSecrets: () => [KNOWN], alwaysSecrets: () => [],
+    knownSecrets: () => secrets, alwaysSecrets: () => [],
     gate: { ownHosts: ['mac'], ownPorts: [3456], lookup: async () => ['93.184.215.14'] },
     broadcast: () => {},
     fetch: (async () => new Response('{"ok":true}', { status: 200 })) as never,
@@ -219,5 +221,125 @@ describe('ShareService: older pages', () => {
     c.hosts[0].room({ t: 'older', rid: 'c1', vid: 'v1', before: 9, limit: 10 });
     await new Promise((r) => setTimeout(r, 0));
     expect(c.hosts[0].of('older-res')).toEqual([{ t: 'older-res', vid: 'v1', rid: 'c1', ok: false, error: expect.any(String) }]);
+  });
+});
+
+describe('ShareService: older pages cannot flood the owner (Fable review M2, L2)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const bytesOf = (f: any) => Buffer.byteLength(JSON.stringify(f.items));
+  /** A thread with `big` items of ~120 KB below the snapshot window (a page holds two of them). */
+  async function bigThread(now: () => number, big = 4) {
+    const k = setup(true, now);
+    for (let i = 1; i <= big; i++) k.say(`${i}:` + 'z'.repeat(120 * 1024));
+    for (let i = 0; i < 400; i++) k.say(`pad${i}`);
+    await k.svc.create('t1', { mode: 'view', minutes: 30, history: true });
+    const h = k.hosts[0];
+    h.open();
+    return { k, h, before: big + 1 };
+  }
+
+  test('a page is at most 256 KiB', () => {
+    expect(OLDER_LIMITS.answerMaxBytes).toBe(256 * 1024);
+  });
+
+  test('one viewer gets at most 2 MiB a minute, then a retryable refusal; another viewer still gets pages; a minute later, again', async () => {
+    let t = 1_000_000;
+    const { h, before } = await bigThread(() => t);
+    for (let i = 0; i < 14; i++) { t += 600; h.room({ t: 'older', rid: `a${i}`, vid: 'v1', before, limit: 100 }); await tick(); }
+    const mine = h.of('older-res').filter((f) => f.vid === 'v1');
+    const ok = mine.filter((f) => f.ok);
+    expect(ok.length).toBeGreaterThan(3);
+    expect(ok.reduce((n, f) => n + bytesOf(f), 0)).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(mine.at(-1)).toMatchObject({ ok: false, retry: true });
+    t += 600;
+    h.room({ t: 'older', rid: 'b1', vid: 'v2', before, limit: 100 });
+    await tick();
+    expect(h.of('older-res').at(-1)).toMatchObject({ rid: 'b1', ok: true });
+    t += 61_000;
+    h.room({ t: 'older', rid: 'a-later', vid: 'v1', before, limit: 100 });
+    await tick();
+    expect(h.of('older-res').at(-1)).toMatchObject({ rid: 'a-later', ok: true });
+  });
+
+  test('the whole share gets at most 8 MiB a minute, whatever the number of viewers', async () => {
+    let t = 1_000_000;
+    const { h, before } = await bigThread(() => t);
+    for (let i = 0; i < 60; i++) { t += 100; h.room({ t: 'older', rid: `r${i}`, vid: `v${i % 6}`, before, limit: 100 }); await tick(); }
+    const res = h.of('older-res');
+    expect(res.filter((f) => f.ok).reduce((n, f) => n + bytesOf(f), 0)).toBeLessThanOrEqual(8 * 1024 * 1024);
+    t += 100;
+    h.room({ t: 'older', rid: 'fresh', vid: 'v-new', before, limit: 100 });
+    await tick();
+    expect(h.of('older-res').at(-1)).toMatchObject({ rid: 'fresh', ok: false, retry: true });
+  });
+
+  test('the owner socket has a backlog: a retryable refusal, and no page is built', async () => {
+    let t = 1_000_000;
+    const { h, before } = await bigThread(() => t);
+    h.bufferedAmount = 600 * 1024;
+    h.room({ t: 'older', rid: 'busy', vid: 'v1', before, limit: 100 });
+    await tick();
+    expect(h.of('older-res').at(-1)).toEqual({ t: 'older-res', vid: 'v1', rid: 'busy', ok: false, error: expect.any(String), retry: true });
+    h.bufferedAmount = 0;
+    t += 1000;
+    h.room({ t: 'older', rid: 'free', vid: 'v1', before, limit: 100 });
+    await tick();
+    expect(h.of('older-res').at(-1)).toMatchObject({ rid: 'free', ok: true });
+  });
+
+  test('the page is measured after the mask: a short secret that grows when masked never pushes it past the relay cap (L2)', async () => {
+    const SHORT = 'k9Zp2Lm8';
+    const k = setup(true, undefined, [SHORT]);
+    for (let i = 1; i <= 3; i++) k.say(`${SHORT} `.repeat(10_500)); // 94.5 kB as written, 136.5 kB masked: two fit the cap only unmasked
+    for (let i = 0; i < 400; i++) k.say(`pad${i}`);
+    await k.svc.create('t1', { mode: 'view', minutes: 30, history: true });
+    const h = k.hosts[0];
+    h.open();
+    h.room({ t: 'older', rid: 'm1', vid: 'v1', before: 4, limit: 100 });
+    await tick();
+    const a = h.of('older-res')[0];
+    expect(a.ok).toBe(true);
+    expect(JSON.stringify(a)).not.toContain(SHORT);
+    expect(bytesOf(a)).toBeLessThanOrEqual(OLDER_LIMITS.answerMaxBytes);
+    expect(cleanOlderAnswer(JSON.parse(JSON.stringify(a)))).not.toBeNull();
+  });
+
+  test('the request id is echoed as sent: no answer tells whether it is a known secret (L1)', async () => {
+    const k = setup(true, undefined, ['ridsecret12345']);
+    for (let i = 1; i <= 450; i++) k.say(`m${i}`);
+    await k.svc.create('t1', { mode: 'view', minutes: 30, history: true });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'older', rid: 'ridsecret12345', vid: 'v1', before: 51, limit: 10 });
+    await tick();
+    expect(k.hosts[0].of('older-res')[0]).toMatchObject({ rid: 'ridsecret12345', ok: true });
+  });
+});
+
+describe('ShareService: older pages and the live history switch (Fable review M3)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  test('history on, a page; history off; the same request gets 0 items, and no frame after the switch carries an item at or below the start', async () => {
+    let t = 1_000_000;
+    const k = setup(true, () => t);
+    for (let i = 1; i <= 450; i++) k.say(`m${i}`);
+    const info = await k.svc.create('t1', { mode: 'view', minutes: 30, history: true });
+    for (let i = 451; i <= 460; i++) k.say(`n${i}`);
+    const h = k.hosts[0];
+    h.open();
+    await new Promise((r) => setTimeout(r, 20));
+    h.room({ t: 'older', rid: 'on', vid: 'v1', before: 61, limit: 100 });
+    await tick();
+    expect(h.of('older-res')[0]).toMatchObject({ ok: true });
+    expect(h.of('older-res')[0].items.length).toBe(60);
+    const mark = h.sent.length;
+    await k.svc.patch('t1', 'view', { history: false });
+    t += 1000;
+    h.room({ t: 'older', rid: 'off', vid: 'v1', before: 61, limit: 100 });
+    await tick();
+    expect(h.of('older-res').at(-1)).toMatchObject({ rid: 'off', ok: true, items: [], hasMore: false });
+    const after = h.sent.slice(mark);
+    const items = after.flatMap((f) => (Array.isArray(f.items) ? f.items : []));
+    expect(items.length).toBeGreaterThan(0); // the new snapshot
+    for (const it of items) expect(it.seq).toBeGreaterThan(450);
+    void info;
   });
 });

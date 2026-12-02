@@ -703,8 +703,12 @@ export function cleanFilesAnswer(v: unknown): FilesAnswer | null {
 export const OLDER_LIMITS = {
   /** Items in one page at most (the host cuts a larger `limit`; the room refuses one). */
   pageMax: 100,
-  /** One page's items as JSON, in UTF-8 bytes. A larger page is cut by the host and refused by the room. */
-  answerMaxBytes: 1024 * 1024,
+  /**
+   * One page's items as JSON, in UTF-8 bytes, as they leave the host (after the viewer scrub and the mask). A larger
+   * page is cut by the host and refused by the room. Small (Fable review M2): one guest's pages share the owner's
+   * uplink with the live frames and the keepalive.
+   */
+  answerMaxBytes: 256 * 1024,
   /** Older-page requests per viewer per second at the room (the host has its own limits too). */
   perSecond: 2,
   /** Older-page requests per minute for the whole room. */
@@ -721,7 +725,8 @@ export type OlderRequestFrame = ViewerOlderFrame & { vid: string };
  */
 export type OlderAnswer = { rid: string } & (
   | { ok: true; items: unknown[]; hasMore: boolean; next: number }
-  | { ok: false; error: string }
+  /** `retry`: the host is busy or the asker is over a limit (Fable review M2): the same request may go again later. */
+  | { ok: false; error: string; retry?: true }
 );
 /** Owner → room: the answer, for that vid only. */
 export type OlderAnswerHostFrame = { t: 'older-res'; vid: string } & OlderAnswer;
@@ -738,7 +743,7 @@ function parseOlderRequest(v: Record<string, unknown>): ViewerOlderFrame | null 
 /** An older page with only its known fields (no vid), or null: too many items, too many bytes, an item with no id. */
 export function cleanOlderAnswer(v: unknown): OlderAnswer | null {
   if (!isObj(v) || !isPid(v.rid)) return null;
-  if (v.ok === false) return isStr(v.error, 500) ? { rid: v.rid, ok: false, error: v.error } : null;
+  if (v.ok === false) return isStr(v.error, 500) ? { rid: v.rid, ok: false, error: v.error, ...(v.retry === true ? { retry: true as const } : {}) } : null;
   if (v.ok !== true || !Array.isArray(v.items) || v.items.length > OLDER_LIMITS.pageMax) return null;
   if (typeof v.hasMore !== 'boolean' || !isSeq(v.next, 0)) return null;
   if (!v.items.every((it) => isObj(it) && isItemId(it.id))) return null;

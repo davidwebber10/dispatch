@@ -41,10 +41,10 @@ const b64 = (data: string, secrets: readonly string[], scrub?: ScrubContext): st
 
 /**
  * The fields a frame echoes back to the guest who sent them (Fable review L1): a Files answer's request id and
- * path, and the room's own viewer id. Masking them would tell the guest whether a string is a known secret (or
+ * path, an older page's request id, and the room's own viewer id. Masking them would tell the guest whether a string is a known secret (or
  * the home path): the answer would come back changed. They are the guest's own words, so they go as they are.
  */
-const ECHOED: Record<string, readonly string[]> = { 'files-res': ['rid', 'path', 'vid'] };
+const ECHOED: Record<string, readonly string[]> = { 'files-res': ['rid', 'path', 'vid'], 'older-res': ['rid', 'vid'] };
 
 /** The frame with every known secret masked (and scrubbed, with `scrub`). Returns the same frame when there is nothing to mask. */
 export function maskFrame(frame: HostFrame, secrets: readonly string[], scrub?: ScrubContext): HostFrame {

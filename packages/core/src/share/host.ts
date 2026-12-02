@@ -52,6 +52,8 @@ export class HostConnection {
   constructor(private readonly o: HostConnectionOptions) {}
 
   get online(): boolean { return this.isOnline; }
+  /** The bytes the socket has not put on the wire yet (0 with no socket). */
+  get bufferedAmount(): number { return this.ws?.bufferedAmount ?? 0; }
 
   start(): void {
     if (this.closed || this.ws) return;
