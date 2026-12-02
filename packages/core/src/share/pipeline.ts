@@ -7,8 +7,22 @@ import type { PromptState, ShareMode } from './protocol.js';
 import type { Verdict } from './screen.js';
 import { ViewerTurns } from './tool-gate.js';
 
+/**
+ * How a viewer prompt gets in (owner request 2026-12-01):
+ *   ask    — the owner approves every prompt (no screen);
+ *   filter — Haiku screens; a clean prompt goes in, a flagged one waits for the owner (the default);
+ *   allow  — every prompt goes in (no screen, no approval). The tool gate still applies.
+ */
+export type ApprovalMode = 'ask' | 'filter' | 'allow';
+export const APPROVAL_MODES: readonly ApprovalMode[] = ['ask', 'filter', 'allow'];
+export const DEFAULT_APPROVAL: ApprovalMode = 'filter';
+
+/** Which path let a prompt in, for the daemon log (never with the prompt text). */
+export interface DeliveryPath { approval: ApprovalMode; verdict: 'ok' | 'flag' | 'none'; by: 'screen' | 'owner' | 'allow' }
+
 export interface PipelineShare {
   id: string;
+  approval: ApprovalMode;
   terminalId: string;
   mode: ShareMode;
   tools: string[];
@@ -17,7 +31,7 @@ export interface PipelineShare {
 }
 
 export interface ViewerPrompt { pid: string; vid: string; name: string; text: string }
-export interface PendingPrompt extends ViewerPrompt { reason: string; at: number }
+export interface PendingPrompt extends ViewerPrompt { reason: string; at: number; verdict?: 'flag' | 'none' }
 
 export interface PipelineDeps {
   screen(text: string): Promise<Verdict>;
@@ -32,10 +46,12 @@ export interface PipelineDeps {
   notifyFlagged(share: PipelineShare, prompt: PendingPrompt): void;
   /** The share's state changed (pending list): the `share:changed` event. */
   changed(terminalId: string): void;
+  /** One line per delivered or failed prompt: the path, never the text. Default: console.log. */
+  log?(line: string): void;
   now?(): number;
 }
 
-interface Queued { shareId: string; terminalId: string; pid: string; name: string; text: string }
+interface Queued { shareId: string; terminalId: string; pid: string; name: string; text: string; path: DeliveryPath }
 
 export class PromptPipeline {
   readonly turns = new ViewerTurns();
@@ -59,15 +75,24 @@ export class PromptPipeline {
       return;
     }
     this.deps.sendState(shareId, prompt.pid, 'checking');
+    if (share.approval === 'allow') {
+      // No screen and no approval: the owner chose it. The tool gate still holds the turn.
+      this.enqueue(share, prompt, { approval: 'allow', verdict: 'none', by: 'allow' });
+      return;
+    }
     let verdict: Verdict;
-    try { verdict = await this.deps.screen(prompt.text); } catch { verdict = { verdict: 'flag', reason: 'The check failed.' }; }
+    if (share.approval === 'ask') {
+      verdict = { verdict: 'flag', reason: 'The owner approves every message.' };
+    } else {
+      try { verdict = await this.deps.screen(prompt.text); } catch { verdict = { verdict: 'flag', reason: 'The check failed.' }; }
+    }
     const still = this.deps.share(shareId);
     if (!still) return; // the share ended during the screen
     if (verdict.verdict === 'ok') {
-      this.enqueue(still, prompt);
+      this.enqueue(still, prompt, { approval: share.approval, verdict: 'ok', by: 'screen' });
       return;
     }
-    const pending: PendingPrompt = { ...prompt, reason: verdict.reason, at: this.now() };
+    const pending: PendingPrompt = { ...prompt, reason: verdict.reason, at: this.now(), verdict: share.approval === 'ask' ? 'none' : 'flag' };
     this.waiting.set(shareId, [...(this.waiting.get(shareId) ?? []), pending]);
     this.deps.sendState(shareId, prompt.pid, 'waiting', verdict.reason);
     try { this.deps.notifyFlagged(still, pending); } catch { /* a failed push never blocks the prompt */ }
@@ -90,7 +115,7 @@ export class PromptPipeline {
     const p = this.take(shareId, pid);
     if (!p) return false;
     this.deps.changed(share.terminalId);
-    this.enqueue(share, p);
+    this.enqueue(share, p, { approval: share.approval, verdict: p.verdict ?? 'flag', by: 'owner' });
     return true;
   }
 
@@ -104,8 +129,8 @@ export class PromptPipeline {
     return true;
   }
 
-  private enqueue(share: PipelineShare, p: ViewerPrompt): void {
-    this.queue.push({ shareId: share.id, terminalId: share.terminalId, pid: p.pid, name: p.name, text: p.text });
+  private enqueue(share: PipelineShare, p: ViewerPrompt, path: DeliveryPath): void {
+    this.queue.push({ shareId: share.id, terminalId: share.terminalId, pid: p.pid, name: p.name, text: p.text, path });
     this.pump(share.terminalId);
   }
 
@@ -121,6 +146,11 @@ export class PromptPipeline {
     for (let i = this.queue.length - 1; i >= 0; i--) if (this.queue[i].shareId === shareId) this.queue.splice(i, 1);
   }
 
+  private log(q: Queued, outcome: 'delivered' | 'failed'): void {
+    const line = `[share] viewer prompt ${outcome}: share=${q.shareId} thread=${q.terminalId} pid=${q.pid} approval=${q.path.approval} verdict=${q.path.verdict} by=${q.path.by}`;
+    try { (this.deps.log ?? console.log)(line); } catch { /* a log line never blocks */ }
+  }
+
   private pump(terminalId: string): void {
     while (!this.turns.has(terminalId) && !this.deps.isBusy(terminalId)) {
       const i = this.queue.findIndex((q) => q.terminalId === terminalId);
@@ -132,9 +162,11 @@ export class PromptPipeline {
       try {
         this.deps.deliver(terminalId, q.name, q.text);
         this.deps.sendState(q.shareId, q.pid, 'sent');
+        this.log(q, 'delivered');
       } catch (err) {
         this.turns.clear(terminalId);
         this.deps.sendState(q.shareId, q.pid, 'blocked', err instanceof Error ? err.message : String(err));
+        this.log(q, 'failed');
       }
     }
   }

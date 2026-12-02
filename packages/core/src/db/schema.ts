@@ -712,6 +712,11 @@ function initializeSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS thread_shares_live ON thread_shares(terminal_id, ended_at);
   `));
+  // The approval policy of a share's viewer prompts (owner request 2026-12-01): ask | filter | allow.
+  migrate(db, 'thread-shares-approval', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'approval')) db.exec("ALTER TABLE thread_shares ADD COLUMN approval TEXT NOT NULL DEFAULT 'filter'");
+  });
   // A shared viewer's message (spec 2026-12-01 "Viewer source on messages"): the viewer's name rides
   // with the durable `viewer` source, so the history shows who wrote it. NULL for every other source.
   migrate(db, 'message-source-name', () => {

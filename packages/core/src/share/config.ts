@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { LIMITS, type ShareMode } from './protocol.js';
 import { DEFAULT_SHARE_TOOLS } from './tool-gate.js';
+import { APPROVAL_MODES, DEFAULT_APPROVAL, type ApprovalMode } from './pipeline.js';
 
-export interface ShareDefaults { mode: ShareMode; minutes: number | null; tools: string[] }
+export interface ShareDefaults { mode: ShareMode; minutes: number | null; tools: string[]; approval: ApprovalMode }
 export interface ShareServerSettings { configured: boolean; url: string | null; defaults: ShareDefaults }
 export interface ShareServerFile { url: string | null; secret: string | null; defaults?: Partial<ShareDefaults> }
 export interface ShareServerUpdate { url?: string | null; secret?: string | null; defaults?: Partial<ShareDefaults> }
@@ -38,6 +39,10 @@ export function validMinutes(v: unknown): v is number | null {
   return v === null || (typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= MAX_SHARE_MINUTES);
 }
 
+export function validApproval(v: unknown): v is ApprovalMode {
+  return typeof v === 'string' && (APPROVAL_MODES as readonly string[]).includes(v);
+}
+
 export function validTools(v: unknown): v is string[] {
   return Array.isArray(v) && v.length <= LIMITS.toolsMax && v.every((t) => typeof t === 'string' && t.length > 0 && t.length <= 200);
 }
@@ -47,6 +52,7 @@ function cleanDefaults(d: Partial<ShareDefaults> | undefined): ShareDefaults {
     mode: d?.mode === 'interact' ? 'interact' : 'view',
     minutes: d && validMinutes(d.minutes) ? d.minutes : DEFAULT_SHARE_MINUTES,
     tools: d && validTools(d.tools) ? [...d.tools] : [...DEFAULT_SHARE_TOOLS],
+    approval: d && validApproval(d.approval) ? d.approval : DEFAULT_APPROVAL,
   };
 }
 
@@ -85,6 +91,7 @@ export class ShareServerConfigStore {
       if (d.mode !== undefined && d.mode !== 'view' && d.mode !== 'interact') throw new ShareInputError('defaults.mode must be "view" or "interact".');
       if (d.minutes !== undefined && !validMinutes(d.minutes)) throw new ShareInputError('defaults.minutes must be a positive whole number or null.');
       if (d.tools !== undefined && !validTools(d.tools)) throw new ShareInputError('defaults.tools must be a list of tool names.');
+      if (d.approval !== undefined && !validApproval(d.approval)) throw new ShareInputError('defaults.approval must be "ask", "filter" or "allow".');
       next.defaults = { ...cur.defaults, ...d } as ShareDefaults;
     }
     this.write(next);

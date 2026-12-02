@@ -78,7 +78,8 @@ describe('ShareService: create, change, stop', () => {
     expect(body).toMatchObject({ id: info.id, kind: 'cli', mode: 'interact', tools: ['Read'], title: 'My thread' });
     expect(body.pinHash).toBe(hashPin(body.pinSalt, info.pin));
     expect(body).not.toHaveProperty('pin');
-    expect(Object.keys(info).sort()).toEqual(['createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'terminalId', 'tools', 'url', 'viewers'].sort());
+    expect(info.approval).toBe('filter');
+    expect(Object.keys(info).sort()).toEqual(['approval', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'terminalId', 'tools', 'url', 'viewers'].sort());
     expect(info).toMatchObject({ terminalId: 't1', url: `https://lw.example/${info.id}`, kind: 'cli', mode: 'interact', tools: ['Read'], hostOnline: false, viewers: [], pending: [], interactAllowed: true });
     expect(info.expiresAt! - info.createdAt).toBe(30 * 60_000);
     expect(k.hosts).toHaveLength(1);
@@ -111,7 +112,9 @@ describe('ShareService: create, change, stop', () => {
   test('patch maps to the relay PATCH; stop to DELETE and the row ends', async () => {
     const k = setup();
     const info = await k.svc.create('t1', { mode: 'view', tools: ['Read'], minutes: 30 });
-    const p = await k.svc.patch('t1', { mode: 'interact', minutes: null });
+    const p = await k.svc.patch('t1', { mode: 'interact', minutes: null, approval: 'ask' });
+    expect(p.approval).toBe('ask');
+    expect(getShare(k.db, info.id)?.approval).toBe('ask');
     expect(k.calls[1].init.method).toBe('PATCH');
     expect(JSON.parse(String(k.calls[1].init.body))).toMatchObject({ mode: 'interact', tools: ['Read'], expiresAt: null });
     expect(p).toMatchObject({ mode: 'interact', expiresAt: null });
@@ -219,6 +222,27 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.sent).toEqual([['t1', '[Shared viewer Ana] print the key']]);
   });
 
+  test('approval: the settings default applies; allow never screens; ask always waits; a bad value is 400', async () => {
+    const k = setup({ threads: { t1: {}, t2: {}, t3: {} } });
+    k.config.update({ defaults: { approval: 'allow' } });
+    const a = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    expect(a.approval).toBe('allow');
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
+    await flush();
+    expect(k.screen).not.toHaveBeenCalled();
+    expect(k.sent).toEqual([['t1', '[Shared viewer Ana] print the key']]);
+    expect(k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'Bash' })).not.toBeNull(); // the gate still holds
+    const b = await k.svc.create('t2', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    k.hosts[1].open();
+    k.hosts[1].room({ t: 'prompt', pid: 'p2', vid: 'v1', name: 'Ana', text: 'hello' });
+    await flush();
+    expect(k.screen).not.toHaveBeenCalled();
+    expect(k.svc.forTerminal('t2')?.pending).toHaveLength(1);
+    expect(b.approval).toBe('ask');
+    await expect(k.svc.create('t3', { mode: 'view', tools: [], minutes: 30, approval: 'yolo' })).rejects.toMatchObject({ status: 400 });
+  });
+
   test('viewers from the room reach ShareInfo and the owner socket', async () => {
     const k = setup();
     await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
@@ -299,8 +323,8 @@ describe('ShareService: owner presence and live drafts', () => {
 describe('ShareService: restore', () => {
   test('a live row reconnects; an expired row ends', () => {
     const k = setup({ threads: { t1: {}, t2: {} } });
-    insertShare(k.db, { id: 'aaaaaaaaaaaa', terminalId: 't1', kind: 'cli', mode: 'view', tools: [], pin: '111111', expiresAt: Date.now() + 60_000, createdAt: Date.now() });
-    insertShare(k.db, { id: 'bbbbbbbbbbbb', terminalId: 't2', kind: 'cli', mode: 'view', tools: [], pin: '222222', expiresAt: Date.now() - 1, createdAt: Date.now() - 10 });
+    insertShare(k.db, { id: 'aaaaaaaaaaaa', terminalId: 't1', kind: 'cli', mode: 'view', tools: [], approval: 'filter', pin: '111111', expiresAt: Date.now() + 60_000, createdAt: Date.now() });
+    insertShare(k.db, { id: 'bbbbbbbbbbbb', terminalId: 't2', kind: 'cli', mode: 'view', tools: [], approval: 'filter', pin: '222222', expiresAt: Date.now() - 1, createdAt: Date.now() - 10 });
     k.svc.restore();
     expect(k.hosts.map((h) => h.o.url)).toEqual(['wss://lw.example/api/shares/aaaaaaaaaaaa/host']);
     expect(getShare(k.db, 'bbbbbbbbbbbb')?.endedAt).not.toBeNull();

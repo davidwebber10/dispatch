@@ -13,14 +13,14 @@ const SECRET = 'S'.repeat(43);
 describe('ShareServerConfigStore', () => {
   test('nothing saved: not configured, the default defaults', () => {
     const s = new ShareServerConfigStore(tmp());
-    expect(s.settings()).toEqual({ configured: false, url: null, defaults: { mode: 'view', minutes: 120, tools: DEFAULT_SHARE_TOOLS } });
+    expect(s.settings()).toEqual({ configured: false, url: null, defaults: { mode: 'view', minutes: 120, tools: DEFAULT_SHARE_TOOLS, approval: 'filter' } });
   });
 
   test('a PUT saves url + secret in share-server.json with mode 0600; settings never show the secret', () => {
     const dir = tmp();
     const s = new ShareServerConfigStore(dir);
     const out = s.update({ url: 'https://lookwith.me/', secret: SECRET });
-    expect(out).toEqual({ configured: true, url: 'https://lookwith.me', defaults: { mode: 'view', minutes: 120, tools: DEFAULT_SHARE_TOOLS } });
+    expect(out).toEqual({ configured: true, url: 'https://lookwith.me', defaults: { mode: 'view', minutes: 120, tools: DEFAULT_SHARE_TOOLS, approval: 'filter' } });
     expect(JSON.stringify(out)).not.toContain(SECRET);
     const file = path.join(dir, 'share-server.json');
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
@@ -33,7 +33,10 @@ describe('ShareServerConfigStore', () => {
     s.update({ url: 'https://a.example', secret: SECRET });
     s.update({ defaults: { mode: 'interact', minutes: null, tools: ['Read'] } });
     expect(s.read().secret).toBe(SECRET);
-    expect(s.settings().defaults).toEqual({ mode: 'interact', minutes: null, tools: ['Read'] });
+    expect(s.settings().defaults).toEqual({ mode: 'interact', minutes: null, tools: ['Read'], approval: 'filter' });
+    s.update({ defaults: { approval: 'ask' } });
+    expect(s.settings().defaults.approval).toBe('ask');
+    expect(() => s.update({ defaults: { approval: 'yolo' } as never })).toThrow();
   });
 
   test('bad input throws a 400 error', () => {

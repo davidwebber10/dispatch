@@ -13,10 +13,10 @@ import {
   LIMITS, isAnchor, isRange,
   type CreateShareBody, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
 } from './protocol.js';
-import { ShareInputError, ShareServerConfigStore, testShareServer, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
+import { ShareInputError, ShareServerConfigStore, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
 import { HostConnection, hostSocketUrl, type HostConnectionOptions } from './host.js';
 import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
-import { PromptPipeline, type PendingPrompt, type PipelineShare } from './pipeline.js';
+import { PromptPipeline, type ApprovalMode, type PendingPrompt, type PipelineShare } from './pipeline.js';
 import { screenPrompt, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, updateShare, type ShareRow } from './store.js';
 import { gateDecision, toolAllowed, denyReason, type DenyOutput } from './tool-gate.js';
@@ -26,6 +26,8 @@ import { viewerMessage } from './viewer-prefix.js';
 export interface ShareInfo {
   id: string; terminalId: string; url: string; pin: string;
   kind: ShareKind; mode: ShareMode; tools: string[];
+  /** How viewer prompts get in: ask (owner approves each) | filter (Haiku, then the owner for a flag) | allow. */
+  approval: ApprovalMode;
   expiresAt: number | null; createdAt: number;
   hostOnline: boolean;
   viewers: { vid: string; name: string }[];
@@ -174,7 +176,7 @@ export class ShareService {
     const url = this.d.config.read().url ?? '';
     return {
       id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}` : '', pin: row.pin,
-      kind: row.kind, mode: row.mode, tools: [...row.tools], expiresAt: row.expiresAt, createdAt: row.createdAt,
+      kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
       pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, reason, at }) => ({ pid, vid, name, text, reason, at })),
@@ -216,9 +218,13 @@ export class ShareService {
     if (!res.ok) throw new ShareError(502, 'share_server_error', `The share server answered ${res.status}.`);
   }
 
-  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null } {
+  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode } {
     const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
-    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null } = {};
+    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode } = {};
+    if (b.approval !== undefined) {
+      if (!validApproval(b.approval)) throw new ShareError(400, 'bad_approval', 'approval must be "ask", "filter" or "allow".');
+      out.approval = b.approval;
+    }
     if (b.mode !== undefined || !partial) {
       if (b.mode !== 'view' && b.mode !== 'interact') throw new ShareError(400, 'bad_mode', 'mode must be "view" or "interact".');
       out.mode = b.mode;
@@ -249,7 +255,7 @@ export class ShareService {
     const now = this.now();
     const row: Omit<ShareRow, 'endedAt'> = {
       id: newShareId(), terminalId, kind: thread.structured ? 'pretty' : 'cli',
-      mode: interact ? p.mode! : 'view', tools: p.tools!, pin: newPin(),
+      mode: interact ? p.mode! : 'view', tools: p.tools!, approval: p.approval ?? this.d.config.read().defaults.approval, pin: newPin(),
       expiresAt: p.minutes == null ? null : now + p.minutes * 60_000, createdAt: now,
     };
     const pinSalt = newPinSalt();
@@ -276,8 +282,10 @@ export class ShareService {
     const mode: ShareMode = this.interactAllowed(terminalId) ? (p.mode ?? row.mode) : 'view';
     const tools = p.tools ?? row.tools;
     const expiresAt = p.minutes === undefined ? row.expiresAt : p.minutes === null ? null : this.now() + p.minutes * 60_000;
+    const approval = p.approval ?? row.approval;
+    // The relay keeps mode, tools and the end time; the approval policy is this computer's alone.
     await this.relay('PATCH', row.id, { mode, tools, expiresAt, title: this.title(terminalId) });
-    updateShare(this.d.db, row.id, { mode, tools, expiresAt });
+    updateShare(this.d.db, row.id, { mode, tools, approval, expiresAt });
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
@@ -492,7 +500,7 @@ export class ShareService {
   private pipelineShare(shareId: string): PipelineShare | null {
     const l = this.live.get(shareId);
     if (!l) return null;
-    return { id: l.row.id, terminalId: l.row.terminalId, mode: l.row.mode, tools: l.row.tools, interactAllowed: this.interactAllowed(l.row.terminalId) };
+    return { id: l.row.id, approval: l.row.approval, terminalId: l.row.terminalId, mode: l.row.mode, tools: l.row.tools, interactAllowed: this.interactAllowed(l.row.terminalId) };
   }
 
   private notifyFlagged(share: PipelineShare, p: PendingPrompt): void {

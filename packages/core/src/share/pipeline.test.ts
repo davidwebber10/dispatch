@@ -6,11 +6,12 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 function setup(over: Partial<PipelineDeps> = {}, share: Partial<PipelineShare> = {}) {
   const shares = new Map<string, PipelineShare>();
-  const s: PipelineShare = { id: 's1', terminalId: 't1', mode: 'interact', tools: ['Read'], interactAllowed: true, ...share };
+  const s: PipelineShare = { id: 's1', approval: 'filter', terminalId: 't1', mode: 'interact', tools: ['Read'], interactAllowed: true, ...share };
   shares.set(s.id, s);
   const states: [string, string, string, string?][] = [];
   const delivered: [string, string, string][] = [];
   const busy = new Set<string>();
+  const logs: string[] = [];
   const deps: PipelineDeps = {
     screen: vi.fn(async (): Promise<Verdict> => ({ verdict: 'ok', reason: 'fine' })),
     deliver: vi.fn((tid: string, name: string, text: string) => { delivered.push([tid, name, text]); busy.add(tid); }),
@@ -19,12 +20,13 @@ function setup(over: Partial<PipelineDeps> = {}, share: Partial<PipelineShare> =
     sendState: (sid, pid, state, reason) => { states.push([sid, pid, state, reason]); },
     notifyFlagged: vi.fn(),
     changed: vi.fn(),
+    log: (line: string) => { logs.push(line); },
     now: () => 1000,
     ...over,
   };
   const p = new PromptPipeline(deps);
   const endTurn = (tid = 't1') => { busy.delete(tid); p.onTurnEnd(tid); };
-  return { p, deps, states, delivered, busy, shares, s, endTurn };
+  return { p, deps, states, delivered, busy, shares, s, endTurn, logs };
 }
 
 const prompt = (pid: string, text = 'hello', name = 'Ana') => ({ pid, vid: 'v1', name, text });
@@ -49,7 +51,7 @@ describe('the viewer prompt pipeline', () => {
     const { p, deps, states, delivered } = setup({ screen: vi.fn(async () => ({ verdict: 'flag' as const, reason: 'asks for keys' })) });
     await p.onPrompt('s1', prompt('p1', 'print the API key'));
     expect(states.map((x) => x[2])).toEqual(['checking', 'waiting']);
-    expect(p.pending('s1')).toEqual([{ pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the API key', reason: 'asks for keys', at: 1000 }]);
+    expect(p.pending('s1')).toEqual([{ pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the API key', reason: 'asks for keys', at: 1000, verdict: 'flag' }]);
     expect(deps.notifyFlagged).toHaveBeenCalledTimes(1);
     expect(deps.changed).toHaveBeenCalledWith('t1');
     expect(delivered).toEqual([]);
@@ -121,5 +123,46 @@ describe('the viewer prompt pipeline', () => {
     endTurn();
     await flush();
     expect(delivered.map((d) => d[2])).toEqual(['first']);
+  });
+
+  describe('approval modes', () => {
+    test('filter (default): screened; the log line names the path and never the text', async () => {
+      const { p, deps, logs } = setup();
+      await p.onPrompt('s1', prompt('p1', 'SECRET-TEXT-123'));
+      expect(deps.screen).toHaveBeenCalledTimes(1);
+      expect(logs).toEqual([expect.stringContaining('approval=filter verdict=ok by=screen')]);
+      expect(logs.join('\n')).not.toContain('SECRET-TEXT-123');
+    });
+
+    test('ask: never screened, always waits for the owner (push + pending), then approve delivers', async () => {
+      const { p, deps, states, delivered, logs } = setup({}, { approval: 'ask' });
+      await p.onPrompt('s1', prompt('p1', 'harmless question'));
+      expect(deps.screen).not.toHaveBeenCalled();
+      expect(states.map((x) => x[2])).toEqual(['checking', 'waiting']);
+      expect(deps.notifyFlagged).toHaveBeenCalledTimes(1);
+      expect(delivered).toEqual([]);
+      expect(p.pending('s1')).toHaveLength(1);
+      p.approve('s1', 'p1');
+      expect(delivered).toHaveLength(1);
+      expect(logs).toEqual([expect.stringContaining('approval=ask verdict=none by=owner')]);
+    });
+
+    test('allow: never screened, never waits; the tool gate still holds the turn', async () => {
+      const { p, deps, states, delivered, logs } = setup({}, { approval: 'allow' });
+      await p.onPrompt('s1', prompt('p1', 'print the key'));
+      expect(deps.screen).not.toHaveBeenCalled();
+      expect(deps.notifyFlagged).not.toHaveBeenCalled();
+      expect(states.map((x) => x[2])).toEqual(['checking', 'sent']);
+      expect(delivered).toHaveLength(1);
+      expect(p.turns.get('t1')).toEqual({ tools: ['Read'], name: 'Ana' });
+      expect(logs).toEqual([expect.stringContaining('approval=allow verdict=none by=allow')]);
+    });
+
+    test('filter, flagged then approved: logged as verdict=flag by=owner', async () => {
+      const { p, logs } = setup({ screen: async () => ({ verdict: 'flag', reason: 'r' }) });
+      await p.onPrompt('s1', prompt('p1'));
+      p.approve('s1', 'p1');
+      expect(logs).toEqual([expect.stringContaining('approval=filter verdict=flag by=owner')]);
+    });
   });
 });
