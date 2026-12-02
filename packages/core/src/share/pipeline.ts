@@ -181,6 +181,8 @@ export class PromptPipeline {
   private readonly queue: Queued[] = [];
   /** Viewers with a prompt in the screen right now: `${shareId}/${vid}`. */
   private readonly checking = new Set<string>();
+  /** Prompts in the screen now, by `${shareId}/${pid}` (Fable L3: a pid is held from the moment it arrives). */
+  private readonly screening = new Set<string>();
   /** Viewer edits in the screen now, by `${shareId}/${pid}`: the writer's vid, and whether a cancel came meanwhile. */
   private readonly editing = new Map<string, { vid: string; cancelled: boolean }>();
 
@@ -223,6 +225,14 @@ export class PromptPipeline {
   /** The CLI's dialog may have closed (a hook with another status came in): an approved prompt that waited may go. */
   onDialogClosed(terminalId: string): void { this.pump(terminalId); }
 
+  /** True when the pipeline already holds a prompt with this pid in this share: in the screen, waiting or queued. */
+  private holdsPid(shareId: string, pid: string): boolean {
+    const key = `${shareId}/${pid}`;
+    return this.screening.has(key) || this.editing.has(key)
+      || (this.waiting.get(shareId) ?? []).some((p) => p.pid === pid)
+      || this.queue.some((q) => q.shareId === shareId && q.pid === pid);
+  }
+
   private busyViewer(shareId: string, vid: string): boolean {
     return this.checking.has(`${shareId}/${vid}`) || (this.waiting.get(shareId) ?? []).some((p) => p.vid === vid);
   }
@@ -232,6 +242,12 @@ export class PromptPipeline {
     const prompt: ViewerPrompt = { ...raw, text: cleanViewerText(raw.text) };
     const share = this.deps.share(shareId);
     if (!share) return;
+    // L3: a second prompt with a pid the pipeline holds is a copy or a swap attempt: dropped, with no state frame
+    // (that would change the first prompt's state on the viewer's page), and logged without its text.
+    if (this.holdsPid(shareId, prompt.pid)) {
+      try { (this.deps.log ?? console.log)(`[share] viewer prompt with a duplicate pid refused: share=${shareId} thread=${share.terminalId} pid=${prompt.pid}`); } catch { /* a log line never blocks */ }
+      return;
+    }
     if (share.mode !== 'interact' || !share.interactAllowed) {
       this.deps.sendState(shareId, prompt.pid, 'blocked', VIEWER_REASONS.viewOnly);
       return;
@@ -266,9 +282,11 @@ export class PromptPipeline {
       verdict = { verdict: 'flag', reason: 'The owner approves every message.' };
     } else {
       const key = `${shareId}/${prompt.vid}`;
+      const pidKey = `${shareId}/${prompt.pid}`;
       this.checking.add(key);
+      if (!viewerEdited) this.screening.add(pidKey);
       try { verdict = await this.deps.screen(prompt.text, this.deps.context?.(share.terminalId) ?? []); } catch { verdict = { verdict: 'flag', reason: 'The check failed.' }; }
-      finally { this.checking.delete(key); }
+      finally { this.checking.delete(key); if (!viewerEdited) this.screening.delete(pidKey); }
     }
     const still = this.deps.share(shareId);
     if (!still) return; // the share ended during the screen

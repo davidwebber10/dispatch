@@ -413,6 +413,45 @@ describe('the viewer prompt pipeline', () => {
     });
   });
 
+  describe('Fable L3: a second prompt with a pid the pipeline already holds is refused', () => {
+    test('waiting: the copy is dropped (no state, no screen); the first keeps its text', async () => {
+      const { p, deps, states, logs } = setup({}, { approval: 'ask' });
+      await p.onPrompt('s1', prompt('p1', 'first'));
+      const n = states.length;
+      await p.onPrompt('s1', prompt('p1', 'swapped', 'Bo', 'v2'));
+      expect(states.length).toBe(n);
+      expect(p.pending('s1')).toMatchObject([{ pid: 'p1', vid: 'v1', text: 'first' }]);
+      expect(deps.notifyFlagged).toHaveBeenCalledTimes(1);
+      expect(logs.join('\n')).toContain('duplicate pid refused: share=s1');
+      expect(logs.join('\n')).not.toContain('swapped');
+    });
+
+    test('queued, and in the screen: refused too', async () => {
+      const q = setup();
+      q.busy.add('t1');
+      await q.p.onPrompt('s1', prompt('p1', 'first'));
+      await q.p.onPrompt('s1', prompt('p1', 'again', 'Bo', 'v2'));
+      expect(q.p.queued('s1').map((x) => x.text)).toEqual(['first']);
+      let release!: (v: Verdict) => void;
+      const c = setup({ screen: vi.fn(() => new Promise<Verdict>((r) => { release = r; })) });
+      const first = c.p.onPrompt('s1', prompt('p1', 'first'));
+      await flush();
+      await c.p.onPrompt('s1', prompt('p1', 'again', 'Bo', 'v2'));
+      expect(c.deps.screen).toHaveBeenCalledTimes(1);
+      release({ verdict: 'flag', reason: 'r' });
+      await first;
+      expect(c.p.pending('s1').map((x) => x.text)).toEqual(['first']);
+    });
+
+    test('the same pid in another share is not the same prompt', async () => {
+      const { p, shares, s } = setup({}, { approval: 'ask' });
+      shares.set('s2', { ...s, id: 's2' });
+      await p.onPrompt('s1', prompt('p1', 'a'));
+      await p.onPrompt('s2', prompt('p1', 'b'));
+      expect(p.pending('s2')).toHaveLength(1);
+    });
+  });
+
   describe('Fable M1: a CLI dialog (permission or plan) never gets an approved message as its answer', () => {
     test('while the dialog is open the approved prompt waits ("after the question"); it goes when the dialog closes', async () => {
       const dialogs = new Set<string>(['t1']);
