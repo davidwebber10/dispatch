@@ -50,6 +50,8 @@ export interface AttachOptions {
 interface OpenBlock {
   parent: string;
   index: number;
+  /** A number of its own (per recorder): the block's key on a share's live frame. */
+  serial: number;
   type: 'text' | 'thinking' | 'tool_use';
   text: string;
   toolId?: string;
@@ -63,6 +65,12 @@ interface OpenBlock {
  * `open`: the message started and neither its `message_stop` nor the turn end came.
  */
 interface StreamState { messageId?: string; wholes: number; open: boolean }
+
+/**
+ * An open block of the main agent as a share shows it while it streams (share/live.ts): the text so far,
+ * and for a tool its name and call id. `key` is new for each block.
+ */
+export interface LiveSourceBlock { key: string; kind: 'text' | 'thinking' | 'tool'; text: string; name?: string; id?: string }
 
 /** The ring's hook. EventRing has it; a test can pass any object with the field. */
 export interface CommitSource { onCommit?: (event: unknown) => void }
@@ -113,6 +121,9 @@ function fingerprint(event: unknown): string {
 /** The recorder of one live session. */
 export class ThreadRecorder {
   private blocks = new Map<string, OpenBlock>();
+  private serial = 0;
+  /** Called after each event that can change the open blocks (JournalRecorder.onLive). */
+  onChange: (() => void) | null = null;
   private streams = new Map<string, StreamState>();
   private replaying = false;
   /** True while a replayed history is taken into the journal: the journal has no import mark for the session. */
@@ -151,6 +162,23 @@ export class ThreadRecorder {
       if (this.importing) this.importBroken = true;
       this.warn(err);
     }
+    if (this.onChange && isFrame(event) && (event.type === 'stream_event' || event.type === 'assistant' || event.type === 'result')) this.changed();
+  }
+
+  private changed(): void {
+    try { this.onChange?.(); } catch (err) { this.warn(err); }
+  }
+
+  /** The main agent's blocks that stream now, in the order they started (a helper agent's are not here). */
+  liveBlocks(): LiveSourceBlock[] {
+    const out: LiveSourceBlock[] = [];
+    for (const b of this.blocks.values()) {
+      if (b.parent) continue;
+      const key = `b${b.serial}`;
+      if (b.type === 'tool_use') out.push({ key, kind: 'tool', text: b.text, name: b.toolName ?? 'tool', id: b.toolId ?? '' });
+      else out.push({ key, kind: b.type === 'thinking' ? 'thinking' : 'text', text: b.text });
+    }
+    return out;
   }
 
   /**
@@ -246,7 +274,9 @@ export class ThreadRecorder {
    * call (the next attach) finds nothing open and writes nothing.
    */
   close(): void {
+    const had = this.blocks.size > 0;
     try { this.flush(); } catch (err) { this.warn(err); }
+    if (had) this.changed();
   }
 
   /**
@@ -429,8 +459,9 @@ export class ThreadRecorder {
       // blocks of that message are left to their whole frames.
       if (this.wholeFrames && !this.streams.get(parent)?.messageId) return;
       const cb = isFrame(se.content_block) ? se.content_block : {};
-      if (cb.type === 'text' || cb.type === 'thinking') this.blocks.set(key, { parent, index, type: cb.type, text: '' });
-      else if (cb.type === 'tool_use') this.blocks.set(key, { parent, index, type: 'tool_use', text: '', toolId: String(cb.id ?? ''), toolName: String(cb.name ?? 'tool') });
+      const serial = ++this.serial;
+      if (cb.type === 'text' || cb.type === 'thinking') this.blocks.set(key, { parent, index, serial, type: cb.type, text: '' });
+      else if (cb.type === 'tool_use') this.blocks.set(key, { parent, index, serial, type: 'tool_use', text: '', toolId: String(cb.id ?? ''), toolName: String(cb.name ?? 'tool') });
       return;
     }
     const block = this.blocks.get(key);
@@ -523,6 +554,7 @@ export class ThreadRecorder {
 export class JournalRecorder implements JournalReplaySource {
   private threads = new Map<string, ThreadRecorder>();
   private readonly source: JournalReplaySource;
+  private readonly liveListeners = new Set<(terminalId: string) => void>();
 
   constructor(readonly journal: MessageJournal) {
     this.source = createJournalReplay(journal, this);
@@ -541,6 +573,7 @@ export class JournalRecorder implements JournalReplaySource {
   attach(terminalId: string, ring: CommitSource, opts: AttachOptions): ThreadRecorder {
     this.threads.get(terminalId)?.close();
     const thread = new ThreadRecorder(this.journal, terminalId, opts.wholeFrames, opts.replaySession || undefined);
+    thread.onChange = () => { for (const l of this.liveListeners) l(terminalId); };
     this.threads.set(terminalId, thread);
     if (opts.seeds?.length) thread.importSeeds(opts.seeds);
     ring.onCommit = (event) => thread.commit(event);
@@ -551,5 +584,14 @@ export class JournalRecorder implements JournalReplaySource {
   forget(terminalId: string): void { this.threads.delete(terminalId); }
 
   openEvents(terminalId: string): unknown[] { return this.threads.get(terminalId)?.openEvents() ?? []; }
+
+  /** The main agent's blocks that stream now (a share's live text). */
+  liveBlocks(terminalId: string): LiveSourceBlock[] { return this.threads.get(terminalId)?.liveBlocks() ?? []; }
+
+  /** Tell `listener` after each event that can change a thread's open blocks. Returns the unsubscribe. */
+  onLive(listener: (terminalId: string) => void): () => void {
+    this.liveListeners.add(listener);
+    return () => { this.liveListeners.delete(listener); };
+  }
   stateEvents(terminalId: string): unknown[] { return this.threads.get(terminalId)?.stateEvents() ?? []; }
 }
