@@ -4,7 +4,7 @@ import type { ConvItem } from '../api/types';
 import { renderMarkdown } from '../lib/markdown';
 import { sanitize } from '../lib/sanitizeMarkdown';
 import { DataImagesOnly, dropNonDataImages, isDataImage as isDataImageSrc } from '../lib/imagePolicy';
-import { renderTimeline, JumpButton, type TimelineExtensions } from '../components/tabs/chat/timeline';
+import { renderTimeline, JumpButton, CHAT_VIEWPORT_STYLE, CHAT_COLUMN_STYLE, type TimelineExtensions } from '../components/tabs/chat/timeline';
 import { WorkingIndicator } from '../components/WorkingIndicator';
 import { ImageViewerHost } from '../components/ChatImage';
 import { timelineOf, type ViewItem } from './items';
@@ -112,13 +112,9 @@ export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf
     <div ref={wrap} className="chat-scope share-pretty">
       <MessageScroller.Provider autoScroll defaultScrollPosition="end" scrollEdgeThreshold={48}>
         <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
-          <MessageScroller.Viewport
-            className="share-scroll"
-            aria-label="Shared thread"
-            style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}
-          >
-            {/* The owner's column (ChatView): 768 wide, 20px sides. Tool rows bleed into the side padding. */}
-            <MessageScroller.Content style={{ maxWidth: 768, margin: '0 auto', padding: '24px 20px 24px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <MessageScroller.Viewport className="share-scroll" aria-label="Shared thread" style={CHAT_VIEWPORT_STYLE}>
+            {/* The owner's own column (timeline/column.ts, the boxes ChatView uses): same width, same line breaks. */}
+            <MessageScroller.Content style={CHAT_COLUMN_STYLE}>
               {shown.length === 0 && !busy && <div className="share-empty">No messages yet.</div>}
               {rows}
               {busy && (

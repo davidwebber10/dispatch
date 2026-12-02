@@ -29,7 +29,7 @@ import { modLabel } from '../../../lib/hostkeys';
 import { openFileTab } from '../../../lib/openFileTab';
 import { Composer } from './Composer';
 import { can } from '../../../lib/profile';
-import { renderTimeline, EmptyState, ReconnectingState, StickToEndOnLoad, BootstrapOlderPages, LoadEarlierButton, LoadingOlderPill, JumpButton, ThreadStartMarker } from './timeline';
+import { renderTimeline, EmptyState, ReconnectingState, StickToEndOnLoad, BootstrapOlderPages, LoadEarlierButton, LoadingOlderPill, JumpButton, ThreadStartMarker, CHAT_VIEWPORT_STYLE, CHAT_COLUMN_STYLE } from './timeline';
 import { fontVar } from '../../../lib/fontSize';
 
 /**
@@ -241,10 +241,11 @@ export function ChatView({ terminalId }: { terminalId: string }) {
             Viewport is overflow-hidden, which already zeroes its automatic minimum size. */}
         <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
         <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex', visibility: ready || hasPendingQuestion ? 'visible' : 'hidden' }}>
-          <MessageScroller.Viewport preserveScrollOnPrepend onScroll={onViewportScroll} style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+          <MessageScroller.Viewport preserveScrollOnPrepend onScroll={onViewportScroll} style={CHAT_VIEWPORT_STYLE}>
             {/* Bottom padding matches the top: the last row — usually the Working… indicator —
                 used to sit 8px off the composer, which read as cramped on a phone. */}
-            <MessageScroller.Content style={{ maxWidth: 768, margin: '0 auto', padding: '24px 20px 24px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {/* The column is shared with the share viewer page (timeline/column.ts): same width, same breaks. */}
+            <MessageScroller.Content style={CHAT_COLUMN_STYLE}>
               {/* Both are gone while a page loads: the scroller anchors a prepend on the top element in
                   view, and that must be a message, never a control that stays at the top (a reader at
                   the very top would then not keep their place). */}
