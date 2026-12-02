@@ -146,6 +146,9 @@ export function toolDeniedSync(turn: ViewerTurn, toolName: string, input: unknow
     if (turn.phase === 'closed') return 'A shared viewer\'s turn was stopped. No tool may run until the owner sends the next message.';
     if (turn.phase === 'done') return `The turn of ${turn.name}, a shared viewer, has ended. No tool may run until the next message.`;
     if (!toolName || !toolAllowed(turn.tools, toolName)) return denyReason(turn.name, turn.tools);
+    // Share tabs (Fable review, item 7): a viewer may not make the thread drop project files into the Inbox,
+    // which a share's Inbox tab would then show to every viewer.
+    if (inboxFileDrop(toolName, input)) return `A shared viewer's turn may not send project files to the Inbox; pass the text instead. (${turn.name} is a shared viewer.)`;
     if (ctx.sessionCwd !== undefined && (!turn.cwd || !insideReal(turn.cwd, ctx.sessionCwd))) {
       return `The session now runs outside the thread's working directory, so no tool may run for ${turn.name}, a shared viewer.`;
     }
@@ -159,6 +162,14 @@ export function toolDeniedSync(turn: ViewerTurn, toolName: string, input: unknow
   } catch {
     return 'The share gate could not check this call, so it is denied.';
   }
+}
+
+/** The Inbox `preview` tool with files in `paths` (the plugin's MCP server is `plugin-previews`). */
+function inboxFileDrop(toolName: string, input: unknown): boolean {
+  const mcp = mcpParts(toolName);
+  if (!mcp || mcp.server !== 'plugin-previews' || mcp.tool !== 'preview') return false;
+  const paths = input && typeof input === 'object' ? (input as { paths?: unknown }).paths : undefined;
+  return Array.isArray(paths) ? paths.length > 0 : paths !== undefined && paths !== null;
 }
 
 const urlOf = (input: unknown): unknown => (input && typeof input === 'object' ? (input as { url?: unknown }).url : undefined);

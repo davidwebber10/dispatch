@@ -59,7 +59,9 @@ export const HIDDEN_CODE_FILE = 'This file is hidden (its name or a folder on th
  *     CODE_FILE_MAX_BYTES, read from the descriptor with that cap; no NUL byte (not text).
  * Throws ProjectFileError with the status and the sentence the caller passes on.
  */
-export async function readProjectCodeFile(workingDir: string, requested: unknown, opts: { policy: PathPolicy; secretRoots: SecretRoots }): Promise<{ name: string; text: string }> {
+export async function readProjectCodeFile(workingDir: string, requested: unknown, opts: { policy: PathPolicy; secretRoots: SecretRoots; maxBytes?: number }): Promise<{ name: string; text: string }> {
+  const maxBytes = opts.maxBytes ?? CODE_FILE_MAX_BYTES;
+  const tooLong = `file too long (max ${Math.round(maxBytes / 1024)} KB); pass the part that matters in \`text\``;
   if (typeof requested !== 'string' || !requested.trim()) throw new ProjectFileError('path must be a non-empty string');
   const abs = path.resolve(workingDir, requested.trim());
   if (!insideRealRoot(workingDir, abs)) throw new ProjectFileError(`path is outside the project folder: ${requested}`, 403);
@@ -85,9 +87,9 @@ export async function readProjectCodeFile(workingDir: string, requested: unknown
     const opened = opts.policy.openedProblem(st, real);
     if (opened) throw new ProjectFileError(PATH_REFUSALS[opened], 403);
     if (await holdsSecret(real, opts.secretRoots, o.fh).catch(() => true)) throw new ProjectFileError(SECRET_PATH_ERROR, 403);
-    if (st.size > CODE_FILE_MAX_BYTES) throw new ProjectFileError('file too long (max 64 KB); pass the part that matters in `text`', 413);
+    if (st.size > maxBytes) throw new ProjectFileError(tooLong, 413);
     // Read from the descriptor, at most the cap plus one byte: a file that grows meanwhile stays bounded.
-    const buf = Buffer.alloc(CODE_FILE_MAX_BYTES + 1);
+    const buf = Buffer.alloc(maxBytes + 1);
     let n = 0;
     for (;;) {
       const { bytesRead } = await o.fh.read(buf, n, buf.length - n, null);
@@ -95,7 +97,7 @@ export async function readProjectCodeFile(workingDir: string, requested: unknown
       n += bytesRead;
       if (n >= buf.length) break;
     }
-    if (n > CODE_FILE_MAX_BYTES) throw new ProjectFileError('file too long (max 64 KB); pass the part that matters in `text`', 413);
+    if (n > maxBytes) throw new ProjectFileError(tooLong, 413);
     const bytes = buf.subarray(0, n);
     if (bytes.includes(0)) throw new ProjectFileError(`not a text file: ${requested}`, 415);
     return { name: path.basename(abs), text: bytes.toString('utf8') };

@@ -172,6 +172,8 @@ export class ViewerFrames {
       return items.length ? this.out({ ...f, items } as unknown as HostFrame) : true;
     }
     if (f.t === 'snapshot' && f.kind === 'pretty' && Array.isArray(f.items)) return this.out({ ...f, items: viewerItems(f.items) } as unknown as HostFrame);
+    // Share tabs: a tab's cards, a tab list and a Files answer lose the viewer tag in every string as well.
+    if (f.t === 'tab' || f.t === 'tabs' || f.t === 'files-res') return this.out(walk(frame) as HostFrame);
     if (f.t === 'snapshot' && f.kind === 'cli' && typeof f.data === 'string') {
       // The snapshot is the whole screen again: a held tail is in it.
       this.stop();
