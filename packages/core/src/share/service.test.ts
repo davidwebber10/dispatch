@@ -1982,6 +1982,29 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     expect(k.hosts[0].closed).toBe(true);
   });
 
+  test('Fable re-review 2: the DELETE on the earlier server retries with backoff while it does not answer', async () => {
+    vi.useFakeTimers();
+    try {
+      let fails = 2;
+      const k = setup({ fetch: async (url, init) => {
+        if (init.method === 'DELETE' && url.startsWith('https://lw.example') && fails-- > 0) throw new Error('offline');
+        return new Response('{"ok":true,"protocol":2}', { status: 200 });
+      } });
+      const info = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+      k.svc.updateSettings({ url: 'https://other.example', secret: 'O'.repeat(43) });
+      const deletes = () => k.calls.filter((c) => c.init.method === 'DELETE' && c.url === `https://lw.example/api/shares/${info.id}`).length;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deletes()).toBe(1);
+      await vi.advanceTimersByTimeAsync(RELAY_DELETE_RETRY_MS[0]);
+      expect(deletes()).toBe(2);
+      await vi.advanceTimersByTimeAsync(RELAY_DELETE_RETRY_MS[1]);
+      expect(deletes()).toBe(3);
+      await vi.advanceTimersByTimeAsync(RELAY_DELETE_RETRY_MS.reduce((a, b) => a + b, 0));
+      expect(deletes()).toBe(3);
+      expect(k.calls.filter((c) => c.init.method === 'DELETE').every((c) => (c.init.headers as Record<string, string>).Authorization === `Bearer ${SECRET}`)).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   test('Fable re-review M-4: the same server with a new secret ends nothing', async () => {
     const k = setup();
     await k.svc.create('t1', { mode: 'view', minutes: 30 });

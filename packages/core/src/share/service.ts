@@ -531,7 +531,11 @@ export class ShareService {
     if (!secret || !ids.length) return;
     const f = this.d.fetch ?? fetch;
     for (const id of ids) {
-      void f(`${url}/api/shares/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${secret}` }, redirect: 'error', signal: AbortSignal.timeout(15_000) }).catch(() => null);
+      // Done on an answer that is final (ok, gone, refused); again on no answer, a busy or a server error.
+      this.withRetries(async () => {
+        const res = await f(`${url}/api/shares/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${secret}` }, redirect: 'error', signal: AbortSignal.timeout(15_000) });
+        return res.status < 500 && res.status !== 429;
+      });
     }
   }
 
@@ -934,14 +938,20 @@ export class ShareService {
    * wait of RELAY_DELETE_RETRY_MS. A 404/410 (gone), a refused secret or an unset server ends the tries. Timers are
    * unref'd: they never keep the daemon up.
    */
-  private deleteOnRelay(id: string, attempt = 0): void {
-    if (this.stopped) return;
-    void this.relay('DELETE', id).catch((err: unknown) => {
+  private deleteOnRelay(id: string): void {
+    this.withRetries(() => this.relay('DELETE', id).then(() => true, (err: unknown) => {
       const code = err instanceof ShareError ? err.code : '';
-      if (['share_gone', 'share_server_refused', 'share_server_not_configured'].includes(code)) return;
+      return ['share_gone', 'share_server_refused', 'share_server_not_configured'].includes(code);
+    }));
+  }
+
+  /** Run `once` (true: done) until it is done, waiting RELAY_DELETE_RETRY_MS between tries; shutdown stops it. */
+  private withRetries(once: () => Promise<boolean>, attempt = 0): void {
+    if (this.stopped) return;
+    void once().catch(() => false).then((done) => {
       const wait = RELAY_DELETE_RETRY_MS[attempt];
-      if (wait === undefined || this.stopped) return;
-      const t = setTimeout(() => { this.deleteRetries.delete(t); this.deleteOnRelay(id, attempt + 1); }, wait);
+      if (done || wait === undefined || this.stopped) return;
+      const t = setTimeout(() => { this.deleteRetries.delete(t); this.withRetries(once, attempt + 1); }, wait);
       (t as { unref?: () => void }).unref?.();
       this.deleteRetries.add(t);
     });
