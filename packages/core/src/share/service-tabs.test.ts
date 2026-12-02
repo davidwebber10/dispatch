@@ -217,6 +217,20 @@ describe('Files requests', () => {
     expect(res).toEqual([{ t: 'files-res', vid: 'v1', rid: 'r1', path: 'a.ts', ok: true, file: { name: 'a.ts', text: 'home ~/x', size: 3 } }]);
   });
 
+  test('the request id and the path come back as the guest sent them: no answer tells whether a string is a known secret or the home path (Fable review L1)', async () => {
+    const k = setup({ secrets: ['ridsecret12345', 'pathsecret999'], source: fakeSource({ files: { ok: true, file: { name: 'a.ts', text: 'x ridsecret12345 /Users/owner/y', size: 3 } } }) });
+    await k.svc.create('t1', { mode: 'view', minutes: 30, tabs: ['files'] });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'files', rid: 'ridsecret12345', vid: 'v1', op: 'read', path: 'pathsecret999' });
+    k.hosts[0].room({ t: 'files', rid: 'r2', vid: 'v1', op: 'read', path: '/Users/owner' });
+    await flush();
+    const res = k.hosts[0].of('files-res');
+    expect(res[0]).toMatchObject({ rid: 'ridsecret12345', path: 'pathsecret999', vid: 'v1' });
+    expect(res[1]).toMatchObject({ rid: 'r2', path: '/Users/owner' });
+    // The owner's content is masked and scrubbed as always.
+    expect(res[0].file.text).toBe('x •••• ~/y');
+  });
+
   test('Files off: refused, and the source is never asked', async () => {
     const k = setup();
     await k.svc.create('t1', { mode: 'view', minutes: 30, tabs: ['previews:inbox'] });
