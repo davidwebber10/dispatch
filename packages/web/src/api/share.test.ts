@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ApiError } from './client';
-import { approvePrompt, shareApi, shareErrorText } from './share';
+import { approvePrompt, shareApi, shareErrorText, sharePromptImageUrl } from './share';
 
 beforeEach(() => { vi.stubGlobal('fetch', vi.fn()); });
 afterEach(() => vi.unstubAllGlobals());
@@ -100,6 +100,23 @@ test('approve with an edit sends { text }; approvePrompt is the same call; no ed
   expect(JSON.parse(String(call(0)[1].body))).toEqual({ text: 'my words' });
   expect(call(1)[0]).toBe('/api/shares/a%20b/prompts/p%2F2/approve');
   expect(call(1)[1].body).toBeUndefined();
+});
+
+test('Allow images: PATCH sends images; approve can remove the image (image: false); the image URL of a prompt', async () => {
+  mockJson({ id: 'a' });
+  mockJson({ ok: true });
+  mockJson({ ok: true });
+  await shareApi.changeThreadShare('t1', 'interact', { images: true });
+  await shareApi.approveSharePrompt('abc', 'p1', undefined, { dropImage: true });
+  await shareApi.approveSharePrompt('abc', 'p1', 'my words', { dropImage: true });
+  expect(JSON.parse(call(0)[1].body as string)).toEqual({ images: true });
+  expect(JSON.parse(String(call(1)[1].body))).toEqual({ image: false });
+  expect(JSON.parse(String(call(2)[1].body))).toEqual({ text: 'my words', image: false });
+  expect(sharePromptImageUrl('a b', 'p/1')).toBe('/api/shares/a%20b/prompts/p%2F1/image');
+});
+
+test('shareErrorText: images that do not fit the link are in plain words', () => {
+  expect(shareErrorText(new Error('400 — bad_images'))).toBe('Images need an Interact link on a Pretty thread, with Ask me or AI filter.');
 });
 
 test('shareErrorText: a bad edit is in plain words', () => {
