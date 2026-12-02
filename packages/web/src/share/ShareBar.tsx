@@ -21,8 +21,8 @@ export interface ShareBarProps {
   mode: ShareMode;
   /** The person looking at the page (their circle and panel say "You"). */
   selfId?: string;
-  /** Extra controls at the right end. */
-  trailing?: ReactNode;
+  /** The settings gear (SettingsMenu), directly right of the people circles. */
+  settings?: ReactNode;
   /** A draft with no change for this long has no dots (default 5 s). The panel keeps its last text. */
   draftTtlMs?: number;
 }
@@ -41,7 +41,7 @@ const PHONE_MAX = 600;
  * knows. A viewer in the room's list is "Viewing now"; one who left stays, dimmed, with "Left 4 min ago" (from
  * when this page saw them go). The owner is "Online" while their Mac is connected, else "Offline".
  */
-export function ShareBar({ people, drafts, hostOnline, mode, selfId, trailing, draftTtlMs = DRAFT_TTL_MS }: ShareBarProps) {
+export function ShareBar({ people, drafts, hostOnline, mode, selfId, settings, draftTtlMs = DRAFT_TTL_MS }: ShareBarProps) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const anyDraft = drafts.length > 0;
   useEffect(() => {
@@ -104,7 +104,7 @@ export function ShareBar({ people, drafts, hostOnline, mode, selfId, trailing, d
       </span>
       <span className="share-bar__mode">{mode === 'interact' ? 'Interact' : 'View only'}</span>
       <SharePeople people={view} me={false} sheet={phone} clearSignal={clearSignal} />
-      {trailing && <div className="share-bar__end">{trailing}</div>}
+      {settings}
     </section>
   );
 }

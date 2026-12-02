@@ -22,7 +22,9 @@ import { initialTabs, tabsReducer, visibleTabs } from './tabs/state';
 import { THREAD_TAB, TabBar } from './tabs/TabBar';
 import { CardList } from './tabs/CardList';
 import { FilesPanel } from './tabs/FilesPanel';
-import { FollowStopped, FollowToggle, useFollowSetting } from './follow/FollowToggle';
+import { FollowStopped, useFollowSetting } from './follow/FollowToggle';
+import { SettingsMenu } from './settings/SettingsMenu';
+import { HIDE_CURSORS_KEY, HIDE_MY_CURSOR_KEY, useViewerFlag } from './settings/viewerSettings';
 import { useFollowScroll } from './follow/useFollowScroll';
 
 /** xterm only for a CLI share: a Pretty share never downloads it. */
@@ -103,7 +105,12 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   useEffect(() => { document.title = s.title ? `${s.title} — shared thread` : 'Shared thread'; }, [s.title]);
   const ownerName = s.ownerName ?? 'The owner';
 
-  usePresenceSender(container, (u) => { send({ t: 'presence', cursor: u.cursor, sel: u.sel }); }, { kind: s.kind ?? 'pretty', term, enabled: !s.ended && s.connected });
+  // The settings menu: "Hide other cursors" draws no one's pointer here (nothing is sent); "Don't show my cursor"
+  // stops my presence frames. Turning it on stops the sender, whose cleanup sends one `cursor: null, sel: null`,
+  // so the others drop my last pointer at once. My name stays in their people list.
+  const [hideOthers, setHideOthers] = useViewerFlag(HIDE_CURSORS_KEY);
+  const [hideMine, setHideMine] = useViewerFlag(HIDE_MY_CURSOR_KEY);
+  usePresenceSender(container, (u) => { send({ t: 'presence', cursor: u.cursor, sel: u.sel }); }, { kind: s.kind ?? 'pretty', term, enabled: !s.ended && s.connected && !hideMine });
   // The owner sees "Viewing now" while this page is visible and focused, else when I was last active.
   useActivitySender((visible) => { send({ t: 'activity', visible }); }, !s.ended && s.connected);
 
@@ -169,8 +176,9 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const activeInfo = shownTabs.find((t) => t.id === active);
   const counts: Record<string, number> = {};
   for (const t of shownTabs) if (t.id !== 'files') counts[t.id] = tabs.cards[t.id]?.length ?? 0;
-  // A phone or a touch screen draws no one's pointer, highlight or edge marker (it never sends one either).
-  const overlay = pointerScreen ? <PresenceLayer peers={peers} container={container} kind={s.kind ?? 'pretty'} term={term} /> : null;
+  // A phone or a touch screen draws no one's pointer, highlight or edge marker (it never sends one either);
+  // nor does a viewer who chose "Hide other cursors".
+  const overlay = pointerScreen && !hideOthers ? <PresenceLayer peers={peers} container={container} kind={s.kind ?? 'pretty'} term={term} /> : null;
 
   return (
     <div className={`share-app share-app--${s.kind ?? 'pretty'}`}>
@@ -213,7 +221,8 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
         {interact && <Composer hostOnline={s.hostOnline} ownerName={ownerName} onSend={onSend} onDraft={onDraft} imagesOn={s.kind === 'pretty' && s.images} onSendImage={onSendImage} />}
         {s.me && (
           <ShareBar people={people} drafts={drafts} hostOnline={s.hostOnline} mode={s.config?.mode ?? 'view'} selfId={s.me.id}
-            trailing={pretty ? <FollowToggle ownerName={s.ownerName} on={follow} onChange={pickFollow} /> : undefined} />
+            settings={<SettingsMenu ownerName={s.ownerName} followAvailable={pretty} follow={follow} onFollow={pickFollow}
+              hideOthers={hideOthers} onHideOthers={setHideOthers} hideMine={hideMine} onHideMine={setHideMine} />} />
         )}
       </div>
     </div>

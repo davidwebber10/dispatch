@@ -2,11 +2,11 @@
 // goes where the owner's goes. Positions travel by content (an item's journal seq and a fraction of its box),
 // never pixels: the two pages have other widths and heights.
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { readScroll, scrollTargetFor, FOLLOW_KEY, loadFollow, saveFollow } from './scroll';
 import { useOwnerScrollSender, roomHasViewers } from './useOwnerScrollSender';
 import { useFollowScroll } from './useFollowScroll';
-import { FollowToggle, useFollowSetting } from './FollowToggle';
+import { firstName, useFollowSetting } from './FollowToggle';
 import { initialState, shareReducer } from '../state';
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -101,19 +101,18 @@ describe('the setting', () => {
     expect(() => saveFollow(true)).not.toThrow();
     get.mockRestore(); set.mockRestore();
   });
-  it('the checkbox is labelled with the owner\'s name and persists a tick', () => {
-    function Harness() {
-      const [on, setOn] = useFollowSetting();
-      return <FollowToggle ownerName="David Webber" on={on} onChange={setOn} />;
-    }
-    const { unmount } = render(<Harness />);
-    const box = screen.getByRole('checkbox', { name: /Follow David's scroll/ }) as HTMLInputElement;
-    expect(box.checked).toBe(false);
-    fireEvent.click(box);
-    expect(box.checked).toBe(true);
-    unmount();
-    render(<Harness />);
-    expect((screen.getByRole('checkbox', { name: /Follow David's scroll/ }) as HTMLInputElement).checked).toBe(true);
+  it('useFollowSetting persists a change (the switch lives in the settings menu: settings/settings.test.tsx)', () => {
+    const first = renderHook(() => useFollowSetting());
+    expect(first.result.current[0]).toBe(false);
+    act(() => { first.result.current[1](true); });
+    expect(first.result.current[0]).toBe(true);
+    first.unmount();
+    expect(renderHook(() => useFollowSetting()).result.current[0]).toBe(true);
+  });
+  it('firstName: the first word, or null', () => {
+    expect(firstName('David Webber')).toBe('David');
+    expect(firstName('  ')).toBeNull();
+    expect(firstName(null)).toBeNull();
   });
 });
 
