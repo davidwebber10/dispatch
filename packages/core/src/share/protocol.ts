@@ -103,6 +103,8 @@ export type HostFrame =
   | { t: 'config'; config: ShareConfig }
   | TabsFrame | TabFrame | FilesAnswerHostFrame
   | OlderAnswerHostFrame
+  | LiveFrame
+  | ScrollFrame
   | { t: 'end' };
 
 /** Frames the room sends to the host. */
@@ -151,6 +153,8 @@ export type RoomToViewerFrame =
   | { t: 'error'; code: 'rate-limited' | 'view-only' | 'too-long' | 'host-offline' | 'not-editable'; message: string }
   | TabsFrame | TabFrame | FilesAnswerFrame
   | OlderAnswerFrame
+  | LiveFrame
+  | ScrollFrame
   | { t: 'ended'; reason: EndReason };
 
 // ---- limits -----------------------------------------------------------------------------------
@@ -188,6 +192,24 @@ export const LIMITS = {
   /** Wrong PINs in total end the share. */
   pinWrongTotal: 100,
   maxRow: 10_000_000,
+} as const;
+
+// ---- keepalive (2026-12-02) ---------------------------------------------------------------------
+//
+// A socket can die with no close event: a relay deploy that leaves the connection hanging, a phone that slept,
+// a network change. The page and the daemon then wait forever on a socket that carries nothing (the viewer
+// froze on old content until a refresh). So each side sends `ping` on its socket; the room's runtime answers
+// `pong` at once, without waking the room (setWebSocketAutoResponse). A ping with no answer in `timeoutMs`
+// means the socket is dead: the side drops it and reconnects, and the reconnect brings a fresh snapshot.
+// A side counts on the answer only after the first pong on that socket: an older relay never answers.
+
+export const KEEPALIVE = {
+  ping: '{"t":"ping"}',
+  pong: '{"t":"pong"}',
+  /** A ping this often while the socket is open. */
+  everyMs: 20_000,
+  /** No pong this long after a ping: the socket is dead. */
+  timeoutMs: 10_000,
 } as const;
 
 // ---- PIN: 8 characters, letters and digits, no look-alikes; shown as XXXX-XXXX ----------------
@@ -288,7 +310,7 @@ export function cleanRange(r: Range): Range {
     : { start: { col: r.start.col, row: r.start.row }, end: { col: r.end.col, row: r.end.row } };
 }
 
-const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'state', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'older-res', 'end']);
+const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'state', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'scroll', 'older-res', 'end']);
 
 const RETRY_MAX = 1000;
 const wholeIn = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
@@ -312,7 +334,7 @@ export function cleanState(v: unknown): StateFrame | null {
 export function parseHostFrame(raw: string): HostFrame | null {
   let v: unknown;
   try { v = JSON.parse(raw); } catch { return null; }
-  if (!isObj(v) || typeof v.t !== 'string' || (!HOST_TYPES.has(v.t) && !TAB_HOST_TYPES.includes(v.t))) return null;
+  if (!isObj(v) || typeof v.t !== 'string' || (!HOST_TYPES.has(v.t) && !TAB_HOST_TYPES.includes(v.t) && v.t !== 'live')) return null;
   return v as unknown as HostFrame;
 }
 
@@ -722,4 +744,115 @@ export function cleanOlderAnswer(v: unknown): OlderAnswer | null {
   if (!v.items.every((it) => isObj(it) && isItemId(it.id))) return null;
   if (new TextEncoder().encode(JSON.stringify(v.items)).length > OLDER_LIMITS.answerMaxBytes) return null;
   return { rid: v.rid, ok: true, items: v.items, hasMore: v.hasMore, next: v.next as number };
+}
+
+// ---- live text (2026-12-02) ----------------------------------------------------------------------
+//
+// The journal writes a block of the thread only when it ends, so a long paragraph reached a viewer all at
+// once. A `live` frame carries the text of the MAIN agent's blocks that still stream (prose, thinking, a
+// tool's input as it is typed), up to LIVE_LIMITS.perSecond times a second. Host → room → viewers only; the
+// room never stores it and a late viewer gets no copy (the host sends the whole text again at a new viewer,
+// and every 2 s). The host masks the WHOLE text of a block before it cuts a part to send, and holds back the
+// word that is not finished, so a secret split across two frames is masked like any other.
+//
+// `blocks` is every open block, in order: a block not in the list has ended (its journal item is on its
+// way). A block's `text` replaces the block's text from offset `at` (in UTF-16 units) to its end; `at` is
+// usually the length the viewer has (an append). `full`: the viewer may start the block at `at` even when it
+// has less than that (a late viewer: the head of a long block is not sent; the page shows "…" first).
+// `seq`: the last journal seq the host sent before this frame. The page shows the live blocks only while it
+// has no item with a higher seq: the item that ends a block replaces its live row, with no duplicate.
+
+export const LIVE_LIMITS = {
+  /** Live frames per share per second (the host's throttle; the room drops more). */
+  perSecond: 10,
+  /** The most text of one block a frame carries; a longer block sends its tail. */
+  blockMaxChars: 8000,
+  blocksMax: 4,
+  /** A larger live frame (UTF-8 bytes) is dropped by the room. */
+  frameMaxBytes: 128 * 1024,
+  keyMaxChars: 64,
+  nameMaxChars: 200,
+} as const;
+
+export type LiveKind = 'text' | 'thinking' | 'tool';
+export interface LiveBlock {
+  key: string;
+  kind: LiveKind;
+  at: number;
+  text: string;
+  full?: true;
+  /** A tool block: the tool's name and its call id. */
+  name?: string;
+  id?: string;
+}
+export type LiveFrame = { t: 'live'; seq: number; blocks: LiveBlock[] };
+
+const LIVE_KINDS: string[] = ['text', 'thinking', 'tool'];
+
+/** A live frame with only its known fields, or null when it is malformed or past a limit. */
+export function cleanLive(v: unknown): LiveFrame | null {
+  if (!isObj(v) || v.t !== 'live' || !Number.isSafeInteger(v.seq) || (v.seq as number) < 0) return null;
+  if (!Array.isArray(v.blocks) || v.blocks.length > LIVE_LIMITS.blocksMax) return null;
+  const blocks: LiveBlock[] = [];
+  for (const b of v.blocks) {
+    if (!isObj(b) || !isStr(b.key, LIVE_LIMITS.keyMaxChars) || !b.key || !LIVE_KINDS.includes(b.kind as string)) return null;
+    if (!Number.isSafeInteger(b.at) || (b.at as number) < 0 || !isStr(b.text, LIVE_LIMITS.blockMaxChars)) return null;
+    if (b.name !== undefined && !isStr(b.name, LIVE_LIMITS.nameMaxChars)) return null;
+    if (b.id !== undefined && !isStr(b.id, LIVE_LIMITS.nameMaxChars)) return null;
+    blocks.push({
+      key: b.key, kind: b.kind as LiveKind, at: b.at as number, text: b.text,
+      ...(b.full === true ? { full: true as const } : {}),
+      ...(typeof b.name === 'string' ? { name: b.name } : {}), ...(typeof b.id === 'string' ? { id: b.id } : {}),
+    });
+  }
+  return { t: 'live', seq: v.seq as number, blocks };
+}
+
+/** A block as a page holds it: its text from `base` (base > 0: the head was never sent). */
+export interface LiveText { key: string; kind: LiveKind; base: number; text: string; name?: string; id?: string }
+
+/** The page's live blocks after a frame: each listed block patched (or started), every other one gone. */
+export function applyLive(prev: readonly LiveText[], f: LiveFrame): LiveText[] {
+  const out: LiveText[] = [];
+  for (const b of f.blocks) {
+    const had = prev.find((p) => p.key === b.key && p.kind === b.kind);
+    const meta = { ...(b.name !== undefined ? { name: b.name } : had?.name !== undefined ? { name: had.name } : {}), ...(b.id !== undefined ? { id: b.id } : had?.id !== undefined ? { id: had.id } : {}) };
+    if (had && b.at >= had.base && b.at <= had.base + had.text.length) {
+      out.push({ key: b.key, kind: b.kind, base: had.base, text: had.text.slice(0, b.at - had.base) + b.text, ...meta });
+    } else if (!had && b.at === 0) {
+      out.push({ key: b.key, kind: b.kind, base: 0, text: b.text, ...meta });
+    } else if (b.full) {
+      out.push({ key: b.key, kind: b.kind, base: b.at, text: b.text, ...meta });
+    } else if (had) {
+      out.push(had); // a part the page cannot place (it missed a frame): the next full frame mends it
+    }
+  }
+  return out;
+}
+
+// ---- follow the owner's scroll (2026-12-02) ------------------------------------------------------
+//
+// A viewer can tick "Follow David's scroll": their Pretty transcript then goes where the owner's goes. The
+// owner's page sends where its chat is scrolled, by CONTENT, not pixels (the two pages have other widths):
+// the journal seq of the top item in view (the same item ids as presence) and how far down that item the
+// view's top edge is, as a fraction of the item's height. `bottom`: the owner is at the end (following new
+// output), and the viewer pins to the end too. Seqs and numbers only, no text. Owner → daemon → room → every
+// viewer, at most 10 a second, only while a viewer is in the room. The room never stores it (memory only:
+// the latest one goes to a viewer who joins late).
+
+export type ScrollFrame = { t: 'scroll'; item: string | null; fy: number; bottom: boolean };
+
+export const SCROLL_LIMITS = {
+  /** Scroll frames per second from the owner (the owner page, the daemon and the room each hold to it). */
+  perSecond: 10,
+} as const;
+
+/** A journal seq as an item id: digits only (so the frame can carry no text). */
+const SEQ_ID_RE = /^[0-9]{1,15}$/;
+
+/** A scroll frame with only its known fields, `fy` clamped to -0.5..1.5, or null when it is malformed. */
+export function cleanScroll(v: unknown): ScrollFrame | null {
+  if (!isObj(v) || typeof v.bottom !== 'boolean' || !isNum(v.fy)) return null;
+  if (v.item !== null && !(typeof v.item === 'string' && SEQ_ID_RE.test(v.item))) return null;
+  return { t: 'scroll', item: v.item, fy: Math.min(1.5, Math.max(-0.5, v.fy)), bottom: v.bottom };
 }

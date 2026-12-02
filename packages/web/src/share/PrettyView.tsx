@@ -59,12 +59,14 @@ export interface PrettyViewProps {
   scopeId?: string;
   /** Older pages (share/older.ts): scroll to the top to load earlier messages, as on the owner's page. */
   paging?: ChatBodyPaging;
+  /** The viewer follows the owner's scroll: the body's own stick-to-end is off (ChatBody `following`). */
+  following?: boolean;
 }
 
 /** The read-only conversation. Each drawn unit is one `data-share-item` block (the presence anchor). */
 const NO_ANSWER = () => false;
 
-export function PrettyView({ items, busy, connected = true, live, thread = null, ownerName = 'The owner', onContainer, overlay, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)', scopeId = 'share', paging }: PrettyViewProps) {
+export function PrettyView({ items, busy, connected = true, live, thread = null, ownerName = 'The owner', onContainer, overlay, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)', scopeId = 'share', paging, following = false }: PrettyViewProps) {
   // A name row on every human message, as the owner's chat draws while it shares (ViewerBubble.tsx).
   const nameRows = useMemo(() => ({ youColor }), [youColor]);
   const { source, colors, question, turnRunning, loginItem, hidden } = useShareChatSource({ items, busy, connected, streaming: live, thread, paging }, senderOf);
@@ -85,7 +87,7 @@ export function PrettyView({ items, busy, connected = true, live, thread = null,
     <ImageViewerHost>
     <div className="chat-scope share-pretty">
       <ChatBody scopeId={scopeId} source={source} ext={ext} loginItem={loginItem} hidden={hidden} question={questionCard}
-        overlay={overlay} viewport={VIEWPORT} emptyText="No messages yet." onScrollerRef={onContainer} />
+        overlay={overlay} viewport={VIEWPORT} emptyText="No messages yet." onScrollerRef={onContainer} following={following} />
     </div>
     </ImageViewerHost>
     </ViewerColors.Provider>

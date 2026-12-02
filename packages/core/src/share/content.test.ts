@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { IMAGE_INLINE_MAX_BYTES, SNAPSHOT_MAX_ITEMS, capItems, mainThread, shareItem, transcriptItems } from './content.js';
+import { IMAGE_INLINE_MAX_BYTES, SNAPSHOT_MAX_ITEMS, capItems, mainThread, shareItem, transcriptItems, viewerShown } from './content.js';
 
 const noImages = () => null;
 const b64 = (bytes: number) => Buffer.alloc(bytes, 7).toString('base64');
@@ -110,5 +110,35 @@ describe('cost and tokens never go to viewers (lead 2026-12-02)', () => {
     const tx = transcriptItems([a, r], noImages);
     expect(JSON.stringify(tx)).not.toMatch(/input_tokens|total_cost_usd/);
     expect((tx[1].payload as { duration_ms: number }).duration_ms).toBe(1);
+  });
+});
+
+describe('harness context and other fields never go to viewers (Fable review M1, 2026-12-02)', () => {
+  const ctx = { type: 'user', isMeta: true, dispatch_context: true, message: { content: [{ type: 'text', text: '<environment_context>/Users/owner</environment_context>' }] } };
+  test('a `context` row, an isMeta payload and a dispatch_context payload are not shown', () => {
+    expect(viewerShown({ kind: 'context', payload: { type: 'user', message: { content: 'AGENTS.md' } } })).toBe(false);
+    expect(viewerShown({ kind: 'user', payload: ctx })).toBe(false);
+    expect(viewerShown({ kind: 'user', payload: { type: 'user', isMeta: true, message: { content: 'x' } } })).toBe(false);
+    expect(viewerShown({ kind: 'user', payload: { type: 'user', dispatch_context: true, message: { content: 'x' } } })).toBe(false);
+    expect(viewerShown({ kind: 'user', payload: { type: 'user', message: { content: 'hello' } } })).toBe(true);
+    expect(mainThread(ctx)).toBe(false);
+  });
+
+  test('a transcript history drops isMeta events', () => {
+    const tx = transcriptItems([ctx, { type: 'user', uuid: 'u2', message: { content: 'hi' } }], noImages);
+    expect(tx.map((i) => i.id)).toEqual(['tx-u2']);
+  });
+
+  test('a turn end keeps only the fields the viewer footer draws (allow-list): no Grok telemetry, no session id', () => {
+    const it = shareItem({ seq: 9, kind: 'result', at: 'x', payload: {
+      type: 'result', subtype: 'success', is_error: false, duration_ms: 5, num_turns: 2, telemetry: { costTotalUsd: 4.2 },
+      session_id: 'sess-1', uuid: 'u', result: 'the final answer', permission_denials: [{ tool_name: 'Bash' }], usage: { input_tokens: 1 },
+    } }, noImages);
+    expect(it.payload).toEqual({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5, num_turns: 2 });
+  });
+
+  test('an error turn end keeps its error text (the footer shows it)', () => {
+    const it = shareItem({ seq: 9, kind: 'result', at: 'x', payload: { type: 'result', subtype: 'error', is_error: true, result: 'boom', errors: ['e1'], duration_ms: 1, telemetry: { costTotalUsd: 1 } } }, noImages);
+    expect(it.payload).toEqual({ type: 'result', subtype: 'error', is_error: true, result: 'boom', errors: ['e1'], duration_ms: 1 });
   });
 });

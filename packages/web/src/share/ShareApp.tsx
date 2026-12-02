@@ -5,6 +5,7 @@ import { LIMITS, OWNER_COLOR, colorFor, type Who } from './protocol';
 import { getInfo, getMe } from './api';
 import { Gate } from './Gate';
 import { PrettyView, type SenderOf } from './PrettyView';
+import { liveItems } from './liveItems';
 import { Composer, PromptTray, type AttachedImage } from './Composer';
 import { uploadImage } from './images';
 import { ShareBar } from './ShareBar';
@@ -21,7 +22,18 @@ import type { ShareAction } from './state';
 import { initialTabs, tabsReducer, visibleTabs } from './tabs/state';
 import { THREAD_TAB, TabBar } from './tabs/TabBar';
 import { CardList } from './tabs/CardList';
+import { InboxRows } from './tabs/InboxRows';
+import { SideColumn } from './tabs/SideColumn';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { FilesPanel } from './tabs/FilesPanel';
+import { FollowStopped, useFollowSetting } from './follow/FollowToggle';
+import { SettingsMenu } from './settings/SettingsMenu';
+import { HIDE_CURSORS_KEY, HIDE_MY_CURSOR_KEY, useViewerFlag } from './settings/viewerSettings';
+import { useFollowScroll } from './follow/useFollowScroll';
+
+/** The page's phone width (ShareBar.tsx, share.css): at or below it the tabs; above it the right column. */
+const PHONE_MAX = 600;
+const INBOX_TAB = 'previews:inbox';
 
 /** xterm only for a CLI share: a Pretty share never downloads it. */
 const CliView = lazy(() => import('./CliView').then((m) => ({ default: m.CliView })));
@@ -87,18 +99,27 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const dispatch = useCallback((a: ShareAction) => { dispatchShare(a); dispatchTabs(a); }, []);
   const [activeTab, setActiveTab] = useState<string>(THREAD_TAB);
   const feed = useMemo(() => new CliFeed(), []);
+  // The blocks that still stream, as the owner's in-progress items (liveItems.ts); recomputed only when they change.
+  const live = useMemo(() => liveItems(s), [s.live, s.liveSeq, s.items]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const [epoch, setEpoch] = useState(0);
   const { send } = useShareSocket(id, true, { dispatch, feed, onSignedOut }, epoch);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [term, setTerm] = useState<Terminal | null>(null);
   const localSeq = useRef(0);
   const pointerScreen = usePointerScreen();
+  const phone = useIsMobile(PHONE_MAX);
 
   const interact = s.config?.mode === 'interact' && !s.ended;
   useEffect(() => { document.title = s.title ? `${s.title} — shared thread` : 'Shared thread'; }, [s.title]);
   const ownerName = s.ownerName ?? 'The owner';
 
-  usePresenceSender(container, (u) => { send({ t: 'presence', cursor: u.cursor, sel: u.sel }); }, { kind: s.kind ?? 'pretty', term, enabled: !s.ended && s.connected });
+  // The settings menu: "Hide other cursors" draws no one's pointer here (nothing is sent); "Don't show my cursor"
+  // stops my presence frames. Turning it on stops the sender, whose cleanup sends one `cursor: null, sel: null`,
+  // so the others drop my last pointer at once. My name stays in their people list.
+  const [hideOthers, setHideOthers] = useViewerFlag(HIDE_CURSORS_KEY);
+  const [hideMine, setHideMine] = useViewerFlag(HIDE_MY_CURSOR_KEY);
+  usePresenceSender(container, (u) => { send({ t: 'presence', cursor: u.cursor, sel: u.sel }); }, { kind: s.kind ?? 'pretty', term, enabled: !s.ended && s.connected && !hideMine });
   // The owner sees "Viewing now" while this page is visible and focused, else when I was last active.
   useActivitySender((visible) => { send({ t: 'activity', visible }); }, !s.ended && s.connected);
 
@@ -123,6 +144,13 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
 
   // Older pages (Pretty): asked of the owner's computer through the room, as the owner's chat pages its history.
   const paging = useOlderPages(s.older, send, dispatch);
+  // Follow the owner's scroll (Pretty only): a deliberate scroll of my own turns it off, with a quiet line.
+  const [follow, setFollow] = useFollowSetting();
+  const [stopped, setStopped] = useState(false);
+  const pretty = s.kind === 'pretty';
+  const onManualScroll = useCallback(() => { setFollow(false); setStopped(true); }, [setFollow]);
+  const pickFollow = useCallback((on: boolean) => { setFollow(on); setStopped(false); }, [setFollow]);
+  useFollowScroll(pretty ? container : null, s.ownerScroll, follow && pretty, onManualScroll);
 
   const onDraft = useCallback((text: string) => { if (interact) send({ t: 'draft', text: truncateBytes(text, LIMITS.promptMaxBytes - 64) }); }, [interact, send]);
 
@@ -154,13 +182,19 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const drafts = Object.values(s.drafts);
   const prompts = visiblePrompts(s.prompts, s.items, s.me);
   const shownTabs = visibleTabs(tabs);
-  // The owner turned the open tab off: back to the thread at once.
-  const active = activeTab === THREAD_TAB || shownTabs.some((t) => t.id === activeTab) ? activeTab : THREAD_TAB;
+  // The owner turned the open tab off: back to the thread at once. A desktop has no tabs: the thread is always shown.
+  const active = phone && (activeTab === THREAD_TAB || shownTabs.some((t) => t.id === activeTab)) ? activeTab : THREAD_TAB;
   const activeInfo = shownTabs.find((t) => t.id === active);
   const counts: Record<string, number> = {};
   for (const t of shownTabs) if (t.id !== 'files') counts[t.id] = tabs.cards[t.id]?.length ?? 0;
-  // A phone or a touch screen draws no one's pointer, highlight or edge marker (it never sends one either).
-  const overlay = pointerScreen ? <PresenceLayer peers={peers} container={container} kind={s.kind ?? 'pretty'} term={term} /> : null;
+  // A phone or a touch screen draws no one's pointer, highlight or edge marker (it never sends one either);
+  // nor does a viewer who chose "Hide other cursors".
+  const tabBody = (tabId: string) => (tabId === 'files'
+    ? <FilesPanel answers={tabs.files} send={send} online={s.connected && s.hostOnline} />
+    : tabId === INBOX_TAB ? <InboxRows cards={tabs.cards[tabId] ?? []} empty="Nothing here yet." />
+      : <CardList cards={tabs.cards[tabId] ?? []} empty="Nothing here yet." />);
+  const side = !phone && s.me && shownTabs.length > 0;
+  const overlay = pointerScreen && !hideOthers ? <PresenceLayer peers={peers} container={container} kind={s.kind ?? 'pretty'} term={term} /> : null;
 
   return (
     <div className={`share-app share-app--${s.kind ?? 'pretty'}`}>
@@ -170,48 +204,57 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
       )}
       {!s.connected && s.me && s.hostOnline && <div className="share-offline share-offline--quiet" role="status">Reconnecting…</div>}
       {s.notice && <div className="share-offline share-offline--quiet" role="status">{s.notice}</div>}
-      {s.me && shownTabs.length > 0 && <TabBar tabs={shownTabs} counts={counts} active={active} onPick={setActiveTab} />}
+      {phone && s.me && shownTabs.length > 0 && <TabBar tabs={shownTabs} counts={counts} active={active} onPick={setActiveTab} />}
       {activeInfo && (
         <div className="share-tab-panel" role="tabpanel" aria-label={activeInfo.label}>
           <div className="share-tab-panel__inner">
             {activeInfo.hint && <p className="share-tab-panel__hint">{activeInfo.hint}</p>}
-            {activeInfo.id === 'files'
-              ? <FilesPanel answers={tabs.files} send={send} online={s.connected && s.hostOnline} />
-              : <CardList cards={tabs.cards[activeInfo.id] ?? []} empty="Nothing here yet." />}
+            {tabBody(activeInfo.id)}
           </div>
         </div>
       )}
-      {/* The transcript stays mounted under a tab, so its scroll place and the terminal survive. */}
-      <div className={`share-main${activeInfo ? ' share-main--hidden' : ''}`}>
-        {!s.me ? (
-          <div className="share-center"><span className="share-shimmer">Connecting…</span></div>
-        ) : s.kind === 'cli' ? (
-          <Suspense fallback={<div className="share-center"><span className="share-shimmer">Loading the terminal…</span></div>}>
-            <CliView feed={feed} size={s.cliSize} theme={theme} onReady={(c, t) => { setContainer(c); setTerm(t); }} overlay={overlay} />
-          </Suspense>
-        ) : (
-          <PrettyView scopeId={`share:${id}`} items={s.items} busy={s.busy} connected={s.connected} thread={s.thread} ownerName={ownerName} onContainer={setContainer} overlay={overlay} senderOf={senderOf} youColor={s.me?.color} paging={paging} />
-        )}
-      </div>
-      <div className="share-bottom">
-        {interact && (
-          <PromptTray prompts={prompts} onDismiss={(localId) => dispatch({ type: 'dismiss', localId })}
-            onCancel={(pid) => { send({ t: 'cancel-prompt', pid }); }}
-            onEdit={(pid, text) => { send({ t: 'edit-prompt', pid, text }); }} />
-        )}
-        {interact && <Composer hostOnline={s.hostOnline} ownerName={ownerName} onSend={onSend} onDraft={onDraft} imagesOn={s.kind === 'pretty' && s.images} onSendImage={onSendImage} />}
-        {s.me && (
-          <ShareBar people={people} drafts={drafts} hostOnline={s.hostOnline} mode={s.config?.mode ?? 'view'} selfId={s.me.id} />
-        )}
+      <div className={`share-body${side ? ' share-body--side' : ''}`}>
+        <div className="share-body__center">
+          {/* The transcript stays mounted under a tab, so its scroll place and the terminal survive. */}
+          <div className={`share-main${activeInfo ? ' share-main--hidden' : ''}`}>
+            {!s.me ? (
+              <div className="share-center"><span className="share-shimmer">Connecting…</span></div>
+            ) : s.kind === 'cli' ? (
+              <Suspense fallback={<div className="share-center"><span className="share-shimmer">Loading the terminal…</span></div>}>
+                <CliView feed={feed} size={s.cliSize} theme={theme} onReady={(c, t) => { setContainer(c); setTerm(t); }} overlay={overlay} />
+              </Suspense>
+            ) : (
+              <PrettyView scopeId={`share:${id}`} items={s.items} live={live} busy={s.busy} connected={s.connected} thread={s.thread} ownerName={ownerName} onContainer={setContainer} overlay={overlay} senderOf={senderOf} youColor={s.me?.color} paging={paging} following={follow && pretty} />
+            )}
+          </div>
+          <div className="share-bottom">
+            {pretty && stopped && !follow && <FollowStopped onFollow={() => pickFollow(true)} />}
+            {interact && (
+              <PromptTray prompts={prompts} onDismiss={(localId) => dispatch({ type: 'dismiss', localId })}
+                onCancel={(pid) => { send({ t: 'cancel-prompt', pid }); }}
+                onEdit={(pid, text) => { send({ t: 'edit-prompt', pid, text }); }} />
+            )}
+            {interact && <Composer hostOnline={s.hostOnline} ownerName={ownerName} onSend={onSend} onDraft={onDraft} imagesOn={s.kind === 'pretty' && s.images} onSendImage={onSendImage} />}
+            {s.me && (
+              <ShareBar people={people} drafts={drafts} hostOnline={s.hostOnline} mode={s.config?.mode ?? 'view'} selfId={s.me.id}
+                settings={<SettingsMenu ownerName={s.ownerName} followAvailable={pretty} follow={follow} onFollow={pickFollow}
+                  hideOthers={hideOthers} onHideOthers={setHideOthers} hideMine={hideMine} onHideMine={setHideMine} />} />
+            )}
+          </div>
+        </div>
+        {side && <SideColumn tabs={shownTabs} counts={counts} render={tabBody} />}
       </div>
     </div>
   );
 }
 
-/** The share page `/<id>`: the check, the PIN gate, then the live thread. */
-export function ShareApp({ id }: { id: string }) {
+/** The share page `/<id>`: the check, the PIN gate, then the live thread. `linkPin` came in the link's `#pin=`. */
+export function ShareApp({ id, linkPin = null }: { id: string; linkPin?: string | null }) {
   useViewerTheme();
   const [phase, setPhase] = useState<Phase>({ t: 'loading' });
+  // The link PIN is used once (Fable review M1): the first try drops it, so a later gate (after a sign-out) asks for the PIN.
+  const [pinFromLink, setPinFromLink] = useState(linkPin);
+  const dropLinkPin = useCallback(() => setPinFromLink(null), []);
 
   const check = useCallback(async () => {
     try {
@@ -229,7 +272,7 @@ export function ShareApp({ id }: { id: string }) {
   switch (phase.t) {
     case 'loading': return <main className="share-center"><span className="share-shimmer">Loading…</span></main>;
     case 'missing': return <EndedScreen />;
-    case 'gate': return <Gate id={id} locked={phase.locked} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
+    case 'gate': return <Gate id={id} locked={phase.locked} linkPin={pinFromLink} onLinkPinUsed={dropLinkPin} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
     case 'live': return <LiveShare id={id} onSignedOut={() => void check()} />;
   }
 }

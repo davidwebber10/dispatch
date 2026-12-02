@@ -4,6 +4,9 @@
 // remote one, or one the journal no longer has becomes a short text notice.
 import { LIMITS } from './protocol.js';
 
+/** journal/recorder.ts CONTEXT_MARK (not imported: the recorder's module graph stays out of the share's). */
+const CONTEXT_MARK = 'dispatch_context';
+
 export const IMAGE_INLINE_MAX_BYTES = 300 * 1024;
 export const SNAPSHOT_MAX_ITEMS = 400;
 /** Under the relay's 2 MB snapshot cap, with room for the frame around the items. */
@@ -72,25 +75,48 @@ function helperSteps(content: unknown): unknown[] {
 export function mainThread(payload: unknown): boolean {
   if (!payload || typeof payload !== 'object') return true;
   const o = payload as Record<string, unknown>;
+  // Harness context (Fable review M1): a system reminder, AGENTS.md, <user_instructions>, <environment_context>.
+  // The owner's page skips it (`isMeta`); a viewer never gets it.
+  if (o.isMeta === true || o[CONTEXT_MARK] === true) return false;
   if (!helperFrame(o)) return true;
   if (o.type === 'result') return false;
   if (o.type === 'assistant') return helperSteps((o.message as { content?: unknown } | undefined)?.content).length > 0;
   return true;
 }
 
+/** A journal item a viewer may get: not a `context` row (harness context), and a frame of the main timeline. */
+export function viewerShown(item: { kind?: unknown; payload: unknown }): boolean {
+  return item.kind !== 'context' && mainThread(item.payload);
+}
+
 /**
- * What a viewer never gets in a frame (lead 2026-12-02): the cost and the token counts (a turn end's
- * `total_cost_usd`, `usage`, `modelUsage`; an assistant message's `usage`), and a helper's prose and thinking.
+ * The fields of a turn end that a viewer gets (Fable review M1: an ALLOW-list, so a new field, such as Grok's
+ * `telemetry.costTotalUsd`, never leaks): what the viewer's footer draws (web lib/convFold.ts: the error flag, the
+ * time, the turn count, and an error's text). `parent_tool_use_id` marks a helper's turn end, which the fold skips.
+ */
+const RESULT_FIELDS = ['type', 'subtype', 'is_error', 'duration_ms', 'num_turns', 'parent_tool_use_id'] as const;
+
+function resultForViewer(o: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of RESULT_FIELDS) if (k in o) out[k] = o[k];
+  // The final text of a turn that went well is in its assistant item; only an error shows `result` (errorText).
+  if (o.is_error === true) {
+    if (typeof o.result === 'string') out.result = o.result;
+    if (Array.isArray(o.errors)) out.errors = o.errors.filter((e) => typeof e === 'string');
+  }
+  return out;
+}
+
+/**
+ * What a viewer never gets in a frame (lead 2026-12-02): the cost and the token counts (a turn end keeps only the
+ * allow-listed fields; an assistant message loses its `usage`), and a helper's prose and thinking.
  * A turn end keeps its time and turn count: the viewer's footer shows them.
  */
 function forViewer(payload: unknown): unknown {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
   const o = payload as Record<string, unknown>;
   let out = o;
-  if (o.type === 'result' && ('total_cost_usd' in o || 'usage' in o || 'modelUsage' in o)) {
-    const { total_cost_usd: _c, usage: _u, modelUsage: _m, ...rest } = o;
-    out = rest;
-  }
+  if (o.type === 'result') out = resultForViewer(o);
   const msg = o.message;
   if (o.type === 'assistant' && msg && typeof msg === 'object' && !Array.isArray(msg)) {
     const m = msg as Record<string, unknown>;

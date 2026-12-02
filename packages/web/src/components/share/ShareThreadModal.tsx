@@ -11,7 +11,7 @@ import { fontVar } from '../../lib/fontSize';
 import { viewerColor, viewerInitials } from '../../lib/shareViewers';
 import {
   APPROVAL_LOCKED, DEFAULT_SHARE_MINUTES, DEFAULT_SHARE_TOOLS, FOREVER_WARNING, HIDE_SECRETS_HINT, HISTORY_HINT, IMAGES_HINT, IMAGES_NEED_REVIEW, HISTORY_OFF_HINT, INTERACT_NEEDS_CLAUDE, INTERACT_NEEDS_END,
-  INTERACT_WARNING, PIN_HINT, SHARE_DURATIONS, durationFromValue, durationValue, formatSharePin, needsAsk, shareLinkAndPin, timeLeft, toolsSummary, withoutDanger,
+  INTERACT_WARNING, PIN_HINT, SHARE_DURATIONS, durationFromValue, durationValue, formatSharePin, needsAsk, shareLinkWithPin, timeLeft, toolsSummary, withoutDanger,
 } from '../../lib/shareTools';
 import { Toggle } from '../settings/ui';
 import { Modal } from '../common/Modal';
@@ -274,7 +274,7 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
   const mode = share.mode;
   const [now, setNow] = useState(() => Date.now());
   const approval = share.approval ?? DEFAULT_APPROVAL;
-  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | 'mask' | 'images' | 'tabs' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | 'mask' | 'images' | 'tabs' | 'history' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -290,7 +290,7 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
   }, [share.expiresAt]);
 
   /** One PATCH or DELETE; true when it worked. */
-  const run = async (kind: 'save' | 'extend' | 'stop' | 'mask' | 'images' | 'tabs', fn: () => Promise<ShareInfo | null>): Promise<boolean> => {
+  const run = async (kind: 'save' | 'extend' | 'stop' | 'mask' | 'images' | 'tabs' | 'history', fn: () => Promise<ShareInfo | null>): Promise<boolean> => {
     setBusy(kind); setError(null);
     try { useShares.getState().put(tab.id, mode, await fn()); return true; }
     catch (e) {
@@ -303,7 +303,7 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
     finally { setBusy(null); }
   };
   // The mode never goes in a PATCH: a link keeps the mode it was made with.
-  const change = (kind: 'save' | 'extend' | 'mask' | 'images' | 'tabs', input: Parameters<typeof shareApi.changeThreadShare>[2]) => run(kind, () => shareApi.changeThreadShare(tab.id, mode, input));
+  const change = (kind: 'save' | 'extend' | 'mask' | 'images' | 'tabs' | 'history', input: Parameters<typeof shareApi.changeThreadShare>[2]) => run(kind, () => shareApi.changeThreadShare(tab.id, mode, input));
   const pickApproval = (a: ShareApproval) => {
     setAllowConfirmed(false);
     if (a === 'allow') { setPendingAllow(true); return; }
@@ -320,7 +320,8 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
   const imagesBlocked = approval === 'allow' || pendingAllow;
   const images = share.images === true && !imagesBlocked;
   const stop = () => { setConfirmStop(false); void run('stop', async () => { await shareApi.stopThreadShare(tab.id, mode); return null; }); };
-  const [bothDone, doCopyBoth] = useCopied();
+  const [linkDone, doCopyLink] = useCopied();
+  const [, doCopyBare] = useCopied();
   const brake = async () => {
     setBusy('brake'); setError(null);
     try { await shareApi.stopViewerTurn(tab.id); void useShares.getState().loadThread(tab.id); }
@@ -339,9 +340,23 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
   return (
     <div data-testid="share-active" data-mode={mode} style={column(12)}>
       <div style={{ ...column(6), border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-base)', padding: '8px 8px 8px 12px' }}>
-        <CopyRow title="Link" value={share.url} copyLabel="Copy link" copied="Link copied" />
-        <CopyRow title="PIN" value={formatSharePin(share.pin)} copyLabel="Copy PIN" copied="PIN copied" />
-        <span data-testid="share-pin-hint" style={{ ...hintLine, fontSize: fontVar(11.5) }}>{PIN_HINT}</span>
+        {/* One copy action (owner request 2026-12-02): the link with its PIN in the fragment opens the thread. */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <span style={{ ...label, width: 30, flexShrink: 0 }}>Link</span>
+          <span data-testid="share-link" style={mono} title={share.url}>{share.url}</span>
+          <Button variant="secondary" size="sm" icon={copyIcon(linkDone)} onClick={() => void doCopyLink(shareLinkWithPin(share.url, share.pin), 'Link with PIN copied')}>Copy link with PIN</Button>
+        </div>
+        <span data-testid="share-pin-hint" style={{ ...hintLine, fontSize: fontVar(11.5) }}>{PIN_HINT[mode]}</span>
+        {/* The quiet way, for owners who send the link and the PIN on two channels. */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, borderTop: '1px solid var(--color-border)', paddingTop: 6 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <CopyRow title="PIN" value={formatSharePin(share.pin)} copyLabel="Copy PIN" copied="PIN copied" />
+          </div>
+          <button type="button" onClick={() => void doCopyBare(share.url, 'Link copied without the PIN')}
+            style={{ background: 'none', border: 'none', padding: 0, flexShrink: 0, font: 'inherit', fontSize: fontVar(12), color: 'var(--color-text-secondary)', cursor: 'pointer', borderBottom: '1px dashed var(--color-text-tertiary)' }}>
+            Copy without PIN
+          </button>
+        </div>
       </div>
 
       <div data-testid="share-status" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: fontVar(12.5), color: 'var(--color-text-secondary)', minWidth: 0 }}>
@@ -391,6 +406,9 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
             )} />
         )}
         {mode === 'interact' && <ToolsRow tools={share.tools} onOpen={() => { setError(null); setToolsOpen(true); }} />}
+        {/* Live in both modes: the daemon sends the room a new snapshot with the earlier messages, or without them. */}
+        <SwitchRow title="Show earlier messages" hint={share.history ? HISTORY_HINT : HISTORY_OFF_HINT} on={share.history} disabled={busy !== null}
+          onToggle={() => void change('history', { history: !share.history })} />
         <SwitchRow title="Hide secrets" hint={HIDE_SECRETS_HINT} on={maskSecrets} disabled={busy !== null} onToggle={() => void change('mask', { maskSecrets: !maskSecrets })} />
         {imagesRow && (
           <SwitchRow title="Allow images" hint={imagesBlocked ? IMAGES_NEED_REVIEW : IMAGES_HINT} on={images} disabled={busy !== null || imagesBlocked}
@@ -400,15 +418,11 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
           onToggle: (id) => void change('tabs', { tabs: toggled(tabOptions ?? [], share.tabs ?? [], id) }) })}
       </Rows>
 
-      <InfoLine>
-        <span data-testid="share-history">{share.history ? 'Viewers also see the earlier messages.' : 'Viewers see only what happens after sharing started.'}</span>
-        {mode === 'interact' && <> {interactWarning}</>}
-      </InfoLine>
+      {mode === 'interact' && <InfoLine>{interactWarning}</InfoLine>}
 
       {error && <span role="alert" style={errorLine}>{error}</span>}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Button variant="secondary" size="sm" icon={copyIcon(bothDone)} onClick={() => void doCopyBoth(shareLinkAndPin(share.url, share.pin), 'Link and PIN copied')}>Copy link and PIN</Button>
         <span style={{ flex: 1 }} />
         <Button variant="danger" size="sm" loading={busy === 'stop'} disabled={busy !== null} onClick={() => setConfirmStop(true)}>End link</Button>
       </div>

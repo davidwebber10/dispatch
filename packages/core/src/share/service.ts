@@ -11,7 +11,7 @@ import type { WebSocket } from 'ws';
 import type { AssistRunner } from '../assist/run.js';
 import os from 'node:os';
 import {
-  IMAGE_LIMITS, LIMITS, OWNER_COLOR, cleanAnchor, cleanRange, isAnchor, isImageId, isRange,
+  IMAGE_LIMITS, LIMITS, OWNER_COLOR, SCROLL_LIMITS, cleanAnchor, cleanRange, cleanScroll, isAnchor, isImageId, isRange,
   type CreateShareBody, type HostPromptFrame, type ShareImagesSetting, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
 } from './protocol.js';
 import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
@@ -22,7 +22,7 @@ import { ImageDecoder, ImageRefused, type CanonicalImage } from './image-decode.
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
-import { capItems, mainThread, shareItem, transcriptItems, type ShareItem } from './content.js';
+import { capItems, shareItem, transcriptItems, viewerShown, type ShareItem } from './content.js';
 import { SHARED_VIEWER_APPROVED_NOTE, SHARED_VIEWER_REMINDER, viewerMessage, viewerMessageBlocks, viewerTagOf, type ViewerBlock, type ViewerImage } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
 import { normalizeClaude } from '../status/events.js';
@@ -30,15 +30,19 @@ import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
 import { FILES_TAB, OLDER_LIMITS, TAB_LIMITS, isTabIds, type Card, type TabInfo } from './protocol.js';
 import { fetchDeniedStatic } from './gate-rules.js';
 import type { AvailableTab, ShareTabSource } from './tabs.js';
+import { LiveStream, liveText, type LiveSource } from './live.js';
+import { LIVE_LIMITS, type StateFrame } from './protocol.js';
 import type { ThreadViewState } from '../journal/recorder.js';
-import type { StateFrame } from './protocol.js';
 
 export interface ShareInfo {
   id: string; terminalId: string; url: string; pin: string;
   kind: ShareKind; mode: ShareMode; tools: string[];
   /** How viewer prompts get in: ask (owner approves each) | filter (Haiku, then the owner for a flag) | allow. */
   approval: ApprovalMode;
-  /** True: viewers see the thread from its start. False (default): only what happens after the share began. */
+  /**
+   * True: viewers see the thread from its start. False (default): only what happens after the share began.
+   * Changeable while live: the room gets a new snapshot at once (with the earlier items, or without them).
+   */
   history: boolean;
   /**
    * Hide secrets (default true): the secret values Dispatch knows (Doppler, the secrets service, Inbox secrets) are
@@ -157,6 +161,11 @@ export interface ShareServiceDeps {
   gate?: Partial<GateContext['fetch']> & { home?: string };
   journal?: JournalLike;
   /**
+   * The main agent's blocks that still stream (journal/recorder.ts liveBlocks, onLive): a Pretty share sends
+   * them to its viewers as live text (share/live.ts). Absent = items only.
+   */
+  live?: { blocks(terminalId: string): LiveSource[]; onChange(listener: (terminalId: string) => void): () => void };
+  /**
    * The thread's view state (journal/recorder.ts viewState, onState): a Pretty share sends it to its viewers in
    * the state frame (compaction, API retry, sign-in). Absent = the frame carries busy and the question only.
    */
@@ -216,20 +225,34 @@ interface Live {
   /** Recent send times of owner drafts and presence (rate limits). */
   draftTimes: number[];
   presenceTimes: number[];
+  /** Recent send times of the owner's scroll frames (follow the owner's scroll). */
+  scrollTimes: number[];
   /** Each viewer's latest activity report (visible and focused, or not): live state only, never stored. */
   activity: Map<string, { who: Who; visible: boolean; at: number }>;
-  /** CLI, history off: the bytes since the share began (capped), the snapshot after a reconnect. */
+  /** CLI: the bytes since the share began (capped): the snapshot with history off (also after a live switch). */
   ptySince: string[];
   ptySinceBytes: number;
   /** Files requests: recent times per viewer and for the whole share (rate limits). */
   filesTimes: Map<string, number[]>;
   filesRoom: number[];
+  /** Live text (share/live.ts): what the viewers have, the throttle's timer and the time of the last frame. */
+  liveStream: LiveStream;
+  liveTimer: ReturnType<typeof setTimeout> | null;
+  liveAt: number;
+  /**
+   * History off (Fable review L6): the keys of the blocks that streamed already when the share began (or when the
+   * owner turned history off). Their live text never goes. A key leaves the set when its block ends.
+   */
+  liveSkip: Set<string>;
   /** The last state frame sent (JSON), so the same state is not sent twice. Null: send at the next chance. */
   lastState: string | null;
   /** Older-page requests: recent times per viewer and for the whole share (rate limits). */
   olderTimes: Map<string, number[]>;
   olderRoom: number[];
 }
+
+/** The least time between two live frames of a share (LIVE_LIMITS.perSecond). */
+const LIVE_INTERVAL_MS = Math.ceil(1000 / LIVE_LIMITS.perSecond);
 
 /** Files requests a viewer may make per second, and the whole share per minute (Fable review, item 1). */
 const FILES_PER_SECOND = 4;
@@ -322,6 +345,7 @@ export class ShareService {
     try { d.turns.closeAllOnBoot?.(); } catch (err) { console.warn('[share] cannot close the viewer turns of the last run:', err instanceof Error ? err.message : err); }
     // The thread's live stream. One listener each, for every thread; a thread with no live share is skipped at once.
     if (d.journal?.onAppend) this.unsubs.push(d.journal.onAppend((tid, seq) => this.onJournalAppend(tid, seq)));
+    if (d.live) this.unsubs.push(d.live.onChange((tid) => this.onLiveChange(tid)));
     if (d.viewState) this.unsubs.push(d.viewState.onChange((tid) => this.threadStateChanged(tid)));
     if (d.pty) {
       const onData = (tid: string, data: string) => this.onPtyData(tid, data);
@@ -462,7 +486,6 @@ export class ShareService {
       out.maskSecrets = b.maskSecrets;
     }
     if (b.history !== undefined) {
-      if (partial) throw new ShareError(400, 'bad_history', 'history is set when the share starts; stop and share again to change it.');
       if (typeof b.history !== 'boolean') throw new ShareError(400, 'bad_history', 'history must be true or false.');
       out.history = b.history;
     }
@@ -569,10 +592,20 @@ export class ShareService {
       if (err instanceof ShareError && err.code === 'share_gone') this.endLocal(row.id);
       throw err;
     }
-    updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets, images, tabs });
+    const history = p.history ?? row.history;
+    updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets, images, tabs, history });
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
+    // History went off while live: the blocks that stream now send no more live text (Fable review L6).
+    if (l && row.history && !history) for (const k of this.openBlockKeys(next)) l.liveSkip.add(k);
+    // Show earlier messages changed: the room gets a new snapshot (masked like every frame). The viewers' pages and
+    // the relay's stored snapshot (for a late joiner) take it whole: ON fills in the earlier items above, OFF drops
+    // them. The tabs go again too, as their floor (tabSince) follows the switch.
+    if (l && history !== row.history) {
+      this.sendSnapshot(row.id);
+      this.sendTabs(l);
+    }
     // Images went off: every waiting or queued message with an image is blocked now (the pump checks again anyway).
     if (!imagesAllowed(next)) this.pipeline.dropImages(row.id);
     if (l && p.tabs !== undefined && (tabs.length !== row.tabs.length || tabs.some((t) => !row.tabs.includes(t)))) this.sendTabs(l, true);
@@ -662,7 +695,7 @@ export class ShareService {
       const ids = this.byTerminal.get(l.row.terminalId);
       ids?.delete(shareId);
       if (ids && !ids.size) this.byTerminal.delete(l.row.terminalId);
-      for (const t of [l.expiry, l.ptyTimer, l.itemsTimer]) if (t) clearTimeout(t);
+      for (const t of [l.expiry, l.ptyTimer, l.itemsTimer, l.liveTimer]) if (t) clearTimeout(t);
       l.conn.close();
     }
     this.pipeline.dropShare(shareId);
@@ -697,7 +730,11 @@ export class ShareService {
     const opts: HostConnectionOptions = {
       // Read at each connect (security review 2, L1): a rotated secret takes effect at the next connect.
       url: hostSocketUrl(url, row.id), secret: () => this.d.config.read().secret,
-      onOpen: () => { this.sendSnapshot(row.id); const l0 = this.live.get(row.id); if (l0) { this.sendThreadState(l0, true); this.sendTabs(l0); } },
+      onOpen: () => {
+        this.sendSnapshot(row.id);
+        const l0 = this.live.get(row.id);
+        if (l0) { this.sendThreadState(l0, true); this.sendTabs(l0); l0.liveStream.reset(); this.scheduleLive(l0); }
+      },
       onFrame: (f) => this.onRoomFrame(row.id, f),
       onStatus: () => this.changed(row.terminalId, row.mode),
       onGone: () => this.endLocal(row.id),
@@ -716,7 +753,8 @@ export class ShareService {
     };
     const l: Live = {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
-      draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
+      liveStream: new LiveStream(), liveTimer: null, liveAt: 0, liveSkip: row.history ? new Set() : this.openBlockKeys(row),
+      draftTimes: [], presenceTimes: [], scrollTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
       lastState: null, olderTimes: new Map(), olderRoom: [],
     };
     this.live.set(row.id, l);
@@ -777,7 +815,7 @@ export class ShareService {
     let journalItems = false;
     if (page && (page.items.some((i) => ['user', 'assistant', 'tool', 'result'].includes(i.kind)) || (!row.history && page.lastSeq > 0))) {
       journalItems = true;
-      items = page.items.filter((i) => i.seq > floor && mainThread(i.payload)).map((i) => this.shareItemOf(tid, i));
+      items = page.items.filter((i) => i.seq > floor && viewerShown(i)).map((i) => this.shareItemOf(tid, i));
     } else if (row.history) {
       items = transcriptItems(this.d.threads.transcript?.(tid) ?? [], images);
     } else {
@@ -826,7 +864,7 @@ export class ShareService {
       more = rows.length > 0 && rows.length === page.items.length && page.hasMore !== false;
       for (let k = rows.length - 1; k >= 0; k--) {
         const r = rows[k];
-        if (!mainThread(r.payload)) { next = r.seq; continue; }
+        if (!viewerShown(r)) { next = r.seq; continue; }
         const it = this.shareItemOf(tid, r);
         const size = Buffer.byteLength(JSON.stringify(it)) + 1;
         if (size + 2 > OLDER_PAGE_MAX_BYTES) { next = r.seq; continue; } // alone over the cap: left out
@@ -867,23 +905,69 @@ export class ShareService {
     const floor = l.row.history ? 0 : l.row.startSeq;
     for (const seq of [...l.dirtySeqs].filter((s) => s <= l.lastSeq && s > floor).sort((a, b) => a - b)) {
       const it = j.page(tid, { afterSeq: seq - 1, limit: 1 }).items[0];
-      if (it && it.seq === seq && mainThread(it.payload)) out.push(shareItem({ seq: it.seq, kind: it.kind, at: it.at, payload: it.payload, ...(it.truncated ? { truncated: true as const } : {}) }, images));
+      if (it && it.seq === seq && viewerShown(it)) out.push(shareItem({ seq: it.seq, kind: it.kind, at: it.at, payload: it.payload, ...(it.truncated ? { truncated: true as const } : {}) }, images));
     }
     l.dirtySeqs.clear();
     const fresh = j.page(tid, { afterSeq: l.lastSeq, limit: 500 });
-    for (const it of fresh.items) if (mainThread(it.payload)) out.push(shareItem({ seq: it.seq, kind: it.kind, at: it.at, payload: it.payload, ...(it.truncated ? { truncated: true as const } : {}) }, images));
+    for (const it of fresh.items) if (viewerShown(it)) out.push(shareItem({ seq: it.seq, kind: it.kind, at: it.at, payload: it.payload, ...(it.truncated ? { truncated: true as const } : {}) }, images));
     if (fresh.items.length) l.lastSeq = fresh.items[fresh.items.length - 1].seq;
     if (out.length) l.conn.send({ t: 'items', items: capItems(out) });
+    // Right after the items: the live frame with the new seq, so a block that is still open shows on at once.
+    if (out.length && l.liveStream.open) this.sendLive(l);
+  }
+
+  // ── live text (share/live.ts) ──────────────────────────────────────────────
+
+  private onLiveChange(tid: string): void {
+    this.withLive(tid, (l) => { if (l.row.kind === 'pretty') this.scheduleLive(l); });
+  }
+
+  /** At most LIVE_LIMITS.perSecond live frames a second: the first change goes at once, the next after the interval. */
+  private scheduleLive(l: Live): void {
+    if (l.liveTimer || !this.d.live || l.row.kind !== 'pretty') return;
+    const wait = Math.max(0, l.liveAt + LIVE_INTERVAL_MS - Date.now());
+    l.liveTimer = setTimeout(() => { l.liveTimer = null; this.sendLive(l); }, wait);
+    l.liveTimer.unref?.();
+  }
+
+  /** The keys of the thread's blocks that stream now (Pretty). */
+  private openBlockKeys(row: ShareRow): Set<string> {
+    if (row.kind !== 'pretty' || !this.d.live) return new Set();
+    try { return new Set(this.d.live.blocks(row.terminalId).map((b) => b.key)); } catch { return new Set(); }
+  }
+
+  private sendLive(l: Live): void {
+    if (!this.d.live || this.live.get(l.row.id) !== l || !l.conn.online) return;
+    // No viewer in the room (Fable review L4): nothing leaves. The `viewers` frame of the first one resets the
+    // stream and schedules a full frame.
+    if (!l.viewers.length) return;
+    // An item written since the last items frame goes first: the block it ended leaves the live list only after it.
+    if (l.itemsTimer) { clearTimeout(l.itemsTimer); l.itemsTimer = null; this.flushItems(l); }
+    const tid = l.row.terminalId;
+    let source: LiveSource[];
+    try { source = this.d.live.blocks(tid); } catch { return; }
+    if (l.liveSkip.size) {
+      for (const k of [...l.liveSkip]) if (!source.some((b) => b.key === k)) l.liveSkip.delete(k);
+      source = source.filter((b) => !l.liveSkip.has(b.key));
+    }
+    // The WHOLE text of each block is masked here, before LiveStream cuts the part to send (a secret split
+    // across two deltas). The frame is masked again on its way out, as every frame is.
+    const secrets = this.secrets(l.row.maskSecrets);
+    const scrub = this.scrubContext();
+    const blocks = source.map((b) => ({ ...b, text: liveText(b.text, b.kind, secrets, scrub) }));
+    const frame = l.liveStream.frame(blocks, l.lastSeq, Date.now());
+    if (!frame) return;
+    l.liveAt = Date.now();
+    l.conn.send(frame);
   }
 
   private onPtyData(tid: string, data: string): void {
     this.withLive(tid, (l) => {
       if (l.row.kind !== 'cli') return;
-      if (!l.row.history) {
-        l.ptySince.push(data);
-        l.ptySinceBytes += data.length;
-        while (l.ptySinceBytes > LIMITS.ptyScrollbackMaxBytes && l.ptySince.length > 1) l.ptySinceBytes -= l.ptySince.shift()!.length;
-      }
+      // Kept also with history on: the owner may turn it off while live, and the snapshot then needs these bytes.
+      l.ptySince.push(data);
+      l.ptySinceBytes += data.length;
+      while (l.ptySinceBytes > LIMITS.ptyScrollbackMaxBytes && l.ptySince.length > 1) l.ptySinceBytes -= l.ptySince.shift()!.length;
       if (!l.conn.online) return;
       l.ptyChunks.push(data);
       l.ptyTimer ??= setTimeout(() => {
@@ -1092,6 +1176,9 @@ export class ShareService {
         for (const vid of [...l.activity.keys()]) if (!l.viewers.some((v) => v.vid === vid)) l.activity.delete(vid);
         this.sendOwners(tid, { t: 'viewers', list: l.viewers, ...from });
         this.changed(tid, l.row.mode);
+        // A viewer who just came gets the live text whole (the room keeps none of it).
+        l.liveStream.reset();
+        this.scheduleLive(l);
         // A viewer who just came gets the state at once (the room keeps it in memory only, and may have lost it).
         this.sendThreadState(l, true);
         return;
@@ -1470,6 +1557,11 @@ export class ShareService {
       if (typeof v.text !== 'string' || Buffer.byteLength(v.text, 'utf8') > LIMITS.promptMaxBytes) return;
       const frame: HostFrame = { t: 'draft', who: this.ownerWho(), text: v.text };
       for (const l of lives) if (underRate(l.draftTimes, this.now(), LIMITS.draftPerSecond)) l.conn.send(frame);
+    } else if (v.t === 'scroll') {
+      // Follow the owner's scroll: a seq and numbers only (cleanScroll drops anything else), to a room with a viewer in it.
+      const frame = cleanScroll(v);
+      if (!frame) return;
+      for (const l of lives) if (l.viewers.length > 0 && underRate(l.scrollTimes, this.now(), SCROLL_LIMITS.perSecond)) l.conn.send(frame);
     }
   }
 
@@ -1479,7 +1571,7 @@ export class ShareService {
   shutdown(): void {
     this.stopped = true;
     for (const l of this.live.values()) {
-      for (const t of [l.expiry, l.ptyTimer, l.itemsTimer]) if (t) clearTimeout(t);
+      for (const t of [l.expiry, l.ptyTimer, l.itemsTimer, l.liveTimer]) if (t) clearTimeout(t);
       l.conn.close();
     }
     this.live.clear();

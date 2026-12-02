@@ -516,6 +516,55 @@ describe('JournalRecorder: growth', () => {
   });
 });
 
+describe('JournalRecorder: the live blocks of the main agent (share live text, 2026-12-02)', () => {
+  it('lists the main agent\'s open blocks with their text so far, tells each change, and drops a block when its whole frame lands', () => {
+    const { ring, recorder } = setup(true);
+    const changes: string[] = [];
+    const off = recorder.onLive((tid) => changes.push(tid));
+    ring.push(se({ type: 'message_start', message: { id: 'm1' } }));
+    ring.push(se({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
+    ring.push(se({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Hello ' } }));
+    ring.push(se({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'world' } }));
+    // A helper agent's block streams too: it is not the main agent's.
+    ring.push(se({ type: 'message_start', message: { id: 'sub1' } }, 'task-1'));
+    ring.push(se({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 'task-1'));
+    ring.push(se({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'helper text' } }, 'task-1'));
+    const blocks = recorder.liveBlocks('t');
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({ kind: 'text', text: 'Hello world' });
+    expect(typeof blocks[0].key).toBe('string');
+    expect(changes.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(changes)).toEqual(new Set(['t']));
+    // A tool's input as it is typed.
+    ring.push(whole({ type: 'text', text: 'Hello world' }, { message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'Hello world' }] } }));
+    expect(recorder.liveBlocks('t')).toEqual([]);
+    ring.push(se({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tu1', name: 'Bash', input: {} } }));
+    ring.push(se({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"command": "ls' } }));
+    const tool = recorder.liveBlocks('t');
+    expect(tool).toEqual([{ key: expect.any(String), kind: 'tool', text: '{"command": "ls', name: 'Bash', id: 'tu1' }]);
+    expect(tool[0].key).not.toBe(blocks[0].key); // a new block, a new key
+    const before = changes.length;
+    off();
+    ring.push(se({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '"}' } }));
+    expect(changes.length).toBe(before);
+  });
+
+  it('a Codex block ends at its stop; a turn end ends every block', () => {
+    const { ring, recorder } = setup(false);
+    ring.push(se({ type: 'message_start' }));
+    ring.push(se({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }));
+    ring.push(se({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'hm' } }));
+    expect(recorder.liveBlocks('t')).toMatchObject([{ kind: 'thinking', text: 'hm' }]);
+    ring.push(se({ type: 'content_block_stop', index: 0 }));
+    expect(recorder.liveBlocks('t')).toEqual([]);
+    ring.push(se({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }));
+    ring.push(se({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'cut off' } }));
+    ring.push(result());
+    expect(recorder.liveBlocks('t')).toEqual([]);
+    expect(recorder.liveBlocks('nope')).toEqual([]);
+  });
+});
+
 // One renderer (2026-12-02): the share viewer draws the owner's compaction bar, API-retry row and signed-out
 // notice, so the recorder holds that state for the share service and tells it when it changes.
 describe('JournalRecorder: the view state a share sends (compaction, API retry, sign-in)', () => {

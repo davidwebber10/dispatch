@@ -212,3 +212,36 @@ describe('crypto', () => {
     expect(SHARE_ID_RE.test(randomId(12))).toBe(true);
   });
 });
+
+describe('live text frames (protocol)', () => {
+  it('cleanLive copies the known fields and refuses a bad frame', async () => {
+    const { cleanLive, LIVE_LIMITS, parseHostFrame } = await import('../src/protocol');
+    expect(parseHostFrame(JSON.stringify({ t: 'live', seq: 0, blocks: [] }))).not.toBeNull();
+    expect(cleanLive({ t: 'live', seq: 3, blocks: [{ key: 'b1', kind: 'tool', at: 2, text: 'x', name: 'Bash', id: 'tu1', full: true, junk: 1 }] }))
+      .toEqual({ t: 'live', seq: 3, blocks: [{ key: 'b1', kind: 'tool', at: 2, text: 'x', name: 'Bash', id: 'tu1', full: true }] });
+    expect(cleanLive({ t: 'live', seq: -1, blocks: [] })).toBeNull();
+    expect(cleanLive({ t: 'live', seq: 1, blocks: [{ key: '', kind: 'text', at: 0, text: '' }] })).toBeNull();
+    expect(cleanLive({ t: 'live', seq: 1, blocks: [{ key: 'k', kind: 'text', at: -1, text: '' }] })).toBeNull();
+    expect(cleanLive({ t: 'live', seq: 1, blocks: [{ key: 'k', kind: 'text', at: 0, text: 'y'.repeat(LIVE_LIMITS.blockMaxChars + 1) }] })).toBeNull();
+    const many = Array.from({ length: LIVE_LIMITS.blocksMax + 1 }, (_, i) => ({ key: `k${i}`, kind: 'text', at: 0, text: '' }));
+    expect(cleanLive({ t: 'live', seq: 1, blocks: many })).toBeNull();
+  });
+
+  it('applyLive appends at the end, mends from an offset, starts a late block at a full tail, and drops ended blocks', async () => {
+    const { applyLive } = await import('../src/protocol');
+    let s = applyLive([], { t: 'live', seq: 1, blocks: [{ key: 'a', kind: 'text', at: 0, text: 'Hello ' }] });
+    s = applyLive(s, { t: 'live', seq: 1, blocks: [{ key: 'a', kind: 'text', at: 6, text: 'world ' }] });
+    expect(s).toEqual([{ key: 'a', kind: 'text', base: 0, text: 'Hello world ' }]);
+    // The host masked a secret that finished: the text changes from that offset.
+    s = applyLive(s, { t: 'live', seq: 1, blocks: [{ key: 'a', kind: 'text', at: 6, text: '•••• ok ' }] });
+    expect(s[0].text).toBe('Hello •••• ok ');
+    // A part past what the page has (a missed frame) waits for the next full frame.
+    expect(applyLive(s, { t: 'live', seq: 1, blocks: [{ key: 'a', kind: 'text', at: 50, text: 'x' }] })[0].text).toBe('Hello •••• ok ');
+    // A late page: the tail of a long block.
+    expect(applyLive([], { t: 'live', seq: 1, blocks: [{ key: 'b', kind: 'thinking', at: 900, text: 'tail', full: true }] }))
+      .toEqual([{ key: 'b', kind: 'thinking', base: 900, text: 'tail' }]);
+    expect(applyLive([], { t: 'live', seq: 1, blocks: [{ key: 'b', kind: 'thinking', at: 900, text: 'tail' }] })).toEqual([]);
+    // A block not listed has ended.
+    expect(applyLive(s, { t: 'live', seq: 2, blocks: [] })).toEqual([]);
+  });
+});

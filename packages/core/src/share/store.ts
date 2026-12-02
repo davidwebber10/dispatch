@@ -10,7 +10,7 @@ export interface ShareRow {
   mode: ShareMode;
   tools: string[];
   approval: ApprovalMode;
-  /** True: viewers see the thread from its start. */
+  /** True: viewers see the thread from its start. Changeable while live (a new snapshot goes to the room). */
   history: boolean;
   /** True (the default): the known secret values are masked for the viewers. Dispatch's own keys always are. */
   maskSecrets: boolean;
@@ -65,9 +65,9 @@ export function listLiveShares(db: Database.Database): ShareRow[] {
 }
 
 /** The mode is fixed when the share is made; a change of mode is a new share. */
-export function updateShare(db: Database.Database, id: string, patch: { tools: string[]; approval: ApprovalMode; expiresAt: number | null; maskSecrets?: boolean; images?: boolean; tabs?: string[] }): void {
+export function updateShare(db: Database.Database, id: string, patch: { tools: string[]; approval: ApprovalMode; expiresAt: number | null; maskSecrets?: boolean; images?: boolean; tabs?: string[]; history?: boolean }): void {
   const bit = (v: boolean | undefined) => (v === undefined ? null : v ? 1 : 0);
-  db.prepare('UPDATE thread_shares SET tools = ?, approval = ?, expires_at = ?, mask_secrets = COALESCE(?, mask_secrets), images = COALESCE(?, images), tabs = COALESCE(?, tabs) WHERE id = ?').run(JSON.stringify(patch.tools), patch.approval, patch.expiresAt, bit(patch.maskSecrets), bit(patch.images), patch.tabs === undefined ? null : JSON.stringify(patch.tabs), id);
+  db.prepare('UPDATE thread_shares SET tools = ?, approval = ?, expires_at = ?, mask_secrets = COALESCE(?, mask_secrets), images = COALESCE(?, images), tabs = COALESCE(?, tabs), history = COALESCE(?, history) WHERE id = ?').run(JSON.stringify(patch.tools), patch.approval, patch.expiresAt, bit(patch.maskSecrets), bit(patch.images), patch.tabs === undefined ? null : JSON.stringify(patch.tabs), bit(patch.history), id);
 }
 
 /** Mark a share ended. False when it was not live. */

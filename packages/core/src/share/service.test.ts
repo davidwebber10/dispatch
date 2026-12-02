@@ -12,7 +12,7 @@ import { OWNER_WHO, ShareService, type HostLike, type ShareThread } from './serv
 import type { HostConnectionOptions } from './host.js';
 import { getShare, insertShare } from './store.js';
 import { TurnStore, markerPath } from './turns.js';
-import { isValidPin } from './protocol.js';
+import { applyLive, cleanLive, isValidPin, type LiveText } from './protocol.js';
 
 const SECRET = 'S'.repeat(43);
 const flush = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -43,7 +43,9 @@ type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareT
   /** Called at each send, before it is recorded (a test checks the input hold there). */
   sendHook?: (tid: string, text: string) => void;
   /** False: a send does not mark the thread busy (a real CLI is busy only at its UserPromptSubmit hook). */
-  sendBusy?: boolean };
+  sendBusy?: boolean;
+  /** A Claude thread's transcript (no journal). */
+  transcript?: (tid: string) => unknown[] | null };
 function setup(opts: SetupOpts = {}) {
   const db = opts.db ?? new Database(':memory:');
   if (!opts.db) initSchema(db);
@@ -67,10 +69,19 @@ function setup(opts: SetupOpts = {}) {
   const events: unknown[] = [];
   const sent: [string, any][] = [];
   const push = { notifyThread: vi.fn(async () => {}) };
+  // The journal recorder's open blocks (recorder.ts liveBlocks / onLive).
+  const liveListeners = new Set<(tid: string) => void>();
+  const liveBlocks = new Map<string, { key: string; kind: 'text' | 'thinking' | 'tool'; text: string; name?: string; id?: string }[]>();
+  const setLive = (tid: string, blocks: { key: string; kind: 'text' | 'thinking' | 'tool'; text: string; name?: string; id?: string }[], tell = true) => {
+    liveBlocks.set(tid, blocks);
+    if (tell) for (const l of liveListeners) l(tid);
+  };
+  const tellLive = (tid: string) => { for (const l of liveListeners) l(tid); };
   const screen = vi.fn(async (text: string) => (text.includes('key') ? { verdict: 'flag' as const, reason: 'asks for a key' } : { verdict: 'ok' as const, reason: '' }));
   const svc = new ShareService({
     db, config, journal, pty, managers: [manager], push, screen,
-    threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { opts.sendHook?.(tid, text); sent.push([tid, text]); if (opts.sendBusy !== false) manager.emit('busy', tid); }, interrupt: (tid) => { interrupts.push(tid); } },
+    live: { blocks: (tid) => liveBlocks.get(tid) ?? [], onChange: (l) => { liveListeners.add(l); return () => { liveListeners.delete(l); }; } },
+    threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { opts.sendHook?.(tid, text); sent.push([tid, text]); if (opts.sendBusy !== false) manager.emit('busy', tid); }, interrupt: (tid) => { interrupts.push(tid); }, ...(opts.transcript ? { transcript: opts.transcript } : {}) },
     turns, ownerName: () => 'David',
     knownSecrets: () => opts.secrets ?? [],
     alwaysSecrets: () => opts.always ?? [],
@@ -85,7 +96,7 @@ function setup(opts: SetupOpts = {}) {
     ptyBatchMs: 5, itemsBatchMs: 5,
     ...(opts.decode ? { images: { decode: opts.decode } } : {}),
   });
-  return { db, dir, config, svc, journal, pty, manager, hosts, calls, fetchImpl, events, sent, push, screen, threads, turns, interrupts };
+  return { db, dir, config, svc, journal, pty, manager, hosts, calls, fetchImpl, events, sent, push, screen, threads, turns, interrupts, setLive, tellLive };
 }
 
 const VIEWER_RE = (name: string, text: string) => new RegExp(`^<shared-viewer name="${name}" nonce="([a-f0-9]{24})">${text.replace(/[?.]/g, '\\$&')}</shared-viewer>$`);
@@ -236,6 +247,51 @@ describe('ShareService: the live stream', () => {
     expect(live[1].payload).toEqual({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5900, num_turns: 1 });
     const wire = JSON.stringify([snap, live]);
     expect(wire).not.toMatch(/HELPER|total_cost_usd|input_tokens/);
+  });
+});
+
+describe('ShareService: harness context and cost fields (Fable review M1)', () => {
+  const CTX = { type: 'user', isMeta: true, dispatch_context: true, message: { content: [{ type: 'text', text: 'CTXLEAK <user_instructions>AGENTS.md</user_instructions>' }] } };
+  const GROK_END = { type: 'result', subtype: 'success', is_error: false, duration_ms: 7, telemetry: { costTotalUsd: 12.34 }, session_id: 'SESSLEAK' };
+  const LEAK = /CTXLEAK|costTotalUsd|telemetry|SESSLEAK/;
+
+  test('snapshot (journal): no context row, no isMeta row, no telemetry', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    k.journal.append('t1', { kind: 'user', payload: { type: 'user', message: { content: 'hello' } } });
+    k.journal.append('t1', { kind: 'context', payload: CTX });
+    k.journal.append('t1', { kind: 'user', payload: { ...CTX, kind: undefined } });
+    k.journal.append('t1', { kind: 'result', payload: GROK_END });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30, history: true });
+    k.hosts[0].open();
+    const snap = k.hosts[0].of('snapshot')[0];
+    expect(snap.items.map((i: any) => i.id)).toEqual(['1', '4']);
+    expect(snap.items[1].payload).toEqual({ type: 'result', subtype: 'success', is_error: false, duration_ms: 7 });
+    expect(JSON.stringify(snap)).not.toMatch(LEAK);
+  });
+
+  test('snapshot (transcript, no journal): no isMeta event', async () => {
+    const k = setup({ threads: { t1: { structured: true } }, transcript: () => [{ ...CTX, uuid: 'c1' }, { type: 'user', uuid: 'u1', message: { content: 'hi' } }, { ...GROK_END, uuid: 'r1' }] });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30, history: true });
+    k.hosts[0].open();
+    const snap = k.hosts[0].of('snapshot')[0];
+    expect(snap.items.map((i: any) => i.id)).toEqual(['tx-u1', 'tx-r1']);
+    expect(JSON.stringify(snap)).not.toMatch(LEAK);
+  });
+
+  test('items (new rows and rows updated in place): no context row, no telemetry', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.journal.append('t1', { kind: 'user', nativeId: 'n1', payload: { type: 'user', message: { content: 'hi' } } });
+    k.journal.append('t1', { kind: 'context', payload: CTX });
+    k.journal.append('t1', { kind: 'result', payload: GROK_END });
+    await flush(20);
+    // The row of n1 changes into a context row (the same native id): the update is not sent either.
+    k.journal.append('t1', { kind: 'context', nativeId: 'n1', payload: CTX });
+    await flush(20);
+    const items = k.hosts[0].of('items').flatMap((f: any) => f.items);
+    expect(items.map((i: any) => i.id)).toEqual(['1', '3']);
+    expect(JSON.stringify(k.hosts[0].sent)).not.toMatch(LEAK);
   });
 });
 
@@ -607,6 +663,24 @@ describe('ShareService: owner presence and live drafts', () => {
     expect(k.hosts[0].of('draft')).toEqual([{ t: 'draft', who: { ...OWNER_WHO, name: "David" }, text: 'typing…' }]);
   });
 
+  test("follow the owner's scroll: the owner's scroll frame goes to a room with viewers, cleaned, at most 10 a second", async () => {
+    const k = await live();
+    const scroll = (f: Record<string, unknown>) => k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'scroll', ...f })));
+    // No viewer in the room yet: nothing goes out.
+    scroll({ item: '12', fy: 0.25, bottom: false });
+    expect(k.hosts[0].of('scroll')).toEqual([]);
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    scroll({ item: '12', fy: 0.25, bottom: false, text: 'never travels' });
+    expect(k.hosts[0].of('scroll')).toEqual([{ t: 'scroll', item: '12', fy: 0.25, bottom: false }]);
+    // Malformed (text where a seq goes): dropped.
+    k.tick(1000);
+    scroll({ item: 'hello', fy: 0, bottom: false });
+    expect(k.hosts[0].of('scroll')).toHaveLength(1);
+    // A burst: at most 10 in one second.
+    for (let i = 0; i < 30; i++) scroll({ item: String(i), fy: 0, bottom: false });
+    expect(k.hosts[0].of('scroll').length).toBeLessThanOrEqual(11);
+  });
+
   test('viewer drafts and presence from the room reach the owner sockets of that thread', async () => {
     const k = await live();
     const who = { id: 'v1', name: 'Ana', color: '#e5484d' };
@@ -796,7 +870,68 @@ describe('ShareService: security review 2026-12-01', () => {
     expect(JSON.stringify(k.hosts[1].of('items'))).toContain('NEW');
     k.hosts[1].open();
     expect(JSON.stringify(k.hosts[1].of('snapshot')[1])).not.toContain('OLD');
-    await expect(k.svc.patch('t2', 'view', { history: true })).rejects.toMatchObject({ status: 400 });
+    await expect(k.svc.patch('t2', 'view', { history: 'yes' })).rejects.toMatchObject({ status: 400, code: 'bad_history' });
+  });
+
+  test('history live, Pretty (both modes): ON sends the earlier items to the room in a new snapshot; OFF sends one without them', async () => {
+    const SECRETV = 'sk-live-ABCDEF123456';
+    const k = setup({ threads: { t1: { structured: true } }, secrets: [SECRETV] });
+    k.journal.append('t1', { kind: 'user', payload: { type: 'user', message: { content: [{ type: 'text', text: `OLD ${SECRETV}` }] } } });
+    for (const mode of ['view', 'interact'] as const) await k.svc.create('t1', { mode, minutes: 30, tools: [] });
+    for (const h of k.hosts) h.open();
+    k.journal.append('t1', { kind: 'assistant', payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'NEW' }] } } });
+    await flush(20);
+    for (const [i, mode] of (['view', 'interact'] as const).entries()) {
+      const h = k.hosts[i];
+      expect(JSON.stringify(h.of('snapshot'))).not.toContain('OLD');
+      const relayCalls = k.calls.length;
+      const on = await k.svc.patch('t1', mode, { history: true });
+      expect(on.history).toBe(true);
+      expect(getShare(k.db, on.id)?.history).toBe(true);
+      expect(k.calls.length).toBe(relayCalls + 1); // the relay PATCH still goes first
+      const snapOn = h.of('snapshot').at(-1);
+      const idsOn = snapOn.items.map((x: any) => x.id);
+      expect(idsOn.slice(0, 2)).toEqual(['1', '2']); // the earlier item above the new ones
+      expect(new Set(idsOn).size).toBe(idsOn.length); // each once
+      expect(JSON.stringify(snapOn)).toContain('OLD');
+      expect(JSON.stringify(snapOn)).not.toContain(SECRETV); // masked like every frame
+      const off = await k.svc.patch('t1', mode, { history: false });
+      expect(off.history).toBe(false);
+      const snapOff = h.of('snapshot').at(-1);
+      expect(snapOff.items.map((x: any) => x.id)[0]).toBe('2');
+      expect(snapOff.items.map((x: any) => x.id)).not.toContain('1');
+      expect(JSON.stringify(snapOff)).not.toContain('OLD');
+      // Live items after OFF: only the new ones, never the earlier ones.
+      k.journal.append('t1', { kind: 'assistant', payload: { type: 'assistant', message: { content: [{ type: 'text', text: `MORE${i}` }] } } });
+      await flush(20);
+      expect(JSON.stringify(h.of('items').at(-1))).not.toContain('OLD');
+    }
+    // A reconnect after OFF: the room's snapshot has no earlier items.
+    k.hosts[0].open();
+    expect(JSON.stringify(k.hosts[0].of('snapshot').at(-1))).not.toContain('OLD');
+  });
+
+  test('history live: the same value again sends no new snapshot', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    await k.svc.patch('t1', 'view', { history: false });
+    expect(k.hosts[0].of('snapshot')).toHaveLength(1);
+  });
+
+  test('history live, CLI: ON sends the scrollback in a new snapshot; OFF sends only the bytes since the share began (also for a link that started with history on)', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', minutes: 30, history: true });
+    k.hosts[0].open();
+    expect(Buffer.from(k.hosts[0].of('snapshot')[0].data, 'base64').toString()).toBe('hello');
+    k.pty.emit('data', 't1', 'new');
+    await flush(20);
+    const off = await k.svc.patch('t1', 'view', { history: false });
+    expect(off.history).toBe(false);
+    expect(Buffer.from(k.hosts[0].of('snapshot').at(-1).data, 'base64').toString()).toBe('new');
+    k.pty.getBuffer.mockReturnValue('hello new');
+    await k.svc.patch('t1', 'view', { history: true });
+    expect(Buffer.from(k.hosts[0].of('snapshot').at(-1).data, 'base64').toString()).toBe('hello new');
   });
 
   test('item 8: the secrets the daemon knows are masked in every frame that leaves', async () => {
@@ -1538,5 +1673,133 @@ describe('ShareService: viewer images', () => {
     bad.hosts[0].room(imagePrompt());
     await flush(5);
     expect(bad.hosts[0].of('prompt-state').at(-1)).toMatchObject({ state: 'blocked', reason: 'An animated image is not allowed.' });
+  });
+});
+
+describe('ShareService: live text (2026-12-02)', () => {
+  const SECRET_VALUE = 'SUPERSECRETVALUE123';
+  /** The page's live blocks after every live frame the host sent. */
+  const foldLive = (frames: any[]): LiveText[] => { let st: LiveText[] = []; for (const f of frames) st = applyLive(st, cleanLive(f)!); return st; };
+  const ANA = { t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] };
+
+  test('no viewer in the room: no live frame leaves; the first viewer gets the whole text (Fable review L4)', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'Hello there ' }]);
+    await flush(150);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'Hello there world ' }]);
+    await flush(150);
+    expect(k.hosts[0].of('live')).toEqual([]);
+    k.hosts[0].room(ANA);
+    await flush(150);
+    expect(k.hosts[0].of('live')).toHaveLength(1);
+    expect(foldLive(k.hosts[0].of('live'))).toEqual([{ key: 'b1', kind: 'text', base: 0, text: 'Hello there world ' }]);
+    // The last viewer leaves: no more live frames.
+    k.hosts[0].room({ t: 'viewers', list: [] });
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'Hello there world again ' }]);
+    await flush(150);
+    expect(k.hosts[0].of('live')).toHaveLength(1);
+  });
+
+  test('deltas reach View only and Interact viewers as throttled live frames (about 10 a second), word by word', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    for (const h of k.hosts) { h.open(); h.room(ANA); }
+    let text = '';
+    for (let i = 0; i < 30; i++) {
+      text += `word${i} `;
+      k.setLive('t1', [{ key: 'b1', kind: 'text', text: `${text}par` }]);
+      await flush(10);
+    }
+    await flush(250);
+    for (const h of k.hosts) {
+      const frames = h.of('live');
+      // ~300 ms of deltas at most 10 a second: a handful of frames, never one per delta.
+      expect(frames.length).toBeGreaterThanOrEqual(2);
+      expect(frames.length).toBeLessThanOrEqual(6);
+      expect(foldLive(frames)).toEqual([{ key: 'b1', kind: 'text', base: 0, text }]); // never the unfinished "par"
+      // A later frame carries only what was added.
+      expect(frames.at(-1).blocks[0].at).toBeGreaterThan(0);
+    }
+  });
+
+  test('a secret split across two deltas is masked: no frame ever holds a part of it', async () => {
+    const k = setup({ threads: { t1: { structured: true } }, secrets: [SECRET_VALUE] });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room(ANA);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'my key is SUPERSEC' }]);
+    await flush(150);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: `my key is ${SECRET_VALUE} ok ` }]);
+    await flush(150);
+    const frames = k.hosts[0].of('live');
+    expect(frames.length).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(frames)).not.toContain('SUPERSEC');
+    expect(foldLive(frames)[0].text).toBe('my key is •••• ok ');
+  });
+
+  test('the item that ends a block goes before the live frame that drops it; then no live frame comes', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room(ANA);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'Hello world ' }]);
+    await flush(150);
+    expect(k.hosts[0].of('live').at(-1)).toMatchObject({ seq: 0, blocks: [{ key: 'b1', text: 'Hello world ' }] });
+    // The recorder ends the block and writes its item in one step.
+    k.setLive('t1', [], false);
+    const seq = k.journal.append('t1', { kind: 'assistant', payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'Hello world.' }] } } });
+    k.tellLive('t1');
+    await flush(200);
+    const after = k.hosts[0].sent.filter((f) => f.t === 'items' || f.t === 'live').slice(-2);
+    expect(after[0]).toMatchObject({ t: 'items', items: [{ seq }] });
+    expect(after[1]).toEqual({ t: 'live', seq, blocks: [] });
+    const count = k.hosts[0].of('live').length;
+    k.tellLive('t1');
+    await flush(150);
+    expect(k.hosts[0].of('live').length).toBe(count);
+  });
+
+  test('history off: a block that streams since before the share began sends no live text; a new block does (Fable review L6)', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'OLDBLOCK began before ' }], false);
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room(ANA);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'OLDBLOCK began before the share ' }]);
+    await flush(150);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'OLDBLOCK began before the share TAILLEAK ' }, { key: 'b2', kind: 'text', text: 'New block ' }]);
+    await flush(150);
+    expect(JSON.stringify(k.hosts[0].of('live'))).not.toMatch(/OLDBLOCK|TAILLEAK|share/);
+    expect(foldLive(k.hosts[0].of('live'))).toEqual([{ key: 'b2', kind: 'text', base: 0, text: 'New block ' }]);
+    // History on: the same block goes.
+    const k2 = setup({ threads: { t1: { structured: true } } });
+    k2.setLive('t1', [{ key: 'b1', kind: 'text', text: 'OLDBLOCK began before ' }], false);
+    await k2.svc.create('t1', { mode: 'view', tools: [], minutes: 30, history: true });
+    k2.hosts[0].open();
+    k2.hosts[0].room(ANA);
+    await flush(150);
+    expect(foldLive(k2.hosts[0].of('live'))).toEqual([{ key: 'b1', kind: 'text', base: 0, text: 'OLDBLOCK began before ' }]);
+  });
+
+  test('a new viewer gets the whole text again; a CLI share gets no live frames', async () => {
+    const k = setup({ threads: { t1: { structured: true }, t2: {} } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.setLive('t1', [{ key: 'b1', kind: 'tool', text: '{"command": "ls ', name: 'Bash', id: 'tu1' }]);
+    await flush(150);
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    k.setLive('t1', [{ key: 'b1', kind: 'tool', text: '{"command": "ls -la ', name: 'Bash', id: 'tu1' }]);
+    await flush(150);
+    const last = k.hosts[0].of('live').at(-1);
+    expect(last.blocks[0]).toMatchObject({ at: 0, full: true, text: '{"command": "ls -la ', name: 'Bash', id: 'tu1' });
+    await k.svc.create('t2', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[1].open();
+    k.hosts[1].room(ANA);
+    k.setLive('t2', [{ key: 'b9', kind: 'text', text: 'cli text ' }]);
+    await flush(150);
+    expect(k.hosts[1].of('live')).toEqual([]);
   });
 });

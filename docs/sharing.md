@@ -47,8 +47,15 @@ Open the thread and select Share. Choose:
 - **Show Inbox** and **Show Files**. Off by default. Each one adds a tab next to the transcript on
   the viewer page. See [Tabs for viewers](#tabs-for-viewers).
 
-You get a link and an 8-character PIN (shown as `XXXX-XXXX`). Give both to the viewer.
+You get a link and an 8-character PIN (shown as `XXXX-XXXX`). **Copy link with PIN** copies one URL,
+`https://<relay>/<id>#pin=<PIN>`. The viewer opens it, gives a name (or clicks **Join as <name>**), and
+does not type the PIN. Anyone with this URL can open the thread. To send the link and the PIN on two
+channels, use **Copy without PIN** and **Copy PIN**.
 Each new share has a new link and a new PIN. A share that ended never comes back.
+
+The PIN is in the fragment (after `#`). A browser does not send the fragment to a server, so the
+relay, its logs and the Referer header do not get it. The viewer page removes `pin=` from the address
+bar before it loads anything else (`share-public/pin-boot.js`) and uses the PIN for one join only.
 
 A thread can have two live shares at the same time: one **view** link and one **interact** link.
 Each has its own link, PIN, end time and viewers. The mode is fixed when you start the share. To
@@ -258,6 +265,31 @@ The masking works on one string at a time. A secret that a card, a file or a ter
 across two strings is not masked. A file is read whole (at most 256 KB), so a secret inside one file
 is masked when Dispatch knows it.
 
+### Live text
+
+A Pretty thread's text streams to viewers word by word, as it does on your own page. The journal
+writes a block only when the block ends, so the daemon also sends a `live` frame:
+`{ t: 'live', seq, blocks: [{ key, kind: 'text' | 'thinking' | 'tool', at, text, full?, name?, id? }] }`.
+It holds the text of the main agent's blocks that still stream (a helper agent's text stays in its
+card). Each block's `text` replaces the block's text from offset `at`. Usually that is only the
+words that were added. View only and Interact viewers both get it.
+
+- **Rate and size.** At most 10 frames a second for each link. A frame has at most 4 blocks and
+  8,000 characters for each block (a longer block sends its end). The relay drops a frame that is
+  larger than 128 KB, a malformed frame, and a frame above 20 a second.
+- **Masking.** Dispatch masks and scrubs the whole text of a block before it cuts the part to send.
+  It holds back the word that is not finished. Thus no part of a secret, a thread key or a path
+  goes out before the whole of it, and the whole of it is masked. A secret with spaces and an open
+  viewer tag are held back too.
+- **Not stored.** The relay forwards the frame to the viewers and keeps none of it. A new viewer
+  gets the whole text in the next frame (the daemon also sends the whole text every 2 seconds).
+- **The item replaces it.** `seq` is the last journal item that the daemon sent before the frame.
+  The page shows the live blocks only while it has no newer item. Thus the item that ends a block
+  replaces the block's live row, and the page never shows both.
+
+**Deploy order.** Deploy the relay before the daemon. An older relay drops the `live` frame, so
+viewers get the text only when each block ends.
+
 Live drafts and pointers travel through the relay only. Dispatch never stores, logs or journals
 them, and they never reach the thread.
 
@@ -326,6 +358,12 @@ the new frames, and an older relay's `PATCH` does not know `tabs`.
 - Wrong PINs lock the IP, then the share. Too many end the share.
 
 ## Known limits
+
+- A link with PIN: the page removes the PIN from the address bar with `history.replaceState`. That
+  changes only the current entry. It does not erase an entry that the browser already wrote to its
+  global history or synced to other devices. A link wrapper (a mail scanner, Microsoft SafeLinks, a
+  chat preview) can see the full URL with the fragment. **End link** is the only revoke: it stops the
+  link and the PIN at once.
 
 - Grep with no `glob` looks only at the names in the top level of its folder. A secret file deeper
   in that folder, that is neither hidden nor git-ignored, can match.

@@ -113,6 +113,19 @@ describe('the switch per link', () => {
     expect(k.source.cards).toHaveBeenCalledWith('previews:inbox', 't1', null);
   });
 
+  test('history changed on a live link: the Inbox tab goes again with the new floor', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'view', minutes: 30, tabs: ['previews:inbox'] });
+    k.hosts[0].open();
+    const before = k.hosts[0].of('tab').length;
+    await k.svc.patch('t1', 'view', { history: true });
+    expect(k.source.cards).toHaveBeenLastCalledWith('previews:inbox', 't1', null);
+    expect(k.hosts[0].of('tab').length).toBe(before + 1);
+    await k.svc.patch('t1', 'view', { history: false });
+    expect(k.source.cards).toHaveBeenLastCalledWith('previews:inbox', 't1', info.createdAt);
+    expect(k.hosts[0].of('tab').length).toBe(before + 2);
+  });
+
   test('a tab that does not exist, or Files on a folder that may not have it, is refused with the reason', async () => {
     const k = setup({ source: fakeSource({ filesOff: 'The thread’s folder is your home folder or holds it, so Files stays off.' }) });
     await expect(k.svc.create('t1', { mode: 'view', minutes: 30, tabs: ['nope:tab'] })).rejects.toMatchObject({ status: 400, code: 'bad_tabs' });
@@ -202,6 +215,20 @@ describe('Files requests', () => {
     expect(k.source.files).toHaveBeenCalledWith(expect.objectContaining({ id: 't1' }), 'read', 'a.ts');
     const res = k.hosts[0].of('files-res');
     expect(res).toEqual([{ t: 'files-res', vid: 'v1', rid: 'r1', path: 'a.ts', ok: true, file: { name: 'a.ts', text: 'home ~/x', size: 3 } }]);
+  });
+
+  test('the request id and the path come back as the guest sent them: no answer tells whether a string is a known secret or the home path (Fable review L1)', async () => {
+    const k = setup({ secrets: ['ridsecret12345', 'pathsecret999'], source: fakeSource({ files: { ok: true, file: { name: 'a.ts', text: 'x ridsecret12345 /Users/owner/y', size: 3 } } }) });
+    await k.svc.create('t1', { mode: 'view', minutes: 30, tabs: ['files'] });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'files', rid: 'ridsecret12345', vid: 'v1', op: 'read', path: 'pathsecret999' });
+    k.hosts[0].room({ t: 'files', rid: 'r2', vid: 'v1', op: 'read', path: '/Users/owner' });
+    await flush();
+    const res = k.hosts[0].of('files-res');
+    expect(res[0]).toMatchObject({ rid: 'ridsecret12345', path: 'pathsecret999', vid: 'v1' });
+    expect(res[1]).toMatchObject({ rid: 'r2', path: '/Users/owner' });
+    // The owner's content is masked and scrubbed as always.
+    expect(res[0].file.text).toBe('x •••• ~/y');
   });
 
   test('Files off: refused, and the source is never asked', async () => {

@@ -68,6 +68,12 @@ test('PATCH never sends mode, even when a caller slips one in', async () => {
   expect('mode' in body).toBe(false);
 });
 
+test('PATCH sends history (the Show earlier messages switch of a live link)', async () => {
+  mockJson({ share: { id: 'a' } });
+  await shareApi.changeThreadShare('t1', 'interact', { history: true });
+  expect(JSON.parse(call()[1].body as string)).toEqual({ history: true });
+});
+
 test('PATCH sends maskSecrets (the Hide secrets switch)', async () => {
   mockJson({ id: 'a' });
   await shareApi.changeThreadShare('t1', 'view', { maskSecrets: false });

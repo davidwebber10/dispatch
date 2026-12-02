@@ -4,6 +4,7 @@ import { SignedOutCard } from './SignedOutCard';
 import { ConnectClaudeCard } from '../../connections/ConnectClaudeCard';
 import { ApprovalCards } from './ApprovalCards';
 import { OwnerPresenceInParent } from '../../share/OwnerPresence';
+import { OwnerScrollInParent } from '../../share/OwnerScroll';
 import { OwnerNameRows } from '../../share/OwnerNameRows';
 import { SharePromptCards, useHasSharePrompts } from '../../share/SharePromptCards';
 import { InterruptedCard } from './InterruptedCard';
@@ -192,7 +193,11 @@ export function ChatView({ terminalId }: { terminalId: string }) {
         /* Share a thread live: the viewers' pointers and highlights over the messages, and the
            owner's own pointer out to them (desktop, live share only). The layer's container is the
            element it sits in (the scrolling element). */
-        overlay={<OwnerPresenceInParent terminalId={terminalId} kind="pretty" />}
+        overlay={<>
+          <OwnerPresenceInParent terminalId={terminalId} kind="pretty" />
+          {/* Follow the owner's scroll: where this chat is scrolled to, out to the viewers (phone too). */}
+          <OwnerScrollInParent terminalId={terminalId} />
+        </>}
       />
 
       {/* Gated tools and blocked actions waiting for the person, pinned above the composer. */}

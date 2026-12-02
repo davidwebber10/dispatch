@@ -1,5 +1,5 @@
 import {
-  LIMITS, OWNER_COLOR, isAnchor, isRange, cleanAnchor as cleanWireAnchor, cleanState,
+  LIMITS, OWNER_COLOR, isAnchor, isRange, cleanAnchor as cleanWireAnchor, applyLive, cleanLive, type LiveText, cleanScroll, cleanState,
   type Anchor, type RetryState, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type RoomToViewerImageFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
 } from './protocol';
 import { foldItems, isShareItem, prependItems, upsertItems } from './items';
@@ -59,6 +59,14 @@ export interface ShareState {
   notice: string | null;
   /** "Allow images" is on for this link (the room's `images` frame); off until the room says so. */
   images: boolean;
+  /**
+   * The main agent's blocks that still stream (`live` frames, 2026-12-02), and the last journal seq the host had
+   * sent before the latest one. liveItems.ts shows them only while no item is newer than `liveSeq`.
+   */
+  live: LiveText[];
+  liveSeq: number;
+  /** Where the owner's chat is scrolled to (follow the owner's scroll), the room's last `scroll` frame. */
+  ownerScroll: { item: string | null; fy: number; bottom: boolean } | null;
   /** The last state frame; null until one comes (an older daemon or relay sends none) and after the host goes. */
   thread: ThreadState | null;
   /** Older pages (Pretty): the owner's "load earlier" paging, asked of the host through the room. */
@@ -85,7 +93,8 @@ function oldestSeq(items: unknown[]): number | null {
 
 export const initialState: ShareState = {
   connected: false, ended: null, me: null, kind: null, config: null, hostOnline: false, busy: false, title: '',
-  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null, images: false, thread: null,
+  live: [], liveSeq: 0,
+  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null, images: false, ownerScroll: null, thread: null,
   older: NO_OLDER,
 };
 
@@ -182,9 +191,17 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
   switch (f.t) {
     case 'images':
       return { ...s, images: f.on === true };
+    case 'live': {
+      const live = cleanLive(f);
+      return live ? { ...s, live: applyLive(s.live, live), liveSeq: live.seq } : s;
+    }
     case 'hello':
+      // A hello starts every connection, a reconnect too: the page becomes what a refresh would show. The room
+      // sends the rest again (snapshot, viewers, scroll); the live text, cursors and drafts come with the next
+      // frames. Stale live text kept a step "running" after a relay restart (2026-12-02).
       return {
-        ...s, connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
+        ...s, live: [], liveSeq: 0, peers: {}, drafts: {}, ownerScroll: null,
+        connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
         hostOnline: f.hostOnline, title: f.config.title || s.title, notice: null,
         ownerName: typeof f.ownerName === 'string' && f.ownerName ? f.ownerName : s.ownerName,
       };
@@ -199,6 +216,10 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
     case 'items': {
       const incoming = Array.isArray(f.items) ? f.items : [];
       return { ...s, items: upsertItems(s.items, incoming), drafts: draftsAfterMessages(s.drafts, incoming) };
+    }
+    case 'scroll': {
+      const sc = cleanScroll(f);
+      return sc ? { ...s, ownerScroll: { item: sc.item, fy: sc.fy, bottom: sc.bottom } } : s;
     }
     case 'draft': {
       const who = cleanWho(f.who);
@@ -242,7 +263,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
       return { ...s, viewers: f.list, peers, drafts };
     }
     case 'host':
-      return { ...s, hostOnline: f.online, ...(f.online ? {} : { busy: false, thread: null }) };
+      return { ...s, hostOnline: f.online, ...(f.online ? {} : { busy: false, live: [], thread: null }) };
     case 'prompt-ack': {
       // The room acknowledges sends in order; match the same text first, then the oldest unacknowledged.
       const waiting = (p: MyPrompt) => p.state === 'sending' && !p.pid;
@@ -263,7 +284,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
       return { ...s, notice: f.message };
     }
     case 'ended':
-      return { ...s, ended: f.reason, connected: false, busy: false, thread: null };
+      return { ...s, ended: f.reason, connected: false, busy: false, live: [], thread: null };
     // Share tabs: their own reducer (tabs/state.ts) keeps them.
     case 'tabs':
     case 'tab':

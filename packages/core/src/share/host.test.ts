@@ -2,29 +2,35 @@ import { afterEach, describe, expect, test } from 'vitest';
 import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { HostConnection, hostSocketUrl, nextBackoff } from './host.js';
+import { KEEPALIVE } from './protocol.js';
 
 const SECRET = 'S'.repeat(43);
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const c of cleanups.splice(0)) c(); });
 
-async function relay(opts: { status?: number } = {}) {
+async function relay(opts: { status?: number; pong?: () => boolean } = {}) {
   const server = http.createServer();
   const wss = new WebSocketServer({ noServer: true });
   const auths: (string | undefined)[] = [];
   const sockets: WebSocket[] = [];
   const got: unknown[] = [];
+  const pings = { n: 0 };
   server.on('upgrade', (req, socket, head) => {
     auths.push(req.headers.authorization);
     if (opts.status) { socket.end(`HTTP/1.1 ${opts.status} No\r\nContent-Length: 0\r\n\r\n`); return; }
     wss.handleUpgrade(req, socket, head, (ws) => {
       sockets.push(ws);
-      ws.on('message', (m) => got.push(JSON.parse(String(m))));
+      ws.on('message', (m) => {
+        // The relay runtime answers a keepalive ping by itself (setWebSocketAutoResponse); this one while `pong()`.
+        if (String(m) === KEEPALIVE.ping) { pings.n++; if (opts.pong?.()) ws.send(KEEPALIVE.pong); return; }
+        got.push(JSON.parse(String(m)));
+      });
     });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   const port = (server.address() as { port: number }).port;
   cleanups.push(() => { for (const s of sockets) s.terminate(); wss.close(); server.close(); });
-  return { url: `http://127.0.0.1:${port}`, auths, sockets, got };
+  return { url: `http://127.0.0.1:${port}`, auths, sockets, got, pings };
 }
 
 const until = async (f: () => boolean, ms = 3000) => {
@@ -124,5 +130,51 @@ describe('HostConnection', () => {
     expect(r.auths).toEqual([`Bearer ${SECRET}`, `Bearer ${'N'.repeat(43)}`]);
     expect(r.sockets[0].readyState).not.toBe(1); // the old socket is gone
   });
-});
 
+  test('keepalive: a ping at open; the pong never reaches onFrame', async () => {
+    const r = await relay({ pong: () => true });
+    const frames: unknown[] = [];
+    const c = new HostConnection({
+      url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, onOpen: () => {}, onFrame: (f) => frames.push(f), onStatus: () => {}, onGone: () => {},
+    });
+    cleanups.push(() => c.close());
+    c.start();
+    await until(() => r.pings.n === 1);
+    await new Promise((res) => setTimeout(res, 100));
+    expect(frames).toEqual([]);
+    expect(r.got).toEqual([]);
+  });
+
+  test('keepalive: a relay socket that stops answering (dead, no close) is dropped and opened again; the snapshot goes again', async () => {
+    let answer = true;
+    const r = await relay({ pong: () => answer });
+    let opens = 0;
+    const c = new HostConnection({
+      url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20, keepaliveMs: 60, keepaliveTimeoutMs: 60,
+      onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {},
+    });
+    cleanups.push(() => c.close());
+    c.start();
+    await until(() => opens === 1);
+    await new Promise((res) => setTimeout(res, 100)); // the first pong came: this relay answers
+    answer = false; // the socket dies with no close event
+    await until(() => opens === 2, 2000);
+    answer = true;
+    expect(r.sockets).toHaveLength(2);
+  });
+
+  test('keepalive: an older relay that never answers pings is not dropped for that', async () => {
+    const r = await relay({ pong: () => false });
+    let opens = 0;
+    const c = new HostConnection({
+      url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20, keepaliveMs: 30, keepaliveTimeoutMs: 30,
+      onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {},
+    });
+    cleanups.push(() => c.close());
+    c.start();
+    await until(() => opens === 1);
+    await new Promise((res) => setTimeout(res, 400));
+    expect(opens).toBe(1);
+    expect(c.online).toBe(true);
+  });
+});

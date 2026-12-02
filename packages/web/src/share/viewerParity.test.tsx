@@ -247,3 +247,32 @@ describe('a turn with a helper agent, and its footer', () => {
     expect(screen.getByTestId('activity-fold').getAttribute('data-running')).toBe('true');
   });
 });
+
+describe('live text renders like the owner\'s block in progress (2026-12-02)', () => {
+  it('a streaming paragraph draws through the owner\'s timeline, and its item replaces it with no duplicate', async () => {
+    const { liveItems } = await import('./liveItems');
+    const { shareReducer, initialState } = await import('./state');
+    const frame = (s: ReturnType<typeof shareReducer>, f: unknown) => shareReducer(s, { type: 'frame', frame: f as never, now: 0 });
+    const first = user('Write a poem');
+    let s = frame(initialState, { t: 'snapshot', kind: 'pretty', title: 'T', busy: true, items: [first] });
+    s = frame(s, { t: 'live', seq: first.seq, blocks: [{ key: 'b1', kind: 'text', at: 0, text: 'Roses are **red** ' }] });
+    const live = liveItems(s);
+    // The owner's view of the same block in progress: the same item shape through the same walk.
+    const owner = render(<MessageScroller.Provider><MessageScroller.Root><MessageScroller.Viewport><MessageScroller.Content>
+      {renderTimeline([...timelineOf(s.items).items, { kind: 'assistant', text: 'Roses are **red** ', uuid: 's-1-0' }], undefined, new Set(), undefined, null, undefined, { turnRunning: true })}
+    </MessageScroller.Content></MessageScroller.Viewport></MessageScroller.Root></MessageScroller.Provider>);
+    const ownerHtml = owner.container.querySelector('strong')?.outerHTML;
+    owner.unmount();
+    const view = render(<PrettyView items={s.items} live={live} busy />);
+    expect(view.container.querySelector('strong')?.outerHTML).toBe(ownerHtml);
+    expect(screen.getAllByText(/Roses are/)).toHaveLength(1);
+    // The live row has no presence anchor (it is not in the journal yet).
+    expect(screen.getByText(/Roses are/).closest('[data-share-item]')?.getAttribute('data-share-item') ?? '').not.toContain(String(first.seq + 1));
+    // The block ends: its journal item lands; the live row goes in the same render.
+    const done = assistant([{ type: 'text', text: 'Roses are **red** and violets blue.' }]);
+    s = frame(s, { t: 'items', items: [done] });
+    view.rerender(<PrettyView items={s.items} live={liveItems(s)} busy />);
+    expect(screen.getAllByText(/Roses are/)).toHaveLength(1);
+    expect(screen.getByText(/violets blue/).closest('[data-share-item]')?.getAttribute('data-share-item')).toContain(String(done.seq));
+  });
+});

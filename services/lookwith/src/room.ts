@@ -5,8 +5,11 @@ import {
   type CreateShareBody, type HostPromptFrame, type ImageType, type ImageUploadError, type RoomToViewerImageFrame, type ShareImagesSetting, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
   type ShareConfig, type SnapshotFrame, type Viewer,
   FILES_TAB, TAB_LIMITS, cleanCards, cleanFilesAnswer, cleanTabs, isTabId, type TabInfo, type ViewerFilesFrame,
+  LIVE_LIMITS, cleanLive,
+  cleanScroll, type ScrollFrame,
   cleanState, type StateFrame,
   OLDER_LIMITS, cleanOlderAnswer, type ViewerOlderFrame,
+  KEEPALIVE,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
@@ -82,11 +85,25 @@ export class ShareRoom extends DurableObject<Env> {
   /** Waiting images by imageId (memory only: a restart of the room drops them, and the viewer attaches again). */
   private heldImages = new Map<string, HeldImage>();
   private filesBuckets = new Map<string, Bucket>();
+  /** Live text frames from the host (twice the host's own throttle; the rest are dropped). */
+  private liveBucket = new Bucket(LIVE_LIMITS.perSecond * 2);
   private filesRoom: number[] = [];
   private olderBuckets = new Map<string, Bucket>();
   private olderRoom: number[] = [];
+  /** The owner's last scroll frame, in memory only (never stored), for a viewer who joins late. */
+  private lastScroll: ScrollFrame | null = null;
   /** The host's last state frame (busy, compaction, retry, sign-in, question): memory only, for a viewer who joins. */
   private lastState: StateFrame | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Keepalive (protocol.ts KEEPALIVE): the runtime answers a ping at once, without waking the room. A page or a
+    // daemon whose ping gets no answer knows its socket died with no close (a deploy), and reconnects.
+    // (Guarded: the unit tests build a room on a stub state, outside the Workers runtime.)
+    if (typeof WebSocketRequestResponsePair === 'function' && typeof ctx.setWebSocketAutoResponse === 'function') {
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE.ping, KEEPALIVE.pong));
+    }
+  }
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -173,6 +190,7 @@ export class ShareRoom extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
     this.meta = null;
     this.snapshot = null;
+    this.lastScroll = null;
     this.heldImages.clear();
   }
 
@@ -363,6 +381,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.send(server, { t: 'images', on: this.imagesOn(m) });
     const snap = await this.loadSnapshot();
     if (snap) this.send(server, snap);
+    if (this.lastScroll) this.send(server, this.lastScroll);
     if (this.lastState && this.host()) this.send(server, this.lastState);
     await this.sendTabsTo(server, m);
     this.announceViewers();
@@ -557,6 +576,21 @@ export class ShareRoom extends DurableObject<Env> {
         const rid = (f as { rid?: unknown }).rid;
         if (ans) this.toVid(f.vid, { t: 'older-res', ...ans });
         else if (typeof rid === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rid)) this.toVid(f.vid, { t: 'older-res', rid, ok: false, error: 'The older messages could not be shown.' });
+        return;
+      }
+      case 'live': {
+        // The text that still streams: to the viewers only, checked and copied, never stored (no snapshot, no late copy).
+        if (m.kind !== 'pretty' || new TextEncoder().encode(raw).length > LIVE_LIMITS.frameMaxBytes || !this.liveBucket.take()) return;
+        const live = cleanLive(f);
+        if (live) this.toViewers(live);
+        return;
+      }
+      case 'scroll': {
+        // Follow the owner's scroll: to every viewer, never stored (the latest stays in memory for a late joiner).
+        const sc = cleanScroll(f);
+        if (!sc) return;
+        this.lastScroll = sc;
+        this.toViewers(sc);
         return;
       }
       case 'end':
