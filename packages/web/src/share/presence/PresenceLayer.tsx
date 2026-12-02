@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowUp } from '@phosphor-icons/react';
 import type { Anchor, Range, Who } from '../protocol';
 import type { CellGrid } from './cli';
-import type { Dock, Point } from './anchors';
+import type { Dock, Point, PresenceRect } from './anchors';
 import { centeredScrollTop, edgeOf, initials, rowSlots, type Edge } from './offscreen';
 import { resolverFor, scrollContainer, type PresenceKind } from './resolve';
 
@@ -183,8 +183,10 @@ export function PresenceLayer({ peers, container, kind = 'pretty', term = null, 
     return [{ p, point, dock, edge, reveal, rects, idle: age > idleMs }];
   });
   for (const id of [...seen.current.keys()]) if (!live.has(id)) seen.current.delete(id);
-  const withPoint = drawn.filter((d) => d.point);
+  // A person inside a part that is closed here (owner 2026-12-02): no pointer glyph; the closed row shows them.
+  const withPoint = drawn.filter((d) => d.point && !d.dock);
   const dys = stackLabels(withPoint.map((d) => d.point!));
+  const inside = insideRows(drawn.filter((d) => d.dock && d.p.cursor).map((d) => ({ who: d.p.who, box: d.dock!.box, idle: d.idle, open: () => { resolver.open(d.p.cursor!); redraw(); } })));
   const edges = drawn.filter((d) => d.edge && d.reveal);
 
   return (
@@ -200,40 +202,75 @@ export function PresenceLayer({ peers, container, kind = 'pretty', term = null, 
       {withPoint.map(({ p, point, idle }, i) => (
         <GlidePointer key={p.who.id} who={p.who} x={point!.x} y={point!.y} labelDy={dys[i]} idle={idle} />
       ))}
-      {withPoint.map(({ p, point, dock }, i) => dock && p.cursor && (
-        <DockMarker
-          key={`${p.who.id}-dock`}
-          who={p.who}
-          label={dock.label}
-          x={point!.x}
-          y={point!.y + dys[i]}
-          onOpen={() => { resolver.open(p.cursor!); redraw(); }}
-        />
-      ))}
+      {inside.map((row) => <InsideRow key={row.key} row={row} />)}
       {edges.length > 0 && <EdgeMarkers container={container} edges={edges.map((d) => ({ who: d.p.who, edge: d.edge!, reveal: d.reveal!, idle: d.idle }))} />}
     </div>
   );
 }
 
+interface InsidePerson { who: Who; idle: boolean; open: () => void }
+interface InsideRowModel { key: string; box: PresenceRect; people: InsidePerson[] }
+
+/** Group the people inside closed parts by the row that hides them (one ring per row, their circles stacked). */
+function insideRows(list: (InsidePerson & { box: PresenceRect })[]): InsideRowModel[] {
+  const rows = new Map<string, InsideRowModel>();
+  for (const { box, ...person } of list) {
+    const key = [box.x, box.y, box.width, box.height].map((n) => Math.round(n)).join(',');
+    const row = rows.get(key);
+    if (row) row.people.push(person);
+    else rows.set(key, { key, box, people: [person] });
+  }
+  return [...rows.values()];
+}
+
+/** The size of an inside circle, how much each one overlaps the next, and its gap from the row's right end. */
+export const INSIDE_DOT = 20;
+const INSIDE_OVERLAP = 6;
+const INSIDE_INSET = 8;
+
 /**
- * A pointer docked on a closed part (a tool call or a step fold this reader has not opened): their
- * colour dot and where they are ("in output"). A click opens it on this page only; nothing is synced.
+ * Someone's pointer is inside a tool call or a step fold that is closed on this page (owner 2026-12-02:
+ * "just an indication that their cursor is inside that tool section expanded"): a thin ring of the row in
+ * each person's colour, and their initials circles at the row's right end, stacked. The ring lets clicks
+ * through, so a click on the row opens it for this reader as always; a click on a circle opens it too.
+ * Once it is open here, their real pointer shows inside and this goes. Nothing is synced.
  */
-function DockMarker({ who, label, x, y, onOpen }: { who: Who; label: string; x: number; y: number; onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      className="presence-dock"
-      data-presence-dock={who.id}
-      aria-label={`Open it: ${who.name} is ${label}`}
-      title={`${who.name} is ${label}. Click to open it.`}
-      style={{ transform: `translate(${x + 14}px, ${y + 40}px)` }}
-      onClick={onOpen}
-    >
-      <span className="presence-dock__dot" style={{ background: who.color }} />
-      {label}
-    </button>
-  );
+function InsideRow({ row }: { row: InsideRowModel }) {
+  const { box, people } = row;
+  const ring = people.map((p, i) => `0 0 0 ${1.5 * (i + 1)}px ${p.who.color}`).join(', ');
+  const step = INSIDE_DOT - INSIDE_OVERLAP;
+  // A small opener (a shelf tab) gets the circles just after it; a row, inside its right end.
+  const wide = box.width >= 160;
+  const right = wide ? box.x + box.width - INSIDE_INSET : box.x + box.width + INSIDE_INSET + step * (people.length - 1) + INSIDE_DOT;
+  const y = box.y + box.height / 2 - INSIDE_DOT / 2;
+  const idle = people.every((p) => p.idle);
+  return (<>
+    <div
+      aria-hidden="true"
+      className={`presence-inside${idle ? ' presence-inside--idle' : ''}`}
+      data-presence-inside={people.map((p) => p.who.id).join(' ')}
+      style={{ transform: `translate(${box.x}px, ${box.y}px)`, width: `${box.width}px`, height: `${box.height}px`, boxShadow: ring }}
+    />
+    {people.map((p, i) => {
+      // The first person is rightmost; each next one sits a little to the left, under the one before.
+      const x = right - INSIDE_DOT - step * i;
+      return (
+        <button
+          key={p.who.id}
+          type="button"
+          className={`presence-inside__dot${p.idle ? ' presence-inside__dot--idle' : ''}`}
+          data-presence-inside-peer={p.who.id}
+          data-x={x}
+          title={`${p.who.name} is looking inside`}
+          aria-label={`${p.who.name} is looking inside. Open it.`}
+          style={{ transform: `translate(${x}px, ${y}px)`, background: p.who.color, zIndex: people.length - i }}
+          onClick={p.open}
+        >
+          {initials(p.who.name)}
+        </button>
+      );
+    })}
+  </>);
 }
 
 const EDGE_SIZE = 34;
