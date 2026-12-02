@@ -4,7 +4,7 @@ import { renderMarkdown } from '../lib/markdown';
 import { sanitize } from '../lib/sanitizeMarkdown';
 import { DataImagesOnly, dropNonDataImages } from '../lib/imagePolicy';
 import type { TimelineExtensions } from '../components/tabs/chat/timeline';
-import { ChatBody } from '../components/tabs/chat/ChatBody';
+import { ChatBody, type ChatBodyPaging } from '../components/tabs/chat/ChatBody';
 import { AskQuestionCard } from '../components/tabs/chat/AskQuestionCard';
 import { SignedOutNotice } from './SignedOutNotice';
 import type { ThreadState } from './state';
@@ -57,15 +57,17 @@ export interface PrettyViewProps {
   youColor?: string;
   /** The share's id: the body's scope (tool-calls view, open gate). */
   scopeId?: string;
+  /** Older pages (share/older.ts): scroll to the top to load earlier messages, as on the owner's page. */
+  paging?: ChatBodyPaging;
 }
 
 /** The read-only conversation. Each drawn unit is one `data-share-item` block (the presence anchor). */
 const NO_ANSWER = () => false;
 
-export function PrettyView({ items, busy, connected = true, live, thread = null, ownerName = 'The owner', onContainer, overlay, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)', scopeId = 'share' }: PrettyViewProps) {
+export function PrettyView({ items, busy, connected = true, live, thread = null, ownerName = 'The owner', onContainer, overlay, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)', scopeId = 'share', paging }: PrettyViewProps) {
   // A name row on every human message, as the owner's chat draws while it shares (ViewerBubble.tsx).
   const nameRows = useMemo(() => ({ youColor }), [youColor]);
-  const { source, colors, question, turnRunning, loginItem, hidden } = useShareChatSource({ items, busy, connected, streaming: live, thread }, senderOf);
+  const { source, colors, question, turnRunning, loginItem, hidden } = useShareChatSource({ items, busy, connected, streaming: live, thread, paging }, senderOf);
   const colorOf = useCallback((name: string) => colors.get(name), [colors]);
   // The presence anchors (`data-share-item`, the journal seq) come from renderTimeline itself
   // (shareItemAttr), the same anchors the owner's chat carries. Signed out: the read-only notice takes the

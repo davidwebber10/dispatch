@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import type { ConvItem, PermissionQuestion } from '../api/types';
-import type { ChatBodySource } from '../components/tabs/chat/ChatBody';
+import type { ChatBodyPaging, ChatBodySource } from '../components/tabs/chat/ChatBody';
 import { authProseToHide, loginItemFor } from '../components/tabs/chat/authItems';
 import { timelineOf, type ViewItem } from './items';
 import type { ThreadState } from './state';
@@ -29,6 +29,8 @@ export interface ShareChatInput {
   streaming?: ConvItem[];
   /** The room's last state frame (null: none came, an older daemon or relay). */
   thread?: ThreadState | null;
+  /** Older pages asked of the host (share/older.ts): the owner's paging. Absent: nothing older to ask for. */
+  paging?: ChatBodyPaging;
 }
 
 type Senders = Map<string | null, ReturnType<SenderOf>>;
@@ -50,14 +52,21 @@ function sendersOf(items: ViewItem[], senderOf: SenderOf): { senders: Senders; k
  * (source 'user'); the owner's and other viewers' messages are a person's bubble (source 'viewer') under the
  * sender's name, in the colour the room gives them (ViewerColors).
  */
+/** The named copy of each human message, kept while its row and its sender stay (stable React keys: items.ts). */
+const namedCache = new WeakMap<ViewItem, { from: string; out: ConvItem }>();
+
 function people(items: ViewItem[], senders: Senders): { named: ConvItem[]; colors: Map<string, string> } {
   const colors = new Map<string, string>();
   const named = items.map((it) => {
     if (it.kind !== 'user') return it;
     const from = senders.get(it.viewerName ?? null) ?? null;
+    if (from && !colors.has(from.name)) colors.set(from.name, from.color);
+    const fromKey = from ? from.name : '';
+    const hit = namedCache.get(it);
+    if (hit && hit.from === fromKey) return hit.out;
     const { viewerName: _v, ...rest } = it;
     const next: ConvItem = from ? { ...rest, source: 'viewer', viewerName: from.name } : { ...rest, source: 'user' };
-    if (from && !colors.has(from.name)) colors.set(from.name, from.color);
+    namedCache.set(it, { from: fromKey, out: next });
     return next;
   });
   return { named, colors };
@@ -118,6 +127,7 @@ function sourceOf(input: ShareChatInput, items: ConvItem[], question: Permission
     compacting: t?.compacting ?? false,
     apiRetry: t?.retry ? { attempt: t.retry.attempt, maxRetries: t.retry.max, ...(t.retry.status !== undefined ? { errorStatus: t.retry.status } : {}) } : null,
     connected: input.connected,
+    ...(input.paging ? { paging: input.paging } : {}),
   };
 }
 
@@ -138,6 +148,6 @@ export function useShareChatSource(input: ShareChatInput, senderOf: SenderOf): S
   const { named, colors } = useMemo(() => people(folded, senders), [folded, key]);
   const items = useMemo(() => withStreaming(named, input.streaming), [named, input.streaming]);
   const parts = useMemo(() => stateParts(items, input.thread), [items, input.thread]);
-  const source = useMemo(() => sourceOf(input, items, parts.question), [items, input.busy, input.connected, input.thread, parts.question]); // eslint-disable-line react-hooks/exhaustive-deps
+  const source = useMemo(() => sourceOf(input, items, parts.question), [items, input.busy, input.connected, input.thread, input.paging, parts.question]); // eslint-disable-line react-hooks/exhaustive-deps
   return { source, colors, turnRunning: input.busy, ...parts };
 }

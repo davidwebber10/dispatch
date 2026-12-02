@@ -133,8 +133,10 @@ describe('useOlderPages', () => {
     vi.useFakeTimers();
     const send = vi.fn(() => true);
     const dispatch = vi.fn();
-    const { result } = renderHook(() => useOlderPages(live(), send, dispatch));
+    const { result, rerender } = renderHook(({ o }) => useOlderPages(o, send, dispatch), { initialProps: { o: live() } });
     act(() => { result.current!.loadOlder(); });
+    act(() => { result.current!.loadOlder(); }); // still waiting: ignored
+    rerender({ o: live({ next: 40 }) }); // the answer came
     act(() => { result.current!.loadOlder(); });
     expect(send).toHaveBeenCalledTimes(1);
     act(() => { vi.advanceTimersByTime(OLDER_REQUEST_GAP_MS); });
@@ -166,16 +168,18 @@ describe('the chat body pages like the owner\'s', () => {
   it('shows "Load earlier messages", and a prepend keeps the rows that were there (the scroller keeps the reader\'s place on them)', () => {
     const loadOlder = vi.fn();
     const paging = { hasMore: true, loadingOlder: false, loadOlder };
-    const { container, rerender } = render(<PrettyView items={[item(50, 'fifty'), item(51, 'fifty-one')]} busy={false} paging={paging} />);
-    act(() => { screen.getByRole('button', { name: 'Load earlier messages' }).click(); });
+    // The same item objects, as the reducer keeps them (prependItems never copies the items the page has).
+    const base = [item(50, 'fifty'), item(51, 'fifty-one')];
+    const { container, rerender } = render(<PrettyView items={base} busy={false} paging={paging} />);
+    act(() => { screen.getByText('Load earlier messages').click(); });
     expect(loadOlder).toHaveBeenCalled();
     const fifty = container.querySelector('[data-share-item="50"]')!;
     expect(fifty).not.toBeNull();
-    rerender(<PrettyView items={prependItems([item(50, 'fifty'), item(51, 'fifty-one')], [item(48, 'forty-eight'), item(49, 'forty-nine')])} busy={false} paging={{ ...paging, hasMore: false }} />);
+    rerender(<PrettyView items={prependItems(base, [item(48, 'forty-eight'), item(49, 'forty-nine')])} busy={false} paging={{ ...paging, hasMore: false }} />);
     expect(container.querySelector('[data-share-item="50"]')).toBe(fifty);
     const anchors = Array.from(container.querySelectorAll('[data-share-item]')).map((e) => e.getAttribute('data-share-item'));
     expect(anchors).toEqual(['48', '49', '50', '51']);
-    expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
+    expect(screen.queryByText('Load earlier messages')).toBeNull();
   });
 
   it('while a page loads, the owner\'s "Loading earlier" pill shows', () => {

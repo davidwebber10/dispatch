@@ -39,6 +39,24 @@ export function upsertItems(base: unknown[], incoming: unknown[]): unknown[] {
   return out;
 }
 
+/**
+ * An older page before the items the page has: its new items first, oldest first (by seq); an item the page has
+ * already is replaced in place, so an anchor (`data-share-item`) is never doubled.
+ */
+export function prependItems(base: unknown[], older: unknown[]): unknown[] {
+  const index = new Map<string, number>();
+  base.forEach((it, i) => { if (isShareItem(it)) index.set(it.id, i); });
+  let out: unknown[] | null = null;
+  const fresh = new Map<string, ShareItem>();
+  for (const it of older) {
+    if (!isShareItem(it)) continue;
+    const at = index.get(it.id);
+    if (at !== undefined) { out ??= base.slice(); out[at] = it; } else fresh.set(it.id, it);
+  }
+  const head = [...fresh.values()].sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+  return [...head, ...(out ?? base)];
+}
+
 /** "[Shared viewer Ana] hello" → { name: 'Ana', text: 'hello' } (the prefix the daemon gives the model). */
 const VIEWER_PREFIX = /^\[Shared viewer ([^\]\n]{1,80})\]\s?/;
 
@@ -100,11 +118,23 @@ export function foldItems(raw: unknown[]): Folded {
  */
 export interface Timeline { items: ViewItem[] }
 
+/**
+ * The rows of each journal item, kept while the item object stays (an older page prepended, a live item added):
+ * the same ConvItem objects keep their React keys (timeline/stableId.ts), so the rows already drawn stay mounted
+ * and the scroller keeps the reader's place on them (preserveScrollOnPrepend).
+ */
+const rowsCache = new WeakMap<ShareItem, ViewItem[]>();
+function cachedRows(it: ShareItem): ViewItem[] {
+  let rows = rowsCache.get(it);
+  if (!rows) { rows = rowsOf(it); rowsCache.set(it, rows); }
+  return rows;
+}
+
 export function timelineOf(raw: unknown[]): Timeline {
   const items: ViewItem[] = [];
   for (const it of raw) {
     if (!isShareItem(it)) continue;
-    for (const c of rowsOf(it)) items.push(c);
+    for (const c of cachedRows(it)) items.push(c);
   }
   return { items };
 }

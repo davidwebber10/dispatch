@@ -2,7 +2,7 @@ import {
   LIMITS, OWNER_COLOR, isAnchor, isRange, cleanAnchor as cleanWireAnchor, cleanState,
   type Anchor, type RetryState, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type RoomToViewerImageFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
 } from './protocol';
-import { foldItems, upsertItems } from './items';
+import { foldItems, isShareItem, prependItems, upsertItems } from './items';
 import { viewerColorOf } from './colors';
 
 // The viewer's state, folded from the room's frames (a pure reducer, so every frame is testable).
@@ -61,11 +61,32 @@ export interface ShareState {
   images: boolean;
   /** The last state frame; null until one comes (an older daemon or relay sends none) and after the host goes. */
   thread: ThreadState | null;
+  /** Older pages (Pretty): the owner's "load earlier" paging, asked of the host through the room. */
+  older: OlderState;
+}
+
+/**
+ * `next`: the journal seq to ask before (the oldest item, then each answer's `next`); `rid`: the request that
+ * waits (an answer with another rid is ignored); `hasMore`: older items exist (the snapshot's flag, then each answer).
+ */
+export interface OlderState { hasMore: boolean; loading: boolean; rid: string | null; next: number | null }
+const NO_OLDER: OlderState = { hasMore: false, loading: false, rid: null, next: null };
+
+/** The smallest journal seq among the items, or null. */
+function oldestSeq(items: unknown[]): number | null {
+  let min: number | null = null;
+  for (const it of items) {
+    if (!isShareItem(it)) continue;
+    const seq = typeof it.seq === 'number' ? it.seq : Number(it.id);
+    if (Number.isSafeInteger(seq) && seq > 0 && (min === null || seq < min)) min = seq;
+  }
+  return min;
 }
 
 export const initialState: ShareState = {
   connected: false, ended: null, me: null, kind: null, config: null, hostOnline: false, busy: false, title: '',
   items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null, images: false, thread: null,
+  older: NO_OLDER,
 };
 
 export type ShareAction =
@@ -75,7 +96,11 @@ export type ShareAction =
   | { type: 'local-error'; localId: string; error: string }
   | { type: 'dismiss'; localId: string }
   | { type: 'ended'; reason: EndReason }
-  | { type: 'replaced'; on: boolean };
+  | { type: 'replaced'; on: boolean }
+  /** An older page was asked for (`rid`), or will be in a moment. */
+  | { type: 'older-start'; rid: string }
+  /** That request got no answer (not sent, or none in time); `stop`: ask no more until the next snapshot. */
+  | { type: 'older-end'; rid: string; stop?: boolean };
 
 // ---- untrusted input: every frame field is checked and copied, unknown keys are dropped -----------
 
@@ -130,7 +155,27 @@ export function shareReducer(s: ShareState, a: ShareAction): ShareState {
     case 'local-error': return { ...s, prompts: patchPrompt(s.prompts, (p) => p.localId === a.localId, { state: 'failed', error: a.error }) };
     case 'dismiss': return { ...s, prompts: s.prompts.filter((p) => p.localId !== a.localId) };
     case 'frame': return onFrame(s, a.frame, a.now);
+    case 'older-start': return { ...s, older: { ...s.older, loading: true, rid: a.rid } };
+    case 'older-end':
+      if (s.older.rid !== a.rid) return s;
+      return { ...s, older: { ...s.older, loading: false, rid: null, ...(a.stop ? { hasMore: false } : {}) } };
   }
+}
+
+/** An older page (untrusted, from the room): prepended without duplicates; the cursor only goes back. */
+function onOlder(s: ShareState, f: Record<string, unknown>): ShareState {
+  if (typeof f.rid !== 'string' || f.rid !== s.older.rid) return s;
+  if (f.ok !== true) return { ...s, older: { ...s.older, loading: false, rid: null } };
+  const cur = s.older.next;
+  const next = typeof f.next === 'number' && Number.isSafeInteger(f.next) ? f.next : null;
+  const items = Array.isArray(f.items) ? f.items.filter((it) => isShareItem(it) && (cur === null || Number(it.seq) < cur)) : [];
+  // A cursor that does not go back would ask for the same page forever: stop.
+  const moved = next !== null && cur !== null && next < cur;
+  return {
+    ...s,
+    items: items.length ? prependItems(s.items, items) : s.items,
+    older: { hasMore: moved && f.hasMore === true && next > 1, loading: false, rid: null, next: moved ? next : cur },
+  };
 }
 
 function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, now: number): ShareState {
@@ -144,7 +189,12 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
         ownerName: typeof f.ownerName === 'string' && f.ownerName ? f.ownerName : s.ownerName,
       };
     case 'snapshot':
-      if (f.kind === 'pretty') return { ...s, kind: 'pretty', title: f.title || s.title, busy: f.busy, items: Array.isArray(f.items) ? f.items : [] };
+      if (f.kind === 'pretty') {
+        const items = Array.isArray(f.items) ? f.items : [];
+        const next = oldestSeq(items);
+        // A new window: a request in flight belongs to the old one. No flag (an older daemon): no paging.
+        return { ...s, kind: 'pretty', title: f.title || s.title, busy: f.busy, items, older: { hasMore: f.older === true && next !== null && next > 1, loading: false, rid: null, next } };
+      }
       return { ...s, kind: 'cli', title: f.title || s.title, busy: f.busy, cliSize: { cols: f.cols, rows: f.rows } };
     case 'items': {
       const incoming = Array.isArray(f.items) ? f.items : [];
@@ -218,6 +268,9 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
     case 'tabs':
     case 'tab':
     case 'files-res':
+      return s;
+    case 'older-res':
+      return onOlder(s, f as unknown as Record<string, unknown>);
     default:
       // A frame this page does not know (a newer room): the state stays as it is.
       return s;

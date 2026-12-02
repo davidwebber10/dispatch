@@ -22,7 +22,7 @@ describe('shareChatSource', () => {
     expect(out.source.items.at(-1)).toMatchObject({ kind: 'assistant', text: 'Hello.' });
   });
 
-  it('busy and connected pass through; no paging (the viewer gets a bounded snapshot)', () => {
+  it('busy and connected pass through; no paging unless the share gives it (share/older.ts)', () => {
     const out = shareChatSource({ items: [], busy: true, connected: false }, senderOf);
     expect(out.source).toMatchObject({ busy: true, connected: false, compacting: false, apiRetry: null });
     expect(out.source.paging).toBeUndefined();

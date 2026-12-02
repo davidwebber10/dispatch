@@ -12,6 +12,7 @@ import { CliFeed } from './cliFeed';
 import { foldItems } from './items';
 import { ENDED_COPY, initialState, shareReducer, timeLeft, type MyPrompt, type ShareState } from './state';
 import { useShareSocket } from './useShareSocket';
+import { useOlderPages } from './older';
 import { useActivitySender } from './activity';
 import { useViewerTheme } from './theme';
 import { viewerColorOf } from './colors';
@@ -120,6 +121,9 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
     return null;
   }, [id, s.connected, send]);
 
+  // Older pages (Pretty): asked of the owner's computer through the room, as the owner's chat pages its history.
+  const paging = useOlderPages(s.older, send, dispatch);
+
   const onDraft = useCallback((text: string) => { if (interact) send({ t: 'draft', text: truncateBytes(text, LIMITS.promptMaxBytes - 64) }); }, [interact, send]);
 
   if (s.ended) return <EndedScreen reason={ENDED_COPY[s.ended]} />;
@@ -186,7 +190,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
             <CliView feed={feed} size={s.cliSize} theme={theme} onReady={(c, t) => { setContainer(c); setTerm(t); }} overlay={overlay} />
           </Suspense>
         ) : (
-          <PrettyView scopeId={`share:${id}`} items={s.items} busy={s.busy} connected={s.connected} thread={s.thread} ownerName={ownerName} onContainer={setContainer} overlay={overlay} senderOf={senderOf} youColor={s.me?.color} />
+          <PrettyView scopeId={`share:${id}`} items={s.items} busy={s.busy} connected={s.connected} thread={s.thread} ownerName={ownerName} onContainer={setContainer} overlay={overlay} senderOf={senderOf} youColor={s.me?.color} paging={paging} />
         )}
       </div>
       <div className="share-bottom">
