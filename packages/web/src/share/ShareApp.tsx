@@ -14,7 +14,7 @@ import { foldItems } from './items';
 import { endedCopy, initialState, shareReducer, timeLeft, type MyPrompt, type ShareState } from './state';
 import { useShareSocket } from './useShareSocket';
 import { PageSeal } from './e2e';
-import { keepPin, keptPin, shareKey } from './linkKey';
+import { forgetShare, keepPin, keptPin, shareKey } from './linkKey';
 import { useOlderPages } from './older';
 import { useActivitySender } from './activity';
 import { useViewerTheme } from './theme';
@@ -114,6 +114,8 @@ function LiveShare({ id, seal, onSignedOut }: { id: string; seal: PageSeal; onSi
   // The tabs keep their own state (tabs/state.ts); every socket action goes to both reducers.
   const [tabs, dispatchTabs] = useReducer(tabsReducer, initialTabs);
   const dispatch = useCallback((a: ShareAction) => { dispatchShare(a); dispatchTabs(a); }, []);
+  // The share ended: this tab forgets its key and PIN (Fable L7).
+  useEffect(() => { if (s.ended) forgetShare(id); }, [s.ended, id]);
   const [activeTab, setActiveTab] = useState<string>(THREAD_TAB);
   const feed = useMemo(() => new CliFeed(), []);
   // The blocks that still stream, as the owner's in-progress items (liveItems.ts); recomputed only when they change.
@@ -292,7 +294,7 @@ export function ShareApp({ id, linkPin = null, linkKey = null }: { id: string; l
     if (!key) { setPhase({ t: 'nokey' }); return; }
     try {
       const info = await getInfo(id);
-      if (!info.exists) { setPhase({ t: 'missing' }); return; }
+      if (!info.exists) { forgetShare(id); setPhase({ t: 'missing' }); return; }
       const me = await getMe(id);
       // Signed in, and this tab has the PIN it joined with: straight in. A new tab joins again (the PIN opens the thread).
       const pin = me.ok ? keptPin(id) : null;
@@ -311,7 +313,7 @@ export function ShareApp({ id, linkPin = null, linkKey = null }: { id: string; l
     case 'missing': return <EndedScreen />;
     case 'nokey': return <MissingKeyScreen />;
     case 'nocrypto': return <MissingKeyScreen crypto />;
-    case 'gate': return <Gate id={id} locked={phase.locked} linkPin={pinFromLink} onLinkPinUsed={dropLinkPin} onJoined={onJoined} onEnded={() => setPhase({ t: 'missing' })} />;
+    case 'gate': return <Gate id={id} locked={phase.locked} linkPin={pinFromLink} onLinkPinUsed={dropLinkPin} onJoined={onJoined} onEnded={() => { forgetShare(id); setPhase({ t: 'missing' }); }} />;
     case 'live': return <LiveShare id={id} seal={phase.seal} onSignedOut={() => void check()} />;
   }
 }

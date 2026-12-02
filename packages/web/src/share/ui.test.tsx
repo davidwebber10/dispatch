@@ -611,6 +611,15 @@ describe('ShareApp', () => {
     expect(screen.getByText('This share has ended or does not exist')).toBeInTheDocument();
     expect(ws.sent.map((s) => JSON.parse(s).t)).not.toContain('draft');
   });
+
+  it('Fable L7: when the share ends, the tab forgets its key and PIN', async () => {
+    const { ws } = await connect('pretty', 'view');
+    expect(sessionStorage.getItem('lookwith:pin:abcdefgh2345')).not.toBeNull();
+    act(() => { ws.frame({ t: 'ended', reason: 'revoked' }); });
+    expect(screen.getByText('This share has ended or does not exist')).toBeInTheDocument();
+    expect(sessionStorage.getItem('lookwith:pin:abcdefgh2345')).toBeNull();
+    expect(sessionStorage.getItem('lookwith:key:abcdefgh2345')).toBeNull();
+  });
 });
 
 describe('human messages (PersonBubble)', () => {

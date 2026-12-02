@@ -60,3 +60,12 @@ export function keptPin(id: string): string | null {
   return p || null;
 }
 export function keepPin(id: string, pin: string): void { write(pinName(id), normalizePin(pin)); }
+
+/**
+ * The share ended (or the room says it does not exist): this tab forgets its key and PIN (Fable L7). A copy the
+ * browser already wrote to disk, or one an extension read, is out of reach; the key opens nothing new once the
+ * daemon has dropped it, but it still opens what the relay stored before (no forward secrecy, docs/sharing.md).
+ */
+export function forgetShare(id: string): void {
+  try { sessionStorage.removeItem(keyName(id)); sessionStorage.removeItem(pinName(id)); } catch { /* no storage */ }
+}

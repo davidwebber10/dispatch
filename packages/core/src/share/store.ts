@@ -98,7 +98,13 @@ export function setShareToolCalls(db: Database.Database, id: string, shown: bool
   db.prepare('UPDATE thread_shares SET tool_calls = ? WHERE id = ?').run(shown ? 1 : 0, id);
 }
 
-/** Mark a share ended, and wipe its end-to-end key (a new link always gets a new key). False when it was not live. */
+/**
+ * Mark a share ended, and drop its end-to-end key (a new link always gets a new key). False when it was not live.
+ * Fable L7: The key is set to NULL, not overwritten first: SQLite keeps old page
+ * images in the WAL and on the free list, so an overwrite does not make the old bytes unreadable either, and
+ * `secure_delete` is a whole-database setting. The limit is documented in docs/sharing.md (no forward secrecy:
+ * a key copied from this disk before the end opens what the relay stored).
+ */
 export function endShareRow(db: Database.Database, id: string, at: number): boolean {
   return db.prepare("UPDATE thread_shares SET ended_at = ?, e2e_key = NULL, e2e_seen = '{}' WHERE id = ? AND ended_at IS NULL").run(at, id).changes > 0;
 }
