@@ -33,6 +33,9 @@ export const VIEWER_TURN_NOTICE = "A viewer's message is running. Your message w
  * `ownerDraft`: the owner's composer text, for a view with a composer of its own (Pretty). Without
  * it (a CLI thread, whose terminal echo shows the typing) there is no typing switch.
  */
+/** Side padding: the bar's content lines up with the composer's 768 px column, the top line stays full width. */
+export const BAR_SIDE = 'max(12px, calc((100% - 768px) / 2))';
+
 export function ShareBar({ terminalId, ownerDraft, safeBottom = false }: { terminalId: string; ownerDraft?: string; /** The bar is the last thing on the screen: it takes the phone's safe-area inset. */ safeBottom?: boolean }) {
   const allowed = useFeature('share');
   const shares = useLiveShares(allowed ? terminalId : null);
@@ -111,7 +114,7 @@ export function ShareBar({ terminalId, ownerDraft, safeBottom = false }: { termi
       </div>
     )}
     <section aria-label="Share" data-testid="share-bar"
-      style={{ position: 'relative', flexShrink: 0, borderTop: '1px solid var(--color-border)', background: 'var(--color-pane)', padding: safeBottom ? '6px 12px max(6px, var(--composer-safe-bottom, env(safe-area-inset-bottom)))' : '6px 12px', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexWrap: 'nowrap' }}>
+      style={{ position: 'relative', flexShrink: 0, borderTop: '1px solid var(--color-border)', background: 'var(--color-pane)', padding: safeBottom ? `6px ${BAR_SIDE} max(6px, var(--composer-safe-bottom, env(safe-area-inset-bottom)))` : `6px ${BAR_SIDE}`, display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexWrap: 'nowrap' }}>
       <IconButton size="sm" label="Share settings" icon={<Broadcast size={15} weight="bold" color="var(--color-accent)" />} onClick={() => setOpen(true)} />
       <span data-testid="share-bar-status" title={online ? 'Connected to the share server' : 'Not connected to the share server'}
         style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)', flexShrink: 0 }}>

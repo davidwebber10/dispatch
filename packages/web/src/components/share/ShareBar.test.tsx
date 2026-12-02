@@ -7,7 +7,7 @@ import { useViewing } from '../../stores/viewing';
 import { sharesFixture } from '../../test/shareFixture';
 import { setShareSocketFactory, type ShareSocketLike } from '../../api/share-socket';
 import { DRAFT_STALE_MS } from './liveDrafts';
-import { ShareBar, VIEWER_TURN_NOTICE } from './ShareBar';
+import { BAR_SIDE, ShareBar, VIEWER_TURN_NOTICE } from './ShareBar';
 import { colorFor } from '../../share/protocol';
 
 let sockets: (ShareSocketLike & { sent: string[]; url: string })[] = [];
@@ -83,6 +83,12 @@ describe('ShareBar', () => {
     act(() => { vi.advanceTimersByTime(10 * 60_000); });
     fireEvent.click(circle('b'));
     expect(screen.getByTestId('share-person-activity').textContent).toBe('Left 10 min ago');
+  });
+
+  it("the bar's content lines up with the composer's 768 px column (its top line stays full width)", () => {
+    expect(BAR_SIDE).toBe('max(12px, calc((100% - 768px) / 2))');
+    render(<ShareBar terminalId="t1" />);
+    expect(screen.getByTestId('share-bar').getAttribute('style')).toContain('768px');
   });
 
   it('the bar stays one line: no wrap, and the "Visible to N people" pill is gone', () => {

@@ -96,6 +96,8 @@ button { font-family: inherit; }
 .share-send:disabled { background: var(--color-elevated); color: var(--color-text-faint); cursor: default; }
 .share-composer__error { display: flex; align-items: center; gap: 6px; padding: 6px 4px 0; font: 500 var(--fs-12-5) var(--font-sans); color: var(--color-status-red); }
 .share-bottom .share-bar { max-width: none; }
+/* The bar's content lines up with the composer box (780 px column minus its 16 px sides); the top line stays full width. */
+@media (min-width: 601px) { .share-bottom .share-bar { padding-inline: max(var(--space-4), calc((100% - 748px) / 2)); } }
 
 @media (max-width: 600px) {
   .share-header { flex-wrap: wrap; gap: 4px 10px; }
