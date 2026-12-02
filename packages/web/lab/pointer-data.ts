@@ -33,8 +33,16 @@ const payloads: unknown[] = [
   say('a11', 'Done. All 23 tax tests pass, including the new Quebec order. The change is in `src/tax/round.ts` and `src/tax/quebec.ts`.'),
 ];
 
+import { helperItems, helperRunningItems } from './helper-data';
+
+const params = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
+/** ?fixture=helper: the thread with a helper agent (lab/helper-data.ts); &running=1 while it runs. */
+export const labRunning = params.get('fixture') === 'helper' && params.get('running') === '1';
+
 /** The journal items as the relay sends them ({ id: String(seq), seq, payload }). */
-export const shareItems = payloads.map((payload, i) => ({ id: String(1000 + i), seq: 1000 + i, kind: 'event', at: '2026-12-01T10:00:00Z', payload }));
+export const shareItems = params.get('fixture') === 'helper'
+  ? (labRunning ? helperRunningItems : helperItems)
+  : payloads.map((payload, i) => ({ id: String(1000 + i), seq: 1000 + i, kind: 'event', at: '2026-12-01T10:00:00Z', payload }));
 
 export type LabApi = {
   container: () => HTMLElement | null;

@@ -209,6 +209,29 @@ describe('ShareService: the live stream', () => {
     k.manager.emit('idle', 't1', {});
     expect(k.hosts[0].of('busy')).toEqual([{ t: 'busy', busy: true }, { t: 'busy', busy: false }]);
   });
+
+  test("Pretty: a helper agent's steps go out (snapshot and live), its prose and its turn end do not; no cost or tokens (owner parity 2026-12-02)", async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    const P = { parent_tool_use_id: 'toolu_ag' };
+    const a = (content: unknown[], extra = {}) => ({ type: 'assistant', ...extra, message: { content, usage: { input_tokens: 7 } } });
+    k.journal.append('t1', { kind: 'tool', payload: a([{ type: 'tool_use', id: 'toolu_ag', name: 'Agent', input: { description: 'Probe' } }]) });
+    k.journal.append('t1', { kind: 'assistant', payload: a([{ type: 'text', text: 'HELPER PROSE' }], P) });
+    k.journal.append('t1', { kind: 'tool', payload: a([{ type: 'tool_use', id: 's1', name: 'Bash', input: { command: 'ls' } }], P) });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30, history: true });
+    k.hosts[0].open();
+    const snap = k.hosts[0].of('snapshot')[0];
+    expect(snap.items.map((i: any) => i.id)).toEqual(['1', '3']);
+    k.journal.append('t1', { kind: 'tool', payload: { type: 'user', ...P, message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'x' }] } } });
+    k.journal.append('t1', { kind: 'assistant', payload: a([{ type: 'text', text: 'HELPER REPORT' }], P) });
+    k.journal.append('t1', { kind: 'result', payload: { type: 'result', subtype: 'success', is_error: false, ...P } });
+    k.journal.append('t1', { kind: 'result', payload: { type: 'result', subtype: 'success', is_error: false, duration_ms: 5900, num_turns: 1, total_cost_usd: 9.5, usage: { input_tokens: 1 } } });
+    await flush(20);
+    const live = k.hosts[0].of('items').flatMap((f: any) => f.items);
+    expect(live.map((i: any) => i.id)).toEqual(['4', '7']);
+    expect(live[1].payload).toEqual({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5900, num_turns: 1 });
+    const wire = JSON.stringify([snap, live]);
+    expect(wire).not.toMatch(/HELPER|total_cost_usd|input_tokens/);
+  });
 });
 
 describe('ShareService: viewer prompts and the gate', () => {

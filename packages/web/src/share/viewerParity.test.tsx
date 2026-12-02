@@ -13,6 +13,7 @@ import type { ConvItem } from '../api/types';
 import { renderTimeline } from '../components/tabs/chat/timeline';
 import { PrettyView } from './PrettyView';
 import { timelineOf } from './items';
+import { itemsFromEvent } from '../lib/convFold';
 
 // The share build swaps these owner modules for the read-only shims (vite.share.config.ts,
 // src/share/viewerShims/map.ts). The tests render with the same swap, so they see what the bundle draws.
@@ -178,5 +179,71 @@ describe('read-only and no daemon', () => {
     expect(senders[0].style.color).toBe('rgb(0, 144, 255)');
     expect(senders[2].style.color).toBe('rgb(255, 136, 0)');
     expect(screen.getAllByTestId('viewer-bubble').map((b) => b.textContent)).toEqual(['from the owner', 'from Bo']);
+  });
+});
+
+// Helper agents (subagents-v1) and the turn footer (owner 2026-12-02, "missing some minor differences").
+describe('a turn with a helper agent, and its footer', () => {
+  const P = { parent_tool_use_id: 'toolu_ag' };
+  function helperTurn(done: boolean) {
+    const items = [
+      assistant([{ type: 'text', text: 'I start a helper.' }, { type: 'tool_use', id: 'toolu_ag', name: 'Agent', input: { description: 'Probe storage', prompt: 'go', subagent_type: 'general-purpose' } }]),
+      at({ type: 'system', subtype: 'subagent', id: 'toolu_ag', state: 'working', title: 'Probe storage' }),
+      at({ type: 'assistant', ...P, message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'helper thinks' }] } }),
+      at({ type: 'assistant', ...P, message: { role: 'assistant', content: [{ type: 'text', text: 'Helper prose: now the configs.' }] } }),
+      at({ type: 'assistant', ...P, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'hs1', name: 'Read', input: { file_path: '/w/a.ts' } }] } }),
+      at({ type: 'user', ...P, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'hs1', content: 'a' }] } }),
+      at({ type: 'assistant', ...P, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'hs2', name: 'Bash', input: { command: 'mkdir probe', description: 'Write the probe configs into the scratchpad' } }] } }),
+    ];
+    if (!done) return items;
+    return items.concat([
+      at({ type: 'user', ...P, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'hs2', content: 'ok' }] } }),
+      at({ type: 'assistant', ...P, message: { role: 'assistant', content: [{ type: 'text', text: 'Helper report: all good.' }] } }),
+      at({ type: 'result', subtype: 'success', is_error: false, ...P }),
+      at({ type: 'system', subtype: 'subagent', id: 'toolu_ag', state: 'done', title: 'Probe storage' }),
+      results([{ id: 'toolu_ag', text: 'all good' }]),
+      assistant([{ type: 'text', text: 'Done.' }]),
+      at({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5900, num_turns: 1, total_cost_usd: 1515.68, usage: { input_tokens: 500, output_tokens: 101 } }),
+    ]);
+  }
+  /** The owner's rows: each journal item through the owner's fold (the journal frame of ChatView). */
+  const ownerItems = (raw: ReturnType<typeof at>[]) => raw.flatMap((r) => itemsFromEvent(r.payload, undefined, r.seq));
+  const strip = (t: string | null) => (t ?? '').replace(/\$[\d.]+ · /, '').replace(/[\d,]+ tok · /, '');
+
+  it("the helper's steps are in the owner's step group; its prose is not main text, on either page", () => {
+    const raw = helperTurn(true);
+    const owner = render(<OwnerView items={ownerItems(raw)} />);
+    const ownerFold = owner.getByTestId('activity-fold-row').textContent;
+    const ownerText = owner.container.textContent;
+    owner.unmount();
+    expect(ownerFold).toMatch(/3 steps · 1 read/);
+    expect(ownerText).not.toContain('Helper prose');
+
+    const { container } = render(<PrettyView items={raw} busy={false} />);
+    expect(screen.getByTestId('activity-fold-row').textContent).toBe(ownerFold);
+    expect(container.textContent).not.toContain('Helper prose');
+    expect(container.textContent).not.toContain('Helper report');
+    expect(container.textContent).not.toContain('helper thinks');
+    // The same visible text, but the footer's cost and tokens.
+    expect(container.textContent).toBe(strip(ownerText));
+  });
+
+  it("the turn footer: the owner's row with the time and the turns, never the cost or the tokens", () => {
+    const raw = helperTurn(true);
+    const owner = render(<OwnerView items={ownerItems(raw)} />);
+    expect(owner.container.textContent).toContain('$1515.68 · 601 tok · 5.9s · 1 turn');
+    owner.unmount();
+    const { container } = render(<PrettyView items={raw} busy={false} />);
+    expect(container.textContent).toContain('5.9s · 1 turn');
+    expect(container.textContent).not.toMatch(/\$|tok\b|1515/);
+  });
+
+  it("while the helper runs: the owner's live step row, not only Working", () => {
+    const raw = helperTurn(false);
+    render(<PrettyView items={raw} busy />);
+    const row = screen.getByTestId('activity-fold-row');
+    expect(row.textContent).toContain('Write the probe configs into the scratchpad');
+    expect(row.textContent).toMatch(/3 steps/);
+    expect(screen.getByTestId('activity-fold').getAttribute('data-running')).toBe('true');
   });
 });

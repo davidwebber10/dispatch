@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { IMAGE_INLINE_MAX_BYTES, SNAPSHOT_MAX_ITEMS, capItems, mainThread, shareItem, transcriptItems } from './content.js';
 
+const noImages = () => null;
 const b64 = (bytes: number) => Buffer.alloc(bytes, 7).toString('base64');
 const userWith = (source: unknown) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'see' }, { type: 'image', source }] } });
 
@@ -73,13 +74,41 @@ describe('transcriptItems', () => {
   });
 });
 
-describe('a helper agent stays in its card (owner parity 2026-12-02)', () => {
-  test("a frame of a subagent (parent_tool_use_id) is not the thread's; its lifecycle frame and the main agent's are", () => {
-    expect(mainThread({ type: 'assistant', parent_tool_use_id: 'toolu_1', message: { content: [] } })).toBe(false);
-    expect(mainThread({ type: 'user', parent_tool_use_id: 'toolu_1', message: { content: [] } })).toBe(false);
-    expect(mainThread({ type: 'assistant', parent_tool_use_id: null, message: { content: [] } })).toBe(true);
+describe("a helper agent's steps go to viewers, its prose does not (owner parity 2026-12-02)", () => {
+  const P = { parent_tool_use_id: 'toolu_1' };
+  test("the owner's main timeline holds a helper's tool calls and results; its prose-only frames and its turn end are not sent", () => {
+    expect(mainThread({ type: 'assistant', ...P, message: { content: [{ type: 'tool_use', id: 's1', name: 'Bash', input: {} }] } })).toBe(true);
+    expect(mainThread({ type: 'user', ...P, message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'x' }] } })).toBe(true);
+    expect(mainThread({ type: 'assistant', ...P, message: { content: [{ type: 'text', text: 'helper prose' }] } })).toBe(false);
+    expect(mainThread({ type: 'assistant', ...P, message: { content: [{ type: 'thinking', thinking: 'hm' }] } })).toBe(false);
+    expect(mainThread({ type: 'result', subtype: 'success', ...P })).toBe(false);
+    expect(mainThread({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'main' }] } })).toBe(true);
     expect(mainThread({ type: 'assistant', message: { content: [] } })).toBe(true);
     expect(mainThread({ type: 'system', subtype: 'subagent', id: 'toolu_1', state: 'running' })).toBe(true);
     expect(mainThread(null)).toBe(true);
+  });
+
+  test("shareItem: a helper frame keeps only its tool calls (its prose never leaves the computer)", () => {
+    const it = shareItem({ seq: 4, kind: 'assistant', at: 'x', payload: { type: 'assistant', ...P, message: { content: [
+      { type: 'text', text: 'secret helper prose' }, { type: 'thinking', thinking: 'hm' }, { type: 'tool_use', id: 's1', name: 'Bash', input: { command: 'ls' } },
+    ] } } }, noImages);
+    expect(JSON.stringify(it)).not.toContain('secret helper prose');
+    expect((it.payload as { message: { content: { type: string }[] } }).message.content.map((b) => b.type)).toEqual(['tool_use']);
+  });
+});
+
+describe('cost and tokens never go to viewers (lead 2026-12-02)', () => {
+  test("a turn end keeps its time and turn count; its cost and usage go", () => {
+    const it = shareItem({ seq: 9, kind: 'result', at: 'x', payload: { type: 'result', subtype: 'success', is_error: false, duration_ms: 5900, num_turns: 1, total_cost_usd: 1515.68, usage: { input_tokens: 500, output_tokens: 101 }, modelUsage: { m: { costUSD: 1 } } } }, noImages);
+    expect(it.payload).toEqual({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5900, num_turns: 1 });
+  });
+
+  test("an assistant frame loses its usage; a history read from the transcript too", () => {
+    const a = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 9 } } };
+    expect(JSON.stringify(shareItem({ seq: 1, kind: 'assistant', at: 'x', payload: a }, noImages))).not.toContain('input_tokens');
+    const r = { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 3, duration_ms: 1 };
+    const tx = transcriptItems([a, r], noImages);
+    expect(JSON.stringify(tx)).not.toMatch(/input_tokens|total_cost_usd/);
+    expect((tx[1].payload as { duration_ms: number }).duration_ms).toBe(1);
   });
 });

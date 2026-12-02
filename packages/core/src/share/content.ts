@@ -53,19 +53,59 @@ function walk(v: unknown, images: ImageReader): unknown {
   return out ?? o;
 }
 
+/** A helper agent's frame (subagents-v1): it carries the id of the Agent call that started the helper. */
+function helperFrame(o: Record<string, unknown>): boolean {
+  return o.parent_tool_use_id != null;
+}
+
+/** The blocks of a helper's assistant frame that the owner's timeline draws: its tool calls (lib/convFold.ts). */
+function helperSteps(content: unknown): unknown[] {
+  return Array.isArray(content) ? content.filter((b) => (b as { type?: unknown } | null)?.type === 'tool_use') : [];
+}
+
 /**
- * A frame of the thread itself, not of a helper agent (owner parity, 2026-12-02): a subagent's own frames
- * (`parent_tool_use_id`) stay inside its card on the owner's page, so viewers never get them. Its lifecycle
- * frame (`system/subagent`, no parent) draws the card and goes out.
+ * A frame of the thread's main timeline as the owner's page draws it (owner parity, 2026-12-02): the thread's
+ * own frames, and a helper agent's STEPS (its tool calls and their results), which fold into the owner's step
+ * group. A helper's prose and thinking, and its turn end, are not in the owner's timeline (the web's
+ * itemsFromEvent drops them), so a frame with nothing else never goes to viewers.
  */
 export function mainThread(payload: unknown): boolean {
   if (!payload || typeof payload !== 'object') return true;
-  return (payload as { parent_tool_use_id?: unknown }).parent_tool_use_id == null;
+  const o = payload as Record<string, unknown>;
+  if (!helperFrame(o)) return true;
+  if (o.type === 'result') return false;
+  if (o.type === 'assistant') return helperSteps((o.message as { content?: unknown } | undefined)?.content).length > 0;
+  return true;
+}
+
+/**
+ * What a viewer never gets in a frame (lead 2026-12-02): the cost and the token counts (a turn end's
+ * `total_cost_usd`, `usage`, `modelUsage`; an assistant message's `usage`), and a helper's prose and thinking.
+ * A turn end keeps its time and turn count: the viewer's footer shows them.
+ */
+function forViewer(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  const o = payload as Record<string, unknown>;
+  let out = o;
+  if (o.type === 'result' && ('total_cost_usd' in o || 'usage' in o || 'modelUsage' in o)) {
+    const { total_cost_usd: _c, usage: _u, modelUsage: _m, ...rest } = o;
+    out = rest;
+  }
+  const msg = o.message;
+  if (o.type === 'assistant' && msg && typeof msg === 'object' && !Array.isArray(msg)) {
+    const m = msg as Record<string, unknown>;
+    const helper = helperFrame(o);
+    if ('usage' in m || helper) {
+      const { usage: _u, ...rest } = m;
+      out = { ...o, message: helper ? { ...rest, content: helperSteps(m.content) } : rest };
+    }
+  }
+  return out;
 }
 
 /** One journal item as the viewer gets it. */
 export function shareItem(item: ItemIn, images: ImageReader): ShareItem {
-  return { id: String(item.seq), ...item, payload: walk(item.payload, images) };
+  return { id: String(item.seq), ...item, payload: walk(forViewer(item.payload), images) };
 }
 
 /** The newest items that fit: at most `maxItems`, and JSON under `maxChars`. */
@@ -89,7 +129,8 @@ export function transcriptItems(events: unknown[], images: ImageReader): ShareIt
     const kind = typeof o.type === 'string' ? o.type : 'notice';
     const id = typeof o.uuid === 'string' ? `tx-${o.uuid}` : `tx-${i}`;
     const at = typeof o.timestamp === 'string' ? o.timestamp : new Date(0).toISOString();
-    out.push({ id, seq: -(events.length - i), kind, at, payload: walk(e, images) });
+    if (!mainThread(e)) return;
+    out.push({ id, seq: -(events.length - i), kind, at, payload: walk(forViewer(e), images) });
   });
   return out;
 }

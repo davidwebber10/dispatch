@@ -186,8 +186,14 @@ export function itemsFromEvent(event: unknown, sessionId: string | undefined, se
     }
   } else if (e.type === 'assistant' && Array.isArray(e.message?.content)) {
     const uuid = typeof e.uuid === 'string' ? e.uuid : undefined;
+    // A helper agent's frame (subagents-v1, `parent_tool_use_id`): its STEPS join the thread's timeline (they
+    // fold into the step group), its prose and thinking do not. The same rows the live socket draws: Claude
+    // sends a helper's frames whole, and the socket fold adds only their tool calls (useChatSocket.ts, the
+    // whole-assistant reconcile). Without this, a reload showed the helper's words as the thread's own.
+    const helper = e.parent_tool_use_id != null;
     for (const b of e.message.content) {
       if (!b) continue;
+      if (helper && b.type !== 'tool_use') continue;
       if (b.type === 'text' && b.text) out.push({ kind: 'assistant', text: b.text, ...(uuid ? { uuid } : {}) });
       else if (b.type === 'thinking') out.push({ kind: 'thinking', text: b.thinking ?? b.text ?? '', ...(uuid ? { uuid } : {}) });
       else if (b.type === 'tool_use') out.push({ kind: 'tool', toolName: b.name, toolId: b.id, toolInput: safeJson(b.input), toolFile: b.input?.file_path ?? b.input?.path, ...(uuid ? { uuid } : {}) });

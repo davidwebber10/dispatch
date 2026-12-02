@@ -16,17 +16,20 @@ describe('journal items → ConvItems', () => {
     expect(groups[0].rows.map((r) => r.kind)).toEqual(['assistant', 'tool']);
   });
 
-  it('pairs a tool result with its tool by id, shows thinking as the owner does, and hides a clean turn end', () => {
+  it('pairs a tool result with its tool by id, shows thinking as the owner does, and shows a turn end with time and turns only', () => {
     const { groups, results } = foldItems([
       item(1, assistant([{ type: 'thinking', thinking: 'hmm' }, { type: 'tool_use', id: 't9', name: 'Bash', input: { command: 'ls' } }])),
       item(2, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't9', content: [{ type: 'text', text: 'a\nb' }] }] } }),
-      item(3, { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1 }),
-      item(4, { type: 'result', subtype: 'error', is_error: true, result: 'boom' }),
+      item(3, { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1, duration_ms: 5900, num_turns: 1, usage: { input_tokens: 500, output_tokens: 101 } }),
+      item(4, { type: 'result', subtype: 'error', is_error: true, result: 'boom', total_cost_usd: 2, duration_ms: 1000 }),
     ]);
-    expect(groups.map((g) => g.id)).toEqual(['1', '4']);
+    expect(groups.map((g) => g.id)).toEqual(['1', '3', '4']);
     expect(groups[0].rows.map((r) => r.kind)).toEqual(['thinking', 'tool']);
     expect(results.get('t9')?.text).toBe('a\nb');
-    expect(groups[1].rows[0]).toMatchObject({ kind: 'result', isError: true, text: 'boom' });
+    // The owner's footer row, with the time and the turns; never the cost or the tokens (lead 2026-12-02).
+    expect(groups[1].rows[0]).toEqual({ kind: 'result', isError: false, durationMs: 5900, turns: 1, seq: 3 });
+    expect(groups[2].rows[0]).toMatchObject({ kind: 'result', isError: true, text: 'boom', durationMs: 1000 });
+    expect(groups[2].rows[0]).not.toHaveProperty('costUsd');
   });
 
   it('a viewer message names its sender (meta, or the model prefix) and drops the prefix', () => {
@@ -39,12 +42,17 @@ describe('journal items → ConvItems', () => {
     expect(own.groups[0].rows[0].viewerName).toBeUndefined();
   });
 
-  it("a helper agent's own frames stay in its card: the viewer shows the thread as the owner sees it", () => {
-    const { groups } = foldItems([
+  it("a helper agent: its steps join the timeline as on the owner's page, its prose does not", () => {
+    const { groups, results } = foldItems([
       item(1, assistant([{ type: 'text', text: 'main words' }])),
       item(2, { ...assistant([{ type: 'text', text: 'Now the service changes.' }]), parent_tool_use_id: 'toolu_9' }),
+      item(3, { ...assistant([{ type: 'tool_use', id: 's1', name: 'Bash', input: { command: 'ls' } }]), parent_tool_use_id: 'toolu_9' }),
+      item(4, { type: 'user', parent_tool_use_id: 'toolu_9', message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'x' }] } }),
+      item(5, { type: 'result', subtype: 'success', is_error: false, duration_ms: 9, parent_tool_use_id: 'toolu_9' }),
     ]);
-    expect(groups.map((g) => g.id)).toEqual(['1']);
+    expect(groups.map((g) => g.id)).toEqual(['1', '3']);
+    expect(groups[1].rows.map((r) => r.kind)).toEqual(['tool']);
+    expect(results.get('s1')?.text).toBe('x');
   });
 
   it('skips malformed items', () => {

@@ -53,21 +53,13 @@ export function viewerOf(payload: unknown, text: string): { name: string; text: 
   return null;
 }
 
-/** A helper agent's own frames (`parent_tool_use_id`) stay in its card, as on the owner's page; an older daemon still sends them. */
-function mainThread(payload: unknown): boolean {
-  return !payload || typeof payload !== 'object' || (payload as { parent_tool_use_id?: unknown }).parent_tool_use_id == null;
-}
-
-/** What the viewer does not show: a clean turn-end footer (cost and tokens are the owner's). Thinking shows, as on the owner's page. */
-function shown(it: ConvItem): boolean {
-  if (it.kind === 'result') return it.isError === true;
-  return true;
-}
-
-/** A failed turn's line, without the owner's cost, tokens, time and turn count. */
+/**
+ * A turn end as the viewer sees it (lead 2026-12-02): the owner's footer row, with the time and the turn
+ * count, never the cost or the tokens (the daemon does not send them; an older one did).
+ */
 function withoutCost(it: ConvItem): ConvItem {
   if (it.kind !== 'result') return it;
-  const { costUsd: _c, tokensIn: _i, tokensOut: _o, durationMs: _d, turns: _t, ...rest } = it;
+  const { costUsd: _c, tokensIn: _i, tokensOut: _o, ...rest } = it;
   return rest;
 }
 
@@ -75,8 +67,8 @@ function withoutCost(it: ConvItem): ConvItem {
 function rowsOf(it: ShareItem): ViewItem[] {
   const seq = typeof it.seq === 'number' ? it.seq : Number(it.id);
   const rows: ViewItem[] = [];
+  // A helper agent's frames fold as on the owner's page (itemsFromEvent): its steps join the timeline, its prose does not.
   for (const c of itemsFromEvent(it.payload, undefined, Number.isFinite(seq) ? seq : undefined)) {
-    if (!shown(c)) continue;
     if (c.kind === 'user') {
       const v = viewerOf(it.payload, c.text ?? '');
       if (v) { rows.push({ ...c, text: v.text, viewerName: v.name }); continue; }
@@ -90,7 +82,7 @@ export function foldItems(raw: unknown[]): Folded {
   const groups: ItemGroup[] = [];
   const results = new Map<string, ConvItem>();
   for (const it of raw) {
-    if (!isShareItem(it) || !mainThread(it.payload)) continue;
+    if (!isShareItem(it)) continue;
     const rows: ViewItem[] = [];
     for (const c of rowsOf(it)) {
       if (c.kind === 'tool-result') { if (c.toolId) results.set(c.toolId, c); continue; }
@@ -112,7 +104,7 @@ export function timelineOf(raw: unknown[]): Timeline {
   const items: ViewItem[] = [];
   const itemOf = new Map<ConvItem, string>();
   for (const it of raw) {
-    if (!isShareItem(it) || !mainThread(it.payload)) continue;
+    if (!isShareItem(it)) continue;
     for (const c of rowsOf(it)) { items.push(c); itemOf.set(c, it.id); }
   }
   return { items, itemOf };
