@@ -827,4 +827,20 @@ describe('ShareService: security review 2 (Fable)', () => {
     expect(out.hookSpecificOutput.additionalContext).toMatch(/shared viewer/);
     expect(await k.svc.hookEvent('t2', { hook_event_name: 'UserPromptSubmit', prompt: 'again' })).toBeNull();
   });
+
+  test('M9: thread keys, and the PINs of the live shares, are masked in every frame that leaves', async () => {
+    const KEY = 'dtk_' + 'A'.repeat(43);
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    const inter = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    const dashed = `${inter.pin.slice(0, 4)}-${inter.pin.slice(4)}`;
+    k.pty.emit('data', 't1', `DISPATCH_AUTH=${KEY} pin ${inter.pin} or ${dashed}`);
+    await flush(20);
+    const all = k.hosts[0].sent.map((f) => (f.data ? Buffer.from(f.data, 'base64').toString() : JSON.stringify(f))).join('\n');
+    expect(all).toContain('pin');
+    expect(all).not.toContain(KEY);
+    expect(all).not.toContain(inter.pin);
+    expect(all).not.toContain(dashed);
+  });
 });

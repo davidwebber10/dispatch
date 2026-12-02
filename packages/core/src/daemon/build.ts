@@ -132,6 +132,7 @@ import { ShareServerConfigStore, defaultVault } from '../share/config.js';
 import { TurnStore, markerDir } from '../share/turns.js';
 import { installGateHook } from '../share/gate-hook.js';
 import { GateReadiness } from '../share/gate-ready.js';
+import { readAccessToken } from '../auth/access-token.js';
 import { ownerDisplayName } from '../share/owner-name.js';
 import { InboxSecretStore } from '../inbox/secret-store.js';
 import { readSessionBackfill } from '../sessions/cc-sessions.js';
@@ -882,6 +883,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     knownSecrets: () => {
       const out = secretsService.knownValues();
       try { for (const r of shareInbox.list()) { const v = shareInbox.readValue(r.id); if (v) out.push(v); } } catch { /* none */ }
+      // The daemon's access token (security review 2, M9). Thread keys are masked by their shape (share/mask.ts).
+      try { const t = readAccessToken(dataDir); if (t) out.push(t); } catch { /* none */ }
       return out;
     },
     threads: {

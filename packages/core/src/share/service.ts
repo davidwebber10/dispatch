@@ -512,6 +512,7 @@ export class ShareService {
       draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0,
     };
     this.live.set(row.id, l);
+    this.secretsCache = null; // the new PIN is masked from the first frame
     let ids = this.byTerminal.get(row.terminalId);
     if (!ids) this.byTerminal.set(row.terminalId, ids = new Set());
     ids.add(row.id);
@@ -739,6 +740,8 @@ export class ShareService {
     try { v = (this.d.knownSecrets?.() ?? []).filter((x) => typeof x === 'string' && x.length >= 8); } catch { /* none */ }
     const own = this.d.config.read().secret;
     if (own) v.push(own);
+    // The PINs of every live share (security review 2, M9): a view viewer must never see the interact PIN.
+    for (const l of this.live.values()) { const pin = l.row.pin; if (pin) v.push(pin, `${pin.slice(0, 4)}-${pin.slice(4)}`); }
     this.secretsCache = { at: now, v: [...new Set(v)].sort((a, b) => b.length - a.length) };
     return this.secretsCache.v;
   }
