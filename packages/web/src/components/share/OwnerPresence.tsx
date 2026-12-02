@@ -120,3 +120,16 @@ export function OwnerPresence({ terminalId, kind, container, term = null }: Owne
   if (!socket || !container) return null;
   return <PresenceLayer peers={list} container={container} kind={kind} term={term} />;
 }
+
+/**
+ * OwnerPresence with the element it is rendered in as its container. For a container that takes no
+ * ref: MessageScroller.Viewport is a function component without forwardRef, and on React 18 a `ref`
+ * on it is dropped. A hidden marker finds its parent element.
+ */
+export function OwnerPresenceInParent(props: Omit<OwnerPresenceProps, 'container'>) {
+  const [container, setContainer] = useState<HTMLElement | null>(null);
+  return (<>
+    <span hidden data-presence-marker="" ref={(el) => setContainer(el?.parentElement ?? null)} />
+    <OwnerPresence {...props} container={container} />
+  </>);
+}

@@ -8,7 +8,7 @@ import { sharesFixture } from '../../test/shareFixture';
 import { setShareSocketFactory, type ShareSocketLike } from '../../api/share-socket';
 import { colorFor } from '../../share/protocol';
 import type { CellGrid } from '../../share/presence';
-import { OwnerPresence, peersReducer, NO_PEERS } from './OwnerPresence';
+import { OwnerPresence, OwnerPresenceInParent, peersReducer, NO_PEERS } from './OwnerPresence';
 
 type FakeWs = ShareSocketLike & { sent: string[]; url: string };
 let sockets: FakeWs[] = [];
@@ -183,6 +183,24 @@ describe('OwnerPresence, Pretty', () => {
       unmount();
       sockets = [];
     }
+  });
+});
+
+describe('OwnerPresenceInParent', () => {
+  // The chat's viewport is a function component that takes no ref on React 18: the layer finds its
+  // container as the parent element of its own marker.
+  it('uses the element it is rendered in as the container', async () => {
+    const { getByTestId } = render(
+      <div data-testid="vp"><div data-share-item="12"><p>First message</p></div><OwnerPresenceInParent terminalId="t1" kind="pretty" /></div>,
+    );
+    const vp = getByTestId('vp');
+    box(vp, rect(0, 0, 400, 600));
+    box(vp.querySelector('[data-share-item]')!, rect(0, 0, 400, 100));
+    await opened();
+    frame({ t: 'presence', who: ana, cursor: { item: '12', fx: 0.5, fy: 0.5 }, sel: null, mode: 'view' });
+    const ptr = vp.querySelector('[data-presence-peer="v1"]') as HTMLElement;
+    expect(ptr.closest('.presence-layer')?.parentElement).toBe(vp);
+    expect(ptr.style.transform).toBe('translate(200px, 50px)');
   });
 });
 
