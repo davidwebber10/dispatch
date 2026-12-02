@@ -144,4 +144,8 @@ describe('timeLeft', () => {
     expect(timeLeft(112 * 60_000, 0)).toBe('1 h 52 min left');
     expect(timeLeft(3 * 1440 * 60_000 + 2 * 3600_000, 0)).toBe('3 d 2 h left');
   });
+  it('the owner name comes from the owner\'s draft frames too (an empty one included)', () => {
+    const s = shareReducer(initialState, { type: 'frame', now: 1, frame: { t: 'draft', who: { id: 'owner', name: 'David', color: '#0090ff' }, text: '' } as never });
+    expect(s.ownerName).toBe('David');
+  });
 });

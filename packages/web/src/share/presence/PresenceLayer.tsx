@@ -104,15 +104,7 @@ function GlidePointer({ who, x, y, labelDy, idle }: { who: Who; x: number; y: nu
       data-presence-peer={who.id}
       style={{ transform: `translate(${pos.current?.x ?? x}px, ${pos.current?.y ?? y}px)` }}
     >
-      {/* A rounded arrow (no sharp corners), filled with the person's colour, with a thin white
-          outline and a soft shadow so it reads on light and dark. The tip is at (0, 0). */}
-      <svg width="20" height="22" viewBox="0 0 20 22" className="presence-arrow">
-        <path
-          d="M3.2 2.1 C2.6 1.6 1.7 2 1.7 2.8 V17.6 C1.7 18.4 2.6 18.8 3.2 18.3 L7 15 C7.3 14.7 7.7 14.6 8.1 14.6 H13.4 C14.2 14.6 14.6 13.6 14 13.1 Z"
-          fill={who.color}
-        />
-      </svg>
-      <span className="presence-tag" style={{ background: who.color, transform: `translate(14px, ${18 + labelDy}px)` }}>{who.name}</span>
+      <PointerGlyph color={who.color} name={who.name} labelDy={labelDy} />
     </div>
   );
 }
@@ -188,4 +180,21 @@ export function PresenceLayer({ peers, container, kind = 'pretty', term = null, 
       ))}
     </div>
   );
+}
+
+/**
+ * The pointer itself: a rounded arrow (no sharp corners), filled with the person's colour, with a thin
+ * white outline and a soft shadow so it reads on light and dark, and the name pill under it, down and
+ * right. The tip is at (0, 0) of the parent, which places it.
+ */
+export function PointerGlyph({ color, name, labelDy = 0 }: { color: string; name: string; labelDy?: number }) {
+  return (<>
+    <svg width="20" height="22" viewBox="0 0 20 22" className="presence-arrow">
+      <path
+        d="M3.2 2.1 C2.6 1.6 1.7 2 1.7 2.8 V17.6 C1.7 18.4 2.6 18.8 3.2 18.3 L7 15 C7.3 14.7 7.7 14.6 8.1 14.6 H13.4 C14.2 14.6 14.6 13.6 14 13.1 Z"
+        fill={color}
+      />
+    </svg>
+    <span className="presence-tag" style={{ background: color, transform: `translate(14px, ${18 + labelDy}px)` }}>{name}</span>
+  </>);
 }

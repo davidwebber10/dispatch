@@ -136,7 +136,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
       const drafts = { ...s.drafts };
       if (!text) delete drafts[who.id];
       else drafts[who.id] = { who, text, at: now };
-      return { ...s, drafts };
+      return { ...s, drafts, ownerName: who.id === 'owner' ? who.name : s.ownerName };
     }
     case 'busy':
       return { ...s, busy: f.busy };

@@ -113,49 +113,47 @@ button { font-family: inherit; }
   .share-cli__frame { padding: 6px; }
 }
 
-/* ---- the home page (Splash.tsx) ---- */
-.splash { position: relative; min-height: 100%; overflow-x: hidden; overflow-y: auto; height: 100%; background: var(--color-canvas); color: var(--color-text-primary); }
-.splash-bg { position: fixed; inset: -20%; pointer-events: none; z-index: 0;
-  background:
-    radial-gradient(40% 35% at 25% 30%, color-mix(in srgb, var(--color-accent) 26%, transparent), transparent 70%),
-    radial-gradient(35% 40% at 75% 25%, color-mix(in srgb, var(--color-blue) 24%, transparent), transparent 70%),
-    radial-gradient(45% 40% at 60% 80%, color-mix(in srgb, var(--color-purple) 18%, transparent), transparent 70%);
-  filter: blur(20px); }
-@media not (prefers-reduced-motion: reduce) { .splash-bg { animation: splash-drift 22s ease-in-out infinite alternate; } }
-@keyframes splash-drift { 0% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); } 50% { transform: translate3d(3%, -2%, 0) rotate(6deg) scale(1.05); } 100% { transform: translate3d(-3%, 2%, 0) rotate(-4deg) scale(1); } }
-/* Grain over the gradient: SVG noise as a data: URL (the page's CSP allows data: images). */
-.splash::after { content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0; opacity: .07; mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
-.splash-main { position: relative; z-index: 1; max-width: 1160px; margin: 0 auto; padding: clamp(32px, 8vh, 96px) var(--space-5) var(--space-7); }
-.splash-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: clamp(28px, 5vw, 64px); align-items: center; }
-.splash-kicker { display: inline-flex; align-items: center; gap: 7px; margin: 0 0 14px; padding: 4px 11px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--color-accent) 14%, transparent); color: var(--color-accent); font: 600 var(--fs-12) var(--font-sans); letter-spacing: .3px; }
-.splash-host { margin: 0; font: 600 clamp(2.4rem, 6.2vw, 4.6rem)/1.02 var(--font-sans); letter-spacing: -.035em; color: var(--color-text-emphasis); overflow-wrap: anywhere; }
-.splash-lead { margin: 18px 0 30px; max-width: 30ch; font: 400 clamp(1.05rem, 1.8vw, 1.3rem)/1.5 var(--font-sans); color: var(--color-text-secondary); }
-.splash-join { display: flex; flex-direction: column; gap: 8px; max-width: 440px; }
-.splash-join__label { font: 600 var(--fs-13) var(--font-sans); color: var(--color-text-primary); }
+/* ---- the home page (Splash.tsx): calm, one screen, the accent used once (the Go button) ---- */
+.splash { display: flex; flex-direction: column; height: 100%; min-height: 100%; overflow-x: hidden; overflow-y: auto; background: var(--color-canvas); color: var(--color-text-primary); }
+.splash-main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(40px, 9vh, 96px); width: 100%; max-width: 1100px; margin: 0 auto; padding: clamp(48px, 10vh, 120px) var(--space-5) var(--space-6); }
+.splash-hero { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; width: 100%; }
+.splash-host { margin: 0; max-width: 100%; font: 600 clamp(2.5rem, 10vw, 9.375rem)/.98 var(--font-sans); letter-spacing: -.045em; color: var(--color-text-emphasis); overflow-wrap: anywhere; }
+.splash-lead { margin: clamp(16px, 2.4vh, 26px) 0 clamp(36px, 6vh, 56px); font: 400 clamp(1.05rem, 1.7vw, 1.35rem)/1.5 var(--font-sans); color: var(--color-text-secondary); }
+.splash-join { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; max-width: 420px; text-align: left; }
+.splash-join__label { font: 500 var(--fs-13) var(--font-sans); color: var(--color-text-secondary); text-align: center; }
 .splash-join__row { display: flex; gap: 8px; }
-.splash-join__row .share-input { height: 44px; background: color-mix(in srgb, var(--color-pane) 85%, transparent); backdrop-filter: blur(8px); }
-.splash-join__go { width: 44px; height: 44px; padding: 0; flex: none; }
-.splash-demo { position: relative; border-radius: var(--radius-xl); border: 1px solid var(--color-border-strong); background: var(--color-canvas); overflow: hidden; box-shadow: 0 30px 80px var(--color-shadow-strong), 0 0 0 1px color-mix(in srgb, var(--color-text-emphasis) 4%, transparent); }
-.splash-demo__chrome { display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 14px; border-bottom: 1px solid var(--color-border); background: var(--color-base); }
-.splash-demo__dot { width: 10px; height: 10px; border-radius: 50%; background: var(--color-border-hover); }
-.splash-demo__title { margin-left: 10px; font: 600 var(--fs-12-5) var(--font-sans); color: var(--color-text-secondary); }
-.splash-demo__body { position: relative; height: 380px; display: flex; flex-direction: column; pointer-events: none; }
-.splash-demo__body .share-column { padding: var(--space-4); }
-.splash-demo .share-bar { pointer-events: none; }
-.splash-own { margin: clamp(56px, 10vh, 110px) auto 0; max-width: 680px; text-align: center; }
-.splash-own__title { margin: 0 0 8px; font: 600 var(--fs-20) var(--font-sans); color: var(--color-text-emphasis); }
-.splash-own__lead { margin: 0 0 18px; font: 400 var(--fs-14)/1.6 var(--font-sans); color: var(--color-text-secondary); }
-.splash-cmd { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 10px 10px 10px 16px; border-radius: var(--radius-md); border: 1px solid var(--color-border-strong); background: color-mix(in srgb, var(--color-pane) 88%, transparent); text-align: left; }
-.splash-cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font: 400 var(--fs-13) var(--font-mono); color: var(--color-text-primary); }
-.splash-cmd__copy { width: 32px; height: 32px; color: var(--color-text-secondary); }
-.splash-own__link { display: inline-flex; align-items: center; gap: 7px; margin-top: 16px; color: var(--color-link); font: 500 var(--fs-13) var(--font-sans); text-decoration: none; }
-.splash-own__link:hover { text-decoration: underline; }
-.splash-footer { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 8px; padding: var(--space-6) var(--space-4) calc(var(--space-6) + env(safe-area-inset-bottom)); color: var(--color-text-tertiary); font: 400 var(--fs-12-5) var(--font-sans); text-align: center; }
-@media (max-width: 860px) {
-  .splash-hero { grid-template-columns: minmax(0, 1fr); }
-  .splash-main { padding-left: var(--space-4); padding-right: var(--space-4); }
-  .splash-demo__body { height: 340px; }
+.splash-join__input { flex: 1; min-width: 0; height: 48px; padding: 0 16px; border-radius: var(--radius-lg); border: 1px solid var(--color-border-strong); background: var(--color-base); color: var(--color-text-primary); font: 400 var(--fs-15) var(--font-sans); outline: none; }
+.splash-join__input::placeholder { color: var(--color-text-faint); }
+.splash-join__input:focus-visible { border-color: var(--color-text-tertiary); }
+.splash-join__input[aria-invalid] { border-color: var(--color-red); }
+.splash-join__go { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: var(--radius-lg); background: var(--color-accent); color: var(--color-on-accent); cursor: pointer; }
+.splash-join__go:focus-visible { outline: 2px solid var(--color-text-emphasis); outline-offset: 2px; }
+.splash-join__error { font: 500 var(--fs-12-5)/1.4 var(--font-sans); color: var(--color-red); text-align: center; }
+.splash-how { margin: 0; max-width: 54ch; text-align: center; font: 400 var(--fs-13-5)/1.6 var(--font-sans); color: var(--color-text-tertiary); }
+/* The one moving thing: a pointer that drifts slowly near the end of the host name. */
+.splash-title { position: relative; max-width: 100%; }
+/* Just past the last letter, a little below the middle of the line. */
+.splash-pointer { position: absolute; left: calc(100% + 10px); top: 58%; width: 0; height: 0; pointer-events: none; }
+.splash-pointer__drift { position: absolute; width: 0; height: 0; }
+@media not (prefers-reduced-motion: reduce) { .splash-pointer__drift { animation: splash-drift 26s ease-in-out infinite; } }
+@keyframes splash-drift {
+  0%, 100% { transform: translate(0, 0); }
+  22% { transform: translate(-46px, 18px); }
+  48% { transform: translate(-18px, 44px); }
+  74% { transform: translate(24px, 14px); }
 }
-/* The home page demo is a picture of the product: its pointers show at every width. */
-.splash-demo .presence-layer { display: block; }
+.splash-footer { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: var(--space-5) var(--space-4) calc(var(--space-5) + env(safe-area-inset-bottom)); color: var(--color-text-tertiary); font: 400 var(--fs-12) var(--font-sans); text-align: center; }
+.splash-footer__own { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; max-width: 100%; }
+.splash-footer a { display: inline-flex; align-items: center; gap: 4px; color: var(--color-text-secondary); text-decoration: none; }
+.splash-footer a:hover { color: var(--color-text-primary); }
+.splash-cmd { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 1px 2px 1px 7px; border-radius: var(--radius-sm); background: var(--color-elevated); }
+.splash-cmd code { min-width: 0; overflow-x: auto; white-space: nowrap; font: 400 var(--fs-11-5) var(--font-mono); color: var(--color-text-secondary); }
+.splash-cmd__copy { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--color-text-tertiary); cursor: pointer; }
+.splash-cmd__copy:hover { color: var(--color-text-primary); }
+@keyframes splash-drift-sm { 0%, 100% { transform: translate(0, 0); } 33% { transform: translate(-22px, 4px); } 66% { transform: translate(14px, -6px); } }
+@media (max-width: 600px) {
+  .splash-main { padding-left: var(--space-4); padding-right: var(--space-4); }
+  /* Above the host name on a phone, with a small drift: it never covers the text. */
+  .splash-pointer { left: auto; right: 20%; top: -40px; }
+  .splash-pointer__drift { animation-name: splash-drift-sm; }
+}

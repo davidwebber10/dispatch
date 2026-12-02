@@ -3,7 +3,7 @@
 // the protocol types, React and presence.css, nothing from the app's stores or api client.
 import './presence.css';
 
-export { PresenceLayer, STALE_MS, IDLE_MS, stackLabels, type PresenceLayerProps, type PresencePeer } from './PresenceLayer';
+export { PresenceLayer, PointerGlyph, STALE_MS, IDLE_MS, stackLabels, type PresenceLayerProps, type PresencePeer } from './PresenceLayer';
 export { usePresenceSender, finePointer, type PresenceUpdate, type PresenceSenderOptions } from './usePresenceSender';
 export {
   anchorFromPoint, pointFromAnchor, rangeFromSelection, rectsFromRange, itemElement, itemOfNode, toLocal, ITEM_ATTR,
