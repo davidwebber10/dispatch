@@ -104,7 +104,15 @@ export class ShareSeal {
    */
   sealHost(frame: HostFrame): Record<string, unknown> | null {
     const spec = sealSpec('h', frame.t);
-    if (!spec) return isPlainType('host', frame.t) ? frame as unknown as Record<string, unknown> : null;
+    if (!spec) {
+      if (!isPlainType('host', frame.t)) return null;
+      // The owner's presence goes plain as "Owner" only (Fable M1, re-review L-5): never a name.
+      if (frame.t === 'presence') {
+        const who = (frame as { who?: { id?: unknown; name?: unknown } }).who;
+        if (who?.id !== 'owner' || who.name !== 'Owner') return null;
+      }
+      return frame as unknown as Record<string, unknown>;
+    }
     // The stream chain (Fable M3): a stream frame names the one before it, a snapshot the last one it holds.
     const stream = STREAM_TYPES.includes(frame.t);
     // Every sealed frame carries this computer's clock (ms, sealed): the page counts from it, not from the relay's

@@ -257,3 +257,14 @@ describe('Fable M3, L6: a viewer frame that is too old (or too new) for the daem
     expect(s.openImage(imageEnv(k.v, bytes, Date.now() * 1000 + 2, 'v1'), 'v1', hash)?.equals(bytes)).toBe(true);
   });
 });
+
+describe('Fable re-review L-5: the owner presence goes plain only as "Owner"', () => {
+  test('a presence frame with any other who is refused; the owner one goes as it is', () => {
+    const s = new ShareSeal({ shareId: 'abcdefghjkmn', key: newShareKey(), pin: 'K7Q2M4XP' });
+    const at = { cursor: { item: '1', fx: 0, fy: 0 }, sel: null };
+    expect(s.sealHost({ t: 'presence', who: { id: 'owner', name: 'David Webber', color: '#0090ff' }, ...at } as never)).toBeNull();
+    expect(s.sealHost({ t: 'presence', who: { id: 'v1', name: 'Ana', color: '#0090ff' }, ...at } as never)).toBeNull();
+    const ok = { t: 'presence', who: { id: 'owner', name: 'Owner', color: '#0090ff' }, ...at };
+    expect(s.sealHost(ok as never)).toEqual(ok);
+  });
+});
