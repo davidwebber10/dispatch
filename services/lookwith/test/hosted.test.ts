@@ -151,12 +151,34 @@ describe('budget levels', () => {
     expect(B.levelFor(0.37, 0.5)).toBe('full');
     expect(B.levelFor(0.44, 0.5)).toBe('end');
   });
-  it('an install over its quota degrades, and ends at 150 %', () => {
+  it('H4: an install quota is in dollars: 5 % of the day budget (older), 10 % of the new-install pool (young); end at 150 %', () => {
     const q = B.quotasFrom({});
-    expect(B.installLevel({ msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 }, q)).toBe('normal');
-    expect(B.installLevel({ msgs: q.messages, reqs: 0, writes: 0, activeMs: 0, bytes: 0 }, q)).toBe('full');
-    expect(B.installLevel({ msgs: 0, reqs: 0, writes: 0, activeMs: q.roomSeconds * 1500, bytes: 0 }, q)).toBe('end');
-    expect(B.installLevel({ msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: q.hostBytes * 1.2 }, q)).toBe('full');
+    const p = B.pricesFrom({});
+    expect(B.installCapUsd(false, q, p)).toBeCloseTo(0.025, 6);
+    expect(B.installCapUsd(true, q, p)).toBeCloseTo(0.01, 6);
+    const z = { msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 };
+    const perS = p.memoryGb * p.gbSecondPerM / 1e6; // a second awake
+    expect(B.installLevel(z, 0.025, q, p)).toBe('normal');
+    expect(B.installLevel({ ...z, activeMs: (0.025 / perS) * 1000 }, 0.025, q, p)).toBe('full');
+    expect(B.installLevel({ ...z, activeMs: (0.038 / perS) * 1000 }, 0.025, q, p)).toBe('end');
+    expect(B.installLevel({ ...z, reqs: 0.025 / (p.requestPerM / 1e6) }, 0.025, q, p)).toBe('full');
+    expect(B.installLevel({ ...z, bytes: q.hostBytes * 1.2 }, 0.025, q, p)).toBe('full');
+  });
+  it('normal use fits: a 24 h View only link, 3 viewers, 2 h awake (older); 30 min awake (young)', () => {
+    const q = B.quotasFrom({});
+    const p = B.pricesFrom({});
+    const awake = (s: number) => ({
+      activeMs: s * 1000,
+      writes: s / 2, // the snapshot alarm: one write per 2 s at most
+      msgs: s * 2 + 3 * s * 0.2, // host frames 2/s, 3 viewers' presence and activity 0.2/s each
+      reqs: 3 * 6, // each viewer: the page, info, join, me, ws, a reconnect
+      bytes: s * 2 * 2000,
+    });
+    const older = awake(2 * 3600);
+    expect(B.costOf(older, p) / B.installCapUsd(false, q, p)).toBeLessThan(0.7);
+    expect(B.installLevel(older, B.installCapUsd(false, q, p), q, p)).toBe('normal');
+    const young = awake(30 * 60);
+    expect(B.installLevel(young, B.installCapUsd(true, q, p), q, p)).toBe('normal');
   });
 });
 
@@ -217,12 +239,13 @@ describe('Budget: admit, report, quotas', () => {
 
   it('an install over its day quota gets install_quota at create; its rooms hear degraded, then end', async () => {
     const now = Date.UTC(2026, 11, 2, 10);
-    const { b } = await budgetWith({ INSTALL_MESSAGES_PER_DAY: '100' }, now);
+    // 1 USD per million messages: 5 % of 0.50 USD is 25,000 messages.
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0' }, now);
     const inst = old(now);
     await b.admit(inst, 'a', now + 3_600_000);
-    expect(await b.report(inst, 'a', usage({ msgs: 100 }), false)).toEqual({ level: 'full' });
+    expect(await b.report(inst, 'a', usage({ msgs: 25_000 }), false)).toEqual({ level: 'full' });
     expect(await b.admit(inst, 'b', now + 3_600_000)).toMatchObject({ ok: false, status: 429, error: 'install_quota' });
-    expect(await b.report(inst, 'a', usage({ msgs: 60 }), false)).toEqual({ level: 'end' });
+    expect(await b.report(inst, 'a', usage({ msgs: 13_000 }), false)).toEqual({ level: 'end' });
     // Another install is not touched.
     expect((await b.admit(old(now) + 'x', 'c', now + 3_600_000)).ok).toBe(true);
   });
@@ -230,7 +253,7 @@ describe('Budget: admit, report, quotas', () => {
   it('the day budget: degraded, then no new shares (503 relay_budget), then end; the reply carries the level', async () => {
     const now = Date.UTC(2026, 11, 2, 10);
     // 1 USD per million messages makes the numbers easy: 0.5 USD = 500,000 messages.
-    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0', INSTALL_SHARE_OF_DAY: '1', INSTALL_SHARE_OF_POOL: '10' }, now);
     const inst = old(now);
     await b.admit(inst, 'a', now + 3_600_000);
     expect(await b.report(inst, 'a', usage({ msgs: 270_000 }), false)).toEqual({ level: 'degraded' });
@@ -244,7 +267,7 @@ describe('Budget: admit, report, quotas', () => {
 
   it('at the top level a create sweeps the live rooms (hibernated ones too) and ends them with budget', async () => {
     const now = Date.UTC(2026, 11, 2, 10);
-    const { b, ended } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    const { b, ended } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', INSTALL_SHARE_OF_DAY: '1', INSTALL_SHARE_OF_POOL: '10' }, now);
     const i1 = old(now); const i2 = old(now) + 'y';
     await b.admit(i1, 'room1', now + 3_600_000);
     await b.admit(i2, 'room2', now + 3_600_000);
@@ -256,7 +279,7 @@ describe('Budget: admit, report, quotas', () => {
 
   it('installs younger than 7 days share a small pool: it fills without stopping older installs', async () => {
     const now = Date.UTC(2026, 11, 2, 10);
-    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', NEW_POOL_USD: '0.1', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', NEW_POOL_USD: '0.1', INSTALL_SHARE_OF_DAY: '1', INSTALL_SHARE_OF_POOL: '10' }, now);
     const young = H.newInstallId(now - 2 * DAY);
     const older = old(now);
     await b.admit(young, 'y1', now + 3_600_000);
@@ -268,7 +291,7 @@ describe('Budget: admit, report, quotas', () => {
 
   it('a new UTC day starts a new budget', async () => {
     const now = Date.UTC(2026, 11, 2, 10);
-    const { b, setNow } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    const { b, setNow } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', INSTALL_SHARE_OF_DAY: '1', INSTALL_SHARE_OF_POOL: '10' }, now);
     const inst = old(now);
     await b.admit(inst, 'a', now + 3_600_000);
     await b.report(inst, 'a', usage({ msgs: 400_000 }), false);
@@ -328,12 +351,12 @@ describe('H3: the Budget keeps each live room to its real end time', () => {
 describe('Budget: host socket check', () => {
   it('a banned install, the top level, or an install at 150 % gets a final code; a revoked one may still host', async () => {
     const now = Date.UTC(2026, 11, 2, 10);
-    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', INSTALL_MESSAGES_PER_DAY: '100' }, now);
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1' }, now);
     const inst = H.newInstallId(now - 30 * DAY);
     expect(await b.hostCheck(inst)).toEqual({ ok: true });
     await b.revoke(inst);
     expect(await b.hostCheck(inst)).toEqual({ ok: true });
-    await b.report(inst, 's', { msgs: 150, reqs: 0, writes: 0, activeMs: 0, bytes: 0 }, false);
+    await b.report(inst, 's', { msgs: 38_000, reqs: 0, writes: 0, activeMs: 0, bytes: 0 }, false);
     expect(await b.hostCheck(inst)).toMatchObject({ ok: false, status: 429, error: 'install_quota' });
     await b.ban(inst);
     expect(await b.hostCheck(inst)).toMatchObject({ ok: false, status: 403, error: 'banned' });
@@ -455,15 +478,16 @@ describe('H2: HTTP requests count like messages', () => {
     expect(reports).toHaveLength(1);
     expect(reports[0].reqs + reports[0].msgs).toBe(20);
   });
-  it('requests count in the install quota', () => {
-    const q = B.quotasFrom({ INSTALL_MESSAGES_PER_DAY: '100' });
-    expect(B.installLevel({ ...zero, reqs: 100 }, q)).toBe('full');
-    expect(B.installLevel({ ...zero, reqs: 60, msgs: 40 }, q)).toBe('full');
+  it('requests count in the install quota (its cost)', () => {
+    const q = B.quotasFrom({});
+    const p = B.pricesFrom({ PRICE_REQUEST_PER_MILLION: '1', PRICE_WS_MESSAGE_PER_MILLION: '1' });
+    expect(B.installLevel({ ...zero, reqs: 25_000 }, 0.025, q, p)).toBe('full');
+    expect(B.installLevel({ ...zero, reqs: 15_000, msgs: 10_000 }, 0.025, q, p)).toBe('full');
   });
   it('a new install adds to the day sum only what the new-install pool has left', async () => {
     const now = Date.UTC(2026, 11, 2, 10);
     // 1 USD per million messages: the pool (0.10) is 100,000 messages; the day (0.50) is 500,000.
-    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0', NEW_POOL_USD: '0.1', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0', NEW_POOL_USD: '0.1', INSTALL_SHARE_OF_DAY: '1', INSTALL_SHARE_OF_POOL: '10' }, now);
     for (let i = 0; i < 10; i++) {
       const young = H.newInstallId(now - DAY) + i;
       await b.report(young, `y${i}`, { ...zero, msgs: 100_000 }, false);

@@ -31,8 +31,8 @@
     "DO_MEMORY_GB": "0.128",
     "PRICE_WRITE_PER_MILLION": "1.00",
     // Per install per UTC day. At 100 % no new share (429 install_quota) and its rooms run degraded; at 150 % they end.
-    "INSTALL_MESSAGES_PER_DAY": "100000",
-    "INSTALL_ROOM_SECONDS_PER_DAY": "14400",
+    "INSTALL_SHARE_OF_DAY": "0.05",
+    "INSTALL_SHARE_OF_POOL": "0.1",
     "INSTALL_HOST_BYTES_PER_DAY": "73400320",
     // A room writes its counts every 50 messages and reports them every 1000 (and at its end).
     "METER_PERSIST_EVERY": "50",

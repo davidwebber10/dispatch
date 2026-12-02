@@ -79,23 +79,31 @@ export function levelFor(cost: number, budget: number): Level {
   return 'normal';
 }
 
-/** Per install per day (spec §5 scaled to a day): messages, active room-seconds, host bytes; registrations. */
-export interface Quotas { messages: number; roomSeconds: number; hostBytes: number; registrationsPerDay: number; registrationsPerIp: number }
+/**
+ * Per install per day (Fable H4): a share of the dollars, so every billed thing counts (messages, requests, writes,
+ * time awake). An older install may use 5 % of the day budget; an install younger than 7 days 10 % of the
+ * new-install pool. Host bytes keep their own cap (they are not billed, but they are the room's load).
+ */
+export interface Quotas { dayShare: number; poolShare: number; hostBytes: number; registrationsPerDay: number; registrationsPerIp: number }
 export function quotasFrom(env: Partial<Env>): Quotas {
   return {
-    messages: num(env.INSTALL_MESSAGES_PER_DAY, 100_000),
-    roomSeconds: num(env.INSTALL_ROOM_SECONDS_PER_DAY, 4 * 3600),
+    dayShare: num(env.INSTALL_SHARE_OF_DAY, 0.05),
+    poolShare: num(env.INSTALL_SHARE_OF_POOL, 0.1),
     hostBytes: num(env.INSTALL_HOST_BYTES_PER_DAY, 70 * 1024 * 1024),
     registrationsPerDay: num(env.REGISTRATIONS_PER_DAY, 500),
     registrationsPerIp: num(env.REGISTRATIONS_PER_IP_PER_DAY, 3),
   };
 }
 
-/** An install at its quota gets no new share (and its rooms run degraded); at 150 % its rooms end. */
-export function installLevel(u: Usage, q: Quotas): Level {
+/** The dollars one install may use today. */
+export function installCapUsd(young: boolean, q: Quotas, p: Prices): number {
+  return young ? q.poolShare * p.newPoolUsd : q.dayShare * p.dailyUsd;
+}
+
+/** An install at its quota gets no new share; at 150 % its rooms end. */
+export function installLevel(u: Usage, capUsd: number, q: Quotas, p: Prices): Level {
   const ratio = Math.max(
-    q.messages > 0 ? (u.msgs + u.reqs) / q.messages : 0, // a request counts like a message (Fable H2)
-    q.roomSeconds > 0 ? u.activeMs / 1000 / q.roomSeconds : 0,
+    capUsd > 0 ? costOf(u, p) / capUsd : Infinity,
     q.hostBytes > 0 ? u.bytes / q.hostBytes : 0,
   );
   if (ratio >= 1.5) return 'end';
@@ -157,6 +165,10 @@ export class Budget extends DurableObject<Env> {
   private young(id: string): boolean {
     const age = installAgeDays(id, this.now());
     return age === null || age < HOSTED_CAPS.youngDays;
+  }
+
+  private instLevel(id: string, u: Usage): Level {
+    return installLevel(u, installCapUsd(this.young(id), this.quotas, this.prices), this.quotas, this.prices);
   }
 
   private globalLevel(d: DayRec): Level { return levelFor(d.cost, this.prices.dailyUsd); }
@@ -223,7 +235,7 @@ export class Budget extends DurableObject<Env> {
     const relay = this.relayLevel(d, installId);
     if (atLeast(relay, 'full')) return { ok: false, status: 503, error: 'relay_budget' };
     const inst = await this.inst(installId);
-    if (atLeast(installLevel(inst.usage, this.quotas), 'full')) return { ok: false, status: 429, error: 'install_quota' };
+    if (atLeast(this.instLevel(installId, inst.usage), 'full')) return { ok: false, status: 429, error: 'install_quota' };
     const live = await this.live(installId);
     if (Object.keys(live).length >= HOSTED_CAPS.liveSharesPerInstall) return { ok: false, status: 429, error: 'install_quota' };
     live[shareId] = expiresAt;
@@ -239,7 +251,7 @@ export class Budget extends DurableObject<Env> {
     if ((await this.ctx.storage.get(`deny:${installId}`)) === 'banned') return { ok: false, status: 403, error: 'banned' };
     const d = await this.day();
     if (this.relayLevel(d, installId) === 'end') return { ok: false, status: 503, error: 'relay_budget' };
-    if (installLevel((await this.inst(installId)).usage, this.quotas) === 'end') return { ok: false, status: 429, error: 'install_quota' };
+    if (this.instLevel(installId, (await this.inst(installId)).usage) === 'end') return { ok: false, status: 429, error: 'install_quota' };
     return { ok: true };
   }
 
@@ -275,7 +287,7 @@ export class Budget extends DurableObject<Env> {
     if (final) await this.release(installId, shareId);
     // A banned install's room that the ban did not reach ends at its next report (Fable H3).
     if ((await this.ctx.storage.get(`deny:${installId}`)) === 'banned') return { level: 'end' };
-    return { level: maxLevel(this.relayLevel(d, installId), installLevel(inst.usage, this.quotas)) };
+    return { level: maxLevel(this.relayLevel(d, installId), this.instLevel(installId, inst.usage)) };
   }
 
   /** /api/health: the day state of the whole relay. */

@@ -33,8 +33,8 @@ export interface Env {
   PRICE_GB_SECOND_PER_MILLION?: string;
   PRICE_WRITE_PER_MILLION?: string;
   DO_MEMORY_GB?: string;
-  INSTALL_MESSAGES_PER_DAY?: string;
-  INSTALL_ROOM_SECONDS_PER_DAY?: string;
+  INSTALL_SHARE_OF_DAY?: string;
+  INSTALL_SHARE_OF_POOL?: string;
   INSTALL_HOST_BYTES_PER_DAY?: string;
   REGISTRATIONS_PER_DAY?: string;
   REGISTRATIONS_PER_IP_PER_DAY?: string;
