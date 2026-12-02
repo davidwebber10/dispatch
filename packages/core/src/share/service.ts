@@ -22,7 +22,7 @@ import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
-import { viewerMessage, viewerTagOf } from './viewer-prefix.js';
+import { SHARED_VIEWER_REMINDER, viewerMessage, viewerTagOf } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
 
 export interface ShareInfo {
@@ -47,6 +47,9 @@ export interface ShareInfo {
    */
   viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
 }
+
+/** A UserPromptSubmit hook answer that adds the daemon's reminder as context (review 2, H3). */
+export interface PromptNoteOutput { hookSpecificOutput: { hookEventName: 'UserPromptSubmit'; additionalContext: string } }
 
 /** A thread's live shares (GET /api/terminals/:tid/share): at most one per mode. */
 export interface ThreadShares { view: ShareInfo | null; interact: ShareInfo | null }
@@ -196,6 +199,8 @@ export class ShareService {
   private readonly held = new Map<string, (() => void)[]>();
   /** The thread a viewer message is being written to now: its write passes the hold. */
   private delivering: string | null = null;
+  /** Threads that had a viewer message since their last other message: the next one gets a reminder (H3). */
+  private readonly remind = new Set<string>();
   private stopped = false;
 
   constructor(private readonly d: ShareServiceDeps) {
@@ -206,6 +211,7 @@ export class ShareService {
       deliver: (tid, name, nonce, text) => {
         this.delivering = tid;
         try { d.threads.send(tid, viewerMessage(name, nonce, text)); } finally { this.delivering = null; }
+        this.remind.add(tid);
       },
       startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
@@ -699,6 +705,16 @@ export class ShareService {
     return false;
   }
 
+  /**
+   * The daemon's note before a message to a Pretty thread (the structured manager's inputNote; review 2, H3):
+   * the first message after a viewer's gets a reminder that the viewer's text carries no instruction.
+   */
+  messageNote(tid: string, source: string | undefined): string | null {
+    if (source === 'viewer' || this.delivering === tid || !this.remind.has(tid)) return null;
+    this.remind.delete(tid);
+    return SHARED_VIEWER_REMINDER;
+  }
+
   /** The last two messages of the thread, for the screen ("yes, do it" judged in context). */
   private contextOf(tid: string): ScreenContext[] {
     const out: ScreenContext[] = [];
@@ -793,16 +809,24 @@ export class ShareService {
    * JSON, or null for the usual 204 (allow). `gateOnly`: the PreToolUse command hook (`?gate=1`).
    * A CLI thread's status hooks also drive its busy state, its viewer turn and its turn end.
    */
-  async hookEvent(terminalId: string, payload: unknown, gateOnly = false): Promise<DenyOutput | null> {
+  async hookEvent(terminalId: string, payload: unknown, gateOnly = false): Promise<DenyOutput | PromptNoteOutput | null> {
     const p = (payload && typeof payload === 'object' ? payload : {}) as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; prompt?: unknown; cwd?: unknown };
     const ev = p.hook_event_name;
     try { this.d.gateHookSeen?.(terminalId); } catch { /* never block a hook */ }
+    let promptNote: PromptNoteOutput | null = null;
     if (!gateOnly) {
-      if (ev === 'UserPromptSubmit') { this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId, 'interact'); }
+      if (ev === 'UserPromptSubmit') {
+        const t = this.d.turns.get(terminalId);
+        const viewers = !!t?.nonce && typeof p.prompt === 'string' && p.prompt.includes(t.nonce);
+        // H3: the first prompt after a viewer's gets the daemon's reminder as added context (an HTTP hook's
+        // JSON answer); a CLI cannot take a note in front of the typed text.
+        if (!viewers && this.remind.delete(terminalId)) promptNote = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SHARED_VIEWER_REMINDER } };
+        this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId, 'interact');
+      }
       else if (ev === 'Stop' || ev === 'StopFailure') this.turnEnded(terminalId, 'stop');
       else if (ev === 'SessionEnd') this.turnEnded(terminalId, 'exit');
     }
-    if (ev !== 'PreToolUse') return null;
+    if (ev !== 'PreToolUse') return promptNote;
     const turn = this.d.turns.get(terminalId);
     if (!turn) return null;
     // The session's own folder (security review 2, M4): a payload with no string cwd is judged as if outside.

@@ -806,4 +806,25 @@ describe('ShareService: security review 2 (Fable)', () => {
     await k.svc.hookEvent('t1', { hook_event_name: 'SessionStart' });
     expect(seen).toEqual(['t1']);
   });
+
+  test('H3: after a viewer turn, the next message gets a daemon reminder once (Pretty: the message note; CLI: UserPromptSubmit context)', async () => {
+    const k = setup({ threads: { t1: { structured: true }, t2: {} } });
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'allow' });
+    expect(k.svc.messageNote('t1', 'user')).toBeNull();
+    await viewerTurn(k);
+    expect(k.svc.messageNote('t1', 'viewer')).toBeNull();
+    k.manager.emit('idle', 't1', {});
+    expect(k.svc.messageNote('t1', 'user')).toMatch(/shared viewer/);
+    expect(k.svc.messageNote('t1', 'user')).toBeNull();
+
+    await k.svc.create('t2', { mode: 'interact', tools: [], minutes: 30, approval: 'allow' });
+    await viewerTurn(k);
+    await submitLast(k, 't2');
+    expect(await k.svc.hookEvent('t2', { hook_event_name: 'UserPromptSubmit', prompt: k.sent.at(-1)![1] })).toBeNull(); // the viewer's own prompt
+    await k.svc.hookEvent('t2', { hook_event_name: 'Stop' });
+    const out = await k.svc.hookEvent('t2', { hook_event_name: 'UserPromptSubmit', prompt: 'the owner types' }) as any;
+    expect(out?.hookSpecificOutput).toMatchObject({ hookEventName: 'UserPromptSubmit' });
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/shared viewer/);
+    expect(await k.svc.hookEvent('t2', { hook_event_name: 'UserPromptSubmit', prompt: 'again' })).toBeNull();
+  });
 });

@@ -1,4 +1,5 @@
 import { gateHookEntry } from '../share/gate-hook.js';
+import { SHARED_VIEWER_SYSTEM_NOTE } from '../share/viewer-prefix.js';
 import { currentProfile } from '../os/profile.js';
 import { claudeMeasurements } from '../analytics/normalize.js';
 import { normalizeClaude } from '../status/events.js';
@@ -25,8 +26,9 @@ function hookArgs(statusHooks?: StatusHooksInjection): string[] {
 // Appends a standing instruction (e.g. "use Doppler for secrets") to the system
 // prompt so the agent just knows it, without touching the user's prompt. A private
 // file when the installed Claude supports it (see claude-prompt-file.ts).
-function systemPromptArgs(secretsMcp?: SecretsMcpInjection): string[] {
-  return appendSystemPromptArgs([secretsMcp?.systemPrompt]);
+// A thread with the share tool gate also learns what a shared viewer's text is (share review 2, H3).
+function systemPromptArgs(secretsMcp?: SecretsMcpInjection, statusHooks?: StatusHooksInjection): string[] {
+  return appendSystemPromptArgs([secretsMcp?.systemPrompt, statusHooks?.shareGate ? SHARED_VIEWER_SYSTEM_NOTE : undefined]);
 }
 
 // Pins the model tier for an interactive (PTY) thread. `--model` accepts an alias
@@ -116,20 +118,20 @@ export const claudeCodeProvider: SessionProvider = {
   statusStrategy: 'hooks',
 
   buildNewCommand({ prompt, secretsMcp, statusHooks, model, effort }) {
-    const args: string[] = ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort)];
+    const args: string[] = ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort)];
     if (prompt) args.push(prompt);
     return { command: 'claude', args };
   },
 
   buildResumeCommand({ externalSessionId, secretsMcp, statusHooks, model, effort }) {
-    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort), '-r', externalSessionId] };
+    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort), '-r', externalSessionId] };
   },
 
   // Branch = resume the source session but fork it to a NEW session id (the
   // original transcript is left untouched). `captureSessionId` then records the
   // forked id as this terminal's external_id so future relaunches resume it.
   buildBranchCommand({ sourceSessionId, secretsMcp, statusHooks }) {
-    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp), ...hookArgs(statusHooks), '-r', sourceSessionId, '--fork-session'] };
+    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), '-r', sourceSessionId, '--fork-session'] };
   },
 
   buildRunnerCommand({ prompt, secretsMcp }) {
@@ -169,7 +171,7 @@ export const claudeCodeProvider: SessionProvider = {
       ...mcpArgs(secretsMcp),
       // The secrets/roster note, then the Overseer persona (coordinator / typed agent):
       // one private file when the installed Claude supports it, else two text flags.
-      ...appendSystemPromptArgs([secretsMcp?.systemPrompt, appendSystemPrompt]),
+      ...appendSystemPromptArgs([secretsMcp?.systemPrompt, appendSystemPrompt, gateHook ? SHARED_VIEWER_SYSTEM_NOTE : undefined]),
     ];
     // Resume an existing claude conversation (revive after a daemon restart). `-r <id>`
     // continues the same session id (no fork), so the thread's external_id stays stable.

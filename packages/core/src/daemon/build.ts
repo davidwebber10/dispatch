@@ -914,6 +914,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   if (harnesses.claude instanceof ClaudeStructuredSessionManager) {
     harnesses.claude.viewerGate = (tid, tool, input) => share.canUseTool(tid, tool, input);
     harnesses.claude.inputHold = (tid, source, send) => share.holdStructuredInput(tid, source, send);
+    harnesses.claude.inputNote = (tid, source) => share.messageNote(tid, source);
   }
   ptyManager.inputHold = (tid, data, write, source) => share.holdPtyInput(tid, data, write, source);
   sessionService.setAutoResumeGuard((tid) => share.beforeAutoResume(tid));

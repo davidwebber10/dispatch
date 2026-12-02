@@ -184,7 +184,7 @@ export class SpawnInjection {
         publishToAgent(file);
         // A CLI process is gated only once one of its hooks calls in (share review 2, L9: hooks may be off).
         if (gateCommand) { const r = ctx.shareGate?.ready; if (r?.expect) r.expect(terminalId); else r?.mark(terminalId); }
-        return { claudeSettingsPath: file };
+        return { claudeSettingsPath: file, ...(gateCommand ? { shareGate: true } : {}) };
       } catch {
         return undefined; // hooks are best-effort; never block a spawn
       }

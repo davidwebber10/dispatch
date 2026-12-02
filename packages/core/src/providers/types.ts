@@ -62,6 +62,8 @@ export interface StatusHooksInjection {
   codexNotifyArgs?: string[];
   /** Per-thread GROK_HOME, exported into the spawn env. Holds this thread's plugin. */
   grokHomeDir?: string;
+  /** The thread has the share tool gate: its system prompt says what shared-viewer text is (share review 2, H3). */
+  shareGate?: boolean;
 }
 
 export interface SessionProvider {

@@ -549,6 +549,11 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
    * holdStructuredInput). True = held; `send` delivers it later.
    */
   inputHold?: (terminalId: string, source: MessageSource | undefined, send: () => void) => boolean;
+  /**
+   * Share a thread live (review 2, H3): a daemon note to put before this message on the wire (never in the
+   * echo), or null. share/service.ts messageNote: the reminder after a shared viewer's turn.
+   */
+  inputNote?: (terminalId: string, source: MessageSource | undefined) => string | null;
   readonly repliesToQuestions = true;
   private sessions = new Map<string, Session>();
   /** Messages of a thread whose resume was refused, kept past the exit of its process (see takeUnanswered). */
@@ -915,7 +920,10 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // only for the synthetic echo below (live UI) and, via `pendingSource`, for the durable
     // persist a caller does once this turn's `result` resolves it to a real uuid (see the
     // `result` handler above and sessions/service.ts's 'message-source' listener).
-    this.write(terminalId, { type: 'user', message: { role: 'user', content } });
+    let note: string | null = null;
+    try { note = this.inputNote?.(terminalId, source) ?? null; } catch { /* a note never blocks a send */ }
+    const wire: string | ContentBlock[] = !note ? content : typeof content === 'string' ? `${note}\n\n${content}` : [{ type: 'text', text: note }, ...content];
+    this.write(terminalId, { type: 'user', message: { role: 'user', content: wire } });
     // P0a: the CLI does NOT echo the user's turn back as an event, so buffer a
     // synthetic `user` event into the ring and emit it. Replay on ws reconnect then
     // restores the user's bubbles instead of leaving an assistant-only transcript.

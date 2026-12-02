@@ -1041,3 +1041,16 @@ it('inFlight counts the messages in the CLI that no result has answered yet (sha
   await waitFor(() => m.inFlight('t1') === 0);
   expect(m.inFlight('nobody')).toBe(0);
 });
+
+it('inputNote puts a daemon note before the message on the wire only (share review 2, H3)', async () => {
+  const notes: (string | undefined)[] = [];
+  (m as any).inputNote = (_id: string, source?: string) => { notes.push(source); return source === 'user' ? 'NOTE-1' : null; };
+  spawnFake(m, 't1');
+  await waitForEvent(m, 't1', (e) => e.type === 'system');
+  m.sendMessage('t1', 'hello', 'user');
+  const a = await waitForEvent(m, 't1', (e) => e.type === 'assistant');
+  expect(JSON.stringify(a)).toContain('NOTE-1');
+  const echo = m.getEvents('t1').find((e: any) => e.type === 'user');
+  expect(JSON.stringify(echo)).not.toContain('NOTE-1');
+  expect(notes).toEqual(['user']);
+});
