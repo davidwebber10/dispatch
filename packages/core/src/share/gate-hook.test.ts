@@ -124,8 +124,21 @@ describe('the PreToolUse command hook (review item 1: fail closed)', () => {
     const dir = tmp();
     const script = installGateHook(dir);
     fs.writeFileSync(markerPath(dir, 't1'), '{}');
-    const r = await runHook(`${gateHookCommand(script, dir, 't1', 'http://127.0.0.1:9/x?gate=1')} >&-`);
+    const r = await runHook(`{ ${gateHookCommand(script, dir, 't1', 'http://127.0.0.1:9/x?gate=1')}; } >&-`);
     expect(r.code).toBe(2);
+  });
+
+  // Claude Code runs the tool when a hook exits with any code but 0 or 2 (a non-blocking error). A script that
+  // crashes, is missing or is killed must still block: the command line turns every other exit into 2.
+  test('a crashing or missing script blocks the tool (exit 2), never a non-blocking error', async () => {
+    const dir = tmp();
+    const crash = path.join(dir, 'crash.sh');
+    fs.writeFileSync(crash, 'exit 1\n');
+    expect((await runHook(gateHookCommand(crash, dir, 't1', 'http://127.0.0.1:9/x?gate=1'))).code).toBe(2);
+    expect((await runHook(gateHookCommand(path.join(dir, 'gone.sh'), dir, 't1', 'http://127.0.0.1:9/x?gate=1'))).code).toBe(2);
+    const killed = path.join(dir, 'killed.sh');
+    fs.writeFileSync(killed, 'kill -9 $$\n');
+    expect((await runHook(gateHookCommand(killed, dir, 't1', 'http://127.0.0.1:9/x?gate=1'))).code).toBe(2);
   });
 
   test('the key never reaches argv: only printf (a shell builtin) sees it; curl reads its config on stdin', () => {
@@ -137,7 +150,7 @@ describe('the PreToolUse command hook (review item 1: fail closed)', () => {
 
   test('the settings entry is a command hook for every tool; paths with spaces are quoted', () => {
     const cmd = gateHookCommand('/a b/gate-hook.sh', '/a b', 't1', 'http://127.0.0.1:3456/x?gate=1');
-    expect(cmd).toBe("/bin/sh '/a b/gate-hook.sh' '/a b/t1.turn' 'http://127.0.0.1:3456/x?gate=1'");
+    expect(cmd).toBe("/bin/sh '/a b/gate-hook.sh' '/a b/t1.turn' 'http://127.0.0.1:3456/x?gate=1' || exit 2");
     expect(gateHookEntry(cmd)).toEqual({ matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 10 }] });
   });
 });

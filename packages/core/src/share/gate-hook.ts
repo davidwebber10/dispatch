@@ -69,7 +69,9 @@ const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** The command line of the hook for one thread. */
 export function gateHookCommand(script: string, dir: string, terminalId: string, gateUrl: string): string {
-  return `/bin/sh ${q(script)} ${q(markerPath(dir, terminalId))} ${q(gateUrl)}`;
+  // `|| exit 2`: Claude Code RUNS the tool on any exit but 0 or 2 (a non-blocking hook error). A crashed,
+  // missing or killed script must still block, so every non-zero exit becomes 2 (fail closed).
+  return `/bin/sh ${q(script)} ${q(markerPath(dir, terminalId))} ${q(gateUrl)} || exit 2`;
 }
 
 /** The PreToolUse entry of a Claude settings object, for every tool. */
