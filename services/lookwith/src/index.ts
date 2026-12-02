@@ -10,6 +10,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  'strict-transport-security': 'max-age=63072000; includeSubDomains',
   'content-security-policy': [
     "default-src 'self'",
     "script-src 'self'",
@@ -30,6 +31,8 @@ function withHeaders(res: Response, extra: Record<string, string> = SECURITY_HEA
   return out;
 }
 
+const isLocal = (host: string) => host === 'localhost' || host.startsWith('127.') || host === '[::1]';
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
@@ -43,7 +46,12 @@ async function isOwner(req: Request, env: Env): Promise<boolean> {
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    if (url.protocol === 'http:' && !isLocal(url.hostname)) {
+      url.protocol = 'https:';
+      return Response.redirect(url.toString(), 301);
+    }
     const parts = url.pathname.split('/').filter(Boolean);
+    const ip = req.headers.get('cf-connecting-ip') ?? 'local';
 
     if (parts[0] !== 'api') return withHeaders(await env.ASSETS.fetch(req));
 
@@ -57,11 +65,18 @@ export default {
     }
 
     // /api/shares/:id[/op]
-    if (parts[1] === 'shares' && parts[2] && SHARE_ID_RE.test(parts[2])) {
+    if (parts[1] === 'shares' && parts[2] && SHARE_ID_RE.test(parts[2]) && parts.length <= 4) {
       const op = parts[3] ?? '';
       const ownerOps = op === '' || op === 'host';
       const owner = await isOwner(req, env);
       if (ownerOps && !owner) return withHeaders(json({ error: 'unauthorized' }, 401));
+      if (!owner) {
+        // Per-IP limits before any Durable Object work (cost and brute-force guard).
+        if (env.API_LIMIT && !(await env.API_LIMIT.limit({ key: ip })).success) return withHeaders(json({ error: 'rate_limited' }, 429));
+        if (op === 'join' && env.JOIN_LIMIT && !(await env.JOIN_LIMIT.limit({ key: ip })).success) {
+          return withHeaders(json({ error: 'rate_limited' }, 429));
+        }
+      }
       // Viewer browser calls must come from our own page (CSRF guard for join/ws).
       if (!owner && (op === 'join' || op === 'ws')) {
         const origin = req.headers.get('origin');
@@ -69,6 +84,8 @@ export default {
       }
       const headers = new Headers(req.headers);
       headers.delete('x-lw-owner');
+      headers.set('x-lw-ip', ip); // the room never trusts a client-sent value: this one always overwrites it
+      headers.set('x-lw-id', parts[2]);
       if (owner) headers.set('x-lw-owner', '1');
       const stub = env.ROOM.get(env.ROOM.idFromName(parts[2]));
       const res = await stub.fetch(new Request(req, { headers }));

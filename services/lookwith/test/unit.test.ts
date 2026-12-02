@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 const { mergeItems, capSnapshot, appendB64, tailB64 } = await import('../src/room');
-const { parseViewerFrame, cleanName, isShareConfig, colorFor, PRESENCE_COLORS, LIMITS, SHARE_ID_RE } = await import('../src/protocol');
+const { parseViewerFrame, cleanName, isShareConfig, colorFor, PRESENCE_COLORS, OWNER_COLOR, LIMITS, SHARE_ID_RE, normalizePin, isValidPin, formatPin, pickConfig } = await import('../src/protocol');
 const { hashPin, safeEqual, randomId, sha256Hex } = await import('../src/crypto');
 
 describe('mergeItems', () => {
@@ -23,9 +23,16 @@ describe('capSnapshot', () => {
     const items = Array.from({ length: 10 }, (_, i) => ({ id: String(i), big }));
     const out = capSnapshot({ t: 'snapshot', kind: 'pretty', title: 't', busy: false, items });
     if (out.kind !== 'pretty') throw new Error('kind');
-    expect(JSON.stringify(out.items).length).toBeLessThanOrEqual(LIMITS.snapshotMaxBytes);
+    expect(new TextEncoder().encode(JSON.stringify(out.items)).length).toBeLessThanOrEqual(LIMITS.snapshotMaxBytes);
     expect((out.items.at(-1) as { id: string }).id).toBe('9');
     expect((out.items[0] as { id: string }).id).not.toBe('0');
+  });
+  it('counts bytes, not characters', () => {
+    const wide = '\u00e9'.repeat(200_000); // 2 bytes each in UTF-8
+    const items = Array.from({ length: 10 }, (_, i) => ({ id: String(i), wide }));
+    const out = capSnapshot({ t: 'snapshot', kind: 'pretty', title: 't', busy: false, items });
+    if (out.kind !== 'pretty') throw new Error('kind');
+    expect(new TextEncoder().encode(JSON.stringify(out)).length).toBeLessThanOrEqual(LIMITS.snapshotMaxBytes);
   });
   it('keeps the CLI scrollback tail', () => {
     const data = btoa('a'.repeat(LIMITS.ptyScrollbackMaxBytes) + 'END');
@@ -60,20 +67,41 @@ describe('parseViewerFrame', () => {
 
 describe('cleanName / isShareConfig / colors', () => {
   it('cleans names', () => {
-    expect(cleanName('  Ana\u0007  ')).toBe('Ana');
+    expect(cleanName('  Ana  ')).toBe('Ana');
+    expect(cleanName('Ana\u0007')).toBeNull();
     expect(cleanName('')).toBeNull();
     expect(cleanName(5)).toBeNull();
-    expect(cleanName('x'.repeat(100))?.length).toBe(LIMITS.nameMaxChars);
+    expect(cleanName('x'.repeat(100))).toBeNull();
+    expect(cleanName('Ｄａｖｉｄ', ['David'])).toBeNull(); // NFKC folds full-width letters before the reserved check
+    expect(cleanName('Owner')).toBeNull();
+    expect(cleanName('x\u2028y')).toBeNull();
+    expect(cleanName('José Ü. Lee-Kim')).toBe('José Ü. Lee-Kim');
   });
   it('checks configs', () => {
     expect(isShareConfig({ mode: 'view', tools: [], expiresAt: null, title: 't' })).toBe(true);
     expect(isShareConfig({ mode: 'edit', tools: [], expiresAt: null, title: 't' })).toBe(false);
     expect(isShareConfig({ mode: 'view', tools: [1], expiresAt: null, title: 't' })).toBe(false);
   });
-  it('picks a stable palette color', () => {
+  it('picks a stable palette color, never the owner color', () => {
     expect(colorFor('abc')).toBe(colorFor('abc'));
     expect(PRESENCE_COLORS).toContain(colorFor('zzz'));
+    expect(PRESENCE_COLORS).not.toContain(OWNER_COLOR);
   });
+  it('whitelists config fields', () => {
+    const base = { mode: 'view' as const, tools: [], expiresAt: null, title: 't' };
+    expect(pickConfig({ mode: 'interact', pinHash: 'x' } as never, base)).toEqual({ ...base, mode: 'interact' });
+  });
+});
+
+describe('PIN', () => {
+  it('normalizes case, spaces and dashes', () => expect(normalizePin(' k7q2-m4xp ')).toBe('K7Q2M4XP'));
+  it('accepts 8 characters from the alphabet only', () => {
+    expect(isValidPin('K7Q2M4XP')).toBe(true);
+    expect(isValidPin('K7Q2M4X')).toBe(false);
+    expect(isValidPin('K7Q2M4X0')).toBe(false); // 0 is a look-alike, not in the alphabet
+    expect(isValidPin('K7Q2M4XI')).toBe(false);
+  });
+  it('formats as XXXX-XXXX', () => expect(formatPin('K7Q2M4XP')).toBe('K7Q2-M4XP'));
 });
 
 describe('crypto', () => {

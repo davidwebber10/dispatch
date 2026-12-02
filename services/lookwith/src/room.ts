@@ -1,7 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  LIMITS, PROTOCOL_VERSION, cleanName, colorFor, isShareConfig, parseHostFrame, parseViewerFrame,
-  type CreateShareBody, type EndReason, type HostFrame, type RoomToHostFrame, type RoomToViewerFrame,
+  LIMITS, PROTOCOL_VERSION, cleanName, colorFor, isShareConfig, isValidPin, normalizePin, parseHostFrame,
+  parseViewerFrame, pickConfig,
+  type CreateShareBody, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
   type ShareConfig, type SnapshotFrame, type Viewer,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
@@ -10,13 +11,20 @@ import type { Env } from './env';
 interface Meta extends CreateShareBody {
   createdAt: number;
   wrongTotal: number;
-  wrongRecent: number[];
-  lockedUntil: number;
+  /** Wrong PIN times per client IP (within the window). */
+  ipWrong: Record<string, number[]>;
+  ipLockedUntil: Record<string, number>;
+  /** Wrong PIN times from every IP (within the window) — the global backstop. */
+  globalWrong: number[];
+  globalLockedUntil: number;
+  tokens: number;
 }
 
-interface ViewerAttachment { role: 'viewer'; vid: string; name: string; color: string; lastPromptAt: number }
+interface ViewerAttachment { role: 'viewer'; vid: string; name: string; color: string }
 interface HostAttachment { role: 'host' }
 type Attachment = ViewerAttachment | HostAttachment;
+
+const FINAL_STATES: PromptState[] = ['sent', 'declined', 'blocked'];
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
@@ -30,6 +38,21 @@ function cookieValue(req: Request, name: string): string | null {
   return null;
 }
 
+/** A token bucket kept in memory per viewer (resets on hibernation, which only makes it stricter-free briefly). */
+class Bucket {
+  private tokens: number;
+  private at = Date.now();
+  constructor(private readonly perSecond: number) { this.tokens = perSecond; }
+  take(): boolean {
+    const now = Date.now();
+    this.tokens = Math.min(this.perSecond, this.tokens + ((now - this.at) / 1000) * this.perSecond);
+    this.at = now;
+    if (this.tokens < 1) return false;
+    this.tokens -= 1;
+    return true;
+  }
+}
+
 /**
  * One share = one room. The owner's Mac is the only "host" socket; viewers join with the PIN.
  * The room keeps the latest thread state (snapshot + merged deltas) so a viewer who joins late
@@ -40,6 +63,8 @@ export class ShareRoom extends DurableObject<Env> {
   private snapshot: SnapshotFrame | null | undefined;
   private snapshotDirty = false;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private presenceBuckets = new Map<string, Bucket>();
+  private draftBuckets = new Map<string, Bucket>();
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -58,13 +83,25 @@ export class ShareRoom extends DurableObject<Env> {
     this.flushTimer = setTimeout(() => { this.flushTimer = null; void this.flush(); }, 2000);
   }
   private async flush() {
-    if (!this.snapshotDirty || !this.snapshot) return;
-    this.snapshotDirty = false;
-    await this.ctx.storage.put('snapshot', this.snapshot);
+    if (!this.snapshotDirty || !this.snapshot || !this.meta) return;
+    try {
+      await this.ctx.storage.put('snapshot', this.snapshot);
+      this.snapshotDirty = false;
+    } catch {
+      this.scheduleFlush(); // keep it dirty and try again
+    }
   }
 
   private config(m: Meta): ShareConfig {
     return { mode: m.mode, tools: m.tools, expiresAt: m.expiresAt, title: m.title };
+  }
+  private expired(m: Meta): boolean { return m.expiresAt !== null && m.expiresAt <= Date.now(); }
+
+  /** Load the share, ending it first if its time has passed (the alarm is only a backstop). */
+  private async live(): Promise<Meta | null> {
+    const m = await this.loadMeta();
+    if (m && this.expired(m)) { await this.end('expired'); return null; }
+    return m;
   }
 
   // ---- sockets ----------------------------------------------------------------------------------
@@ -80,17 +117,24 @@ export class ShareRoom extends DurableObject<Env> {
     const text = JSON.stringify(frame);
     for (const ws of this.viewers()) if (ws !== except) { try { ws.send(text); } catch { /* closing */ } }
   }
-  private viewerList(): Viewer[] {
-    const out: Viewer[] = [];
+  private toVid(vid: string, frame: RoomToViewerFrame) {
     for (const ws of this.viewers()) {
       const a = this.att(ws);
-      if (a?.role === 'viewer') out.push({ vid: a.vid, name: a.name });
+      if (a?.role === 'viewer' && a.vid === vid) this.send(ws, frame);
+    }
+  }
+  private viewerList(except?: WebSocket): Viewer[] {
+    const out: Viewer[] = [];
+    for (const ws of this.viewers()) {
+      if (ws === except) continue;
+      const a = this.att(ws);
+      if (a?.role === 'viewer' && !out.some((v) => v.vid === a.vid)) out.push({ vid: a.vid, name: a.name });
     }
     return out;
   }
-  private announceViewers() {
-    const list = this.viewerList();
-    this.toViewers({ t: 'viewers', list });
+  private announceViewers(except?: WebSocket) {
+    const list = this.viewerList(except);
+    this.toViewers({ t: 'viewers', list }, except);
     const h = this.host();
     if (h) this.send(h, { t: 'viewers', list });
   }
@@ -102,6 +146,7 @@ export class ShareRoom extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) { try { ws.close(4001, reason); } catch { /* closed */ } }
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
+    this.snapshotDirty = false;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.meta = null;
@@ -112,98 +157,130 @@ export class ShareRoom extends DurableObject<Env> {
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    const op = url.pathname.split('/')[4] ?? ''; // /api/shares/:id/<op>
+    const parts = url.pathname.split('/').filter(Boolean);
+    const id = req.headers.get('x-lw-id') ?? ''; // set only by the Worker, after its id check
+    const op = parts[3] ?? ''; // api/shares/:id/<op>
+    if (!/^[a-z2-7]{12}$/.test(id)) return json({ error: 'not_found' }, 404);
     const owner = req.headers.get('x-lw-owner') === '1'; // set only by the Worker after the secret check
+    const ip = req.headers.get('x-lw-ip') ?? 'unknown'; // set only by the Worker
 
-    if (op === '' && req.method === 'POST' && owner) return this.create(req);
+    if (op === '' && req.method === 'POST' && owner) return this.create(req, id);
     if (op === '' && req.method === 'PATCH' && owner) return this.patch(req);
     if (op === '' && req.method === 'DELETE' && owner) {
       if (await this.loadMeta()) await this.end('revoked');
       return json({ ok: true });
     }
     if (op === 'host' && owner) return this.acceptHost(req);
-    if (op === 'info' && req.method === 'GET') return this.info();
-    if (op === 'join' && req.method === 'POST') return this.join(req);
+    if (op === 'info' && req.method === 'GET') return this.info(ip);
+    if (op === 'join' && req.method === 'POST') return this.join(req, ip);
     if (op === 'me' && req.method === 'GET') return this.me(req);
     if (op === 'ws') return this.acceptViewer(req);
     return json({ error: 'not_found' }, 404);
   }
 
-  private async create(req: Request): Promise<Response> {
+  private async create(req: Request, id: string): Promise<Response> {
     const body = (await req.json().catch(() => null)) as CreateShareBody | null;
     if (!body || !isShareConfig(body) || (body.kind !== 'pretty' && body.kind !== 'cli')
-      || !/^[0-9a-f]{64}$/.test(body.pinHash ?? '') || !/^[0-9a-f]{32}$/.test(body.pinSalt ?? '')) {
+      || !/^[0-9a-f]{64}$/.test(body.pinHash ?? '') || !/^[0-9a-f]{32}$/.test(body.pinSalt ?? '')
+      || (body.ownerName !== undefined && typeof body.ownerName !== 'string')) {
       return json({ error: 'bad_request' }, 400);
     }
     if (await this.loadMeta()) return json({ error: 'exists' }, 409);
+    // Nothing from an earlier share with this id may survive (late frames, old tokens).
+    await this.ctx.storage.deleteAll();
+    this.snapshot = null;
     const m: Meta = {
-      id: body.id, kind: body.kind, mode: body.mode, tools: body.tools, expiresAt: body.expiresAt,
+      id, kind: body.kind, mode: body.mode, tools: body.tools, expiresAt: body.expiresAt,
       title: body.title, pinHash: body.pinHash, pinSalt: body.pinSalt,
-      createdAt: Date.now(), wrongTotal: 0, wrongRecent: [], lockedUntil: 0,
+      ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, LIMITS.nameMaxChars) : undefined,
+      createdAt: Date.now(), wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, tokens: 0,
     };
     await this.saveMeta(m);
     if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
     return json({ ok: true }, 201);
   }
 
-  private async patch(req: Request): Promise<Response> {
-    const m = await this.loadMeta();
-    if (!m) return json({ error: 'not_found' }, 404);
-    const body = (await req.json().catch(() => null)) as Partial<ShareConfig> | null;
-    const next: ShareConfig = { ...this.config(m), ...(body ?? {}) };
-    if (!isShareConfig(next)) return json({ error: 'bad_request' }, 400);
-    Object.assign(m, next);
+  private async applyConfig(m: Meta, patch: Partial<ShareConfig>): Promise<ShareConfig | null> {
+    const next = pickConfig(patch, this.config(m));
+    if (!isShareConfig(next)) return null;
+    m.mode = next.mode; m.tools = next.tools; m.expiresAt = next.expiresAt; m.title = next.title;
     await this.saveMeta(m);
     if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
     else await this.ctx.storage.deleteAlarm();
     this.toViewers({ t: 'config', config: next });
-    return json({ ok: true });
+    return next;
   }
 
-  private async info(): Promise<Response> {
-    const m = await this.loadMeta();
+  private async patch(req: Request): Promise<Response> {
+    const m = await this.live();
+    if (!m) return json({ error: 'not_found' }, 404);
+    const body = (await req.json().catch(() => null)) as Partial<ShareConfig> | null;
+    return (await this.applyConfig(m, body ?? {})) ? json({ ok: true }) : json({ error: 'bad_request' }, 400);
+  }
+
+  private locked(m: Meta, ip: string, now = Date.now()): number {
+    return Math.max(m.globalLockedUntil, m.ipLockedUntil[ip] ?? 0) - now;
+  }
+
+  /** No title here: a person with only the link learns nothing about the thread. */
+  private async info(ip: string): Promise<Response> {
+    const m = await this.live();
     if (!m) return json({ exists: false });
-    return json({ exists: true, title: m.title, locked: m.lockedUntil > Date.now() });
+    return json({ exists: true, locked: this.locked(m, ip) > 0 });
   }
 
   private async viewerFromCookie(req: Request, m: Meta): Promise<{ vid: string; name: string } | null> {
     const tok = cookieValue(req, `lw_${m.id}`);
-    if (!tok) return null;
+    if (!tok || tok.length > 100) return null;
     return (await this.ctx.storage.get<{ vid: string; name: string }>(`tok:${await sha256Hex(tok)}`)) ?? null;
   }
 
   private async me(req: Request): Promise<Response> {
-    const m = await this.loadMeta();
+    const m = await this.live();
     if (!m) return json({ error: 'not_found' }, 404);
     const v = await this.viewerFromCookie(req, m);
     return v ? json({ ok: true, name: v.name }) : json({ ok: false }, 401);
   }
 
-  private async join(req: Request): Promise<Response> {
-    const m = await this.loadMeta();
+  private async join(req: Request, ip: string): Promise<Response> {
+    const body = (await req.json().catch(() => null)) as { pin?: unknown; name?: unknown } | null;
+    // Every PIN check runs alone: concurrent guesses can never slip past the lock or the counters.
+    return this.ctx.blockConcurrencyWhile(() => this.joinLocked(body, ip));
+  }
+
+  private async joinLocked(body: { pin?: unknown; name?: unknown } | null, ip: string): Promise<Response> {
+    const m = await this.live();
     if (!m) return json({ error: 'not_found' }, 404);
     const now = Date.now();
-    if (m.lockedUntil > now) return json({ error: 'locked', retryAfterMs: m.lockedUntil - now }, 429);
-    const body = (await req.json().catch(() => null)) as { pin?: unknown; name?: unknown } | null;
-    const name = cleanName(body?.name);
-    const pin = typeof body?.pin === 'string' ? body.pin.trim() : '';
-    if (!name || !/^\d{6}$/.test(pin)) return json({ error: 'bad_request' }, 400);
+    const wait = this.locked(m, ip, now);
+    if (wait > 0) return json({ error: 'locked', retryAfterMs: wait }, 429);
+    const pin = typeof body?.pin === 'string' ? normalizePin(body.pin) : '';
+    if (!isValidPin(pin)) return json({ error: 'bad_pin_format' }, 400);
+    const name = cleanName(body?.name, m.ownerName ? [m.ownerName] : []);
+    if (!name) return json({ error: 'bad_name' }, 400);
 
     if (!(await safeEqual(await hashPin(m.pinSalt, pin), m.pinHash))) {
       m.wrongTotal += 1;
-      m.wrongRecent = [...m.wrongRecent.filter((t) => now - t < LIMITS.pinWindowMs), now];
+      const mine = [...(m.ipWrong[ip] ?? []).filter((t) => now - t < LIMITS.pinWindowMs), now];
+      m.ipWrong[ip] = mine;
+      m.globalWrong = [...m.globalWrong.filter((t) => now - t < LIMITS.pinWindowMs), now];
+      // Forget stale IPs so the record stays small.
+      for (const [k, v] of Object.entries(m.ipWrong)) if (!v.some((t) => now - t < LIMITS.pinWindowMs)) delete m.ipWrong[k];
+      for (const [k, v] of Object.entries(m.ipLockedUntil)) if (v <= now) delete m.ipLockedUntil[k];
       if (m.wrongTotal >= LIMITS.pinWrongTotal) {
         await this.end('pin-abuse');
         return json({ error: 'ended' }, 410);
       }
-      if (m.wrongRecent.length >= LIMITS.pinWrongPerWindow) {
-        m.lockedUntil = now + LIMITS.pinLockMs;
-        m.wrongRecent = [];
-      }
+      if (mine.length >= LIMITS.pinWrongPerWindow) { m.ipLockedUntil[ip] = now + LIMITS.pinLockMs; delete m.ipWrong[ip]; }
+      if (m.globalWrong.length >= LIMITS.pinWrongGlobalPerWindow) { m.globalLockedUntil = now + LIMITS.pinLockMs; m.globalWrong = []; }
       await this.saveMeta(m);
       return json({ error: 'wrong_pin' }, 401);
     }
 
+    if (m.tokens >= LIMITS.maxTokens) return json({ error: 'full' }, 429);
+    m.tokens += 1;
+    delete m.ipWrong[ip];
+    await this.saveMeta(m);
     const token = randomToken();
     const vid = randomId(8);
     await this.ctx.storage.put(`tok:${await sha256Hex(token)}`, { vid, name });
@@ -219,7 +296,7 @@ export class ShareRoom extends DurableObject<Env> {
   }
 
   private async acceptHost(req: Request): Promise<Response> {
-    const m = await this.loadMeta();
+    const m = await this.live();
     if (!m) return json({ error: 'not_found' }, 404);
     const pair = this.upgrade(req);
     if (!pair) return json({ error: 'upgrade_required' }, 426);
@@ -233,16 +310,23 @@ export class ShareRoom extends DurableObject<Env> {
   }
 
   private async acceptViewer(req: Request): Promise<Response> {
-    const m = await this.loadMeta();
+    const m = await this.live();
     if (!m) return json({ error: 'not_found' }, 404);
     const v = await this.viewerFromCookie(req, m);
     if (!v) return json({ error: 'unauthorized' }, 401);
     const pair = this.upgrade(req);
     if (!pair) return json({ error: 'upgrade_required' }, 426);
+    // One socket per viewer: a new one replaces the old (no fan-out of one token into many sockets).
+    for (const ws of this.viewers()) {
+      const a = this.att(ws);
+      if (a?.role === 'viewer' && a.vid === v.vid) { try { ws.close(4002, 'replaced'); } catch { /* closed */ } }
+    }
+    const others = this.viewerList().filter((x) => x.vid !== v.vid);
+    if (others.length >= LIMITS.maxViewers) return json({ error: 'full' }, 429);
     const [client, server] = pair;
     const color = colorFor(v.vid);
     this.ctx.acceptWebSocket(server, ['viewer']);
-    server.serializeAttachment({ role: 'viewer', vid: v.vid, name: v.name, color, lastPromptAt: 0 } satisfies ViewerAttachment);
+    server.serializeAttachment({ role: 'viewer', vid: v.vid, name: v.name, color } satisfies ViewerAttachment);
     this.send(server, {
       t: 'hello', vid: v.vid, name: v.name, color, kind: m.kind, config: this.config(m), hostOnline: this.host() !== null,
     });
@@ -255,9 +339,12 @@ export class ShareRoom extends DurableObject<Env> {
   // ---- hibernation handlers ---------------------------------------------------------------------
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
-    if (typeof message !== 'string') return;
     const a = this.att(ws);
     if (!a) return;
+    if (typeof message !== 'string') {
+      if (a.role === 'viewer') { try { ws.close(1003, 'text only'); } catch { /* closed */ } }
+      return;
+    }
     if (a.role === 'host') await this.onHost(message);
     else await this.onViewer(ws, a, message);
   }
@@ -265,23 +352,28 @@ export class ShareRoom extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket) {
     const a = this.att(ws);
     if (a?.role === 'host') {
-      if (!this.host() || this.host() === ws) this.toViewers({ t: 'host', online: false });
+      const h = this.host();
+      if (!h || h === ws) this.toViewers({ t: 'host', online: false });
     } else if (a?.role === 'viewer') {
-      // Clear the pointer of a viewer who left, then refresh the list (getWebSockets may still list ws).
+      // A replaced socket of the same viewer leaves the person in the room.
+      const stillHere = this.viewers().some((o) => o !== ws && (this.att(o) as ViewerAttachment | null)?.vid === a.vid);
+      if (stillHere) return;
       const who = { id: a.vid, name: a.name, color: a.color };
       this.toViewers({ t: 'presence', who, cursor: null, sel: null }, ws);
       this.toViewers({ t: 'draft', who, text: '' }, ws);
       const h = this.host();
       if (h) { this.send(h, { t: 'presence', who, cursor: null, sel: null }); this.send(h, { t: 'draft', who, text: '' }); }
-      const list = this.viewerList().filter((v) => v.vid !== a.vid);
-      this.toViewers({ t: 'viewers', list }, ws);
-      if (h) this.send(h, { t: 'viewers', list });
+      this.presenceBuckets.delete(a.vid);
+      this.draftBuckets.delete(a.vid);
+      this.announceViewers(ws);
     }
   }
 
   async webSocketError(ws: WebSocket) { await this.webSocketClose(ws); }
 
   private async onHost(raw: string) {
+    const m = await this.live();
+    if (!m) return; // an ended share ignores late frames
     const f = parseHostFrame(raw);
     if (!f) return;
     switch (f.t) {
@@ -314,41 +406,44 @@ export class ShareRoom extends DurableObject<Env> {
         this.toViewers(f);
         return;
       }
-      case 'config': {
-        const m = await this.loadMeta();
-        if (m && isShareConfig(f.config)) {
-          Object.assign(m, f.config);
-          await this.saveMeta(m);
-          if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
-          else await this.ctx.storage.deleteAlarm();
-        }
-        this.toViewers(f);
+      case 'config':
+        if (f.config && typeof f.config === 'object') await this.applyConfig(m, f.config);
+        return;
+      case 'prompt-state': {
+        // Only the person who wrote the prompt learns its state (and the reason).
+        const vid = await this.ctx.storage.get<string>(`pid:${f.pid}`);
+        if (!vid) return;
+        this.toVid(vid, { t: 'prompt-state', pid: f.pid, state: f.state, reason: f.reason });
+        if (FINAL_STATES.includes(f.state)) await this.ctx.storage.delete(`pid:${f.pid}`);
         return;
       }
       case 'end':
         await this.end('revoked');
         return;
       default:
-        this.toViewers(f as RoomToViewerFrame); // prompt-state, presence, draft (the owner's)
+        this.toViewers(f as RoomToViewerFrame); // presence, draft (the owner's)
     }
   }
 
   private async onViewer(ws: WebSocket, a: ViewerAttachment, raw: string) {
+    if (raw.length > LIMITS.frameMaxBytes) { try { ws.close(1009, 'too big'); } catch { /* closed */ } return; }
     const f = parseViewerFrame(raw);
     if (!f) return;
     const who = { id: a.vid, name: a.name, color: a.color };
     if (f.t === 'presence') {
+      if (!bucket(this.presenceBuckets, a.vid, LIMITS.presencePerSecond).take()) return;
       const frame = { t: 'presence' as const, who, cursor: f.cursor, sel: f.sel };
       this.toViewers(frame, ws);
       const h = this.host();
       if (h) this.send(h, frame);
       return;
     }
-    const m = await this.loadMeta();
+    const m = await this.live();
     if (!m) return;
     if (f.t === 'draft') {
       // Drafts only from people who can send prompts; relayed live, never stored.
       if (m.mode !== 'interact') return;
+      if (!bucket(this.draftBuckets, a.vid, LIMITS.draftPerSecond).take()) return;
       const frame = { t: 'draft' as const, who, text: f.text };
       this.toViewers(frame, ws);
       const h = this.host();
@@ -361,14 +456,18 @@ export class ShareRoom extends DurableObject<Env> {
     if (new TextEncoder().encode(text).length > LIMITS.promptMaxBytes) {
       return this.send(ws, { t: 'error', code: 'too-long', message: 'The message is too long (8 KB at most).' });
     }
-    const now = Date.now();
-    if (now - a.lastPromptAt < LIMITS.promptMinIntervalMs) {
-      return this.send(ws, { t: 'error', code: 'rate-limited', message: 'Wait a few seconds before the next message.' });
-    }
     const h = this.host();
     if (!h) return this.send(ws, { t: 'error', code: 'host-offline', message: 'The owner is offline. Try again later.' });
-    ws.serializeAttachment({ ...a, lastPromptAt: now } satisfies ViewerAttachment);
+    // Rate limits live in storage, keyed by the person (not the socket), plus a budget for the whole room.
+    const now = Date.now();
+    const last = (await this.ctx.storage.get<number>(`rate:${a.vid}`)) ?? 0;
+    const room = ((await this.ctx.storage.get<number[]>('roomPrompts')) ?? []).filter((t) => now - t < 60_000);
+    if (now - last < LIMITS.promptMinIntervalMs || room.length >= LIMITS.roomPromptsPerMinute) {
+      return this.send(ws, { t: 'error', code: 'rate-limited', message: 'Wait a few seconds before the next message.' });
+    }
+    await this.ctx.storage.put({ [`rate:${a.vid}`]: now, roomPrompts: [...room, now] });
     const pid = randomId(10);
+    await this.ctx.storage.put(`pid:${pid}`, a.vid);
     this.send(ws, { t: 'prompt-ack', pid, text });
     this.send(h, { t: 'prompt', pid, vid: a.vid, name: a.name, text });
   }
@@ -382,6 +481,12 @@ export class ShareRoom extends DurableObject<Env> {
 }
 
 export { PROTOCOL_VERSION };
+
+function bucket(map: Map<string, Bucket>, key: string, perSecond: number): Bucket {
+  let b = map.get(key);
+  if (!b) { b = new Bucket(perSecond); map.set(key, b); }
+  return b;
+}
 
 // ---- pure helpers (exported for tests) -----------------------------------------------------------
 
@@ -402,19 +507,18 @@ function idOf(it: unknown): string | null {
   return typeof it === 'object' && it !== null && typeof (it as { id?: unknown }).id === 'string' ? (it as { id: string }).id : null;
 }
 
-/** Keep a Pretty snapshot under the storage cap by dropping the oldest items. */
+const byteLen = (s: string) => new TextEncoder().encode(s).length;
+
+/** Keep a Pretty snapshot under the storage cap (counted in UTF-8 bytes) by dropping the oldest items. */
 export function capSnapshot(s: SnapshotFrame): SnapshotFrame {
   if (s.kind === 'cli') return { ...s, data: tailB64(s.data, LIMITS.ptyScrollbackMaxBytes) };
-  let items = s.items;
-  let size = JSON.stringify(items).length;
-  if (size <= LIMITS.snapshotMaxBytes) return s;
+  const max = LIMITS.snapshotMaxBytes - 64 * 1024; // room for the frame's other fields
+  const sizes = s.items.map((it) => byteLen(JSON.stringify(it)) + 1);
+  let total = sizes.reduce((a, b) => a + b, 2);
+  if (total <= max) return s;
   let drop = 0;
-  while (size > LIMITS.snapshotMaxBytes && drop < items.length - 1) {
-    size -= JSON.stringify(items[drop]).length + 1;
-    drop += 1;
-  }
-  items = items.slice(drop);
-  return { ...s, items };
+  while (total > max && drop < s.items.length) { total -= sizes[drop]; drop += 1; }
+  return { ...s, items: s.items.slice(drop) };
 }
 
 function b64ToBytes(b64: string): Uint8Array {

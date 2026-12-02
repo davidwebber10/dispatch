@@ -32,8 +32,10 @@ export interface ShareConfig {
 export interface CreateShareBody extends ShareConfig {
   id: string;
   kind: ShareKind;
-  pinHash: string; // hex SHA-256(salt + pin)
+  pinHash: string; // hex SHA-256(salt + normalizePin(pin))
   pinSalt: string; // hex, 16 bytes
+  /** The owner's display name; viewers may not join under it. */
+  ownerName?: string;
 }
 
 // ---- frames -----------------------------------------------------------------------------------
@@ -96,6 +98,12 @@ export type RoomToViewerFrame =
 
 export const LIMITS = {
   promptMaxBytes: 8 * 1024,
+  /** A viewer frame above this closes the socket (1009). */
+  frameMaxBytes: 16 * 1024,
+  /** Prompts per minute for the whole room, across every viewer. */
+  roomPromptsPerMinute: 12,
+  maxViewers: 12,
+  maxTokens: 60,
   promptMinIntervalMs: 3000,
   nameMaxChars: 40,
   titleMaxChars: 200,
@@ -104,11 +112,33 @@ export const LIMITS = {
   draftPerSecond: 10,
   snapshotMaxBytes: 2 * 1024 * 1024,
   ptyScrollbackMaxBytes: 512 * 1024,
+  /** Wrong PINs from one IP within the window lock that IP. */
   pinWrongPerWindow: 5,
   pinWindowMs: 10 * 60 * 1000,
   pinLockMs: 10 * 60 * 1000,
-  pinWrongTotal: 25,
+  /** Wrong PINs from all IPs within the window lock the share for everyone (backstop). */
+  pinWrongGlobalPerWindow: 30,
+  /** Wrong PINs in total end the share. */
+  pinWrongTotal: 100,
+  maxRow: 10_000_000,
 } as const;
+
+// ---- PIN: 8 characters, letters and digits, no look-alikes; shown as XXXX-XXXX ----------------
+
+export const PIN_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const PIN_LENGTH = 8;
+/** Upper-case, drop spaces and dashes, map look-alikes (O→0 is not in the alphabet, so it stays invalid). */
+export function normalizePin(raw: string): string {
+  return raw.toUpperCase().replace(/[\s-]/g, '');
+}
+export function isValidPin(pin: string): boolean {
+  if (pin.length !== PIN_LENGTH) return false;
+  for (const c of pin) if (!PIN_ALPHABET.includes(c)) return false;
+  return true;
+}
+export function formatPin(pin: string): string {
+  return `${pin.slice(0, 4)}-${pin.slice(4)}`;
+}
 
 export const DURATION_CHOICES_MIN = [30, 60, 120, 480, 1440, 10080] as const;
 export const DEFAULT_DURATION_MIN = 120;
@@ -119,7 +149,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isFrac = (v: unknown): v is number => isNum(v) && v >= -0.5 && v <= 1.5;
 const isCell = (v: unknown): v is { col: number; row: number } =>
-  isObj(v) && Number.isInteger(v.col) && Number.isInteger(v.row) && (v.col as number) >= 0 && (v.col as number) < 10000;
+  isObj(v) && Number.isInteger(v.col) && Number.isInteger(v.row) && (v.col as number) >= 0 && (v.col as number) < 10000
+  && (v.row as number) >= -LIMITS.maxRow && (v.row as number) <= LIMITS.maxRow;
 const isItemId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
 
 export function isAnchor(v: unknown): v is Anchor {
@@ -148,12 +179,22 @@ export function parseViewerFrame(raw: string): ViewerFrame | null {
     return typeof v.text === 'string' && v.text.length <= LIMITS.promptMaxBytes ? { t: 'draft', text: v.text } : null;
   }
   if (v.t === 'presence') {
-    const cursor = v.cursor === null || v.cursor === undefined ? null : isAnchor(v.cursor) ? v.cursor : undefined;
-    const sel = v.sel === null || v.sel === undefined ? null : isRange(v.sel) ? v.sel : undefined;
+    const cursor = v.cursor === null || v.cursor === undefined ? null : isAnchor(v.cursor) ? cleanAnchor(v.cursor) : undefined;
+    const sel = v.sel === null || v.sel === undefined ? null : isRange(v.sel) ? cleanRange(v.sel) : undefined;
     if (cursor === undefined || sel === undefined) return null;
     return { t: 'presence', cursor, sel };
   }
   return null;
+}
+
+/** Copy only the known fields, so extra keys never travel on. */
+export function cleanAnchor(a: Anchor): Anchor {
+  return 'item' in a ? { item: a.item, fx: a.fx, fy: a.fy } : { col: a.col, row: a.row };
+}
+export function cleanRange(r: Range): Range {
+  return 'item' in r
+    ? { item: r.item, start: r.start, end: r.end }
+    : { start: { col: r.start.col, row: r.start.row }, end: { col: r.end.col, row: r.end.row } };
 }
 
 const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'end']);
@@ -166,11 +207,16 @@ export function parseHostFrame(raw: string): HostFrame | null {
   return v as unknown as HostFrame;
 }
 
-export function cleanName(name: unknown): string | null {
+/** Names: letters (any script), digits, space, . - _ after NFKC; 1-40 chars; reserved names refused. */
+export const RESERVED_NAMES = ['owner', 'dispatch', 'system', 'admin', 'assistant', 'claude'];
+export function cleanName(name: unknown, reserved: string[] = []): string | null {
   if (typeof name !== 'string') return null;
-  // eslint-disable-next-line no-control-regex
-  const n = name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, LIMITS.nameMaxChars);
-  return n.length > 0 ? n : null;
+  const n = name.normalize('NFKC').replace(/ +/g, ' ').replace(/^ +| +$/g, '');
+  if (n.length < 1 || n.length > LIMITS.nameMaxChars) return null;
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u.test(n)) return null;
+  const low = n.toLowerCase();
+  if ([...RESERVED_NAMES, ...reserved.map((r) => r.toLowerCase())].includes(low)) return null;
+  return n;
 }
 
 export function isShareConfig(v: unknown): v is ShareConfig {
@@ -181,10 +227,22 @@ export function isShareConfig(v: unknown): v is ShareConfig {
     && typeof v.title === 'string' && v.title.length <= LIMITS.titleMaxChars;
 }
 
+/** Copy only the four config fields (an owner PATCH can never touch the PIN hash or the id). */
+export function pickConfig(v: Partial<ShareConfig>, base: ShareConfig): ShareConfig {
+  return {
+    mode: v.mode ?? base.mode,
+    tools: v.tools ?? base.tools,
+    expiresAt: v.expiresAt === undefined ? base.expiresAt : v.expiresAt,
+    title: v.title ?? base.title,
+  };
+}
+
 export const SHARE_ID_RE = /^[a-z2-7]{12}$/;
 
 /** Stable pleasant colours for pointers, picked by a hash of the id. */
-export const PRESENCE_COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#6e56cf', '#d6409f'];
+/** The owner's pointer color; never given to a viewer. */
+export const OWNER_COLOR = '#0090ff';
+export const PRESENCE_COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#6e56cf', '#d6409f', '#8e4ec6'];
 export function colorFor(id: string): string {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;

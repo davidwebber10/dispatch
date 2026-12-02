@@ -14,6 +14,11 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": true
   },
+  // Per-IP limits in front of the rooms: 10 PIN tries a minute, 300 API calls a minute.
+  "ratelimits": [
+    { "name": "JOIN_LIMIT", "namespace_id": "4101", "simple": { "limit": 10, "period": 60 } },
+    { "name": "API_LIMIT", "namespace_id": "4102", "simple": { "limit": 300, "period": 60 } }
+  ],
   "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "ShareRoom" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ShareRoom"] }]
 }

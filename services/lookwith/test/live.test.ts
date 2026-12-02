@@ -16,6 +16,10 @@ let proc: ChildProcess | null = null;
 let log = '';
 
 const id = (s: string) => (s + 'aaaaaaaaaaaa').slice(0, 12);
+const PIN = 'K7Q2M4XP';
+let ipSeq = 0;
+/** Each test gets its own client IP (wrangler dev passes cf-connecting-ip through), so per-IP locks never collide. */
+const freshIp = () => `10.0.${Math.floor(++ipSeq / 250)}.${ipSeq % 250}`;
 function pinParts(pin: string) {
   const pinSalt = randomBytes(16).toString('hex');
   return { pinSalt, pinHash: createHash('sha256').update(pinSalt + pin).digest('hex') };
@@ -23,11 +27,11 @@ function pinParts(pin: string) {
 async function create(shareId: string, over: Record<string, unknown> = {}) {
   return fetch(`${BASE}/api/shares/${shareId}`, {
     method: 'POST', headers: AUTH,
-    body: JSON.stringify({ id: shareId, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', ...pinParts('123456'), ...over }),
+    body: JSON.stringify({ id: shareId, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', ...pinParts(PIN), ...over }),
   });
 }
-async function join(shareId: string, pin = '123456', name = 'Ana'): Promise<{ status: number; cookie: string | null }> {
-  const r = await fetch(`${BASE}/api/shares/${shareId}/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pin, name }) });
+async function join(shareId: string, pin = PIN, name = 'Ana', ip = freshIp()): Promise<{ status: number; cookie: string | null }> {
+  const r = await fetch(`${BASE}/api/shares/${shareId}/join`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip }, body: JSON.stringify({ pin, name }) });
   const sc = r.headers.get('set-cookie');
   return { status: r.status, cookie: sc ? sc.split(';')[0] : null };
 }
@@ -105,14 +109,17 @@ describe('lookwith relay (live)', () => {
     const s = id('join');
     expect((await create(s)).status).toBe(201);
     expect((await create(s)).status).toBe(409);
-    expect(await (await fetch(`${BASE}/api/shares/${s}/info`)).json()).toMatchObject({ exists: true, title: 'T' });
-    expect((await join(s, '000000')).status).toBe(401);
+    const info = await (await fetch(`${BASE}/api/shares/${s}/info`)).json();
+    expect(info).toEqual({ exists: true, locked: false }); // no title for a person with only the link
+    expect((await join(s, 'AAAA-AAAA')).status).toBe(401);
+    expect((await join(s, '123456')).status).toBe(400); // wrong format
+    expect((await join(s, 'k7q2-m4xp')).status).toBe(200); // case and dash do not matter
     const ok = await join(s);
     expect(ok.status).toBe(200);
     expect(ok.cookie).toMatch(new RegExp(`^lw_${s}=`));
     const me = await fetch(`${BASE}/api/shares/${s}/me`, { headers: { cookie: ok.cookie! } });
     expect(await me.json()).toMatchObject({ ok: true, name: 'Ana' });
-    const foreign = await fetch(`${BASE}/api/shares/${s}/join`, { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ pin: '123456', name: 'x' }) });
+    const foreign = await fetch(`${BASE}/api/shares/${s}/join`, { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ pin: PIN, name: 'x' }) });
     expect(foreign.status).toBe(403);
   });
 
@@ -139,7 +146,7 @@ describe('lookwith relay (live)', () => {
     expect((await v.next('items')).items).toHaveLength(2);
 
     // A second viewer who joins late gets the merged snapshot.
-    const late = await join(s, '123456', 'Bo');
+    const late = await join(s, PIN, 'Bo');
     const v2 = viewer(s, late.cookie!); await v2.open();
     await v2.next('hello');
     const snap = await v2.next('snapshot', 6000);
@@ -175,6 +182,8 @@ describe('lookwith relay (live)', () => {
     expect((await v.next('error')).code).toBe('rate-limited');
     h.send({ t: 'prompt-state', pid: ack.pid, state: 'sent' });
     expect(await v.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'sent' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(v2.frames.some((f) => f.t === 'prompt-state')).toBe(false); // only the writer learns the state
 
     // Host drops → viewers see offline; a prompt now says the host is offline.
     h.close();
@@ -207,12 +216,66 @@ describe('lookwith relay (live)', () => {
     h.close(); v.close();
   });
 
-  it('locks after 5 wrong PINs', async () => {
+  it('locks one IP after 5 wrong PINs, without locking out everyone else', async () => {
     const s = id('lock');
     await create(s);
-    for (let i = 0; i < 5; i++) expect((await join(s, '999999')).status).toBe(401);
-    expect((await join(s)).status).toBe(429);
-    expect(await (await fetch(`${BASE}/api/shares/${s}/info`)).json()).toMatchObject({ locked: true });
+    const bad = freshIp();
+    for (let i = 0; i < 5; i++) expect((await join(s, 'AAAAAAAA', 'Ana', bad)).status).toBe(401);
+    expect((await join(s, PIN, 'Ana', bad)).status).toBe(429);
+    expect((await join(s, PIN, 'Bo')).status).toBe(200); // another IP still gets in
+  });
+
+  it('counts concurrent guesses exactly (no race past the lock)', async () => {
+    const s = id('race');
+    await create(s);
+    const ip = freshIp();
+    const results = await Promise.all(Array.from({ length: 30 }, () => join(s, 'BBBBBBBB', 'Ana', ip)));
+    expect(results.filter((r) => r.status === 401).length).toBe(5);
+    expect(results.filter((r) => r.status === 429).length).toBe(25);
+    expect((await join(s, PIN, 'Ana', ip)).status).toBe(429); // even the right PIN, for this IP
+  });
+
+  it('refuses unsafe and reserved names', async () => {
+    const s = id('names');
+    await create(s, { ownerName: 'David' });
+    for (const bad of ['Owner', 'david', 'a] [Owner David', 'x\u202ey', '<b>', '']) expect((await join(s, PIN, bad)).status).toBe(400);
+    expect((await join(s, PIN, 'Ana-María O.')).status).toBe(200);
+  });
+
+  it('PATCH cannot replace the PIN; an expired share refuses joins', async () => {
+    const s = id('patch');
+    await create(s);
+    const other = pinParts('ZZZZZZZZ');
+    await fetch(`${BASE}/api/shares/${s}`, { method: 'PATCH', headers: AUTH, body: JSON.stringify({ mode: 'interact', pinHash: other.pinHash, pinSalt: other.pinSalt }) });
+    expect((await join(s, 'ZZZZZZZZ')).status).toBe(401);
+    expect((await join(s)).status).toBe(200);
+    const e = id('zero');
+    await create(e, { expiresAt: 0 });
+    expect((await join(e)).status).toBe(404);
+  });
+
+  it('limits prompts per person across sockets, strips presence extras, closes on oversize frames', async () => {
+    const s = id('flood');
+    await create(s, { mode: 'interact' });
+    const { cookie } = await join(s);
+    const h = host(s); await h.open();
+    const a = viewer(s, cookie!); await a.open(); await a.next('hello');
+    const b = viewer(s, cookie!); await b.open(); await b.next('hello'); // replaces a
+    // The server closes the replaced socket (CLOSING or CLOSED: local workerd finishes the handshake late).
+    for (let i = 0; i < 40 && a.ws.readyState < 2; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(a.ws.readyState).toBeGreaterThanOrEqual(2);
+    b.send({ t: 'prompt', text: 'one' });
+    await b.next('prompt-ack');
+    const c = viewer(s, cookie!); await c.open(); await c.next('hello'); // a reconnect does not reset the limit
+    c.send({ t: 'prompt', text: 'two' });
+    expect((await c.next('error')).code).toBe('rate-limited');
+    c.send({ t: 'presence', cursor: { item: '1', fx: 0.5, fy: 0.5, html: '<img>' }, sel: null, pad: 'x' });
+    const p = await h.next('presence', 5000, (f) => f.cursor);
+    expect(p.cursor).toEqual({ item: '1', fx: 0.5, fy: 0.5 });
+    c.ws.send('x'.repeat(20_000));
+    for (let i = 0; i < 40 && c.ws.readyState < 2; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(c.ws.readyState).toBeGreaterThanOrEqual(2);
+    h.close();
   });
 
   it('ends the share at its end time', async () => {
