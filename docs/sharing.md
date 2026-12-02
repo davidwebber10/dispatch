@@ -258,6 +258,31 @@ The masking works on one string at a time. A secret that a card, a file or a ter
 across two strings is not masked. A file is read whole (at most 256 KB), so a secret inside one file
 is masked when Dispatch knows it.
 
+### Live text
+
+A Pretty thread's text streams to viewers word by word, as it does on your own page. The journal
+writes a block only when the block ends, so the daemon also sends a `live` frame:
+`{ t: 'live', seq, blocks: [{ key, kind: 'text' | 'thinking' | 'tool', at, text, full?, name?, id? }] }`.
+It holds the text of the main agent's blocks that still stream (a helper agent's text stays in its
+card). Each block's `text` replaces the block's text from offset `at`. Usually that is only the
+words that were added. View only and Interact viewers both get it.
+
+- **Rate and size.** At most 10 frames a second for each link. A frame has at most 4 blocks and
+  8,000 characters for each block (a longer block sends its end). The relay drops a frame that is
+  larger than 128 KB, a malformed frame, and a frame above 20 a second.
+- **Masking.** Dispatch masks and scrubs the whole text of a block before it cuts the part to send.
+  It holds back the word that is not finished. Thus no part of a secret, a thread key or a path
+  goes out before the whole of it, and the whole of it is masked. A secret with spaces and an open
+  viewer tag are held back too.
+- **Not stored.** The relay forwards the frame to the viewers and keeps none of it. A new viewer
+  gets the whole text in the next frame (the daemon also sends the whole text every 2 seconds).
+- **The item replaces it.** `seq` is the last journal item that the daemon sent before the frame.
+  The page shows the live blocks only while it has no newer item. Thus the item that ends a block
+  replaces the block's live row, and the page never shows both.
+
+**Deploy order.** Deploy the relay before the daemon. An older relay drops the `live` frame, so
+viewers get the text only when each block ends.
+
 Live drafts and pointers travel through the relay only. Dispatch never stores, logs or journals
 them, and they never reach the thread.
 
