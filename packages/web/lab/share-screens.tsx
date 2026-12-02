@@ -137,6 +137,20 @@ class NoSocket { onopen = null; onclose = null; onmessage = null; onerror = null
 function draft(id: string, name: string, color: string, text: string) {
   for (const ws of shareSockets) ws.onmessage?.({ data: JSON.stringify({ t: 'draft', who: { id, name, color }, text }) });
 }
+function toBar(f: Record<string, unknown>) {
+  for (const ws of shareSockets) ws.onmessage?.({ data: JSON.stringify({ mode: 'interact', shareId: 'k3m9q2wz7hxa', ...f }) });
+}
+/**
+ * Share typing (owner decision 2026-12-01): activity=1 sends each viewer's activity (Jeff viewing now, Jason last
+ * active 4 min ago, Mara viewing now); left=1 then takes Mara out of the room (she stays dimmed, "Left").
+ */
+function sendActivity() {
+  if (!q.get('activity')) return;
+  toBar({ t: 'activity', who: { id: 'v1', name: 'Jeff Hill', color: 'var(--color-status-red)' }, visible: true, ago: 0 });
+  toBar({ t: 'activity', who: { id: 'v2', name: 'Jason Detamore', color: 'var(--color-status-green)' }, visible: false, ago: 4 * 60_000 });
+  toBar({ t: 'activity', who: { id: 'v3', name: 'Mara Chen', color: 'var(--term-cyan)' }, visible: true, ago: 0 });
+  if (q.get('left')) toBar({ t: 'viewers', list: viewers });
+}
 
 // ---- state -------------------------------------------------------------------------------------
 useProjects.setState({ sessions: [{ id: 's1', name: 'polywood-checkout' }] } as never);
@@ -191,14 +205,18 @@ function Timeline({ withViewer = true, children }: { withViewer?: boolean; child
 
 function PrettyThread() {
   const [, force] = useState(0);
+  useEffect(() => { const t = setTimeout(sendActivity, 250); return () => clearTimeout(t); }, []);
   useEffect(() => {
     if (!q.get('drafts')) return;
-    const t = setTimeout(() => {
+    // Sent again every 2 s: a draft with no update goes stale after 5 s.
+    const run = () => {
       draft('v1', 'Jeff Hill', '#e5484d'.replace('#e5484d', 'var(--color-status-red)'), 'could you run the tax tests for the Ontario orders as well');
-      if (q.get('drafts') === '2') draft('v2', 'Jason Detamore', 'var(--color-status-green)', 'and QST');
+      if (q.get('drafts') === '2') draft('v2', 'Jason Detamore', 'var(--color-status-green)', 'and QST for the Montreal store, then run only the share tests and check the phone width');
       force((n) => n + 1);
-    }, 300);
-    return () => clearTimeout(t);
+    };
+    const t = setTimeout(run, 300);
+    const iv = setInterval(run, 2000);
+    return () => { clearTimeout(t); clearInterval(iv); };
   }, []);
   return (
     <div style={page}>

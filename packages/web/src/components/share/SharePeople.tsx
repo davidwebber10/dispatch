@@ -231,12 +231,13 @@ export function SharePeople({ people, owner, sheet = false, clearSignal, now: no
     <div ref={rootRef} data-testid="share-bar-people" style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto', flexShrink: 0 }}>
       {shown.map((p) => {
         const sel = open === p.id;
+        // While any panel is open the dots hide (the panel would cover them; it says "is typing" itself).
         return (
           <button key={p.id} ref={setBtn(p.id)} type="button" data-testid="share-bar-person" data-person={p.id} data-mode={p.mode ?? undefined}
             data-left={p.leftAt !== null ? '1' : undefined} aria-label={personLabel(p, t)} aria-expanded={sel} title={p.name}
             onClick={() => toggle(p.id)} style={circleBtn}>
             <Avatar label={viewerInitials(p.name)} color={p.color} selected={sel} dim={p.leftAt !== null} />
-            {p.draft && !sel && (
+            {p.draft && !open && (
               <span data-testid="share-typing-dots" aria-hidden style={{
                 position: 'absolute', bottom: 'calc(100% + 5px)', left: '50%', transform: 'translateX(-50%)', display: 'flex', gap: 3, padding: '4px 7px',
                 background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-lg)', boxShadow: '0 4px 14px var(--color-shadow)', pointerEvents: 'none',
