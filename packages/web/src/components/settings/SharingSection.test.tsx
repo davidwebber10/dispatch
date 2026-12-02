@@ -66,9 +66,22 @@ describe('Settings > Sharing', () => {
     await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { minutes: 480 } }));
     const checks = screen.getByRole('group', { name: 'Tools a viewer may use' });
     for (const box of within(checks).getAllByRole('checkbox')) expect((box as HTMLInputElement).checked).toBe(false);
-    expect((within(checks).getByRole('checkbox', { name: /Edit project files/ }) as HTMLInputElement).disabled).toBe(true);
     fireEvent.click(within(checks).getByRole('checkbox', { name: /Web search/ }));
     await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { tools: ['WebSearch'] } }));
+  });
+
+  it('a full-control default tool sets the default to Ask me every time and locks the other choices', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture());
+    const put = vi.spyOn(shareApi, 'putShareServerSettings').mockImplementation(async (p) => shareSettingsFixture({ defaults: { ...shareSettingsFixture().defaults, ...p.defaults } }));
+    render(<SharingSection />);
+    await screen.findByTestId('share-secret-saved');
+    const checks = screen.getByRole('group', { name: 'Tools a viewer may use' });
+    const edit = within(checks).getByRole('checkbox', { name: /Edit project files/ }) as HTMLInputElement;
+    expect(edit.disabled).toBe(false);
+    fireEvent.click(edit);
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { tools: ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'], approval: 'ask' } }));
+    await waitFor(() => expect((screen.getByRole('radio', { name: /AI filter/ }) as HTMLInputElement).disabled).toBe(true));
+    expect(screen.getByTestId('share-approval-locked')).toBeTruthy();
   });
 
   it('Forever is off for an Interact default', async () => {

@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  LIMITS, PROTOCOL_VERSION, cleanName, colorFor, isShareConfig, isValidPin, normalizePin, parseHostFrame,
+  LIMITS, PROTOCOL_VERSION, cleanName, colorFor, nameKey, isShareConfig, isValidPin, normalizePin, parseHostFrame,
   parseViewerFrame, pickConfig,
   type CreateShareBody, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
   type ShareConfig, type SnapshotFrame, type Viewer,
@@ -8,7 +8,7 @@ import {
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
 
-interface Meta extends CreateShareBody {
+export interface Meta extends CreateShareBody {
   createdAt: number;
   wrongTotal: number;
   /** Wrong PIN times per client IP (within the window). */
@@ -17,8 +17,13 @@ interface Meta extends CreateShareBody {
   /** Wrong PIN times from every IP (within the window) — the global backstop. */
   globalWrong: number[];
   globalLockedUntil: number;
+  /** IPs that were locked at least once: their wrong PINs no longer count toward the share-wide lock. Missing in older records. */
+  lockedIps?: string[];
   tokens: number;
 }
+
+/** At most this many IPs are kept in `lockedIps` (the oldest go first). */
+const LOCKED_IPS_MAX = 500;
 
 interface ViewerAttachment { role: 'viewer'; vid: string; name: string; color: string }
 interface HostAttachment { role: 'host' }
@@ -193,7 +198,7 @@ export class ShareRoom extends DurableObject<Env> {
       id, kind: body.kind, mode: body.mode, tools: body.tools, expiresAt: body.expiresAt,
       title: body.title, pinHash: body.pinHash, pinSalt: body.pinSalt,
       ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, LIMITS.nameMaxChars) : undefined,
-      createdAt: Date.now(), wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, tokens: 0,
+      createdAt: Date.now(), wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, lockedIps: [], tokens: 0,
     };
     await this.saveMeta(m);
     if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
@@ -260,22 +265,17 @@ export class ShareRoom extends DurableObject<Env> {
     if (!name) return json({ error: 'bad_name' }, 400);
 
     if (!(await safeEqual(await hashPin(m.pinSalt, pin), m.pinHash))) {
-      m.wrongTotal += 1;
-      const mine = [...(m.ipWrong[ip] ?? []).filter((t) => now - t < LIMITS.pinWindowMs), now];
-      m.ipWrong[ip] = mine;
-      m.globalWrong = [...m.globalWrong.filter((t) => now - t < LIMITS.pinWindowMs), now];
-      // Forget stale IPs so the record stays small.
-      for (const [k, v] of Object.entries(m.ipWrong)) if (!v.some((t) => now - t < LIMITS.pinWindowMs)) delete m.ipWrong[k];
-      for (const [k, v] of Object.entries(m.ipLockedUntil)) if (v <= now) delete m.ipLockedUntil[k];
-      if (m.wrongTotal >= LIMITS.pinWrongTotal) {
+      if (recordWrongPin(m, ip, now) === 'ended') {
         await this.end('pin-abuse');
         return json({ error: 'ended' }, 410);
       }
-      if (mine.length >= LIMITS.pinWrongPerWindow) { m.ipLockedUntil[ip] = now + LIMITS.pinLockMs; delete m.ipWrong[ip]; }
-      if (m.globalWrong.length >= LIMITS.pinWrongGlobalPerWindow) { m.globalLockedUntil = now + LIMITS.pinLockMs; m.globalWrong = []; }
       await this.saveMeta(m);
       return json({ error: 'wrong_pin' }, 401);
     }
+
+    // Two people in the room with one name would read as one person (after the PIN, so a guesser learns no names).
+    const key = nameKey(name);
+    if (this.viewerList().some((v) => nameKey(v.name) === key)) return json({ error: 'name_taken' }, 409);
 
     if (m.tokens >= LIMITS.maxTokens) return json({ error: 'full' }, 429);
     m.tokens += 1;
@@ -489,6 +489,35 @@ function bucket(map: Map<string, Bucket>, key: string, perSecond: number): Bucke
 }
 
 // ---- pure helpers (exported for tests) -----------------------------------------------------------
+
+/**
+ * Count one wrong PIN from `ip` (changes `m`). Five in the window lock that IP. Thirty in the window,
+ * from IPs that were never locked, lock the share for everyone; an IP that was locked once no longer
+ * counts there, so one IP cannot burn the share-wide lock alone. The total (100) ends the share.
+ */
+export function recordWrongPin(
+  m: Pick<Meta, 'wrongTotal' | 'ipWrong' | 'ipLockedUntil' | 'globalWrong' | 'globalLockedUntil' | 'lockedIps'>,
+  ip: string, now: number,
+): 'wrong' | 'ended' {
+  m.wrongTotal += 1;
+  if (m.wrongTotal >= LIMITS.pinWrongTotal) return 'ended';
+  const lockedIps = m.lockedIps ?? [];
+  const mine = [...(m.ipWrong[ip] ?? []).filter((t) => now - t < LIMITS.pinWindowMs), now];
+  m.ipWrong[ip] = mine;
+  m.globalWrong = m.globalWrong.filter((t) => now - t < LIMITS.pinWindowMs);
+  if (!lockedIps.includes(ip)) m.globalWrong.push(now);
+  // Forget stale IPs so the record stays small.
+  for (const [k, v] of Object.entries(m.ipWrong)) if (!v.some((t) => now - t < LIMITS.pinWindowMs)) delete m.ipWrong[k];
+  for (const [k, v] of Object.entries(m.ipLockedUntil)) if (v <= now) delete m.ipLockedUntil[k];
+  if (mine.length >= LIMITS.pinWrongPerWindow) {
+    m.ipLockedUntil[ip] = now + LIMITS.pinLockMs;
+    delete m.ipWrong[ip];
+    if (!lockedIps.includes(ip)) lockedIps.push(ip);
+  }
+  m.lockedIps = lockedIps.slice(-LOCKED_IPS_MAX);
+  if (m.globalWrong.length >= LIMITS.pinWrongGlobalPerWindow) { m.globalLockedUntil = now + LIMITS.pinLockMs; m.globalWrong = []; }
+  return 'wrong';
+}
 
 /** Upsert items by their `id` field, keeping first-seen order; items without an id are appended. */
 export function mergeItems(base: unknown[], incoming: unknown[]): unknown[] {

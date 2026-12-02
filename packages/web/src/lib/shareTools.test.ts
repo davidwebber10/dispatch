@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SHARE_TOOLS, SHARE_DURATIONS, SHARE_TOOL_GROUPS, groupsForTools, mcpServerTool, mcpServersIn, offerableMcpServer,
-  formatSharePin, shareLinkAndPin, SHARE_PIN_ALPHABET, timeLeft, toolsForGroups, toolsSummary, withGroup, withoutDanger,
+  formatSharePin, shareLinkAndPin, SHARE_PIN_ALPHABET, timeLeft, toolsForGroups, toolsSummary, withGroup, withoutDanger, needsAsk,
 } from './shareTools';
 
 describe('share tool groups (security review)', () => {
@@ -21,8 +21,13 @@ describe('share tool groups (security review)', () => {
     expect(DEFAULT_SHARE_TOOLS).toEqual([]);
   });
 
-  it('mark only Edit and Run as full control', () => {
-    expect(SHARE_TOOL_GROUPS.filter((g) => g.danger).map((g) => g.key)).toEqual(['edit', 'run']);
+  it('mark Fetch web pages, Edit and Run as full control', () => {
+    expect(SHARE_TOOL_GROUPS.filter((g) => g.danger).map((g) => g.key)).toEqual(['webfetch', 'edit', 'run']);
+  });
+
+  it('a full-control tool or any MCP server needs Ask me every time', () => {
+    for (const t of [['Bash'], ['Write'], ['Edit'], ['WebFetch'], ['Read', 'mcp__jira__*']]) expect(needsAsk(t)).toBe(true);
+    for (const t of [[], ['Read', 'Grep', 'Glob', 'LS'], ['WebSearch']]) expect(needsAsk(t)).toBe(false);
   });
 
   it('read the groups back from a tools list, a group only when all its names are there', () => {
@@ -38,7 +43,8 @@ describe('share tool groups (security review)', () => {
   });
 
   it('take away the full-control groups', () => {
-    expect(withoutDanger(toolsForGroups(['read', 'edit', 'run']))).toEqual(['Read', 'Grep', 'Glob', 'LS']);
+    expect(withoutDanger(toolsForGroups(['read', 'webfetch', 'edit', 'run']))).toEqual(['Read', 'Grep', 'Glob', 'LS']);
+    expect(withoutDanger(['WebSearch', 'mcp__jira__*'])).toEqual(['WebSearch']);
   });
 
   it('give one entry per MCP server and never a wildcard for every server', () => {

@@ -13,12 +13,14 @@ const OPTIONS: { value: ShareApproval; label: string; hint: string; recommended?
 ];
 
 /**
- * "Viewer messages" (owner, 2026-12-01): what happens to a viewer's message in Interact mode. Always
+ * "Viewer messages" (owner, 2026-12-01). With `lockedReason`, only "Ask me every time" can be picked.: what happens to a viewer's message in Interact mode. Always
  * allow is dangerous: it shows a red warning, and with `confirm` the caller also asks for an
  * "I understand" tick before it may use it (the Share dialog does; the Settings default does not).
  */
-export function ApprovalPolicy({ value, onChange, confirm, confirmed = false, onConfirmed }: {
+export function ApprovalPolicy({ value, onChange, confirm, confirmed = false, onConfirmed, lockedReason }: {
   value: ShareApproval;
+  /** Only "Ask me every time" may be picked (a full-control tool is on); the reason shows under the choices. */
+  lockedReason?: string | null;
   onChange: (v: ShareApproval) => void;
   /** Show the "I understand" tick under the warning. */
   confirm?: boolean;
@@ -31,13 +33,14 @@ export function ApprovalPolicy({ value, onChange, confirm, confirmed = false, on
         {OPTIONS.map((o) => {
           const on = value === o.value;
           const danger = o.value === 'allow';
+          const off = !!lockedReason && o.value !== 'ask';
           return (
             <label key={o.value} style={{
-              display: 'flex', alignItems: 'flex-start', gap: 9, padding: '8px 10px', cursor: 'pointer', borderRadius: 'var(--radius-md)',
+              display: 'flex', alignItems: 'flex-start', gap: 9, padding: '8px 10px', cursor: off ? 'not-allowed' : 'pointer', opacity: off ? 0.55 : 1, borderRadius: 'var(--radius-md)',
               border: `1px solid ${on ? (danger ? 'var(--color-status-red)' : 'var(--color-accent)') : 'var(--color-border)'}`,
               background: on ? `color-mix(in srgb, ${danger ? 'var(--color-status-red)' : 'var(--color-accent)'} 8%, transparent)` : 'transparent',
             }}>
-              <input type="radio" name="share-approval" value={o.value} checked={on} onChange={() => onChange(o.value)} style={{ margin: '2px 0 0', accentColor: danger ? 'var(--color-status-red)' : 'var(--color-accent)' }} />
+              <input type="radio" name="share-approval" value={o.value} checked={on} disabled={off} onChange={() => onChange(o.value)} style={{ margin: '2px 0 0', accentColor: danger ? 'var(--color-status-red)' : 'var(--color-accent)' }} />
               <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: fontVar(13), fontWeight: 500, color: danger ? 'var(--color-status-red)' : 'var(--color-text-primary)' }}>
                   {o.label}
@@ -49,6 +52,9 @@ export function ApprovalPolicy({ value, onChange, confirm, confirmed = false, on
           );
         })}
       </div>
+      {lockedReason && (
+        <span data-testid="share-approval-locked" style={{ fontSize: fontVar(12), lineHeight: 1.4, color: 'var(--color-text-secondary)' }}>{lockedReason}</span>
+      )}
       {value === 'allow' && (
         <div role="alert" data-testid="share-allow-warning" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '9px 11px', borderRadius: 'var(--radius-md)', border: '1px solid color-mix(in srgb, var(--color-status-red) 55%, transparent)', background: 'color-mix(in srgb, var(--color-status-red) 10%, transparent)' }}>
           <span style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: fontVar(12.5), lineHeight: 1.45, color: 'var(--color-status-red)', fontWeight: 500 }}>

@@ -9,8 +9,8 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { copyText } from '../../lib/clipboard';
 import { fontVar } from '../../lib/fontSize';
 import {
-  DEFAULT_SHARE_MINUTES, DEFAULT_SHARE_TOOLS, FOREVER_WARNING, HISTORY_HINT, INTERACT_NEEDS_CLAUDE, INTERACT_NEEDS_END, SHARE_DURATIONS,
-  PIN_HINT, durationFromValue, durationValue, formatSharePin, shareLinkAndPin, timeLeft, toolsSummary, withoutDanger,
+  APPROVAL_LOCKED, DEFAULT_SHARE_MINUTES, DEFAULT_SHARE_TOOLS, FOREVER_WARNING, HISTORY_HINT, HISTORY_OFF_HINT, INTERACT_NEEDS_CLAUDE, INTERACT_NEEDS_END,
+  INTERACT_WARNING, PIN_HINT, SHARE_DURATIONS, durationFromValue, durationValue, formatSharePin, needsAsk, shareLinkAndPin, timeLeft, toolsSummary, withoutDanger,
 } from '../../lib/shareTools';
 import { Toggle } from '../settings/ui';
 import { Modal } from '../common/Modal';
@@ -52,6 +52,18 @@ function Field({ title, children }: { title: string; children: React.ReactNode }
   return <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}><span style={label}>{title}</span>{children}</div>;
 }
 
+const noteBox: React.CSSProperties = { display: 'flex', alignItems: 'flex-start', gap: 8, padding: '8px 10px', borderRadius: 'var(--radius-md)', border: '1px solid color-mix(in srgb, var(--color-status-yellow) 45%, transparent)', background: 'color-mix(in srgb, var(--color-status-yellow) 10%, transparent)', fontSize: fontVar(12.5), lineHeight: 1.45, color: 'var(--color-text-primary)' };
+
+/** The Interact section's plain warning (second review, H3). */
+function InteractWarning() {
+  return (
+    <div role="note" style={noteBox}>
+      <Warning size={15} weight="bold" color="var(--color-status-yellow)" style={{ flexShrink: 0, marginTop: 1 }} />
+      <span data-testid="share-interact-warning">{INTERACT_WARNING}</span>
+    </div>
+  );
+}
+
 function ForeverWarning() {
   return (
     <div role="note" data-testid="share-forever-warning" style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '8px 10px', borderRadius: 'var(--radius-md)', border: '1px solid color-mix(in srgb, var(--color-status-yellow) 45%, transparent)', background: 'color-mix(in srgb, var(--color-status-yellow) 10%, transparent)', fontSize: fontVar(12.5), lineHeight: 1.45, color: 'var(--color-text-primary)' }}>
@@ -62,14 +74,16 @@ function ForeverWarning() {
 }
 
 /**
- * The policy, the tools and their rule: "Edit" and "Run" need "Ask me every time", so a move to
- * another policy takes them away.
+ * The policy, the tools and their rule (second review, M6): a full-control tool (Fetch web pages,
+ * Edit, Run, an MCP server) needs "Ask me every time". A tick on one sets that policy, and the other
+ * choices stay off while one is ticked. An older share with another policy loses those tools here.
  */
 function useApprovalAndTools(initialApproval: ShareApproval, initialTools: string[]) {
   const [approval, setApprovalRaw] = useState<ShareApproval>(initialApproval);
-  const [tools, setTools] = useState<string[]>(initialApproval === 'ask' ? initialTools : withoutDanger(initialTools));
+  const [tools, setToolsRaw] = useState<string[]>(initialApproval === 'ask' ? initialTools : withoutDanger(initialTools));
   const [allowConfirmed, setAllowConfirmed] = useState(false);
-  const setApproval = (a: ShareApproval) => { setApprovalRaw(a); setAllowConfirmed(false); if (a !== 'ask') setTools((t) => withoutDanger(t)); };
+  const setApproval = (a: ShareApproval) => { setApprovalRaw(a); setAllowConfirmed(false); if (a !== 'ask') setToolsRaw((t) => withoutDanger(t)); };
+  const setTools = (t: string[]) => { setToolsRaw(t); if (needsAsk(t)) { setApprovalRaw('ask'); setAllowConfirmed(false); } };
   return { approval, setApproval, tools, setTools, allowConfirmed, setAllowConfirmed };
 }
 
@@ -80,7 +94,8 @@ function InteractFields({ tab, approval, setApproval, tools, setTools, allowConf
   return (
     <>
       <Field title="Viewer messages">
-        <ApprovalPolicy value={approval} onChange={setApproval} confirm={confirm} confirmed={allowConfirmed} onConfirmed={setAllowConfirmed} />
+        <ApprovalPolicy value={approval} onChange={setApproval} confirm={confirm} confirmed={allowConfirmed} onConfirmed={setAllowConfirmed}
+          lockedReason={needsAsk(tools) ? APPROVAL_LOCKED : null} />
       </Field>
       <Field title="Tools">
         <ShareToolChecks value={tools} onChange={setTools} approval={approval} mcpServers={mcpServersOf(tab)} />
@@ -274,7 +289,7 @@ function NewLink({ tab, mode, settings, startOpen }: { tab: Terminal; mode: Shar
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <span style={{ fontSize: fontVar(13) }}>Include earlier messages</span>
-            <span style={hintLine}>{history ? HISTORY_HINT : `Off: viewers see only what happens after sharing starts. ${HISTORY_HINT}`}</span>
+            <span style={hintLine}>{history ? HISTORY_HINT : HISTORY_OFF_HINT}</span>
           </span>
           <Toggle on={history} label="Include earlier messages" onClick={() => setHistory((h) => !h)} />
         </div>
@@ -307,6 +322,7 @@ function LinkSection({ tab, mode, shares, settings, startOpen }: { tab: Terminal
         </div>
         <span style={hintLine}>{MODE_HINT[mode]}</span>
       </div>
+      {mode === 'interact' && <InteractWarning />}
       {share ? (
         <ActiveLink key={share.id} tab={tab} share={share} otherLive={!!shares[otherMode(mode)]} />
       ) : settings?.configured ? (
