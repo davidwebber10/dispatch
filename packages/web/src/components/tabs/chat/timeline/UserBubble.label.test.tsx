@@ -33,7 +33,7 @@ test("Chat's own message row (EndlessMessageRow) has no YOU label", () => {
 });
 
 test("a shared viewer's message is a human bubble: their name and initials dot in their color, the accent tint, also in a run", () => {
-  useShares.setState({ live: { t1: shareFixture({ viewers: [{ vid: 'v1', name: 'Ann Lee', color: 'var(--term-cyan)' } as never] }) }, started: true });
+  useShares.setState({ live: { t1: { interact: null, view: shareFixture({ viewers: [{ vid: 'v1', name: 'Ann Lee', color: 'var(--term-cyan)' } as never] }) } }, started: true });
   render(<><UserBubble text="mine" /><UserBubble text="can you check the tests?" source="viewer" viewerName="Ann Lee" grouped /></>);
   // The owner's own message keeps the normal user bubble.
   expect(screen.getByTestId('user-bubble').textContent).toBe('mine');

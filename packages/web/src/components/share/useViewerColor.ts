@@ -1,4 +1,4 @@
-import { useShares } from '../../stores/shares';
+import { liveLinks, useShares } from '../../stores/shares';
 import { viewerColor } from '../../lib/shareViewers';
 
 /**
@@ -8,7 +8,7 @@ import { viewerColor } from '../../lib/shareViewers';
 export function useViewerColorByName(name: string | undefined): string {
   return useShares((s) => {
     if (!name) return 'var(--color-accent)';
-    for (const share of Object.values(s.live)) {
+    for (const share of Object.values(s.live).flatMap(liveLinks)) {
       const v = share.viewers.find((x) => x.name === name);
       if (v) return viewerColor(v);
     }

@@ -1,9 +1,14 @@
 import { wsUrl } from '../lib/basePath';
+import type { ShareMode } from './share';
 
 /**
  * The owner's socket to the daemon for one shared thread: WS /api/terminals/:tid/share/ws (spec
  * 2026-12-01, "Owner presence socket"). The daemon sends viewer frames (`presence`, `draft`,
  * `viewers`); the owner's browser sends its own (`presence`, `draft`).
+ *
+ * A thread can have two live links (View only and Interact, owner decision 2026-12-01). The one
+ * socket carries the frames of both rooms: every frame the daemon forwards has `mode` and `shareId`,
+ * the link it came from (`frameMode`). The owner's own frames need no mode: they go to both rooms.
  *
  * One socket per thread, shared by every user of it (live drafts now, the presence layer later):
  * `acquireShareSocket` counts the holders and the last `release` closes it. It reconnects with a
@@ -24,7 +29,12 @@ export interface ShareSocketLike {
   readyState?: number;
 }
 
-export type ShareFrame = { t: string; [k: string]: unknown };
+export type ShareFrame = { t: string; mode?: ShareMode; shareId?: string; [k: string]: unknown };
+
+/** The link a forwarded frame came from, or null (an older daemon sends no mode). */
+export function frameMode(f: ShareFrame): ShareMode | null {
+  return f.mode === 'view' || f.mode === 'interact' ? f.mode : null;
+}
 export type ShareFrameListener = (frame: ShareFrame) => void;
 
 export interface ShareSocket {
@@ -78,7 +88,11 @@ function connect(terminalId: string, e: Entry): void {
     let f: unknown;
     try { f = JSON.parse(ev.data); } catch { return; }
     if (!f || typeof f !== 'object' || Array.isArray(f) || typeof (f as { t?: unknown }).t !== 'string') return;
-    for (const fn of [...e.listeners]) { try { fn(f as ShareFrame); } catch { /* one listener's error is its own */ } }
+    const frame = f as ShareFrame;
+    // Keep only a known mode and a string share id: a listener can trust both fields.
+    if (frame.mode !== undefined && frame.mode !== 'view' && frame.mode !== 'interact') delete frame.mode;
+    if (frame.shareId !== undefined && typeof frame.shareId !== 'string') delete frame.shareId;
+    for (const fn of [...e.listeners]) { try { fn(frame); } catch { /* one listener's error is its own */ } }
   };
   ws.onclose = () => {
     e.open = false;

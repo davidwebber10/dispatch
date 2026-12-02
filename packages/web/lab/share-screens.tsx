@@ -1,6 +1,8 @@
 /**
  * Review page for "share a thread live" (owner UI, 2026-12-01). Dev server only:
  *   DISPATCH_API_TARGET=http://127.0.0.1:9 npx vite --port 5181  ->  /lab/share-screens.html?scene=<name>
+ * Two-link modal scenes (2026-12-01): modal (no link), modal-view-live, modal-both-live; the bar with
+ * both links: pretty-both.
  * It renders the real components with sample data. `fetch` and `WebSocket` are stand-ins in this
  * page, so nothing reaches a daemon: no thread and no share is made. The CLI scenes draw a stand-in
  * terminal (xterm needs a live PTY socket).
@@ -14,7 +16,7 @@ import '@fontsource/jetbrains-mono/latin-400.css';
 import '../src/theme.css';
 import '../src/tailwind.css';
 import type { Terminal } from '../src/api/types';
-import type { ShareInfo, ShareServerSettings } from '../src/api/share';
+import type { ShareInfo, ShareServerSettings, ThreadShares } from '../src/api/share';
 import { useShares } from '../src/stores/shares';
 import { useTabs } from '../src/stores/tabs';
 import { useViewing } from '../src/stores/viewing';
@@ -49,7 +51,7 @@ const share = (over: Partial<ShareInfo> = {}): ShareInfo => ({
   id: 'k3m9q2wz7hxa', terminalId: 't1', url: 'https://lookwith.me/k3m9q2wz7hxa', pin: 'HT4WN8RZ', kind: 'pretty',
   mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'mcp__Atlassian__*'], approval: (q.get('approval') as ShareInfo['approval']) ?? 'filter',
   expiresAt: NOW + (65 * 60 + 12) * 1000, createdAt: NOW - 55 * 60_000, history: q.get('history') === '1',
-  viewerTurn: q.get('turn') ? { vid: 'v2', name: 'Jason Detamore' } : null,
+  viewerTurn: q.get('turn') ? { phase: 'open', name: 'Jason Detamore' } : null,
   hostOnline: true, viewers, pending: [], interactAllowed: true, ...over,
 });
 const LONG = q.get('long') ? '\n\n' + Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: read the next order file, check each row against the schema, and write the bad rows to a report.`).join('\n') : '';
@@ -62,9 +64,19 @@ const answers: Record<string, unknown> = {
   '/api/settings/share-server': scene.includes('unconfigured') ? unconfigured : configured,
   '/api/settings/share-server/test': scene === 'settings-test-error' ? { ok: false, error: 'Unauthorized: the owner secret does not match the server' } : { ok: true, version: '1.0.0' },
 };
-function threadShare(): ShareInfo | null {
-  if (scene.startsWith('modal-active') || scene === 'modal-stop') return share({ hostOnline: !scene.includes('offline'), ...(scene.includes('view') ? { mode: 'view', tools: [], expiresAt: null } : {}) });
-  return null;
+/** The View only link of the samples: its own id, URL and PIN, no end time. */
+const viewShare = (over: Partial<ShareInfo> = {}): ShareInfo => share({
+  id: 'w7tq4nb2mzrc', url: 'https://lookwith.me/w7tq4nb2mzrc', pin: 'MZ8QK3TD', mode: 'view', tools: [], expiresAt: null,
+  viewers: [{ vid: 'v4', name: 'Mara Chen' }, { vid: 'v5', name: 'Tom Ruiz' }], viewerTurn: null, ...over,
+});
+function threadShares(): ThreadShares {
+  const online = !scene.includes('offline');
+  if (scene === 'modal-view-live') return { view: viewShare({ hostOnline: online }), interact: null };
+  if (scene === 'modal-both-live') return { view: viewShare({ hostOnline: online }), interact: share({ hostOnline: online, viewers: [{ vid: 'v2', name: 'Jason Detamore' }] }) };
+  if (scene.startsWith('modal-active') || scene === 'modal-stop') {
+    return scene.includes('view') ? { view: viewShare({ hostOnline: online }), interact: null } : { view: null, interact: share({ hostOnline: online }) };
+  }
+  return { view: null, interact: null };
 }
 window.fetch = (async (input: RequestInfo | URL) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
@@ -72,8 +84,8 @@ window.fetch = (async (input: RequestInfo | URL) => {
   const path = url.replace(/^https?:\/\/[^/]+/, '').split('?')[0].replace(/^.*?(?=\/api\/)/, '');
   let body: unknown = {};
   if (path in answers) body = answers[path];
-  else if (/\/api\/terminals\/[^/]+\/share$/.test(path)) body = { share: threadShare() };
-  else if (path === '/api/shares') body = { shares: Object.values(useShares.getState().live) };
+  else if (/\/api\/terminals\/[^/]+\/share$/.test(path)) body = threadShares();
+  else if (path === '/api/shares') body = { shares: Object.values(useShares.getState().live).flatMap((t) => [t.view, t.interact].filter(Boolean)) };
   else if (/\/api\/terminals$|\/api\/sessions\/[^/]+\/terminals$/.test(path)) body = [];
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }) as typeof fetch;
@@ -97,13 +109,16 @@ useProjects.setState({ sessions: [{ id: 's1', name: 'polywood-checkout' }] } as 
 useTabs.setState({ byProject: { s1: [claude, codex, cli, other] }, openTabIds: ['t1', 't3', 't4'], activeTabId: 't1' } as never);
 useSettings.setState({ multiPane: false } as never);
 const indicatorState = q.get('state') ?? 'watching';
-function liveShares(): Record<string, ShareInfo> {
+const interactOnly = (s: ShareInfo): ThreadShares => ({ view: null, interact: s });
+function liveShares(): Record<string, ThreadShares> {
   if (scene === 'indicators') {
     const s = indicatorState === 'nobody' ? share({ viewers: [] }) : indicatorState === 'waiting' ? share({ pending }) : share();
-    return { t1: s };
+    // state=both: a View only link beside the Interact one; the mark counts the viewers of both.
+    return { t1: indicatorState === 'both' ? { view: viewShare(), interact: s } : interactOnly(s) };
   }
-  if (scene.startsWith('pretty')) return { t1: share({ viewers: [...viewers, { vid: 'v3', name: 'Mara Chen' }], pending: scene.includes('approval') ? pending : [] }) };
-  if (scene.startsWith('cli')) return { t3: share({ terminalId: 't3', kind: 'cli', viewers, pending: scene.includes('approval') ? pending : [] }) };
+  if (scene === 'pretty-both') return { t1: { view: viewShare(), interact: share({ viewers }) } };
+  if (scene.startsWith('pretty')) return { t1: interactOnly(share({ viewers: [...viewers, { vid: 'v3', name: 'Mara Chen' }], pending: scene.includes('approval') ? pending : [] })) };
+  if (scene.startsWith('cli')) return { t3: interactOnly(share({ terminalId: 't3', kind: 'cli', viewers, pending: scene.includes('approval') ? pending : [] })) };
   if (scene === 'chat-viewer-label') return {};
   return {};
 }

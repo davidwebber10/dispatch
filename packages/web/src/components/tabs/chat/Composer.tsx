@@ -18,7 +18,7 @@ import { textToSend } from '../../../lib/slashEscape';
 import { MODEL_IMAGE_MIME, fileToBase64 } from '../../../lib/image-attach';
 import { fontVar } from '../../../lib/fontSize';
 import { ShareBar } from '../../share/ShareBar';
-import { useLiveShare } from '../../../stores/shares';
+import { useHasLiveShare } from '../../../stores/shares';
 import { useFeature } from '../../../lib/profile';
 import { askLook } from './askLook';
 
@@ -49,7 +49,7 @@ export interface ComposerProps {
 export const Composer = memo(function Composer({ terminalId, sessionId, tab, busy, turnRuns, onSend, footer }: ComposerProps) {
   const [draft, setDraft, clearDraft] = useDraft(terminalId);
   // A live share puts the share bar under the composer: the bar then takes the safe-area inset.
-  const shareOn = !!useLiveShare(useFeature('share') ? terminalId : null);
+  const shareOn = useHasLiveShare(useFeature('share') ? terminalId : null);
   // The open tab's composer takes the focus and pulses on the desktop (2026-11-16).
   const focusSignal = useActivationSignal(terminalId);
   const taRef = useRef<HTMLTextAreaElement>(null);

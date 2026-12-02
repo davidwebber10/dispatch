@@ -24,6 +24,15 @@ describe('useViewerDrafts', () => {
     expect(result.current.map((d) => [d.who.name, d.text])).toEqual([['Ann', 'hello'], ['Bo', 'yo']]);
   });
 
+  it('tags each draft with the link it came from (null when the frame has no mode)', () => {
+    const s = fakeSocket();
+    const { result } = renderHook(() => useViewerDrafts(s.socket));
+    act(() => { s.emit({ t: 'draft', who: who('a'), text: 'x', mode: 'interact', shareId: 'i' }); });
+    act(() => { s.emit({ t: 'draft', who: who('b'), text: 'y', mode: 'view', shareId: 'v' }); });
+    act(() => { s.emit({ t: 'draft', who: who('c'), text: 'z' }); });
+    expect(result.current.map((d) => [d.who.id, d.mode])).toEqual([['a', 'interact'], ['b', 'view'], ['c', null]]);
+  });
+
   it('drops a draft on empty text, and the owner echo never shows', () => {
     const s = fakeSocket();
     const { result } = renderHook(() => useViewerDrafts(s.socket));
