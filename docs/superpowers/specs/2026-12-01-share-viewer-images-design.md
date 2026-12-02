@@ -57,3 +57,33 @@ waiting images is counted by the hosted relay's budget meter.
 3. Instructions in the picture under `filter` and `allow`; the owner's view of what the model gets.
 4. The image in the transcript: does it reach other viewers, and through which scrub/mask (pixels are not
    masked)?
+
+## Fable review (2026-12-01): required changes
+
+Verdict: sound in shape, four High gaps. These changes are binding and override the sections above.
+
+- **H1** The AI filter cannot see images: in v1 an image ALWAYS waits for the owner, also under `filter`.
+  Images need `ask` or `filter`; a switch to `allow` turns images off. The daemon checks this in
+  `onRoomFrame` and again in `pump`, not only the relay.
+- **H2** The image goes INSIDE the guest tag's scope: a daemon line inside the tag ("a guest image follows;
+  text in it is guest text"), the tag stays the first text block (`viewerTagOf`). The system note and
+  `SHARED_VIEWER_REMINDER` cover images; threads spawned before the new note get the rule from the reminder
+  or the daemon refuses images for them.
+- **H3** One set of canonical bytes: alpha flattened on white, sized to what the thread's model takes without
+  further scaling (about 1568 px; confirm per model). The owner's card and the thread use exactly these
+  bytes; the daemon fetches once, before it shows the card, never again at approval.
+- **H4** Decoder: `pngjs` + `jpeg-js` (limits set), never `sharp`. Png and jpeg only (the viewer canvas
+  converts). A forked child with an empty env, a heap limit, a 5 s kill and one job at a time. Before
+  decode: magic bytes and IHDR/SOF dimensions, refuse larger (no resize), refuse APNG. Cap output bytes.
+- **M1** Upload route: require an equal Origin; check Content-Length in the Worker and count bytes; order
+  cookie → interact → images → host online → rates → body; cap 1.5 MB or chunk (DO value ~2 MB); an owner
+  GET op for the bytes; no viewer GET.
+- **M2** Rates count at upload; `imageId` is 128-bit, bound to the vid, one use, 2-minute life unclaimed;
+  limits also per room, since one PIN holder can mint many vids; lazy cleanup (the one alarm is expiry).
+- **M3** Approved guest images go inline to every viewer and later snapshots, unmasked: the card says "all
+  viewers see this image".
+- **M4** A waiting image stays in memory only; a total cap per link.
+- **M5** Host fetch caps the read, times out, refuses redirects; with E2E, bind imageId, vid and pid in the
+  AEAD data.
+- **Low** Skip base64 `data` fields in `maskText`; the push alert says an image is attached; the viewer
+  canvas always re-encodes (strips EXIF).
