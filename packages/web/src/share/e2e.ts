@@ -198,7 +198,9 @@ export class PageSeal {
       // A snapshot starts the stream again at the last stream frame it holds: the frames after it (the room's log)
       // may come again at a reconnect, and they chain from there.
       const prev = typeof body.prev === 'number' && Number.isSafeInteger(body.prev) && body.prev >= 0 ? body.prev : 0;
-      this.guard.set('h', 'stream', prev);
+      // The stream goes on above the snapshot's own counter (Fable re-review M-2): the frames of the room's log came
+      // after it, and no frame from before it (an earlier daemon run) is taken again.
+      this.guard.set('h', 'stream', Math.max(prev, e.n));
       this.lastSnapshot = e.n;
       this.lastStream = prev;
       this.needSnapshot = false;

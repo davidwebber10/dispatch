@@ -69,7 +69,7 @@ export class ShareSeal {
   private readonly keys: { h: Buffer; v: Buffer };
   private n: number;
   private hwm: number;
-  /** The counter of the last stream frame sent (Fable M3): the next one names it as `prev`. 0: none in this run. */
+  /** The counter of the last stream frame sent (Fable M3): the next one names it as `prev`. At start: the high-water mark. */
   private streamPrev = 0;
   private readonly guard: ReplayGuard;
 
@@ -78,6 +78,8 @@ export class ShareSeal {
     this.guard = new ReplayGuard(o.seen, 'prompt');
     this.hwm = Number.isSafeInteger(o.hwm) && o.hwm! > 0 ? o.hwm! : 0;
     this.n = this.hwm; // never below the last run, whatever the clock says (Fable L9)
+    // The chain starts at the high-water mark, not 0 (Fable re-review M-2): no frame of an earlier run names it.
+    this.streamPrev = this.n;
   }
 
   private clock(): number { return this.o.now?.() ?? Date.now(); }

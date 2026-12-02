@@ -273,6 +273,31 @@ describe('Fable L9: the page counts from the room clock, and above the daemon fl
     expect(await page.openRoom(mine)).toMatchObject({ t: 'prompt-state', pid: 'p1', state: 'sent' });
   });
 
+  it('Fable re-review M-2: after a daemon restart, the stream of the earlier run does not play again', async () => {
+    const key = newShareKey();
+    let hwm = 0;
+    const wire = (f: unknown) => JSON.parse(JSON.stringify(f));
+    const run1 = new ShareSeal({ shareId: ID, key, pin: PIN, onHwm: (h) => { hwm = h; } });
+    const page = await PageSeal.create(ID, key, PIN); page.vid = 'v1';
+    const s1 = wire(run1.sealHost({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [], older: false } as never));
+    const f1 = wire(run1.sealHost({ t: 'items', items: [{ id: '1', kind: 'assistant', text: 'OLD: approved' }] } as never));
+    const f2 = wire(run1.sealHost({ t: 'items', items: [{ id: '2', kind: 'assistant', text: 'OLD: second' }] } as never));
+    for (const f of [s1, f1, f2]) expect(await page.openRoom(f)).not.toBeNull();
+    const run2 = new ShareSeal({ shareId: ID, key, pin: PIN, hwm });
+    const s2 = wire(run2.sealHost({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', kind: 'assistant', text: 'NEW: cancelled' }], older: false } as never));
+    expect(await page.openRoom(s2)).toMatchObject({ t: 'snapshot' });
+    expect(await page.openRoom(f1)).toBeNull();
+    expect(await page.openRoom(f2)).toBeNull();
+    // A page that loads now has no hole either.
+    const fresh = await PageSeal.create(ID, key, PIN); fresh.vid = 'v2';
+    expect(await fresh.openRoom(s2)).toMatchObject({ t: 'snapshot' });
+    expect(await fresh.openRoom(f1)).toBeNull();
+    // The real next frame of run 2 is taken (the chain goes on from the snapshot).
+    const g1 = wire(run2.sealHost({ t: 'items', items: [{ id: '3', kind: 'assistant', text: 'NEW: real' }] } as never));
+    expect(await page.openRoom(g1)).toMatchObject({ t: 'items' });
+    expect(await fresh.openRoom(g1)).toMatchObject({ t: 'items' });
+  });
+
   it('a prompt-state with a floor raises my counter above it (the daemon refused my counter)', async () => {
     const { host, page } = await pair();
     const floor = (Date.now() + 60_000) * 1000;
