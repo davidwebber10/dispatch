@@ -27,7 +27,7 @@ import { SHARED_VIEWER_APPROVED_NOTE, SHARED_VIEWER_REMINDER, viewerMessage, vie
 import { maskFrame } from './mask.js';
 import { normalizeClaude } from '../status/events.js';
 import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
-import { FILES_TAB, TAB_LIMITS, isTabIds, type Card, type TabInfo } from './protocol.js';
+import { FILES_TAB, OLDER_LIMITS, TAB_LIMITS, isTabIds, type Card, type TabInfo } from './protocol.js';
 import { fetchDeniedStatic } from './gate-rules.js';
 import type { AvailableTab, ShareTabSource } from './tabs.js';
 import type { ThreadViewState } from '../journal/recorder.js';
@@ -106,7 +106,7 @@ export interface ShareThread {
 export interface HostLike { start(): void; send(frame: HostFrame): boolean; close(): void; readonly online: boolean; reconnect?(): void }
 
 interface JournalLike {
-  page(terminalId: string, opts?: { afterSeq?: number; beforeSeq?: number; limit?: number }): { items: { seq: number; kind: string; at: string; payload: unknown; truncated: boolean }[]; lastSeq: number };
+  page(terminalId: string, opts?: { afterSeq?: number; beforeSeq?: number; limit?: number }): { items: { seq: number; kind: string; at: string; payload: unknown; truncated: boolean }[]; lastSeq: number; hasMore?: boolean };
   image(terminalId: string, id: string): { mediaType: string; data: Buffer } | null;
   onAppend?(listener: (terminalId: string, seq: number) => void): () => void;
 }
@@ -226,12 +226,22 @@ interface Live {
   filesRoom: number[];
   /** The last state frame sent (JSON), so the same state is not sent twice. Null: send at the next chance. */
   lastState: string | null;
+  /** Older-page requests: recent times per viewer and for the whole share (rate limits). */
+  olderTimes: Map<string, number[]>;
+  olderRoom: number[];
 }
 
 /** Files requests a viewer may make per second, and the whole share per minute (Fable review, item 1). */
 const FILES_PER_SECOND = 4;
 const FILES_PER_MINUTE = 120;
 const RID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** Older-page requests a viewer may make per second, and the whole share per minute. */
+const OLDER_PER_SECOND = 2;
+const OLDER_PER_MINUTE = 120;
+/** The items of one older page in UTF-8 bytes: under the relay's cap, with room for the mask and the frame. */
+const OLDER_PAGE_MAX_BYTES = OLDER_LIMITS.answerMaxBytes - 128 * 1024;
+/** Journal pages one older request may read (a long run of rows a viewer never sees ends the page early). */
+const OLDER_READS_MAX = 5;
 
 /** Keep the times of the last second; true when one more fits under `perSecond`. */
 function underRate(times: number[], now: number, perSecond: number): boolean {
@@ -707,7 +717,7 @@ export class ShareService {
     const l: Live = {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
       draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
-      lastState: null,
+      lastState: null, olderTimes: new Map(), olderRoom: [],
     };
     this.live.set(row.id, l);
     this.secretsCache = null; // the new PIN is masked from the first frame
@@ -760,9 +770,14 @@ export class ShareService {
     }
     const images = (id: string) => this.d.journal?.image(tid, id) ?? null;
     let items: ShareItem[] = [];
-    const page = row.history ? this.d.journal?.page(tid, { limit: 400 }) : this.d.journal?.page(tid, { afterSeq: row.startSeq, limit: 400 });
+    // The newest window of the journal; with history off, only what came after the share began. Older items are
+    // a viewer's to ask for (`older`), down to that start.
+    const floor = this.olderFloor(row);
+    const page = this.d.journal?.page(tid, { limit: 400 });
+    let journalItems = false;
     if (page && (page.items.some((i) => ['user', 'assistant', 'tool', 'result'].includes(i.kind)) || (!row.history && page.lastSeq > 0))) {
-      items = page.items.filter((i) => mainThread(i.payload)).map((i) => shareItem({ seq: i.seq, kind: i.kind, at: i.at, payload: i.payload, ...(i.truncated ? { truncated: true as const } : {}) }, images));
+      journalItems = true;
+      items = page.items.filter((i) => i.seq > floor && mainThread(i.payload)).map((i) => this.shareItemOf(tid, i));
     } else if (row.history) {
       items = transcriptItems(this.d.threads.transcript?.(tid) ?? [], images);
     } else {
@@ -771,7 +786,60 @@ export class ShareService {
     }
     const l = this.live.get(row.id);
     if (l) { l.lastSeq = Math.max(page?.lastSeq ?? 0, row.history ? 0 : row.startSeq); l.dirtySeqs.clear(); }
-    return { t: 'snapshot', kind: 'pretty', title, busy, items: capItems(items) };
+    const capped = capItems(items);
+    // Older items exist: a journal row after the floor, before the oldest item sent (a thread with no journal has none).
+    const oldest = capped[0]?.seq;
+    const older = journalItems && oldest !== undefined && oldest > floor + 1
+      && !!this.d.journal?.page(tid, { beforeSeq: oldest, limit: 1 }).items.some((i) => i.seq > floor);
+    return { t: 'snapshot', kind: 'pretty', title, busy, items: capped, older };
+  }
+
+  /** The seq a viewer never goes below: 0 with history on, else the share's start. */
+  private olderFloor(row: ShareRow): number { return row.history ? 0 : row.startSeq; }
+
+  /** One journal row as a viewer gets it (the snapshot, the live items and the older pages build it the same way). */
+  private shareItemOf(tid: string, i: { seq: number; kind: string; at: string; payload: unknown; truncated?: boolean }): ShareItem {
+    const images = (id: string) => this.d.journal?.image(tid, id) ?? null;
+    return shareItem({ seq: i.seq, kind: i.kind, at: i.at, payload: i.payload, ...(i.truncated ? { truncated: true as const } : {}) }, images);
+  }
+
+  /**
+   * One older page for a viewer: at most `limit` items before the journal seq `before`, oldest first, never at or
+   * below the floor (history off: the share's start). `next` is where it stopped (the next request's `before`);
+   * `hasMore`: a row after the floor exists before `next`. Capped in bytes: the page stops before an item that would
+   * pass the cap (an item over the cap alone is left out).
+   */
+  olderPage(row: ShareRow, before: number, limit: number): { items: ShareItem[]; hasMore: boolean; next: number } {
+    const j = this.d.journal;
+    const floor = this.olderFloor(row);
+    const tid = row.terminalId;
+    let next = Math.max(floor, before);
+    if (!j || next <= floor + 1) return { items: [], hasMore: false, next: Math.min(next, before) };
+    const max = Math.min(OLDER_LIMITS.pageMax, Math.max(1, Math.floor(limit)));
+    const out: ShareItem[] = [];
+    let bytes = 2;
+    let more = true;
+    let full = false;
+    for (let reads = 0; reads < OLDER_READS_MAX && more && !full; reads++) {
+      const page = j.page(tid, { beforeSeq: next, limit: max });
+      const rows = page.items.filter((i) => i.seq > floor);
+      more = rows.length > 0 && rows.length === page.items.length && page.hasMore !== false;
+      for (let k = rows.length - 1; k >= 0; k--) {
+        const r = rows[k];
+        if (!mainThread(r.payload)) { next = r.seq; continue; }
+        const it = this.shareItemOf(tid, r);
+        const size = Buffer.byteLength(JSON.stringify(it)) + 1;
+        if (size + 2 > OLDER_PAGE_MAX_BYTES) { next = r.seq; continue; } // alone over the cap: left out
+        if (bytes + size > OLDER_PAGE_MAX_BYTES) { full = true; more = true; break; }
+        bytes += size;
+        out.push(it);
+        next = r.seq;
+        if (out.length >= max) { full = true; more = more || k > 0; break; }
+      }
+    }
+    out.reverse();
+    if (next <= floor + 1) more = false;
+    return { items: out, hasMore: more, next };
   }
 
   private sendSnapshot(shareId: string): void {
@@ -1063,6 +1131,9 @@ export class ShareService {
       case 'files':
         void this.onFilesRequest(l, f);
         return;
+      case 'older':
+        this.onOlderRequest(l, f);
+        return;
       case 'ended':
         // Ended for good, whatever the reason: a new share gets a new id and a new PIN.
         this.endLocal(shareId);
@@ -1230,6 +1301,28 @@ export class ShareService {
     // The switch may have gone off while the answer was read.
     if (!l.row.tabs.includes(FILES_TAB)) return;
     answer(body);
+  }
+
+  /** A viewer asks for older items (a Pretty share). Rate limited per viewer and per share; the answer is that viewer's. */
+  private onOlderRequest(l: Live, f: { rid?: unknown; vid?: unknown; before?: unknown; limit?: unknown }): void {
+    if (typeof f.rid !== 'string' || !RID_RE.test(f.rid) || typeof f.vid !== 'string' || !f.vid
+      || typeof f.before !== 'number' || !Number.isSafeInteger(f.before) || f.before < 1) return;
+    const rid = f.rid; const vid = f.vid; const before = f.before;
+    const limit = typeof f.limit === 'number' && Number.isSafeInteger(f.limit) && f.limit >= 1 ? f.limit : OLDER_LIMITS.pageMax;
+    const answer = (body: { ok: false; error: string } | { ok: true; items: ShareItem[]; hasMore: boolean; next: number }) => {
+      if (this.live.get(l.row.id) === l) l.conn.send({ t: 'older-res', vid, rid, ...body });
+    };
+    if (l.row.kind !== 'pretty' || !this.d.journal) return answer({ ok: false, error: 'This share has no older messages.' });
+    const now = this.now();
+    const mine = l.olderTimes.get(vid) ?? [];
+    l.olderTimes.set(vid, mine);
+    while (l.olderRoom.length && now - l.olderRoom[0] >= 60_000) l.olderRoom.shift();
+    if (l.olderRoom.length >= OLDER_PER_MINUTE || !underRate(mine, now, OLDER_PER_SECOND)) return answer({ ok: false, error: 'Too many requests. Wait a moment.' });
+    l.olderRoom.push(now);
+    if (l.olderTimes.size > 100) for (const k of l.olderTimes.keys()) if (k !== vid) l.olderTimes.delete(k);
+    let page: { items: ShareItem[]; hasMore: boolean; next: number };
+    try { page = this.olderPage(l.row, before, limit); } catch { return answer({ ok: false, error: 'The owner’s computer could not answer.' }); }
+    answer({ ok: true, ...page });
   }
 
   private sendState(shareId: string, pid: string, state: PromptState, reason?: string, text?: string): void {

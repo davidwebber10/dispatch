@@ -6,6 +6,7 @@ import {
   type ShareConfig, type SnapshotFrame, type Viewer,
   FILES_TAB, TAB_LIMITS, cleanCards, cleanFilesAnswer, cleanTabs, isTabId, type TabInfo, type ViewerFilesFrame,
   cleanState, type StateFrame,
+  OLDER_LIMITS, cleanOlderAnswer, type ViewerOlderFrame,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
@@ -82,6 +83,8 @@ export class ShareRoom extends DurableObject<Env> {
   private heldImages = new Map<string, HeldImage>();
   private filesBuckets = new Map<string, Bucket>();
   private filesRoom: number[] = [];
+  private olderBuckets = new Map<string, Bucket>();
+  private olderRoom: number[] = [];
   /** The host's last state frame (busy, compaction, retry, sign-in, question): memory only, for a viewer who joins. */
   private lastState: StateFrame | null = null;
 
@@ -408,6 +411,24 @@ export class ShareRoom extends DurableObject<Env> {
     this.send(h, { t: 'files', rid: f.rid, vid: a.vid, op: f.op, path: f.path });
   }
 
+  /**
+   * A viewer asks for older items of a Pretty thread. The host answers that viewer alone; the room never keeps the
+   * page (its snapshot stays the live window).
+   */
+  private onOlderRequest(ws: WebSocket, a: ViewerAttachment, m: Meta, f: ViewerOlderFrame) {
+    const refuse = (error: string) => this.send(ws, { t: 'older-res', rid: f.rid, ok: false, error });
+    if (m.kind !== 'pretty') return refuse('A terminal share has no older messages.');
+    const now = Date.now();
+    this.olderRoom = this.olderRoom.filter((t) => now - t < 60_000);
+    if (!bucket(this.olderBuckets, a.vid, OLDER_LIMITS.perSecond).take() || this.olderRoom.length >= OLDER_LIMITS.roomPerMinute) {
+      return refuse('Too many requests. Wait a moment.');
+    }
+    this.olderRoom.push(now);
+    const h = this.host();
+    if (!h) return refuse('The owner is offline. Try again later.');
+    this.send(h, { t: 'older', rid: f.rid, vid: a.vid, before: f.before, limit: f.limit });
+  }
+
   // ---- hibernation handlers ---------------------------------------------------------------------
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
@@ -439,6 +460,7 @@ export class ShareRoom extends DurableObject<Env> {
       this.draftBuckets.delete(a.vid);
       this.activityBuckets.delete(a.vid);
       this.filesBuckets.delete(a.vid);
+      this.olderBuckets.delete(a.vid);
       this.announceViewers(ws);
     }
   }
@@ -528,6 +550,15 @@ export class ShareRoom extends DurableObject<Env> {
         if (ans) this.toVid(f.vid, { t: 'files-res', ...ans });
         return;
       }
+      case 'older-res': {
+        // To the asking viewer only, and never stored. A page that fails the checks: the asker learns it failed.
+        if (m.kind !== 'pretty' || typeof f.vid !== 'string') return;
+        const ans = cleanOlderAnswer(f);
+        const rid = (f as { rid?: unknown }).rid;
+        if (ans) this.toVid(f.vid, { t: 'older-res', ...ans });
+        else if (typeof rid === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rid)) this.toVid(f.vid, { t: 'older-res', rid, ok: false, error: 'The older messages could not be shown.' });
+        return;
+      }
       case 'end':
         await this.end('revoked');
         return;
@@ -552,6 +583,7 @@ export class ShareRoom extends DurableObject<Env> {
     const m = await this.live();
     if (!m) return;
     if (f.t === 'files') return this.onFilesRequest(ws, a, m, f);
+    if (f.t === 'older') return this.onOlderRequest(ws, a, m, f);
     if (f.t === 'activity') {
       // Visible or not, to the host only (the owner's "Viewing now"); never to other viewers, never stored.
       if (!bucket(this.activityBuckets, a.vid, LIMITS.activityPerSecond).take()) return;
@@ -775,7 +807,8 @@ export function capSnapshot(s: SnapshotFrame): SnapshotFrame {
   if (total <= max) return s;
   let drop = 0;
   while (total > max && drop < s.items.length) { total -= sizes[drop]; drop += 1; }
-  return { ...s, items: s.items.slice(drop) };
+  // The dropped items can still be asked for, from a host that pages (it sent the flag).
+  return { ...s, items: s.items.slice(drop), ...(s.older !== undefined ? { older: true } : {}) };
 }
 
 function b64ToBytes(b64: string): Uint8Array {

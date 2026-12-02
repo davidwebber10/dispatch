@@ -57,7 +57,8 @@ export interface CreateShareBody extends ShareConfig {
 // ---- frames -----------------------------------------------------------------------------------
 
 export type SnapshotFrame =
-  | { t: 'snapshot'; kind: 'pretty'; title: string; busy: boolean; items: unknown[] }
+  /** `older`: items older than these exist and a viewer may ask for them (`older`, below). Absent: an older host that cannot answer. */
+  | { t: 'snapshot'; kind: 'pretty'; title: string; busy: boolean; items: unknown[]; older?: boolean }
   | { t: 'snapshot'; kind: 'cli'; title: string; busy: boolean; data: string; cols: number; rows: number };
 
 export type PresenceFrame = { t: 'presence'; who: Who; cursor: Anchor | null; sel: Range | null };
@@ -101,6 +102,7 @@ export type HostFrame =
   | DraftFrame
   | { t: 'config'; config: ShareConfig }
   | TabsFrame | TabFrame | FilesAnswerHostFrame
+  | OlderAnswerHostFrame
   | { t: 'end' };
 
 /** Frames the room sends to the host. */
@@ -114,6 +116,7 @@ export type RoomToHostFrame =
   | DraftFrame
   | ActivityFrame
   | FilesRequestFrame
+  | OlderRequestFrame
   | { t: 'ended'; reason: EndReason };
 
 /** Frames a viewer sends to the room. */
@@ -126,7 +129,8 @@ export type ViewerFrame =
   /** My page is visible and focused (true) or not (false). Sent on a change, at most 2 a second. */
   | { t: 'activity'; visible: boolean }
   | { t: 'presence'; cursor: Anchor | null; sel: Range | null }
-  | ViewerFilesFrame;
+  | ViewerFilesFrame
+  | ViewerOlderFrame;
 
 /** Frames the room sends to a viewer. */
 export type RoomToViewerFrame =
@@ -146,6 +150,7 @@ export type RoomToViewerFrame =
   | PromptStateFrame
   | { t: 'error'; code: 'rate-limited' | 'view-only' | 'too-long' | 'host-offline' | 'not-editable'; message: string }
   | TabsFrame | TabFrame | FilesAnswerFrame
+  | OlderAnswerFrame
   | { t: 'ended'; reason: EndReason };
 
 // ---- limits -----------------------------------------------------------------------------------
@@ -265,6 +270,7 @@ export function parseViewerFrame(raw: string): ViewerFrame | null {
     return { t: 'presence', cursor, sel };
   }
   if (v.t === 'files') return parseFilesRequest(v);
+  if (v.t === 'older') return parseOlderRequest(v);
   return null;
 }
 
@@ -282,7 +288,7 @@ export function cleanRange(r: Range): Range {
     : { start: { col: r.start.col, row: r.start.row }, end: { col: r.end.col, row: r.end.row } };
 }
 
-const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'state', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'end']);
+const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'state', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'older-res', 'end']);
 
 const RETRY_MAX = 1000;
 const wholeIn = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
@@ -660,4 +666,60 @@ export function cleanFilesAnswer(v: unknown): FilesAnswer | null {
   if (!isObj(f) || !isStr(f.name, TAB_LIMITS.filesNameMaxChars) || typeof f.text !== 'string' || !isNum(f.size)) return null;
   if (new TextEncoder().encode(f.text).length > TAB_LIMITS.filesTextMaxBytes) return null;
   return { ...head, ok: true, file: { name: f.name, text: f.text, size: f.size } };
+}
+
+// ---- older pages (2026-12-02) ---------------------------------------------------------------------
+//
+// "Load previous doesn't exist on the relay": a Pretty viewer gets a bounded snapshot, then asks for older items,
+// one page at a time, as the owner's chat pages its history. The viewer names the item before which it wants
+// items (`before`, a journal seq: the oldest it has, or the last answer's `next`). The room passes the request to
+// the host with the room's vid of the asker; the host builds the page the way it builds the snapshot (the same
+// filters, the same mask) and answers that vid only. The room checks the answer, sends it to the asker, and never
+// keeps it (the snapshot it stores stays the live window). With history off, the host never goes before the
+// share's start. A CLI share has no older pages.
+
+export const OLDER_LIMITS = {
+  /** Items in one page at most (the host cuts a larger `limit`; the room refuses one). */
+  pageMax: 100,
+  /** One page's items as JSON, in UTF-8 bytes. A larger page is cut by the host and refused by the room. */
+  answerMaxBytes: 1024 * 1024,
+  /** Older-page requests per viewer per second at the room (the host has its own limits too). */
+  perSecond: 2,
+  /** Older-page requests per minute for the whole room. */
+  roomPerMinute: 120,
+} as const;
+
+/** A viewer asks for at most `limit` items before the journal seq `before` (the newest of them, oldest first). */
+export type ViewerOlderFrame = { t: 'older'; rid: string; before: number; limit: number };
+/** Room → owner: the request, with the room's vid of the asker. */
+export type OlderRequestFrame = ViewerOlderFrame & { vid: string };
+/**
+ * A page: `items` oldest first; `next` is the `before` of the next request (where this page stopped); `hasMore`:
+ * older items exist past `next`. Or a refusal with a short reason.
+ */
+export type OlderAnswer = { rid: string } & (
+  | { ok: true; items: unknown[]; hasMore: boolean; next: number }
+  | { ok: false; error: string }
+);
+/** Owner → room: the answer, for that vid only. */
+export type OlderAnswerHostFrame = { t: 'older-res'; vid: string } & OlderAnswer;
+/** Room → the asking viewer. */
+export type OlderAnswerFrame = { t: 'older-res' } & OlderAnswer;
+
+const isSeq = (v: unknown, lo: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= lo;
+
+function parseOlderRequest(v: Record<string, unknown>): ViewerOlderFrame | null {
+  if (!isPid(v.rid) || !isSeq(v.before, 1) || !isSeq(v.limit, 1) || (v.limit as number) > OLDER_LIMITS.pageMax) return null;
+  return { t: 'older', rid: v.rid, before: v.before as number, limit: v.limit as number };
+}
+
+/** An older page with only its known fields (no vid), or null: too many items, too many bytes, an item with no id. */
+export function cleanOlderAnswer(v: unknown): OlderAnswer | null {
+  if (!isObj(v) || !isPid(v.rid)) return null;
+  if (v.ok === false) return isStr(v.error, 500) ? { rid: v.rid, ok: false, error: v.error } : null;
+  if (v.ok !== true || !Array.isArray(v.items) || v.items.length > OLDER_LIMITS.pageMax) return null;
+  if (typeof v.hasMore !== 'boolean' || !isSeq(v.next, 0)) return null;
+  if (!v.items.every((it) => isObj(it) && isItemId(it.id))) return null;
+  if (new TextEncoder().encode(JSON.stringify(v.items)).length > OLDER_LIMITS.answerMaxBytes) return null;
+  return { rid: v.rid, ok: true, items: v.items, hasMore: v.hasMore, next: v.next as number };
 }

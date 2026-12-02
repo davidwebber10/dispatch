@@ -97,7 +97,8 @@ describe('ShareService: older pages', () => {
   });
 
   test('history off: never an item from before the share began (the snapshot is the newest window after the start)', async () => {
-    const k = setup();
+    let t = 1_000_000;
+    const k = setup(true, () => t);
     for (let i = 1; i <= 5; i++) k.say(`OLD${i}`);
     await k.svc.create('t1', { mode: 'view', minutes: 30 });
     for (let i = 6; i <= 455; i++) k.say(`new${i}`);
@@ -112,7 +113,8 @@ describe('ShareService: older pages', () => {
     expect(seqs(a.items)).toEqual(range(6, 55));
     expect(a).toMatchObject({ hasMore: false, next: 6 });
     // At the start, and below it: nothing.
-    for (const before of [6, 3, 1]) h.room({ t: 'older', rid: `b${before}`, vid: 'v1', before, limit: 100 });
+    // (one a second: under the rate limit)
+    for (const before of [6, 3, 1]) { t += 1000; h.room({ t: 'older', rid: `b${before}`, vid: 'v1', before, limit: 100 }); }
     await new Promise((r) => setTimeout(r, 0));
     for (const res of h.of('older-res').slice(1)) expect(res).toMatchObject({ ok: true, items: [], hasMore: false });
     expect(JSON.stringify(h.sent)).not.toContain('OLD');
