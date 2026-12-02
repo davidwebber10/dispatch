@@ -1,5 +1,5 @@
 import {
-  LIMITS, OWNER_COLOR, isAnchor, isRange, cleanAnchor as cleanWireAnchor, applyLive, cleanLive, type LiveText,
+  LIMITS, OWNER_COLOR, isAnchor, isRange, cleanAnchor as cleanWireAnchor, applyLive, cleanLive, type LiveText, cleanScroll,
   type Anchor, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type RoomToViewerImageFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
 } from './protocol';
 import { foldItems, upsertItems } from './items';
@@ -59,12 +59,14 @@ export interface ShareState {
    */
   live: LiveText[];
   liveSeq: number;
+  /** Where the owner's chat is scrolled to (follow the owner's scroll), the room's last `scroll` frame. */
+  ownerScroll: { item: string | null; fy: number; bottom: boolean } | null;
 }
 
 export const initialState: ShareState = {
   connected: false, ended: null, me: null, kind: null, config: null, hostOnline: false, busy: false, title: '',
-  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null, images: false,
   live: [], liveSeq: 0,
+  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null, images: false, ownerScroll: null,
 };
 
 export type ShareAction =
@@ -152,6 +154,10 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
     case 'items': {
       const incoming = Array.isArray(f.items) ? f.items : [];
       return { ...s, items: upsertItems(s.items, incoming), drafts: draftsAfterMessages(s.drafts, incoming) };
+    }
+    case 'scroll': {
+      const sc = cleanScroll(f);
+      return sc ? { ...s, ownerScroll: { item: sc.item, fy: sc.fy, bottom: sc.bottom } } : s;
     }
     case 'draft': {
       const who = cleanWho(f.who);

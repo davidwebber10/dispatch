@@ -22,6 +22,8 @@ import { initialTabs, tabsReducer, visibleTabs } from './tabs/state';
 import { THREAD_TAB, TabBar } from './tabs/TabBar';
 import { CardList } from './tabs/CardList';
 import { FilesPanel } from './tabs/FilesPanel';
+import { FollowStopped, FollowToggle, useFollowSetting } from './follow/FollowToggle';
+import { useFollowScroll } from './follow/useFollowScroll';
 
 /** xterm only for a CLI share: a Pretty share never downloads it. */
 const CliView = lazy(() => import('./CliView').then((m) => ({ default: m.CliView })));
@@ -124,6 +126,14 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
     return null;
   }, [id, s.connected, send]);
 
+  // Follow the owner's scroll (Pretty only): a deliberate scroll of my own turns it off, with a quiet line.
+  const [follow, setFollow] = useFollowSetting();
+  const [stopped, setStopped] = useState(false);
+  const pretty = s.kind === 'pretty';
+  const onManualScroll = useCallback(() => { setFollow(false); setStopped(true); }, [setFollow]);
+  const pickFollow = useCallback((on: boolean) => { setFollow(on); setStopped(false); }, [setFollow]);
+  useFollowScroll(pretty ? container : null, s.ownerScroll, follow && pretty, onManualScroll);
+
   const onDraft = useCallback((text: string) => { if (interact) send({ t: 'draft', text: truncateBytes(text, LIMITS.promptMaxBytes - 64) }); }, [interact, send]);
 
   if (s.ended) return <EndedScreen reason={ENDED_COPY[s.ended]} />;
@@ -194,6 +204,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
         )}
       </div>
       <div className="share-bottom">
+        {pretty && stopped && !follow && <FollowStopped onFollow={() => pickFollow(true)} />}
         {interact && (
           <PromptTray prompts={prompts} onDismiss={(localId) => dispatch({ type: 'dismiss', localId })}
             onCancel={(pid) => { send({ t: 'cancel-prompt', pid }); }}
@@ -201,7 +212,8 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
         )}
         {interact && <Composer hostOnline={s.hostOnline} ownerName={ownerName} onSend={onSend} onDraft={onDraft} imagesOn={s.kind === 'pretty' && s.images} onSendImage={onSendImage} />}
         {s.me && (
-          <ShareBar people={people} drafts={drafts} hostOnline={s.hostOnline} mode={s.config?.mode ?? 'view'} selfId={s.me.id} />
+          <ShareBar people={people} drafts={drafts} hostOnline={s.hostOnline} mode={s.config?.mode ?? 'view'} selfId={s.me.id}
+            trailing={pretty ? <FollowToggle ownerName={s.ownerName} on={follow} onChange={pickFollow} /> : undefined} />
         )}
       </div>
     </div>

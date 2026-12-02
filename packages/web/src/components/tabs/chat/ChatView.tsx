@@ -6,6 +6,7 @@ import { SignedOutCard } from './SignedOutCard';
 import { ConnectClaudeCard } from '../../connections/ConnectClaudeCard';
 import { ApprovalCards } from './ApprovalCards';
 import { OwnerPresenceInParent } from '../../share/OwnerPresence';
+import { OwnerScrollInParent } from '../../share/OwnerScroll';
 import { OwnerNameRows } from '../../share/OwnerNameRows';
 import { SharePromptCards, useHasSharePrompts } from '../../share/SharePromptCards';
 import { InterruptedCard } from './InterruptedCard';
@@ -287,6 +288,8 @@ export function ChatView({ terminalId }: { terminalId: string }) {
                 scroller reads Content's children as messages. The viewport takes no ref (React 18):
                 the layer's container is the element it sits in. */}
             <OwnerPresenceInParent terminalId={terminalId} kind="pretty" />
+            {/* Follow the owner's scroll: where this chat is scrolled to, out to the viewers (phone too). */}
+            <OwnerScrollInParent terminalId={terminalId} />
           </MessageScroller.Viewport>
           {/* Floating (NOT a Content child — see LoadingOlderPill's doc comment for why)
               "Loading earlier…" pill while a loadOlder() fetch is in flight. */}

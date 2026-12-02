@@ -616,6 +616,24 @@ describe('ShareService: owner presence and live drafts', () => {
     expect(k.hosts[0].of('draft')).toEqual([{ t: 'draft', who: { ...OWNER_WHO, name: "David" }, text: 'typing…' }]);
   });
 
+  test("follow the owner's scroll: the owner's scroll frame goes to a room with viewers, cleaned, at most 10 a second", async () => {
+    const k = await live();
+    const scroll = (f: Record<string, unknown>) => k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'scroll', ...f })));
+    // No viewer in the room yet: nothing goes out.
+    scroll({ item: '12', fy: 0.25, bottom: false });
+    expect(k.hosts[0].of('scroll')).toEqual([]);
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    scroll({ item: '12', fy: 0.25, bottom: false, text: 'never travels' });
+    expect(k.hosts[0].of('scroll')).toEqual([{ t: 'scroll', item: '12', fy: 0.25, bottom: false }]);
+    // Malformed (text where a seq goes): dropped.
+    k.tick(1000);
+    scroll({ item: 'hello', fy: 0, bottom: false });
+    expect(k.hosts[0].of('scroll')).toHaveLength(1);
+    // A burst: at most 10 in one second.
+    for (let i = 0; i < 30; i++) scroll({ item: String(i), fy: 0, bottom: false });
+    expect(k.hosts[0].of('scroll').length).toBeLessThanOrEqual(11);
+  });
+
   test('viewer drafts and presence from the room reach the owner sockets of that thread', async () => {
     const k = await live();
     const who = { id: 'v1', name: 'Ana', color: '#e5484d' };
