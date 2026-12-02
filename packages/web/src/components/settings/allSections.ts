@@ -13,6 +13,7 @@ export { SecretsSection } from './SecretsSection';
 export { ToolsSection } from './ToolsSection';
 export { AccessSection } from './AccessSection';
 export { ServersSection } from './ServersSection';
+export { SharingSection } from './SharingSection';
 export { PluginsSection } from './PluginsSection';
 export { SkillsSection } from './SkillsSection';
 export { AboutSection } from './AboutSection';

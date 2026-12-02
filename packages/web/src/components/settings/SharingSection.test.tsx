@@ -1,0 +1,80 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { shareApi } from '../../api/share';
+import { shareSettingsFixture } from '../../test/shareFixture';
+import { pickOption } from '../../test/select';
+import { DEPLOY_COMMAND, SHARING_DOCS_URL, SharingSection } from './SharingSection';
+import { settingsSection } from './sections';
+
+vi.mock('../../lib/clipboard', () => ({ copyText: vi.fn(async () => {}) }));
+import { copyText } from '../../lib/clipboard';
+
+beforeEach(() => { vi.restoreAllMocks(); });
+
+const unconfigured = shareSettingsFixture({ configured: false, url: null });
+
+describe('Settings > Sharing', () => {
+  it('is a THIS MAC section with the share feature', () => {
+    const s = settingsSection('sharing');
+    expect(s?.group).toBe('THIS MAC');
+    expect(s?.label).toBe('Sharing');
+  });
+
+  it('unconfigured: Not set up, Test is off, Save sends the address and the secret', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(unconfigured);
+    const put = vi.spyOn(shareApi, 'putShareServerSettings').mockResolvedValue(shareSettingsFixture());
+    render(<SharingSection />);
+    expect(await screen.findByText('Not set up')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Test connection' }) as HTMLButtonElement).disabled).toBe(true);
+    const secret = screen.getByLabelText('Owner secret') as HTMLInputElement;
+    expect(secret.type).toBe('password');
+    fireEvent.change(screen.getByLabelText('Server address'), { target: { value: ' https://lookwith.me ' } });
+    fireEvent.change(secret, { target: { value: 's3cret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ url: 'https://lookwith.me', secret: 's3cret' }));
+    // Saved: the field is empty again and says Saved; the secret never comes back.
+    expect(await screen.findByTestId('share-secret-saved')).toBeTruthy();
+    expect((screen.getByLabelText('Owner secret') as HTMLInputElement).value).toBe('');
+  });
+
+  it('configured: Saved, and Test connection shows ok with the version', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture());
+    vi.spyOn(shareApi, 'testShareServer').mockResolvedValue({ ok: true, version: '1.2.0' });
+    render(<SharingSection />);
+    expect(await screen.findByTestId('share-secret-saved')).toBeTruthy();
+    expect((screen.getByLabelText('Server address') as HTMLInputElement).value).toBe('https://lookwith.me');
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect((await screen.findByTestId('share-test-result')).textContent).toBe('Connected, version 1.2.0');
+  });
+
+  it('a failed test shows the error', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture());
+    vi.spyOn(shareApi, 'testShareServer').mockResolvedValue({ ok: false, error: 'Unauthorized: wrong owner secret' });
+    render(<SharingSection />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Test connection' }));
+    expect((await screen.findByTestId('share-test-result')).textContent).toBe('Unauthorized: wrong owner secret');
+  });
+
+  it('the defaults save at once: mode, duration and tools', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture());
+    const put = vi.spyOn(shareApi, 'putShareServerSettings').mockImplementation(async (p) => shareSettingsFixture({ defaults: { ...shareSettingsFixture().defaults, ...p.defaults } }));
+    render(<SharingSection />);
+    await screen.findByTestId('share-secret-saved');
+    fireEvent.click(screen.getByRole('radio', { name: 'Interact' }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { mode: 'interact' } }));
+    pickOption('Default duration', 'Forever');
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { minutes: null } }));
+    const checks = screen.getByRole('group', { name: 'Tools a viewer may use' });
+    fireEvent.click(within(checks).getByRole('checkbox', { name: /Edit files/ }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'WebFetch', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit'] } }));
+  });
+
+  it('shows the deploy command with Copy and a link to the guide', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(unconfigured);
+    render(<SharingSection />);
+    expect((await screen.findByTestId('share-deploy-command')).textContent).toBe(DEPLOY_COMMAND);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy command' }));
+    expect(copyText).toHaveBeenCalledWith(DEPLOY_COMMAND);
+    expect(screen.getByRole('link', { name: /sharing guide/ }).getAttribute('href')).toBe(SHARING_DOCS_URL);
+  });
+});
