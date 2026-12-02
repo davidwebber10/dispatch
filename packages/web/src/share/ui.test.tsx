@@ -416,12 +416,14 @@ describe('human messages (PersonBubble)', () => {
 
   it('PrettyView asks senderOf: the owner (null) and other viewers are other people, my own echo is mine', () => {
     const senderOf = (n: string | null) => (n === 'Ana' ? null : { name: n ?? 'David', color: '#0090ff' });
-    const { container } = render(<PrettyView items={[u(1, 'from the owner'), u(2, 'from me', 'Ana'), u(3, 'from Bo', 'Bo')]} busy={false} senderOf={senderOf} />);
-    const msgs = Array.from(container.querySelectorAll('.person-msg'));
-    expect(msgs.map((m) => m.classList.contains('person-msg--own'))).toEqual([false, true, false]);
-    expect(msgs[0].querySelector('.person-msg__from')!.textContent).toContain('David');
-    expect(msgs[2].querySelector('.person-msg__from')!.textContent).toContain('Bo');
-    expect(msgs[2].querySelector('.person-bubble')!.textContent).toBe('from Bo'); // the prefix is gone
+    // The transcript is the owner's own timeline (viewer parity): my echo is the owner's user bubble,
+    // the owner and other viewers get the owner's person bubble (ViewerBubble) under their name.
+    render(<PrettyView items={[u(1, 'from the owner'), u(2, 'from me', 'Ana'), u(3, 'from Bo', 'Bo')]} busy={false} senderOf={senderOf} />);
+    expect(screen.getAllByTestId('user-bubble').map((b) => b.textContent)).toEqual(['from me']);
+    const senders = screen.getAllByTestId('viewer-sender');
+    expect(senders[0].textContent).toContain('David');
+    expect(senders[1].textContent).toContain('Bo');
+    expect(screen.getAllByTestId('viewer-bubble').map((b) => b.textContent)).toEqual(['from the owner', 'from Bo']); // the prefix is gone
   });
 
   it('a name is plain text, never markup', () => {
