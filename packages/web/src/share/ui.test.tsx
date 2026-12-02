@@ -22,6 +22,18 @@ function mockFetch(handler: (url: string, init?: RequestInit) => { status: numbe
   return fn;
 }
 
+// The canvas step needs a real browser (jsdom has none): the attach tests get a prepared image and a fake upload.
+const imagesMock = vi.hoisted(() => ({
+  blob: new Blob([new Uint8Array(3)], { type: 'image/png' }),
+  upload: null as null | ((id: string, b: Blob) => Promise<{ ok: true; imageId: string } | { ok: false; error: string }>),
+}));
+vi.mock('./images', async (orig) => ({
+  ...(await orig<typeof import('./images')>()),
+  prepareImage: async () => ({ blob: imagesMock.blob, type: 'image/png', width: 10, height: 10 }),
+  uploadImage: (id: string, b: Blob) => imagesMock.upload!(id, b),
+}));
+beforeEach(() => { URL.createObjectURL = vi.fn(() => 'blob:preview'); URL.revokeObjectURL = vi.fn(); });
+
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); localStorage.clear(); });
 
 describe('the PIN gate', () => {
@@ -406,6 +418,54 @@ describe('ShareApp', () => {
     expect(screen.getByText('Withdrawn')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Withdraw' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+  });
+
+  it('images: the attach button shows only when the room says images are on (Pretty); an image goes up, then the prompt names it', async () => {
+    const { ws } = await connect('pretty');
+    expect(screen.queryByRole('button', { name: 'Attach an image' })).toBeNull();
+    act(() => { ws.frame({ t: 'images', on: true }); });
+    const attach = screen.getByRole('button', { name: 'Attach an image' });
+    expect(attach.querySelector('svg')).not.toBeNull(); // an icon, no text
+    const upload = vi.fn(async () => ({ ok: true as const, imageId: 'b'.repeat(32) }));
+    imagesMock.upload = upload;
+    const input = screen.getByTestId('share-attach-input') as HTMLInputElement;
+    expect(input.accept).toBe('image/png,image/jpeg');
+    fireEvent.change(input, { target: { files: [new File([new Uint8Array(4)], 'p.png', { type: 'image/png' })] } });
+    const chip = await screen.findByTestId('share-attach-chip');
+    expect(chip.querySelector('img')?.getAttribute('src')).toBe('blob:preview');
+    // An image with no text can go.
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).not.toBeDisabled();
+    fireEvent.click(send);
+    await waitFor(() => expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'prompt', text: '', imageId: 'b'.repeat(32) }));
+    expect(upload).toHaveBeenCalledWith('abcdefgh2345', imagesMock.blob);
+    expect(screen.queryByTestId('share-attach-chip')).toBeNull();
+    // My waiting message shows the image I sent.
+    act(() => { ws.frame({ t: 'prompt-ack', pid: 'p1', text: '' }); });
+    expect(screen.getByAltText('Your image')).toHaveAttribute('src', 'blob:preview');
+  });
+
+  it('images: a refused upload keeps the image attached and says why; Remove takes it off; images off hides the button', async () => {
+    const { ws } = await connect('pretty');
+    act(() => { ws.frame({ t: 'images', on: true }); });
+    imagesMock.upload = vi.fn(async () => ({ ok: false as const, error: 'Too many images. Wait a few minutes.' }));
+    fireEvent.change(screen.getByTestId('share-attach-input'), { target: { files: [new File([new Uint8Array(4)], 'p.png', { type: 'image/png' })] } });
+    await screen.findByTestId('share-attach-chip');
+    fireEvent.change(screen.getByLabelText(/Message to/), { target: { value: 'look' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Too many images. Wait a few minutes.')).toBeInTheDocument();
+    expect(ws.sent.map((s) => JSON.parse(s).t)).not.toContain('prompt');
+    expect(screen.getByTestId('share-attach-chip')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the image' }));
+    expect(screen.queryByTestId('share-attach-chip')).toBeNull();
+    act(() => { ws.frame({ t: 'images', on: false }); });
+    expect(screen.queryByRole('button', { name: 'Attach an image' })).toBeNull();
+  });
+
+  it('images: a CLI share never shows the attach button', async () => {
+    const { ws } = await connect('cli');
+    act(() => { ws.frame({ t: 'images', on: true }); });
+    expect(screen.queryByRole('button', { name: 'Attach an image' })).toBeNull();
   });
 
   it('a newer tab replaces this one (4002): no reconnect, "Use here" reconnects', async () => {
