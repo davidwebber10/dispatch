@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo } from 'react';
+import { useMemo } from 'react';
 import type { DocChips } from './Markdown';
 import { useProjects } from '../stores/projects';
 import { resolveProjectPath } from '../lib/docPaths';
@@ -30,12 +30,8 @@ export function threadDocChips(project: string | null, projects: Projects, origi
   };
 }
 
-/**
- * Provided by a view; read by every <Markdown> under it (see Markdown). Absent: links still never
- * navigate the app, but no doc opens. `origin` names the doc viewer that shows the doc (none: Chat's).
- */
-export const ThreadDocsContext = createContext<DocChips | undefined>(undefined);
-export const useThreadDocs = () => useContext(ThreadDocsContext);
+// The context itself lives in threadDocsContext.ts (no store), so a read-only transcript can read it.
+export { ThreadDocsContext, useThreadDocs } from './threadDocsContext';
 
 /** A view's chips, stable until its project or the project folders change. No project: only an absolute path in a registered project opens. */
 export function useThreadDocChips(project: string | null | undefined, origin: string | undefined, from?: string): DocChips {
