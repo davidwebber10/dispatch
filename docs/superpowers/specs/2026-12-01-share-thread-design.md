@@ -132,6 +132,25 @@ end }` (text offsets in the item's rendered text). CLI anchor: `{ col, row }` (b
   CLI: read-only xterm), "Offline" state, composer with prompt states in Interact mode, presence layer.
 - Presence layer (desktop, pointer: fine): one module used by both pages.
 
+## Owner decisions added 2026-12-01
+
+- Approval policy per share (default in Settings): `approval: 'ask' | 'filter' | 'allow'`. Ask = the
+  owner approves every viewer prompt; Filter (default) = Haiku screens, flagged prompts wait; Allow =
+  no screen, no approval, shown as dangerous with a second confirm and a red tag in the share bar. The
+  tool gate applies in every mode.
+- Live drafts: viewers in Interact mode and the owner (eye toggle, default off) show text while typing.
+  `draft` frames are relayed, never stored.
+- One share bar at the bottom (below the composer; below the terminal for CLI on desktop) shows who
+  is here, live drafts, and the owner's eye toggle. Names are required to join.
+- Pointers: a ChatGPT-style rounded arrow in the person's color that glides, with the name in a pill
+  under it; many people at once.
+- Share indicator (tab, sidebar row, phone list): an eye with the viewer count, breathing only while
+  people are in, amber while a prompt waits for approval.
+- Opening another thread has no effect: share UI and frames exist only on the shared thread.
+- A viewer never resizes a CLI thread's terminal. (Separately, branch `fix/pty-active-size` makes the
+  most recently active device own the terminal size in Dispatch itself.)
+- The server's home page is a generic splash page that names the host it runs on.
+
 ## Contracts between the parts (binding for every builder)
 
 ### Which threads
