@@ -43,6 +43,8 @@ export interface Meta extends CreateShareBody {
 
 /** The snapshot (and its log) is written at most this often (one alarm; Fable review H4). */
 const SNAPSHOT_FLUSH_MS = 2000;
+/** The storage key prefix of the log's chunks (Fable L11): each flush adds one with the frames since the last. */
+const LOG_CHUNK = 'log:';
 
 /** An uploaded image, held in memory only (Fable review M4) until the host takes it, it expires, or the share ends. */
 interface HeldImage { vid: string; bytes: Uint8Array; at: number; pid?: string }
@@ -96,7 +98,13 @@ export class ShareRoom extends DurableObject<Env> {
   private logBytes = 0;
   /** When the room last asked the host for a new snapshot (memory only). */
   private resyncAt = 0;
-  private snapshotDirty = false;
+  /** Flush state (Fable L11): the snapshot is written only when it changed; the log goes in chunks of new frames. */
+  private snapDirty = false;
+  /** How many frames of this.log are in storage, under these chunk keys (in order); the old ones to delete. */
+  private logFlushed = 0;
+  private logKeys: string[] = [];
+  private staleKeys: string[] = [];
+  private chunkSeq = 0;
   /** When the armed snapshot flush runs (memory only: a wake arms a new one on the next frame). */
   private flushAt: number | null = null;
   /** Hosted relay only: the budget meter and the host socket's limits (meter.ts). */
@@ -140,8 +148,19 @@ export class ShareRoom extends DurableObject<Env> {
     if (this.snapshot === undefined) {
       const s = await this.ctx.storage.get<unknown>('snapshot');
       this.snapshot = typeof s === 'string' ? s : null; // a protocol 1 record (an object) is never served
-      const log = this.snapshot ? await this.ctx.storage.get<unknown>('log') : null;
-      this.log = Array.isArray(log) ? log.filter((x): x is string => typeof x === 'string') : [];
+      // The log: an older record kept it whole under `log`; now it is in chunks (`log:<seq>`, Fable L11).
+      this.log = []; this.logKeys = []; this.logFlushed = 0; this.staleKeys = [];
+      if (this.snapshot) {
+        const whole = await this.ctx.storage.get<unknown>('log');
+        if (Array.isArray(whole)) { this.log.push(...whole.filter((x): x is string => typeof x === 'string')); this.logKeys.push('log'); }
+        const chunks = await this.ctx.storage.list<unknown>({ prefix: LOG_CHUNK });
+        for (const [k, v] of chunks) {
+          if (Array.isArray(v)) this.log.push(...v.filter((x): x is string => typeof x === 'string'));
+          this.logKeys.push(k);
+          this.chunkSeq = Math.max(this.chunkSeq, Number(k.slice(LOG_CHUNK.length)) + 1 || 0);
+        }
+        this.logFlushed = this.log.length;
+      }
       this.logBytes = this.log.reduce((n, x) => n + x.length, 0);
     }
     return this.snapshot;
@@ -152,7 +171,6 @@ export class ShareRoom extends DurableObject<Env> {
    * the room at its end time (armAlarm picks the earlier of the two).
    */
   private scheduleFlush() {
-    this.snapshotDirty = true;
     if (this.flushAt !== null) return;
     this.flushAt = Date.now() + SNAPSHOT_FLUSH_MS;
     void this.armAlarm();
@@ -163,12 +181,38 @@ export class ShareRoom extends DurableObject<Env> {
     if (at === Infinity) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(at);
   }
+  /** The snapshot changed (or is gone): the stored log chunks go at the next flush, with the old snapshot. */
+  private newSnapshot(text: string | null) {
+    this.snapshot = text; this.log = []; this.logBytes = 0;
+    this.staleKeys.push(...this.logKeys);
+    this.logKeys = []; this.logFlushed = 0;
+    this.snapDirty = true;
+  }
+  /** Forget the flush state (the room's storage was cleared). */
+  private resetFlush() {
+    this.snapDirty = false; this.logFlushed = 0; this.logKeys = []; this.staleKeys = []; this.chunkSeq = 0;
+  }
+  /**
+   * Writes only what changed (Fable L11): the snapshot when it is new, the frames added to the log since the last
+   * flush as one chunk, and deletes the chunks of an old snapshot. Old keys go first: a failure between the two
+   * leaves a snapshot with a short log (the viewer's stream check asks again), never an old log after a new snapshot.
+   */
   private async flush() {
-    if (!this.snapshotDirty || this.snapshot === undefined || !this.meta) return;
+    if (this.snapshot === undefined || !this.meta) return;
+    const newFrames = this.snapshot !== null && this.log.length > this.logFlushed;
+    if (!this.snapDirty && !newFrames && this.staleKeys.length === 0) return;
     try {
-      if (this.snapshot === null) await this.ctx.storage.delete(['snapshot', 'log']);
-      else await this.ctx.storage.put({ snapshot: this.snapshot, log: this.log });
-      this.snapshotDirty = false;
+      const gone = [...this.staleKeys, ...(this.snapDirty && this.snapshot === null ? ['snapshot'] : [])];
+      for (let i = 0; i < gone.length; i += 128) await this.ctx.storage.delete(gone.slice(i, i + 128));
+      this.staleKeys = [];
+      const put: Record<string, unknown> = {};
+      if (this.snapDirty && this.snapshot !== null) put.snapshot = this.snapshot;
+      let key: string | null = null;
+      const upTo = this.log.length;
+      if (newFrames) { key = `${LOG_CHUNK}${String(this.chunkSeq).padStart(9, '0')}`; put[key] = this.log.slice(this.logFlushed, upTo); }
+      if (Object.keys(put).length) await this.ctx.storage.put(put);
+      this.snapDirty = false;
+      if (key) { this.chunkSeq++; this.logKeys.push(key); this.logFlushed = upTo; }
       this.meterOf()?.write();
     } catch { /* still dirty */ }
   }
@@ -228,7 +272,7 @@ export class ShareRoom extends DurableObject<Env> {
     if (h) this.send(h, { t: 'ended', reason });
     this.toViewers({ t: 'ended', reason });
     for (const ws of this.ctx.getWebSockets()) { try { ws.close(4001, reason); } catch { /* closed */ } }
-    this.snapshotDirty = false;
+    this.resetFlush();
     this.flushAt = null;
     // Hosted: the counts go to the budget while the record (and its install) is still here. meterOf(), not the field:
     // after a hibernation the meter is not in memory, and its stored counts would go with deleteAll (Fable H1).
@@ -291,7 +335,8 @@ export class ShareRoom extends DurableObject<Env> {
     if (await this.loadMeta()) return json({ error: 'exists' }, 409);
     // Nothing from an earlier share with this id may survive (late frames, old tokens).
     await this.ctx.storage.deleteAll();
-    this.snapshot = null;
+    this.snapshot = null; this.log = []; this.logBytes = 0;
+    this.resetFlush();
     const m: Meta = {
       // The title and the tools stay with the owner (Fable 7): the viewers get the title in the sealed meta frame.
       id, kind: body.kind, mode: body.mode, tools: [], expiresAt: body.expiresAt,
@@ -473,7 +518,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.log.push(text);
     this.logBytes += text.length;
     if (this.logBytes > ROOM_LOG.hardBytes || this.log.length > ROOM_LOG.hardFrames) {
-      this.snapshot = null; this.log = []; this.logBytes = 0;
+      this.newSnapshot(null);
       this.scheduleFlush();
       this.askResync(true);
       return;
@@ -605,7 +650,7 @@ export class ShareRoom extends DurableObject<Env> {
       case 'snapshot': {
         if (f.kind !== m.kind || raw.length > LIMITS.snapshotMaxBytes) return;
         const text = JSON.stringify(f);
-        this.snapshot = text; this.log = []; this.logBytes = 0; this.resyncAt = 0;
+        this.newSnapshot(text); this.resyncAt = 0;
         this.scheduleFlush();
         // A snapshot the room asked for (`late`, Fable M5) is for viewers who join; the connected ones have the stream.
         if (f.late !== true) this.toViewersRaw(text);

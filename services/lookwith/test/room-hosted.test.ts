@@ -67,6 +67,39 @@ describe('H4: the snapshot is written by one alarm, not on every host frame', ()
     expect(later.log.every((x: string) => JSON.parse(x).t === 'items' && !x.includes('item '))).toBe(true);
   });
 
+  it('Fable L11: a flush writes only what changed (new log frames, not the snapshot and the whole log again)', async () => {
+    const { r, storage } = room();
+    expect((await create(r)).status).toBe(201);
+    await r.onHost(JSON.stringify(snapshot));
+    const sent = [0, 1, 2, 3, 4, 5, 6, 7, 9].map((i) => items(i));
+    for (let i = 0; i < 5; i++) await r.onHost(JSON.stringify(sent[i]));
+    await r.alarm();
+    const n0 = storage.puts.length;
+    for (let i = 5; i < 8; i++) await r.onHost(JSON.stringify(sent[i]));
+    await r.alarm();
+    const wrote = storage.puts.slice(n0);
+    expect(wrote).not.toContain('snapshot');
+    expect(wrote.filter((k) => k.startsWith('log'))).toHaveLength(1);
+    const chunk = storage.map.get(wrote.find((k) => k.startsWith('log'))!) as string[];
+    expect(chunk).toHaveLength(3); // the 3 new frames only
+    // Nothing changed: the next alarm writes nothing.
+    const n1 = storage.puts.length;
+    await r.alarm();
+    expect(storage.puts.length).toBe(n1);
+    // A late join after a hibernation reads the snapshot and every frame, in order.
+    const later = room(storage).r;
+    expect(await later.loadSnapshot()).toBe(JSON.stringify(snapshot));
+    expect(later.log.map((x: string) => JSON.parse(x).e.iv)).toEqual(sent.slice(0, 8).map((f) => (f as { e: { iv: string } }).e.iv));
+    // A new snapshot drops the old log chunks from storage.
+    await r.onHost(JSON.stringify(snapshot));
+    await r.onHost(JSON.stringify(sent[8]));
+    await r.alarm();
+    const again = room(storage).r;
+    await again.loadSnapshot();
+    expect(again.log.map((x: string) => JSON.parse(x).e.iv)).toEqual([(sent[8] as { e: { iv: string } }).e.iv]);
+    expect([...storage.map.keys()].filter((k) => k.startsWith('log'))).toHaveLength(1);
+  });
+
   it('the flush alarm never goes past the end time, and the alarm at the end time ends the room', async () => {
     const { r, storage } = room();
     const end = Date.now() + 1500;
