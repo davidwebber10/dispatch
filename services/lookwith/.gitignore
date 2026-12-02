@@ -3,3 +3,4 @@ wrangler.jsonc
 .wrangler/
 .dev.vars
 wrangler.local.jsonc
+wrangler.hosted.jsonc
