@@ -303,6 +303,51 @@ test('a whole frame that comes after the next block started finishes its own blo
   expect(result.current.items.map((i) => i.uuid)).toEqual(['u-think', 'u-text']);
 });
 
+// ---- streamed items take the seq of the event that finished them (share pointer stops, 2026-12-01) ----
+// The owner's share pointer anchors on `seq` (timeline/shareAnchor.ts). A message that streamed in
+// live used to keep no seq until a reload, so a viewer's pointer over new text was never drawn in
+// the owner's chat ("the mouse is not showing anymore in dispatch" until a refresh).
+
+test('Claude: each streamed block takes the seq of its whole frame (text, thinking and a tool call)', () => {
+  const { result } = renderHook(() => useStructuredChat('t1'));
+  live({ ...userEvent('question'), seq: 1 });
+  live({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1' } } });
+  live(streamStart(0, { type: 'thinking', thinking: '' }));
+  live({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'let me think' } } });
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+  live(claudeWhole('msg_1', { type: 'thinking', thinking: 'let me think' }, { uuid: 'u-think', seq: 2 }));
+  live(streamStart(1, { type: 'text', text: '' }));
+  live(streamText(1, 'The answer.'));
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 1 } });
+  live(claudeWhole('msg_1', { type: 'text', text: 'The answer.' }, { uuid: 'u-text', seq: 3 }));
+  live(streamStart(2, { type: 'tool_use', id: 'toolu_9', name: 'Bash', input: {} }));
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 2 } });
+  live(claudeWhole('msg_1', { type: 'tool_use', id: 'toolu_9', name: 'Bash', input: { command: 'ls' } }, { uuid: 'u-tool', seq: 4 }));
+  expect(seqs(result.current.items)).toEqual([1, 2, 3, 4]);
+});
+
+test('Codex and ACP: a streamed block takes the seq of its stop', () => {
+  const { result } = renderHook(() => useStructuredChat('t1'));
+  live({ ...userEvent('question'), seq: 1 });
+  live({ type: 'stream_event', event: { type: 'message_start' } });
+  live(streamStart(0, { type: 'text', text: '' }));
+  live(streamText(0, 'The answer.'));
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 0, final_text: 'The answer.' }, seq: 2 });
+  expect(result.current.items.map((i) => i.kind)).toEqual(['user', 'assistant']);
+  expect(seqs(result.current.items)).toEqual([1, 2]);
+});
+
+test('a seq the view has already is not stamped on a second item', () => {
+  const { result } = renderHook(() => useStructuredChat('t1'));
+  journal(frame([row(1, userEvent('question')), row(2, claudeWhole('msg_1', { type: 'text', text: 'Old.' }, { uuid: 'u-old' }))]));
+  live({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_2' } } });
+  live(streamStart(0, { type: 'text', text: '' }));
+  live(streamText(0, 'New.'));
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+  live(claudeWhole('msg_2', { type: 'text', text: 'New.' }, { uuid: 'u-new', seq: 2 })); // a wrong, repeated seq
+  expect(seqs(result.current.items)).toEqual([1, 2, undefined]);
+});
+
 // ---- an image that the journal keeps outside its payload, or could not keep (final review of v4.5.0, I2) ----
 
 test('a journal image reference renders as a picture from the image route of its thread', () => {
