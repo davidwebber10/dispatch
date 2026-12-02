@@ -183,12 +183,12 @@ describe('Fable H1: the relay cannot add plain fields to a sealed frame', () => 
     ];
     for (const [t, plain, added] of cases) {
       const { host, page } = await pair();
-      const w = await page.sealViewer(plain);
+      const w = await page.sealViewer(plain as never);
       expect(host.openRoom({ ...w, ...added }), `${t} opens`).not.toBeNull();
       for (const k of ['text', 'op', 'path', 'name', 'imageId', 'x']) {
         if (k in w || k in added) continue;
         const { host: h2, page: p2 } = await pair();
-        const w2 = await p2.sealViewer(plain);
+        const w2 = await p2.sealViewer(plain as never);
         expect(h2.openRoom({ ...w2, ...added, [k]: k === 'imageId' ? 'a'.repeat(32) : 'RELAY' }), `${t} + ${k}`).toBeNull();
       }
     }
