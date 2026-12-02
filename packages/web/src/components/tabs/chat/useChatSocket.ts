@@ -225,6 +225,27 @@ export function useChatSocket(args: {
       if (add.length) setItems((p) => appendWithEchoMatch(p, withSeq(p, add, seq)));
     };
 
+    // A streamed block is finished by an event with a journal sequence (a Codex or ACP stop with
+    // `seq`, a Claude whole frame): the block's item takes that `seq`, as the same item from the
+    // journal has it. Without it a message that streamed in live had no seq until a reload, and the
+    // share presence anchors on seq (timeline/shareAnchor.ts): a viewer's pointer over new text was
+    // never drawn in the owner's chat (share pointer stops, owner 2026-12-01). A seq the view has
+    // already is never given to a second item.
+    const stampSeq = (keys: Set<string>, seq: number | undefined) => {
+      if (seq === undefined || keys.size === 0) return;
+      setItems((p) => {
+        if (p.some((it) => it.seq === seq)) return p;
+        let changed = false;
+        const next = p.map((it) => {
+          const key = it.blockKey ?? it.uuid;
+          if (it.seq !== undefined || !((key && keys.has(key)) || (it.uuid && keys.has(it.uuid)))) return it;
+          changed = true;
+          return { ...it, seq };
+        });
+        return changed ? next : p;
+      });
+    };
+
     // W2-I: the stale items (the view cache at open, or the items kept through a reconnect) go the moment
     // the replay brings the first real item, in the same render. A local bubble that still waits for its
     // echo stays: the replay holds its echo (which then replaces it), or the echo is still to come.
@@ -457,6 +478,11 @@ export function useChatSocket(args: {
           // return to the thread mid-reply, they were dropped above and the reply stayed missing
           // until a reload. The whole text wins over the streamed one; a missed block is added,
           // unless this turn already shows the same text (a REST page read after it was written).
+          // A stop with a journal sequence (Codex, ACP) finishes its block: the item takes the seq.
+          if (se.type === 'content_block_stop') {
+            const rec = blockMapRef.current.get(se.index);
+            if (rec) stampSeq(new Set([rec.key]), journalRef.current.seqRef.current);
+          }
           if (se.type === 'content_block_stop' && typeof se.final_text === 'string') {
             const finalText: string = se.final_text;
             const rec = blockMapRef.current.get(se.index);
@@ -472,6 +498,7 @@ export function useChatSocket(args: {
             blockMapRef.current.set(se.index, { key, kind: 'assistant', text: finalText, revealed: finalText.length });
             recoveredRef.current.add(key);
             setItems((p) => (shownThisTurn(p, finalText) ? p : [...p, { kind: 'assistant', text: finalText, uuid: key }]));
+            stampSeq(new Set([key]), journalRef.current.seqRef.current);
             return;
           }
 
@@ -552,7 +579,8 @@ export function useChatSocket(args: {
               .map((b: any, index: number) => ({ b, index: base + index }))
               .filter(({ b, index }: { b: any; index: number }) => b.type === 'tool_use'
                 || ((b.type === 'text' || b.type === 'thinking') && !blockMapRef.current.has(index) && !streamedSame(b)));
-            if (appendable.length || (uuid && blockKeys.size)) {
+            const seq = journalRef.current.seqRef.current;
+            if (appendable.length || blockKeys.size) {
               setItems((p) => {
                 // DEFENSE-IN-DEPTH (replay/REST overlap): if this message's real uuid is already
                 // rendered by an item OUTSIDE this stream burst (a REST-hydrated copy), drop the
@@ -577,15 +605,28 @@ export function useChatSocket(args: {
                   }
                   return Object.keys(patch).length ? { ...it, ...patch } : it;
                 });
+                // The frame's journal sequence goes to its block (its item, kept or added below). Only
+                // when the blocks of this frame are known (the message id matched, or one block), and
+                // never a seq the view has already.
+                const own = sameMessage || blockKeys.size + appendable.length <= 1;
+                const stamp = seq !== undefined && own && !next.some((it) => it.seq === seq) ? seq : undefined;
+                if (stamp !== undefined) {
+                  for (let i = 0; i < next.length; i++) {
+                    const it = next[i];
+                    const key = it.blockKey ?? it.uuid;
+                    if (it.seq === undefined && key && blockKeys.has(key)) next[i] = { ...it, seq: stamp };
+                  }
+                }
                 for (const { b } of appendable) {
                   if (b.type === 'tool_use') {
-                    if (!haveIds.has(b.id)) next.push({ kind: 'tool', toolName: b.name, toolId: b.id, toolInput: safeJson(b.input), toolFile: b.input?.file_path ?? b.input?.path, ...(uuid ? { uuid } : {}) });
+                    if (!haveIds.has(b.id)) next.push({ kind: 'tool', toolName: b.name, toolId: b.id, toolInput: safeJson(b.input), toolFile: b.input?.file_path ?? b.input?.path, ...(uuid ? { uuid } : {}), ...(stamp !== undefined ? { seq: stamp } : {}) });
+                    else if (stamp !== undefined) { const at = next.findIndex((it) => it.kind === 'tool' && it.toolId === b.id && it.seq === undefined); if (at >= 0) next[at] = { ...next[at], seq: stamp }; }
                     continue;
                   }
                   // text / thinking whose content_block_start the replay cut (see appendable).
                   const text = b.type === 'thinking' ? (b.thinking ?? b.text ?? '') : (b.text ?? '');
                   if (!text) continue; // an empty block would render as a blank bubble
-                  next.push({ kind: b.type === 'thinking' ? 'thinking' : 'assistant', text, ...(uuid ? { uuid } : {}) });
+                  next.push({ kind: b.type === 'thinking' ? 'thinking' : 'assistant', text, ...(uuid ? { uuid } : {}), ...(stamp !== undefined ? { seq: stamp } : {}) });
                 }
                 return next;
               });
