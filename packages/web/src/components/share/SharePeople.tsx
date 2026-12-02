@@ -43,10 +43,12 @@ const SIZE = 26;
 
 /** The circles to show (in row order) and the rest for "+N": typists first, then people here, then people who left. */
 export function pickVisible(people: PersonView[], max: number): { shown: PersonView[]; rest: PersonView[] } {
+  // The reader's own circle (the viewer page) always shows and does not count, as the owner's You circle.
+  const others = people.filter((p) => !p.self);
   const rank = (p: PersonView) => (p.draft ? 0 : p.leftAt === null ? 1 : 2);
-  const order = people.map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i);
-  const typists = people.filter((p) => p.draft).length;
-  const keep = new Set(order.slice(0, Math.max(max, typists)).map((x) => x.p.id));
+  const order = others.map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i);
+  const typists = others.filter((p) => p.draft).length;
+  const keep = new Set([...order.slice(0, Math.max(max, typists)).map((x) => x.p.id), ...people.filter((p) => p.self).map((p) => p.id)]);
   return { shown: people.filter((p) => keep.has(p.id)), rest: people.filter((p) => !keep.has(p.id)) };
 }
 

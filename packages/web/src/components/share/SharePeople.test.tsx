@@ -172,6 +172,13 @@ describe('SharePeople on the viewer page (2026-12-02)', () => {
     expect(within(panel).queryByTestId('share-person-text')).toBeNull();
   });
 
+  it('the self circle always shows and does not count toward the phone limit', () => {
+    const many = ['a', 'b', 'c', 'd'].map((id) => person(id));
+    const { shown, rest } = pickVisible([...many, person('me', { self: true })], PHONE_MAX_CIRCLES);
+    expect(shown.map((p) => p.id)).toEqual(['a', 'b', 'c', 'me']);
+    expect(rest.map((p) => p.id)).toEqual(['d']);
+  });
+
   it('a person can carry their own status and note lines', () => {
     render(<SharePeople me={false} people={[person('owner', { status: 'Offline', visible: false, note: 'Owner of this thread.' })]} />);
     fireEvent.click(circle('owner'));
