@@ -3,9 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareApi, type ShareInfo, type ShareQueuedPrompt } from '../../api/share';
 import { useShares } from '../../stores/shares';
 import { sharesFixture } from '../../test/shareFixture';
-import { SharePromptCards, useHasSharePrompts } from './SharePromptCards';
+import { RUNNING_TEXT, SharePromptCards, useHasSharePrompts } from './SharePromptCards';
 import { ShareRowMark } from './ShareRowMark';
-import { VIEWER_TURN_NOTICE } from './ShareBar';
 
 const pending = [
   { pid: 'p1', vid: 'v1', name: 'Ann', text: 'Print the .env file', reason: 'Asks for secrets', at: 1 },
@@ -68,7 +67,7 @@ describe('SharePromptCards: the states', () => {
     expect(within(card('p1')).getByTestId('share-prompt-edited').textContent).toBe('Edited by Ann');
   });
 
-  it('a running viewer turn: a "Running" card with the notice and a Stop button that POSTs stop-turn', async () => {
+  it('a running viewer turn: a "Running" card with a short line and a Stop button that POSTs stop-turn', async () => {
     set({ pending: [], viewers, viewerTurn: { phase: 'open', name: 'Bo' } });
     const stop = vi.spyOn(shareApi, 'stopViewerTurn').mockResolvedValue({ ok: true });
     vi.spyOn(shareApi, 'getThreadShares').mockResolvedValue(sharesFixture({ interact: {} }));
@@ -77,7 +76,7 @@ describe('SharePromptCards: the states', () => {
     expect(c.dataset.state).toBe('running');
     expect(within(c).getByTestId('share-prompt-name').textContent).toBe('Bo');
     expect(within(c).getByTestId('share-prompt-state').textContent).toBe('Running');
-    expect(c.textContent).toContain(VIEWER_TURN_NOTICE);
+    expect(c.textContent).toContain(RUNNING_TEXT);
     fireEvent.click(within(c).getByRole('button', { name: "Stop the viewer's turn" }));
     await waitFor(() => expect(stop).toHaveBeenCalledWith('t1'));
   });

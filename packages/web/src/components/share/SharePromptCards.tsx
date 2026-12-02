@@ -9,7 +9,6 @@ import { revealText } from '../../lib/revealText';
 import { viewerColor, viewerInitials } from '../../lib/shareViewers';
 import { DANGER_LABEL, toolsSummary, withoutDanger } from '../../lib/shareTools';
 import { Button } from '../ui';
-import { VIEWER_TURN_NOTICE } from './ShareBar';
 import { useViewerColors } from './useViewerColor';
 
 /**
@@ -62,6 +61,8 @@ const marker: React.CSSProperties = {
   borderRadius: 'var(--radius-xs)', padding: '0 3px', margin: '0 1px', whiteSpace: 'nowrap',
 };
 const CLAMP_LINES = 6;
+/** The body of the Running card. The share bar keeps VIEWER_TURN_NOTICE (your message waits) beside the composer. */
+export const RUNNING_TEXT = 'Their message runs now, with the link\'s tools. Stop ends the turn.';
 
 /** The text, all of it in the page, clamped to 6 lines until "More". */
 function PromptText({ text, length, name }: { text: string; length?: number; name: string }) {
@@ -173,7 +174,7 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
             <div key={c.key} role="group" aria-label={`${c.name}'s message is running`} data-testid="share-prompt-card" data-state="running" style={{ ...cardStyle, maxWidth: stack ? 768 : undefined, margin: stack ? '0 auto' : undefined, width: '100%', boxSizing: 'border-box' }}>
               <Header name={c.name} color={colorOf(c.vid, c.name)} kind="running" label="Running" />
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <span style={{ flex: '1 1 220px', fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>{VIEWER_TURN_NOTICE}</span>
+                <span style={{ flex: '1 1 220px', fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>{RUNNING_TEXT}</span>
                 <Button variant="danger" size="sm" icon={<Stop size={13} weight="fill" />} aria-label="Stop the viewer's turn" loading={busy === 'running'} disabled={busy !== null} onClick={() => void stopTurn()}>Stop</Button>
               </div>
             </div>
