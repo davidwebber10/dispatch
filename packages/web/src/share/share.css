@@ -94,6 +94,15 @@ button { font-family: inherit; }
 .share-composer__input::placeholder { color: var(--color-text-tertiary); }
 .share-send { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: none; border-radius: var(--radius-lg); background: var(--color-accent); color: var(--color-on-accent); cursor: pointer; }
 .share-send:disabled { background: var(--color-elevated); color: var(--color-text-faint); cursor: default; }
+/* Viewer images (spec 2026-12-01-share-viewer-images-design.md): one quiet icon button left of the text, and a small
+   thumbnail chip above the box. */
+.share-composer__box:has(.share-attach) { padding-left: 6px; }
+.share-attach { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: none; border-radius: var(--radius-lg); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+.share-attach:hover:not(:disabled) { background: var(--color-hover); color: var(--color-text-primary); }
+.share-attach:disabled { color: var(--color-text-faint); cursor: default; }
+.share-attach-chip { position: relative; display: inline-flex; align-items: flex-start; gap: 4px; margin: 0 0 8px 2px; padding: 4px; border-radius: var(--radius-md); border: 1px solid var(--color-border); background: var(--color-pane); }
+.share-attach-chip img { display: block; width: auto; height: 56px; max-width: 120px; object-fit: cover; border-radius: var(--radius-sm); }
+.share-prompt__image { display: block; max-width: min(220px, 100%); max-height: 160px; width: auto; height: auto; object-fit: contain; border-radius: var(--radius-lg); border: 1px dashed var(--color-border-hover); background: var(--color-elevated); }
 .share-composer__error { display: flex; align-items: center; gap: 6px; padding: 6px 4px 0; font: 500 var(--fs-12-5) var(--font-sans); color: var(--color-status-red); }
 .share-bottom .share-bar { max-width: none; }
 /* The bar's content lines up with the composer box (780 px column minus its 16 px sides); the top line stays full width. */

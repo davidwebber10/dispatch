@@ -7,13 +7,14 @@ import { useNavigation } from '../../stores/navigation';
 import { shareFixture, shareSettingsFixture, sharesFixture } from '../../test/shareFixture';
 import { pickOption } from '../../test/select';
 import { ShareThreadModal, SHARE_POLL_MS } from './ShareThreadModal';
-import { HIDE_SECRETS_HINT, INTERACT_WARNING } from '../../lib/shareTools';
+import { HIDE_SECRETS_HINT, IMAGES_HINT, IMAGES_NEED_REVIEW, INTERACT_WARNING } from '../../lib/shareTools';
 
 vi.mock('../../lib/clipboard', () => ({ copyText: vi.fn(async () => {}) }));
 import { copyText } from '../../lib/clipboard';
 
 const claudeTab = { id: 't1', sessionId: 's1', type: 'claude-code', label: 'Fix the build', config: {} } as unknown as Terminal;
 const codexTab = { ...claudeTab, type: 'codex' } as unknown as Terminal;
+const prettyTab = { ...claudeTab, config: { transport: 'structured' } } as unknown as Terminal;
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -477,6 +478,72 @@ describe('ShareThreadModal', () => {
     await waitFor(() => expect(inView().getByRole('switch', { name: 'Hide secrets' }).getAttribute('aria-checked')).toBe('false'));
     openInteract();
     expect(inInteract().getByRole('switch', { name: 'Hide secrets' }).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('Allow images: on an Interact link of a Pretty thread only, off by default, next to Hide secrets; on goes in the POST body', async () => {
+    setup();
+    const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue(shareFixture({ mode: 'interact' }));
+    render(<ShareThreadModal tab={prettyTab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-view');
+    expect(inView().queryByRole('switch', { name: 'Allow images' })).toBeNull();
+    openInteract();
+    const sw = inInteract().getByRole('switch', { name: 'Allow images' });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    expect(inInteract().getByText(IMAGES_HINT)).toBeTruthy();
+    // Right after Hide secrets, in the same card.
+    const switches = inInteract().getAllByRole('switch').map((x) => x.getAttribute('aria-label'));
+    expect(switches.indexOf('Allow images')).toBe(switches.indexOf('Hide secrets') + 1);
+    fireEvent.click(sw);
+    fireEvent.click(inInteract().getByRole('button', { name: 'Create Interact link' }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ mode: 'interact', images: true })));
+  });
+
+  it('Allow images: not on a CLI thread', async () => {
+    setup();
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-view');
+    openInteract();
+    expect(inInteract().queryByRole('switch', { name: 'Allow images' })).toBeNull();
+  });
+
+  it('Allow images: off and disabled under Always allow, with the reason; the POST sends images: false', async () => {
+    setup({ settings: shareSettingsFixture({ defaults: { mode: 'interact', minutes: 120, tools: [], approval: 'allow', maskSecrets: true } }) });
+    render(<ShareThreadModal tab={prettyTab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-view');
+    openInteract();
+    const sw = inInteract().getByRole('switch', { name: 'Allow images' });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    expect(isDisabled(sw)).toBe(true);
+    expect(inInteract().getByText(IMAGES_NEED_REVIEW)).toBeTruthy();
+  });
+
+  it('Allow images on a live link: its state, and a change PATCHes at once; disabled under Always allow', async () => {
+    setup({ shares: sharesFixture({ interact: { images: false } }) });
+    const change = vi.spyOn(shareApi, 'changeThreadShare').mockResolvedValue(shareFixture({ mode: 'interact', images: true }));
+    render(<ShareThreadModal tab={prettyTab} onClose={() => {}} />);
+    await waitFor(() => expect(inInteract().getByTestId('share-active')).toBeTruthy());
+    openInteract();
+    fireEvent.click(inInteract().getByRole('switch', { name: 'Allow images' }));
+    await waitFor(() => expect(change).toHaveBeenCalledWith('t1', 'interact', { images: true }));
+    await waitFor(() => expect(inInteract().getByRole('switch', { name: 'Allow images' }).getAttribute('aria-checked')).toBe('true'));
+  });
+
+  it('Allow images on a live link under Always allow: off, disabled, with the reason', async () => {
+    setup({ shares: sharesFixture({ interact: { approval: 'allow', images: false } }) });
+    render(<ShareThreadModal tab={prettyTab} onClose={() => {}} />);
+    await waitFor(() => expect(inInteract().getByTestId('share-active')).toBeTruthy());
+    openInteract();
+    expect(isDisabled(inInteract().getByRole('switch', { name: 'Allow images' }))).toBe(true);
+    expect(inInteract().getByText(IMAGES_NEED_REVIEW)).toBeTruthy();
+  });
+
+  it('Allow images: a View only link and a CLI share never show it', async () => {
+    setup({ shares: sharesFixture({ view: {}, interact: { kind: 'cli' } }) });
+    render(<ShareThreadModal tab={prettyTab} onClose={() => {}} />);
+    await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
+    expect(inView().queryByRole('switch', { name: 'Allow images' })).toBeNull();
+    openInteract();
+    expect(inInteract().queryByRole('switch', { name: 'Allow images' })).toBeNull();
   });
 
   it('Extend: the time left opens a menu; a pick PATCHes minutes on that mode; the PATCH never has a mode', async () => {

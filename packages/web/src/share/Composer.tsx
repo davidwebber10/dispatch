@@ -1,8 +1,9 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUUpLeft, CheckCircle, CircleNotch, Hourglass, PaperPlaneRight, ShieldWarning, WarningCircle, X, XCircle } from '@phosphor-icons/react';
+import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { ArrowUUpLeft, CheckCircle, CircleNotch, Hourglass, ImageSquare, PaperPlaneRight, ShieldWarning, WarningCircle, X, XCircle } from '@phosphor-icons/react';
 import { LIMITS } from './protocol';
 import { canChange, promptLabel, type MyPrompt } from './state';
 import { useDraftSender } from './drafts';
+import { IMAGE_ACCEPT, prepareImage, type PreparedImage } from './images';
 
 function StateIcon({ p }: { p: MyPrompt }) {
   switch (p.state) {
@@ -53,7 +54,10 @@ function PromptRow({ p, onDismiss, onCancel, onEdit }: { p: MyPrompt; onDismiss:
           </div>
         </div>
       ) : (
-        <div className="share-prompt__text">{p.text}</div>
+        <>
+          {p.image && <img className="share-prompt__image" src={p.image.url} alt="Your image" width={p.image.width} height={p.image.height} />}
+          {p.text && <div className="share-prompt__text">{p.text}</div>}
+        </>
       )}
       {changeable && !editing && p.pid ? (
         // While it can still change: one quiet line, the state, then Edit and Withdraw as plain words.
@@ -97,35 +101,94 @@ export interface ComposerProps {
   ownerName: string;
   onSend: (text: string) => string | null; // returns an error to show, or null when sent
   onDraft: (text: string) => void;
+  /** "Allow images" is on and the thread is Pretty: the attach button shows. */
+  imagesOn?: boolean;
+  /** Upload the image, then send the message that names it (the text may be empty). An error to show, or null. */
+  onSendImage?: (text: string, image: AttachedImage) => Promise<string | null>;
 }
+
+/** An image ready to go: the re-encoded bytes and a local preview (an object URL). */
+export type AttachedImage = PreparedImage & { url: string };
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
 /** The viewer's composer (Interact mode). Enter sends, Shift+Enter is a new line. The text goes out as a live draft. */
-export function Composer({ hostOnline, ownerName, onSend, onDraft }: ComposerProps) {
+export function Composer({ hostOnline, ownerName, onSend, onDraft, imagesOn = false, onSendImage }: ComposerProps) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [image, setImage] = useState<AttachedImage | null>(null);
+  const [work, setWork] = useState<'preparing' | 'sending' | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const flushDraft = useDraftSender(text, onDraft, true);
+  const canAttach = imagesOn && !!onSendImage;
 
-  const submit = () => {
-    const t = text.trim();
-    if (!t) return;
-    if (bytes(t) > LIMITS.promptMaxBytes) { setError('The message is too long (8 KB at most).'); return; }
-    const err = onSend(t);
-    if (err) { setError(err); return; }
+  // Images went off for this link: the attached image goes.
+  useEffect(() => { if (!canAttach) setImage(null); }, [canAttach]);
+
+  const attach = async (file: File | null | undefined) => {
+    if (!file || !canAttach) return;
+    setError(null); setWork('preparing');
+    try {
+      const prepared = await prepareImage(file);
+      setImage({ ...prepared, url: URL.createObjectURL(prepared.blob) });
+    } catch (e) { setError(e instanceof Error ? e.message : 'The image could not be read.'); }
+    finally { setWork(null); }
+  };
+  const removeImage = () => { if (image) URL.revokeObjectURL(image.url); setImage(null); ref.current?.focus(); };
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!canAttach) return;
+    const file = Array.from(e.clipboardData?.files ?? []).find((f) => f.type.startsWith('image/'));
+    if (file) { e.preventDefault(); void attach(file); }
+  };
+
+  const done = () => {
     setError(null);
     setText('');
     flushDraft('');
     ref.current?.focus();
   };
+  const submit = async () => {
+    if (work) return;
+    const t = text.trim();
+    if (!t && !image) return;
+    if (bytes(t) > LIMITS.promptMaxBytes) { setError('The message is too long (8 KB at most).'); return; }
+    if (image && onSendImage) {
+      setWork('sending');
+      const err = await onSendImage(t, image).catch(() => 'The image could not be sent. Try again.');
+      setWork(null);
+      if (err) { setError(err); return; }
+      setImage(null); // the preview URL now belongs to my message in the tray
+      done();
+      return;
+    }
+    const err = onSend(t);
+    if (err) { setError(err); return; }
+    done();
+  };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); }
   };
 
   return (
     <div className="share-composer">
-      <form className="share-composer__box" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      {image && (
+        <div className="share-attach-chip" data-testid="share-attach-chip">
+          <img src={image.url} alt="Attached image" />
+          <button type="button" className="share-icon-btn" aria-label="Remove the image" disabled={work === 'sending'} onClick={removeImage}><X size={12} weight="bold" /></button>
+        </div>
+      )}
+      <form className="share-composer__box" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        {canAttach && (
+          <>
+            <input ref={fileRef} type="file" accept={IMAGE_ACCEPT} hidden data-testid="share-attach-input"
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; void attach(f); }} />
+            <button type="button" className="share-attach" aria-label="Attach an image" title="Attach an image"
+              disabled={work !== null || !!image} onClick={() => fileRef.current?.click()}>
+              {work === 'preparing' ? <CircleNotch size={16} className="share-spin" /> : <ImageSquare size={17} />}
+            </button>
+          </>
+        )}
         <label htmlFor="share-composer-input" className="sr-only">Message to {ownerName}'s thread</label>
         <textarea
           id="share-composer-input"
@@ -136,9 +199,10 @@ export function Composer({ hostOnline, ownerName, onSend, onDraft }: ComposerPro
           placeholder={hostOnline ? `Message the thread. ${ownerName} sees it first.` : `${ownerName} is offline.`}
           onChange={(e) => { setText(e.target.value); setError(null); if (!e.target.value) flushDraft(''); }}
           onKeyDown={onKey}
+          onPaste={onPaste}
         />
-        <button type="submit" className="share-send" aria-label="Send" disabled={!text.trim()}>
-          <PaperPlaneRight size={16} weight="fill" />
+        <button type="submit" className="share-send" aria-label="Send" disabled={(!text.trim() && !image) || work !== null}>
+          {work === 'sending' ? <CircleNotch size={16} className="share-spin" /> : <PaperPlaneRight size={16} weight="fill" />}
         </button>
       </form>
       {error && <div className="share-composer__error" role="alert"><WarningCircle size={14} weight="fill" />{error}</div>}

@@ -38,7 +38,7 @@ class FakeWs extends EventEmitter { sent: any[] = []; send(s: string) { this.sen
 let dirs: string[] = [];
 afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); dirs = []; });
 
-type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number; db?: Database.Database; dir?: string; secrets?: string[]; always?: string[]; gateReady?: (tid: string) => boolean; inFlight?: (tid: string) => number; gateHookSeen?: (tid: string) => void; fetch?: (url: string, init: RequestInit) => Promise<Response> };
+type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number; db?: Database.Database; dir?: string; secrets?: string[]; always?: string[]; gateReady?: (tid: string) => boolean; inFlight?: (tid: string) => number; gateHookSeen?: (tid: string) => void; fetch?: (url: string, init: RequestInit) => Promise<Response>; decode?: (b: Buffer) => Promise<{ mediaType: 'image/png' | 'image/jpeg'; data: Buffer; width: number; height: number }> };
 function setup(opts: SetupOpts = {}) {
   const db = opts.db ?? new Database(':memory:');
   if (!opts.db) initSchema(db);
@@ -60,7 +60,7 @@ function setup(opts: SetupOpts = {}) {
   const turns = new TurnStore(db, path.join(dir, 'share-gate'));
   const interrupts: string[] = [];
   const events: unknown[] = [];
-  const sent: [string, string][] = [];
+  const sent: [string, any][] = [];
   const push = { notifyThread: vi.fn(async () => {}) };
   const screen = vi.fn(async (text: string) => (text.includes('key') ? { verdict: 'flag' as const, reason: 'asks for a key' } : { verdict: 'ok' as const, reason: '' }));
   const svc = new ShareService({
@@ -78,6 +78,7 @@ function setup(opts: SetupOpts = {}) {
     connect: (o) => { const h = new FakeHost(o); hosts.push(h); return h; },
     now: opts.now,
     ptyBatchMs: 5, itemsBatchMs: 5,
+    ...(opts.decode ? { images: { decode: opts.decode } } : {}),
   });
   return { db, dir, config, svc, journal, pty, manager, hosts, calls, fetchImpl, events, sent, push, screen, threads, turns, interrupts };
 }
@@ -106,7 +107,7 @@ describe('ShareService: create, change, stop', () => {
     expect(info.approval).toBe('filter');
     expect(info.history).toBe(false);
     expect(info.viewerTurn).toBeNull();
-    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'queued', 'terminalId', 'tools', 'url', 'viewers'].sort());
+    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'images', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'queued', 'terminalId', 'tools', 'url', 'viewers'].sort());
     expect(info).toMatchObject({ terminalId: 't1', url: `https://lw.example/${info.id}`, kind: 'cli', mode: 'interact', tools: ['Read'], hostOnline: false, viewers: [], pending: [], interactAllowed: true });
     expect(info.expiresAt! - info.createdAt).toBe(30 * 60_000);
     expect(k.hosts).toHaveLength(1);
@@ -144,7 +145,7 @@ describe('ShareService: create, change, stop', () => {
     expect(p.approval).toBe('ask');
     expect(getShare(k.db, info.id)?.approval).toBe('ask');
     expect(k.calls[1].init.method).toBe('PATCH');
-    expect(JSON.parse(String(k.calls[1].init.body))).toEqual({ mode: 'view', tools: ['Read'], expiresAt: p.expiresAt, title: 'My thread' });
+    expect(JSON.parse(String(k.calls[1].init.body))).toEqual({ mode: 'view', tools: ['Read'], expiresAt: p.expiresAt, title: 'My thread', images: false });
     // The mode is fixed at create; a PATCH to a mode with no live share is 404.
     await expect(k.svc.patch('t1', 'view', { mode: 'interact' })).rejects.toMatchObject({ status: 400, code: 'mode_fixed' });
     expect(await k.svc.patch('t1', 'view', { mode: 'view' })).toMatchObject({ mode: 'view' });
@@ -1097,5 +1098,127 @@ describe('ShareService: what a viewer never gets (e2e leaks 2026-12-01), Hide se
     const items = k.hosts[0].of('items').flatMap((f) => f.items);
     expect(items.map((i: any) => i.kind)).toEqual(['user', 'assistant']);
     expect(items[1].payload.message.content[0].text).toBe('In ~/proj');
+  });
+});
+
+// ── viewer images (spec 2026-12-01-share-viewer-images-design.md, Fable review H1, H3, M3, M5, Low) ───────────────
+describe('ShareService: viewer images', () => {
+  const IMAGE_ID = '0123456789abcdef0123456789abcdef';
+  const RAW = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const CANON = Buffer.from('canonical-png-bytes');
+  function imgSetup(over: SetupOpts = {}) {
+    const decode = vi.fn(async () => ({ mediaType: 'image/png' as const, data: CANON, width: 4, height: 3 }));
+    const k = setup({
+      threads: { t1: { structured: true } },
+      fetch: async (url) => (url.includes('/images/') ? new Response(RAW, { status: 200, headers: { 'content-type': 'image/png' } }) : new Response('{"ok":true}', { status: 200 })),
+      decode, ...over,
+    });
+    return { ...k, decode };
+  }
+  const imagePrompt = (text = 'look') => ({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text, imageId: IMAGE_ID });
+
+  test('"Allow images" goes to the relay at create; only an Interact link on a Pretty thread with Ask me or AI filter', async () => {
+    const k = imgSetup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'filter', images: true });
+    expect(info.images).toBe(true);
+    expect(JSON.parse(String(k.calls[0].init.body))).toMatchObject({ images: true });
+    const view = imgSetup();
+    await expect(view.svc.create('t1', { mode: 'view', tools: [], minutes: 30, images: true })).rejects.toMatchObject({ status: 400, code: 'bad_images' });
+    const allow = imgSetup();
+    await expect(allow.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'allow', images: true })).rejects.toMatchObject({ status: 400, code: 'bad_images' });
+    const cli = setup();
+    await expect(cli.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, images: true })).rejects.toMatchObject({ status: 400, code: 'bad_images' });
+    expect((await imgSetup().svc.create('t1', { mode: 'interact', tools: [], minutes: 30 })).images).toBe(false); // off by default
+  });
+
+  test('changeable while live; a switch to Always allow turns images off (relay too) and blocks a waiting image', async () => {
+    const k = imgSetup();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    k.hosts[0].open();
+    expect((await k.svc.patch('t1', 'interact', { images: true })).images).toBe(true);
+    expect(JSON.parse(String(k.calls.at(-1)!.init.body))).toMatchObject({ images: true });
+    k.hosts[0].room(imagePrompt());
+    await flush(5);
+    expect(k.svc.forTerminal('t1').interact?.pending).toHaveLength(1);
+    const after = await k.svc.patch('t1', 'interact', { approval: 'allow' });
+    expect(after.images).toBe(false);
+    expect(JSON.parse(String(k.calls.at(-1)!.init.body))).toMatchObject({ images: false });
+    expect(after.pending).toEqual([]);
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'blocked', reason: 'Images are off for this link.' });
+    await expect(k.svc.patch('t1', 'interact', { images: true })).rejects.toMatchObject({ status: 400, code: 'bad_images' });
+  });
+
+  test('an image is fetched once from the relay (owner secret, no redirect), made canonical, and waits for the owner under the AI filter', async () => {
+    const k = imgSetup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'filter', images: true });
+    k.hosts[0].open();
+    k.hosts[0].room(imagePrompt('what is this?'));
+    await flush(5);
+    const get = k.calls.find((c) => c.url.includes('/images/'))!;
+    expect(get.url).toBe(`https://lw.example/api/shares/${info.id}/images/${IMAGE_ID}`);
+    expect((get.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET}`);
+    expect(get.init.redirect).toBe('error');
+    expect(get.init.signal).toBeDefined();
+    expect(k.decode).toHaveBeenCalledWith(RAW);
+    expect(k.screen).not.toHaveBeenCalled();
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'waiting' });
+    const pending = k.svc.forTerminal('t1').interact!.pending[0];
+    expect(pending).toMatchObject({ pid: 'p1', text: 'what is this?', reason: 'Images always wait for you.', image: { mediaType: 'image/png', width: 4, height: 3, bytes: CANON.length } });
+    expect(JSON.stringify(pending)).not.toContain(CANON.toString('base64')); // the list carries no bytes
+    expect(k.svc.promptImage(info.id, 'p1')).toEqual({ mediaType: 'image/png', data: CANON });
+    expect(k.push.notifyThread).toHaveBeenCalledWith(expect.objectContaining({ body: 'Ana wants to send (an image is attached): what is this?' }));
+    // Approved: the thread gets the SAME canonical bytes, inside the guest tag.
+    expect(k.svc.approve(info.id, 'p1')).toBe(true);
+    const content = k.sent[0][1];
+    expect(Array.isArray(content)).toBe(true);
+    expect(content[0].text).toMatch(/^<shared-viewer name="Ana" nonce="[a-f0-9]{24}">what is this\?\n<dispatch-note>/);
+    expect(content[1]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: CANON.toString('base64') } });
+    expect(content[2]).toEqual({ type: 'text', text: '</shared-viewer>' });
+    expect(k.calls.filter((c) => c.url.includes('/images/'))).toHaveLength(1); // never fetched again at approval
+  });
+
+  test('the owner removes the image at approval (body image: false): only the words go in', async () => {
+    const k = imgSetup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask', images: true });
+    k.hosts[0].open();
+    k.hosts[0].room(imagePrompt('words'));
+    await flush(5);
+    expect(k.svc.approve(info.id, 'p1', undefined, false)).toBe(true);
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'words'));
+  });
+
+  test('refused before any fetch: images off, a malformed id, a CLI thread', async () => {
+    const k = imgSetup();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'filter' });
+    k.hosts[0].open();
+    k.hosts[0].room(imagePrompt());
+    k.hosts[0].room({ ...imagePrompt(), pid: 'p2', imageId: '../../owner' });
+    await flush(5);
+    expect(k.calls.some((c) => c.url.includes('/images/'))).toBe(false);
+    expect(k.hosts[0].of('prompt-state').filter((f) => f.state === 'blocked').map((f) => f.pid)).toEqual(['p1', 'p2']);
+    expect(k.decode).not.toHaveBeenCalled();
+  });
+
+  test('a relay answer that is not the image (404, too big) or a decode refusal blocks the message', async () => {
+    const gone = imgSetup({ fetch: async (url) => (url.includes('/images/') ? new Response('{}', { status: 404 }) : new Response('{"ok":true}')) });
+    await gone.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, images: true });
+    gone.hosts[0].open();
+    gone.hosts[0].room(imagePrompt());
+    await flush(5);
+    expect(gone.hosts[0].of('prompt-state').at(-1)).toMatchObject({ state: 'blocked', reason: 'The image could not be fetched. Attach it again.' });
+    const big = imgSetup({ fetch: async (url) => (url.includes('/images/') ? new Response(new Uint8Array(1_572_865), { status: 200 }) : new Response('{"ok":true}')) });
+    await big.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, images: true });
+    big.hosts[0].open();
+    big.hosts[0].room(imagePrompt());
+    await flush(20);
+    expect(big.hosts[0].of('prompt-state').at(-1)).toMatchObject({ state: 'blocked' });
+    expect(big.decode).not.toHaveBeenCalled();
+    const { ImageRefused } = await import('./image-decode.js');
+    const bad = imgSetup({ decode: vi.fn(async () => { throw new ImageRefused('An animated image is not allowed.'); }) });
+    await bad.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, images: true });
+    bad.hosts[0].open();
+    bad.hosts[0].room(imagePrompt());
+    await flush(5);
+    expect(bad.hosts[0].of('prompt-state').at(-1)).toMatchObject({ state: 'blocked', reason: 'An animated image is not allowed.' });
   });
 });

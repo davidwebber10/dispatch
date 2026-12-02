@@ -19,7 +19,10 @@ export interface ShareSocketHandlers {
  * reconnects with backoff, after checking that the share still exists and the cookie still works.
  * It never reconnects after `ended`.
  */
-export function useShareSocket(id: string, active: boolean, h: ShareSocketHandlers, epoch = 0): { send: (f: ViewerFrame) => boolean } {
+/** A viewer frame, or a prompt that names an uploaded image (protocol.ts, viewer images). */
+export type OutgoingFrame = ViewerFrame | { t: 'prompt'; text: string; imageId: string };
+
+export function useShareSocket(id: string, active: boolean, h: ShareSocketHandlers, epoch = 0): { send: (f: OutgoingFrame) => boolean } {
   const wsRef = useRef<WebSocket | null>(null);
   const hRef = useRef(h);
   hRef.current = h;
@@ -85,7 +88,7 @@ export function useShareSocket(id: string, active: boolean, h: ShareSocketHandle
     };
   }, [id, active, epoch]);
 
-  const send = useCallback((f: ViewerFrame) => {
+  const send = useCallback((f: OutgoingFrame) => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify(f));

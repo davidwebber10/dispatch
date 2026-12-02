@@ -13,6 +13,7 @@
 //    becomes "[Name] ". PTY: the opening tag becomes "[Name] " and the closing tag goes; a tag split across two
 //    batches is held (at most 256 bytes) until the next batch or for 50 ms.
 import type { HostFrame } from './protocol.js';
+import { VIEWER_IMAGE_NOTE } from './viewer-prefix.js';
 
 export const DISPATCH_TOKEN = '[dispatch]';
 
@@ -60,12 +61,17 @@ const unescape = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').re
 const WHOLE_TAG = /^\s*<shared-viewer name="([^"<>&\n]{1,80})" nonce="[a-z0-9]{8,64}">([\s\S]*?)<\/shared-viewer>\s*$/;
 const OPEN_TAG = /<shared-viewer name="([^"<>&\n]{1,80})" nonce="[a-z0-9]{8,64}">/g;
 const CLOSE_TAG = /<\/shared-viewer>/g;
+/** The first block of a viewer message with an image (viewer-prefix.ts viewerMessageBlocks): the tag opens, no close. */
+const OPEN_IMAGE_BLOCK = /^\s*<shared-viewer name="([^"<>&\n]{1,80})" nonce="[a-z0-9]{8,64}">([\s\S]*?)\n?<dispatch-note>A guest image follows[^<]*<\/dispatch-note>\s*$/;
 
-/** A Pretty string as a viewer gets it: no viewer tag, no nonce. */
+/** A Pretty string as a viewer gets it: no viewer tag, no nonce, no daemon line. */
 export function unwrapViewerTags(text: string): string {
+  if (text.trim() === '</shared-viewer>') return ''; // the closing block of a message with an image
   if (!text.includes('<shared-viewer')) return text;
   const whole = WHOLE_TAG.exec(text);
   if (whole) return unescape(whole[2]);
+  const open = OPEN_IMAGE_BLOCK.exec(text);
+  if (open && text.includes(VIEWER_IMAGE_NOTE)) return unescape(open[2]);
   let found = false;
   const out = text.replace(OPEN_TAG, (_m, name: string) => { found = true; return `[${name}] `; });
   return found ? out.replace(CLOSE_TAG, '') : text;

@@ -5,7 +5,8 @@ import { LIMITS, OWNER_COLOR, colorFor, type Who } from './protocol';
 import { getInfo, getMe } from './api';
 import { Gate } from './Gate';
 import { PrettyView, type SenderOf } from './PrettyView';
-import { Composer, PromptTray } from './Composer';
+import { Composer, PromptTray, type AttachedImage } from './Composer';
+import { uploadImage } from './images';
 import { ShareBar } from './ShareBar';
 import { CliFeed } from './cliFeed';
 import { foldItems } from './items';
@@ -99,6 +100,17 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
     return null;
   }, [s.connected, send]);
 
+  // A message with an image: upload it first (the room answers a one-use id), then the prompt names it.
+  const onSendImage = useCallback(async (text: string, image: AttachedImage): Promise<string | null> => {
+    if (!s.connected) return 'Not connected. Wait a moment and try again.';
+    const up = await uploadImage(id, image.blob);
+    if (!up.ok) return up.error;
+    const localId = `l${++localSeq.current}`;
+    dispatch({ type: 'send', localId, text, now: Date.now(), image: { url: image.url, width: image.width, height: image.height } });
+    if (!send({ t: 'prompt', text, imageId: up.imageId })) { dispatch({ type: 'local-error', localId, error: 'Not connected. Try again.' }); }
+    return null;
+  }, [id, s.connected, send]);
+
   const onDraft = useCallback((text: string) => { if (interact) send({ t: 'draft', text: truncateBytes(text, LIMITS.promptMaxBytes - 64) }); }, [interact, send]);
 
   if (s.ended) return <EndedScreen reason={ENDED_COPY[s.ended]} />;
@@ -156,7 +168,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
             onCancel={(pid) => { send({ t: 'cancel-prompt', pid }); }}
             onEdit={(pid, text) => { send({ t: 'edit-prompt', pid, text }); }} />
         )}
-        {interact && <Composer hostOnline={s.hostOnline} ownerName={ownerName} onSend={onSend} onDraft={onDraft} />}
+        {interact && <Composer hostOnline={s.hostOnline} ownerName={ownerName} onSend={onSend} onDraft={onDraft} imagesOn={s.kind === 'pretty' && s.images} onSendImage={onSendImage} />}
         {s.me && (
           <ShareBar people={people} drafts={drafts} hostOnline={s.hostOnline} mode={s.config?.mode ?? 'view'} selfId={s.me.id} />
         )}

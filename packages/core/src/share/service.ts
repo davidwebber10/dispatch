@@ -11,18 +11,19 @@ import type { WebSocket } from 'ws';
 import type { AssistRunner } from '../assist/run.js';
 import os from 'node:os';
 import {
-  LIMITS, OWNER_COLOR, cleanAnchor, cleanRange, isAnchor, isRange,
-  type CreateShareBody, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
+  IMAGE_LIMITS, LIMITS, OWNER_COLOR, cleanAnchor, cleanRange, isAnchor, isImageId, isRange,
+  type CreateShareBody, type HostPromptFrame, type ShareImagesSetting, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
 } from './protocol.js';
 import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
 import { HostConnection, hostSocketUrl, type HostConnectionOptions } from './host.js';
 import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
-import { PromptEditError, PromptPipeline, editedPromptText, type ApprovalMode, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike } from './pipeline.js';
+import { PromptEditError, PromptPipeline, VIEWER_REASONS, editedPromptText, imagesAllowed, type ApprovalMode, type ImageMeta, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike, type ViewerPrompt } from './pipeline.js';
+import { ImageDecoder, ImageRefused, type CanonicalImage } from './image-decode.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, mainThread, shareItem, transcriptItems, type ShareItem } from './content.js';
-import { SHARED_VIEWER_REMINDER, viewerMessage, viewerTagOf } from './viewer-prefix.js';
+import { SHARED_VIEWER_REMINDER, viewerMessage, viewerMessageBlocks, viewerTagOf, type ViewerBlock } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
 import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
 
@@ -45,7 +46,7 @@ export interface ShareInfo {
    * The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. `text` has its
    * hidden characters removed (exactly what the thread will get); `length` is its full length in characters.
    */
-  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number; viewerEdited?: boolean }[];
+  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number; viewerEdited?: boolean; image?: ImageMeta }[];
   /**
    * The prompts let in that wait for an idle thread (a viewer turn needs its own turn), oldest first. `by`: who let
    * it in ('owner' approved it, 'filter' the AI check passed it, 'allow' the share lets every prompt in);
@@ -53,6 +54,12 @@ export interface ShareInfo {
    */
   queued: QueuedPrompt[];
   interactAllowed: boolean;
+  /**
+   * "Allow images" (spec 2026-12-01-share-viewer-images-design.md): an Interact viewer may attach one image to a
+   * message. Off by default; only on a Pretty thread with approval `ask` or `filter` (a switch to `allow` turns it off).
+   * A message with an image always waits for the owner; its bytes load from GET /api/shares/:id/prompts/:pid/image.
+   */
+  images: boolean;
   /**
    * A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's
    * next turn), or null. A turn that has ended (its internal phase 'done') shows as null.
@@ -104,8 +111,8 @@ export interface ShareServiceDeps {
   config: ShareServerConfigStore;
   threads: {
     get(terminalId: string): ShareThread | null;
-    /** Deliver a viewer's message (source `viewer`). Throws when it cannot. */
-    send(terminalId: string, text: string): void;
+    /** Deliver a viewer's message (source `viewer`): text, or content blocks with an image. Throws when it cannot. */
+    send(terminalId: string, content: string | ViewerBlock[]): void;
     /** A Claude thread with no journal: its transcript events. */
     transcript?(terminalId: string): unknown[] | null;
     /** Stop the thread's current turn (Pretty: interrupt; CLI: Escape). Must pass the owner-input hold. */
@@ -145,6 +152,8 @@ export interface ShareServiceDeps {
   push?: { notifyThread(input: { terminalId: string; sessionId: string; title: string; body: string }): Promise<void> };
   broadcast(event: { type: 'share:changed'; terminalId: string; mode: ShareMode }): void;
   assist?: AssistRunner | null;
+  /** The viewer image decoder (image-decode.ts; a test passes a fake). */
+  images?: { decode(bytes: Buffer): Promise<CanonicalImage> };
   /** Test seams. */
   screen?: (text: string) => Promise<Verdict>;
   fetch?: typeof fetch;
@@ -232,9 +241,11 @@ export class ShareService {
       turns: d.turns,
       screen: d.screen ?? ((text, context) => screenPrompt(d.assist ?? null, text, { context })),
       context: (tid) => this.contextOf(tid),
-      deliver: (tid, name, nonce, text) => {
+      deliver: (tid, name, nonce, text, image) => {
+        // An image goes only to a Pretty thread (H1: a CLI link never has images on; this is the last guard).
+        if (image && !d.threads.get(tid)?.structured) throw new Error('an image needs a Pretty thread');
         this.delivering = tid;
-        try { d.threads.send(tid, viewerMessage(name, nonce, text)); } finally { this.delivering = null; }
+        try { d.threads.send(tid, image ? viewerMessageBlocks(name, nonce, text, image) : viewerMessage(name, nonce, text)); } finally { this.delivering = null; }
         this.remind.add(tid);
       },
       startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
@@ -304,10 +315,13 @@ export class ShareService {
     const url = this.d.config.read().url ?? '';
     return {
       id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}` : '', pin: row.pin,
-      kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, expiresAt: row.expiresAt, createdAt: row.createdAt,
+      kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, images: row.images, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
-      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at, viewerEdited }) => ({ pid, vid, name, text, length, reason, at, ...(viewerEdited ? { viewerEdited } : {}) })),
+      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at, viewerEdited, image }) => ({
+        pid, vid, name, text, length, reason, at, ...(viewerEdited ? { viewerEdited } : {}),
+        ...(image ? { image: { mediaType: image.mediaType, width: image.width, height: image.height, bytes: image.bytes } } : {}),
+      })),
       queued: this.pipeline.queued(row.id),
       interactAllowed: this.interactAllowed(row.terminalId),
       viewerTurn: row.mode === 'interact' ? this.viewerTurnOf(row.terminalId) : null,
@@ -358,9 +372,13 @@ export class ShareService {
     if (!res.ok) throw new ShareError(502, 'share_server_error', `The share server answered ${res.status}.`);
   }
 
-  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean } {
+  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean; images?: boolean } {
     const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
-    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean } = {};
+    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean; images?: boolean } = {};
+    if (b.images !== undefined) {
+      if (typeof b.images !== 'boolean') throw new ShareError(400, 'bad_images', 'images must be true or false.');
+      out.images = b.images;
+    }
     if (b.maskSecrets !== undefined) {
       if (typeof b.maskSecrets !== 'boolean') throw new ShareError(400, 'bad_mask_secrets', 'maskSecrets must be true or false.');
       out.maskSecrets = b.maskSecrets;
@@ -414,16 +432,18 @@ export class ShareService {
     if (combo) throw new ShareError(400, 'bad_share', combo);
     const now = this.now();
     const kind: ShareKind = thread.structured ? 'pretty' : 'cli';
+    const images = p.images === true;
+    if (images) this.checkImages(mode, kind, approval);
     const row: Omit<ShareRow, 'endedAt'> = {
-      id: newShareId(), terminalId, kind, mode, tools, approval, history: p.history === true, maskSecrets: p.maskSecrets ?? defaults.maskSecrets,
+      id: newShareId(), terminalId, kind, mode, tools, approval, history: p.history === true, maskSecrets: p.maskSecrets ?? defaults.maskSecrets, images,
       startSeq: kind === 'pretty' ? (this.d.journal?.page(terminalId, { limit: 1 }).lastSeq ?? 0) : 0,
       pin: newPin(), expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
     };
     const pinSalt = newPinSalt();
     const ownerName = this.ownerName();
-    const create: CreateShareBody = {
+    const create: CreateShareBody & ShareImagesSetting = {
       id: row.id, kind: row.kind, mode: row.mode, tools: row.tools, expiresAt: row.expiresAt, title: this.title(terminalId),
-      pinSalt, pinHash: hashPin(pinSalt, row.pin), ...(ownerName ? { ownerName } : {}),
+      pinSalt, pinHash: hashPin(pinSalt, row.pin), ...(ownerName ? { ownerName } : {}), images,
     };
     await this.relay('POST', row.id, create);
     // A second create in this mode raced this one while the relay answered: keep the first, end ours.
@@ -453,18 +473,23 @@ export class ShareService {
     const maskSecrets = p.maskSecrets ?? row.maskSecrets;
     const combo = comboProblem({ mode, expiresAt, tools, approval }) ?? toolsProblem(tools, approval, this.d.threads.get(terminalId)?.mcpServers ?? []);
     if (combo) throw new ShareError(400, 'bad_share', combo);
-    // The relay keeps mode, tools and the end time; the approval policy is this computer's alone.
+    // Allow images: asked for, it must fit the link; a switch to Always allow turns it off (Fable review H1).
+    if (p.images === true) this.checkImages(mode, row.kind, approval);
+    const images = p.images ?? (row.images && approval !== 'allow');
+    // The relay keeps mode, tools, the end time and the images switch; the approval policy is this computer's alone.
     try {
-      await this.relay('PATCH', row.id, { mode, tools, expiresAt, title: this.title(terminalId) });
+      await this.relay('PATCH', row.id, { mode, tools, expiresAt, title: this.title(terminalId), images });
     } catch (err) {
       // The relay no longer has it: the share is over for good (never re-created under the same id or PIN).
       if (err instanceof ShareError && err.code === 'share_gone') this.endLocal(row.id);
       throw err;
     }
-    updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets });
+    updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets, images });
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
+    // Images went off: every waiting or queued message with an image is blocked now (the pump checks again anyway).
+    if (!imagesAllowed(next)) this.pipeline.dropImages(row.id);
     // M7: a new approval, or a new tool that needs "ask": the queued prompts the owner did not approve go back to the owner.
     if (approval !== row.approval || tools.some((t) => needsAsk(t) && !row.tools.includes(t))) this.pipeline.requeueForOwner(row.id);
     this.changed(terminalId, mode);
@@ -485,14 +510,34 @@ export class ShareService {
    * The owner approves a waiting prompt (POST /api/shares/:id/prompts/:pid/approve). `text` (optional, the JSON
    * body's): the owner's edit, cleaned like a viewer prompt; a bad one is 400 `bad_text` and the prompt still waits.
    */
-  approve(shareId: string, pid: string, text?: unknown): boolean {
-    if (text === undefined) return this.pipeline.approve(shareId, pid);
-    const e = editedPromptText(text);
-    if ('error' in e) throw new ShareError(400, 'bad_text', e.error);
-    try { return this.pipeline.approve(shareId, pid, e.text); } catch (err) {
+  approve(shareId: string, pid: string, text?: unknown, image?: unknown): boolean {
+    // `image: false`: the owner removes the viewer's image (never swaps it).
+    if (image !== undefined && image !== false) throw new ShareError(400, 'bad_image', 'image may only be false (remove the image).');
+    const dropImage = image === false;
+    const hasImage = !!this.pipeline.image(shareId, pid);
+    let edit: string | undefined;
+    if (text !== undefined) {
+      const e = editedPromptText(text, hasImage && !dropImage);
+      if ('error' in e) throw new ShareError(400, 'bad_text', e.error);
+      edit = e.text;
+    }
+    try { return this.pipeline.approve(shareId, pid, edit, { dropImage }); } catch (err) {
       if (err instanceof PromptEditError) throw new ShareError(400, 'bad_text', err.message);
       throw err;
     }
+  }
+
+  /** Why "Allow images" cannot be on for this link (400 `bad_images`), or nothing. */
+  private checkImages(mode: ShareMode, kind: ShareKind, approval: ApprovalMode): void {
+    if (mode !== 'interact') throw new ShareError(400, 'bad_images', 'Images are for an Interact link only.');
+    if (kind !== 'pretty') throw new ShareError(400, 'bad_images', 'Images need a Pretty thread.');
+    if (approval === 'allow') throw new ShareError(400, 'bad_images', 'Images need Ask me or AI filter: an image always waits for you.');
+  }
+
+  /** The canonical bytes of a waiting or queued viewer image (GET /api/shares/:id/prompts/:pid/image), or null. */
+  promptImage(shareId: string, pid: string): { mediaType: string; data: Buffer } | null {
+    const img = this.pipeline.image(shareId, pid);
+    return img ? { mediaType: img.mediaType, data: Buffer.from(img.data, 'base64') } : null;
   }
 
   /**
@@ -851,6 +896,7 @@ export class ShareService {
       case 'prompt':
         if (typeof f.pid !== 'string' || typeof f.text !== 'string' || typeof f.name !== 'string') return;
         if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) { this.sendState(shareId, f.pid, 'blocked', 'The message is too long.'); return; }
+        if ((f as HostPromptFrame).imageId !== undefined) { void this.promptWithImage(l, { pid: f.pid, vid: String(f.vid ?? ''), name: f.name, text: f.text }, (f as HostPromptFrame).imageId); return; }
         void this.pipeline.onPrompt(shareId, { pid: f.pid, vid: String(f.vid ?? ''), name: f.name, text: f.text });
         return;
       // The viewer withdraws or edits their own prompt. `vid` is the room's (from the viewer's socket); the
@@ -887,6 +933,59 @@ export class ShareService {
     }
   }
 
+  // ── viewer images (spec 2026-12-01-share-viewer-images-design.md, Fable review H1, H3, M5) ───────────────
+
+  /**
+   * A viewer's prompt with an image. H1 here first: images on, an Interact Pretty link, approval `ask` or `filter`
+   * (the pipeline checks again, and the pump at the last step). Then the bytes, fetched once from the relay, and
+   * the canonical copy (image-decode.ts) that the owner sees and the thread gets (H3).
+   */
+  private async promptWithImage(l: Live, p: ViewerPrompt, imageId: unknown): Promise<void> {
+    const shareId = l.row.id;
+    const row = l.row;
+    if (!isImageId(imageId) || row.mode !== 'interact' || row.kind !== 'pretty' || !imagesAllowed(row)) {
+      this.sendState(shareId, p.pid, 'blocked', VIEWER_REASONS.imagesOff);
+      return;
+    }
+    this.sendState(shareId, p.pid, 'checking');
+    let raw: Buffer;
+    try { raw = await this.fetchImage(shareId, imageId); } catch {
+      this.sendState(shareId, p.pid, 'blocked', 'The image could not be fetched. Attach it again.');
+      return;
+    }
+    let img: CanonicalImage;
+    try { img = await (this.d.images ?? (this.decoder ??= new ImageDecoder())).decode(raw); } catch (err) {
+      this.sendState(shareId, p.pid, 'blocked', err instanceof ImageRefused ? err.message : 'The image could not be read.');
+      return;
+    }
+    if (!this.live.has(shareId)) return; // the share ended meanwhile
+    await this.pipeline.onPrompt(shareId, { ...p, image: { mediaType: img.mediaType, data: img.data.toString('base64'), width: img.width, height: img.height, bytes: img.data.length } });
+  }
+
+  private decoder: ImageDecoder | null = null;
+
+  /** The bytes of a viewer's upload from the relay (Fable review M5): the owner secret, no redirect, a time limit, a capped read. */
+  private async fetchImage(shareId: string, imageId: string): Promise<Buffer> {
+    const { url, secret } = this.server();
+    const res = await (this.d.fetch ?? fetch)(`${url}/api/shares/${shareId}/images/${imageId}`, {
+      method: 'GET', headers: { Authorization: `Bearer ${secret}` }, redirect: 'error', signal: AbortSignal.timeout(15_000),
+    });
+    if (res.status !== 200 || !res.body) throw new Error(`the relay answered ${res.status}`);
+    const declared = Number(res.headers.get('content-length') ?? '0');
+    if (declared > IMAGE_LIMITS.uploadMaxBytes) throw new Error('too large');
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > IMAGE_LIMITS.uploadMaxBytes) { try { await reader.cancel(); } catch { /* gone */ } throw new Error('too large'); }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks);
+  }
+
   private sendState(shareId: string, pid: string, state: PromptState, reason?: string, text?: string): void {
     this.live.get(shareId)?.conn.send({ t: 'prompt-state', pid, state, ...(reason ? { reason } : {}), ...(text !== undefined ? { text } : {}) });
   }
@@ -895,7 +994,7 @@ export class ShareService {
     const l = this.live.get(shareId);
     if (!l) return null;
     const ownerName = this.ownerName();
-    return { id: l.row.id, approval: l.row.approval, terminalId: l.row.terminalId, mode: l.row.mode, tools: l.row.tools, interactAllowed: this.interactAllowed(l.row.terminalId), ...(ownerName ? { ownerName } : {}) };
+    return { id: l.row.id, approval: l.row.approval, terminalId: l.row.terminalId, mode: l.row.mode, tools: l.row.tools, interactAllowed: this.interactAllowed(l.row.terminalId), images: l.row.images && l.row.kind === 'pretty', ...(ownerName ? { ownerName } : {}) };
   }
 
   private notifyFlagged(share: PipelineShare, p: PendingPrompt): void {
@@ -903,7 +1002,9 @@ export class ShareService {
     if (!thread || !this.d.push) return;
     // The full text is in ShareInfo.pending (the approval card). A web push payload has a 4 KB limit, so the alert carries the start.
     const text = p.text.length > PUSH_TEXT_MAX ? `${p.text.slice(0, PUSH_TEXT_MAX - 1)}…` : p.text;
-    void this.d.push.notifyThread({ terminalId: thread.id, sessionId: thread.sessionId, title: thread.label || 'Shared thread', body: `${p.name} wants to send: ${text}` }).catch(() => {});
+    // An image never goes in a push payload; the alert says one is attached.
+    const what = p.image ? (text ? 'send (an image is attached)' : 'send an image') : 'send';
+    void this.d.push.notifyThread({ terminalId: thread.id, sessionId: thread.sessionId, title: thread.label || 'Shared thread', body: `${p.name} wants to ${what}${text ? `: ${text}` : ''}` }).catch(() => {});
   }
 
   private changed(terminalId: string, mode: ShareMode): void {

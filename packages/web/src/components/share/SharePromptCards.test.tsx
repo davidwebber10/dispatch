@@ -322,3 +322,69 @@ describe('ShareRowMark', () => {
     expect(mark.dataset.state).toBe('in');
   });
 });
+
+describe('SharePromptCards: a viewer image (spec 2026-12-01-share-viewer-images-design.md)', () => {
+  const img = { mediaType: 'image/jpeg', width: 1200, height: 800, bytes: 120_000 };
+  const withImage = (over: Partial<(typeof pending)[number]> = {}) => ({ ...pending[0], text: 'What is this?', reason: 'Images always wait for you.', image: img, ...over });
+
+  it('the canonical image above the text, from the owner route; it opens at full size; "All viewers see this image"', () => {
+    set({ pending: [withImage()], viewers, approval: 'filter' });
+    render(<SharePromptCards terminalId="t1" />);
+    const c = card('p1');
+    const thumb = within(c).getByTestId('share-prompt-image') as HTMLImageElement;
+    expect(thumb.getAttribute('src')).toBe('/api/shares/pqrstvwxyz23/prompts/p1/image');
+    expect(thumb.alt).toBe('Image from Ann');
+    expect(thumb.closest('a')?.getAttribute('href')).toBe('/api/shares/pqrstvwxyz23/prompts/p1/image');
+    expect(thumb.closest('a')?.getAttribute('target')).toBe('_blank');
+    expect(thumb.closest('a')?.getAttribute('rel')).toContain('noopener');
+    // The image comes before the text in the bubble.
+    expect(thumb.compareDocumentPosition(within(c).getByTestId('share-prompt-text')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(c).getByTestId('share-prompt-image-note').textContent).toBe('All viewers see this image');
+  });
+
+  it('an image with no text: no empty text box, and Approve still shows', () => {
+    set({ pending: [withImage({ text: '' })], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    const c = card('p1');
+    expect(within(c).getByTestId('share-prompt-image')).toBeTruthy();
+    expect(within(c).queryByTestId('share-prompt-text')).toBeNull();
+    expect(within(c).getByRole('button', { name: 'Approve' })).toBeTruthy();
+  });
+
+  it('under Ask me the bubble does not repeat "Images always wait for you."; under AI filter it says it', () => {
+    set({ pending: [withImage()], viewers, approval: 'ask' });
+    const { unmount } = render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('p1')).queryByTestId('share-prompt-reason')).toBeNull();
+    unmount();
+    set({ pending: [withImage()], viewers, approval: 'filter' });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('p1')).getByTestId('share-prompt-reason').textContent).toBe('Images always wait for you.');
+  });
+
+  it('Edit: "Remove image" drops the image, and Approve sends image: false', async () => {
+    set({ pending: [withImage()], viewers });
+    const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Edit' }));
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Remove image' }));
+    expect(within(card('p1')).queryByTestId('share-prompt-image')).toBeNull();
+    expect(within(card('p1')).getByRole('button', { name: 'Keep image' })).toBeTruthy();
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith("pqrstvwxyz23", "p1", "What is this?", { dropImage: true }));
+  });
+
+  it('Edit with no text: Approve needs the image (removed image and empty text cannot go)', () => {
+    set({ pending: [withImage({ text: '' })], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Edit' }));
+    expect((within(card('p1')).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Remove image' }));
+    expect((within(card('p1')).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('a queued message keeps its image (dimmed with the bubble)', () => {
+    set({ pending: [], queued: [{ ...queued[0], image: img }], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('q1')).getByTestId('share-prompt-image').getAttribute('src')).toBe('/api/shares/pqrstvwxyz23/prompts/q1/image');
+  });
+});

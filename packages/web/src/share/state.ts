@@ -1,6 +1,6 @@
 import {
   LIMITS, OWNER_COLOR, isAnchor, isRange, cleanAnchor as cleanWireAnchor,
-  type Anchor, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
+  type Anchor, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type RoomToViewerImageFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
 } from './protocol';
 import { foldItems, upsertItems } from './items';
 import { viewerColorOf } from './colors';
@@ -18,7 +18,11 @@ export interface MyPrompt {
   reason?: string;
   error?: string;
   at: number;
+  /** The image I attached: the local preview of the copy I uploaded (an object URL), and its size. */
+  image?: PromptImagePreview;
 }
+
+export interface PromptImagePreview { url: string; width: number; height: number }
 
 export interface PeerState extends PresenceFrame { at: number }
 
@@ -47,17 +51,19 @@ export interface ShareState {
   replaced: boolean;
   /** A room error that is not about a prompt this viewer is sending. */
   notice: string | null;
+  /** "Allow images" is on for this link (the room's `images` frame); off until the room says so. */
+  images: boolean;
 }
 
 export const initialState: ShareState = {
   connected: false, ended: null, me: null, kind: null, config: null, hostOnline: false, busy: false, title: '',
-  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null,
+  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null, images: false,
 };
 
 export type ShareAction =
-  | { type: 'frame'; frame: RoomToViewerFrame; now: number }
+  | { type: 'frame'; frame: RoomToViewerFrame | RoomToViewerImageFrame; now: number }
   | { type: 'socket'; open: boolean }
-  | { type: 'send'; localId: string; text: string; now: number }
+  | { type: 'send'; localId: string; text: string; now: number; image?: PromptImagePreview }
   | { type: 'local-error'; localId: string; error: string }
   | { type: 'dismiss'; localId: string }
   | { type: 'ended'; reason: EndReason }
@@ -97,7 +103,7 @@ export function cleanRange(r: unknown): Range | null {
   return { start: cell(r.start), end: cell(r.end) };
 }
 
-const PROMPT_ERRORS = new Set(['rate-limited', 'view-only', 'too-long', 'host-offline']);
+const PROMPT_ERRORS = new Set(['rate-limited', 'view-only', 'too-long', 'host-offline', 'image']);
 
 function patchPrompt(list: MyPrompt[], match: (p: MyPrompt) => boolean, patch: Partial<MyPrompt>): MyPrompt[] {
   const i = list.findIndex(match);
@@ -112,15 +118,17 @@ export function shareReducer(s: ShareState, a: ShareAction): ShareState {
     case 'socket': return { ...s, connected: a.open };
     case 'ended': return { ...s, ended: a.reason, connected: false };
     case 'replaced': return { ...s, replaced: a.on, connected: a.on ? false : s.connected };
-    case 'send': return { ...s, prompts: [...s.prompts, { localId: a.localId, text: a.text, state: 'sending', at: a.now }] };
+    case 'send': return { ...s, prompts: [...s.prompts, { localId: a.localId, text: a.text, state: 'sending', at: a.now, ...(a.image ? { image: a.image } : {}) }] };
     case 'local-error': return { ...s, prompts: patchPrompt(s.prompts, (p) => p.localId === a.localId, { state: 'failed', error: a.error }) };
     case 'dismiss': return { ...s, prompts: s.prompts.filter((p) => p.localId !== a.localId) };
     case 'frame': return onFrame(s, a.frame, a.now);
   }
 }
 
-function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
+function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, now: number): ShareState {
   switch (f.t) {
+    case 'images':
+      return { ...s, images: f.on === true };
     case 'hello':
       return {
         ...s, connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
@@ -184,7 +192,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
       return { ...s, prompts: patchPrompt(s.prompts, (p) => p.pid === f.pid, { state: f.state, reason: f.reason, ...text }) };
     }
     case 'error': {
-      if (PROMPT_ERRORS.has(f.code)) {
+      if (PROMPT_ERRORS.has(f.code as string)) {
         const prompts = patchPrompt(s.prompts, (p) => p.state === 'sending' && !p.pid, { state: 'failed', error: f.message });
         if (prompts !== s.prompts) return { ...s, prompts };
       }
@@ -192,6 +200,9 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
     }
     case 'ended':
       return { ...s, ended: f.reason, connected: false, busy: false };
+    default:
+      // A frame this page does not know (a newer room): the state stays as it is.
+      return s;
   }
 }
 

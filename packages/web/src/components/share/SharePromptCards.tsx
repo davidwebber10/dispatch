@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Stop, Warning } from '@phosphor-icons/react';
-import { approvePrompt, shareApi, shareErrorText, turnRuns, type SharePendingPrompt, type ShareQueuedPrompt, type ThreadShares } from '../../api/share';
+import { approvePrompt, shareApi, shareErrorText, sharePromptImageUrl, turnRuns, type SharePendingPrompt, type SharePromptImage, type ShareQueuedPrompt, type ThreadShares } from '../../api/share';
 import { queuedPrompts, useLiveShares, useShares } from '../../stores/shares';
 import { useFeature } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
@@ -21,7 +21,12 @@ import { SHARE_TOOL_GROUPS, groupsForTools, mcpServersIn, withoutDanger } from '
  * The safety content stays, quietly (security review M5): each hidden character as a ⟨U+…⟩ marker in the text,
  * each run of empty lines as one marker, and one tertiary line under the text with the filter reason, the
  * full-control tools ("Can run commands on this Mac"), the count of hidden characters, and the size of a long text.
- * A long text shows 3 lines and "More". The bubble is a column, so a viewer's image can go above the text later.
+ * A long text shows 3 lines and "More".
+ *
+ * A viewer's image (spec 2026-12-01-share-viewer-images-design.md) sits above the text: a thumbnail of the ONE
+ * canonical copy the daemon made (the bytes the thread will get), which opens at full size, and the quiet line
+ * "All viewers see this image" (Fable review M3). Under Edit, "Remove image" sends it without the image; the owner
+ * never swaps it for another.
  */
 
 type Card =
@@ -75,8 +80,9 @@ export function dangerTitle(tools: readonly string[]): string | undefined {
   return servers.length > 1 ? `MCP servers: ${servers.join(', ')}` : undefined;
 }
 
-/** The pipeline's reason under Ask me: "waits for you" already says it, so the bubble does not repeat it. */
+/** The pipeline's reasons under Ask me: "waits for you" already says them, so the bubble does not repeat them. */
 const ASK_REASON = 'The owner approves every message.';
+const IMAGE_REASON = 'Images always wait for you.';
 
 export function dangerLine(tools: readonly string[]): string | null {
   const danger = tools.filter((t) => !withoutDanger([t]).length);
@@ -103,6 +109,7 @@ function PromptText({ text, length, name, notes, dangerHint }: { text: string; l
   const [open, setOpen] = useState(false);
   const [over, setOver] = useState(false);
   const shown = revealText(text);
+  const empty = text === '';
   useLayoutEffect(() => {
     const el = box.current;
     if (el && !open) setOver(el.scrollHeight - el.clientHeight > 1);
@@ -113,7 +120,7 @@ function PromptText({ text, length, name, notes, dangerHint }: { text: string; l
   const hasDanger = quiet.some((q) => q.startsWith('Can ') || q.startsWith('Has full'));
   return (
     <>
-      <div ref={box} data-testid="share-prompt-text" aria-label={`Message from ${name}`}
+      {!empty && <div ref={box} data-testid="share-prompt-text" aria-label={`Message from ${name}`}
         style={{
           fontSize: fontVar(13.5), lineHeight: 1.5, color: 'var(--color-text-primary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'anywhere',
           maxHeight: open ? 'none' : `calc(1.5em * ${CLAMP_LINES})`, overflow: 'hidden',
@@ -121,23 +128,46 @@ function PromptText({ text, length, name, notes, dangerHint }: { text: string; l
         {shown.parts.map((part, i) => part.kind === 'text' ? part.text
           : part.kind === 'hidden' ? <span key={i} data-testid="share-hidden-char" title="Hidden character" style={marker}>⟨{part.code}⟩</span>
             : <span key={i} data-testid="share-blank-run" style={marker}>⟨{plural(part.count, 'empty line')}⟩</span>)}
-      </div>
-      {over && (
+      </div>}
+      {!empty && over && (
         <button type="button" onClick={() => setOpen((o) => !o)} style={{ ...linkBtn(), alignSelf: 'flex-start', margin: '0 -6px' }}>
           {open ? 'Less' : 'More'}
         </button>
       )}
-      {(quiet.length > 0 || shown.hidden > 0 || long) && (
+      {(quiet.length > 0 || shown.hidden > 0 || (long && !empty)) && (
         <span data-testid="share-prompt-notes" style={{ ...metaText, display: 'flex', alignItems: 'flex-start', gap: 5 }}>
           {(hasDanger || shown.hidden > 0) && <Warning size={12} weight="bold" color="var(--color-status-amber)" style={{ flexShrink: 0, marginTop: 2 }} />}
           <span>
             {quiet.map((q, i) => <span key={i} data-testid={q.startsWith('Can ') || q.startsWith('Has full') ? 'share-prompt-danger' : 'share-prompt-reason'} title={q.startsWith('Can ') ? dangerHint : undefined}>{i > 0 ? ' · ' : ''}{q}</span>)}
             {shown.hidden > 0 && <span data-testid="share-prompt-hidden">{quiet.length ? ' · ' : ''}{`${plural(shown.hidden, 'hidden character')}, shown as ⟨U+…⟩`}</span>}
-            {long && <span data-testid="share-prompt-count">{quiet.length || shown.hidden ? ' · ' : ''}{plural(n, 'character')}, {plural(shown.lines, 'line')}</span>}
+            {long && !empty && <span data-testid="share-prompt-count">{quiet.length || shown.hidden ? ' · ' : ''}{plural(n, 'character')}, {plural(shown.lines, 'line')}</span>}
           </span>
         </span>
       )}
     </>
+  );
+}
+
+/** The thumbnail box: the image's own shape, at most 240 × 180, so the bubble does not jump when it loads. */
+const THUMB_W = 240;
+const THUMB_H = 180;
+function thumbSize(img: SharePromptImage): { width: number; height: number } {
+  const k = Math.min(1, THUMB_W / Math.max(1, img.width), THUMB_H / Math.max(1, img.height));
+  return { width: Math.max(1, Math.round(img.width * k)), height: Math.max(1, Math.round(img.height * k)) };
+}
+
+/** The viewer's image above the text: the canonical bytes from the owner route; a click opens it at full size. */
+function PromptImage({ src, img, name }: { src: string; img: SharePromptImage; name: string }) {
+  const size = thumbSize(img);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, alignSelf: 'flex-end', maxWidth: '100%' }}>
+      <a href={src} target="_blank" rel="noopener noreferrer" title={`Open the image at full size (${img.width} × ${img.height})`}
+        style={{ display: 'block', maxWidth: '100%', lineHeight: 0 }}>
+        <img data-testid="share-prompt-image" src={src} alt={`Image from ${name}`} width={size.width} height={size.height}
+          style={{ display: 'block', maxWidth: '100%', height: 'auto', objectFit: 'contain', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', background: 'var(--color-hover)' }} />
+      </a>
+      <span data-testid="share-prompt-image-note" style={metaText}>All viewers see this image</span>
+    </div>
   );
 }
 
@@ -152,7 +182,7 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
   const shares = useLiveShares(allowed ? terminalId : null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ pid: string; text: string } | null>(null);
+  const [editing, setEditing] = useState<{ pid: string; text: string; dropImage?: boolean } | null>(null);
   const share = shares.interact;
   const list = allowed ? cardsOf(shares) : [];
   if (!share || list.length === 0) return null;
@@ -167,13 +197,14 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
     const now = useShares.getState().live[terminalId]?.interact;
     if (now) useShares.getState().put(terminalId, 'interact', { ...now, pending: now.pending.filter((x) => x.pid !== pid) });
   };
-  const approve = (p: SharePendingPrompt, text?: string) => run(p.pid, () => approvePrompt(share.id, p.pid, text), () => { dropPending(p.pid); setEditing(null); });
+  const approve = (p: SharePendingPrompt, text?: string, dropImage = false) =>
+    run(p.pid, () => (dropImage ? approvePrompt(share.id, p.pid, text, { dropImage }) : approvePrompt(share.id, p.pid, text)), () => { dropPending(p.pid); setEditing(null); });
   const decline = (p: SharePendingPrompt) => run(p.pid, () => shareApi.declineSharePrompt(share.id, p.pid), () => dropPending(p.pid));
   const stopTurn = () => run('running', () => shareApi.stopViewerTurn(terminalId), () => void useShares.getState().loadThread(terminalId));
 
   const danger = dangerLine(share.tools);
   const dangerHint = dangerTitle(share.tools);
-  const reasonOf = (r: string | undefined) => (r && !(share.approval === 'ask' && r === ASK_REASON) ? r : null);
+  const reasonOf = (r: string | undefined) => (r && !(share.approval === 'ask' && (r === ASK_REASON || r === IMAGE_REASON)) ? r : null);
 
   return (
     <div data-testid="share-prompt-cards" data-place={stack ? 'stack' : 'timeline'}
@@ -199,14 +230,16 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
         const isEditing = c.kind === 'waiting' && editing?.pid === p.pid;
         const state = c.kind === 'queued' ? 'next, after this turn' : 'waits for you';
         const edited = c.kind === 'queued' ? (c.p.edited ? 'you edited' : null) : (c.p.viewerEdited ? 'edited' : null);
+        const image = p.image && !(isEditing && editing.dropImage) ? p.image : null;
+        const canApproveEdit = isEditing && (!!editing.text.trim() || !!image);
         return (
           <div key={c.key} style={wrap}>
             <div role="group" aria-label={`Message from ${p.name}`} data-testid="share-prompt-card" data-state={c.kind} data-pid={p.pid}
               style={{ ...bubble, opacity: c.kind === 'queued' ? 0.6 : 1, width: isEditing ? '78%' : undefined }}>
-              {/* An image a viewer attaches goes here, above the text (a later feature). */}
+              {image && <PromptImage src={sharePromptImageUrl(share.id, p.pid)} img={image} name={p.name} />}
               {isEditing ? (
                 <textarea aria-label={`Edit the message from ${p.name}`} value={editing.text} autoFocus rows={Math.min(10, Math.max(2, editing.text.split('\n').length + 1))}
-                  onChange={(e) => setEditing({ pid: p.pid, text: e.target.value })}
+                  onChange={(e) => setEditing({ ...editing, pid: p.pid, text: e.target.value })}
                   style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: '6px 8px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', background: 'var(--color-base)', color: 'var(--color-text-primary)', font: `400 ${fontVar(13.5)}/1.5 var(--font-sans)`, outline: 'none' }} />
               ) : (
                 <PromptText text={p.text} length={'length' in p ? p.length : undefined} name={p.name}
@@ -219,7 +252,12 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
                 </span>
                 {c.kind === 'waiting' && (isEditing ? (
                   <>
-                    <button type="button" style={linkBtn(true)} disabled={busy !== null || !editing.text.trim()} onClick={() => void approve(c.p, editing.text)}>Approve</button>
+                    <button type="button" style={linkBtn(true)} disabled={busy !== null || !canApproveEdit} onClick={() => void approve(c.p, editing.text, !!editing.dropImage)}>Approve</button>
+                    {p.image && (
+                      <button type="button" style={linkBtn()} disabled={busy !== null} onClick={() => setEditing({ ...editing, dropImage: !editing.dropImage })}>
+                        {editing.dropImage ? 'Keep image' : 'Remove image'}
+                      </button>
+                    )}
                     <button type="button" style={linkBtn()} disabled={busy !== null} onClick={() => setEditing(null)}>Cancel</button>
                   </>
                 ) : (

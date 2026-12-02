@@ -110,6 +110,9 @@ export const HISTORY_HINT = 'Earlier messages can hold secrets or file contents.
 /** The off state of "Include earlier messages" (second review, M9): a CLI thread can redraw old screen text. */
 /** The Hide secrets switch (owner decision 2026-12-01): one help line in the modal and in Settings. */
 export const HIDE_SECRETS_HINT = 'Hides secret values Dispatch knows (Doppler, Inbox secrets) from viewers.';
+/** The Allow images switch: what it lets in, and why Always allow turns it off (Fable review H1, M3). */
+export const IMAGES_HINT = 'Viewers can attach one png or jpeg to a message. An image always waits for you, and all viewers see it.';
+export const IMAGES_NEED_REVIEW = 'Images need Ask me or AI filter: an image always waits for you.';
 export const HISTORY_OFF_HINT = `Off: viewers see only what happens after sharing starts. A CLI thread can still draw earlier screen text again when its window changes size. ${HISTORY_HINT}`;
 /** The Interact section (second review, H3): history off does not hide history from the agent, and a viewer's words stay. */
 export const INTERACT_WARNING = 'Viewers can ask the thread about its whole history, also with earlier messages off. What they write stays in the thread.';

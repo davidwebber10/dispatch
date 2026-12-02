@@ -23,8 +23,11 @@ function walk(v: unknown, secrets: readonly string[], scrub?: ScrubContext): unk
   if (typeof v === 'string') return maskText(v, secrets, scrub);
   if (Array.isArray(v)) return v.map((x) => walk(x, secrets, scrub));
   if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    // An image's base64 bytes are pixels, not text (Fable review, Low): never masked or scrubbed, never altered.
+    const image = o.type === 'base64' && typeof o.data === 'string';
     const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v)) out[k] = walk(x, secrets, scrub);
+    for (const [k, x] of Object.entries(o)) out[k] = image && k === 'data' ? x : walk(x, secrets, scrub);
     return out;
   }
   return v;

@@ -901,7 +901,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         try { const c = JSON.parse(row.config || '{}') as { toolsAvailable?: unknown }; if (Array.isArray(c.toolsAvailable)) mcpServers = c.toolsAvailable.filter((x): x is string => typeof x === 'string'); } catch { /* none */ }
         return { id: row.id, sessionId: row.session_id, type: row.type, label: row.label, status: row.status, structured: sessionService.isStructuredTerminal(row), cwd: dir ? expandHome(dir) : null, mcpServers };
       },
-      send: (tid, text) => { sessionService.sendThreadMessage(tid, text, 'viewer'); },
+      send: (tid, content) => { sessionService.sendThreadMessage(tid, content, 'viewer'); },
       interrupt: (tid) => {
         const m = sessionService.structuredManagerForTerminal(tid);
         if (m?.isAlive(tid)) m.interrupt(tid);

@@ -17,6 +17,9 @@
  * cards=waiting|queued|running|all (all: one of each, oldest first); edited=1 marks the waiting card as
  * edited by the viewer and the queued one as edited by you. Pretty puts them at the end of the chat,
  * CLI stacks them above the terminal.
+ * Viewer images (spec 2026-12-01-share-viewer-images-design.md): image=1 puts a viewer image on the waiting card of
+ * pretty-cards (the card's <img> gets a canvas-drawn sample, as the owner route is not here); images=1 turns
+ * "Allow images" on for the live Interact link of the modal scenes.
  * It renders the real components with sample data. `fetch` and `WebSocket` are stand-ins in this
  * page, so nothing reaches a daemon: no thread and no share is made. The CLI scenes draw a stand-in
  * terminal (xterm needs a live PTY socket).
@@ -72,7 +75,7 @@ const share = (over: Partial<ShareInfo> = {}): ShareInfo => ({
   mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch', ...(q.get('approval') === 'ask' ? ['mcp__Atlassian__*'] : [])], approval: (q.get('approval') as ShareInfo['approval']) ?? 'filter',
   expiresAt: NOW + (65 * 60 + 12) * 1000, createdAt: NOW - 55 * 60_000, history: q.get('history') === '1',
   viewerTurn: q.get('turn') ? { phase: 'open', name: 'Jason Detamore' } : null,
-  hostOnline: true, viewers, pending: [], interactAllowed: true, maskSecrets: q.get('mask') !== '0', ...over,
+  hostOnline: true, viewers, pending: [], interactAllowed: true, maskSecrets: q.get('mask') !== '0', images: q.get('images') === '1', ...over,
 });
 const LONG = q.get('long') ? '\n\n' + Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: read the next order file, check each row against the schema, and write the bad rows to a report.`).join('\n') : '';
 /** hidden=1: a zero-width space, a bidi override, Unicode tag characters and 40 empty lines before the payload. */
@@ -88,9 +91,12 @@ function cardShare(over: Partial<ShareInfo> = {}): ShareInfo {
     viewers: [...viewers, { vid: 'v3', name: 'Mara Chen' }],
     approval: 'ask', tools: ['Read', 'Grep', 'Glob', 'LS', 'Bash', 'BashOutput', 'KillShell'],
     viewerTurn: want('running') ? { phase: 'open', name: 'Mara Chen' } : null,
-    pending: want('waiting') ? [{ pid: 'p1', vid: 'v1', name: 'Jeff Hill', at: NOW - 40_000, reason: 'Runs a command that changes files',
-      text: 'Can you add a test for the empty PIN case and run the share tests? Only the share tests, not the full suite: it takes too long on this Mac.' + LONG,
-      viewerEdited: edited }] : [],
+    pending: want('waiting') ? [q.get('image') === '1'
+      ? { pid: 'p1', vid: 'v1', name: 'Jeff Hill', at: NOW - 40_000, reason: 'Images always wait for you.',
+        text: 'This is what I see on the checkout page. Is it the same rounding bug?', image: { mediaType: 'image/png', width: 1280, height: 800, bytes: 61_000 } }
+      : { pid: 'p1', vid: 'v1', name: 'Jeff Hill', at: NOW - 40_000, reason: 'Runs a command that changes files',
+        text: 'Can you add a test for the empty PIN case and run the share tests? Only the share tests, not the full suite: it takes too long on this Mac.' + LONG,
+        viewerEdited: edited }] : [],
     queued: want('queued') ? [{ pid: 'q1', vid: 'v2', name: 'Jason Detamore', at: NOW - 30_000, by: 'owner', edited, text: 'Show me the diff for ShareBar.' }] : [],
     ...over,
   });
@@ -134,6 +140,24 @@ window.fetch = (async (input: RequestInfo | URL) => {
   else if (/\/api\/terminals$|\/api\/sessions\/[^/]+\/terminals$/.test(path)) body = [];
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }) as typeof fetch;
+
+// image=1: the owner route of a viewer image is not here, so each card <img> gets a canvas-drawn sample screenshot.
+if (q.get('image') === '1') {
+  const c = document.createElement('canvas');
+  c.width = 1280; c.height = 800;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#f4f5f7'; g.fillRect(0, 0, 1280, 800);
+  g.fillStyle = '#ffffff'; g.fillRect(60, 60, 1160, 680);
+  g.fillStyle = '#1f2937'; g.font = '600 34px sans-serif'; g.fillText('Checkout · Order 10482', 100, 120);
+  g.font = '24px sans-serif';
+  [['Adirondack chair', '$249.00'], ['Side table', '$178.00'], ['Cushion', '$64.00'], ['GST 5%', '$24.55'], ['QST 9.975%', '$48.98']]
+    .forEach((r, i) => { g.fillStyle = i % 2 ? '#ffffff' : '#f9fafb'; g.fillRect(100, 160 + i * 60, 1080, 60); g.fillStyle = '#374151'; g.fillText(r[0], 120, 200 + i * 60); g.fillText(r[1], 1000, 200 + i * 60); });
+  g.fillStyle = '#fee2e2'; g.fillRect(100, 500, 1080, 150);
+  g.fillStyle = '#b91c1c'; g.font = '600 28px sans-serif'; g.fillText('Tax total does not match the order total', 130, 555);
+  const sample = c.toDataURL('image/png');
+  const swap = () => document.querySelectorAll<HTMLImageElement>('[data-testid="share-prompt-image"]').forEach((img) => { if (img.src !== sample) img.src = sample; });
+  new MutationObserver(swap).observe(document.documentElement, { subtree: true, childList: true });
+}
 
 const shareSockets: ShareSocketLike[] = [];
 setShareSocketFactory(() => {

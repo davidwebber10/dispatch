@@ -523,3 +523,84 @@ describe('the viewer prompt pipeline', () => {
     });
   });
 });
+
+// ── viewer images (spec 2026-12-01-share-viewer-images-design.md, Fable review H1) ────────────────────────────
+describe('the viewer prompt pipeline: images', () => {
+  const IMG = { mediaType: 'image/png' as const, data: 'iVBORw0KGgo=', width: 4, height: 3, bytes: 8 };
+  const withImage = (pid: string, text = 'look at this') => ({ ...prompt(pid, text), image: IMG });
+
+  test('an image ALWAYS waits for the owner, also under the AI filter (the screen never sees it)', async () => {
+    const { p, deps, states, delivered } = setup({}, { approval: 'filter', images: true });
+    await p.onPrompt('s1', withImage('p1'));
+    expect(deps.screen).not.toHaveBeenCalled();
+    expect(states.map((x) => x[2])).toEqual(['checking', 'waiting']);
+    expect(p.pending('s1')[0]).toMatchObject({ pid: 'p1', image: IMG });
+    expect(delivered).toEqual([]);
+    expect(p.approve('s1', 'p1')).toBe(true);
+    expect(deps.deliver).toHaveBeenCalledWith('t1', 'Ana', expect.any(String), 'look at this', IMG);
+  });
+
+  test('an image is refused when the link has images off, and under Always allow (a switch to allow turns images off)', async () => {
+    const off = setup({}, { approval: 'ask', images: false });
+    await off.p.onPrompt('s1', withImage('p1'));
+    expect(off.states).toEqual([['s1', 'p1', 'blocked', VIEWER_REASONS.imagesOff]]);
+    const allow = setup({}, { approval: 'allow', images: true });
+    await allow.p.onPrompt('s1', withImage('p2'));
+    expect(allow.states).toEqual([['s1', 'p2', 'blocked', VIEWER_REASONS.imagesOff]]);
+    expect(allow.delivered).toEqual([]);
+  });
+
+  test('the pump checks again: an approved image whose link switched to allow (or images off) is never delivered', async () => {
+    const { p, s, busy, states, delivered, endTurn } = setup({}, { approval: 'ask', images: true });
+    busy.add('t1');
+    await p.onPrompt('s1', withImage('p1'));
+    p.approve('s1', 'p1');
+    expect(states.at(-1)?.[2]).toBe('queued');
+    s.approval = 'allow';
+    endTurn();
+    expect(delivered).toEqual([]);
+    expect(states.at(-1)).toEqual(['s1', 'p1', 'blocked', VIEWER_REASONS.imagesOff]);
+  });
+
+  test('the owner may approve without the image (Edit removes it, no swapping), and may clear the text when the image stays', async () => {
+    const a = setup({}, { approval: 'ask', images: true });
+    await a.p.onPrompt('s1', withImage('p1'));
+    a.p.approve('s1', 'p1', 'just the words', { dropImage: true });
+    expect(a.deps.deliver).toHaveBeenCalledWith('t1', 'Ana', expect.any(String), 'just the words', undefined);
+    const b = setup({}, { approval: 'ask', images: true });
+    await b.p.onPrompt('s1', withImage('p1'));
+    b.p.approve('s1', 'p1', '');
+    expect(b.deps.deliver).toHaveBeenCalledWith('t1', 'Ana', expect.any(String), '', IMG);
+    const c = setup({}, { approval: 'ask', images: true });
+    await c.p.onPrompt('s1', withImage('p1'));
+    expect(() => c.p.approve('s1', 'p1', '', { dropImage: true })).toThrow(PromptEditError);
+  });
+
+  test('a viewer edit keeps the image and the owner sees it again', async () => {
+    const { p, states } = setup({}, { approval: 'filter', images: true });
+    await p.onPrompt('s1', withImage('p1'));
+    await p.edit('s1', 'v1', 'p1', 'better words');
+    expect(p.pending('s1')[0]).toMatchObject({ text: 'better words', image: IMG, viewerEdited: true });
+    expect(states.at(-1)?.[2]).toBe('waiting');
+  });
+
+  test('images off for a live link: the waiting and queued image messages are blocked at once', async () => {
+    const { p, busy, states } = setup({}, { approval: 'ask', images: true });
+    busy.add('t1');
+    await p.onPrompt('s1', withImage('p1'));
+    await p.onPrompt('s1', { ...withImage('p2'), vid: 'v2', name: 'Bo' });
+    p.approve('s1', 'p2');
+    expect(p.dropImages('s1')).toBe(2);
+    expect(p.pending('s1')).toEqual([]);
+    expect(p.queued('s1')).toEqual([]);
+    expect(states.filter((x) => x[2] === 'blocked').map((x) => x[1]).sort()).toEqual(['p1', 'p2']);
+  });
+
+  test('the queued list names the image (no bytes)', async () => {
+    const { p, busy } = setup({}, { approval: 'ask', images: true });
+    busy.add('t1');
+    await p.onPrompt('s1', withImage('p1'));
+    p.approve('s1', 'p1');
+    expect(p.queued('s1')[0].image).toEqual({ mediaType: 'image/png', width: 4, height: 3, bytes: 8 });
+  });
+});

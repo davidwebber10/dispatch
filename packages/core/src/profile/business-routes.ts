@@ -218,6 +218,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/shares': refuse('share.list', NO_SHARING),
   'POST /api/shares/:id/prompts/:pid/approve': refuse('share.prompt', NO_SHARING),
   'POST /api/shares/:id/prompts/:pid/decline': refuse('share.prompt', NO_SHARING),
+  'GET /api/shares/:id/prompts/:pid/image': refuse('share.prompt', NO_SHARING),
   [`GET ${T}/share`]: refuse('share.read', NO_SHARING),
   [`POST ${T}/share`]: refuse('share.create', NO_SHARING),
   [`PATCH ${T}/share/:mode`]: refuse('share.update', NO_SHARING),

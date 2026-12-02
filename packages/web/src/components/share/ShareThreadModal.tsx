@@ -10,7 +10,7 @@ import { copyText } from '../../lib/clipboard';
 import { fontVar } from '../../lib/fontSize';
 import { viewerColor, viewerInitials } from '../../lib/shareViewers';
 import {
-  APPROVAL_LOCKED, DEFAULT_SHARE_MINUTES, DEFAULT_SHARE_TOOLS, FOREVER_WARNING, HIDE_SECRETS_HINT, HISTORY_HINT, HISTORY_OFF_HINT, INTERACT_NEEDS_CLAUDE, INTERACT_NEEDS_END,
+  APPROVAL_LOCKED, DEFAULT_SHARE_MINUTES, DEFAULT_SHARE_TOOLS, FOREVER_WARNING, HIDE_SECRETS_HINT, HISTORY_HINT, IMAGES_HINT, IMAGES_NEED_REVIEW, HISTORY_OFF_HINT, INTERACT_NEEDS_CLAUDE, INTERACT_NEEDS_END,
   INTERACT_WARNING, PIN_HINT, SHARE_DURATIONS, durationFromValue, durationValue, formatSharePin, needsAsk, shareLinkAndPin, timeLeft, toolsSummary, withoutDanger,
 } from '../../lib/shareTools';
 import { Toggle } from '../settings/ui';
@@ -27,6 +27,9 @@ export const SHARE_POLL_MS = 5000;
 
 /** A new share can be Interact only on a Claude Code thread (the only harness with a tool gate). */
 export const interactAllowedFor = (tab: Pick<Terminal, 'type'>): boolean => tab.type === 'claude-code';
+/** Allow images (spec 2026-12-01-share-viewer-images-design.md): a Claude thread on the Pretty transport only. */
+export const imagesAllowedFor = (tab: Pick<Terminal, 'type' | 'config'>): boolean =>
+  interactAllowedFor(tab) && (tab.config as { transport?: string } | undefined)?.transport === 'structured';
 
 /** The two links of a thread (owner decision 2026-12-01): one per mode, each with its own URL and PIN. */
 export const MODE_TITLE: Record<ShareMode, string> = { view: 'View only', interact: 'Interact' };
@@ -235,7 +238,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
   const mode = share.mode;
   const [now, setNow] = useState(() => Date.now());
   const approval = share.approval ?? DEFAULT_APPROVAL;
-  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | 'mask' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | 'mask' | 'images' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -251,7 +254,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
   }, [share.expiresAt]);
 
   /** One PATCH or DELETE; true when it worked. */
-  const run = async (kind: 'save' | 'extend' | 'stop' | 'mask', fn: () => Promise<ShareInfo | null>): Promise<boolean> => {
+  const run = async (kind: 'save' | 'extend' | 'stop' | 'mask' | 'images', fn: () => Promise<ShareInfo | null>): Promise<boolean> => {
     setBusy(kind); setError(null);
     try { useShares.getState().put(tab.id, mode, await fn()); return true; }
     catch (e) {
@@ -264,7 +267,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
     finally { setBusy(null); }
   };
   // The mode never goes in a PATCH: a link keeps the mode it was made with.
-  const change = (kind: 'save' | 'extend' | 'mask', input: Parameters<typeof shareApi.changeThreadShare>[2]) => run(kind, () => shareApi.changeThreadShare(tab.id, mode, input));
+  const change = (kind: 'save' | 'extend' | 'mask' | 'images', input: Parameters<typeof shareApi.changeThreadShare>[2]) => run(kind, () => shareApi.changeThreadShare(tab.id, mode, input));
   const pickApproval = (a: ShareApproval) => {
     setAllowConfirmed(false);
     if (a === 'allow') { setPendingAllow(true); return; }
@@ -276,6 +279,10 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
     if (await change('save', { tools, approval: needsAsk(tools) ? 'ask' : approval })) { setToolsOpen(false); setPendingAllow(false); }
   };
   const maskSecrets = share.maskSecrets !== false;
+  // Allow images: an Interact link of a Pretty thread; Always allow turns it off (the daemon does too).
+  const imagesRow = mode === 'interact' && share.kind === 'pretty';
+  const imagesBlocked = approval === 'allow' || pendingAllow;
+  const images = share.images === true && !imagesBlocked;
   const stop = () => { setConfirmStop(false); void run('stop', async () => { await shareApi.stopThreadShare(tab.id, mode); return null; }); };
   const [bothDone, doCopyBoth] = useCopied();
   const brake = async () => {
@@ -349,6 +356,10 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
         )}
         {mode === 'interact' && <ToolsRow tools={share.tools} onOpen={() => { setError(null); setToolsOpen(true); }} />}
         <SwitchRow title="Hide secrets" hint={HIDE_SECRETS_HINT} on={maskSecrets} disabled={busy !== null} onToggle={() => void change('mask', { maskSecrets: !maskSecrets })} />
+        {imagesRow && (
+          <SwitchRow title="Allow images" hint={imagesBlocked ? IMAGES_NEED_REVIEW : IMAGES_HINT} on={images} disabled={busy !== null || imagesBlocked}
+            onToggle={() => void change('images', { images: !images })} />
+        )}
       </Rows>
 
       <InfoLine>
@@ -380,6 +391,11 @@ function NewLink({ tab, mode, settings }: { tab: Terminal; mode: ShareMode; sett
   const [minutes, setMinutes] = useState<number | null>(mode === 'interact' && defaultMinutes === null ? DEFAULT_SHARE_MINUTES : defaultMinutes);
   const [history, setHistory] = useState(false);
   const [maskSecrets, setMaskSecrets] = useState(d.maskSecrets !== false);
+  // Allow images: off by default; an Interact link of a Pretty thread only; never under Always allow.
+  const [imagesPick, setImages] = useState(false);
+  const imagesRow = mode === 'interact' && imagesAllowedFor(tab);
+  const imagesBlocked = p.approval === 'allow';
+  const images = imagesPick && !imagesBlocked;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -389,7 +405,7 @@ function NewLink({ tab, mode, settings }: { tab: Terminal; mode: ShareMode; sett
     setBusy(true); setError(null);
     try {
       const share = await shareApi.startThreadShare(tab.id, mode === 'interact'
-        ? { mode, tools: p.tools, minutes, approval: p.approval, history, maskSecrets }
+        ? { mode, tools: p.tools, minutes, approval: p.approval, history, maskSecrets, ...(imagesRow ? { images } : {}) }
         : { mode, tools: [], minutes, approval: p.approval, history, maskSecrets });
       useShares.getState().put(tab.id, mode, share);
     } catch (e) {
@@ -424,6 +440,9 @@ function NewLink({ tab, mode, settings }: { tab: Terminal; mode: ShareMode; sett
         </div>
         <SwitchRow title="Include earlier messages" hint={history ? HISTORY_HINT : HISTORY_OFF_HINT} on={history} onToggle={() => setHistory((h) => !h)} />
         <SwitchRow title="Hide secrets" hint={HIDE_SECRETS_HINT} on={maskSecrets} onToggle={() => setMaskSecrets((m) => !m)} />
+        {imagesRow && (
+          <SwitchRow title="Allow images" hint={imagesBlocked ? IMAGES_NEED_REVIEW : IMAGES_HINT} on={images} disabled={imagesBlocked} onToggle={() => setImages((x) => !x)} />
+        )}
       </Rows>
       {mode === 'interact' && <InfoLine>{interactWarning}</InfoLine>}
       {error && <span role="alert" style={errorLine}>{error}</span>}

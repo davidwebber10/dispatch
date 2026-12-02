@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import { LIMITS, cleanName, type PromptState, type ShareMode } from './protocol.js';
 import type { Verdict, ScreenContext } from './screen.js';
 import type { TurnPhase, ViewerTurn } from './tool-gate.js';
-import { cleanViewerText } from './viewer-prefix.js';
+import { cleanViewerText, type ViewerImage } from './viewer-prefix.js';
 
 /**
  * How a viewer prompt gets in (owner request 2026-12-01):
@@ -40,7 +40,18 @@ export const VIEWER_REASONS = {
   declined: 'The owner declined it.',
   blocked: 'Blocked by the safety check.',
   failed: 'It could not be delivered.',
+  imagesOff: 'Images are off for this link.',
 } as const;
+
+/** The owner's reason on a waiting message with an image (Fable review H1: the AI filter cannot see images). */
+export const IMAGE_WAITS_REASON = 'Images always wait for you.';
+
+/** An image may go in only with "Allow images" on and the owner reviewing: approval `ask` or `filter` (H1). */
+export const imagesAllowed = (s: Pick<PipelineShare, 'images' | 'approval'>): boolean => s.images === true && (s.approval === 'ask' || s.approval === 'filter');
+
+/** An image as the owner's lists name it: no bytes (the card loads them from the owner's image route). */
+export type ImageMeta = Omit<ViewerImage, 'data'>;
+const metaOf = (i: ViewerImage): ImageMeta => ({ mediaType: i.mediaType, width: i.width, height: i.height, bytes: i.bytes });
 
 /** Which path let a prompt in, for the daemon log (never with the prompt text). */
 export interface DeliveryPath { approval: ApprovalMode; verdict: 'ok' | 'flag' | 'none'; by: 'screen' | 'owner' | 'allow' }
@@ -55,9 +66,12 @@ export interface PipelineShare {
   interactAllowed: boolean;
   /** The owner's display name: viewers may not use it. */
   ownerName?: string;
+  /** "Allow images" on this link. */
+  images?: boolean;
 }
 
-export interface ViewerPrompt { pid: string; vid: string; name: string; text: string }
+/** `image`: the canonical copy of the viewer's image (image-decode.ts), when they attached one. */
+export interface ViewerPrompt { pid: string; vid: string; name: string; text: string; image?: ViewerImage }
 /** A prompt that waits for the owner. `reason` is the screen's own words: for the owner only. */
 export interface PendingPrompt extends ViewerPrompt {
   reason: string; at: number; verdict?: 'flag' | 'none';
@@ -73,7 +87,7 @@ export type QueuedBy = 'owner' | 'filter' | 'allow';
  * A prompt that is let in and waits for an idle thread (owner report 2026-12-01: an approved prompt "didn't go
  * anywhere" while the thread was busy). `edited`: the owner changed the text before approving it.
  */
-export interface QueuedPrompt { pid: string; vid: string; name: string; text: string; at: number; by: QueuedBy; edited: boolean }
+export interface QueuedPrompt { pid: string; vid: string; name: string; text: string; at: number; by: QueuedBy; edited: boolean; image?: ImageMeta }
 
 /** An owner's edit that cannot go in (empty, too long, not text). The route answers 400. */
 export class PromptEditError extends Error {
@@ -84,10 +98,10 @@ export class PromptEditError extends Error {
  * The owner's edit of a viewer prompt, cleaned exactly like a viewer's own prompt (cleanViewerText: hidden
  * characters removed, long blank runs cut) and held to the same size limit. `{ error }` when it cannot go in.
  */
-export function editedPromptText(raw: unknown): { text: string } | { error: string } {
+export function editedPromptText(raw: unknown, allowEmpty = false): { text: string } | { error: string } {
   if (typeof raw !== 'string') return { error: 'The text must be a string.' };
   const text = cleanViewerText(raw);
-  if (!text.trim()) return { error: 'The message is empty.' };
+  if (!text.trim() && !allowEmpty) return { error: 'The message is empty.' };
   if (Buffer.byteLength(text, 'utf8') > LIMITS.promptMaxBytes) return { error: 'The message is too long.' };
   return { text };
 }
@@ -106,8 +120,8 @@ export interface PipelineDeps {
   screen(text: string, context: ScreenContext[]): Promise<Verdict>;
   /** The last thread messages, for the screen. */
   context?(terminalId: string): ScreenContext[];
-  /** Put the viewer's message (already wrapped with the nonce) in the thread. Throws when it cannot. */
-  deliver(terminalId: string, name: string, nonce: string, text: string): void;
+  /** Put the viewer's message (already wrapped with the nonce) in the thread, with its image. Throws when it cannot. */
+  deliver(terminalId: string, name: string, nonce: string, text: string, image?: ViewerImage): void;
   /** 'open' for a thread whose turn starts at the send (Pretty); 'pending' for one that confirms it (CLI). */
   startPhase(terminalId: string): 'pending' | 'open';
   /** The thread's working directory: the file tools' limit. */
@@ -130,7 +144,7 @@ export interface PipelineDeps {
   nonce?(): string;
 }
 
-interface Queued { shareId: string; terminalId: string; pid: string; vid: string; name: string; text: string; path: DeliveryPath; at: number; edited: boolean; shown?: boolean }
+interface Queued { shareId: string; terminalId: string; pid: string; vid: string; name: string; text: string; path: DeliveryPath; at: number; edited: boolean; shown?: boolean; image?: ViewerImage }
 
 export class PromptPipeline {
   private readonly waiting = new Map<string, PendingPrompt[]>(); // by share id
@@ -156,7 +170,14 @@ export class PromptPipeline {
     return this.queue.filter((q) => q.shareId === shareId).map((q) => ({
       pid: q.pid, vid: q.vid, name: q.name, text: q.text, at: q.at, edited: q.edited,
       by: q.path.by === 'owner' ? 'owner' : q.path.by === 'allow' ? 'allow' : 'filter',
+      ...(q.image ? { image: metaOf(q.image) } : {}),
     }));
+  }
+
+  /** The canonical image of a waiting or queued prompt (the owner's card loads it), or null. */
+  image(shareId: string, pid: string): ViewerImage | null {
+    return (this.waiting.get(shareId) ?? []).find((p) => p.pid === pid)?.image
+      ?? this.queue.find((q) => q.shareId === shareId && q.pid === pid)?.image ?? null;
   }
 
   /** True while a viewer turn holds the thread (pending or open): the owner's input waits. */
@@ -193,6 +214,10 @@ export class PromptPipeline {
       this.deps.sendState(shareId, prompt.pid, 'blocked', VIEWER_REASONS.busyViewer);
       return;
     }
+    if (prompt.image && !imagesAllowed(share)) {
+      this.deps.sendState(shareId, prompt.pid, 'blocked', VIEWER_REASONS.imagesOff);
+      return;
+    }
     if (this.queue.filter((q) => q.shareId === shareId).length >= QUEUE_MAX_PER_SHARE) {
       this.deps.sendState(shareId, prompt.pid, 'blocked', VIEWER_REASONS.queueFull);
       return;
@@ -212,6 +237,9 @@ export class PromptPipeline {
     let verdict: Verdict;
     if (share.approval === 'ask') {
       verdict = { verdict: 'flag', reason: 'The owner approves every message.' };
+    } else if (prompt.image) {
+      // H1: the AI filter cannot see an image, so a message with one always waits for the owner.
+      verdict = { verdict: 'flag', reason: IMAGE_WAITS_REASON };
     } else {
       const key = `${shareId}/${prompt.vid}`;
       this.checking.add(key);
@@ -255,24 +283,28 @@ export class PromptPipeline {
    * text in place of the viewer's (cleaned like a viewer prompt; PromptEditError when it cannot go in, and the
    * prompt still waits). It still goes in as the viewer's message, with the share's tools and gate.
    */
-  approve(shareId: string, pid: string, edit?: string): boolean {
+  approve(shareId: string, pid: string, edit?: string, opts: { dropImage?: boolean } = {}): boolean {
+    const share = this.deps.share(shareId);
+    if (!share) return false;
+    const found = (this.waiting.get(shareId) ?? []).find((x) => x.pid === pid);
+    if (!found) return false;
+    // The owner may remove the image (never swap it). The text may be empty only while an image goes with it.
+    const keepImage = !!found.image && !opts.dropImage;
     let text: string | undefined;
-    if (edit !== undefined) {
-      const e = editedPromptText(edit);
+    if (edit !== undefined || (opts.dropImage && found.image)) {
+      const e = editedPromptText(edit ?? found.text, keepImage);
       if ('error' in e) throw new PromptEditError(e.error);
       text = e.text;
     }
-    const share = this.deps.share(shareId);
-    if (!share) return false;
-    const p = this.take(shareId, pid);
-    if (!p) return false;
-    const edited = text !== undefined && text !== p.text;
+    const p = this.take(shareId, pid)!;
+    if (!keepImage) delete p.image;
+    const edited = (text !== undefined && text !== p.text) || (!!found.image && !keepImage);
     if (edited) {
       try { (this.deps.log ?? console.log)(`[share] viewer prompt edited by the owner: share=${shareId} thread=${share.terminalId} pid=${pid}`); } catch { /* a log line never blocks */ }
     }
     this.deps.changed(share.terminalId);
     // The owner chose this one: the queue cap does not refuse it.
-    this.enqueue(share, edited ? { ...p, text: text! } : p, { approval: share.approval, verdict: p.verdict ?? 'flag', by: 'owner' }, edited);
+    this.enqueue(share, text !== undefined ? { ...p, text } : p, { approval: share.approval, verdict: p.verdict ?? 'flag', by: 'owner' }, edited);
     return true;
   }
 
@@ -327,13 +359,14 @@ export class PromptPipeline {
     const e = editedPromptText(raw);
     if ('error' in e) { this.deps.sendState(shareId, pid, state, VIEWER_REASONS.emptyEdit); return false; }
     const name = found.where === 'waiting' ? found.p.name : found.q.name;
+    const image = found.where === 'waiting' ? found.p.image : found.q.image;
     this.remove(shareId, found);
     this.logViewerChange(shareId, share.terminalId, pid, 'edited');
     this.deps.changed(share.terminalId);
     this.deps.sendState(shareId, pid, 'checking', undefined, e.text);
     const key = `${shareId}/${pid}`;
     this.editing.set(key, { vid, cancelled: false });
-    try { await this.admit(share, { pid, vid, name, text: e.text }, true); } finally { this.editing.delete(key); }
+    try { await this.admit(share, { pid, vid, name, text: e.text, ...(image ? { image } : {}) }, true); } finally { this.editing.delete(key); }
     return true;
   }
 
@@ -348,7 +381,7 @@ export class PromptPipeline {
   }
 
   private enqueue(share: PipelineShare, p: ViewerPrompt, path: DeliveryPath, edited = false): void {
-    const item: Queued = { shareId: share.id, terminalId: share.terminalId, pid: p.pid, vid: p.vid, name: p.name, text: p.text, path, at: this.now(), edited };
+    const item: Queued = { shareId: share.id, terminalId: share.terminalId, pid: p.pid, vid: p.vid, name: p.name, text: p.text, path, at: this.now(), edited, ...(p.image ? { image: p.image } : {}) };
     this.queue.push(item);
     this.pump(share.terminalId);
     // Still in the queue: the thread is busy. The viewer and the owner see that it waits for the thread.
@@ -448,7 +481,7 @@ export class PromptPipeline {
       const q = this.queue[i];
       if (q.shareId !== shareId || q.path.by === 'owner') continue;
       this.queue.splice(i--, 1);
-      const pending: PendingPrompt = { pid: q.pid, vid: q.vid, name: q.name, text: q.text, reason: 'The share changed: the owner approves the waiting messages again.', at: this.now(), verdict: q.path.verdict === 'ok' ? 'none' : q.path.verdict, length: q.text.length };
+      const pending: PendingPrompt = { pid: q.pid, vid: q.vid, name: q.name, text: q.text, reason: 'The share changed: the owner approves the waiting messages again.', at: this.now(), verdict: q.path.verdict === 'ok' ? 'none' : q.path.verdict, length: q.text.length, ...(q.image ? { image: q.image } : {}) };
       this.waiting.set(shareId, [...(this.waiting.get(shareId) ?? []), pending]);
       this.deps.sendState(shareId, q.pid, 'waiting', VIEWER_REASONS.waiting);
       try { this.deps.notifyFlagged(share, pending); } catch { /* a failed push never blocks */ }
@@ -458,6 +491,25 @@ export class PromptPipeline {
     return n;
   }
 
+  /**
+   * Images went off for a live link (the owner turned off "Allow images", or picked Always allow): every waiting
+   * or queued message with an image is blocked now. Returns how many.
+   */
+  dropImages(shareId: string): number {
+    const share = this.deps.share(shareId);
+    const out: string[] = [];
+    const list = this.waiting.get(shareId) ?? [];
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].image) out.push(list.splice(i, 1)[0].pid);
+    if (!list.length) this.waiting.delete(shareId);
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      const q = this.queue[i];
+      if (q.shareId === shareId && q.image) { this.queue.splice(i, 1); out.push(q.pid); }
+    }
+    for (const pid of out) this.deps.sendState(shareId, pid, 'blocked', VIEWER_REASONS.imagesOff);
+    if (out.length && share) this.deps.changed(share.terminalId);
+    return out.length;
+  }
+
   /** The share ended: its waiting and queued prompts are forgotten (a running turn keeps its gate). */
   dropShare(shareId: string): void {
     this.waiting.delete(shareId);
@@ -465,7 +517,7 @@ export class PromptPipeline {
   }
 
   private log(q: Queued, outcome: 'delivered' | 'failed'): void {
-    const line = `[share] viewer prompt ${outcome}: share=${q.shareId} thread=${q.terminalId} pid=${q.pid} approval=${q.path.approval} verdict=${q.path.verdict} by=${q.path.by}${q.edited ? ' edited=yes' : ''}`;
+    const line = `[share] viewer prompt ${outcome}: share=${q.shareId} thread=${q.terminalId} pid=${q.pid} approval=${q.path.approval} verdict=${q.path.verdict} by=${q.path.by}${q.edited ? ' edited=yes' : ''}${q.image ? ' image=yes' : ''}`;
     try { (this.deps.log ?? console.log)(line); } catch { /* a log line never blocks */ }
   }
 
@@ -492,11 +544,17 @@ export class PromptPipeline {
         this.log(q, 'failed');
         continue;
       }
+      // H1, checked again at the last step: an image goes in only with images on and the owner reviewing.
+      if (q.image && !imagesAllowed(share)) {
+        this.deps.sendState(q.shareId, q.pid, 'blocked', VIEWER_REASONS.imagesOff);
+        this.log(q, 'failed');
+        continue;
+      }
       const nonce = this.nonce();
       // The gate first (row + marker), then the text: the thread never sees the prompt ungated.
       this.deps.turns.begin(terminalId, { shareId: share.id, nonce, name: q.name, tools: [...share.tools], cwd: this.deps.cwd(terminalId) }, this.deps.startPhase(terminalId));
       try {
-        this.deps.deliver(terminalId, q.name, nonce, q.text);
+        this.deps.deliver(terminalId, q.name, nonce, q.text, q.image);
         this.deps.sendState(q.shareId, q.pid, 'sent');
         this.log(q, 'delivered');
       } catch {

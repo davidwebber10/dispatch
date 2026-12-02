@@ -204,3 +204,32 @@ describe('cleanAnchor keeps a precise anchor', () => {
     expect(cleanAnchor({ item: '7', fx: 0.1, fy: 0.2, path: ['bad part'] })).toBeNull();
   });
 });
+
+describe('viewer images (spec 2026-12-01-share-viewer-images-design.md)', () => {
+  it('images are off until the room says on; the images frame turns them on and off', () => {
+    expect(initialState.images).toBe(false);
+    let s = reduce(initialState, { t: 'images', on: true } as never);
+    expect(s.images).toBe(true);
+    s = reduce(s, { t: 'images', on: false } as never);
+    expect(s.images).toBe(false);
+  });
+
+  it('an unknown frame leaves the state as it is (a newer room never breaks the page)', () => {
+    const s = reduce(initialState, { t: 'something-new' } as never);
+    expect(s).toBe(initialState);
+  });
+
+  it('a message with an image keeps its preview, and an image with no text matches its ack', () => {
+    let s = act(initialState, { type: 'send', localId: 'l1', text: '', now: 1, image: { url: 'blob:x', width: 40, height: 30 } });
+    expect(s.prompts[0].image).toEqual({ url: 'blob:x', width: 40, height: 30 });
+    s = reduce(s, { t: 'prompt-ack', pid: 'p1', text: '' });
+    expect(s.prompts[0]).toMatchObject({ pid: 'p1', state: 'checking', image: { url: 'blob:x' } });
+  });
+
+  it('a refused image fails the message that waits for its ack, in plain words', () => {
+    let s = act(initialState, { type: 'send', localId: 'l1', text: 'look', now: 1, image: { url: 'blob:x', width: 4, height: 4 } });
+    s = reduce(s, { t: 'error', code: 'image', message: 'Images are off for this link.' } as never);
+    expect(s.prompts[0]).toMatchObject({ state: 'failed', error: 'Images are off for this link.' });
+    expect(s.notice).toBeNull();
+  });
+});
