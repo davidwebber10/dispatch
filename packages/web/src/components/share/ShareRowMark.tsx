@@ -1,17 +1,11 @@
-import { Broadcast } from '@phosphor-icons/react';
 import { useLiveShare } from '../../stores/shares';
 import { useFeature } from '../../lib/profile';
+import { ShareIndicator } from './ShareIndicator';
 
-/** A small mark on a thread row in the sidebar while that thread has a live share (2026-12-01). */
-export function ShareRowMark({ terminalId }: { terminalId: string }) {
+/** The share indicator of one thread, from the live-share list: nothing while it is not shared (2026-12-01). */
+export function ShareRowMark({ terminalId, size }: { terminalId: string; size?: number }) {
   const allowed = useFeature('share');
   const share = useLiveShare(allowed ? terminalId : null);
   if (!allowed || !share) return null;
-  const n = share.viewers.length;
-  return (
-    <span data-testid="share-row-mark" role="img" aria-label={`Shared, ${n} ${n === 1 ? 'viewer' : 'viewers'}`} title={`Shared live, ${n} ${n === 1 ? 'viewer' : 'viewers'}`}
-      style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--color-accent)', flexShrink: 0 }}>
-      <Broadcast size={12} weight="bold" />
-    </span>
-  );
+  return <ShareIndicator viewers={share.viewers.length} live={share.hostOnline} waiting={share.pending.length > 0} size={size} />;
 }

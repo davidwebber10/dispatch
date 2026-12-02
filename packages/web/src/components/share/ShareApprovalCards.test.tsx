@@ -62,8 +62,11 @@ describe('ShareApprovalCards', () => {
 });
 
 describe('ShareRowMark', () => {
-  it('the sidebar row mark shows only for a shared thread', () => {
+  it('the row mark shows only for a shared thread, amber while a prompt waits', () => {
     render(<><ShareRowMark terminalId="t1" /><ShareRowMark terminalId="t2" /></>);
-    expect(screen.getAllByTestId('share-row-mark')).toHaveLength(1);
+    const marks = screen.getAllByTestId('share-indicator');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].dataset.state).toBe('waiting');
+    expect(marks[0].textContent).toBe('2');
   });
 });
