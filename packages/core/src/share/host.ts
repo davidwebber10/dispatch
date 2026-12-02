@@ -1,9 +1,11 @@
 // The host socket of one live share (spec "Daemon › Host connection"): an OUTBOUND WebSocket from this
 // computer to the relay room, with the owner secret. The daemon never opens to the internet.
 // Reconnects with backoff (1 s → 30 s); `onOpen` runs at every (re)connect, so the caller sends a
-// fresh snapshot each time.
+// fresh snapshot each time. Keepalive (protocol.ts KEEPALIVE): a socket that stops answering pings died with
+// no close event (a relay deploy, a network change); it is dropped and opened again, so the room gets a fresh
+// snapshot instead of frames that go nowhere.
 import WebSocket from 'ws';
-import type { HostFrame, RoomToHostFrame } from './protocol.js';
+import { KEEPALIVE, type HostFrame, type RoomToHostFrame } from './protocol.js';
 
 export const MIN_BACKOFF_MS = 1000;
 export const MAX_BACKOFF_MS = 30_000;
@@ -31,6 +33,9 @@ export interface HostConnectionOptions {
   onGone(): void;
   minBackoffMs?: number;
   maxBackoffMs?: number;
+  /** Tests: the keepalive interval and timeout (default KEEPALIVE.everyMs / timeoutMs). */
+  keepaliveMs?: number;
+  keepaliveTimeoutMs?: number;
 }
 
 export class HostConnection {
@@ -39,6 +44,10 @@ export class HostConnection {
   private backoff = 0;
   private closed = false;
   private isOnline = false;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private waitTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The relay answered a ping on this socket (an older relay never does: then no ping counts). */
+  private answers = false;
 
   constructor(private readonly o: HostConnectionOptions) {}
 
@@ -51,15 +60,18 @@ export class HostConnection {
     const ws = new WebSocket(this.o.url, { headers: { Authorization: `Bearer ${secret}` }, handshakeTimeout: 15_000 });
     this.ws = ws;
     let gone = false;
+    this.answers = false;
     ws.on('open', () => {
       if (this.ws !== ws) return;
       this.backoff = 0;
       this.isOnline = true;
       this.o.onStatus(true);
       try { this.o.onOpen(); } catch (err) { console.warn('[share] snapshot failed:', err); }
+      this.keepalive(ws);
     });
     ws.on('message', (data) => {
       if (this.ws !== ws) return;
+      if (String(data) === KEEPALIVE.pong) { this.answers = true; if (this.waitTimer) { clearTimeout(this.waitTimer); this.waitTimer = null; } return; }
       let f: unknown;
       try { f = JSON.parse(String(data)); } catch { return; }
       if (f && typeof f === 'object' && typeof (f as { t?: unknown }).t === 'string') this.o.onFrame(f as RoomToHostFrame);
@@ -72,12 +84,40 @@ export class HostConnection {
     ws.on('error', () => { /* the close handler below retries */ });
     ws.on('close', () => {
       if (this.ws !== ws) return;
+      this.stopKeepalive();
       this.ws = null;
       if (this.isOnline) { this.isOnline = false; this.o.onStatus(false); }
       if (this.closed) return;
       if (gone) { this.closed = true; this.o.onGone(); return; }
       this.retry();
     });
+  }
+
+  /** Ping now and every KEEPALIVE.everyMs; once the relay answers, a ping with no pong in time drops the socket. */
+  private keepalive(ws: WebSocket): void {
+    this.stopKeepalive();
+    const ping = () => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      try { ws.send(KEEPALIVE.ping); } catch { return; }
+      if (!this.answers || this.waitTimer) return;
+      this.waitTimer = setTimeout(() => {
+        this.waitTimer = null;
+        if (this.ws !== ws) return;
+        console.warn('[share] the relay stopped answering; reconnecting');
+        ws.terminate(); // the close handler retries, and onOpen sends the snapshot again
+      }, this.o.keepaliveTimeoutMs ?? KEEPALIVE.timeoutMs);
+      this.waitTimer.unref?.();
+    };
+    ping();
+    this.pingTimer = setInterval(ping, this.o.keepaliveMs ?? KEEPALIVE.everyMs);
+    this.pingTimer.unref?.();
+  }
+
+  private stopKeepalive(): void {
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    if (this.waitTimer) clearTimeout(this.waitTimer);
+    this.pingTimer = null;
+    this.waitTimer = null;
   }
 
   private retry(): void {
@@ -94,6 +134,7 @@ export class HostConnection {
   reconnect(): void {
     if (this.closed) return;
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this.stopKeepalive();
     const ws = this.ws;
     this.ws = null;
     if (this.isOnline) { this.isOnline = false; this.o.onStatus(false); }
@@ -111,6 +152,7 @@ export class HostConnection {
   close(): void {
     this.closed = true;
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this.stopKeepalive();
     const ws = this.ws;
     this.ws = null;
     if (this.isOnline) { this.isOnline = false; this.o.onStatus(false); }

@@ -151,8 +151,12 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
       return live ? { ...s, live: applyLive(s.live, live), liveSeq: live.seq } : s;
     }
     case 'hello':
+      // A hello starts every connection, a reconnect too: the page becomes what a refresh would show. The room
+      // sends the rest again (snapshot, viewers, scroll); the live text, cursors and drafts come with the next
+      // frames. Stale live text kept a step "running" after a relay restart (2026-12-02).
       return {
-        ...s, connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
+        ...s, live: [], liveSeq: 0, peers: {}, drafts: {}, ownerScroll: null,
+        connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
         hostOnline: f.hostOnline, title: f.config.title || s.title, notice: null,
         ownerName: typeof f.ownerName === 'string' && f.ownerName ? f.ownerName : s.ownerName,
       };

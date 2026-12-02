@@ -8,6 +8,7 @@ import {
   LIVE_LIMITS, cleanLive,
   cleanScroll, type ScrollFrame,
   cleanState, type StateFrame,
+  KEEPALIVE,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
@@ -90,6 +91,16 @@ export class ShareRoom extends DurableObject<Env> {
   private lastScroll: ScrollFrame | null = null;
   /** The host's last state frame (busy, compaction, retry, sign-in, question): memory only, for a viewer who joins. */
   private lastState: StateFrame | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Keepalive (protocol.ts KEEPALIVE): the runtime answers a ping at once, without waking the room. A page or a
+    // daemon whose ping gets no answer knows its socket died with no close (a deploy), and reconnects.
+    // (Guarded: the unit tests build a room on a stub state, outside the Workers runtime.)
+    if (typeof WebSocketRequestResponsePair === 'function' && typeof ctx.setWebSocketAutoResponse === 'function') {
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE.ping, KEEPALIVE.pong));
+    }
+  }
 
   // ---- storage ----------------------------------------------------------------------------------
 
