@@ -842,7 +842,11 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // the LAST thing the CLI writes for a turn) — so if it was sent with a source tag,
         // this is the earliest safe moment to resolve it to a real disk uuid (see
         // sessions/service.ts's 'message-source' listener, which does the disk read + persist).
-        if (session.pendingSource) this.fire('message-source', terminalId, session.pendingSource, session.pendingViewerName);
+        if (session.pendingSource) {
+          // The viewer's name rides only with a viewer's message (the event shape of every other source is unchanged).
+          if (session.pendingViewerName) this.fire('message-source', terminalId, session.pendingSource, session.pendingViewerName);
+          else this.fire('message-source', terminalId, session.pendingSource);
+        }
         session.pendingSource = undefined;
         session.pendingViewerName = undefined;
       }
