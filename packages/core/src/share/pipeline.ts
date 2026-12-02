@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { cleanName, type PromptState, type ShareMode } from './protocol.js';
 import type { Verdict, ScreenContext } from './screen.js';
 import type { TurnPhase, ViewerTurn } from './tool-gate.js';
+import { cleanViewerText } from './viewer-prefix.js';
 
 /**
  * How a viewer prompt gets in (owner request 2026-12-01):
@@ -54,7 +55,11 @@ export interface PipelineShare {
 
 export interface ViewerPrompt { pid: string; vid: string; name: string; text: string }
 /** A prompt that waits for the owner. `reason` is the screen's own words: for the owner only. */
-export interface PendingPrompt extends ViewerPrompt { reason: string; at: number; verdict?: 'flag' | 'none' }
+export interface PendingPrompt extends ViewerPrompt {
+  reason: string; at: number; verdict?: 'flag' | 'none';
+  /** The full length of `text` in characters (security review 2, M5): the card says how much it holds. */
+  length: number;
+}
 
 /** The turn store, as the pipeline uses it (turns.ts TurnStore; a test passes a fake). */
 export interface TurnsLike {
@@ -123,7 +128,9 @@ export class PromptPipeline {
     return this.checking.has(`${shareId}/${vid}`) || (this.waiting.get(shareId) ?? []).some((p) => p.vid === vid);
   }
 
-  async onPrompt(shareId: string, prompt: ViewerPrompt): Promise<void> {
+  async onPrompt(shareId: string, raw: ViewerPrompt): Promise<void> {
+    // What the owner approves is what the thread gets: hidden characters removed, long blank runs cut (M5).
+    const prompt: ViewerPrompt = { ...raw, text: cleanViewerText(raw.text) };
     const share = this.deps.share(shareId);
     if (!share) return;
     if (share.mode !== 'interact' || !share.interactAllowed) {
@@ -168,7 +175,7 @@ export class PromptPipeline {
       this.enqueue(still, prompt, { approval: share.approval, verdict: 'ok', by: 'screen' });
       return;
     }
-    const pending: PendingPrompt = { ...prompt, reason: verdict.reason, at: this.now(), verdict: share.approval === 'ask' ? 'none' : 'flag' };
+    const pending: PendingPrompt = { ...prompt, reason: verdict.reason, at: this.now(), verdict: share.approval === 'ask' ? 'none' : 'flag', length: prompt.text.length };
     this.waiting.set(shareId, [...(this.waiting.get(shareId) ?? []), pending]);
     this.deps.sendState(shareId, prompt.pid, 'waiting', VIEWER_REASONS.waiting);
     try { this.deps.notifyFlagged(still, pending); } catch { /* a failed push never blocks the prompt */ }

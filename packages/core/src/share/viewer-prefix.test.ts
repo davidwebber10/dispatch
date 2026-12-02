@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { sanitizeViewerText, viewerMessage, viewerNameOf, viewerTagOf } from './viewer-prefix.js';
+import { cleanViewerText, sanitizeViewerText, viewerMessage, viewerNameOf, viewerTagOf } from './viewer-prefix.js';
 import { ptyMessagePayload } from '../sessions/pty-message.js';
 
 const NONCE = 'a1b2c3d4e5f6a1b2c3d4e5f6';
@@ -36,5 +36,21 @@ describe('the viewer message (review item 5)', () => {
   test('a name with quotes or brackets cannot break the tag', () => {
     const m = viewerMessage('A"><x', NONCE, 'y');
     expect(viewerTagOf(m)?.name).toBe('Ax');
+  });
+});
+
+describe('security review 2 (Fable): M5, text the owner cannot see', () => {
+  test('tag characters, zero-width, bidi override and isolate, and other Cf characters are removed', () => {
+    const hidden = '\u{E0001}\u{E0061}\u{E007F}​‌‍⁠﻿‪‫‬‭‮⁦⁧⁨⁩‎‏­؜';
+    const out = sanitizeViewerText(`run${hidden} tests`);
+    expect(out).toBe('run tests');
+    expect(viewerMessage('Ana', 'abcdef123456', `a${hidden}b`)).toBe('<shared-viewer name="Ana" nonce="abcdef123456">ab</shared-viewer>');
+  });
+  test('runs of more than two empty lines collapse to two', () => {
+    expect(sanitizeViewerText(`hi${'\n'.repeat(40)}payload`)).toBe('hi\n\n\npayload');
+    expect(sanitizeViewerText('a\n \n\t\n  \n\nb')).toBe('a\n\n\nb');
+    expect(sanitizeViewerText('a\r\n\r\n\r\n\r\n\r\nb')).toBe('a\n\n\nb');
+    expect(sanitizeViewerText('a\n\n\nb')).toBe('a\n\n\nb');
+    expect(cleanViewerText('a    b')).toBe('a\n\n\nb');
   });
 });

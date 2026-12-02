@@ -35,8 +35,11 @@ export interface ShareInfo {
   expiresAt: number | null; createdAt: number;
   hostOnline: boolean;
   viewers: { vid: string; name: string }[];
-  /** The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. */
-  pending: { pid: string; vid: string; name: string; text: string; reason: string; at: number }[];
+  /**
+   * The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. `text` has its
+   * hidden characters removed (exactly what the thread will get); `length` is its full length in characters.
+   */
+  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number }[];
   interactAllowed: boolean;
   /** A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's next turn), or null. */
   viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
@@ -246,7 +249,7 @@ export class ShareService {
       kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
-      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, reason, at }) => ({ pid, vid, name, text, reason, at })),
+      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at }) => ({ pid, vid, name, text, length, reason, at })),
       interactAllowed: this.interactAllowed(row.terminalId),
       viewerTurn: row.mode === 'interact' ? this.viewerTurnOf(row.terminalId) : null,
     };

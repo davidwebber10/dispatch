@@ -7,14 +7,33 @@
 //  - Every @ becomes ＠ (fullwidth): no @file mention, no @agent call.
 //  - A leading / ! # (a slash command, shell mode, a memory note) becomes its fullwidth twin. The
 //    message starts with the tag anyway, so nothing can trigger at its start.
+//  - Hidden characters go and long runs of empty lines are cut (cleanViewerText, security review 2, M5).
 //  - The nonce is the turn's: the CLI's UserPromptSubmit hook carries it, and only then does the
 //    viewer turn open (tool-gate.ts TurnPhase).
 
 const TAG_RE = /^<shared-viewer name="([^"<>&\n]{1,80})" nonce="([a-z0-9]{8,64})">/;
 
+/**
+ * Characters the owner's approval card cannot show but the model reads (security review 2, M5): every Unicode
+ * format character (Cf: zero-width, bidi embedding, override and isolate marks, the soft hyphen, the word
+ * joiner, the BOM) and the tag characters U+E0000 to U+E007F (a hidden copy of ASCII).
+ */
+const HIDDEN_RE = /[\p{Cf}\u{E0000}-\u{E007F}\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/gu;
+
+/**
+ * The viewer's text as the owner sees it and as the thread gets it: hidden characters removed, line ends made
+ * plain, and more than two empty lines in a row cut to two (a payload pushed below the card's edge).
+ */
+export function cleanViewerText(text: string): string {
+  return text
+    .replace(/\r\n?|[\u2028\u2029\u0085]/g, '\n')
+    .replace(HIDDEN_RE, '')
+    .replace(/\n(?:[^\S\n]*\n){3,}/g, '\n\n\n');
+}
+
 /** The viewer's text, made safe to put inside the tag and into a CLI's input box. */
 export function sanitizeViewerText(text: string): string {
-  let t = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/@/g, '＠');
+  let t = cleanViewerText(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/@/g, '＠');
   t = t.replace(/^(\s*)([/!#])/, (_m, ws: string, c: string) => ws + ({ '/': '／', '!': '！', '#': '＃' } as Record<string, string>)[c]);
   return t;
 }

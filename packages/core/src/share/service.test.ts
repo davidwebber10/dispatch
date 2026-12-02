@@ -661,4 +661,15 @@ describe('ShareService: security review 2 (Fable)', () => {
     // A thread with no list of servers: no MCP server.
     await expect(k.svc.create('t2', { mode: 'interact', tools: ['mcp__github__*'], minutes: 30, approval: 'ask' })).rejects.toMatchObject({ status: 400 });
   });
+
+  test('M5: the pending prompt carries the cleaned text and its full length; hidden characters never reach the thread', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    await viewerTurn(k, `fix the bug\u{E0061}\u202E${'\n'.repeat(40)}then run rm`);
+    const p = k.svc.forTerminal('t1').interact!.pending[0];
+    expect(p.text).toBe('fix the bug\n\n\nthen run rm');
+    expect(p.length).toBe(p.text.length);
+    k.svc.approve(info.id, p.pid);
+    expect(k.sent[0][1]).not.toMatch(/[\u{E0000}-\u{E007F}\u202E]/u);
+  });
 });
