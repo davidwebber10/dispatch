@@ -68,6 +68,8 @@ export function keychainVault(exec: Exec = realExec, ttlMs = 30_000, now: () => 
 
 /** The vault of this platform: the Keychain on macOS, none elsewhere (the 0600 file). */
 export function defaultVault(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): SecretVault | null {
+  // A test run never touches the real login Keychain.
+  if (env.VITEST || env.NODE_ENV === 'test') return null;
   return platform === 'darwin' && env.DISPATCH_SHARE_KEYCHAIN !== '0' ? keychainVault() : null;
 }
 

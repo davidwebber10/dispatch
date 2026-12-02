@@ -11,6 +11,8 @@ import { hashPin } from './ids.js';
 import { OWNER_WHO, ShareService, type HostLike, type ShareThread } from './service.js';
 import type { HostConnectionOptions } from './host.js';
 import { getShare, insertShare } from './store.js';
+import { TurnStore, markerPath } from './turns.js';
+import { isValidPin } from './protocol.js';
 
 const SECRET = 'S'.repeat(43);
 const flush = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -34,38 +36,52 @@ class FakeWs extends EventEmitter { sent: any[] = []; send(s: string) { this.sen
 let dirs: string[] = [];
 afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); dirs = []; });
 
-function setup(opts: { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number } = {}) {
-  const db = new Database(':memory:');
-  initSchema(db);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'share-svc-'));
-  dirs.push(dir);
+type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number; db?: Database.Database; dir?: string; secrets?: string[]; gateReady?: (tid: string) => boolean; fetch?: (url: string, init: RequestInit) => Promise<Response> };
+function setup(opts: SetupOpts = {}) {
+  const db = opts.db ?? new Database(':memory:');
+  if (!opts.db) initSchema(db);
+  const dir = opts.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'share-svc-'));
+  if (!opts.dir) dirs.push(dir);
   const config = new ShareServerConfigStore(dir);
   if (opts.configured !== false) config.update({ url: 'https://lw.example', secret: SECRET });
   const threads: Record<string, ShareThread> = {};
   for (const [id, t] of Object.entries(opts.threads ?? { t1: {} })) {
-    threads[id] = { id, sessionId: 's1', type: 'claude-code', label: 'My thread', status: 'idle', structured: false, ...t };
+    threads[id] = { id, sessionId: 's1', type: 'claude-code', label: 'My thread', status: 'idle', structured: false, cwd: dir, ...t };
   }
   const journal = new MessageJournal(db);
   const pty = Object.assign(new EventEmitter(), { getBuffer: vi.fn(() => 'hello'), getSize: vi.fn(() => ({ cols: 100, rows: 30 })) });
   const manager = new EventEmitter();
   const hosts: FakeHost[] = [];
   const calls: { url: string; init: RequestInit }[] = [];
-  const fetchImpl = vi.fn(async (url: string, init: RequestInit) => { calls.push({ url, init }); return new Response('{"ok":true}', { status: 200 }); });
+  const fetchImpl = vi.fn(async (url: string, init: RequestInit) => { calls.push({ url, init }); return opts.fetch ? opts.fetch(url, init) : new Response('{"ok":true}', { status: 200 }); });
+  const turns = new TurnStore(db, path.join(dir, 'share-gate'));
+  const interrupts: string[] = [];
   const events: unknown[] = [];
   const sent: [string, string][] = [];
   const push = { notifyThread: vi.fn(async () => {}) };
   const screen = vi.fn(async (text: string) => (text.includes('key') ? { verdict: 'flag' as const, reason: 'asks for a key' } : { verdict: 'ok' as const, reason: '' }));
   const svc = new ShareService({
     db, config, journal, pty, managers: [manager], push, screen,
-    threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { sent.push([tid, text]); manager.emit('busy', tid); } },
+    threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { sent.push([tid, text]); manager.emit('busy', tid); }, interrupt: (tid) => { interrupts.push(tid); } },
+    turns, ownerName: () => 'David',
+    knownSecrets: () => opts.secrets ?? [],
+    gateReady: opts.gateReady,
+    gate: { ownHosts: ['mac'], ownPorts: [3456], lookup: async () => ['93.184.215.14'] },
     broadcast: (e) => events.push(e),
     fetch: fetchImpl as never,
     connect: (o) => { const h = new FakeHost(o); hosts.push(h); return h; },
     now: opts.now,
     ptyBatchMs: 5, itemsBatchMs: 5,
   });
-  return { db, config, svc, journal, pty, manager, hosts, calls, fetchImpl, events, sent, push, screen, threads };
+  return { db, dir, config, svc, journal, pty, manager, hosts, calls, fetchImpl, events, sent, push, screen, threads, turns, interrupts };
 }
+
+const VIEWER_RE = (name: string, text: string) => new RegExp(`^<shared-viewer name="${name}" nonce="([a-f0-9]{24})">${text.replace(/[?.]/g, '\\$&')}</shared-viewer>$`);
+/** The CLI's UserPromptSubmit of the last delivered viewer message: its nonce opens the turn. */
+async function submitLast(k: ReturnType<typeof setup>, tid = 't1') {
+  await k.svc.hookEvent(tid, { hook_event_name: 'UserPromptSubmit', prompt: k.sent.at(-1)![1] });
+}
+const pre = (tool: string, input: unknown = {}) => ({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input });
 
 describe('ShareService: create, change, stop', () => {
   test('create posts CreateShareBody to the relay, stores the row, opens the host socket; ShareInfo has the contract shape', async () => {
@@ -75,11 +91,14 @@ describe('ShareService: create, change, stop', () => {
     expect(k.calls[0].init.method).toBe('POST');
     expect((k.calls[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET}`);
     const body = JSON.parse(String(k.calls[0].init.body));
-    expect(body).toMatchObject({ id: info.id, kind: 'cli', mode: 'interact', tools: ['Read'], title: 'My thread' });
+    expect(body).toMatchObject({ id: info.id, kind: 'cli', mode: 'interact', tools: ['Read'], title: 'My thread', ownerName: 'David' });
     expect(body.pinHash).toBe(hashPin(body.pinSalt, info.pin));
+    expect(isValidPin(info.pin)).toBe(true);
     expect(body).not.toHaveProperty('pin');
     expect(info.approval).toBe('filter');
-    expect(Object.keys(info).sort()).toEqual(['approval', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'terminalId', 'tools', 'url', 'viewers'].sort());
+    expect(info.history).toBe(false);
+    expect(info.viewerTurn).toBeNull();
+    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'terminalId', 'tools', 'url', 'viewers'].sort());
     expect(info).toMatchObject({ terminalId: 't1', url: `https://lw.example/${info.id}`, kind: 'cli', mode: 'interact', tools: ['Read'], hostOnline: false, viewers: [], pending: [], interactAllowed: true });
     expect(info.expiresAt! - info.createdAt).toBe(30 * 60_000);
     expect(k.hosts).toHaveLength(1);
@@ -112,12 +131,12 @@ describe('ShareService: create, change, stop', () => {
   test('patch maps to the relay PATCH; stop to DELETE and the row ends', async () => {
     const k = setup();
     const info = await k.svc.create('t1', { mode: 'view', tools: ['Read'], minutes: 30 });
-    const p = await k.svc.patch('t1', { mode: 'interact', minutes: null, approval: 'ask' });
+    const p = await k.svc.patch('t1', { mode: 'interact', minutes: 60, approval: 'ask' });
     expect(p.approval).toBe('ask');
     expect(getShare(k.db, info.id)?.approval).toBe('ask');
     expect(k.calls[1].init.method).toBe('PATCH');
-    expect(JSON.parse(String(k.calls[1].init.body))).toMatchObject({ mode: 'interact', tools: ['Read'], expiresAt: null });
-    expect(p).toMatchObject({ mode: 'interact', expiresAt: null });
+    expect(JSON.parse(String(k.calls[1].init.body))).toEqual({ mode: 'interact', tools: ['Read'], expiresAt: p.expiresAt, title: 'My thread' });
+    expect(p).toMatchObject({ mode: 'interact' });
     await k.svc.stop('t1');
     expect(k.calls[2].init.method).toBe('DELETE');
     expect(getShare(k.db, info.id)?.endedAt).not.toBeNull();
@@ -146,9 +165,9 @@ describe('ShareService: create, change, stop', () => {
 });
 
 describe('ShareService: the live stream', () => {
-  test('CLI: snapshot on open (base64 scrollback + size), PTY bytes batched as base64, resize', async () => {
+  test('CLI, history on: snapshot on open (base64 scrollback + size), PTY bytes batched as base64, resize', async () => {
     const k = setup();
-    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30, history: true });
     k.hosts[0].open();
     expect(k.hosts[0].of('snapshot')[0]).toEqual({ t: 'snapshot', kind: 'cli', title: 'My thread', busy: false, data: Buffer.from('hello').toString('base64'), cols: 100, rows: 30 });
     k.pty.emit('data', 't1', 'ab');
@@ -160,10 +179,10 @@ describe('ShareService: the live stream', () => {
     expect(k.hosts[0].of('resize')).toEqual([{ t: 'resize', cols: 80, rows: 24 }]);
   });
 
-  test('Pretty: snapshot of journal items wrapped with id = String(seq); new items forwarded; busy frames', async () => {
+  test('Pretty, history on: snapshot of journal items wrapped with id = String(seq); new items forwarded; busy frames', async () => {
     const k = setup({ threads: { t1: { structured: true } } });
     k.journal.append('t1', { kind: 'user', payload: { type: 'user', message: { content: [{ type: 'text', text: 'hi' }] } } });
-    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30, history: true });
     k.hosts[0].open();
     const snap = k.hosts[0].of('snapshot')[0];
     expect(snap).toMatchObject({ t: 'snapshot', kind: 'pretty', busy: false });
@@ -179,34 +198,42 @@ describe('ShareService: the live stream', () => {
 });
 
 describe('ShareService: viewer prompts and the gate', () => {
-  test('a clean prompt goes in with the viewer prefix; the gate denies a tool outside the list until idle', async () => {
-    const k = setup();
+  test('Pretty: a clean prompt goes in wrapped with its nonce; the gate denies a tool outside the list until idle', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
     const info = await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30 });
     k.hosts[0].open();
     k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'what is this?' });
     await flush();
-    expect(k.sent).toEqual([['t1', '[Shared viewer Ana] what is this?']]);
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'what is this?'));
     expect(k.hosts[0].of('prompt-state').map((f) => f.state)).toEqual(['checking', 'sent']);
-    expect(k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'Bash' })?.hookSpecificOutput.permissionDecision).toBe('deny');
-    expect(k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'Read' })).toBeNull();
-    expect(k.svc.canUseTool('t1', 'Write')).toMatch(/Read/);
+    expect((await k.svc.hookEvent('t1', pre('Bash')))?.hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(await k.svc.hookEvent('t1', pre('Read', { file_path: path.join(k.dir, 'a.txt') }))).toBeNull();
+    expect(await k.svc.hookEvent('t1', pre('Read', { file_path: '/etc/passwd' }))).not.toBeNull();
+    expect(k.svc.canUseTool('t1', 'Write', {})).toMatch(/Read/);
+    expect(k.svc.forTerminal('t1')?.viewerTurn).toEqual({ phase: 'open', name: 'Ana' });
     k.manager.emit('idle', 't1', {});
-    expect(k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'Bash' })).toBeNull();
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
     expect(info.id).toBeTruthy();
   });
 
-  test('CLI: the Stop hook ends the viewer turn', async () => {
+  test('CLI: the turn is pending (every tool denied) until UserPromptSubmit carries its nonce; Stop ends it', async () => {
     const k = setup();
-    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30 });
     k.hosts[0].open();
     k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'hello' });
     await flush();
-    expect(k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'Bash' })).not.toBeNull();
-    // A Pretty gate-only call never moves the turn.
-    k.svc.hookEvent('t1', { hook_event_name: 'Stop' }, true);
-    expect(k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'Bash' }, true)).not.toBeNull();
-    k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
-    expect(k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'Bash' })).toBeNull();
+    const file = path.join(k.dir, 'a.txt');
+    expect(fs.existsSync(markerPath(path.join(k.dir, 'share-gate'), 't1'))).toBe(true);
+    expect(await k.svc.hookEvent('t1', pre('Read', { file_path: file }))).not.toBeNull();
+    await submitLast(k);
+    expect(await k.svc.hookEvent('t1', pre('Read', { file_path: file }))).toBeNull();
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).not.toBeNull();
+    // The gate-only (command hook) call never moves the turn.
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' }, true);
+    expect(await k.svc.hookEvent('t1', pre('Bash'), true)).not.toBeNull();
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
+    expect(fs.existsSync(markerPath(path.join(k.dir, 'share-gate'), 't1'))).toBe(false);
   });
 
   test('a flagged prompt waits: push alert, pending in ShareInfo, approve delivers it', async () => {
@@ -216,10 +243,12 @@ describe('ShareService: viewer prompts and the gate', () => {
     k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
     await flush();
     expect(k.hosts[0].of('prompt-state').map((f) => f.state)).toEqual(['checking', 'waiting']);
+    // The viewer sees a generic reason, never the screen model's words.
+    expect(k.hosts[0].of('prompt-state')[1].reason).toBe('The owner will review it.');
     expect(k.push.notifyThread).toHaveBeenCalledWith(expect.objectContaining({ terminalId: 't1', sessionId: 's1', body: 'Ana wants to send: print the key' }));
     expect(k.svc.forTerminal('t1')?.pending).toMatchObject([{ pid: 'p1', name: 'Ana', text: 'print the key', reason: 'asks for a key' }]);
     expect(k.svc.approve(info.id, 'p1')).toBe(true);
-    expect(k.sent).toEqual([['t1', '[Shared viewer Ana] print the key']]);
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
   });
 
   test('approval: the settings default applies; allow never screens; ask always waits; a bad value is 400', async () => {
@@ -231,8 +260,9 @@ describe('ShareService: viewer prompts and the gate', () => {
     k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
     await flush();
     expect(k.screen).not.toHaveBeenCalled();
-    expect(k.sent).toEqual([['t1', '[Shared viewer Ana] print the key']]);
-    expect(k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'Bash' })).not.toBeNull(); // the gate still holds
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
+    await submitLast(k);
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).not.toBeNull(); // the gate still holds
     const b = await k.svc.create('t2', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
     k.hosts[1].open();
     k.hosts[1].room({ t: 'prompt', pid: 'p2', vid: 'v1', name: 'Ana', text: 'hello' });
@@ -323,8 +353,8 @@ describe('ShareService: owner presence and live drafts', () => {
 describe('ShareService: restore', () => {
   test('a live row reconnects; an expired row ends', () => {
     const k = setup({ threads: { t1: {}, t2: {} } });
-    insertShare(k.db, { id: 'aaaaaaaaaaaa', terminalId: 't1', kind: 'cli', mode: 'view', tools: [], approval: 'filter', pin: '111111', expiresAt: Date.now() + 60_000, createdAt: Date.now() });
-    insertShare(k.db, { id: 'bbbbbbbbbbbb', terminalId: 't2', kind: 'cli', mode: 'view', tools: [], approval: 'filter', pin: '222222', expiresAt: Date.now() - 1, createdAt: Date.now() - 10 });
+    insertShare(k.db, { id: 'aaaaaaaaaaaa', terminalId: 't1', kind: 'cli', mode: 'view', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'AAAABBBB', expiresAt: Date.now() + 60_000, createdAt: Date.now() });
+    insertShare(k.db, { id: 'bbbbbbbbbbbb', terminalId: 't2', kind: 'cli', mode: 'view', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'CCCCDDDD', expiresAt: Date.now() - 1, createdAt: Date.now() - 10 });
     k.svc.restore();
     expect(k.hosts.map((h) => h.o.url)).toEqual(['wss://lw.example/api/shares/aaaaaaaaaaaa/host']);
     expect(getShare(k.db, 'bbbbbbbbbbbb')?.endedAt).not.toBeNull();
@@ -332,4 +362,173 @@ describe('ShareService: restore', () => {
   });
 });
 
-beforeEach(() => { vi.restoreAllMocks(); });
+describe('ShareService: security review 2026-12-01', () => {
+  async function viewerTurn(k: ReturnType<typeof setup>, text = 'hello') {
+    k.hosts.at(-1)!.open();
+    k.hosts.at(-1)!.room({ t: 'prompt', pid: `p${k.sent.length + 1}`, vid: `v${k.sent.length + 1}`, name: 'Ana', text });
+    await flush();
+  }
+
+  test('item 1: a daemon restart during a viewer turn keeps the gate closed until the owner\'s next turn', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30 });
+    await viewerTurn(k);
+    await submitLast(k);
+    k.svc.shutdown();
+    const k2 = setup({ db: k.db, dir: k.dir });
+    const file = path.join(k.dir, 'a.txt');
+    expect(await k2.svc.hookEvent('t1', pre('Read', { file_path: file }))).not.toBeNull();
+    expect(fs.existsSync(markerPath(path.join(k.dir, 'share-gate'), 't1'))).toBe(true);
+    await k2.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    expect(await k2.svc.hookEvent('t1', pre('Read', { file_path: file }))).not.toBeNull();
+    await k2.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: 'the owner types' });
+    expect(await k2.svc.hookEvent('t1', pre('Bash'))).toBeNull();
+  });
+
+  test('item 2: the owner\'s typing waits during a viewer turn and goes at its end; Escape stops the turn', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    await viewerTurn(k);
+    const typed: string[] = [];
+    expect(k.svc.holdPtyInput('t1', 'ls\r', () => typed.push('ls\r'))).toBe(true);
+    expect(k.svc.forTerminal('t1')?.viewerTurn?.phase).toBe('pending');
+    await submitLast(k);
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    expect(typed).toEqual(['ls\r']);
+    await viewerTurn(k);
+    expect(k.svc.holdPtyInput('t1', '\x1b', () => {})).toBe(false); // passes through and stops the turn
+    expect(k.svc.forTerminal('t1')?.viewerTurn?.phase).toBe('closed');
+    expect(k.svc.holdPtyInput('t1', 'x', () => {})).toBe(false);
+  });
+
+  test('item 2: POST stop-turn closes the gate, interrupts the thread, and lets held Pretty input go', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30 });
+    await viewerTurn(k);
+    const sends: string[] = [];
+    expect(k.svc.holdStructuredInput('t1', 'user', () => sends.push('owner'))).toBe(true);
+    expect(k.svc.holdStructuredInput('t1', 'viewer', () => {})).toBe(false);
+    expect(k.svc.stopTurn('t1')).toBe(true);
+    expect(k.interrupts).toEqual(['t1']);
+    expect(sends).toEqual(['owner']);
+    expect((await k.svc.hookEvent('t1', pre('Read', { file_path: path.join(k.dir, 'a') })))?.hookSpecificOutput.permissionDecisionReason).toMatch(/stopped/);
+    // The owner's own next message ends the closed turn.
+    expect(k.svc.holdStructuredInput('t1', 'user', () => {})).toBe(false);
+    expect(k.svc.forTerminal('t1')?.viewerTurn).toBeNull();
+    expect(k.svc.stopTurn('t1')).toBe(false);
+  });
+
+  test('item 4: edit/run need approval "ask"; wildcards and forbidden MCP servers are 400', async () => {
+    const k = setup({ threads: { t1: {}, t2: {} } });
+    await expect(k.svc.create('t1', { mode: 'interact', tools: ['Bash'], minutes: 30 })).rejects.toMatchObject({ status: 400 });
+    await expect(k.svc.create('t1', { mode: 'interact', tools: ['mcp__*'], minutes: 30, approval: 'ask' })).rejects.toMatchObject({ status: 400 });
+    await expect(k.svc.create('t1', { mode: 'interact', tools: ['mcp__dispatch'], minutes: 30, approval: 'ask' })).rejects.toMatchObject({ status: 400 });
+    const ok = await k.svc.create('t1', { mode: 'interact', tools: ['Edit', 'Bash'], minutes: 30, approval: 'ask' });
+    expect(ok.tools).toEqual(['Edit', 'Bash']);
+    await expect(k.svc.patch('t1', { approval: 'filter' })).rejects.toMatchObject({ status: 400 });
+    const talk = await k.svc.create('t2', { mode: 'interact', minutes: 30 });
+    expect(talk.tools).toEqual([]); // talk only by default
+  });
+
+  test('item 9: no end time only for view-only shares (create and PATCH)', async () => {
+    const k = setup({ threads: { t1: {}, t2: {} } });
+    await expect(k.svc.create('t1', { mode: 'interact', tools: [], minutes: null })).rejects.toMatchObject({ status: 400 });
+    const v = await k.svc.create('t1', { mode: 'view', tools: [], minutes: null });
+    expect(v.expiresAt).toBeNull();
+    await expect(k.svc.patch('t1', { mode: 'interact' })).rejects.toMatchObject({ status: 400 });
+    await k.svc.create('t2', { mode: 'interact', tools: [], minutes: 30 });
+    await expect(k.svc.patch('t2', { minutes: null })).rejects.toMatchObject({ status: 400 });
+  });
+
+  test('item 8: history off (default) sends only what comes after the share began (CLI and Pretty)', async () => {
+    const k = setup({ threads: { t1: {}, t2: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    expect(k.hosts[0].of('snapshot')[0].data).toBe('');
+    k.pty.emit('data', 't1', 'new');
+    await flush(20);
+    expect(k.hosts[0].of('pty')).toEqual([{ t: 'pty', data: Buffer.from('new').toString('base64') }]);
+    k.hosts[0].open(); // a reconnect: the snapshot holds the bytes since the start, not the scrollback
+    expect(Buffer.from(k.hosts[0].of('snapshot')[1].data, 'base64').toString()).toBe('new');
+
+    k.journal.append('t2', { kind: 'user', payload: { type: 'user', message: { content: [{ type: 'text', text: 'OLD' }] } } });
+    await k.svc.create('t2', { mode: 'view', minutes: 30 });
+    k.hosts[1].open();
+    expect(k.hosts[1].of('snapshot')[0].items).toEqual([]);
+    k.journal.append('t2', { kind: 'assistant', payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'NEW' }] } } });
+    await flush(20);
+    expect(JSON.stringify(k.hosts[1].of('items'))).toContain('NEW');
+    k.hosts[1].open();
+    expect(JSON.stringify(k.hosts[1].of('snapshot')[1])).not.toContain('OLD');
+    await expect(k.svc.patch('t2', { history: true })).rejects.toMatchObject({ status: 400 });
+  });
+
+  test('item 8: the secrets the daemon knows are masked in every frame that leaves', async () => {
+    const SECRETV = 'sk-live-ABCDEF123456';
+    const k = setup({ secrets: [SECRETV, 'short'] });
+    await k.svc.create('t1', { mode: 'view', minutes: 30, history: true });
+    k.pty.getBuffer.mockReturnValue(`key=${SECRETV}`);
+    k.hosts[0].open();
+    k.pty.emit('data', 't1', `echo ${SECRETV}`);
+    await flush(20);
+    const all = k.hosts[0].sent.map((f) => (f.data ? Buffer.from(f.data, 'base64').toString() : JSON.stringify(f))).join('\n');
+    expect(all).not.toContain(SECRETV);
+    expect(all).toContain('••••');
+    expect(all).not.toContain(SECRET); // the owner secret too
+  });
+
+  test('item 7: a viewer name the daemon does not accept is blocked; the owner\'s name too', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'David', text: 'hi' });
+    k.hosts[0].room({ t: 'prompt', pid: 'p2', vid: 'v2', name: '<b>x</b>', text: 'hi' });
+    await flush();
+    expect(k.hosts[0].of('prompt-state').map((f) => f.state)).toEqual(['blocked', 'blocked']);
+    expect(k.sent).toEqual([]);
+  });
+
+  test('item 11: a relay 404/410 on PATCH ends the share for good; 429 is an error; restore never re-creates', async () => {
+    let status = 200;
+    const k = setup({ fetch: async () => new Response('{}', { status }) });
+    const info = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    status = 410;
+    await expect(k.svc.patch('t1', { minutes: 60 })).rejects.toMatchObject({ status: 410 });
+    expect(getShare(k.db, info.id)?.endedAt).not.toBeNull();
+    k.svc.restore();
+    expect(k.hosts).toHaveLength(1);
+    expect(k.calls.filter((c) => c.init.method === 'POST')).toHaveLength(1);
+    status = 429;
+    await expect(k.svc.create('t1', { mode: 'view', minutes: 30 })).rejects.toMatchObject({ status: 429 });
+  });
+
+  test('item 11: a room ended frame ends it for good; a new share has a new id and PIN', async () => {
+    const k = setup();
+    const a = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'ended', reason: 'owner' });
+    k.svc.restore();
+    expect(k.hosts).toHaveLength(1);
+    const b = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    expect(b.id).not.toBe(a.id);
+    expect(b.pin).not.toBe(a.pin);
+  });
+
+  test('item 13: the approval card has the full text (8 KB); the push alert carries its start', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    k.hosts[0].open();
+    const long = 'a'.repeat(8 * 1024);
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: long });
+    await flush();
+    expect(k.svc.forTerminal('t1')?.pending[0].text).toBe(long);
+    const body = (k.push.notifyThread.mock.calls[0] as any[])[0].body as string;
+    expect(body.length).toBeLessThan(1100);
+  });
+
+  test('a thread whose process has no gate hook is view only', async () => {
+    const k = setup({ gateReady: () => false });
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    expect(info).toMatchObject({ mode: 'view', interactAllowed: false });
+  });
+});

@@ -81,7 +81,7 @@ describe('thread share routes', () => {
     expect(created.status).toBe(200);
     const s = created.body.share;
     expect(s).toMatchObject({ terminalId: 'term', kind: 'cli', mode: 'view', interactAllowed: false, url: `${relay.url}/${s.id}` });
-    expect(s.pin).toMatch(/^\d{6}$/);
+    expect(s.pin).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
     expect(relay.calls[0]).toMatchObject({ method: 'POST', url: `/api/shares/${s.id}`, auth: `Bearer ${SECRET}` });
     await until(() => relay.hosts.length === 1);
     expect((await request(app).get('/api/terminals/term/share').set(ORIGIN)).body.share.id).toBe(s.id);
@@ -90,6 +90,8 @@ describe('thread share routes', () => {
     expect(patched.body.share.expiresAt).toBeNull();
     expect(relay.calls.at(-1)?.method).toBe('PATCH');
     expect((await request(app).post(`/api/shares/${s.id}/prompts/nope/approve`).set(ORIGIN)).status).toBe(404);
+    expect((await request(app).post('/api/terminals/term/share/stop-turn').set(ORIGIN)).status).toBe(404);
+    expect((await request(app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'interact', tools: ['Bash'], minutes: 30 })).status).toBe(200); // the live share comes back
     expect((await request(app).delete('/api/terminals/term/share').set(ORIGIN)).body).toEqual({ ok: true });
     expect(relay.calls.at(-1)?.method).toBe('DELETE');
     expect((await request(app).get('/api/terminals/term/share').set(ORIGIN)).body).toEqual({ share: null });
@@ -103,7 +105,7 @@ describe('thread share routes', () => {
 });
 
 describe('the events route and the gate', () => {
-  test('?gate=1 (a Pretty hook) answers 204 and is not a status event', async () => {
+  test('?gate=1 (the command hook) answers 204 with no viewer turn and is not a status event', async () => {
     const k = kit();
     withThread(k, 'claude-code');
     const r = await request(k.daemon.app).post('/api/events/claude/term?gate=1').send({ hook_event_name: 'PreToolUse', session_id: 'sid-x', tool_name: 'Bash' });

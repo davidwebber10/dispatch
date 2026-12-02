@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ShareServerConfigStore, testShareServer } from './config.js';
+import { ShareServerConfigStore, keychainVault, testShareServer, type SecretVault } from './config.js';
 import { DEFAULT_SHARE_TOOLS } from './tool-gate.js';
 
 const dirs: string[] = [];
@@ -31,12 +31,21 @@ describe('ShareServerConfigStore', () => {
   test('a PUT without a secret keeps the saved one; defaults are merged and checked', () => {
     const s = new ShareServerConfigStore(tmp());
     s.update({ url: 'https://a.example', secret: SECRET });
-    s.update({ defaults: { mode: 'interact', minutes: null, tools: ['Read'] } });
+    s.update({ defaults: { mode: 'interact', minutes: 60, tools: ['Read'] } });
     expect(s.read().secret).toBe(SECRET);
-    expect(s.settings().defaults).toEqual({ mode: 'interact', minutes: null, tools: ['Read'], approval: 'filter' });
+    expect(s.settings().defaults).toEqual({ mode: 'interact', minutes: 60, tools: ['Read'], approval: 'filter' });
     s.update({ defaults: { approval: 'ask' } });
     expect(s.settings().defaults.approval).toBe('ask');
     expect(() => s.update({ defaults: { approval: 'yolo' } as never })).toThrow();
+  });
+
+  test('defaults that are not allowed together are refused (review items 4 and 9)', () => {
+    const s = new ShareServerConfigStore(tmp());
+    expect(() => s.update({ defaults: { mode: 'interact', minutes: null } })).toThrow(/must end/);
+    expect(() => s.update({ defaults: { tools: ['Bash'] } })).toThrow(/full control/);
+    expect(() => s.update({ defaults: { tools: ['mcp__*'] } })).toThrow(/wildcard/);
+    s.update({ defaults: { tools: ['Bash'], approval: 'ask' } });
+    expect(s.settings().defaults.tools).toEqual(['Bash']);
   });
 
   test('bad input throws a 400 error', () => {
@@ -58,6 +67,57 @@ describe('ShareServerConfigStore', () => {
     const s = new ShareServerConfigStore(tmp());
     s.update({ url: 'https://a.example', secret: SECRET });
     expect(s.update({ url: '' }).configured).toBe(false);
+  });
+});
+
+describe('the owner secret in the Keychain (review item 10)', () => {
+  function fakeVault(): SecretVault & { v: string | null } {
+    const f = { v: null as string | null, get: () => f.v, set: (x: string) => { f.v = x; return true; }, clear: () => { f.v = null; } };
+    return f;
+  }
+  test('with a vault, the secret lives there and never in the file', () => {
+    const dir = tmp();
+    const vault = fakeVault();
+    const s = new ShareServerConfigStore(dir, vault);
+    s.update({ url: 'https://a.example', secret: SECRET });
+    expect(vault.v).toBe(SECRET);
+    expect(fs.readFileSync(path.join(dir, 'share-server.json'), 'utf8')).not.toContain(SECRET);
+    expect(s.read().secret).toBe(SECRET);
+    expect(s.settings().configured).toBe(true);
+    s.update({ secret: null });
+    expect(vault.v).toBeNull();
+  });
+  test('a secret still in the file moves to the vault on the next read', () => {
+    const dir = tmp();
+    new ShareServerConfigStore(dir).update({ url: 'https://a.example', secret: SECRET });
+    const vault = fakeVault();
+    expect(new ShareServerConfigStore(dir, vault).read().secret).toBe(SECRET);
+    expect(vault.v).toBe(SECRET);
+    expect(fs.readFileSync(path.join(dir, 'share-server.json'), 'utf8')).not.toContain(SECRET);
+  });
+  test('a vault that refuses: the secret stays in the 0600 file', () => {
+    const dir = tmp();
+    const s = new ShareServerConfigStore(dir, { get: () => null, set: () => false, clear: () => {} });
+    s.update({ url: 'https://a.example', secret: SECRET });
+    expect(s.read().secret).toBe(SECRET);
+    expect(fs.statSync(path.join(dir, 'share-server.json')).mode & 0o777).toBe(0o600);
+  });
+  test('keychainVault: the secret goes to `security -i` on stdin, never in argv', () => {
+    const calls: { cmd: string; args: string[]; input?: string }[] = [];
+    let stored = '';
+    const exec = (cmd: string, args: string[], input?: string) => {
+      calls.push({ cmd, args, input });
+      if (args[0] === '-i') { stored = /-w (\S+)/.exec(input ?? '')![1]; return { status: 0, stdout: '' }; }
+      if (args[0] === 'find-generic-password') return stored ? { status: 0, stdout: `${stored}\n` } : { status: 44, stdout: '' };
+      return { status: 0, stdout: '' };
+    };
+    const v = keychainVault(exec, 0);
+    expect(v.get()).toBeNull();
+    expect(v.set(SECRET)).toBe(true);
+    expect(v.get()).toBe(SECRET);
+    for (const c of calls) expect(c.args.join(' ')).not.toContain(SECRET);
+    expect(calls.find((c) => c.args[0] === '-i')?.input).toContain('add-generic-password -U -s dispatch-share-server');
+    expect(v.set('has space in it and is long enough 1234567890')).toBe(false);
   });
 });
 
