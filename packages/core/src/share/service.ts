@@ -252,6 +252,9 @@ export class ShareService {
       deliverApproved: (tid, name, nonce, text) => {
         this.approvedSending = tid;
         try { deliver(tid, name, nonce, text); } finally { this.approvedSending = null; }
+        // M4: a CLI thread is busy only at its UserPromptSubmit hook. Busy from the send, so no gated turn opens
+        // between the typed message and its submit. (A Pretty send fires its own 'busy' event.)
+        if (!d.threads.get(tid)?.structured) this.setBusy(tid, true);
       },
       startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,

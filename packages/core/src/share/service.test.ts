@@ -404,6 +404,26 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'show the readme'));
   });
 
+  test('Fable M4: CLI: the thread is busy from the approved send, so no gated turn starts before its UserPromptSubmit', async () => {
+    const k = setup({ sendBusy: false });
+    const info = await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30, approval: 'filter' });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'the key' }); // flagged
+    await flush();
+    k.svc.approve(info.id, 'p1', { rev: 1 }); // idle CLI: typed in at once
+    expect(k.sent).toHaveLength(1);
+    expect(k.hosts[0].of('busy').at(-1)).toEqual({ t: 'busy', busy: true });
+    k.hosts[0].room({ t: 'prompt', pid: 'p2', vid: 'v2', name: 'Bo', text: 'two' }); // screened, before the CLI submits p1
+    await flush();
+    expect(k.sent).toHaveLength(1);
+    expect(k.turns.get('t1')).toBeNull();
+    expect(k.svc.forTerminal('t1').interact?.queued).toMatchObject([{ pid: 'p2', by: 'filter' }]);
+    await k.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: k.sent[0][1] });
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    expect(k.sent).toHaveLength(2);
+    expect(k.sent[1][1]).toMatch(VIEWER_RE('Bo', 'two'));
+  });
+
   test('Fable M3: Pretty: an approved guest message carries the note "the owner approved only this one"; a gated one and the owner\'s own do not', async () => {
     const notes: (string | null)[] = [];
     let svc!: ShareService;
