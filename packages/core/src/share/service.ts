@@ -9,30 +9,37 @@ import type { EventEmitter } from 'node:events';
 import type Database from 'better-sqlite3';
 import type { WebSocket } from 'ws';
 import type { AssistRunner } from '../assist/run.js';
+import os from 'node:os';
 import {
-  LIMITS, isAnchor, isRange,
+  LIMITS, OWNER_COLOR, cleanAnchor, cleanRange, isAnchor, isRange,
   type CreateShareBody, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
 } from './protocol.js';
-import { ShareInputError, ShareServerConfigStore, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
+import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
 import { HostConnection, hostSocketUrl, type HostConnectionOptions } from './host.js';
 import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
-import { PromptPipeline, type ApprovalMode, type PendingPrompt, type PipelineShare } from './pipeline.js';
-import { screenPrompt, type Verdict } from './screen.js';
+import { PromptPipeline, type ApprovalMode, type PendingPrompt, type PipelineShare, type TurnsLike } from './pipeline.js';
+import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, updateShare, type ShareRow } from './store.js';
-import { gateDecision, toolAllowed, denyReason, type DenyOutput } from './tool-gate.js';
+import { denyOutput, toolDenied, toolDeniedSync, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
-import { viewerMessage } from './viewer-prefix.js';
+import { viewerMessage, viewerTagOf } from './viewer-prefix.js';
+import { maskFrame } from './mask.js';
 
 export interface ShareInfo {
   id: string; terminalId: string; url: string; pin: string;
   kind: ShareKind; mode: ShareMode; tools: string[];
   /** How viewer prompts get in: ask (owner approves each) | filter (Haiku, then the owner for a flag) | allow. */
   approval: ApprovalMode;
+  /** True: viewers see the thread from its start. False (default): only what happens after the share began. */
+  history: boolean;
   expiresAt: number | null; createdAt: number;
   hostOnline: boolean;
   viewers: { vid: string; name: string }[];
+  /** The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. */
   pending: { pid: string; vid: string; name: string; text: string; reason: string; at: number }[];
   interactAllowed: boolean;
+  /** A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's next turn), or null. */
+  viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
 }
 
 export class ShareError extends Error {
@@ -48,6 +55,8 @@ export interface ShareThread {
   status: string;
   /** True for a Pretty (structured) thread. */
   structured: boolean;
+  /** The working directory: a viewer's file tools stay inside it. */
+  cwd?: string | null;
 }
 
 /** The host socket, as the service uses it (HostConnection; a test passes a fake). */
@@ -73,7 +82,22 @@ export interface ShareServiceDeps {
     send(terminalId: string, text: string): void;
     /** A Claude thread with no journal: its transcript events. */
     transcript?(terminalId: string): unknown[] | null;
+    /** Stop the thread's current turn (Pretty: interrupt; CLI: Escape). Must pass the owner-input hold. */
+    interrupt?(terminalId: string): void;
   };
+  /** The viewer turns (turns.ts TurnStore: SQLite + the marker files). */
+  turns: TurnsLike & { closeAllOnBoot?(): string[] };
+  /** The values of the secrets this daemon knows: masked as •••• in every frame that leaves. */
+  knownSecrets?: () => string[];
+  /** The owner's display name (viewers may not join under it). */
+  ownerName?: () => string | null;
+  /**
+   * True when the thread's running process has the PreToolUse command hook (a thread started before the
+   * gate was set up has none): only then may viewers type into it. Absent = every Claude thread (tests).
+   */
+  gateReady?: (terminalId: string) => boolean;
+  /** The gate's WebFetch rules: this daemon's host names and ports; a DNS seam for tests. */
+  gate?: Partial<GateContext['fetch']> & { home?: string };
   journal?: JournalLike;
   pty?: PtyLike;
   /** The structured managers: `busy` and the turn ends. */
@@ -91,10 +115,24 @@ export interface ShareServiceDeps {
 }
 
 /** The owner on the wire (presence and drafts). */
-export const OWNER_WHO: Who = { id: 'owner', name: 'Owner', color: '#0090ff' };
+export const OWNER_WHO: Who = { id: 'owner', name: 'Owner', color: OWNER_COLOR };
 const PTY_BATCH_MS = 50;
 const ITEMS_BATCH_MS = 50;
 const MAX_TIMER_MS = 2_000_000_000; // setTimeout's limit is 2^31-1
+/** The start of a waiting prompt in its push alert. */
+const PUSH_TEXT_MAX = 1000;
+
+/** The plain text of a journal payload (a string, `text`, or a message's text blocks). */
+function textOf(payload: unknown): string {
+  if (typeof payload === 'string') return payload;
+  if (!payload || typeof payload !== 'object') return '';
+  const o = payload as Record<string, unknown>;
+  if (typeof o.text === 'string') return o.text;
+  const c = (o.message && typeof o.message === 'object' ? (o.message as Record<string, unknown>).content : o.content);
+  if (typeof c === 'string') return c;
+  if (Array.isArray(c)) return c.map((b) => (b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : '')).filter(Boolean).join('\n');
+  return '';
+}
 
 interface Live {
   row: ShareRow;
@@ -109,6 +147,9 @@ interface Live {
   /** Recent send times of owner drafts and presence (rate limits). */
   draftTimes: number[];
   presenceTimes: number[];
+  /** CLI, history off: the bytes since the share began (capped), the snapshot after a reconnect. */
+  ptySince: string[];
+  ptySinceBytes: number;
 }
 
 /** Keep the times of the last second; true when one more fits under `perSecond`. */
@@ -119,7 +160,11 @@ function underRate(times: number[], now: number, perSecond: number): boolean {
   return true;
 }
 
-const TURN_ENDS = ['idle', 'failed', 'needs-help', 'scheduled', 'exit'] as const;
+/** Pretty events that end a turn: a stop (the turn's own end) or an exit (the process went). */
+const TURN_STOPS = ['idle', 'failed', 'needs-help', 'scheduled'] as const;
+const TURN_EXITS = ['exit', 'process-restarted'] as const;
+/** A lone Escape or Ctrl-C from the owner during a viewer turn stops it. */
+const STOP_KEYS = new Set(['\x1b', '\x03']);
 
 export class ShareService {
   readonly pipeline: PromptPipeline;
@@ -128,34 +173,50 @@ export class ShareService {
   private readonly owners = new Map<string, Set<WebSocket>>(); // terminal id → owner presence sockets
   private readonly busy = new Set<string>();
   private readonly unsubs: (() => void)[] = [];
+  /** The owner's input held during a viewer turn, in order, per thread. */
+  private readonly held = new Map<string, (() => void)[]>();
+  /** The thread a viewer message is being written to now: its write passes the hold. */
+  private delivering: string | null = null;
   private stopped = false;
 
   constructor(private readonly d: ShareServiceDeps) {
     this.pipeline = new PromptPipeline({
-      screen: d.screen ?? ((text) => screenPrompt(d.assist ?? null, text)),
-      deliver: (tid, name, text) => d.threads.send(tid, viewerMessage(name, text)),
+      turns: d.turns,
+      screen: d.screen ?? ((text, context) => screenPrompt(d.assist ?? null, text, { context })),
+      context: (tid) => this.contextOf(tid),
+      deliver: (tid, name, nonce, text) => {
+        this.delivering = tid;
+        try { d.threads.send(tid, viewerMessage(name, nonce, text)); } finally { this.delivering = null; }
+      },
+      startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
+      cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
       isBusy: (tid) => this.busy.has(tid),
       share: (id) => this.pipelineShare(id),
       sendState: (id, pid, state, reason) => this.sendState(id, pid, state, reason),
       notifyFlagged: (share, p) => this.notifyFlagged(share, p),
       changed: (tid) => this.changed(tid),
+      released: (tid) => this.release(tid),
       now: () => this.now(),
     });
+    // Turns left from the last run stay closed (deny every tool) until the owner's next turn.
+    try { d.turns.closeAllOnBoot?.(); } catch (err) { console.warn('[share] cannot close the viewer turns of the last run:', err instanceof Error ? err.message : err); }
     // The thread's live stream. One listener each, for every thread; a thread with no live share is skipped at once.
     if (d.journal?.onAppend) this.unsubs.push(d.journal.onAppend((tid, seq) => this.onJournalAppend(tid, seq)));
     if (d.pty) {
       const onData = (tid: string, data: string) => this.onPtyData(tid, data);
       const onResize = (tid: string, cols: number, rows: number) => this.withLive(tid, (l) => { if (l.row.kind === 'cli') l.conn.send({ t: 'resize', cols, rows }); });
-      const onExit = (tid: string) => this.turnEnded(tid);
+      const onExit = (tid: string) => this.turnEnded(tid, 'exit');
       d.pty.on('data', onData); d.pty.on('resize', onResize); d.pty.on('exit', onExit);
       this.unsubs.push(() => { d.pty?.off('data', onData); d.pty?.off('resize', onResize); d.pty?.off('exit', onExit); });
     }
     for (const m of d.managers ?? []) {
       const onBusy = (tid: string) => this.setBusy(tid, true);
-      const onEnd = (tid: string) => this.turnEnded(tid);
+      const onStop = (tid: string) => this.turnEnded(tid, 'stop');
+      const onExitM = (tid: string) => this.turnEnded(tid, 'exit');
       m.on('busy', onBusy);
-      for (const e of TURN_ENDS) m.on(e, onEnd);
-      this.unsubs.push(() => { m.off('busy', onBusy); for (const e of TURN_ENDS) m.off(e, onEnd); });
+      for (const e of TURN_STOPS) m.on(e, onStop);
+      for (const e of TURN_EXITS) m.on(e, onExitM);
+      this.unsubs.push(() => { m.off('busy', onBusy); for (const e of TURN_STOPS) m.off(e, onStop); for (const e of TURN_EXITS) m.off(e, onExitM); });
     }
   }
 
@@ -169,19 +230,25 @@ export class ShareService {
 
   // ── reads ───────────────────────────────────────────────────────────────────
 
-  private interactAllowed(tid: string): boolean { return this.d.threads.get(tid)?.type === 'claude-code'; }
+  private interactAllowed(tid: string): boolean { return this.d.threads.get(tid)?.type === 'claude-code' && (this.d.gateReady?.(tid) ?? true); }
 
   private info(row: ShareRow): ShareInfo {
     const l = this.live.get(row.id);
     const url = this.d.config.read().url ?? '';
     return {
       id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}` : '', pin: row.pin,
-      kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, expiresAt: row.expiresAt, createdAt: row.createdAt,
+      kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
       pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, reason, at }) => ({ pid, vid, name, text, reason, at })),
       interactAllowed: this.interactAllowed(row.terminalId),
+      viewerTurn: this.viewerTurnOf(row.terminalId),
     };
+  }
+
+  private viewerTurnOf(tid: string): ShareInfo['viewerTurn'] {
+    const t = this.d.turns.get(tid);
+    return t ? { phase: t.phase, name: t.name } : null;
   }
 
   /** The live shares (GET /api/shares). */
@@ -215,12 +282,19 @@ export class ShareService {
       throw new ShareError(502, 'share_server_unreachable', `Cannot reach the share server: ${err instanceof Error ? err.message : String(err)}`);
     }
     if (res.status === 401) throw new ShareError(502, 'share_server_refused', 'The share server refused the owner secret.');
+    if (res.status === 429) throw new ShareError(429, 'share_server_busy', 'The share server is rate limiting. Try again in a minute.');
+    if (res.status === 404 || res.status === 410) throw new ShareError(410, 'share_gone', 'The share server has ended this share.');
     if (!res.ok) throw new ShareError(502, 'share_server_error', `The share server answered ${res.status}.`);
   }
 
-  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode } {
+  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean } {
     const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
-    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode } = {};
+    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean } = {};
+    if (b.history !== undefined) {
+      if (partial) throw new ShareError(400, 'bad_history', 'history is set when the share starts; stop and share again to change it.');
+      if (typeof b.history !== 'boolean') throw new ShareError(400, 'bad_history', 'history must be true or false.');
+      out.history = b.history;
+    }
     if (b.approval !== undefined) {
       if (!validApproval(b.approval)) throw new ShareError(400, 'bad_approval', 'approval must be "ask", "filter" or "allow".');
       out.approval = b.approval;
@@ -229,12 +303,12 @@ export class ShareService {
       if (b.mode !== 'view' && b.mode !== 'interact') throw new ShareError(400, 'bad_mode', 'mode must be "view" or "interact".');
       out.mode = b.mode;
     }
-    if (b.tools !== undefined || !partial) {
-      if (!validTools(b.tools ?? [])) throw new ShareError(400, 'bad_tools', 'tools must be a list of at most 64 tool names.');
-      out.tools = [...((b.tools as string[] | undefined) ?? [])];
+    if (b.tools !== undefined) {
+      if (!validTools(b.tools)) throw new ShareError(400, 'bad_tools', 'tools must be a list of at most 64 tool names.');
+      out.tools = [...(b.tools as string[])];
     }
-    if (b.minutes !== undefined || !partial) {
-      const m = b.minutes === undefined ? null : b.minutes;
+    if (b.minutes !== undefined) {
+      const m = b.minutes;
       if (!validMinutes(m)) throw new ShareError(400, 'bad_minutes', 'minutes must be a positive whole number, or null for no end.');
       out.minutes = m;
     }
@@ -251,17 +325,26 @@ export class ShareService {
     if (existing) return this.info(existing);
     const p = this.parseBody(body, false);
     this.server();
-    const interact = thread.type === 'claude-code';
+    const defaults = this.d.config.read().defaults;
+    const interact = this.interactAllowed(terminalId);
+    const mode: ShareMode = interact ? p.mode! : 'view';
+    const approval = p.approval ?? defaults.approval;
+    const tools = mode === 'interact' ? (p.tools ?? defaults.tools) : (p.tools ?? []);
+    const minutes = p.minutes === undefined ? defaults.minutes : p.minutes;
+    const combo = comboProblem({ mode, minutes, tools, approval });
+    if (combo) throw new ShareError(400, 'bad_share', combo);
     const now = this.now();
+    const kind: ShareKind = thread.structured ? 'pretty' : 'cli';
     const row: Omit<ShareRow, 'endedAt'> = {
-      id: newShareId(), terminalId, kind: thread.structured ? 'pretty' : 'cli',
-      mode: interact ? p.mode! : 'view', tools: p.tools!, approval: p.approval ?? this.d.config.read().defaults.approval, pin: newPin(),
-      expiresAt: p.minutes == null ? null : now + p.minutes * 60_000, createdAt: now,
+      id: newShareId(), terminalId, kind, mode, tools, approval, history: p.history === true,
+      startSeq: kind === 'pretty' ? (this.d.journal?.page(terminalId, { limit: 1 }).lastSeq ?? 0) : 0,
+      pin: newPin(), expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
     };
     const pinSalt = newPinSalt();
+    const ownerName = this.ownerName();
     const create: CreateShareBody = {
       id: row.id, kind: row.kind, mode: row.mode, tools: row.tools, expiresAt: row.expiresAt, title: this.title(terminalId),
-      pinSalt, pinHash: hashPin(pinSalt, row.pin),
+      pinSalt, pinHash: hashPin(pinSalt, row.pin), ...(ownerName ? { ownerName } : {}),
     };
     await this.relay('POST', row.id, create);
     // A second create raced this one while the relay answered: keep the first, drop ours.
@@ -283,8 +366,16 @@ export class ShareService {
     const tools = p.tools ?? row.tools;
     const expiresAt = p.minutes === undefined ? row.expiresAt : p.minutes === null ? null : this.now() + p.minutes * 60_000;
     const approval = p.approval ?? row.approval;
+    const combo = comboProblem({ mode, expiresAt, tools, approval });
+    if (combo) throw new ShareError(400, 'bad_share', combo);
     // The relay keeps mode, tools and the end time; the approval policy is this computer's alone.
-    await this.relay('PATCH', row.id, { mode, tools, expiresAt, title: this.title(terminalId) });
+    try {
+      await this.relay('PATCH', row.id, { mode, tools, expiresAt, title: this.title(terminalId) });
+    } catch (err) {
+      // The relay no longer has it: the share is over for good (never re-created under the same id or PIN).
+      if (err instanceof ShareError && err.code === 'share_gone') { this.endLocal(row.id); this.changed(terminalId); }
+      throw err;
+    }
     updateShare(this.d.db, row.id, { mode, tools, approval, expiresAt });
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
@@ -304,6 +395,21 @@ export class ShareService {
   }
 
   approve(shareId: string, pid: string): boolean { return this.pipeline.approve(shareId, pid); }
+
+  /**
+   * The owner stops a viewer's turn (POST /api/terminals/:tid/share/stop-turn): the gate denies every
+   * tool until the owner's next turn, the owner's held input goes, and the thread is interrupted.
+   */
+  stopTurn(terminalId: string): boolean {
+    if (!this.pipeline.stopTurn(terminalId)) return false;
+    try { this.d.threads.interrupt?.(terminalId); } catch (err) { console.warn('[share] cannot interrupt the thread:', err instanceof Error ? err.message : err); }
+    this.changed(terminalId);
+    return true;
+  }
+
+  private ownerName(): string | null {
+    try { const n = this.d.ownerName?.(); return n && n.trim() ? n.trim().slice(0, LIMITS.nameMaxChars) : null; } catch { return null; }
+  }
   decline(shareId: string, pid: string): boolean { return this.pipeline.decline(shareId, pid); }
 
   /** Mark a share ended here: its socket closes, its prompts are dropped. */
@@ -352,10 +458,17 @@ export class ShareService {
       onStatus: () => this.changed(row.terminalId),
       onGone: () => this.endLocal(row.id),
     };
-    const conn = (this.d.connect ?? ((o) => new HostConnection(o)))(opts);
+    const raw = (this.d.connect ?? ((o) => new HostConnection(o)))(opts);
+    // Every frame that leaves this computer has the known secrets masked (review item 8).
+    const conn: HostLike = {
+      start: () => raw.start(),
+      close: () => raw.close(),
+      send: (f) => raw.send(maskFrame(f, this.secrets())),
+      get online() { return raw.online; },
+    };
     const l: Live = {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
-      draftTimes: [], presenceTimes: [],
+      draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0,
     };
     this.live.set(row.id, l);
     this.byTerminal.set(row.terminalId, row.id);
@@ -391,21 +504,26 @@ export class ShareService {
     const title = this.title(tid);
     const busy = this.busy.has(tid);
     if (row.kind === 'cli') {
-      let bytes = Buffer.from(this.d.pty?.getBuffer(tid) ?? '', 'utf8');
+      const l0 = this.live.get(row.id);
+      // History off: no scrollback, only what the thread printed after the share began.
+      let bytes = Buffer.from(row.history ? (this.d.pty?.getBuffer(tid) ?? '') : (l0?.ptySince.join('') ?? ''), 'utf8');
       if (bytes.length > LIMITS.ptyScrollbackMaxBytes) bytes = bytes.subarray(bytes.length - LIMITS.ptyScrollbackMaxBytes);
       const size = this.d.pty?.getSize?.(tid) ?? { cols: 120, rows: 40 };
       return { t: 'snapshot', kind: 'cli', title, busy, data: bytes.toString('base64'), cols: size.cols, rows: size.rows };
     }
     const images = (id: string) => this.d.journal?.image(tid, id) ?? null;
     let items: ShareItem[] = [];
-    const page = this.d.journal?.page(tid, { limit: 400 });
-    if (page && page.items.some((i) => ['user', 'assistant', 'tool', 'result'].includes(i.kind))) {
+    const page = row.history ? this.d.journal?.page(tid, { limit: 400 }) : this.d.journal?.page(tid, { afterSeq: row.startSeq, limit: 400 });
+    if (page && (page.items.some((i) => ['user', 'assistant', 'tool', 'result'].includes(i.kind)) || (!row.history && page.lastSeq > 0))) {
       items = page.items.map((i) => shareItem({ seq: i.seq, kind: i.kind, at: i.at, payload: i.payload, ...(i.truncated ? { truncated: true as const } : {}) }, images));
-    } else {
+    } else if (row.history) {
       items = transcriptItems(this.d.threads.transcript?.(tid) ?? [], images);
+    } else {
+      // No journal and history off: only transcript items from after the share began.
+      items = transcriptItems(this.d.threads.transcript?.(tid) ?? [], images).filter((i) => Date.parse(i.at) >= row.createdAt);
     }
     const l = this.live.get(row.id);
-    if (l) { l.lastSeq = page?.lastSeq ?? 0; l.dirtySeqs.clear(); }
+    if (l) { l.lastSeq = Math.max(page?.lastSeq ?? 0, row.history ? 0 : row.startSeq); l.dirtySeqs.clear(); }
     return { t: 'snapshot', kind: 'pretty', title, busy, items: capItems(items) };
   }
 
@@ -431,7 +549,8 @@ export class ShareService {
     const images = (id: string) => j.image(tid, id) ?? null;
     const out: ShareItem[] = [];
     // Rows that an update changed (same native id): read each again.
-    for (const seq of [...l.dirtySeqs].filter((s) => s <= l.lastSeq).sort((a, b) => a - b)) {
+    const floor = l.row.history ? 0 : l.row.startSeq;
+    for (const seq of [...l.dirtySeqs].filter((s) => s <= l.lastSeq && s > floor).sort((a, b) => a - b)) {
       const it = j.page(tid, { afterSeq: seq - 1, limit: 1 }).items[0];
       if (it && it.seq === seq) out.push(shareItem({ seq: it.seq, kind: it.kind, at: it.at, payload: it.payload, ...(it.truncated ? { truncated: true as const } : {}) }, images));
     }
@@ -444,7 +563,13 @@ export class ShareService {
 
   private onPtyData(tid: string, data: string): void {
     this.withLive(tid, (l) => {
-      if (l.row.kind !== 'cli' || !l.conn.online) return;
+      if (l.row.kind !== 'cli') return;
+      if (!l.row.history) {
+        l.ptySince.push(data);
+        l.ptySinceBytes += data.length;
+        while (l.ptySinceBytes > LIMITS.ptyScrollbackMaxBytes && l.ptySince.length > 1) l.ptySinceBytes -= l.ptySince.shift()!.length;
+      }
+      if (!l.conn.online) return;
       l.ptyChunks.push(data);
       l.ptyTimer ??= setTimeout(() => {
         l.ptyTimer = null;
@@ -463,9 +588,75 @@ export class ShareService {
   }
 
   /** A turn of the thread ended: the viewer turn (and its gate) ends, and the next prompt may go. */
-  private turnEnded(tid: string): void {
+  private turnEnded(tid: string, why: 'stop' | 'exit'): void {
     this.setBusy(tid, false);
-    this.pipeline.onTurnEnd(tid);
+    const had = this.d.turns.has(tid);
+    this.pipeline.onTurnEnd(tid, why);
+    if (had !== this.d.turns.has(tid)) this.changed(tid);
+  }
+
+  // ── the owner's input during a viewer turn (review item 2) ─────────────────
+
+  /** The viewer turn let go of the thread: the owner's held input goes, in order. */
+  private release(tid: string): void {
+    const list = this.held.get(tid);
+    this.held.delete(tid);
+    for (const f of list ?? []) { try { f(); } catch (err) { console.warn('[share] held input failed:', err instanceof Error ? err.message : err); } }
+    this.changed(tid);
+  }
+
+  /**
+   * The owner types into a CLI thread (PtyManager's input hold). True = held until the viewer turn
+   * ends. A lone Escape or Ctrl-C stops the viewer turn instead, and passes through.
+   */
+  holdPtyInput(tid: string, data: string, write: () => void): boolean {
+    if (this.delivering === tid || !this.pipeline.holding(tid)) return false;
+    if (STOP_KEYS.has(data)) { this.pipeline.stopTurn(tid); this.changed(tid); return false; }
+    const list = this.held.get(tid) ?? [];
+    list.push(write);
+    this.held.set(tid, list);
+    return true;
+  }
+
+  /** A message to a Pretty thread (the structured manager's input hold). True = held. */
+  holdStructuredInput(tid: string, source: string | undefined, send: () => void): boolean {
+    if (source === 'viewer' || this.delivering === tid) return false;
+    if (this.pipeline.holding(tid)) {
+      const list = this.held.get(tid) ?? [];
+      list.push(send);
+      this.held.set(tid, list);
+      return true;
+    }
+    this.pipeline.onOwnerTurn(tid); // the owner's own turn starts: a stopped viewer turn's gate ends
+    return false;
+  }
+
+  /** The last two messages of the thread, for the screen ("yes, do it" judged in context). */
+  private contextOf(tid: string): ScreenContext[] {
+    const out: ScreenContext[] = [];
+    try {
+      const j = this.d.journal?.page(tid, { limit: 40 });
+      for (const it of j?.items ?? []) {
+        if (it.kind !== 'user' && it.kind !== 'assistant') continue;
+        const text = textOf(it.payload);
+        if (!text) continue;
+        out.push({ role: it.kind === 'assistant' ? 'assistant' : viewerTagOf(text) ? 'viewer' : 'owner', text });
+      }
+    } catch { /* no context */ }
+    return out.slice(-2);
+  }
+
+  private secretsCache: { at: number; v: string[] } | null = null;
+  /** The secret values to mask (8 characters or more), refreshed every 10 s. */
+  private secrets(): string[] {
+    const now = this.now();
+    if (this.secretsCache && now - this.secretsCache.at < 10_000) return this.secretsCache.v;
+    let v: string[] = [];
+    try { v = (this.d.knownSecrets?.() ?? []).filter((x) => typeof x === 'string' && x.length >= 8); } catch { /* none */ }
+    const own = this.d.config.read().secret;
+    if (own) v.push(own);
+    this.secretsCache = { at: now, v: [...new Set(v)].sort((a, b) => b.length - a.length) };
+    return this.secretsCache.v;
   }
 
   private onRoomFrame(shareId: string, f: RoomToHostFrame): void {
@@ -480,6 +671,7 @@ export class ShareService {
         return;
       case 'prompt':
         if (typeof f.pid !== 'string' || typeof f.text !== 'string' || typeof f.name !== 'string') return;
+        if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) { this.sendState(shareId, f.pid, 'blocked', 'The message is too long.'); return; }
         void this.pipeline.onPrompt(shareId, { pid: f.pid, vid: String(f.vid ?? ''), name: f.name, text: f.text });
         return;
       case 'presence':
@@ -488,6 +680,7 @@ export class ShareService {
         this.sendOwners(tid, f);
         return;
       case 'ended':
+        // Ended for good, whatever the reason: a new share gets a new id and a new PIN.
         this.endLocal(shareId);
         return;
     }
@@ -500,13 +693,15 @@ export class ShareService {
   private pipelineShare(shareId: string): PipelineShare | null {
     const l = this.live.get(shareId);
     if (!l) return null;
-    return { id: l.row.id, approval: l.row.approval, terminalId: l.row.terminalId, mode: l.row.mode, tools: l.row.tools, interactAllowed: this.interactAllowed(l.row.terminalId) };
+    const ownerName = this.ownerName();
+    return { id: l.row.id, approval: l.row.approval, terminalId: l.row.terminalId, mode: l.row.mode, tools: l.row.tools, interactAllowed: this.interactAllowed(l.row.terminalId), ...(ownerName ? { ownerName } : {}) };
   }
 
   private notifyFlagged(share: PipelineShare, p: PendingPrompt): void {
     const thread = this.d.threads.get(share.terminalId);
     if (!thread || !this.d.push) return;
-    const text = p.text.length > 140 ? `${p.text.slice(0, 139)}…` : p.text;
+    // The full text is in ShareInfo.pending (the approval card). A web push payload has a 4 KB limit, so the alert carries the start.
+    const text = p.text.length > PUSH_TEXT_MAX ? `${p.text.slice(0, PUSH_TEXT_MAX - 1)}…` : p.text;
     void this.d.push.notifyThread({ terminalId: thread.id, sessionId: thread.sessionId, title: thread.label || 'Shared thread', body: `${p.name} wants to send: ${text}` }).catch(() => {});
   }
 
@@ -516,26 +711,39 @@ export class ShareService {
 
   // ── the tool gate ───────────────────────────────────────────────────────────
 
-  /**
-   * A Claude hook payload for a thread (POST /api/events/claude/:terminalId). The answer is the deny
-   * JSON, or null for the usual 204. `gateOnly`: a Pretty thread's own PreToolUse hook (`?gate=1`).
-   * A CLI thread's hooks also drive its busy state and its turn end.
-   */
-  hookEvent(terminalId: string, payload: unknown, gateOnly = false): DenyOutput | null {
-    const ev = (payload && typeof payload === 'object' ? (payload as { hook_event_name?: unknown }).hook_event_name : undefined);
-    const decision = gateDecision(this.pipeline.turns, terminalId, payload);
-    if (!gateOnly) {
-      if (ev === 'UserPromptSubmit') this.setBusy(terminalId, true);
-      else if (ev === 'Stop' || ev === 'StopFailure' || ev === 'SessionEnd') this.turnEnded(terminalId);
-    }
-    return decision;
+  private gateContext(): GateContext {
+    const g = this.d.gate ?? {};
+    return {
+      home: g.home,
+      fetch: { ownHosts: g.ownHosts ?? [os.hostname()], ownPorts: g.ownPorts ?? [], ...(g.lookup ? { lookup: g.lookup } : {}) },
+    };
   }
 
-  /** The Pretty `can_use_tool` check: a deny message when a viewer turn may not use the tool. */
-  canUseTool(terminalId: string, toolName: string): string | null {
-    const turn = this.pipeline.turns.get(terminalId);
-    if (!turn || (toolName && toolAllowed(turn.tools, toolName))) return null;
-    return denyReason(turn.name, turn.tools);
+  /**
+   * A Claude hook payload for a thread (POST /api/events/claude/:terminalId). The answer is the deny
+   * JSON, or null for the usual 204 (allow). `gateOnly`: the PreToolUse command hook (`?gate=1`).
+   * A CLI thread's status hooks also drive its busy state, its viewer turn and its turn end.
+   */
+  async hookEvent(terminalId: string, payload: unknown, gateOnly = false): Promise<DenyOutput | null> {
+    const p = (payload && typeof payload === 'object' ? payload : {}) as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; prompt?: unknown };
+    const ev = p.hook_event_name;
+    if (!gateOnly) {
+      if (ev === 'UserPromptSubmit') { this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId); }
+      else if (ev === 'Stop' || ev === 'StopFailure') this.turnEnded(terminalId, 'stop');
+      else if (ev === 'SessionEnd') this.turnEnded(terminalId, 'exit');
+    }
+    if (ev !== 'PreToolUse') return null;
+    const turn = this.d.turns.get(terminalId);
+    if (!turn) return null;
+    const reason = await toolDenied(turn, typeof p.tool_name === 'string' ? p.tool_name : '', p.tool_input, this.gateContext());
+    return reason ? denyOutput(reason) : null;
+  }
+
+  /** The Pretty `can_use_tool` check (no DNS; the PreToolUse hook ran the full check first). */
+  canUseTool(terminalId: string, toolName: string, input?: unknown): string | null {
+    const turn: ViewerTurn | null = this.d.turns.get(terminalId);
+    if (!turn) return null;
+    return toolDeniedSync(turn, toolName, input, this.gateContext());
   }
 
   // ── the owner's presence socket ─────────────────────────────────────────────
@@ -586,7 +794,7 @@ export class ShareService {
       const sel = v.sel == null ? null : isRange(v.sel) ? v.sel : undefined;
       if (cursor === undefined || sel === undefined) return;
       if (!underRate(l.presenceTimes, this.now(), LIMITS.presencePerSecond)) return;
-      l.conn.send({ t: 'presence', who: OWNER_WHO, cursor, sel });
+      l.conn.send({ t: 'presence', who: OWNER_WHO, cursor: cursor && cleanAnchor(cursor), sel: sel && cleanRange(sel) });
     } else if (v.t === 'draft') {
       if (typeof v.text !== 'string' || Buffer.byteLength(v.text, 'utf8') > LIMITS.promptMaxBytes) return;
       if (!underRate(l.draftTimes, this.now(), LIMITS.draftPerSecond)) return;

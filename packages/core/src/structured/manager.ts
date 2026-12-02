@@ -541,7 +541,12 @@ function wakeActivity(toolName: string, input: unknown): string {
  */
 export class ClaudeStructuredSessionManager extends StructuredEmitter implements IStructuredManager {
   /** Share a thread live: a deny message for a tool a shared viewer's turn may not use, else null (share/service.ts canUseTool). */
-  viewerGate?: (terminalId: string, toolName: string) => string | null;
+  viewerGate?: (terminalId: string, toolName: string, input: unknown) => string | null;
+  /**
+   * Share a thread live: the owner's message waits while a shared viewer's turn runs (share/service.ts
+   * holdStructuredInput). True = held; `send` delivers it later.
+   */
+  inputHold?: (terminalId: string, source: MessageSource | undefined, send: () => void) => boolean;
   readonly repliesToQuestions = true;
   private sessions = new Map<string, Session>();
   /** Messages of a thread whose resume was refused, kept past the exit of its process (see takeUnanswered). */
@@ -667,7 +672,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
           ? null
           : (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(toolName, r?.input) : null);
         // A shared viewer's turn (share/tool-gate.ts): a tool outside the share's allowlist is denied first.
-        const viewerDeny = this.viewerGate?.(terminalId, toolName) ?? null;
+        const viewerDeny = this.viewerGate?.(terminalId, toolName, r?.input) ?? null;
         if (viewerDeny) {
           this.write(terminalId, {
             type: 'control_response',
@@ -894,6 +899,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
 
   // verified: persistent multi-turn over stdin on claude 2.1.195 — second user turn accepted and returned result on same process
   sendMessage(terminalId: string, content: string | ContentBlock[], source?: MessageSource): void {
+    if (this.inputHold?.(terminalId, source, () => this.sendMessage(terminalId, content, source))) return;
     // Wire shape: a plain string is sent as `content: <string>` (the CLI's simplest
     // accepted shape, byte-identical to before); a block array is sent verbatim as
     // `content: [...blocks]` so a real image block reaches the model — it SEES the

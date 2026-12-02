@@ -222,6 +222,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${T}/share`]: refuse('share.create', NO_SHARING),
   [`PATCH ${T}/share`]: refuse('share.update', NO_SHARING),
   [`DELETE ${T}/share`]: refuse('share.stop', NO_SHARING),
+  [`POST ${T}/share/stop-turn`]: refuse('share.stop-turn', NO_SHARING),
 
   // ── the decision ledger (Control Plane: hidden) ─────────────────────────────────────────────────
   [`GET ${L}/card`]: allow(),

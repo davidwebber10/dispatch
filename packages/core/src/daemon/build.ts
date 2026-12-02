@@ -128,7 +128,11 @@ import { daemonTimers, startDaemonTimers } from './timers.js';
 import { runBootRecovery } from './boot-recover.js';
 import { privsep } from '../privsep/config.js';
 import { ShareService } from '../share/service.js';
-import { ShareServerConfigStore } from '../share/config.js';
+import { ShareServerConfigStore, defaultVault } from '../share/config.js';
+import { TurnStore, markerDir } from '../share/turns.js';
+import { installGateHook } from '../share/gate-hook.js';
+import { ownerDisplayName } from '../share/owner-name.js';
+import { InboxSecretStore } from '../inbox/secret-store.js';
 import { readSessionBackfill } from '../sessions/cc-sessions.js';
 import { agentDirFor, runDirFor } from '../privsep/paths.js';
 
@@ -859,15 +863,37 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   ];
   bootAnalytics(db, dataDir);
   // Share a thread live (spec 2026-12-01): the owner's shares, their outbound host sockets and the viewer prompts.
+  // The tool gate's PreToolUse command hook and the per-thread marker files (share/gate-hook.ts, turns.ts):
+  // it fails closed, where an HTTP hook would let a tool run while the daemon is down.
+  const shareGateDir = markerDir(dataDir);
+  const shareGateScript = installGateHook(shareGateDir);
+  const shareGateReady = new Set<string>();
+  const shareGateCtx = { ownHosts: [os.hostname()], ownPorts: [] as number[] };
+  const shareInbox = new InboxSecretStore(db, dataDir);
   const share = new ShareService({
-    db, config: new ShareServerConfigStore(dataDir),
+    db, config: new ShareServerConfigStore(dataDir, defaultVault()),
+    turns: new TurnStore(db, shareGateDir),
+    gateReady: (tid) => shareGateReady.has(tid),
+    gate: shareGateCtx,
+    ownerName: ownerDisplayName,
+    knownSecrets: () => {
+      const out = secretsService.knownValues();
+      try { for (const r of shareInbox.list()) { const v = shareInbox.readValue(r.id); if (v) out.push(v); } } catch { /* none */ }
+      return out;
+    },
     threads: {
       get: (tid) => {
         const row = terminalsDb.getById(db, tid);
         if (!row || row.archived_at) return null;
-        return { id: row.id, sessionId: row.session_id, type: row.type, label: row.label, status: row.status, structured: sessionService.isStructuredTerminal(row) };
+        const dir = row.working_dir || sessionsDb.getById(db, row.session_id)?.working_dir;
+        return { id: row.id, sessionId: row.session_id, type: row.type, label: row.label, status: row.status, structured: sessionService.isStructuredTerminal(row), cwd: dir ? expandHome(dir) : null };
       },
       send: (tid, text) => { sessionService.sendThreadMessage(tid, text, 'viewer'); },
+      interrupt: (tid) => {
+        const m = sessionService.structuredManagerForTerminal(tid);
+        if (m?.isAlive(tid)) m.interrupt(tid);
+        else ptyManager.write(tid, '\x1b');
+      },
       transcript: (tid) => {
         const row = terminalsDb.getById(db, tid);
         if (!row || row.type !== 'claude-code' || !row.external_id) return null;
@@ -878,8 +904,13 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     journal: journalWiring.journal, pty: ptyManager, managers: [...harnesses.managers.values()], push: pushService,
     broadcast: (e) => broadcaster.broadcast(e), assist: assistRunner,
   });
-  // The Pretty permission path checks the viewer gate first (belt and braces with the PreToolUse hook).
-  if (harnesses.claude instanceof ClaudeStructuredSessionManager) harnesses.claude.viewerGate = (tid, tool) => share.canUseTool(tid, tool);
+  // The Pretty permission path checks the viewer gate first (belt and braces with the PreToolUse hook),
+  // and the owner's own input waits while a viewer's turn runs (review item 2).
+  if (harnesses.claude instanceof ClaudeStructuredSessionManager) {
+    harnesses.claude.viewerGate = (tid, tool, input) => share.canUseTool(tid, tool, input);
+    harnesses.claude.inputHold = (tid, source, send) => share.holdStructuredInput(tid, source, send);
+  }
+  ptyManager.inputHold = (tid, data, write) => share.holdPtyInput(tid, data, write);
   let sharesRestored = false;
   // The one list of /api routes.
   mountApiRoutes(app, {
@@ -952,7 +983,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         hooksDir: runDirFor(dataDir, 'hooks'),
         codexHelperPath: path.resolve(here, '../../scripts/codex-notify.mjs'),
         grokHelperPath: path.resolve(here, '../../scripts/grok-hook.mjs'),
+        shareGate: { script: shareGateScript, dir: shareGateDir, ready: { mark: (tid) => { shareGateReady.add(tid); } } },
       });
+      shareGateCtx.ownPorts.push(port);
       // Live shares reconnect to their relay rooms once the daemon listens (outbound sockets only).
       if (network && !sharesRestored) { sharesRestored = true; share.restore(); }
     },

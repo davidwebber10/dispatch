@@ -1,63 +1,80 @@
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_SHARE_TOOLS, TOOL_GROUPS, ViewerTurns, gateDecision, toolAllowed, denyOutput } from './tool-gate.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DEFAULT_SHARE_TOOLS, FULL_CONTROL_TOOLS, TOOL_GROUPS, denyOutput, toolAllowed, toolDenied, toolDeniedSync, toolsProblem, type ViewerTurn } from './tool-gate.js';
 
-describe('tool groups', () => {
-  test('the groups name the tools of the spec table', () => {
-    expect(TOOL_GROUPS.read).toEqual(['Read', 'Grep', 'Glob', 'LS']);
-    expect(TOOL_GROUPS.web).toEqual(['WebSearch', 'WebFetch']);
-    expect(TOOL_GROUPS.edit).toEqual(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
-    expect(TOOL_GROUPS.run).toEqual(['Bash', 'BashOutput', 'KillShell']);
-    expect(TOOL_GROUPS.mcp).toEqual(['mcp__*']);
-    expect(DEFAULT_SHARE_TOOLS).toEqual(['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'WebFetch']);
+const cwd = fs.realpathSync(os.tmpdir());
+const ctx = { fetch: { ownHosts: ['mac'], ownPorts: [3456], lookup: async () => ['93.184.215.14'] } };
+const turn = (over: Partial<ViewerTurn> = {}): ViewerTurn => ({ shareId: 's', nonce: 'n'.repeat(24), name: 'Ana', tools: ['Read', 'Grep'], phase: 'open', cwd, ...over });
+
+describe('tool groups (review item 4)', () => {
+  test('talk only by default; the groups', () => {
+    expect(DEFAULT_SHARE_TOOLS).toEqual([]);
+    expect(TOOL_GROUPS.read).toEqual(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead']);
+    expect(TOOL_GROUPS.search).toEqual(['WebSearch']);
+    expect(TOOL_GROUPS.fetch).toEqual(['WebFetch']);
+    expect(FULL_CONTROL_TOOLS).toEqual(expect.arrayContaining(['Edit', 'Write', 'Bash']));
+  });
+});
+
+describe('toolsProblem: what a share may allow', () => {
+  test('read, search, fetch and named MCP servers are fine with any approval', () => {
+    expect(toolsProblem(['Read', 'Grep', 'WebSearch', 'WebFetch', 'mcp__github'], 'allow')).toBeNull();
+  });
+  test('edit and run (full control of this Mac) need approval "ask"', () => {
+    expect(toolsProblem(['Edit'], 'filter')).toMatch(/full control/);
+    expect(toolsProblem(['Bash'], 'allow')).toMatch(/full control/);
+    expect(toolsProblem(['Edit', 'Bash'], 'ask')).toBeNull();
+  });
+  test('no wildcard, one entry per MCP server, never dispatch/doppler/secret servers', () => {
+    expect(toolsProblem(['mcp__*'], 'ask')).toMatch(/wildcard/);
+    expect(toolsProblem(['mcp__github__*'], 'ask')).toMatch(/wildcard/);
+    expect(toolsProblem(['mcp__github__search'], 'ask')).toMatch(/one MCP server/);
+    for (const s of ['dispatch', 'doppler', 'my-secrets', 'vault']) expect(toolsProblem([`mcp__${s}`], 'ask'), s).toMatch(/never/);
+  });
+  test('Agent, Task, Skill, SlashCommand and unknown names are refused', () => {
+    for (const t of ['Agent', 'Task', 'Skill', 'SlashCommand', 'TodoWrite', 'read']) expect(toolsProblem([t], 'ask'), t).not.toBeNull();
   });
 });
 
 describe('toolAllowed', () => {
-  test('exact names match; other names do not', () => {
-    expect(toolAllowed(['Read', 'Grep'], 'Read')).toBe(true);
-    expect(toolAllowed(['Read', 'Grep'], 'Bash')).toBe(false);
-    expect(toolAllowed(['Read'], 'read')).toBe(false);
-  });
-  test('mcp__* matches by prefix', () => {
-    expect(toolAllowed(['mcp__*'], 'mcp__github__search')).toBe(true);
-    expect(toolAllowed(['mcp__*'], 'Bash')).toBe(false);
-    expect(toolAllowed(['mcp__github__*'], 'mcp__github__x')).toBe(true);
-    expect(toolAllowed(['mcp__github__*'], 'mcp__jira__x')).toBe(false);
-  });
-  test('Agent, Task and Skill are blocked unless named', () => {
-    for (const t of ['Agent', 'Task', 'Skill']) expect(toolAllowed(DEFAULT_SHARE_TOOLS, t)).toBe(false);
+  test('exact names; an MCP tool by its server entry; never a secret tool', () => {
+    expect(toolAllowed(['Read'], 'Read')).toBe(true);
+    expect(toolAllowed(['Read'], 'Bash')).toBe(false);
+    expect(toolAllowed(['mcp__github'], 'mcp__github__search')).toBe(true);
+    expect(toolAllowed(['mcp__github'], 'mcp__jira__search')).toBe(false);
+    expect(toolAllowed(['mcp__plugin-previews'], 'mcp__plugin-previews__inbox_secret')).toBe(false);
+    expect(toolAllowed(['mcp__plugin-previews'], 'mcp__plugin-previews__preview')).toBe(true);
+    expect(toolAllowed(['mcp__dispatch'], 'mcp__dispatch__message_thread')).toBe(false);
+    expect(toolAllowed(['Agent'], 'Agent')).toBe(false);
   });
 });
 
-describe('gateDecision', () => {
-  const turns = new ViewerTurns();
-  turns.set('t1', { tools: ['Read', 'Grep'], name: 'Ana' });
-
-  test('no viewer turn: no decision (the route keeps its 204)', () => {
-    expect(gateDecision(turns, 't2', { hook_event_name: 'PreToolUse', tool_name: 'Bash' })).toBeNull();
+describe('toolDenied: phases, allowlist, input rules', () => {
+  test('pending and closed deny every tool', async () => {
+    expect(await toolDenied(turn({ phase: 'pending' }), 'Read', { file_path: path.join(cwd, 'x') }, ctx)).toMatch(/not started/);
+    expect(await toolDenied(turn({ phase: 'closed' }), 'Read', { file_path: path.join(cwd, 'x') }, ctx)).toMatch(/stopped/);
   });
-  test('a viewer turn and an allowed tool: no decision', () => {
-    expect(gateDecision(turns, 't1', { hook_event_name: 'PreToolUse', tool_name: 'Read' })).toBeNull();
+  test('open: an allowed tool inside the working directory passes; outside or not listed is denied with the name', async () => {
+    expect(await toolDenied(turn(), 'Read', { file_path: path.join(cwd, 'x') }, ctx)).toBeNull();
+    expect(await toolDenied(turn(), 'Read', { file_path: '/etc/passwd' }, ctx)).toMatch(/Ana/);
+    expect(await toolDenied(turn(), 'Bash', { command: 'ls' }, ctx)).toMatch(/allows only: Read, Grep/);
+    expect(await toolDenied(turn(), '', {}, ctx)).not.toBeNull();
   });
-  test('a viewer turn and another event: no decision', () => {
-    expect(gateDecision(turns, 't1', { hook_event_name: 'PostToolUse', tool_name: 'Bash' })).toBeNull();
+  test('WebFetch: the async check resolves DNS; the sync check (Pretty can_use_tool) does the rest', async () => {
+    const t = turn({ tools: ['WebFetch'] });
+    expect(await toolDenied(t, 'WebFetch', { url: 'https://example.com' }, ctx)).toBeNull();
+    const priv = { fetch: { ...ctx.fetch, lookup: async () => ['10.0.0.1'] } };
+    expect(await toolDenied(t, 'WebFetch', { url: 'https://example.com' }, priv)).toMatch(/private/);
+    expect(toolDeniedSync(t, 'WebFetch', { url: 'http://localhost:3456/api' }, ctx)).toMatch(/local/);
+    expect(toolDeniedSync(t, 'WebFetch', { url: 'https://example.com' }, ctx)).toBeNull();
   });
-  test('a viewer turn and a tool outside the list: the deny JSON of the spec', () => {
-    const d = gateDecision(turns, 't1', { hook_event_name: 'PreToolUse', tool_name: 'Bash' });
-    expect(d).toEqual(denyOutput('Ana', ['Read', 'Grep']));
-    expect(d?.hookSpecificOutput.hookEventName).toBe('PreToolUse');
-    expect(d?.hookSpecificOutput.permissionDecision).toBe('deny');
-    expect(d?.hookSpecificOutput.permissionDecisionReason).toContain('Ana');
-    expect(d?.hookSpecificOutput.permissionDecisionReason).toContain('Read, Grep');
+  test('a DNS failure in the check denies (never throws)', async () => {
+    const boom = { fetch: { ...ctx.fetch, lookup: async () => { throw new Error('x'); } } };
+    expect(await toolDenied(turn({ tools: ['WebFetch'] }), 'WebFetch', { url: 'https://example.com' }, boom)).not.toBeNull();
   });
-  test('a missing tool name is denied in a viewer turn', () => {
-    expect(gateDecision(turns, 't1', { hook_event_name: 'PreToolUse' })).not.toBeNull();
-  });
-  test('clear ends the turn', () => {
-    const t = new ViewerTurns();
-    t.set('x', { tools: [], name: 'B' });
-    expect(t.get('x')).not.toBeNull();
-    t.clear('x');
-    expect(t.get('x')).toBeNull();
+  test('denyOutput is the PreToolUse deny JSON', () => {
+    expect(denyOutput('no')).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } });
   });
 });

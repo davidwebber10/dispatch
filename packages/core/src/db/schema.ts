@@ -717,6 +717,25 @@ function initializeSchema(db: Database.Database): void {
     const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
     if (!cols.some((c) => c.name === 'approval')) db.exec("ALTER TABLE thread_shares ADD COLUMN approval TEXT NOT NULL DEFAULT 'filter'");
   });
+  // Security review 2026-12-01: the history choice of a share (item 8), the journal position it began at,
+  // and the viewer turns that hold the tool gate (item 1: a daemon restart during one keeps it closed).
+  migrate(db, 'thread-shares-history', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'history')) db.exec('ALTER TABLE thread_shares ADD COLUMN history INTEGER NOT NULL DEFAULT 0');
+    if (!cols.some((c) => c.name === 'start_seq')) db.exec('ALTER TABLE thread_shares ADD COLUMN start_seq INTEGER NOT NULL DEFAULT 0');
+  });
+  migrate(db, 'share-viewer-turns', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS share_viewer_turns (
+      terminal_id TEXT PRIMARY KEY,
+      share_id    TEXT NOT NULL,
+      nonce       TEXT NOT NULL,
+      name        TEXT NOT NULL,
+      tools       TEXT NOT NULL DEFAULT '[]',
+      phase       TEXT NOT NULL,
+      cwd         TEXT,
+      started_at  INTEGER NOT NULL
+    );
+  `));
   // A shared viewer's message (spec 2026-12-01 "Viewer source on messages"): the viewer's name rides
   // with the durable `viewer` source, so the history shows who wrote it. NULL for every other source.
   migrate(db, 'message-source-name', () => {

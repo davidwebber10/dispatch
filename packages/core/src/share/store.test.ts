@@ -4,7 +4,7 @@ import { initSchema } from '../db/schema.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, updateShare } from './store.js';
 
 function db() { const d = new Database(':memory:'); initSchema(d); return d; }
-const row = { id: 'abcdefghijk2', terminalId: 't1', kind: 'cli' as const, mode: 'view' as const, tools: ['Read'], approval: 'ask' as const, pin: '012345', expiresAt: 5000, createdAt: 1000 };
+const row = { id: 'abcdefghijk2', terminalId: 't1', kind: 'cli' as const, mode: 'view' as const, tools: ['Read'], approval: 'ask' as const, history: true, startSeq: 7, pin: 'ABCD2345', expiresAt: 5000, createdAt: 1000 };
 
 describe('thread_shares', () => {
   test('insert, read back, live lookup, update, end', () => {

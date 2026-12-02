@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import crypto from 'node:crypto';
-import { SHARE_ID_RE } from './protocol.js';
+import { PIN_ALPHABET, SHARE_ID_RE, isValidPin } from './protocol.js';
 import { hashPin, newOwnerSecret, newPin, newPinSalt, newShareId } from './ids.js';
 
 describe('share ids and PINs', () => {
@@ -10,8 +10,10 @@ describe('share ids and PINs', () => {
     for (const id of ids) expect(id).toMatch(SHARE_ID_RE);
   });
 
-  test('a PIN is 6 digits, leading zeros kept', () => {
-    for (let i = 0; i < 500; i++) expect(newPin()).toMatch(/^\d{6}$/);
+  test('a PIN is 8 characters of PIN_ALPHABET, and every character turns up', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 500; i++) { const p = newPin(); expect(isValidPin(p)).toBe(true); for (const c of p) seen.add(c); }
+    expect(seen.size).toBe(PIN_ALPHABET.length);
   });
 
   test('the PIN salt is 16 random bytes as hex', () => {
@@ -25,6 +27,8 @@ describe('share ids and PINs', () => {
     const want = crypto.createHash('sha256').update(salt + '012345').digest('hex');
     expect(hashPin(salt, '012345')).toBe(want);
     expect(hashPin(salt, '012345')).toMatch(/^[0-9a-f]{64}$/);
+    // The PIN as a viewer types it (dashes, lower case) hashes the same as the raw 8 characters.
+    expect(hashPin(salt, 'abcd-efgh')).toBe(crypto.createHash('sha256').update(salt + 'ABCDEFGH').digest('hex'));
   });
 
   test('the owner secret is 32 random bytes as base64url (43 characters)', () => {
