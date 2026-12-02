@@ -2,7 +2,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, act } from '@testing-library/react';
 import { anchorFromPoint, pointFromAnchor, rangeFromSelection, rectsFromRange } from './anchors';
 import { cellFromPoint, cellRangeFromSelection, pointFromCell, rectsFromCells, type CellGrid } from './cli';
-import { PresenceLayer } from './PresenceLayer';
+import { PresenceLayer, stackLabels } from './PresenceLayer';
+import { PresenceAvatars, initials } from './PresenceAvatars';
 import { usePresenceSender, type PresenceUpdate } from './usePresenceSender';
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -161,8 +162,12 @@ describe('PresenceLayer', () => {
     expect(ptr).toBeTruthy();
     expect(ptr.textContent).toBe('Ana');
     expect(ptr.style.transform).toBe('translate(200px, 50px)');
+    expect(ptr.className).not.toMatch(/idle/);
+    // Idle: no movement for more than 10 s, drawn faded.
+    act(() => { vi.advanceTimersByTime(11_000); });
+    expect((container.querySelector('[data-presence-peer="v1"]') as HTMLElement).className).toMatch(/presence-pointer--idle/);
     // Stale: no movement for more than 30 s.
-    act(() => { vi.advanceTimersByTime(31_000); });
+    act(() => { vi.advanceTimersByTime(20_000); });
     rerender(<PresenceLayer container={c} peers={[{ who, cursor: { item: 'a', fx: 0.5, fy: 0.5 }, sel: null }]} />);
     expect(container.querySelector('[data-presence-peer="v1"]')).toBeNull();
     // It moves again: back.
@@ -211,5 +216,22 @@ describe('usePresenceSender', () => {
     render(<Probe c={c} send={send} />);
     c.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 75 }));
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('many people', () => {
+  it('stackLabels pushes a label down when another one is near', () => {
+    expect(stackLabels([{ x: 0, y: 0 }, { x: 30, y: 5 }, { x: 500, y: 0 }, { x: 10, y: 10 }])).toEqual([0, 20, 0, 40]);
+  });
+
+  it('PresenceAvatars: initials in each colour, the count, "+N" past the max', () => {
+    expect(initials('Ana Lima')).toBe('AL');
+    expect(initials('bob')).toBe('BO');
+    expect(initials('  ')).toBe('?');
+    const people = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((n, i) => ({ id: `p${i}`, name: n, color: '#123456' }));
+    const { getByRole, container } = render(<PresenceAvatars people={people} selfId="p0" max={5} />);
+    expect(container.querySelectorAll('.presence-avatar')).toHaveLength(6);
+    expect(container.textContent).toContain('+2');
+    expect(getByRole('group').getAttribute('aria-label')).toMatch(/^7 people here: A \(you\), B/);
   });
 });
