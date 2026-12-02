@@ -252,15 +252,40 @@ describe('Fable M3: the page sees a dropped stream frame and a snapshot rewind',
 });
 
 describe('Fable L9: the page counts from the room clock, and above the daemon floor', () => {
-  it('a page whose clock is an hour behind still gets its prompt in (the room hello sets the clock)', async () => {
+  it('a page whose clock is an hour behind still gets its prompt in (a sealed daemon frame sets the clock)', async () => {
     const { host, page } = await pair();
+    const meta = JSON.parse(JSON.stringify(host.sealHost({ t: 'meta', title: 'T' } as never)));
     const real = Date.now;
     try {
       Date.now = () => real() - 3_600_000; // this phone's clock
       expect(page.plainFrame({ t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config: { mode: 'interact', tools: [], expiresAt: null, title: '' }, hostOnline: true, now: real() })).not.toBeNull();
+      // The daemon's clock comes in a sealed frame (Fable re-review L-2), not in the hello.
+      expect(await page.openRoom(meta)).toMatchObject({ t: 'meta' });
       const p = await page.sealViewer({ t: 'prompt', text: 'hi' });
       Date.now = real;
       expect(host.openRoom({ ...p, pid: 'p1', vid: 'v1', name: 'Ana' })).toMatchObject({ text: 'hi' });
+    } finally { Date.now = real; }
+  });
+
+  it('Fable re-review L-2: the relay cannot move my clock with hello; a sealed frame of the daemon sets it', async () => {
+    const key = newShareKey();
+    let clock = Date.now();
+    const host = new ShareSeal({ shareId: ID, key, pin: PIN, now: () => clock });
+    const page = await PageSeal.create(ID, key, PIN);
+    page.plainFrame({ t: 'hello', vid: 'v1', name: 'Ana', color: '#fff', kind: 'pretty', config: {}, hostOnline: true, now: Date.now() + 119_000 } as never);
+    const p = await page.sealViewer({ t: 'prompt', text: 'run it now' });
+    clock += 230_000; // the relay holds the frame for 230 s
+    expect(host.openRoom({ ...p, pid: 'p1', vid: 'v1', name: 'Ana' })).toBeNull();
+    // A page an hour behind takes the daemon's clock from a sealed frame (the room's snapshot).
+    const real = Date.now;
+    try {
+      const page2 = await PageSeal.create(ID, key, PIN); page2.vid = 'v1';
+      const snap = host.sealHost({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [], older: false } as never)!;
+      Date.now = () => real() - 3_600_000;
+      expect(await page2.openRoom(JSON.parse(JSON.stringify(snap)))).toMatchObject({ t: 'snapshot' });
+      const q = await page2.sealViewer({ t: 'prompt', text: 'hi' });
+      Date.now = real;
+      expect(host.openRoom({ ...q, pid: 'p2', vid: 'v1', name: 'Ana' })).toMatchObject({ text: 'hi' });
     } finally { Date.now = real; }
   });
 

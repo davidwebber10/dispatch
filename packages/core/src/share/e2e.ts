@@ -107,7 +107,10 @@ export class ShareSeal {
     if (!spec) return isPlainType('host', frame.t) ? frame as unknown as Record<string, unknown> : null;
     // The stream chain (Fable M3): a stream frame names the one before it, a snapshot the last one it holds.
     const stream = STREAM_TYPES.includes(frame.t);
-    const f = stream || frame.t === 'snapshot' ? { ...(frame as unknown as Record<string, unknown>), prev: this.streamPrev } : frame as unknown as Record<string, unknown>;
+    // Every sealed frame carries this computer's clock (ms, sealed): the page counts from it, not from the relay's
+    // plain hello (Fable re-review L-2).
+    const base = { ...(frame as unknown as Record<string, unknown>), now: this.clock() };
+    const f = stream || frame.t === 'snapshot' ? { ...base, prev: this.streamPrev } : base;
     let out = this.seal(frame.t, spec, f);
     if (frame.t === 'snapshot') {
       let cur = f;

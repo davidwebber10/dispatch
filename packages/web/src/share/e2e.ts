@@ -44,8 +44,12 @@ export class PageSeal {
    */
   streamProblems = 0;
   private n = 0;
-  /** The room's clock minus mine (ms), from its hello (Fable L9): my counters follow the room's clock, not mine. */
-  private clockOffset = 0;
+  /**
+   * The daemon's clock minus mine (ms), from the `now` in its sealed frames (Fable L9, re-review L-2): my counters
+   * follow the daemon's clock. The largest one seen wins: the relay can delay a frame (a smaller value), never
+   * make a later one. Null until the first one: my own clock.
+   */
+  private clockOffset: number | null = null;
   private readonly guard = new ReplayGuard();
   /** The counter of the last snapshot and of the last stream frame I took in this page session (Fable M3). */
   private lastSnapshot: number | null = null;
@@ -67,12 +71,11 @@ export class PageSeal {
     return new PageSeal(shareId, key, await sub('h'), await sub('v'));
   }
 
-  private nextN(): number { this.n = nextCounter(this.n, Date.now() + this.clockOffset); return this.n; }
+  private nextN(): number { this.n = nextCounter(this.n, Date.now() + (this.clockOffset ?? 0)); return this.n; }
 
-  /** The room's hello: my vid, and its clock (my counters count from it). */
+  /** The room's hello: my vid. (Its `now` is plain: the relay could set it. The clock comes sealed, below.) */
   private hello(raw: Record<string, unknown>): void {
     if (typeof raw.vid === 'string') this.vid = raw.vid;
-    if (typeof raw.now === 'number' && Number.isFinite(raw.now) && raw.now > 0) this.clockOffset = raw.now - Date.now();
   }
 
   private async open(key: CryptoKey, aad: string, e: Sealed): Promise<unknown> {
@@ -194,6 +197,10 @@ export class PageSeal {
     if (!out && t === 'files-res' && typeof raw.rid === 'string') out = { t, rid: raw.rid, path: this.filesPaths.get(raw.rid) ?? '', ok: false, error: 'The file could not be shown.' };
     if (!out) return null;
     this.guard.commit(sender, slot, e.n);
+    if (!viewerDraft && typeof body.now === 'number' && Number.isFinite(body.now) && body.now > 0) {
+      const off = body.now - Date.now();
+      this.clockOffset = this.clockOffset === null ? off : Math.max(this.clockOffset, off);
+    }
     if (t === 'snapshot') {
       // A snapshot starts the stream again at the last stream frame it holds: the frames after it (the room's log)
       // may come again at a reconnect, and they chain from there.

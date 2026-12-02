@@ -69,11 +69,11 @@ describe('ShareSeal.sealHost', () => {
     const w1 = s.sealHost({ t: 'items', items: [{ id: 'a', text: 'the secret plan' }] }) as { t: string; e: Sealed };
     expect(JSON.stringify(w1)).not.toContain('secret plan');
     expect(Object.keys(w1).sort()).toEqual(['e', 't']);
-    expect(page(key).open('items', w1.e, [])).toEqual({ items: [{ id: 'a', text: 'the secret plan' }], prev: 0 });
+    expect(page(key).open('items', w1.e, [])).toMatchObject({ items: [{ id: 'a', text: 'the secret plan' }], prev: 0, now: expect.any(Number) });
     const w2 = s.sealHost({ t: 'older-res', vid: 'v1', rid: 'r1', ok: true, items: [], hasMore: false, next: 3 }) as Record<string, unknown> & { e: Sealed };
     expect(w2).toMatchObject({ t: 'older-res', vid: 'v1', rid: 'r1' });
     expect(w2.e.n).toBeGreaterThan(w1.e.n);
-    expect(page(key).open('older-res', w2.e, ['v1', 'r1'])).toEqual({ ok: true, items: [], hasMore: false, next: 3 });
+    expect(page(key).open('older-res', w2.e, ['v1', 'r1'])).toEqual({ ok: true, items: [], hasMore: false, next: 3, now: expect.any(Number) });
     // Bound to its routing: another vid does not open it.
     expect(page(key).open('older-res', w2.e, ['v2', 'r1'])).toBeNull();
   });
