@@ -191,8 +191,9 @@ hold that connection's tools. The box writes the person's set as Claude Code ski
   as on every install. A business person runs only on a box with privilege separation.
 - **What the managed folder does not stop.** The agent can still write its own skills in
   `~/.claude/skills`, as any person can; such a skill is not a platform skill and does not carry the
-  platform's authority. A user skill with the same name as a platform skill is possible; which one
-  Claude Code uses then is Claude Code's rule, not measured here.
+  platform's authority. A user skill with the SAME name as a managed platform skill does not replace
+  it: measured 2026-12-02 in the image (Claude Code 2.1.322), the skill list sent to the model held only
+  the managed one.
 - **Box log.** `os.skills` (outcome, trigger, target `managed` or `user`, status, counts of written and
   removed folders, the folders in `conflicts` and `failed`, `rejected`): a line when the result changes
   or a folder was written or removed. No skill text, no header.
@@ -200,8 +201,9 @@ hold that connection's tools. The box writes the person's set as Claude Code ski
   platform and checks: the folder, the link and the skill belong to root (`755`/`644`); the agent user
   reads the skill through `/etc/claude-code/.claude/skills`; the agent user cannot add, edit or remove a
   skill, nor move the folder or replace the link. `attack.sh` tries the same from a workload.
-- **To measure on the first start with the image.** Claude Code must load the managed folder (seen in
-  the binary of Claude Code 2.1.334; the image pins 2.1.322). As the agent user, in a project folder:
+- **To measure on the first start with the image.** Claude Code must load the managed folder (measured
+  2026-12-02 in a local build of the image, Claude Code 2.1.322: `managed=/etc/claude-code/.claude/skills`,
+  and a managed skill reached the model's skill list). As the agent user, in a project folder:
 
   ```sh
   claude --debug -p 'list your skills' 2>&1 | grep 'Loading skills from'
