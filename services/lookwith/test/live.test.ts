@@ -186,6 +186,18 @@ describe('lookwith relay (live)', () => {
     expect((await v2.next('draft')).text).toBe('please re');
     h.send({ t: 'draft', who: { id: 'owner', name: 'David', color: '#0090ff' }, text: 'sure, one sec' });
     expect((await v.next('draft')).who.id).toBe('owner');
+
+    // Activity goes to the host only, with the room's who (never the frame's), at most 2 a second.
+    v.send({ t: 'activity', visible: false, who: { id: 'owner', name: 'David', color: '#0090ff' } });
+    expect(await h.next('activity')).toEqual({ t: 'activity', who: { id: hp.who.id, name: 'Ana', color: hp.who.color }, visible: false });
+    for (let i = 0; i < 6; i++) v.send({ t: 'activity', visible: i % 2 === 0 });
+    v.send({ t: 'activity', visible: 'yes' }); // malformed: dropped
+    await new Promise((r) => setTimeout(r, 400));
+    const burst = h.frames.filter((f) => f.t === 'activity');
+    expect(burst.length).toBeGreaterThanOrEqual(1);
+    expect(burst.length).toBeLessThanOrEqual(3);
+    expect(burst.every((f) => typeof f.visible === 'boolean' && f.who.name === 'Ana')).toBe(true);
+    expect(v2.frames.some((f) => f.t === 'activity')).toBe(false);
     v.send({ t: 'prompt', text: 'please read README' });
     const ack = await v.next('prompt-ack');
     const hpr = await h.next('prompt');

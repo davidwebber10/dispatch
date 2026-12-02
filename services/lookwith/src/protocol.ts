@@ -54,6 +54,12 @@ export type PresenceFrame = { t: 'presence'; who: Who; cursor: Anchor | null; se
 export type DraftFrame = { t: 'draft'; who: Who; text: string };
 
 /**
+ * A viewer's page is in front of them (the tab is visible and focused) or not. To the host only, so the owner can
+ * show "Viewing now" or "Last active". Never stored, never sent to other viewers.
+ */
+export type ActivityFrame = { t: 'activity'; who: Who; visible: boolean };
+
+/**
  * The state of one prompt, to the viewer who wrote it only. `text`: the prompt's text now, sent after the viewer's
  * edit was taken (cleaned the way the thread gets it); the viewer shows it in place of the old text.
  */
@@ -81,6 +87,7 @@ export type RoomToHostFrame =
   | { t: 'edit-prompt'; pid: string; vid: string; text: string }
   | PresenceFrame
   | DraftFrame
+  | ActivityFrame
   | { t: 'ended'; reason: EndReason };
 
 /** Frames a viewer sends to the room. */
@@ -90,6 +97,8 @@ export type ViewerFrame =
   | { t: 'cancel-prompt'; pid: string }
   | { t: 'edit-prompt'; pid: string; text: string }
   | { t: 'draft'; text: string }
+  /** My page is visible and focused (true) or not (false). Sent on a change, at most 2 a second. */
+  | { t: 'activity'; visible: boolean }
   | { t: 'presence'; cursor: Anchor | null; sel: Range | null };
 
 /** Frames the room sends to a viewer. */
@@ -126,6 +135,8 @@ export const LIMITS = {
   toolsMax: 64,
   presencePerSecond: 20,
   draftPerSecond: 10,
+  /** Activity frames (visible / not) per viewer per second; the room drops the rest. */
+  activityPerSecond: 2,
   snapshotMaxBytes: 2 * 1024 * 1024,
   ptyScrollbackMaxBytes: 512 * 1024,
   /** Wrong PINs from one IP within the window lock that IP. */
@@ -199,6 +210,7 @@ export function parseViewerFrame(raw: string): ViewerFrame | null {
   if (v.t === 'draft') {
     return typeof v.text === 'string' && v.text.length <= LIMITS.promptMaxBytes ? { t: 'draft', text: v.text } : null;
   }
+  if (v.t === 'activity') return typeof v.visible === 'boolean' ? { t: 'activity', visible: v.visible } : null;
   if (v.t === 'presence') {
     const cursor = v.cursor === null || v.cursor === undefined ? null : isAnchor(v.cursor) ? cleanAnchor(v.cursor) : undefined;
     const sel = v.sel === null || v.sel === undefined ? null : isRange(v.sel) ? cleanRange(v.sel) : undefined;

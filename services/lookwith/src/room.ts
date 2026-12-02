@@ -70,6 +70,7 @@ export class ShareRoom extends DurableObject<Env> {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private presenceBuckets = new Map<string, Bucket>();
   private draftBuckets = new Map<string, Bucket>();
+  private activityBuckets = new Map<string, Bucket>();
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -365,6 +366,7 @@ export class ShareRoom extends DurableObject<Env> {
       if (h) { this.send(h, { t: 'presence', who, cursor: null, sel: null }); this.send(h, { t: 'draft', who, text: '' }); }
       this.presenceBuckets.delete(a.vid);
       this.draftBuckets.delete(a.vid);
+      this.activityBuckets.delete(a.vid);
       this.announceViewers(ws);
     }
   }
@@ -440,6 +442,13 @@ export class ShareRoom extends DurableObject<Env> {
     }
     const m = await this.live();
     if (!m) return;
+    if (f.t === 'activity') {
+      // Visible or not, to the host only (the owner's "Viewing now"); never to other viewers, never stored.
+      if (!bucket(this.activityBuckets, a.vid, LIMITS.activityPerSecond).take()) return;
+      const h = this.host();
+      if (h) this.send(h, { t: 'activity', who, visible: f.visible });
+      return;
+    }
     if (f.t === 'draft') {
       // Drafts only from people who can send prompts; relayed live, never stored.
       if (m.mode !== 'interact') return;

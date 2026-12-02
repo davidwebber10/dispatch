@@ -64,6 +64,14 @@ describe('parseViewerFrame', () => {
     expect(parseViewerFrame(JSON.stringify({ t: 'edit-prompt', pid: 'abc234' }))).toBeNull();
     expect(parseViewerFrame(JSON.stringify({ t: 'edit-prompt', pid: 'abc234', text: 5 }))).toBeNull();
   });
+  it('accepts activity with a boolean only; extra keys (a who, a time) never travel on', () => {
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity', visible: true }))).toEqual({ t: 'activity', visible: true });
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity', visible: false, who: { id: 'owner' }, at: 1 }))).toEqual({ t: 'activity', visible: false });
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity', visible: 'yes' }))).toBeNull();
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity', visible: 1 }))).toBeNull();
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity' }))).toBeNull();
+    expect(LIMITS.activityPerSecond).toBe(2);
+  });
   it('rejects junk', () => {
     expect(parseViewerFrame('nope')).toBeNull();
     expect(parseViewerFrame('{"t":"snapshot"}')).toBeNull();

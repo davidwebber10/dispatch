@@ -190,6 +190,8 @@ interface Live {
   /** Recent send times of owner drafts and presence (rate limits). */
   draftTimes: number[];
   presenceTimes: number[];
+  /** Each viewer's latest activity report (visible and focused, or not): live state only, never stored. */
+  activity: Map<string, { who: Who; visible: boolean; at: number }>;
   /** CLI, history off: the bytes since the share began (capped), the snapshot after a reconnect. */
   ptySince: string[];
   ptySinceBytes: number;
@@ -573,7 +575,7 @@ export class ShareService {
     };
     const l: Live = {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
-      draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0,
+      draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(),
     };
     this.live.set(row.id, l);
     this.secretsCache = null; // the new PIN is masked from the first frame
@@ -839,6 +841,7 @@ export class ShareService {
     switch (f.t) {
       case 'viewers':
         l.viewers = Array.isArray(f.list) ? f.list.filter((v) => v && typeof v.vid === 'string' && typeof v.name === 'string') : [];
+        for (const vid of [...l.activity.keys()]) if (!l.viewers.some((v) => v.vid === vid)) l.activity.delete(vid);
         this.sendOwners(tid, { t: 'viewers', list: l.viewers, ...from });
         this.changed(tid, l.row.mode);
         return;
@@ -858,6 +861,17 @@ export class ShareService {
         if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) return;
         void this.pipeline.edit(shareId, f.vid, f.pid, f.text);
         return;
+      case 'activity': {
+        // The viewer's page is in front of them or not. Kept in memory for an owner page that opens later; never
+        // stored, logged or put in the thread. `ago`: how long since the report (the owner's clock may differ).
+        const who = f.who as Partial<Who> | undefined;
+        if (!who || typeof who.id !== 'string' || !who.id || who.id === OWNER_WHO.id || typeof who.name !== 'string' || typeof who.color !== 'string') return;
+        if (typeof f.visible !== 'boolean') return;
+        const clean: Who = { id: who.id, name: who.name, color: who.color };
+        l.activity.set(clean.id, { who: clean, visible: f.visible, at: this.now() });
+        this.sendOwners(tid, { t: 'activity', who: clean, visible: f.visible, ago: 0, ...from });
+        return;
+      }
       case 'presence':
       case 'draft':
         // Passed to the owner's open pages only: never stored, logged or put in the thread.
@@ -960,6 +974,10 @@ export class ShareService {
     set.add(ws);
     for (const l0 of this.livesOf(terminalId)) {
       try { ws.send(JSON.stringify({ t: 'viewers', list: l0.viewers, mode: l0.row.mode, shareId: l0.row.id })); } catch { /* closing */ }
+      for (const a of l0.activity.values()) {
+        const frame = { t: 'activity', who: a.who, visible: a.visible, ago: Math.max(0, this.now() - a.at), mode: l0.row.mode, shareId: l0.row.id };
+        try { ws.send(JSON.stringify(frame)); } catch { /* closing */ }
+      }
     }
     // Security review 2 (L3): a socket with no credential (a local program, not a browser) only listens.
     if (allowInput) ws.on('message', (data) => this.onOwnerFrame(terminalId, String(data)));

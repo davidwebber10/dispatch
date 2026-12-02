@@ -398,6 +398,47 @@ describe('ShareService: owner presence and live drafts', () => {
     expect(k.ws.sent).toContainEqual({ t: 'presence', who, cursor: null, sel: null, mode: 'interact', shareId: k.info.id });
   });
 
+  test("a viewer's activity reaches the owner sockets with the room's who, the link and ago 0; junk is dropped", async () => {
+    const k = await live();
+    const who = { id: 'v1', name: 'Ana', color: '#e5484d' };
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    k.hosts[0].room({ t: 'activity', who: { ...who, extra: 'x' }, visible: false } as never);
+    expect(k.ws.sent.at(-1)).toEqual({ t: 'activity', who, visible: false, ago: 0, mode: 'interact', shareId: k.info.id });
+    const n = k.ws.sent.length;
+    k.hosts[0].room({ t: 'activity', who, visible: 'yes' } as never);
+    k.hosts[0].room({ t: 'activity', who: { id: 'owner', name: 'Owner', color: '#0090ff' }, visible: true });
+    k.hosts[0].room({ t: 'activity', visible: true } as never);
+    expect(k.ws.sent).toHaveLength(n);
+  });
+
+  test('an owner page that opens later gets each viewer\'s last activity with its age; a viewer who left is forgotten', async () => {
+    const k = await live();
+    const ana = { id: 'v1', name: 'Ana', color: '#e5484d' };
+    const bo = { id: 'v2', name: 'Bo', color: '#46a758' };
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }, { vid: 'v2', name: 'Bo' }] });
+    k.hosts[0].room({ t: 'activity', who: ana, visible: true });
+    k.hosts[0].room({ t: 'activity', who: bo, visible: false });
+    k.tick(60_000);
+    const late = new FakeWs();
+    k.svc.ownerSocket(late as never, 't1');
+    expect(late.sent.filter((f) => f.t === 'activity')).toEqual([
+      { t: 'activity', who: ana, visible: true, ago: 60_000, mode: 'interact', shareId: k.info.id },
+      { t: 'activity', who: bo, visible: false, ago: 60_000, mode: 'interact', shareId: k.info.id },
+    ]);
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    const later = new FakeWs();
+    k.svc.ownerSocket(later as never, 't1');
+    expect(later.sent.filter((f) => f.t === 'activity').map((f) => (f.who as { id: string }).id)).toEqual(['v1']);
+  });
+
+  test('activity is never stored or put in the thread', async () => {
+    const k = await live();
+    k.hosts[0].room({ t: 'activity', who: { id: 'v1', name: 'ACTIVITY-MARKER-77', color: '#000' }, visible: true });
+    const tables = (k.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name);
+    for (const t of tables) expect(JSON.stringify(k.db.prepare(`SELECT * FROM "${t}"`).all())).not.toContain('ACTIVITY-MARKER-77');
+    expect(JSON.stringify(k.sent)).not.toContain('ACTIVITY-MARKER-77');
+  });
+
   test('drafts: at most 10 per second per share; a text over 8 KB is dropped', async () => {
     const k = await live();
     for (let i = 0; i < 15; i++) k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'draft', text: `d${i}` })));
