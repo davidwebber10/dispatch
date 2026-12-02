@@ -485,6 +485,9 @@ export class ShareService {
     return true;
   }
 
+  /** The owner in presence and draft frames: their display name, so viewers see "David Webber", not "Owner". */
+  private ownerWho(): Who { const name = this.ownerName(); return name ? { ...OWNER_WHO, name } : OWNER_WHO; }
+
   private ownerName(): string | null {
     try { const n = this.d.ownerName?.(); return n && n.trim() ? n.trim().slice(0, LIMITS.nameMaxChars) : null; } catch { return null; }
   }
@@ -939,8 +942,8 @@ export class ShareService {
       // The owner left: clear their pointer and draft on the viewers' pages, in every room.
       if (this.owners.has(terminalId)) return;
       for (const l of this.livesOf(terminalId)) {
-        l.conn.send({ t: 'presence', who: OWNER_WHO, cursor: null, sel: null });
-        l.conn.send({ t: 'draft', who: OWNER_WHO, text: '' });
+        l.conn.send({ t: 'presence', who: this.ownerWho(), cursor: null, sel: null });
+        l.conn.send({ t: 'draft', who: this.ownerWho(), text: '' });
       }
     });
   }
@@ -958,11 +961,11 @@ export class ShareService {
       const cursor = v.cursor == null ? null : isAnchor(v.cursor) ? v.cursor : undefined;
       const sel = v.sel == null ? null : isRange(v.sel) ? v.sel : undefined;
       if (cursor === undefined || sel === undefined) return;
-      const frame: HostFrame = { t: 'presence', who: OWNER_WHO, cursor: cursor && cleanAnchor(cursor), sel: sel && cleanRange(sel) };
+      const frame: HostFrame = { t: 'presence', who: this.ownerWho(), cursor: cursor && cleanAnchor(cursor), sel: sel && cleanRange(sel) };
       for (const l of lives) if (underRate(l.presenceTimes, this.now(), LIMITS.presencePerSecond)) l.conn.send(frame);
     } else if (v.t === 'draft') {
       if (typeof v.text !== 'string' || Buffer.byteLength(v.text, 'utf8') > LIMITS.promptMaxBytes) return;
-      const frame: HostFrame = { t: 'draft', who: OWNER_WHO, text: v.text };
+      const frame: HostFrame = { t: 'draft', who: this.ownerWho(), text: v.text };
       for (const l of lives) if (underRate(l.draftTimes, this.now(), LIMITS.draftPerSecond)) l.conn.send(frame);
     }
   }

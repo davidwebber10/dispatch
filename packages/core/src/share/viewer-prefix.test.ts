@@ -54,3 +54,15 @@ describe('security review 2 (Fable): M5, text the owner cannot see', () => {
     expect(cleanViewerText('a    b')).toBe('a\n\n\nb');
   });
 });
+
+describe('author awareness (owner 2026-12-01: "can the model have author awareness")', () => {
+  test('the note names the owner and says several people may write', async () => {
+    const { sharedViewerSystemNote } = await import('./viewer-prefix.js');
+    const n = sharedViewerSystemNote('David Webber');
+    expect(n).toContain('the owner, David Webber');
+    expect(n).toMatch(/several people/i);
+    expect(n).toMatch(/by name/i);
+    expect(sharedViewerSystemNote(null)).not.toContain('null');
+    expect(sharedViewerSystemNote('Bad"<Name>')).not.toContain('<Name>');
+  });
+});

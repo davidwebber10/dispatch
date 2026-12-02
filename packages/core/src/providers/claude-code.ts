@@ -1,5 +1,6 @@
 import { gateHookEntry } from '../share/gate-hook.js';
-import { SHARED_VIEWER_SYSTEM_NOTE } from '../share/viewer-prefix.js';
+import { sharedViewerSystemNote } from '../share/viewer-prefix.js';
+import { ownerDisplayName } from '../share/owner-name.js';
 import { currentProfile } from '../os/profile.js';
 import { claudeMeasurements } from '../analytics/normalize.js';
 import { normalizeClaude } from '../status/events.js';
@@ -28,7 +29,7 @@ function hookArgs(statusHooks?: StatusHooksInjection): string[] {
 // file when the installed Claude supports it (see claude-prompt-file.ts).
 // A thread with the share tool gate also learns what a shared viewer's text is (share review 2, H3).
 function systemPromptArgs(secretsMcp?: SecretsMcpInjection, statusHooks?: StatusHooksInjection): string[] {
-  return appendSystemPromptArgs([secretsMcp?.systemPrompt, statusHooks?.shareGate ? SHARED_VIEWER_SYSTEM_NOTE : undefined]);
+  return appendSystemPromptArgs([secretsMcp?.systemPrompt, statusHooks?.shareGate ? sharedViewerSystemNote(ownerDisplayName()) : undefined]);
 }
 
 // Pins the model tier for an interactive (PTY) thread. `--model` accepts an alias
@@ -171,7 +172,7 @@ export const claudeCodeProvider: SessionProvider = {
       ...mcpArgs(secretsMcp),
       // The secrets/roster note, then the Overseer persona (coordinator / typed agent):
       // one private file when the installed Claude supports it, else two text flags.
-      ...appendSystemPromptArgs([secretsMcp?.systemPrompt, appendSystemPrompt, gateHook ? SHARED_VIEWER_SYSTEM_NOTE : undefined]),
+      ...appendSystemPromptArgs([secretsMcp?.systemPrompt, appendSystemPrompt, gateHook ? sharedViewerSystemNote(ownerDisplayName()) : undefined]),
     ];
     // Resume an existing claude conversation (revive after a daemon restart). `-r <id>`
     // continues the same session id (no fork), so the thread's external_id stays stable.
