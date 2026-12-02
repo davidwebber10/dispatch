@@ -164,6 +164,42 @@ describe('lookwith hosted relay (live)', () => {
     expect((await fetch(`${BASE}/api/shares/${id}`, { method: 'DELETE', headers: auth(a) })).status).toBe(200);
   });
 
+  it('Fable M4: a viewer image on the free relay: the upload needs our Origin and a length; the owner takes it once with the install token', async () => {
+    const a = await register();
+    const r = await create(a, { mode: 'interact', images: true });
+    expect(r.status).toBe(201);
+    const id = ((await r.json()) as { id: string }).id;
+    const h = host(id, a);
+    await h.open();
+    await h.next('viewers');
+    const ip = freshIp();
+    const jr = await fetch(`${BASE}/api/shares/${id}/join`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip }, body: JSON.stringify({ pin: PIN, name: 'Ana' }) });
+    expect(jr.status).toBe(200);
+    const cookie = jr.headers.get('set-cookie')!.split(';')[0];
+    const v = new Sock(`ws://127.0.0.1:${PORT}/api/shares/${id}/ws`, { cookie, 'cf-connecting-ip': ip });
+    await v.open();
+    await v.next('hello');
+    const sealed = new Uint8Array(500).fill(7); // the envelope as the page makes it (the room never opens it)
+    const up = (headers: Record<string, string>) => fetch(`${BASE}/api/shares/${id}/images`, { method: 'POST', headers: { cookie, 'cf-connecting-ip': ip, 'content-type': 'application/octet-stream', ...headers }, body: sealed });
+    expect((await up({ origin: 'https://evil.example' })).status).toBe(403);
+    const ok = await up({ origin: BASE });
+    expect(ok.status).toBe(201);
+    const { imageId } = (await ok.json()) as { imageId: string };
+    v.send({ t: 'prompt', imageId, e: { n: Date.now() * 1000, iv: 'A'.repeat(16), ct: 'A'.repeat(24) } });
+    const p = await h.next('prompt');
+    expect(p.imageId).toBe(imageId);
+    // A viewer cannot take it; the owner can, once.
+    expect((await fetch(`${BASE}/api/shares/${id}/images/${imageId}`, { headers: { cookie, 'cf-connecting-ip': ip } })).status).toBe(401);
+    const got = await fetch(`${BASE}/api/shares/${id}/images/${imageId}`, { headers: auth(a) });
+    expect(got.status).toBe(200);
+    expect(new Uint8Array(await got.arrayBuffer())).toEqual(sealed);
+    expect((await fetch(`${BASE}/api/shares/${id}/images/${imageId}`, { headers: auth(a) })).status).toBe(404);
+    // Another install's token never takes it.
+    const b = await register();
+    expect((await fetch(`${BASE}/api/shares/${id}/images/${imageId}`, { headers: auth(b) })).status).toBe(404);
+    v.close(); h.close();
+  });
+
   it('3 live shares per install, then 429 install_quota (final for the daemon)', async () => {
     const a = await register();
     for (let i = 0; i < 3; i++) await createId(a);

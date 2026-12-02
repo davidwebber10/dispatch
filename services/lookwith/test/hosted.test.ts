@@ -857,6 +857,45 @@ describe('hosted Worker routes', () => {
     expect(keys.filter((k) => k === `install:${installId}`)).toHaveLength(3);
   });
 
+  it('Fable M4: the owner takes a viewer image (the five-part path) with the install token; a viewer upload needs our Origin and a Content-Length within the cap', async () => {
+    const { env, calls, roomFetch } = await hostedEnv();
+    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
+    const id = await H.signedShareId(KEY);
+    const img = 'c'.repeat(32);
+    // The owner's GET reaches the room as the owner, with its install.
+    const own = await call(env, `/api/shares/${id}/images/${img}`, { headers: { authorization: `Bearer ${token}` } });
+    expect(own.status).toBe(200);
+    expect(calls.at(-1)).toBe(`GET /api/shares/${id}/images/${img} install=${installId} ip=null`);
+    expect(roomFetch.mock.calls.at(-1)![0].headers.get('x-lw-owner')).toBe('1');
+    roomFetch.mockClear();
+    // No token, a forged one, or a bad image id: refused before the room wakes.
+    expect((await call(env, `/api/shares/${id}/images/${img}`)).status).toBe(401);
+    expect((await call(env, `/api/shares/${id}/images/not-an-id`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(404);
+    expect((await call(env, `/api/shares/${id}/images/${img}/x`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(404);
+    expect(roomFetch).not.toHaveBeenCalled();
+    // A viewer upload: our Origin is required, and a Content-Length within the cap.
+    const up = (headers: Record<string, string>) => call(env, `/api/shares/${id}/images`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'content-length': '100', ...headers }, body: new Uint8Array(100) });
+    expect((await up({})).status).toBe(403);
+    expect((await up({ origin: 'https://evil.example' })).status).toBe(403);
+    expect((await call(env, `/api/shares/${id}/images`, { method: 'POST', headers: { origin: 'https://relay.test', 'content-length': String(2 * 1024 * 1024) }, body: new Uint8Array(10) })).status).toBe(413);
+    expect(roomFetch).not.toHaveBeenCalled();
+    expect((await up({ origin: 'https://relay.test' })).status).toBe(201); // the fake room's answer
+    expect(calls.at(-1)).toMatch(new RegExp(`^POST /api/shares/${id}/images install=null ip=[0-9a-f]{32}$`));
+    // A viewer may not GET an image, and may not upload to the five-part path.
+    expect((await call(env, `/api/shares/${id}/images/${img}`, { method: 'POST', headers: { origin: 'https://relay.test' }, body: new Uint8Array(4) })).status).toBe(401);
+  });
+
+  it('Fable M4: the hosted upload refuses a missing Content-Length (411)', async () => {
+    const { env, roomFetch } = await hostedEnv();
+    const id = await H.signedShareId(KEY);
+    const stream = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(10)); c.close(); } });
+    const r = await worker.fetch(new Request(`https://relay.test/api/shares/${id}/images`, {
+      method: 'POST', headers: { origin: 'https://relay.test', 'cf-connecting-ip': '198.51.100.7' }, body: stream, duplex: 'half',
+    } as RequestInit), env, {} as never);
+    expect(r.status).toBe(411);
+    expect(roomFetch).not.toHaveBeenCalled();
+  });
+
   it('M5: /api/health keeps the level for 30 s in the Worker', async () => {
     const { env, b } = await hostedEnv();
     H.resetHealthCache();

@@ -2,7 +2,7 @@
 // self-hosted relay never reaches this file. Order in each route (Fable 2, 3, 11): the cheap checks first (the
 // token's HMAC, the share id's signature, the per-IP limits), then the Budget, then the room. An unknown share
 // id never wakes a Durable Object.
-import { PROTOCOL_VERSION, SHARE_ID_RE, type CreateShareBody } from './protocol';
+import { IMAGE_ID_RE, IMAGE_LIMITS, PROTOCOL_VERSION, SHARE_ID_RE, type CreateShareBody } from './protocol';
 import { safeEqual } from './crypto';
 import { budgetStub, withTimeout } from './budget';
 import {
@@ -122,12 +122,13 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
     return json({ ok: true, id, protocol: PROTOCOL_VERSION }, 201);
   }
 
-  // ---- one share: /api/shares/:id[/op] ----
-  if (parts[1] === 'shares' && parts[2] && parts.length <= 4) {
+  // ---- one share: /api/shares/:id[/op], and the owner's /api/shares/:id/images/:imageId (Fable M4) ----
+  const ownerImage = parts[3] === 'images' && parts.length === 5 && IMAGE_ID_RE.test(parts[4] ?? '');
+  if (parts[1] === 'shares' && parts[2] && (parts.length <= 4 || ownerImage)) {
     const id = parts[2];
     if (!(await shareIdValid(key, id))) return json({ error: 'not_found' }, 404); // no Durable Object wakes
     const op = parts[3] ?? '';
-    const ownerOps = op === '' || op === 'host';
+    const ownerOps = op === '' || op === 'host' || ownerImage;
     const headers = new Headers(req.headers);
     for (const h of ['x-lw-owner', 'x-lw-install', 'x-lw-ip', 'x-lw-id']) headers.delete(h);
     headers.set('x-lw-id', id);
@@ -151,6 +152,15 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
       if (op === 'join' || op === 'ws') {
         const origin = req.headers.get('origin');
         if (origin && origin !== url.origin) return json({ error: 'bad_origin' }, 403);
+      }
+      // A viewer's image upload, as on a self-hosted relay (index.ts, Fable review M1 and M4): POST to the four-part
+      // path only, an equal Origin required, a Content-Length within the cap, before any Durable Object work.
+      if (op === 'images') {
+        if (req.method !== 'POST' || parts.length !== 4) return json({ error: 'not_found' }, 404);
+        if (req.headers.get('origin') !== url.origin) return json({ error: 'bad_origin' }, 403);
+        const len = req.headers.get('content-length');
+        if (len === null || !/^\d{1,9}$/.test(len)) return json({ error: 'length_required' }, 411);
+        if (Number(len) > IMAGE_LIMITS.uploadMaxBytes) return json({ error: 'too_large' }, 413);
       }
       headers.set('x-lw-ip', await ipTag(key, ip)); // a keyed hash of the /64, never the address
     }
