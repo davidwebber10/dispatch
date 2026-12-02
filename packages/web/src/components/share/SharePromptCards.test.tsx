@@ -45,14 +45,22 @@ describe('SharePromptCards: the states', () => {
     for (const b of within(c).getAllByRole('button')) expect(b.querySelector('svg')).toBeNull();
   });
 
-  it('a queued bubble: "Bo · next, after this turn", dimmed, no actions, "you edited" when the owner edited it', () => {
+  it('an approved bubble waits only for a viewer\'s turn (an approved message goes in at once otherwise): "Bo · next, after the viewer\'s turn", dimmed, no actions, "you edited"', () => {
     set({ pending: [], queued, viewers });
     render(<SharePromptCards terminalId="t1" />);
     const c = card('q1');
     expect(c.dataset.state).toBe('queued');
-    expect(within(c).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after this turn · you edited');
+    expect(within(c).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after the viewer\'s turn · you edited');
+    expect(c.textContent).not.toContain('after this turn');
     expect(Number(c.style.opacity)).toBeLessThan(1);
     expect(within(c).queryAllByRole('button').filter((b) => b.textContent !== 'More')).toHaveLength(0);
+  });
+
+  it('a screened or allowed message still waits for the thread: "next, after this turn"', () => {
+    set({ pending: [], queued: [{ ...queued[0], by: 'filter', edited: false }, { ...queued[0], pid: 'q2', by: 'allow', edited: false }], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('q1')).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after this turn');
+    expect(within(card('q2')).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after this turn');
   });
 
   it('a queued card the owner did not edit has no "Edited" line', () => {

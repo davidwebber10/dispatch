@@ -23,9 +23,10 @@ export type ShareServerSettings = {
  *  `viewerEdited`: the viewer changed the text after sending it. */
 export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number; viewerEdited?: boolean };
 /**
- * A prompt let in that waits for an idle thread (a viewer's message needs its own turn). `by`: who let it in
- * ('owner' approved it, 'filter' the AI check passed it, 'allow' the link lets every message in); `edited`: the
- * owner changed the text before approving it.
+ * A prompt let in that has not gone in yet. `by`: who let it in ('filter' the AI check passed it, 'allow' the link
+ * lets every message in: both wait for an idle thread, as a gated viewer turn needs its own turn; 'owner' approved
+ * it: it goes in at once like the owner's own message, and waits only while another viewer's gated turn runs);
+ * `edited`: the owner changed the text before approving it.
  */
 export type ShareQueuedPrompt = { pid: string; vid: string; name: string; text: string; at: number; by: 'owner' | 'filter' | 'allow'; edited: boolean };
 export type ShareViewer = { vid: string; name: string };
@@ -37,7 +38,7 @@ export type ShareInfo = {
   hostOnline: boolean;            // the daemon's socket to the room is open
   viewers: ShareViewer[];
   pending: SharePendingPrompt[];
-  /** Let in, waiting for the thread to finish its turn, oldest first. An older daemon does not send it. */
+  /** Let in, not gone in yet, in the order they will go. An older daemon does not send it. */
   queued?: ShareQueuedPrompt[];
   interactAllowed: boolean;       // false for non-Claude harnesses
   history: boolean;               // viewers also see the messages from before the share started

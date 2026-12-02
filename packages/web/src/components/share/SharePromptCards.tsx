@@ -15,7 +15,9 @@ import { SHARE_TOOL_GROUPS, groupsForTools, mcpServersIn, withoutDanger } from '
  * meta line, "Jo · waits for you", with plain text actions.
  *
  * The states, oldest first: running ("Jo · running" and a small stop square; the viewer's message is in the chat
- * now), waiting ("waits for you"; Approve / Edit / Decline), queued ("next, after this turn"; dimmed, no actions).
+ * now), waiting ("waits for you"; Approve / Edit / Decline), queued (dimmed, no actions). A message you approve goes in
+ * at once, like your own, so it shows as queued only while another viewer's gated turn runs ("next, after the viewer's
+ * turn"); a message the AI check passed or the share allows waits for the thread ("next, after this turn").
  * When the message goes in, its bubble goes and the normal message takes its place. A draft never shows here.
  *
  * The safety content stays, quietly (security review M5): each hidden character as a ⟨U+…⟩ marker in the text,
@@ -197,7 +199,7 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
         }
         const p = c.p;
         const isEditing = c.kind === 'waiting' && editing?.pid === p.pid;
-        const state = c.kind === 'queued' ? 'next, after this turn' : 'waits for you';
+        const state = c.kind === 'queued' ? (c.p.by === 'owner' ? 'next, after the viewer\'s turn' : 'next, after this turn') : 'waits for you';
         const edited = c.kind === 'queued' ? (c.p.edited ? 'you edited' : null) : (c.p.viewerEdited ? 'edited' : null);
         return (
           <div key={c.key} style={wrap}>
