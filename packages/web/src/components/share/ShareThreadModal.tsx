@@ -11,7 +11,7 @@ import { fontVar } from '../../lib/fontSize';
 import { viewerColor, viewerInitials } from '../../lib/shareViewers';
 import {
   APPROVAL_LOCKED, DEFAULT_SHARE_MINUTES, DEFAULT_SHARE_TOOLS, FOREVER_WARNING, HIDE_SECRETS_HINT, HISTORY_HINT, IMAGES_HINT, IMAGES_NEED_REVIEW, HISTORY_OFF_HINT, INTERACT_NEEDS_CLAUDE, INTERACT_NEEDS_END,
-  INTERACT_WARNING, PIN_HINT, SHARE_DURATIONS, durationFromValue, durationValue, formatSharePin, needsAsk, shareLinkAndPin, timeLeft, toolsSummary, withoutDanger,
+  INTERACT_WARNING, PIN_HINT, SHARE_DURATIONS, durationFromValue, durationValue, formatSharePin, needsAsk, shareLinkWithPin, timeLeft, toolsSummary, withoutDanger,
 } from '../../lib/shareTools';
 import { Toggle } from '../settings/ui';
 import { Modal } from '../common/Modal';
@@ -320,7 +320,8 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
   const imagesBlocked = approval === 'allow' || pendingAllow;
   const images = share.images === true && !imagesBlocked;
   const stop = () => { setConfirmStop(false); void run('stop', async () => { await shareApi.stopThreadShare(tab.id, mode); return null; }); };
-  const [bothDone, doCopyBoth] = useCopied();
+  const [linkDone, doCopyLink] = useCopied();
+  const [, doCopyBare] = useCopied();
   const brake = async () => {
     setBusy('brake'); setError(null);
     try { await shareApi.stopViewerTurn(tab.id); void useShares.getState().loadThread(tab.id); }
@@ -339,9 +340,23 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
   return (
     <div data-testid="share-active" data-mode={mode} style={column(12)}>
       <div style={{ ...column(6), border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-base)', padding: '8px 8px 8px 12px' }}>
-        <CopyRow title="Link" value={share.url} copyLabel="Copy link" copied="Link copied" />
-        <CopyRow title="PIN" value={formatSharePin(share.pin)} copyLabel="Copy PIN" copied="PIN copied" />
+        {/* One copy action (owner request 2026-12-02): the link with its PIN in the fragment opens the thread. */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <span style={{ ...label, width: 30, flexShrink: 0 }}>Link</span>
+          <span data-testid="share-link" style={mono} title={share.url}>{share.url}</span>
+          <Button variant="secondary" size="sm" icon={copyIcon(linkDone)} onClick={() => void doCopyLink(shareLinkWithPin(share.url, share.pin), 'Link copied')}>Copy link</Button>
+        </div>
         <span data-testid="share-pin-hint" style={{ ...hintLine, fontSize: fontVar(11.5) }}>{PIN_HINT}</span>
+        {/* The quiet way, for owners who send the link and the PIN on two channels. */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, borderTop: '1px solid var(--color-border)', paddingTop: 6 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <CopyRow title="PIN" value={formatSharePin(share.pin)} copyLabel="Copy PIN" copied="PIN copied" />
+          </div>
+          <button type="button" onClick={() => void doCopyBare(share.url, 'Link copied without the PIN')}
+            style={{ background: 'none', border: 'none', padding: 0, flexShrink: 0, font: 'inherit', fontSize: fontVar(12), color: 'var(--color-text-secondary)', cursor: 'pointer', borderBottom: '1px dashed var(--color-text-tertiary)' }}>
+            Copy without PIN
+          </button>
+        </div>
       </div>
 
       <div data-testid="share-status" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: fontVar(12.5), color: 'var(--color-text-secondary)', minWidth: 0 }}>
@@ -408,7 +423,6 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
       {error && <span role="alert" style={errorLine}>{error}</span>}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Button variant="secondary" size="sm" icon={copyIcon(bothDone)} onClick={() => void doCopyBoth(shareLinkAndPin(share.url, share.pin), 'Link and PIN copied')}>Copy link and PIN</Button>
         <span style={{ flex: 1 }} />
         <Button variant="danger" size="sm" loading={busy === 'stop'} disabled={busy !== null} onClick={() => setConfirmStop(true)}>End link</Button>
       </div>

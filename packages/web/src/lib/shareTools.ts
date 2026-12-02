@@ -125,9 +125,20 @@ export function formatSharePin(pin: string): string {
   const raw = pin.replace(/[^0-9a-z]/gi, '').toUpperCase();
   return raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : pin;
 }
-/** The two lines of "Copy link and PIN". */
-export const shareLinkAndPin = (url: string, pin: string): string => `${url}\nPIN: ${formatSharePin(pin)}`;
-export const PIN_HINT = 'Send the PIN separately from the link for more safety.';
+/**
+ * "Copy link" (owner request 2026-12-02): one URL that opens the thread with no PIN step. The PIN goes
+ * only in the fragment (`#pin=`), which a browser never sends to a server, so the relay, its logs and a
+ * Referer never see it. Other fragment parts (the hosted relay key `k=`) stay; an old `pin=` is replaced.
+ */
+export function shareLinkWithPin(url: string, pin: string): string {
+  const at = url.indexOf('#');
+  const base = at < 0 ? url : url.slice(0, at);
+  const parts = at < 0 ? [] : url.slice(at + 1).split('&').filter((p) => p && !p.startsWith('pin='));
+  const raw = pin.replace(/[^0-9a-z]/gi, '').toUpperCase();
+  return `${base}#${[...parts, `pin=${raw}`].join('&')}`;
+}
+/** The line under "Copy link": the copied URL opens the thread by itself. */
+export const PIN_HINT = 'Anyone with this link can open the thread.';
 
 /** Time left until `expiresAt`, in words: "1 h 05 min left", "4 min left", "Less than a minute left". */
 export function timeLeft(expiresAt: number | null, now: number): string {

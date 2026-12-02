@@ -204,8 +204,8 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   );
 }
 
-/** The share page `/<id>`: the check, the PIN gate, then the live thread. */
-export function ShareApp({ id }: { id: string }) {
+/** The share page `/<id>`: the check, the PIN gate, then the live thread. `linkPin` came in the link's `#pin=`. */
+export function ShareApp({ id, linkPin = null }: { id: string; linkPin?: string | null }) {
   useViewerTheme();
   const [phase, setPhase] = useState<Phase>({ t: 'loading' });
 
@@ -225,7 +225,7 @@ export function ShareApp({ id }: { id: string }) {
   switch (phase.t) {
     case 'loading': return <main className="share-center"><span className="share-shimmer">Loading…</span></main>;
     case 'missing': return <EndedScreen />;
-    case 'gate': return <Gate id={id} locked={phase.locked} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
+    case 'gate': return <Gate id={id} locked={phase.locked} linkPin={linkPin} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
     case 'live': return <LiveShare id={id} onSignedOut={() => void check()} />;
   }
 }

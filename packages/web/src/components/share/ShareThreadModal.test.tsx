@@ -380,17 +380,26 @@ describe('ShareThreadModal', () => {
     expect(screen.queryByTestId('share-new')).toBeNull();
   });
 
-  it('copy buttons copy the link, the PIN and both', async () => {
+  it('Copy link copies one URL with the PIN in the fragment; the bare link and the PIN stay available', async () => {
     setup({ shares: sharesFixture({ view: {} }) });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
-    expect(inView().getByTestId('share-pin-hint').textContent).toBe('Send the PIN separately from the link for more safety.');
+    expect(inView().getByTestId('share-pin-hint').textContent).toBe('Anyone with this link can open the thread.');
+    // The shown link is the bare one: the PIN is never on screen inside a URL.
+    expect(inView().getByTestId('share-link').textContent).toBe('https://lookwith.me/abcdefghjkmn');
+    expect(inView().queryByRole('button', { name: 'Copy link and PIN' })).toBeNull();
+    expect(inView().getAllByRole('button', { name: 'Copy link' })).toHaveLength(1);
+
     fireEvent.click(inView().getByRole('button', { name: 'Copy link' }));
+    expect(copyText).toHaveBeenLastCalledWith('https://lookwith.me/abcdefghjkmn#pin=K7PM3QX9');
+    const copied = new URL(vi.mocked(copyText).mock.lastCall![0]);
+    expect(copied.pathname + copied.search).not.toContain('K7PM');
+    expect(copied.hash).toBe('#pin=K7PM3QX9');
+
+    fireEvent.click(inView().getByRole('button', { name: 'Copy without PIN' }));
+    expect(copyText).toHaveBeenLastCalledWith('https://lookwith.me/abcdefghjkmn');
     fireEvent.click(inView().getByRole('button', { name: 'Copy PIN' }));
-    fireEvent.click(inView().getByRole('button', { name: 'Copy link and PIN' }));
-    expect(copyText).toHaveBeenCalledWith('https://lookwith.me/abcdefghjkmn');
-    expect(copyText).toHaveBeenCalledWith('K7PM-3QX9');
-    expect(copyText).toHaveBeenCalledWith('https://lookwith.me/abcdefghjkmn\nPIN: K7PM-3QX9');
+    expect(copyText).toHaveBeenLastCalledWith('K7PM-3QX9');
   });
 
   it('a copy button shows a check mark for a moment, then the copy icon again', async () => {
