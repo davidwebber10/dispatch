@@ -53,6 +53,8 @@ export function daemonTimers(s: DaemonServices, opts: { network: boolean }): Dae
     // Per-box state projection for the OS control plane (design §4.4.5). Deliberately
     // not load-bearing for lifecycle — boxes are always-on, so a bad reading here
     // cannot stop a box mid-run.
+    // The platform's connection skills (os/os-skills.ts): one ask at start, then every 15 minutes. Hosted only.
+    { name: 'os-skills', network: true, start: () => s.osSkills.start() },
     { name: 'box-heartbeat', network: true, start: () => { s.boxHeartbeat.start(); return () => s.boxHeartbeat.stop(); } },
     // PTY timing loop for Codex-style providers.
     { name: 'pty-timing', start: () => { const t = startPtyTimingLoop(s.db, s.ptyManager, s.broadcaster, undefined, s.statusService); return () => clearInterval(t); } },

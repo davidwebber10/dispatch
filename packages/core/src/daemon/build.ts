@@ -54,6 +54,7 @@ import { principalOf } from '../auth/request-principal.js';
 import { createJsonBody } from '../http/json-body.js';
 import { jsonCompression } from '../http/compress.js';
 import { OsConnectionsProvider } from '../integrations/os-provider.js';
+import { OsSkillsSync, osSkillsTarget } from '../os/os-skills.js';
 import { notePersonMessage } from '../os/idle-info.js';
 import { createOsToolsRouter, OsToolCatalog, osSystemServerSpecs, systemsForSpawn } from '../os/tools-proxy.js';
 import { SharedIntegrations, noBrowserDir } from '../integrations/shared-proxy.js';
@@ -242,6 +243,8 @@ export interface DaemonServices {
   secretsService: SecretsService;
   integrationsService: IntegrationsService;
   osConnections: OsConnectionsProvider;
+  /** The platform's connection skills, written as Claude Code skills (os/os-skills.ts). Hosted only. */
+  osSkills: OsSkillsSync;
   toolsAuth: ToolAuthProber;
   /** Build the spawn env of the threads again (after a secrets, sign-in or settings change). */
   refreshSpawnEnv: () => void;
@@ -555,6 +558,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // the build, so the services declared below exist by then.
     toolSpecs: () => {
       const sec = secretsService.getServerSpec();
+      osSkills.beforeSpawn();
       return [...(sec ? [sec] : []), ...integrationsService.getServerSpecs(), ...osConnections.getServerSpecs()];
     },
     limits: limitsFromEnv(env.DISPATCH_ENDLESS_LIMITS),
@@ -687,6 +691,12 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // OS's tool list: which company systems get a server (os/tools-proxy.ts). Follows every change of OS's answer.
   const osToolCatalog = new OsToolCatalog({ provider: osConnections });
   if (osConnections.enabled) osToolCatalog.start();
+  // The platform's connection skills (os/os-skills.ts): at start and every 15 minutes (timers.ts), and
+  // before each spawn. Same box headers as the connections fetch. Nothing on a local install.
+  const osSkills = new OsSkillsSync({
+    baseUrl: osConnections.osBaseUrl(), headers: () => osConnections.boxHeaders(),
+    enabled: osConnections.enabled && network, target: osSkillsTarget(env),
+  });
   // Claude Code's forced login (os/login-policy.ts): a root-owned drop-in, present unless the platform's
   // CURRENT answer grants a company Claude model and turns the person's own login off. Fail closed: it is
   // written at start, before the platform answers. Hosted boxes only; a daemon that is not root changes nothing.
@@ -766,6 +776,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // loopback route (os/tools-proxy.ts). A running thread keeps the SET of servers it started with;
     // the tools of each change live (list_changed). A new system reaches the next spawn.
     integrationsSpecs: () => {
+      // Called once per spawn: the platform's skills are asked for again behind it (coalesced).
+      osSkills.beforeSpawn();
       const specs = [...integrationsService.getServerSpecs(), ...osConnections.getServerSpecs()];
       if (osConnections.osToolsUrl() && daemonApi) specs.push(...osSystemServerSpecs(daemonApi, systemsForSpawn(osConnections, osToolCatalog)));
       return specs;
@@ -882,7 +894,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     authRequestService, claudeLogin, codexLogin, accounts, sockets, broadcaster, ptyManager, sessionService, statusService,
     harnessManagers: harnesses.managers, structuredManager: harnesses.claude, terminalMonitor, threadAutoNamer, stallWatchdog, processReaper,
     agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, endless, endlessManager,
-    usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, toolsAuth,
+    usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, osSkills, toolsAuth,
     refreshSpawnEnv: spawnEnv.refresh, plugins, marketplaces, installer, skills, threadEvents, pluginHooks, pluginWorkers, assistRunner,
   };
 
@@ -947,6 +959,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       usageGauge.stop();
       boxHeartbeat.stop();
       osConnections.stop();
+      osSkills.stop();
       sharedIntegrations?.stopAll();
       stopAuthWatch();
       stopChatSignedOut();
