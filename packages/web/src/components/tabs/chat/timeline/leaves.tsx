@@ -19,6 +19,7 @@ import { askLook } from '../askLook';
 import { toolLook } from './toolLook';
 import { LookGroupHeader, LookStrip, groupFrameStyle } from './toolLookViews';
 import { useToolCallsView } from '../../../../lib/toolCallsMode';
+import { openKey, openKeyAttr, useSharedOpen } from '../../../../share/openSync';
 import { ViewerBubble } from '../../../../share/ViewerBubble';
 import { useViewerColorByName } from '../../../share/useViewerColor';
 
@@ -131,6 +132,10 @@ export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile
   const memberOpen = !single && !mode.shown && manualOpen === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool), mode.epoch) === true);
   useEffect(() => { if (memberOpen) setManualOpen(true); });
   const expanded = single || (manualOpen === undefined ? mode.shown || running || memberOpen : manualOpen);
+  // Shared open state (share/openSync.ts): a group of one has no header, so nothing to share.
+  const shareKey = single ? undefined : openKey('group', pairs[0].tool.toolId);
+  const share = useSharedOpen(shareKey, expanded, setManualOpen);
+  const setGroup = (open: boolean) => { setManualOpen(open); share(open); };
   const toolName = pairs[0].tool.toolName ?? 'tool';
   const lines = pairs.reduce((n, p) => n + (p.result?.text?.split('\n').length ?? 0), 0);
   // Aggregate edit stat across the run (the redesign's `+33 −9`): only shown when EVERY
@@ -145,8 +150,8 @@ export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile
     // A look direction (toolLook.ts): the same tree shape as below (header slot, then the calls).
     const frame = groupFrameStyle(look);
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', ...(single ? {} : frame) }}>
-        {!single && <LookGroupHeader look={look} pairs={pairs} open={expanded} running={running} onClick={() => setManualOpen(!expanded)} />}
+      <div {...openKeyAttr(shareKey)} style={{ display: 'flex', flexDirection: 'column', ...(single ? {} : frame) }}>
+        {!single && <LookGroupHeader look={look} pairs={pairs} open={expanded} running={running} onClick={() => setGroup(!expanded)} />}
         <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: expanded && !single ? 4 : 0, gap: look === 'cards' && single ? 0 : 0 }}>
           {expanded && pairs.map(({ tool: t, result }) => (
             <ToolCall key={rowKey(t)} tool={t} result={result} onViewFile={onViewFile} />
@@ -157,10 +162,10 @@ export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile
   }
   if (expanded) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column' }}>
+      <div {...openKeyAttr(shareKey)} style={{ display: 'flex', flexDirection: 'column' }}>
         {/* No header for one call. The slot stays (false, then the header), so the calls below
             keep their place in the tree when a second call makes this a real group. */}
-        {!single && <GroupHeader toolName={toolName} count={pairs.length} lines={lines} diff={diff} running={running} open onClick={() => setManualOpen(false)} />}
+        {!single && <GroupHeader toolName={toolName} count={pairs.length} lines={lines} diff={diff} running={running} open onClick={() => setGroup(false)} />}
         {/* Members flush-left with the header (no indent — David's call): the caret column
             on each row already provides the visual hierarchy. */}
         <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: single ? 0 : 4 }}>
@@ -171,12 +176,13 @@ export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile
       </div>
     );
   }
-  return <GroupHeader toolName={toolName} count={pairs.length} lines={lines} diff={diff} running={running} open={false} onClick={() => setManualOpen(true)} />;
+  return <GroupHeader toolName={toolName} count={pairs.length} lines={lines} diff={diff} running={running} open={false} onClick={() => setGroup(true)} shareKey={shareKey} />;
 }
 
-function GroupHeader({ toolName, count, lines, diff, running, open, onClick }: { toolName: string; count: number; lines: number; diff: { add: number; del: number } | null; running: boolean; open: boolean; onClick: () => void }) {
+function GroupHeader({ toolName, count, lines, diff, running, open, onClick, shareKey }: { toolName: string; count: number; lines: number; diff: { add: number; del: number } | null; running: boolean; open: boolean; onClick: () => void; shareKey?: string }) {
   return (
     <button
+      {...openKeyAttr(shareKey)}
       type="button"
       aria-expanded={open}
       onClick={onClick}

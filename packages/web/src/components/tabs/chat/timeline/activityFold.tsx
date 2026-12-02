@@ -13,6 +13,7 @@ import { rowKey } from './stableId';
 import { stepFailed, toolLook, type ToolLook } from './toolLook';
 import { FailedBadge, LookFold, liveCallOf } from './toolLookViews';
 import { useToolCallsView } from '../../../../lib/toolCallsMode';
+import { openKey, openKeyAttr, useSharedOpen } from '../../../../share/openSync';
 
 /**
  * The activity condenser (option A, owner 2026-11-27): a strip of tool calls between two pieces of
@@ -235,9 +236,13 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
   const memberOpen = !mode.shown && manual === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool), mode.epoch) === true);
   useEffect(() => { if (memberOpen) setManual(true); });
   const open = forceOpen ? !dismissed : (manual ?? (mode.shown || memberOpen || openForTest));
+  // Shared open state (share/openSync.ts): keyed by the strip's first call, the same id on both pages.
+  const shareKey = openKey('fold', pairs[0]?.tool.toolId);
+  const share = useSharedOpen(shareKey, open, (v) => { if (forceOpen) setDismissed(!v); setManual(v); });
   const toggle = () => {
     if (forceOpen) setDismissed(open);
     setManual(!open);
+    share(!open);
   };
   const last = pairs[pairs.length - 1];
   const live = s.live ? stepPhrase(s.live.tool, true) : last ? stepPhrase(last.tool, false) : '';
@@ -245,9 +250,9 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
   const meta = [secs !== undefined ? fmtSecs(secs) : '', `${s.steps} step${s.steps !== 1 ? 's' : ''}`].filter(Boolean).join(' · ');
   // A tool-call look direction (toolLook.ts) draws its own fold; the state above is the same.
   const look = toolLook();
-  if (look !== 'current') return <LookFoldFor look={look} open={open} toggle={toggle} s={s} secs={secs} live={live} summary={summary} pairs={pairs} nodes={nodes} onViewFile={onViewFile} turnFailed={turnFailed} />;
+  if (look !== 'current') return <LookFoldFor look={look} open={open} toggle={toggle} s={s} secs={secs} live={live} summary={summary} pairs={pairs} nodes={nodes} onViewFile={onViewFile} turnFailed={turnFailed} shareKey={shareKey} />;
   return (
-    <div data-testid="activity-fold" data-open={open || undefined} data-running={s.running || undefined} style={{ display: 'flex', flexDirection: 'column', margin: '0 -20px', borderTop: '1px solid var(--color-hover)', borderBottom: '1px solid var(--color-hover)' }}>
+    <div {...openKeyAttr(shareKey)} data-testid="activity-fold" data-open={open || undefined} data-running={s.running || undefined} style={{ display: 'flex', flexDirection: 'column', margin: '0 -20px', borderTop: '1px solid var(--color-hover)', borderBottom: '1px solid var(--color-hover)' }}>
       <button
         type="button"
         aria-expanded={open}
@@ -290,11 +295,11 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
 }
 
 /** The fold of a look direction (toolLook.ts), given the state ActivityFold holds. */
-function LookFoldFor({ look, open, toggle, s, secs, live, summary, pairs, nodes, onViewFile, turnFailed }: { look: ToolLook; open: boolean; toggle: () => void; s: FoldStats; secs?: number; live: string; summary: string; pairs: ToolPair[]; nodes: ReactNode[]; onViewFile?: (p: string) => void; turnFailed: boolean }) {
+function LookFoldFor({ look, open, toggle, s, secs, live, summary, pairs, nodes, onViewFile, turnFailed, shareKey }: { look: ToolLook; open: boolean; toggle: () => void; s: FoldStats; secs?: number; live: string; summary: string; pairs: ToolPair[]; nodes: ReactNode[]; onViewFile?: (p: string) => void; turnFailed: boolean; shareKey?: string }) {
   const lc = liveCallOf(pairs);
   return (
     <LookFold
-      look={look} open={open} onToggle={toggle} stats={s} secs={secs} live={live} summary={summary} pairs={pairs} turnFailed={turnFailed}
+      look={look} open={open} onToggle={toggle} openKey={shareKey} stats={s} secs={secs} live={live} summary={summary} pairs={pairs} turnFailed={turnFailed}
       body={<MachineryBlock nodes={nodes} bare />}
       liveCall={lc && <MachineryBlock nodes={[<ToolCall key={rowKey(lc.tool)} tool={lc.tool} result={lc.result} onViewFile={onViewFile} />]} bare />}
     />

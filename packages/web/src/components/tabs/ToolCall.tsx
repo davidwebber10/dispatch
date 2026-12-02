@@ -13,6 +13,7 @@ import { notConnectedOf } from '../../stores/osConnections';
 import { toolLook } from './chat/timeline/toolLook';
 import { LookToolRow, callFrameStyle, shelfMargin } from './chat/timeline/toolLookViews';
 import { useToolCallsView } from '../../lib/toolCallsMode';
+import { openKey, openKeyAttr, useSharedOpen } from '../../share/openSync';
 
 /**
  * One mono glyph per tool family (2026-08-16 pretty-chat redesign): the leading column of a
@@ -107,6 +108,9 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
   const mode = useToolCallsView();
   const [open, setOpen] = useToolExpanded(id, false, mode.epoch);
   const [tab, setTab] = useToolTab(id, 'output');
+  // Shared open state (share/openSync.ts): on a live share, opening this call opens it on every page.
+  const shareKey = openKey('tool', tool.toolId);
+  const share = useSharedOpen(shareKey, open, setOpen);
   const name = tool.toolTitle ?? tool.toolName ?? 'Tool';
   const input = tool.toolInput ?? '';
   const out = result?.text ?? '';
@@ -139,14 +143,15 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
   // Share pointer precision: the row, its open Input or Output, and the tabs that show them carry part
   // names (share/presence/parts.ts), so a pointer in this output lands here on the other page too.
   const part = partName('tool', tool.toolId);
+  const toggle = () => { const next = !open; setOpen(next); share(next); };
   return (
-    <div {...partAttr(part)} style={look === 'current' ? { overflow: 'hidden' } : callFrameStyle(look, tool, result)}>
-      {look !== 'current' ? <LookToolRow look={look} tool={tool} result={result} open={open} expandable={expandable} onToggle={() => setOpen((o) => !o)} /> : <>
+    <div {...partAttr(part)} {...openKeyAttr(shareKey)} style={look === 'current' ? { overflow: 'hidden' } : callFrameStyle(look, tool, result)}>
+      {look !== 'current' ? <LookToolRow look={look} tool={tool} result={result} open={open} expandable={expandable} onToggle={toggle} /> : <>
       {/* Machinery row (2026-08-16 redesign): 30px mono line — caret · glyph · name · arg ·
           meta — reading like terminal output rather than a card. Expansion behavior and the
           shelf below are unchanged. */}
       <button
-        onClick={() => expandable && setOpen((o) => !o)}
+        onClick={() => expandable && toggle()}
         {...{ [TOGGLE_ATTR]: '' }}
         aria-expanded={expandable ? open : undefined}
         style={{ width: '100%', textAlign: 'left', background: 'none', border: 'none', cursor: expandable ? 'pointer' : 'default', padding: '0 20px', height: 30, display: 'flex', gap: 10, alignItems: 'center' }}

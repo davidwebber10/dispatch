@@ -15,7 +15,8 @@ import { useSettings } from '../stores/settings';
 /** Chat's key in the thread map: Chat has no thread id. */
 export const CHAT_TOOL_CALLS_ID = 'chat';
 
-export interface ToolCallsView { shown: boolean; epoch: number }
+/** `threadId`: the thread of the scope (share/openSync.ts uses it as the scope of a live share). */
+export interface ToolCallsView { shown: boolean; epoch: number; threadId?: string }
 const Ctx = createContext<ToolCallsView>({ shown: false, epoch: 0 });
 const epochs = new Map<string, { shown: boolean; epoch: number }>();
 
@@ -36,7 +37,7 @@ export function toolCallsViewOf(threadId: string, shown: boolean): ToolCallsView
 export function ToolCallsScope({ threadId, children }: { threadId: string | null | undefined; children: ReactNode }) {
   const shown = useThreadToolCallsShown(threadId);
   const epoch = threadId ? toolCallsViewOf(threadId, shown).epoch : 0;
-  const value = useMemo(() => ({ shown: !!threadId && shown, epoch }), [threadId, shown, epoch]);
+  const value = useMemo(() => ({ shown: !!threadId && shown, epoch, ...(threadId ? { threadId } : {}) }), [threadId, shown, epoch]);
   return createElement(Ctx.Provider, { value }, children);
 }
 

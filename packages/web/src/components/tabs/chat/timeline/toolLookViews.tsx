@@ -483,6 +483,8 @@ export interface LookFoldProps {
   liveCall?: ReactNode;
   /** The turn ended in error right after this strip: the one case the fold row is red. */
   turnFailed?: boolean;
+  /** The fold's shared open key (share/openSync.ts), on the fold's box for scroll anchoring. */
+  openKey?: string;
 }
 
 /**
@@ -494,7 +496,7 @@ export function FailedBadge({ count, turnFailed, plain = false }: { count: numbe
   return <ChipView testId="fold-failed-badge" plain={plain} chip={{ text: `${count} failed`, tone: turnFailed ? 'err' : 'warn' }} />;
 }
 
-export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, pairs, body, liveCall, turnFailed = false }: LookFoldProps) {
+export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, pairs, body, liveCall, turnFailed = false, openKey }: LookFoldProps) {
   const failed = s.errors.length > 0;
   const meta = [secs !== undefined ? fmtSecs(secs) : '', `${s.steps} step${s.steps !== 1 ? 's' : ''}`].filter(Boolean).join(' · ');
   const label = s.running ? `Working: ${live}, ${meta}` : summary;
@@ -525,7 +527,7 @@ export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, 
     </button>
   );
   const shell = (style: CSSProperties, head: ReactNode) => (
-    <div data-testid="activity-fold" data-look={look} data-open={open || undefined} data-running={s.running || undefined} style={{ display: 'flex', flexDirection: 'column', ...style }}>
+    <div {...(openKey ? { 'data-open-key': openKey } : {})} data-testid="activity-fold" data-look={look} data-open={open || undefined} data-running={s.running || undefined} style={{ display: 'flex', flexDirection: 'column', ...style }}>
       {head}
       {/* A failed step is not drawn under a closed fold (owner 2026-11-30): the row counts it. */}
       {open ? body : look === 'spotlight' && s.running && liveCall}
