@@ -191,9 +191,20 @@ hold that connection's tools. The box writes the person's set as Claude Code ski
 - **Box log.** `os.skills` (outcome, trigger, target `managed` or `user`, status, counts of written and
   removed folders, the folders in `conflicts` and `failed`, `rejected`): a line when the result changes
   or a folder was written or removed. No skill text, no header.
-- **To measure on the first start with the image.** `claude --debug` as the agent user logs
-  `Loading skills from: managed=/etc/claude-code/.claude/skills` (checked in the binary of Claude Code
-  2.1.334; the image pins 2.1.322), and `/skills` in a thread lists the platform's skills.
+- **The proof.** `docker/hosted/privsep-proof/run-proof.sh` gives the box one skill from its stand-in
+  platform and checks: the folder, the link and the skill belong to root (`755`/`644`); the agent user
+  reads the skill through `/etc/claude-code/.claude/skills`; the agent user cannot add, edit or remove a
+  skill, nor move the folder or replace the link. `attack.sh` tries the same from a workload.
+- **To measure on the first start with the image.** Claude Code must load the managed folder (seen in
+  the binary of Claude Code 2.1.334; the image pins 2.1.322). As the agent user, in a project folder:
+
+  ```sh
+  claude --debug -p 'list your skills' 2>&1 | grep 'Loading skills from'
+  ```
+
+  The line must start `Loading skills from: managed=/etc/claude-code/.claude/skills`, and the answer
+  must name `os-...` skills the platform sent. If the managed path differs, Claude Code does not see the
+  platform's skills on a box with privilege separation: change the image link, not the daemon.
 
 ## Idle thread processes
 
@@ -848,4 +859,5 @@ What the self-check cannot see. Measure each once, at the first start on the rea
 | Task volumes at `/run/dispatch` and `/tmp` take the image's owner and mode (`/tmp`: `1777`) | A chat thread answers a turn; `stat -c '%a' /tmp` prints `1777` | The harnesses cannot write scratch files |
 | A workload cannot learn the path of the task's credential endpoint | As uid 1000: the task metadata address without its identifier gives no credential path (assumption 2 covers the environments) | An agent can use the box's own role: its own two access points, nothing of another box |
 | `fs.protected_symlinks` is 1 | `cat /proc/sys/fs/protected_symlinks` | A 0 matters only for `/tmp`, which the daemon does not trust |
+| Claude Code reads its managed skills from `/etc/claude-code/.claude/skills` (the platform's connection skills) | As uid 1000: `claude --debug -p 'list your skills' 2>&1 \| grep 'Loading skills from'` prints `managed=/etc/claude-code/.claude/skills` ("Connection skills") | Threads do not get the platform's skills; nothing else changes |
 | A workload cannot make a user namespace (the platform's default seccomp filter refuses it; the sysctl `user.max_user_namespaces` cannot be set on Fargate) | `unshare -Ur true` as uid 1000 must fail; the box log has no self-check failure `userns`; the capabilities include `privsep-v1` | A user namespace is NOT harmless: in one a workload mounts an empty folder over `/etc/claude-code` and a nested harness runs with no managed policy. The self-check fails, `privsep-v1` is not reported, and the platform gives the box no business person |

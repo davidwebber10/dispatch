@@ -140,7 +140,7 @@ describe('the folders', () => {
     expect(r.written).toEqual(['os-one', 'os-two']);
     expect(ls()).toEqual(['os-one', 'os-two']);
     expect(fs.readdirSync(path.join(target.dir, 'os-one')).sort()).toEqual([OS_SKILL_MARKER, 'SKILL.md']);
-    expect(JSON.parse(read('os-one', OS_SKILL_MARKER))).toEqual({ managed_by: 'polywood-os', id: 'one', etag: HEX('a'), contract: 1 });
+    expect(JSON.parse(read('os-one', OS_SKILL_MARKER))).toEqual({ managed_by: 'os', id: 'one', etag: HEX('a'), contract: 1 });
     expect(read('os-one')).toBe(renderSkillMd(skill('one')));
     expect(fs.readdirSync(root)).toEqual(['skills']);
   });
@@ -179,7 +179,7 @@ describe('the folders', () => {
   test('a link is never followed, replaced or removed (even with a marker behind it)', () => {
     const elsewhere = path.join(root, 'elsewhere');
     fs.mkdirSync(elsewhere);
-    fs.writeFileSync(path.join(elsewhere, OS_SKILL_MARKER), JSON.stringify({ managed_by: 'polywood-os', id: 'x', etag: 'x', contract: 1 }));
+    fs.writeFileSync(path.join(elsewhere, OS_SKILL_MARKER), JSON.stringify({ managed_by: 'os', id: 'x', etag: 'x', contract: 1 }));
     fs.mkdirSync(target.dir, { recursive: true });
     fs.symlinkSync(elsewhere, path.join(target.dir, 'os-linked'));
     fs.symlinkSync(elsewhere, path.join(target.dir, 'os-one'));
@@ -193,7 +193,7 @@ describe('the folders', () => {
   test('a marker that is a link is not a marker', () => {
     fs.mkdirSync(path.join(target.dir, 'os-one'), { recursive: true });
     const real = path.join(root, 'm.json');
-    fs.writeFileSync(real, JSON.stringify({ managed_by: 'polywood-os' }));
+    fs.writeFileSync(real, JSON.stringify({ managed_by: 'os' }));
     fs.symlinkSync(real, path.join(target.dir, 'os-one', OS_SKILL_MARKER));
     expect(reconcileSkills(target, null).removed).toEqual([]);
     expect(ls()).toEqual(['os-one']);
@@ -280,7 +280,7 @@ describe('the sync', () => {
     expect(srv.calls[0]!.headers['if-none-match']).toBeUndefined();
     fs.rmSync(path.join(target.dir, 'os-one', 'SKILL.md'));
     fs.mkdirSync(path.join(target.dir, 'os-forged'));
-    fs.writeFileSync(path.join(target.dir, 'os-forged', OS_SKILL_MARKER), JSON.stringify({ managed_by: 'polywood-os', id: 'forged', etag: 'x', contract: 1 }));
+    fs.writeFileSync(path.join(target.dir, 'os-forged', OS_SKILL_MARKER), JSON.stringify({ managed_by: 'os', id: 'forged', etag: 'x', contract: 1 }));
     expect(await s.refresh('spawn')).toMatchObject({ outcome: 'unchanged', written: ['os-one'], removed: ['os-forged'] });
     expect(srv.calls[1]!.headers['if-none-match']).toBe(`"${HEX('e')}"`);
     expect(ls()).toEqual(['os-one']);

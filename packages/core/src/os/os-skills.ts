@@ -40,7 +40,7 @@ import { primaryClaudeConfigDir } from '../auth/claude-config-dirs.js';
 
 export const OS_SKILLS_CONTRACT = 1;
 /** The marker's `managed_by` value (the platform's contract fixes it). */
-export const OS_SKILL_MANAGED_BY = 'polywood-os';
+export const OS_SKILL_MANAGED_BY = 'os';
 export const OS_SKILL_MARKER = '.os-skill.json';
 export const OS_SKILL_FILE = 'SKILL.md';
 
