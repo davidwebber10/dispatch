@@ -252,6 +252,16 @@ export function timeLeft(expiresAt: number | null | undefined, now: number): str
   return h >= 1 ? `${h} h ${min % 60} min left` : `${min} min left`;
 }
 
+/** The hosted relay's end reasons (not in the protocol's EndReason): the budget meter's top level, the operator. */
+export const HOSTED_ENDED_COPY: Record<string, string> = {
+  budget: 'The free relay is full today. Ask the owner to share again tomorrow.',
+  banned: 'The relay operator stopped this share.',
+};
+/** The words for an end reason, or undefined for one this page does not know. */
+export function endedCopy(reason: string): string | undefined {
+  return (ENDED_COPY as Record<string, string>)[reason] ?? HOSTED_ENDED_COPY[reason];
+}
+
 export const ENDED_COPY: Record<EndReason, string> = {
   revoked: 'The owner stopped sharing this thread.',
   expired: 'This share has expired.',

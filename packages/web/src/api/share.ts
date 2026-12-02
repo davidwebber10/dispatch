@@ -17,6 +17,10 @@ export type ShareServerSettings = {
   url: string | null;             // e.g. "https://lookwith.me"
   /** `maskSecrets`: the default of the Hide secrets switch; an older daemon does not send it (on). */
   defaults: { mode: ShareMode; minutes: number | null; tools: string[]; approval: ShareApproval; maskSecrets?: boolean };
+  /** The free relay (lookwith.me): `hosted` while the owner has no server of their own (then `url` is null and
+   *  `configured` is true). An older daemon, or one with the free relay off, sends neither. */
+  hosted?: boolean;
+  hostedUrl?: string | null;
 };
 
 /** `length`: the characters of `text`, from the daemon (security review M5); older daemons do not send it.
@@ -64,6 +68,13 @@ const SHARE_ERRORS: Record<string, string> = {
   no_viewer_turn: "No viewer's message is running now.",
   no_such_prompt: 'That message is no longer waiting.',
   bad_text: 'The edited message is empty or too long.',
+  // The free relay (hosted, 2026-12-01): refusals no retry can fix, with the way out.
+  relay_budget: 'The free relay is full today. Use your own: Settings → Sharing → Use my own server.',
+  budget: 'The free relay is full today. Use your own: Settings → Sharing → Use my own server.',
+  install_quota: 'This Mac has used its part of the free relay for today. Use your own: Settings → Sharing → Use my own server.',
+  banned: 'The free relay stopped taking shares from this Mac. Use your own: Settings → Sharing → Use my own server.',
+  relay_closed: 'The free relay is not open yet. Use your own: Settings → Sharing → Use my own server.',
+  relay_signup_full: 'The free relay takes no new installs today. Try again tomorrow, or use your own: Settings → Sharing → Use my own server.',
 };
 /** The machine code of a share error: the `error` field of the answer, which the client puts after " — ". */
 export function shareErrorCode(e: unknown): string | null {
@@ -80,8 +91,10 @@ export function shareErrorText(e: unknown): string {
 }
 
 /** PUT /api/settings/share-server. The secret is write-only: it goes in, it never comes back. */
-export type ShareServerSettingsPatch = { url?: string; secret?: string; defaults?: Partial<ShareServerSettings['defaults']> };
-export type ShareServerTest = { ok: boolean; version?: string; error?: string };
+/** `url: null, secret: null`: back to the free relay. */
+export type ShareServerSettingsPatch = { url?: string | null; secret?: string | null; defaults?: Partial<ShareServerSettings['defaults']> };
+/** `relay`: the free relay's day state (normal, degraded, full, unknown); only on the free relay. */
+export type ShareServerTest = { ok: boolean; version?: string; error?: string; relay?: string };
 /** POST /api/terminals/:tid/share → `{ share }`. `minutes: null` is Forever (View only only). */
 export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean; maskSecrets?: boolean };
 /**
@@ -94,7 +107,9 @@ export type ShareChangeInput = { tools?: string[]; minutes?: number | null; appr
  * id, URL, PIN, end time, viewers and approvals. "Otherwise I can't give one person interact access
  * without giving it to everyone."
  */
-export type ThreadShares = { view: ShareInfo | null; interact: ShareInfo | null };
+/** `notice`: the free relay ended a link of this thread (budget, quota, ban), in plain words, until the next link of that mode. */
+export type ShareRelayNotice = { mode: ShareMode; code: string; message: string; at: number };
+export type ThreadShares = { view: ShareInfo | null; interact: ShareInfo | null; notice?: ShareRelayNotice };
 export const SHARE_MODES: readonly ShareMode[] = ['view', 'interact'];
 
 const json = (data: unknown) => JSON.stringify(data);
@@ -111,7 +126,7 @@ export function threadSharesFrom(x: unknown): ThreadShares {
     const s = o.share ?? null;
     return { view: s?.mode === 'view' ? s : null, interact: s?.mode === 'interact' ? s : null };
   }
-  return { view: o.view ?? null, interact: o.interact ?? null };
+  return { view: o.view ?? null, interact: o.interact ?? null, ...(o.notice ? { notice: o.notice } : {}) };
 }
 const tid = (terminalId: string) => encodeURIComponent(terminalId);
 

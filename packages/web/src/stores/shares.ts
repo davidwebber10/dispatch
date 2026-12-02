@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
-import { shareApi, type ShareInfo, type ShareMode, type ShareQueuedPrompt, type ThreadShares } from '../api/share';
+import { shareApi, type ShareInfo, type ShareMode, type ShareQueuedPrompt, type ShareRelayNotice, type ThreadShares } from '../api/share';
 import type { ServerEvent } from '../api/events-socket';
 import { can } from '../lib/profile';
 
@@ -20,6 +20,8 @@ import { can } from '../lib/profile';
  */
 interface SharesState {
   live: Record<string, ThreadShares>;
+  /** The free relay ended a link of the thread (budget, quota, ban): why, until the next link of that mode. */
+  notices: Record<string, ShareRelayNotice>;
   /** The list has loaded once (or is loading): a second view does not ask again. */
   started: boolean;
   loadList: () => Promise<void>;
@@ -49,6 +51,7 @@ let listRequest = 0;
 
 export const useShares = create<SharesState>((set, get) => ({
   live: {},
+  notices: {},
   started: false,
   loadList: async () => {
     const request = ++listRequest;
@@ -67,7 +70,9 @@ export const useShares = create<SharesState>((set, get) => ({
   loadThread: async (terminalId) => {
     try {
       const t = await shareApi.getThreadShares(terminalId);
-      set({ live: withThread(get().live, terminalId, t) });
+      const notices = { ...get().notices };
+      if (t.notice) notices[terminalId] = t.notice; else delete notices[terminalId];
+      set({ live: withThread(get().live, terminalId, t), notices });
       return t;
     } catch { return get().live[terminalId] ?? NO_SHARES; }
   },

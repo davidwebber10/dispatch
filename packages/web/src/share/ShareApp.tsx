@@ -9,7 +9,7 @@ import { Composer, PromptTray } from './Composer';
 import { ShareBar } from './ShareBar';
 import { CliFeed } from './cliFeed';
 import { foldItems } from './items';
-import { ENDED_COPY, initialState, shareReducer, timeLeft, type MyPrompt, type ShareState } from './state';
+import { endedCopy, initialState, shareReducer, timeLeft, type MyPrompt, type ShareState } from './state';
 import { useShareSocket } from './useShareSocket';
 import { useActivitySender } from './activity';
 import { useViewerTheme } from './theme';
@@ -100,7 +100,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
 
   const onDraft = useCallback((text: string) => { if (interact) send({ t: 'draft', text: truncateBytes(text, LIMITS.promptMaxBytes - 64) }); }, [interact, send]);
 
-  if (s.ended) return <EndedScreen reason={ENDED_COPY[s.ended]} />;
+  if (s.ended) return <EndedScreen reason={endedCopy(s.ended)} />;
   if (s.replaced) {
     return (
       <main className="share-center">

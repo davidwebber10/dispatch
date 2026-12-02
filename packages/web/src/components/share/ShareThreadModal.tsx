@@ -443,7 +443,9 @@ function LinkPanel({ tab, mode, shares, settings }: { tab: Terminal; mode: Share
   const share = shares[mode];
   if (share) return <ActiveLink key={share.id} tab={tab} share={share} otherLive={!!shares[otherMode(mode)]} />;
   if (mode === 'interact' && !interactAllowedFor(tab)) return <span data-testid="share-interact-hint" style={hintLine}>{INTERACT_NEEDS_CLAUDE}</span>;
-  if (settings?.configured) return <NewLink tab={tab} mode={mode} settings={settings} />;
+  // The free relay ended this mode's last link (budget, quota, ban): say why above the form.
+  const notice = shares.notice?.mode === mode ? <span role="status" data-testid="share-relay-notice" style={hintLine}>{shares.notice.message}</span> : null;
+  if (settings?.configured) return notice ? <div style={column(12)}>{notice}<NewLink tab={tab} mode={mode} settings={settings} /></div> : <NewLink tab={tab} mode={mode} settings={settings} />;
   return <span style={hintLine}>Set up the share server in Settings › Sharing to make this link.</span>;
 }
 
@@ -513,6 +515,7 @@ function NotConfigured({ onClose }: { onClose: () => void }) {
 export function ShareThreadModal({ tab, onClose }: { tab: Terminal; onClose: () => void }) {
   const isMobile = useIsMobile();
   const shares = useShares((s) => s.live[tab.id] ?? NO_SHARES);
+  const notice = useShares((s) => s.notices[tab.id]);
   const anyLive = !!(shares.view || shares.interact);
   const [settings, setSettings] = useState<ShareServerSettings | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -547,7 +550,7 @@ export function ShareThreadModal({ tab, onClose }: { tab: Terminal; onClose: () 
             <LinkTabs mode={mode} shares={shares} onPick={setPicked} gutter={isMobile ? 16 : 20} />
             {MODES.map((m) => (
               <div key={m} role="tabpanel" id={`share-panel-${m}`} aria-labelledby={`share-tab-${m}`} data-testid={`share-section-${m}`} hidden={m !== mode}>
-                <LinkPanel tab={tab} mode={m} shares={shares} settings={settings} />
+                <LinkPanel tab={tab} mode={m} shares={notice ? { ...shares, notice } : shares} settings={settings} />
               </div>
             ))}
           </>

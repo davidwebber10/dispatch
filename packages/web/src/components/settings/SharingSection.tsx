@@ -19,6 +19,18 @@ export const DEPLOY_COMMAND = './bin/dispatch share-server deploy --domain <your
 export const ROTATE_COMMAND = './bin/dispatch share-server rotate';
 export const SHARING_DOCS_URL = 'https://github.com/davidwebber10/dispatch/blob/main/docs/sharing.md';
 
+/** The free relay's day state (its /api/health) in plain words. */
+export function relayStateText(t: ShareServerTest | null): string {
+  if (!t) return 'Checking…';
+  if (!t.ok) return t.error || 'The free relay did not answer.';
+  if (t.relay === 'normal') return 'Open';
+  if (t.relay === 'degraded') return 'Busy: pointers and drafts are slower';
+  if (t.relay === 'full') return 'Full today: no new shares until 00:00 UTC';
+  return 'Unknown';
+}
+const relayTone = (t: ShareServerTest | null) => (!t ? 'muted' : !t.ok || t.relay === 'full' ? 'red' : t.relay === 'normal' ? 'accent' : 'muted') as 'muted' | 'red' | 'accent';
+const hostOf = (u: string | null | undefined) => { try { return u ? new URL(u).host : ''; } catch { return u ?? ''; } };
+
 /**
  * Settings > Sharing (share a thread live, spec 2026-12-01): the owner's own share server (its
  * address and owner secret), a connection test, the defaults of a new share, and the one command
@@ -36,12 +48,34 @@ export function SharingSection() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [test, setTest] = useState<ShareServerTest | null>(null);
+  /** The free relay: the owner chose "Use my own server" and fills in today's form. */
+  const [own, setOwn] = useState(false);
+  const [relay, setRelay] = useState<ShareServerTest | null>(null);
 
   useEffect(() => {
     shareApi.getShareServerSettings()
       .then((s) => { setSettings(s); setUrl(s.url ?? ''); })
       .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)));
   }, []);
+
+  // On the free relay, Test connection reads its /api/health: today's state.
+  const onFreeRelay = settings?.hosted === true;
+  useEffect(() => {
+    if (!onFreeRelay) return;
+    let alive = true;
+    setRelay(null);
+    shareApi.testShareServer()
+      .then((t) => { if (alive) setRelay(t); })
+      .catch((e) => { if (alive) setRelay({ ok: false, error: e instanceof Error ? e.message : String(e) }); });
+    return () => { alive = false; };
+  }, [onFreeRelay]);
+
+  const useFreeRelay = async () => {
+    setTest(null);
+    if (settings?.hosted) { setOwn(false); setUrl(''); setSecret(''); return; }
+    const s = await put({ url: null, secret: null });
+    if (s) { setOwn(false); setUrl(''); setSecret(''); }
+  };
 
   const put = async (patch: Parameters<typeof shareApi.putShareServerSettings>[0]) => {
     setSaveError(null);
@@ -78,11 +112,27 @@ export function SharingSection() {
   const approval = d.approval ?? DEFAULT_APPROVAL;
   const tools = d.tools ?? [];
   const serverDirty = url.trim() !== (settings.url ?? '') || secret !== '';
+  // The owner's own server is set up (on the free relay, `configured` speaks of the free relay).
+  const ownConfigured = settings.hosted ? false : settings.configured;
+  const freeRelay = settings.hosted === true && !own;
+  const relayHost = hostOf(settings.hostedUrl);
 
   return (
-    <SettingsPage intro="Share one live thread with another person: they open a link, type a PIN and watch. Shares go through your own share server.">
+    <SettingsPage intro={settings.hostedUrl
+      ? `Share one live thread with another person: they open a link, type a PIN and watch. Shares go through the free relay, ${relayHost}, or your own share server.`
+      : 'Share one live thread with another person: they open a link, type a PIN and watch. Shares go through your own share server.'}>
+      {freeRelay ? (
       <SettingsGroup title="Share server">
-        <SettingsRow label="Status" control={settings.configured
+        <SettingsRow label="Server" hint="Free for every Dispatch install, with a small budget each day. When it is full, use your own server."
+          control={<span data-testid="share-free-relay"><StatusMark tone="accent">{`Free relay: ${relayHost}`}</StatusMark></span>} />
+        <SettingsRow label="Today" control={<span data-testid="share-relay-state"><StatusMark tone={relayTone(relay)}>{relayStateText(relay)}</StatusMark></span>} />
+        <SettingsRow label="Your own server" hint="A share server on your own Cloudflare account (deploy it below), with no shared budget."
+          control={<Button variant="ghost" size="sm" onClick={() => { setOwn(true); setTest(null); }}>Use my own server</Button>} />
+        {saveError && <div role="alert" style={{ padding: '10px 12px', fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{saveError}</div>}
+      </SettingsGroup>
+      ) : (
+      <SettingsGroup title="Share server">
+        <SettingsRow label="Status" control={ownConfigured
           ? <StatusMark tone="accent">Set up</StatusMark>
           : <StatusMark tone="muted">Not set up</StatusMark>} />
         <SettingsRow label="Server address" hint="The address of your share server, for example https://lookwith.me.">
@@ -90,17 +140,17 @@ export function SharingSection() {
             value={url} onChange={(e) => setUrl(e.target.value)} style={{ ...field, width: '100%', boxSizing: 'border-box' }} />
         </SettingsRow>
         <SettingsRow label="Owner secret"
-          hint={settings.configured ? 'Saved. Type a new secret only to replace it.' : 'The secret the deploy command printed. It stays on this Mac.'}
-          control={settings.configured ? <span data-testid="share-secret-saved"><StatusMark tone="accent">Saved</StatusMark></span> : undefined}>
+          hint={ownConfigured ? 'Saved. Type a new secret only to replace it.' : 'The secret the deploy command printed. It stays on this Mac.'}
+          control={ownConfigured ? <span data-testid="share-secret-saved"><StatusMark tone="accent">Saved</StatusMark></span> : undefined}>
           <input aria-label="Owner secret" type="password" autoComplete="new-password" spellCheck={false}
-            placeholder={settings.configured ? 'Saved' : 'Paste the owner secret'}
+            placeholder={ownConfigured ? 'Saved' : 'Paste the owner secret'}
             value={secret} onChange={(e) => setSecret(e.target.value)} style={{ ...field, width: '100%', boxSizing: 'border-box' }} />
         </SettingsRow>
         <SettingsRow label="Connection" hint={test === null ? 'Checks that the server answers and which version it runs.' : undefined}
           control={(
             <div style={{ display: 'flex', gap: 8 }}>
               {serverDirty && <Button variant="primary" size="sm" loading={saving} onClick={() => void saveServer()}>Save</Button>}
-              <Button variant="ghost" size="sm" loading={testing} disabled={!settings.configured || serverDirty} onClick={() => void runTest()}>Test connection</Button>
+              <Button variant="ghost" size="sm" loading={testing} disabled={!ownConfigured || serverDirty} onClick={() => void runTest()}>Test connection</Button>
             </div>
           )}>
           {test && (
@@ -111,8 +161,13 @@ export function SharingSection() {
             </div>
           )}
         </SettingsRow>
+        {settings.hostedUrl && (
+          <SettingsRow label="Free relay" hint={`${relayHost}: free for every Dispatch install, with a small budget each day.`}
+            control={<Button variant="ghost" size="sm" onClick={() => void useFreeRelay()}>Use the free relay</Button>} />
+        )}
         {saveError && <div role="alert" style={{ padding: '10px 12px', fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{saveError}</div>}
       </SettingsGroup>
+      )}
 
       <SettingsGroup title="Defaults for a new share" footer="Interact needs a Claude thread. Other threads start in View only.">
         <SettingsRow label="Mode">
