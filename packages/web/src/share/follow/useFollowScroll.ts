@@ -9,7 +9,8 @@ const DRAG_PX = 10;
 function editable(t: EventTarget | null): boolean {
   const el = t as HTMLElement | null;
   if (!el || typeof el.closest !== 'function') return false;
-  return !!el.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+  // A field, a control or a menu uses these keys itself (the settings menu moves and toggles with them): not a scroll.
+  return !!el.closest('input, textarea, select, button, [contenteditable=""], [contenteditable="true"], [role="menu"], [role="menuitemcheckbox"], [role="switch"], [role="tablist"]');
 }
 
 /**

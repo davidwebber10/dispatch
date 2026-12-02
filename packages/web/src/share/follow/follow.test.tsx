@@ -185,6 +185,24 @@ describe('useFollowScroll: the viewer follows', () => {
     expect(onManual).toHaveBeenCalledTimes(1);
   });
 
+  it('keys used inside the settings menu or on a control do not detach', () => {
+    const { c } = scroller([{ id: '10', top: 0, h: 2000 }]);
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    const sw = document.createElement('button');
+    sw.setAttribute('role', 'menuitemcheckbox');
+    menu.appendChild(sw);
+    const plain = document.createElement('button');
+    document.body.append(menu, plain);
+    const onManual = vi.fn();
+    renderHook(() => useFollowScroll(c, pos('10', 0.5), true, onManual));
+    fireEvent.keyDown(sw, { key: 'ArrowDown' });
+    fireEvent.keyDown(sw, { key: ' ' });
+    fireEvent.keyDown(plain, { key: ' ' });
+    expect(onManual).not.toHaveBeenCalled();
+    menu.remove(); plain.remove();
+  });
+
   it('does not listen for manual scrolls while off', () => {
     const { c } = scroller([{ id: '10', top: 0, h: 2000 }]);
     const onManual = vi.fn();
