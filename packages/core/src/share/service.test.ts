@@ -38,7 +38,7 @@ class FakeWs extends EventEmitter { sent: any[] = []; send(s: string) { this.sen
 let dirs: string[] = [];
 afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); dirs = []; });
 
-type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number; db?: Database.Database; dir?: string; secrets?: string[]; gateReady?: (tid: string) => boolean; inFlight?: (tid: string) => number; gateHookSeen?: (tid: string) => void; fetch?: (url: string, init: RequestInit) => Promise<Response> };
+type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number; db?: Database.Database; dir?: string; secrets?: string[]; always?: string[]; gateReady?: (tid: string) => boolean; inFlight?: (tid: string) => number; gateHookSeen?: (tid: string) => void; fetch?: (url: string, init: RequestInit) => Promise<Response> };
 function setup(opts: SetupOpts = {}) {
   const db = opts.db ?? new Database(':memory:');
   if (!opts.db) initSchema(db);
@@ -68,6 +68,7 @@ function setup(opts: SetupOpts = {}) {
     threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { sent.push([tid, text]); manager.emit('busy', tid); }, interrupt: (tid) => { interrupts.push(tid); } },
     turns, ownerName: () => 'David',
     knownSecrets: () => opts.secrets ?? [],
+    alwaysSecrets: () => opts.always ?? [],
     gateReady: opts.gateReady,
     ...(opts.inFlight ? { inFlight: opts.inFlight } : {}),
     ...(opts.gateHookSeen ? { gateHookSeen: opts.gateHookSeen } : {}),
@@ -105,7 +106,7 @@ describe('ShareService: create, change, stop', () => {
     expect(info.approval).toBe('filter');
     expect(info.history).toBe(false);
     expect(info.viewerTurn).toBeNull();
-    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'terminalId', 'tools', 'url', 'viewers'].sort());
+    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'terminalId', 'tools', 'url', 'viewers'].sort());
     expect(info).toMatchObject({ terminalId: 't1', url: `https://lw.example/${info.id}`, kind: 'cli', mode: 'interact', tools: ['Read'], hostOnline: false, viewers: [], pending: [], interactAllowed: true });
     expect(info.expiresAt! - info.createdAt).toBe(30 * 60_000);
     expect(k.hosts).toHaveLength(1);
@@ -491,6 +492,54 @@ describe('ShareService: security review 2026-12-01', () => {
     expect(all).not.toContain(SECRETV);
     expect(all).toContain('••••');
     expect(all).not.toContain(SECRET); // the owner secret too
+  });
+
+  test('Hide secrets: on by default; off lets a known secret through, but thread keys, the access token, the PINs and the owner secret stay masked', async () => {
+    const SECRETV = 'sk-live-ABCDEF123456';
+    const TOKEN = 'access-token-0123456789';
+    const KEY = 'dtk_' + 'B'.repeat(43);
+    const k = setup({ secrets: [SECRETV], always: [TOKEN] });
+    const on = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    expect(on.maskSecrets).toBe(true);
+    const off = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, maskSecrets: false });
+    expect(off.maskSecrets).toBe(false);
+    k.hosts[0].open(); k.hosts[1].open();
+    k.pty.emit('data', 't1', `a=${SECRETV} b=${TOKEN} c=${KEY} d=${on.pin} e=${SECRET}`);
+    await flush(20);
+    const text = (h: { sent: any[] }) => h.sent.map((f) => (f.data ? Buffer.from(f.data, 'base64').toString() : JSON.stringify(f))).join('\n');
+    const masked = text(k.hosts[0]);
+    const open = text(k.hosts[1]);
+    expect(masked).not.toContain(SECRETV);
+    expect(open).toContain(SECRETV);
+    for (const t of [masked, open]) {
+      expect(t).not.toContain(TOKEN);
+      expect(t).not.toContain(KEY);
+      expect(t).not.toContain(on.pin);
+      expect(t).not.toContain(SECRET);
+    }
+  });
+
+  test('Hide secrets: PATCH changes it at once; the default comes from the settings; a bad value is 400', async () => {
+    const SECRETV = 'sk-live-ABCDEF123456';
+    const k = setup({ secrets: [SECRETV] });
+    const info = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    const patched = await k.svc.patch('t1', 'view', { maskSecrets: false });
+    expect(patched.maskSecrets).toBe(false);
+    expect(getShare(k.db, info.id)?.maskSecrets).toBe(false);
+    k.pty.emit('data', 't1', `x=${SECRETV}`);
+    await flush(20);
+    expect(JSON.stringify(k.hosts[0].of('pty').map((f) => Buffer.from(f.data, 'base64').toString()))).toContain(SECRETV);
+    expect((await k.svc.patch('t1', 'view', { maskSecrets: true })).maskSecrets).toBe(true);
+    k.hosts[0].sent = [];
+    k.pty.emit('data', 't1', `y=${SECRETV}`);
+    await flush(20);
+    expect(JSON.stringify(k.hosts[0].of('pty').map((f) => Buffer.from(f.data, 'base64').toString()))).not.toContain(SECRETV);
+    await expect(k.svc.patch('t1', 'view', { maskSecrets: 'no' })).rejects.toMatchObject({ status: 400 });
+    // The settings default.
+    k.config.update({ defaults: { maskSecrets: false } });
+    expect((await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 })).maskSecrets).toBe(false);
+    await expect(k.svc.create('t1', { mode: 'view', minutes: 30, maskSecrets: 1 })).rejects.toMatchObject({ status: 400 });
   });
 
   test('item 7: a viewer name the daemon does not accept is blocked; the owner\'s name too', async () => {

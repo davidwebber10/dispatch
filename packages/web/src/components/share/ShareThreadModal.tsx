@@ -9,7 +9,7 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { copyText } from '../../lib/clipboard';
 import { fontVar } from '../../lib/fontSize';
 import {
-  APPROVAL_LOCKED, DEFAULT_SHARE_MINUTES, DEFAULT_SHARE_TOOLS, FOREVER_WARNING, HISTORY_HINT, HISTORY_OFF_HINT, INTERACT_NEEDS_CLAUDE, INTERACT_NEEDS_END,
+  APPROVAL_LOCKED, DEFAULT_SHARE_MINUTES, DEFAULT_SHARE_TOOLS, FOREVER_WARNING, HIDE_SECRETS_HINT, HISTORY_HINT, HISTORY_OFF_HINT, INTERACT_NEEDS_CLAUDE, INTERACT_NEEDS_END,
   INTERACT_WARNING, PIN_HINT, SHARE_DURATIONS, durationFromValue, durationValue, formatSharePin, needsAsk, shareLinkAndPin, timeLeft, toolsSummary, withoutDanger,
 } from '../../lib/shareTools';
 import { Toggle } from '../settings/ui';
@@ -117,6 +117,24 @@ function DurationField({ title, mode, minutes, setMinutes, aria, children }: { t
   );
 }
 
+/**
+ * The Hide secrets switch (owner decision 2026-12-01): on, the secret values Dispatch knows are masked for
+ * the viewers. Dispatch's own keys and the PINs are masked always, so the switch does not offer them.
+ */
+function HideSecretsField({ on, onToggle, disabled }: { on: boolean; onToggle: () => void; disabled?: boolean }) {
+  return (
+    <Field title="Secrets">
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span style={{ fontSize: fontVar(13), color: 'var(--color-text-primary)' }}>Hide secrets</span>
+          <span style={hintLine}>{HIDE_SECRETS_HINT}</span>
+        </span>
+        <Toggle on={on} label="Hide secrets" disabled={disabled} onClick={onToggle} />
+      </div>
+    </Field>
+  );
+}
+
 function CopyRow({ icon, title, value, copyLabel, copied }: { icon: React.ReactNode; title: string; value: string; copyLabel: string; copied: string }) {
   const copy = async () => {
     try { await copyText(value); useHint.getState().show(copied); } catch { useHint.getState().show('Could not copy'); }
@@ -141,7 +159,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
   const p = useApprovalAndTools(shareApproval, share.tools);
   const [minutes, setMinutes] = useState<number | null>(DEFAULT_SHARE_MINUTES);
   const [changing, setChanging] = useState(false);
-  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | 'mask' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   useEffect(() => {
@@ -153,7 +171,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
   const dirty = mode === 'interact' && (p.tools.join() !== share.tools.join() || p.approval !== shareApproval);
   // Switching a live link to Always allow needs the same "I understand" as a new one.
   const needsConfirm = mode === 'interact' && p.approval === 'allow' && shareApproval !== 'allow' && !p.allowConfirmed;
-  const run = async (kind: 'save' | 'extend' | 'stop', fn: () => Promise<ShareInfo | null>) => {
+  const run = async (kind: 'save' | 'extend' | 'stop' | 'mask', fn: () => Promise<ShareInfo | null>) => {
     setBusy(kind); setError(null);
     try { useShares.getState().put(tab.id, mode, await fn()); }
     catch (e) {
@@ -166,6 +184,8 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
   };
   // The mode never goes in a PATCH: a link keeps the mode it was made with.
   const save = () => run('save', () => shareApi.changeThreadShare(tab.id, mode, { tools: p.tools, approval: p.approval }));
+  const maskSecrets = share.maskSecrets !== false;
+  const toggleMask = () => run('mask', () => shareApi.changeThreadShare(tab.id, mode, { maskSecrets: !maskSecrets }));
   const extend = () => run('extend', () => shareApi.changeThreadShare(tab.id, mode, { minutes }));
   const stop = () => { setConfirmStop(false); void run('stop', async () => { await shareApi.stopThreadShare(tab.id, mode); return null; }); };
   const copyBoth = async () => {
@@ -212,6 +232,8 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
         </span>
       </div>
 
+      <HideSecretsField on={maskSecrets} disabled={busy !== null} onToggle={() => void toggleMask()} />
+
       {mode === 'interact' && turnRuns(share) && share.viewerTurn && (
         <div data-testid="share-viewer-turn" style={{ ...card, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <span style={{ fontSize: fontVar(13) }}>{share.viewerTurn.name}'s message is running.</span>
@@ -254,6 +276,7 @@ function NewLink({ tab, mode, settings, startOpen }: { tab: Terminal; mode: Shar
   // Interact needs an end time: a Forever default becomes 2 hours there.
   const [minutes, setMinutes] = useState<number | null>(mode === 'interact' && defaultMinutes === null ? DEFAULT_SHARE_MINUTES : defaultMinutes);
   const [history, setHistory] = useState(false);
+  const [maskSecrets, setMaskSecrets] = useState(d.maskSecrets !== false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Always allow is dangerous: Create link waits for "I understand".
@@ -262,8 +285,8 @@ function NewLink({ tab, mode, settings, startOpen }: { tab: Terminal; mode: Shar
     setBusy(true); setError(null);
     try {
       const share = await shareApi.startThreadShare(tab.id, mode === 'interact'
-        ? { mode, tools: p.tools, minutes, approval: p.approval, history }
-        : { mode, tools: [], minutes, approval: p.approval, history });
+        ? { mode, tools: p.tools, minutes, approval: p.approval, history, maskSecrets }
+        : { mode, tools: [], minutes, approval: p.approval, history, maskSecrets });
       useShares.getState().put(tab.id, mode, share);
     } catch (e) {
       // 409 exists: this mode already has a live link (made in another tab): show it.
@@ -294,6 +317,7 @@ function NewLink({ tab, mode, settings, startOpen }: { tab: Terminal; mode: Shar
           <Toggle on={history} label="Include earlier messages" onClick={() => setHistory((h) => !h)} />
         </div>
       </Field>
+      <HideSecretsField on={maskSecrets} onToggle={() => setMaskSecrets((m) => !m)} />
       <DurationField title="Duration" aria="Duration" mode={mode} minutes={minutes} setMinutes={setMinutes} />
       {error && <span role="alert" style={errorLine}>{error}</span>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

@@ -6,6 +6,8 @@
  * Security review 2 (2026-12-01): pretty-approval&long=1&hidden=1 (an approval card with a long text, a
  * run of empty lines and hidden characters); modal-full-control (the Interact form with Run commands
  * and an MCP server ticked, so only "Ask me every time" can be picked).
+ * Hide secrets (owner decision 2026-12-01): every modal scene and the settings scene show the switch;
+ * mask=0 turns it off on the live links, dmask=0 turns the Settings default off.
  * It renders the real components with sample data. `fetch` and `WebSocket` are stand-ins in this
  * page, so nothing reaches a daemon: no thread and no share is made. The CLI scenes draw a stand-in
  * terminal (xterm needs a live PTY socket).
@@ -55,7 +57,7 @@ const share = (over: Partial<ShareInfo> = {}): ShareInfo => ({
   mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'mcp__Atlassian__*'], approval: (q.get('approval') as ShareInfo['approval']) ?? 'filter',
   expiresAt: NOW + (65 * 60 + 12) * 1000, createdAt: NOW - 55 * 60_000, history: q.get('history') === '1',
   viewerTurn: q.get('turn') ? { phase: 'open', name: 'Jason Detamore' } : null,
-  hostOnline: true, viewers, pending: [], interactAllowed: true, ...over,
+  hostOnline: true, viewers, pending: [], interactAllowed: true, maskSecrets: q.get('mask') !== '0', ...over,
 });
 const LONG = q.get('long') ? '\n\n' + Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: read the next order file, check each row against the schema, and write the bad rows to a report.`).join('\n') : '';
 /** hidden=1: a zero-width space, a bidi override, Unicode tag characters and 40 empty lines before the payload. */
@@ -67,6 +69,7 @@ const configured: ShareServerSettings = { configured: true, url: 'https://lookwi
   mode: fullControl ? 'interact' : (q.get('dmode') as 'view' | 'interact') ?? 'view', minutes: 120,
   tools: fullControl ? ['Read', 'Grep', 'Glob', 'LS', 'Bash', 'BashOutput', 'KillShell', 'mcp__Atlassian__*'] : [],
   approval: fullControl ? 'ask' : (q.get('dapproval') as ShareServerSettings['defaults']['approval']) ?? 'filter',
+  maskSecrets: q.get('dmask') !== '0',
 } };
 const unconfigured: ShareServerSettings = { configured: false, url: null, defaults: configured.defaults };
 

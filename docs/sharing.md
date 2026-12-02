@@ -154,10 +154,12 @@ box cleared before the viewer message is pasted.
 With history off, viewers see only what happens after the share starts. A CLI thread sends only the
 new terminal output (no scrollback). A Pretty thread sends only the new messages.
 
-Every frame that leaves your computer has the secrets that Dispatch knows masked as `••••`: the
-values that Dispatch fetched from Doppler, the Doppler token, the inbox secrets, the owner secret,
-the access token, and the PINs of the live shares. Every thread key (`dtk_…` and the other key
-forms) becomes `dtk_[redacted]`. Other secrets in the environment are not known to Dispatch. A
+Each link has a **Hide secrets** switch (on by default; the default is in Settings › Sharing, and
+you can change it on a live link). When it is on, every frame that leaves your computer has the
+secrets that Dispatch knows masked as `••••`: the values that Dispatch fetched from Doppler, the
+Doppler token and the inbox secrets. Some values are masked always, also with the switch off: the
+owner secret, the access token, the PINs of the live shares, and every thread key (`dtk_…` and the
+other key forms), which becomes `dtk_[redacted]`. Other secrets in the environment are not known to Dispatch. A
 secret split across two terminal batches can get through. Do not print secrets in a shared thread.
 
 Live drafts and pointers travel through the relay only. Dispatch never stores, logs or journals

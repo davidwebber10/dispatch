@@ -5,6 +5,7 @@ import { shareSettingsFixture } from '../../test/shareFixture';
 import { pickOption } from '../../test/select';
 import { DEPLOY_COMMAND, ROTATE_COMMAND, SHARING_DOCS_URL, SharingSection } from './SharingSection';
 import { settingsSection } from './sections';
+import { HIDE_SECRETS_HINT } from '../../lib/shareTools';
 
 vi.mock('../../lib/clipboard', () => ({ copyText: vi.fn(async () => {}) }));
 import { copyText } from '../../lib/clipboard';
@@ -68,6 +69,19 @@ describe('Settings > Sharing', () => {
     for (const box of within(checks).getAllByRole('checkbox')) expect((box as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(checks).getByRole('checkbox', { name: /Web search/ }));
     await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { tools: ['WebSearch'] } }));
+  });
+
+  it('Hide secrets: a default switch, on, with its help line; a click saves it at once', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture());
+    const put = vi.spyOn(shareApi, 'putShareServerSettings').mockImplementation(async (p) => shareSettingsFixture({ defaults: { ...shareSettingsFixture().defaults, ...p.defaults } }));
+    render(<SharingSection />);
+    await screen.findByTestId('share-secret-saved');
+    const sw = screen.getByRole('switch', { name: 'Hide secrets' });
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(HIDE_SECRETS_HINT)).toBeTruthy();
+    fireEvent.click(sw);
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { maskSecrets: false } }));
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Hide secrets' }).getAttribute('aria-checked')).toBe('false'));
   });
 
   it('a full-control default tool sets the default to Ask me every time and locks the other choices', async () => {

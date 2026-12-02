@@ -724,6 +724,11 @@ function initializeSchema(db: Database.Database): void {
     if (!cols.some((c) => c.name === 'history')) db.exec('ALTER TABLE thread_shares ADD COLUMN history INTEGER NOT NULL DEFAULT 0');
     if (!cols.some((c) => c.name === 'start_seq')) db.exec('ALTER TABLE thread_shares ADD COLUMN start_seq INTEGER NOT NULL DEFAULT 0');
   });
+  // Hide secrets (owner decision 2026-12-01): 1 = the known secret values are masked for the viewers (the default).
+  migrate(db, 'thread-shares-mask-secrets', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'mask_secrets')) db.exec('ALTER TABLE thread_shares ADD COLUMN mask_secrets INTEGER NOT NULL DEFAULT 1');
+  });
   migrate(db, 'share-viewer-turns', () => db.exec(`
     CREATE TABLE IF NOT EXISTS share_viewer_turns (
       terminal_id TEXT PRIMARY KEY,

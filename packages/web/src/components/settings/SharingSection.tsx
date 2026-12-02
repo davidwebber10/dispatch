@@ -6,14 +6,14 @@ import { useHint } from '../../stores/hint';
 import { copyText } from '../../lib/clipboard';
 import { fontVar } from '../../lib/fontSize';
 import {
-  DEFAULT_SHARE_MINUTES, INTERACT_NEEDS_END, SHARE_DURATIONS, durationFromValue, durationValue, withoutDanger, needsAsk, APPROVAL_LOCKED,
+  DEFAULT_SHARE_MINUTES, INTERACT_NEEDS_END, SHARE_DURATIONS, durationFromValue, durationValue, withoutDanger, needsAsk, APPROVAL_LOCKED, HIDE_SECRETS_HINT,
 } from '../../lib/shareTools';
 import { Segmented } from '../common/Segmented';
 import { Select } from '../common/Select';
 import { Button, IconButton } from '../ui';
 import { ShareToolChecks } from '../share/ShareToolChecks';
 import { ApprovalPolicy, DEFAULT_APPROVAL } from '../share/ApprovalPolicy';
-import { SettingsGroup, SettingsPage, SettingsRow, StatusMark, codeChip, fieldFor } from './ui';
+import { SettingsGroup, SettingsPage, SettingsRow, StatusMark, Toggle, codeChip, fieldFor } from './ui';
 
 export const DEPLOY_COMMAND = './bin/dispatch share-server deploy --domain <your-domain>';
 export const ROTATE_COMMAND = './bin/dispatch share-server rotate';
@@ -134,6 +134,8 @@ export function SharingSection() {
         <SettingsRow label="Tools in Interact" hint="What a viewer's prompt may use. None by default. MCP servers are picked per share.">
           <ShareToolChecks value={tools} approval={approval} onChange={(t) => void put({ defaults: { tools: t, ...(needsAsk(t) && approval !== 'ask' ? { approval: 'ask' as const } : {}) } })} />
         </SettingsRow>
+        <SettingsRow label="Hide secrets" hint={HIDE_SECRETS_HINT}
+          control={<Toggle on={d.maskSecrets !== false} label="Hide secrets" onClick={() => void put({ defaults: { maskSecrets: d.maskSecrets === false } })} />} />
       </SettingsGroup>
 
       <SettingsGroup title="Deploy your own server">

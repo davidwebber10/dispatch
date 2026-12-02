@@ -68,6 +68,12 @@ test('PATCH never sends mode, even when a caller slips one in', async () => {
   expect('mode' in body).toBe(false);
 });
 
+test('PATCH sends maskSecrets (the Hide secrets switch)', async () => {
+  mockJson({ id: 'a' });
+  await shareApi.changeThreadShare('t1', 'view', { maskSecrets: false });
+  expect(JSON.parse(call()[1].body as string)).toEqual({ maskSecrets: false });
+});
+
 test('an older daemon: { share } goes under its own mode, and a wrapped POST answer is unwrapped', async () => {
   mockJson({ share: { id: 'a', mode: 'interact' } });
   mockJson({ share: { id: 'b', mode: 'view' } });
