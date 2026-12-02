@@ -44,6 +44,8 @@ Open the thread and select Share. Choose:
 - **Approval**: how a viewer message gets in.
 - **How long**. A share that lets viewers type must have an end time. "No end" is for view only.
 - **History**. Off by default: viewers see only what happens after the share starts.
+- **Show Inbox** and **Show Files**. Off by default. Each one adds a tab next to the transcript on
+  the viewer page. See [Tabs for viewers](#tabs-for-viewers).
 
 You get a link and an 8-character PIN (shown as `XXXX-XXXX`). Give both to the viewer.
 Each new share has a new link and a new PIN. A share that ended never comes back.
@@ -59,7 +61,9 @@ interact share can send messages to the thread, and only its viewers' turns go t
 |-------|------|
 | `GET /api/terminals/:tid/share` | `{ view, interact }`: the thread's live share in each mode, or null |
 | `POST /api/terminals/:tid/share` | start a share; `mode` in the body. 409 `exists` when that mode is live |
-| `PATCH /api/terminals/:tid/share/:mode` | change tools, approval or the end time. A new mode is 400 `mode_fixed` |
+| `PATCH /api/terminals/:tid/share/:mode` | change tools, approval, the end time, Hide secrets or `tabs`. A new mode is 400 `mode_fixed` |
+| `GET /api/terminals/:tid/share/tabs` | `{ tabs }`: the tabs this thread can show, with the Inbox `count` and the reason Files cannot (`unavailable`) |
+| `PUT /api/plugins/:id/share/:tab/:tid` | a plugin tab's cards for one thread, body `{ "cards": [...] }`. See [Plugins › Share tabs](plugins.md#share-tabs) |
 | `DELETE /api/terminals/:tid/share/:mode` | end that share |
 | `POST /api/terminals/:tid/share/stop-turn` | stop the running viewer turn |
 | `GET /api/shares` | every live share (a thread can be there two times) |
@@ -180,8 +184,65 @@ owner secret, the access token, the PINs of the live shares, and every thread ke
 other key forms), which becomes `dtk_[redacted]`. Other secrets in the environment are not known to Dispatch. A
 secret split across two terminal batches can get through. Do not print secrets in a shared thread.
 
+The masking works on one string at a time. A secret that a card, a file or a terminal batch splits
+across two strings is not masked. A file is read whole (at most 256 KB), so a secret inside one file
+is masked when Dispatch knows it.
+
 Live drafts and pointers travel through the relay only. Dispatch never stores, logs or journals
 them, and they never reach the thread.
+
+## Tabs for viewers
+
+A link can show tabs next to the transcript. Each tab has its own switch in the Share dialog, in
+the form for a new link and on a live link. Every switch is off by default. A change on a live link
+goes out at once (a PATCH with `tabs`). When you turn a tab off, the relay drops its cards and the
+viewers lose the tab at once. A viewer that has the tab open goes back to the thread.
+
+- **Inbox** (from the bundled Inbox plugin). The items that this thread put in your Inbox, newest
+  first. Dispatch selects them by the thread that wrote them, from the stored documents. A secret
+  item never shows. With history off, only items made after the link started show. The dialog
+  shows the count of the thread's items. A change in the Inbox goes to the viewers in about 150 ms.
+  HTML and other files show as their names only. Pictures (png, jpeg, gif, webp) show inline.
+- **Files** (built in, read only). The files that git tracks in the thread's folder, one folder
+  level at a time. Dispatch refuses the switch when the folder is your home folder, a folder above
+  it, or not a git work tree. Every read follows the same rules as a plugin's file read: no hidden
+  path, no path outside the folder, no secrets file, no file with a secret in it, no link with two
+  names, at most 256 KB of text. The answer goes only to the viewer who asked, and nothing caches
+  it. A viewer can ask 2 times a second; a room can ask 120 times a minute (the relay), and the
+  daemon has its own limits (4 a second, 120 a minute).
+- **A plugin's tab.** A plugin names its tabs in its manifest. The owner, or the thread's own key
+  when the plugin grants `threads:publish-share`, sends the cards. See [Plugins › Share tabs](plugins.md#share-tabs).
+
+Cards are data, never code. The viewer page draws each kind with its own renderers: `markdown`
+(through the transcript's sanitizer, with `data:` pictures only), `text`, `command`, `code`,
+`link`, `steps`, `table`, `diff` and `image`. A link must be `http` or `https` with no user name or
+password. A link to your computer or your network (localhost, a private address, a tailnet name)
+becomes the text "A link on the owner’s computer or network (hidden here)." A picture must be png,
+jpeg, gif or webp; SVG never shows. Each card passes through the same masking and path scrubbing as
+the transcript.
+
+A viewer's turn cannot drop files into your Inbox: the tool gate refuses
+`mcp__plugin-previews__preview` with `paths` in a viewer's turn.
+
+### The tab frames
+
+| Frame | From → to | What |
+|-------|-----------|------|
+| `{ t: 'tabs', tabs: TabInfo[] }` | daemon → relay → viewers | the label, icon and hint of each tab that is on |
+| `{ t: 'tab', tab, cards }` | daemon → relay → viewers | all the cards of one plugin tab. The relay keeps the last one for each tab that is on |
+| `{ t: 'files', rid, op: 'list' \| 'read', path }` | viewer → relay → daemon | a Files request. The relay adds `vid` |
+| `{ t: 'files-res', rid, vid, path, ok, ... }` | daemon → relay → that viewer | the answer: `entries` (and `more`), a `file`, or an `error`. Never stored |
+
+The daemon sends `tabs` and every `tab` again after each reconnect to the relay. The relay drops a
+`tab` frame for a tab that is not on.
+
+`TAB_LIMITS` in `protocol.ts`: 8 tabs, a label of 24 characters, a hint of 160, 200 cards a tab,
+512 KB a tab (more than one full picture), a picture of 128 K base64 characters, 64 K characters of
+card text, 500 entries in one Files folder, 256 KB of text in one file. Icons come from a fixed list
+(`TAB_ICONS`); an unknown icon becomes `squares-four`.
+
+**Deploy order.** Deploy the relay (`services/lookwith`) before the daemon. An older relay drops
+the new frames, and an older relay's `PATCH` does not know `tabs`.
 
 ## Limits
 
