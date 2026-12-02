@@ -7,9 +7,9 @@ import { turnRuns, type ShareMode } from '../../api/share';
 import { useFeature } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
 import { viewerColor, viewerInitials } from '../../lib/shareViewers';
-import type { ShareFrame } from '../../api/share-socket';
 import { IconButton } from '../ui';
 import { ShareThreadModal } from './ShareThreadModal';
+import { useViewerColors } from './useViewerColor';
 import { createDraftThrottle, ownerDraftsOn, setOwnerDraftsOn, useViewerDrafts, type LiveDraft } from './liveDrafts';
 
 /** Shown over the bar while a viewer's turn runs (security review): the owner's message queues behind it. */
@@ -17,21 +17,6 @@ export const VIEWER_TURN_NOTICE = "A viewer's message is running. Your message w
 
 /** The owner's color in the bar. The daemon sends the owner's pointer as #0090ff (spec); this is the theme's blue. */
 const OWNER_COLOR = 'var(--color-status-blue)';
-
-/** The colors the room gave each viewer, learned from their presence and draft frames (the viewers list has none). */
-function useViewerColors(subscribe: ((fn: (f: ShareFrame) => void) => () => void) | undefined): Record<string, string> {
-  const [colors, setColors] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (!subscribe) return;
-    return subscribe((f) => {
-      const who = f.who as { id?: unknown; color?: unknown } | undefined;
-      if ((f.t !== 'presence' && f.t !== 'draft') || !who || typeof who.id !== 'string' || typeof who.color !== 'string') return;
-      const id = who.id, color = who.color;
-      setColors((c) => (c[id] === color ? c : { ...c, [id]: color }));
-    });
-  }, [subscribe]);
-  return colors;
-}
 
 function Initials({ name, color }: { name: string; color: string }) {
   return (
