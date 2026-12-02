@@ -413,6 +413,52 @@ describe('the viewer prompt pipeline', () => {
     });
   });
 
+  describe('Fable M1: a CLI dialog (permission or plan) never gets an approved message as its answer', () => {
+    test('while the dialog is open the approved prompt waits ("after the question"); it goes when the dialog closes', async () => {
+      const dialogs = new Set<string>(['t1']);
+      const { p, approved, states, busy } = setup({ dialogOpen: (tid) => dialogs.has(tid) }, { approval: 'ask' }, 'pending');
+      await p.onPrompt('s1', prompt('p1', 'go on'));
+      busy.add('t1'); // the owner's turn runs and shows the dialog
+      expect(p.approve('s1', 'p1', 1)).toBe(true);
+      expect(approved).toEqual([]);
+      expect(states.at(-1)).toEqual(['s1', 'p1', 'queued', VIEWER_REASONS.afterQuestion]);
+      expect(p.queued('s1')).toMatchObject([{ pid: 'p1', by: 'owner', after: 'question' }]);
+      p.onDialogClosed('t1'); // a late call while it is still open moves nothing
+      expect(approved).toEqual([]);
+      dialogs.delete('t1');
+      p.onDialogClosed('t1');
+      expect(approved).toEqual([['t1', 'Ana', 'go on']]);
+      expect(states.at(-1)?.[2]).toBe('sent');
+    });
+
+    test('a screened prompt never goes in ahead of an approved one that waits for the dialog', async () => {
+      const dialogs = new Set<string>(['t1']);
+      const screen = vi.fn(async (t: string): Promise<Verdict> => (t.includes('key') ? { verdict: 'flag', reason: 'r' } : { verdict: 'ok', reason: '' }));
+      const { p, approved, delivered, busy } = setup({ screen, dialogOpen: (tid) => dialogs.has(tid) }, {}, 'pending');
+      busy.add('t1');
+      await p.onPrompt('s1', prompt('p1', 'the key'));
+      p.approve('s1', 'p1', 1);
+      await p.onPrompt('s1', prompt('p2', 'two', 'Bo', 'v2')); // screened: queued
+      busy.delete('t1');
+      p.onTurnEnd('t1', 'stop'); // idle, but the dialog is still open (a stale status)
+      expect(approved).toEqual([]);
+      expect(delivered).toEqual([]);
+      dialogs.delete('t1');
+      p.onDialogClosed('t1');
+      expect(approved.map((a) => a[2])).toEqual(['the key']);
+      expect(delivered).toEqual([]); // the screened one waits for the approved message's own turn
+    });
+
+    test('a gated turn and no dialog: the queued item says after the viewer turn', async () => {
+      const screen = vi.fn(async (t: string): Promise<Verdict> => (t.includes('key') ? { verdict: 'flag', reason: 'r' } : { verdict: 'ok', reason: '' }));
+      const { p } = setup({ screen, dialogOpen: () => false });
+      await p.onPrompt('s1', prompt('p0', 'one', 'Bo', 'v0'));
+      await p.onPrompt('s1', prompt('p1', 'the key'));
+      p.approve('s1', 'p1', 1);
+      expect(p.queued('s1')).toMatchObject([{ pid: 'p1', after: 'viewer-turn' }]);
+    });
+  });
+
   describe('Fable H1: the owner approves only the text they saw (a revision per waiting prompt)', () => {
     test('a waiting prompt starts at rev 1; each viewer edit bumps it', async () => {
       const { p } = setup({}, { approval: 'ask' });

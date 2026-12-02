@@ -29,7 +29,11 @@ export type SharePendingPrompt = { pid: string; vid: string; name: string; text:
  * it: it goes in at once like the owner's own message, and waits only while another viewer's gated turn runs);
  * `edited`: the owner changed the text before approving it.
  */
-export type ShareQueuedPrompt = { pid: string; vid: string; name: string; text: string; at: number; by: 'owner' | 'filter' | 'allow'; edited: boolean };
+export type ShareQueuedPrompt = {
+  pid: string; vid: string; name: string; text: string; at: number; by: 'owner' | 'filter' | 'allow'; edited: boolean;
+  /** An approved message waits for: another viewer's gated turn, or a CLI dialog (Fable M1). */
+  after?: 'viewer-turn' | 'question';
+};
 export type ShareViewer = { vid: string; name: string };
 
 export type ShareInfo = {

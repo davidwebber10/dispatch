@@ -24,6 +24,7 @@ import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type De
 import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
 import { SHARED_VIEWER_REMINDER, viewerMessage, viewerTagOf } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
+import { normalizeClaude } from '../status/events.js';
 import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
 
 export interface ShareInfo {
@@ -225,6 +226,8 @@ export class ShareService {
   private readonly held = new Map<string, (() => void)[]>();
   /** The thread a viewer message is being written to now: its write passes the hold. */
   private delivering: string | null = null;
+  /** A CLI thread's dialog from its last Claude hook with a status (Fable M1): true while it is needs_input. */
+  private readonly dialogs = new Map<string, boolean>();
   /** Threads that had a viewer message since their last other message: the next one gets a reminder (H3). */
   private readonly remind = new Set<string>();
   private stopped = false;
@@ -248,6 +251,7 @@ export class ShareService {
       startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
       isBusy: (tid) => this.busy.has(tid) || this.inFlight(tid) > 0,
+      dialogOpen: (tid) => this.dialogOpen(tid),
       share: (id) => this.pipelineShare(id),
       sendState: (id, pid, state, reason, text) => this.sendState(id, pid, state, reason, text),
       notifyFlagged: (share, p) => this.notifyFlagged(share, p),
@@ -801,6 +805,17 @@ export class ShareService {
     return SHARED_VIEWER_REMINDER;
   }
 
+  /**
+   * A CLI thread shows a dialog now (Fable M1): its last Claude hook said needs_input (a PermissionRequest, a
+   * permission Notification), or, with no hook seen since the daemon started, its stored status says so. A Pretty
+   * thread answers its questions through the structured permission path, never through typed keys.
+   */
+  private dialogOpen(tid: string): boolean {
+    const t = this.d.threads.get(tid);
+    if (!t || t.structured) return false;
+    return this.dialogs.get(tid) ?? t.status === 'needs_input';
+  }
+
   /** The last two messages of the thread, for the screen ("yes, do it" judged in context). */
   private contextOf(tid: string): ScreenContext[] {
     const out: ScreenContext[] = [];
@@ -960,6 +975,15 @@ export class ShareService {
       }
       else if (ev === 'Stop' || ev === 'StopFailure') this.turnEnded(terminalId, 'stop');
       else if (ev === 'SessionEnd') this.turnEnded(terminalId, 'exit');
+      // M1: the dialog state of the thread, from the same normalization as its status. Another status = the dialog is
+      // gone: an approved message that waited for it may go.
+      let status: string | null = null;
+      try { status = normalizeClaude(payload).status; } catch { /* no status */ }
+      if (status !== null) {
+        const was = this.dialogs.get(terminalId); // undefined: not known since the daemon started (the stored status held it)
+        this.dialogs.set(terminalId, status === 'needs_input');
+        if (status !== 'needs_input' && was !== false) this.pipeline.onDialogClosed(terminalId);
+      }
     }
     if (ev !== 'PreToolUse') return promptNote;
     const turn = this.d.turns.get(terminalId);

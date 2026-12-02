@@ -49,6 +49,8 @@ export const VIEWER_REASONS = {
   queued: 'It goes in when the thread finishes its turn.',
   /** An approved prompt that waits for a gated viewer turn (the only time an approved prompt waits). */
   afterViewerTurn: 'It goes in when the current viewer message finishes.',
+  /** An approved prompt that waits for a CLI dialog to close (Fable M1): its Enter would answer the dialog. */
+  afterQuestion: "It goes in when the thread's open question is answered.",
   cancelled: 'You cancelled it.',
   cancelOnly: 'This share lets every message in, so it cannot change now. You can cancel it.',
   emptyEdit: 'The edit is empty. The message did not change.',
@@ -93,7 +95,11 @@ export type QueuedBy = 'owner' | 'filter' | 'allow';
  * A prompt that is let in and waits for an idle thread (owner report 2026-12-01: an approved prompt "didn't go
  * anywhere" while the thread was busy). `edited`: the owner changed the text before approving it.
  */
-export interface QueuedPrompt { pid: string; vid: string; name: string; text: string; at: number; by: QueuedBy; edited: boolean }
+export interface QueuedPrompt {
+  pid: string; vid: string; name: string; text: string; at: number; by: QueuedBy; edited: boolean;
+  /** An approved prompt (by 'owner') waits only for: a gated viewer turn, or a CLI dialog (Fable M1). */
+  after?: 'viewer-turn' | 'question';
+}
 
 /** The owner approved a revision of the text that is not the waiting one (the viewer edited it). The route answers 409. */
 export class PromptStaleError extends Error {
@@ -144,6 +150,11 @@ export interface PipelineDeps {
   cwd(terminalId: string): string | null;
   /** True while the thread runs a turn (the owner's or a viewer's). */
   isBusy(terminalId: string): boolean;
+  /**
+   * True while a CLI thread shows a dialog (a permission or plan question; Fable M1). An approved message is typed
+   * in and ends with Enter, which would answer it, so it waits. Absent = never (a Pretty thread has no typed dialog).
+   */
+  dialogOpen?(terminalId: string): boolean;
   /** The live share, or null when it ended. */
   share(shareId: string): PipelineShare | null;
   /** To the viewer who wrote the prompt only. `reason` is one of VIEWER_REASONS. `text`: the prompt's text after the viewer's edit. */
@@ -160,7 +171,7 @@ export interface PipelineDeps {
   nonce?(): string;
 }
 
-interface Queued { shareId: string; terminalId: string; pid: string; vid: string; name: string; text: string; path: DeliveryPath; at: number; edited: boolean; shown?: boolean; rev: number }
+interface Queued { shareId: string; terminalId: string; pid: string; vid: string; name: string; text: string; path: DeliveryPath; at: number; edited: boolean; shown?: boolean; rev: number; after?: 'viewer-turn' | 'question' }
 
 /** An owner-approved prompt in the queue: it waits only for a gated viewer turn to end, never for idle. */
 const isApproved = (q: Queued): boolean => q.path.by === 'owner';
@@ -189,6 +200,7 @@ export class PromptPipeline {
     return this.queue.filter((q) => q.shareId === shareId).map((q) => ({
       pid: q.pid, vid: q.vid, name: q.name, text: q.text, at: q.at, edited: q.edited,
       by: q.path.by === 'owner' ? 'owner' : q.path.by === 'allow' ? 'allow' : 'filter',
+      ...(q.after ? { after: q.after } : {}),
     }));
   }
 
@@ -203,6 +215,13 @@ export class PromptPipeline {
     const t = this.deps.turns.get(terminalId);
     return !t || t.phase === 'done';
   }
+
+  private dialogOpen(terminalId: string): boolean {
+    try { return this.deps.dialogOpen?.(terminalId) ?? false; } catch { return true; } // unsure: wait, never answer a dialog
+  }
+
+  /** The CLI's dialog may have closed (a hook with another status came in): an approved prompt that waited may go. */
+  onDialogClosed(terminalId: string): void { this.pump(terminalId); }
 
   private busyViewer(shareId: string, vid: string): boolean {
     return this.checking.has(`${shareId}/${vid}`) || (this.waiting.get(shareId) ?? []).some((p) => p.vid === vid);
@@ -311,14 +330,16 @@ export class PromptPipeline {
     this.deps.changed(share.terminalId);
     const tid = share.terminalId;
     const item: Queued = { shareId, terminalId: tid, pid: p.pid, vid: p.vid, name: p.name, text: edited ? text! : p.text, path: { approval: share.approval, verdict: p.verdict ?? 'flag', by: 'owner' }, at: this.now(), edited, rev: p.rev };
-    if (this.holding(tid)) {
-      // A gated viewer turn runs: never into it. Next in line, after the approved ones already waiting. The owner
-      // chose this one: the queue cap does not refuse it.
+    const gated = this.holding(tid);
+    if (gated || this.dialogOpen(tid)) {
+      // A gated viewer turn runs (never into it), or a CLI dialog is open (Enter would answer it). Next in line,
+      // after the approved ones already waiting. The owner chose this one: the queue cap does not refuse it.
       let at = 0;
       while (at < this.queue.length && (this.queue[at].terminalId !== tid || isApproved(this.queue[at]))) at++;
+      item.after = gated ? 'viewer-turn' : 'question';
       this.queue.splice(at, 0, item);
       item.shown = true;
-      this.deps.sendState(shareId, p.pid, 'queued', VIEWER_REASONS.afterViewerTurn);
+      this.deps.sendState(shareId, p.pid, 'queued', gated ? VIEWER_REASONS.afterViewerTurn : VIEWER_REASONS.afterQuestion);
       this.deps.changed(tid);
       return true;
     }
@@ -563,7 +584,7 @@ export class PromptPipeline {
     // Owner-approved prompts that waited for a gated viewer turn: they go as soon as no viewer turn holds the
     // thread, busy or not (the owner's own messages do not wait for idle either).
     let approved = false;
-    while (!this.holding(terminalId)) {
+    while (!this.holding(terminalId) && !this.dialogOpen(terminalId)) {
       const i = this.queue.findIndex((q) => q.terminalId === terminalId && isApproved(q));
       if (i < 0) break;
       const [q] = this.queue.splice(i, 1);
@@ -573,7 +594,8 @@ export class PromptPipeline {
     }
     // A CLI thread is busy only at its UserPromptSubmit hook: a gated prompt never goes in the same pump as an
     // approved one (it would open its gated turn while the approved message runs). Its turn's end moves the queue.
-    if (approved) return;
+    // Nor while an approved one still waits (for a dialog): it goes first.
+    if (approved || this.queue.some((q) => q.terminalId === terminalId && isApproved(q))) return;
     while (this.free(terminalId) && !this.deps.isBusy(terminalId)) {
       const i = this.queue.findIndex((q) => q.terminalId === terminalId);
       if (i < 0) return;

@@ -56,6 +56,12 @@ describe('SharePromptCards: the states', () => {
     expect(within(c).queryAllByRole('button').filter((b) => b.textContent !== 'More')).toHaveLength(0);
   });
 
+  it('Fable M1: an approved message that waits for a CLI dialog says "next, after the open question"', () => {
+    set({ pending: [], queued: [{ ...queued[0], edited: false, after: 'question' }], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('q1')).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after the open question');
+  });
+
   it('a screened or allowed message still waits for the thread: "next, after this turn"', () => {
     set({ pending: [], queued: [{ ...queued[0], by: 'filter', edited: false }, { ...queued[0], pid: 'q2', by: 'allow', edited: false }], viewers });
     render(<SharePromptCards terminalId="t1" />);

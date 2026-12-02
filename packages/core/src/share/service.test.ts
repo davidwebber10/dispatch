@@ -402,6 +402,40 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'show the readme'));
   });
 
+  test('Fable M1: CLI: an approved message waits while the CLI shows a dialog and goes when the dialog closes', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    k.hosts[0].open();
+    await k.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: 'the owner types' });
+    await k.svc.hookEvent('t1', { hook_event_name: 'PermissionRequest', tool_name: 'Bash' });
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'go on' });
+    await flush();
+    expect(k.svc.approve(info.id, 'p1', { rev: 1 })).toBe(true);
+    expect(k.sent).toEqual([]); // Enter would answer the dialog "Yes"
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'queued', reason: "It goes in when the thread's open question is answered." });
+    expect(k.svc.forTerminal('t1').interact?.queued).toMatchObject([{ pid: 'p1', by: 'owner', after: 'question' }]);
+    await k.svc.hookEvent('t1', { hook_event_name: 'PostToolUse', tool_name: 'Bash' }); // the dialog closed
+    expect(k.sent).toHaveLength(1);
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'go on'));
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'sent' });
+  });
+
+  test('Fable M1: a dialog the daemon has not seen a hook for (the stored status says needs_input) holds it too; a Pretty thread is never held', async () => {
+    const k = setup({ threads: { t1: { status: 'needs_input' }, t2: { status: 'needs_input', structured: true } } });
+    const a = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    const b = await k.svc.create('t2', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    k.hosts[0].open(); k.hosts[1].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'one' });
+    k.hosts[1].room({ t: 'prompt', pid: 'p2', vid: 'v1', name: 'Ana', text: 'two' });
+    await flush();
+    k.svc.approve(a.id, 'p1', { rev: 1 });
+    k.svc.approve(b.id, 'p2', { rev: 1 });
+    expect(k.sent.map((x) => x[0])).toEqual(['t2']);
+    k.threads.t1.status = 'working';
+    await k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'Read' });
+    expect(k.sent.map((x) => x[0])).toEqual(['t2', 't1']);
+  });
+
   test('Fable H1: approve must carry the revision the owner saw: missing is 400, an old one is 409 and nothing goes in', async () => {
     const k = setup({ threads: { t1: { structured: true } } });
     const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
