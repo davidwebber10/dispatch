@@ -158,6 +158,43 @@ describe('proof of work', () => {
   });
 });
 
+describe('Lows (Fable review)', () => {
+  const ts0 = Date.UTC(2026, 11, 2, 10);
+  async function solveAt(ts: number, bits: number) {
+    let n = 0;
+    while (H.leadingZeroBits(await H.powHash(ts, String(n))) < bits) n++;
+    return { ts, nonce: String(n) };
+  }
+  it('a proof of work dated more than 60 s ahead is refused (10 minutes back is fine)', async () => {
+    expect((await H.checkPow(await solveAt(ts0 + 5 * 60_000, 4), ts0, 4)).ok).toBe(false);
+    expect((await H.checkPow(await solveAt(ts0 + 30_000, 4), ts0, 4)).ok).toBe(true);
+    expect((await H.checkPow(await solveAt(ts0 - 9 * 60_000, 4), ts0, 4)).ok).toBe(true);
+  });
+  it('a used proof of work stays refused across the UTC day rollover while it is fresh', async () => {
+    const late = Date.UTC(2026, 11, 2, 23, 58);
+    const { b, setNow } = await budgetWith({}, late);
+    const o = { net: 'n', asn: 'a', bits: 20, ts: late - 60_000 };
+    expect((await b.register('ip1', 'hashA', o)).ok).toBe(true);
+    setNow(Date.UTC(2026, 11, 3, 0, 2));
+    expect(await b.register('ip2', 'hashA', o)).toMatchObject({ ok: false, error: 'bad_pow' });
+    setNow(Date.UTC(2026, 11, 4, 0, 30));
+    // The next rollover, long past its window: the list lets it go (checkPow refuses so old a proof anyway).
+    const d = (await (b as unknown as { day(): Promise<{ pow: Array<{ k: string }> }> }).day());
+    expect(d.pow.some((p) => p.k === 'hashA')).toBe(false);
+  });
+  it('an install may create at most INSTALL_CREATES_PER_DAY shares a day', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b } = await budgetWith({ INSTALL_CREATES_PER_DAY: '4' }, now);
+    const inst = H.newInstallId(now - 30 * DAY);
+    const z = { msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 };
+    for (let i = 0; i < 4; i++) {
+      expect((await b.admit(inst, `s${i}`, now + 3_600_000)).ok).toBe(true);
+      await b.report(inst, `s${i}`, z, true);
+    }
+    expect(await b.admit(inst, 's9', now + 3_600_000)).toMatchObject({ ok: false, status: 429, error: 'install_quota' });
+  });
+});
+
 describe('budget levels', () => {
   const p = B.pricesFrom({});
   it('reads prices from env vars, with defaults', () => {
@@ -680,6 +717,30 @@ describe('hosted Worker routes', () => {
     expect((await call(env, '/api/installs', { method: 'POST', headers: { 'content-type': 'text/plain' }, body })).status).toBe(415);
     expect((await call(env, '/api/installs', { method: 'POST', headers: { ...JSONH, origin: 'https://evil.example' }, body })).status).toBe(403);
     expect((await call(env, '/api/installs', { method: 'POST', headers: JSONH, body })).status).toBe(201);
+  });
+
+  it('the Budget keeps a keyed hash of the registering address, never the /64', async () => {
+    const { env, b } = await hostedEnv();
+    expect((await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)), ip: '2001:db8:1:2::9' })).status).toBe(201);
+    const day = (b as unknown as { ctx: { storage: { map: Map<string, { regsByIp: Record<string, number> }> } } }).ctx.storage.map.get('day')!;
+    const keys = Object.keys(day.regsByIp);
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it('a body over 64 KB is refused by its length before it is read', async () => {
+    const { env } = await hostedEnv();
+    let pulled = 0;
+    const big = new ReadableStream<Uint8Array>({
+      pull(c) { pulled++; if (pulled > 200) { c.close(); return; } c.enqueue(new Uint8Array(16 * 1024)); },
+    });
+    const r = await worker.fetch(new Request('https://relay.test/api/installs', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.9' }, body: big, duplex: 'half',
+    } as RequestInit), env, {} as never);
+    expect(r.status).toBe(400);
+    expect(pulled).toBeLessThan(10); // the read stopped near 64 KB, not at 3 MB
+    const declared = await call(env, '/api/installs', { method: 'POST', headers: { ...JSONH, 'content-length': String(200 * 1024) }, body: 'x'.repeat(200 * 1024) });
+    expect(declared.status).toBe(400);
   });
 
   it('M3: the operator bans a registration day', async () => {

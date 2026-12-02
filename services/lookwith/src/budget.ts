@@ -85,7 +85,7 @@ export function levelFor(cost: number, budget: number): Level {
  * new-install pool. Host bytes keep their own cap (they are not billed, but they are the room's load).
  */
 export interface Quotas {
-  dayShare: number; poolShare: number; hostBytes: number;
+  dayShare: number; poolShare: number; hostBytes: number; createsPerDay: number;
   registrationsPerDay: number; registrationsPerIp: number; registrationsPerNet: number; registrationsPerAsn: number; registrationsPerPowBit: number;
 }
 export function quotasFrom(env: Partial<Env>): Quotas {
@@ -93,6 +93,7 @@ export function quotasFrom(env: Partial<Env>): Quotas {
     dayShare: num(env.INSTALL_SHARE_OF_DAY, 0.05),
     poolShare: num(env.INSTALL_SHARE_OF_POOL, 0.1),
     hostBytes: num(env.INSTALL_HOST_BYTES_PER_DAY, 70 * 1024 * 1024),
+    createsPerDay: num(env.INSTALL_CREATES_PER_DAY, 50),
     registrationsPerDay: num(env.REGISTRATIONS_PER_DAY, 500),
     registrationsPerIp: num(env.REGISTRATIONS_PER_IP_PER_DAY, 3),
     registrationsPerNet: num(env.REGISTRATIONS_PER_NET_PER_DAY, 10),
@@ -125,9 +126,12 @@ export const dayOf = (t: number): string => new Date(t).toISOString().slice(0, 1
  */
 interface DayRec {
   day: string; usage: Usage; pool: Usage; cost: number; poolCost: number;
-  regs: number; regsByIp: Record<string, number>; regsByNet: Record<string, number>; regsByAsn: Record<string, number>; pow: string[];
+  regs: number; regsByIp: Record<string, number>; regsByNet: Record<string, number>; regsByAsn: Record<string, number>;
+  /** The proofs of work used, with their time: kept across the day rollover while they are fresh (Fable low). */
+  pow: PowUse[];
 }
-interface InstRec { day: string; usage: Usage }
+interface PowUse { k: string; t: number }
+interface InstRec { day: string; usage: Usage; creates?: number }
 
 export type Refusal = { ok: false; status: number; error: string; bits?: number };
 export type AdmitResult = { ok: true; level: Level } | Refusal;
@@ -171,13 +175,16 @@ export class Budget extends DurableObject<Env> {
       this.dayRec = (await this.ctx.storage.get<DayRec>('day')) ?? null;
       if (this.dayRec) { // a record of an older build
         this.dayRec.cost ??= 0; this.dayRec.poolCost ??= 0; this.dayRec.regsByNet ??= {}; this.dayRec.regsByAsn ??= {};
+        this.dayRec.pow = (this.dayRec.pow ?? []).map((p) => (typeof p === 'string' ? { k: p, t: this.now() } : p));
       }
     }
     if (!this.dayRec || this.dayRec.day !== today) {
       // A new UTC day: a new budget. Yesterday's per-install counts go (unused budget does not carry over).
       const old = await this.ctx.storage.list({ prefix: 'inst:' });
       if (old.size) await this.ctx.storage.delete([...old.keys()]);
-      this.dayRec = { day: today, usage: { ...ZERO }, pool: { ...ZERO }, cost: 0, poolCost: 0, regs: 0, regsByIp: {}, regsByNet: {}, regsByAsn: {}, pow: [] };
+      const keep = this.now() - HOSTED_CAPS.powMaxAgeMs - HOSTED_CAPS.powFutureMs;
+      const pow = (this.dayRec?.pow ?? []).filter((p) => p.t >= keep);
+      this.dayRec = { day: today, usage: { ...ZERO }, pool: { ...ZERO }, cost: 0, poolCost: 0, regs: 0, regsByIp: {}, regsByNet: {}, regsByAsn: {}, pow };
       await this.ctx.storage.put('day', this.dayRec);
     }
     return this.dayRec;
@@ -235,13 +242,14 @@ export class Budget extends DurableObject<Env> {
   // ---- RPC ------------------------------------------------------------------------------------------
 
   /**
-   * A new install. The Worker checked the proof of work at the base bits; `o.bits` is what it solved, `o.net` and
-   * `o.asn` are keyed hashes of its network and ASN (Fable M3). `powKey`: the solved hash, refused when seen.
+   * A new install. The Worker checked the proof of work at the base bits; `o.bits` is what it solved, `o.ts` its
+   * time. `ipKey`, `o.net` and `o.asn` are keyed hashes of its /64, network and ASN (Fable M3 and low): the Budget
+   * never stores an address. `powKey`: the solved hash, refused when seen.
    */
-  async register(ipKey: string, powKey: string, o: { net: string; asn: string; bits: number }): Promise<RegisterResult> {
+  async register(ipKey: string, powKey: string, o: { net: string; asn: string; bits: number; ts?: number }): Promise<RegisterResult> {
     const d = await this.day();
     const q = this.quotas;
-    if (d.pow.includes(powKey)) return { ok: false, status: 400, error: 'bad_pow' };
+    if (d.pow.some((p) => p.k === powKey)) return { ok: false, status: 400, error: 'bad_pow' };
     const need = powBitsFor(powBits(this.env), d.regs, q.registrationsPerPowBit);
     if (o.bits < need) return { ok: false, status: 400, error: 'bad_pow', bits: need };
     if (d.regs >= q.registrationsPerDay) return { ok: false, status: 429, error: 'registration_full' };
@@ -251,7 +259,7 @@ export class Budget extends DurableObject<Env> {
     d.regsByIp[ipKey] = (d.regsByIp[ipKey] ?? 0) + 1;
     d.regsByNet[o.net] = (d.regsByNet[o.net] ?? 0) + 1;
     d.regsByAsn[o.asn] = (d.regsByAsn[o.asn] ?? 0) + 1;
-    d.pow.push(powKey);
+    d.pow.push({ k: powKey, t: o.ts ?? this.now() });
     await this.ctx.storage.put('day', d);
     return { ok: true, installId: newInstallId(this.now()) };
   }
@@ -286,10 +294,13 @@ export class Budget extends DurableObject<Env> {
     if (atLeast(relay, 'full')) return { ok: false, status: 503, error: 'relay_budget' };
     const inst = await this.inst(installId);
     if (atLeast(this.instLevel(installId, inst.usage), 'full')) return { ok: false, status: 429, error: 'install_quota' };
+    if ((inst.creates ?? 0) >= this.quotas.createsPerDay) return { ok: false, status: 429, error: 'install_quota' }; // Fable low
     const live = await this.live(installId);
     if (Object.keys(live).length >= HOSTED_CAPS.liveSharesPerInstall) return { ok: false, status: 429, error: 'install_quota' };
     live[shareId] = expiresAt;
+    inst.creates = (inst.creates ?? 0) + 1;
     await this.saveLive(installId, live);
+    await this.ctx.storage.put(`inst:${installId}`, inst);
     return { ok: true, level: relay };
   }
 

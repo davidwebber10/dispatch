@@ -228,6 +228,24 @@ describe('HostConnection stops on a final refusal', () => {
     });
   }
 
+  test('a 1008 close (a rate limit) waits the longest backoff, not 1 s with a full snapshot', async () => {
+    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise<void>((r) => wss.once('listening', () => r()));
+    cleanups.push(() => wss.close());
+    let conns = 0;
+    wss.on('connection', (ws) => { conns++; ws.close(1008, 'rate'); });
+    const c = new HostConnection({
+      url: hostSocketUrl(`http://127.0.0.1:${(wss.address() as { port: number }).port}`, 'abcdefghijk2'), secret: TOKEN, minBackoffMs: 10, maxBackoffMs: 400,
+      onOpen: () => {}, onFrame: () => {}, onStatus: () => {}, onGone: () => {},
+    });
+    cleanups.push(() => c.close());
+    c.start();
+    await new Promise((r) => setTimeout(r, 250));
+    expect(conns).toBe(1);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(conns).toBe(2);
+  });
+
   test('a 503 without a final code still retries', async () => {
     const server = http.createServer();
     let upgrades = 0;

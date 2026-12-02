@@ -80,8 +80,11 @@ export class HostConnection {
       ws.terminate();
     });
     ws.on('error', () => { /* the close handler below retries */ });
-    ws.on('close', () => {
+    ws.on('close', (code) => {
       if (this.ws !== ws) return;
+      // The relay closed us for a rate (1008) or a too-big frame (1009): a quick retry with a full snapshot
+      // would hit the same limit. Wait the longest backoff (Fable low).
+      if (code === 1008 || code === 1009) this.backoff = this.o.maxBackoffMs ?? MAX_BACKOFF_MS;
       this.ws = null;
       if (this.isOnline) { this.isOnline = false; this.o.onStatus(false); }
       if (this.closed) return;

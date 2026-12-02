@@ -24,11 +24,29 @@ async function limited(rl: RateLimit | undefined, key: string): Promise<boolean>
   return !!rl && !(await rl.limit({ key })).success;
 }
 
-/** Read a small JSON body (64 KB at most). */
+const SMALL_BODY = 64 * 1024;
+
+/** Read a small JSON body (64 KB at most): a larger Content-Length is refused unread, a stream stops at the cap (Fable low). */
 async function smallJson<T>(req: Request): Promise<T | null> {
-  const text = await req.text().catch(() => '');
-  if (text.length > 64 * 1024) return null;
-  try { return JSON.parse(text) as T; } catch { return null; }
+  const declared = Number(req.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > SMALL_BODY) return null;
+  if (!req.body) return null;
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > SMALL_BODY) { await reader.cancel().catch(() => {}); return null; }
+      chunks.push(value);
+    }
+  } catch { return null; }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { all.set(c, at); at += c.byteLength; }
+  try { return JSON.parse(new TextDecoder().decode(all)) as T; } catch { return null; }
 }
 
 export async function hostedApi(req: Request, env: Env, url: URL, parts: string[], ip: string): Promise<Response> {
@@ -60,7 +78,9 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
     const asn = String((req as Request & { cf?: { asn?: unknown } }).cf?.asn ?? 'unknown');
     let r;
     try {
-      r = await withTimeout(budgetStub(env).register(rateKey, pow.key, { net: await keyTag(key, 'net', netKey(ip)), asn: await keyTag(key, 'asn', asn), bits: leadingZeroBits(pow.key) }));
+      r = await withTimeout(budgetStub(env).register(await ipTag(key, ip), pow.key, {
+        net: await keyTag(key, 'net', netKey(ip)), asn: await keyTag(key, 'asn', asn), bits: leadingZeroBits(pow.key), ts: (body as { ts: number }).ts,
+      }));
     } catch { return json({ error: 'relay_unavailable' }, 503); }
     if (!r.ok) return json({ error: r.error, ...(r.bits ? { bits: r.bits } : {}) }, r.status);
     return json({ installId: r.installId, token: await installToken(key, r.installId) }, 201);

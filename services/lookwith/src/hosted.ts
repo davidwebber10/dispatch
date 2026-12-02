@@ -25,6 +25,8 @@ export const HOSTED_CAPS = {
   /** The proof of work: leading zero bits of SHA-256 (about a second of one CPU core at 20). */
   powBits: 20,
   powMaxAgeMs: 10 * 60_000,
+  /** A clock ahead of ours by more than this is refused (Fable low: a proof dated 10 minutes ahead lived 20). */
+  powFutureMs: 60_000,
 } as const;
 
 export function isHosted(env: Pick<Env, 'HOSTED'>): boolean {
@@ -176,12 +178,12 @@ export function leadingZeroBits(hex: string): number {
   return bits;
 }
 
-/** A registration's proof of work: fresh (10 minutes), solved to `bits`. `key` lets the Budget refuse a reuse. */
+/** A registration's proof of work: fresh (10 minutes back, 60 s ahead), solved to `bits`. `key` lets the Budget refuse a reuse. */
 export async function checkPow(body: { ts?: unknown; nonce?: unknown } | null, now: number, bits: number): Promise<{ ok: true; key: string } | { ok: false }> {
   const ts = body?.ts;
   const nonce = body?.nonce;
   if (typeof ts !== 'number' || !Number.isFinite(ts) || typeof nonce !== 'string' || nonce.length < 1 || nonce.length > 64) return { ok: false };
-  if (Math.abs(now - ts) > HOSTED_CAPS.powMaxAgeMs) return { ok: false };
+  if (now - ts > HOSTED_CAPS.powMaxAgeMs || ts - now > HOSTED_CAPS.powFutureMs) return { ok: false };
   const h = await powHash(ts, nonce);
   return leadingZeroBits(h) >= bits ? { ok: true, key: h } : { ok: false };
 }

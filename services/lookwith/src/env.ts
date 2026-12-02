@@ -37,6 +37,7 @@ export interface Env {
   REGISTRATIONS_PER_NET_PER_DAY?: string;
   REGISTRATIONS_PER_ASN_PER_DAY?: string;
   REGISTRATIONS_PER_POW_BIT?: string;
+  INSTALL_CREATES_PER_DAY?: string;
   INSTALL_SHARE_OF_DAY?: string;
   INSTALL_SHARE_OF_POOL?: string;
   INSTALL_HOST_BYTES_PER_DAY?: string;
