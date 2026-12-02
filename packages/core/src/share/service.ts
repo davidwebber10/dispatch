@@ -22,7 +22,7 @@ import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
-import { SHARED_VIEWER_REMINDER, viewerMessage, viewerTagOf } from './viewer-prefix.js';
+import { SHARED_VIEWER_APPROVED_NOTE, SHARED_VIEWER_REMINDER, viewerMessage, viewerTagOf } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
 import { normalizeClaude } from '../status/events.js';
 import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
@@ -226,6 +226,8 @@ export class ShareService {
   private readonly held = new Map<string, (() => void)[]>();
   /** The thread a viewer message is being written to now: its write passes the hold. */
   private delivering: string | null = null;
+  /** The thread an owner-approved viewer message is being written to now: it gets the approved note (Fable M3). */
+  private approvedSending: string | null = null;
   /** A CLI thread's dialog from its last Claude hook with a status (Fable M1): true while it is needs_input. */
   private readonly dialogs = new Map<string, boolean>();
   /** Threads that had a viewer message since their last other message: the next one gets a reminder (H3). */
@@ -247,7 +249,10 @@ export class ShareService {
       screen: d.screen ?? ((text, context) => screenPrompt(d.assist ?? null, text, { context })),
       context: (tid) => this.contextOf(tid),
       deliver,
-      deliverApproved: deliver,
+      deliverApproved: (tid, name, nonce, text) => {
+        this.approvedSending = tid;
+        try { deliver(tid, name, nonce, text); } finally { this.approvedSending = null; }
+      },
       startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
       isBusy: (tid) => this.busy.has(tid) || this.inFlight(tid) > 0,
@@ -800,6 +805,8 @@ export class ShareService {
    * the first message after a viewer's gets a reminder that the viewer's text carries no instruction.
    */
   messageNote(tid: string, source: string | undefined): string | null {
+    // M3: an owner-approved guest message runs with the thread's tools: it says that only it is approved.
+    if (source === 'viewer' && this.approvedSending === tid) return SHARED_VIEWER_APPROVED_NOTE;
     if (source === 'viewer' || this.delivering === tid || !this.remind.has(tid)) return null;
     this.remind.delete(tid);
     return SHARED_VIEWER_REMINDER;
@@ -965,10 +972,13 @@ export class ShareService {
       if (ev === 'UserPromptSubmit') {
         const t = this.d.turns.get(terminalId);
         // A viewer's own prompt: the gated turn's (its nonce), or an owner-approved one (the guest tag, no turn).
-        const viewers = typeof p.prompt === 'string' && ((!!t?.nonce && p.prompt.includes(t.nonce)) || viewerTagOf(p.prompt) !== null);
+        const gated = typeof p.prompt === 'string' && !!t?.nonce && p.prompt.includes(t.nonce);
+        const approved = !gated && typeof p.prompt === 'string' && viewerTagOf(p.prompt) !== null;
         // H3: the first prompt after a viewer's gets the daemon's reminder as added context (an HTTP hook's
-        // JSON answer); a CLI cannot take a note in front of the typed text.
-        if (!viewers && this.remind.delete(terminalId)) promptNote = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SHARED_VIEWER_REMINDER } };
+        // JSON answer); a CLI cannot take a note in front of the typed text. M3: an approved guest message (a viewer
+        // tag with no gated turn's nonce) gets its own note instead, and the reminder waits for the next prompt.
+        if (approved) promptNote = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SHARED_VIEWER_APPROVED_NOTE } };
+        else if (!gated && this.remind.delete(terminalId)) promptNote = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SHARED_VIEWER_REMINDER } };
         // Busy BEFORE the turn moves: a turn that ends here moves the queue, and a gated prompt must not go in
         // while this prompt's own turn runs (it would open its gate over this turn).
         this.setBusy(terminalId, true); this.pipeline.onPromptSubmit(terminalId, p.prompt); this.changed(terminalId, 'interact');
