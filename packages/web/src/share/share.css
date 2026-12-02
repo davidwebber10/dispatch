@@ -55,9 +55,6 @@ button { font-family: inherit; }
 .share-item { display: flex; flex-direction: column; gap: 8px; padding: 4px 0; }
 .share-empty { padding: var(--space-8) 0; text-align: center; color: var(--color-text-tertiary); font: 400 var(--fs-13) var(--font-sans); }
 .share-user { align-self: flex-end; max-width: 82%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-.share-bubble { padding: 10px 15px; border-radius: var(--radius-lg); background: var(--color-accent); color: var(--color-on-accent); font: 500 var(--fs-14-5)/1.55 var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; }
-.share-bubble--viewer { background: var(--color-elevated); border: 1px solid var(--color-border); color: var(--color-text-primary); font-weight: 400; }
-.share-from { display: inline-flex; align-items: center; gap: 5px; font: 500 var(--fs-9-5) var(--font-mono); letter-spacing: 1.3px; color: var(--color-accent); }
 .share-assistant { max-width: 100%; color: var(--color-text-primary); }
 .share-md { font-size: var(--fs-14-5); line-height: 1.65; overflow-wrap: anywhere; }
 .share-md > :first-child { margin-top: 0; }

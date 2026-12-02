@@ -3,7 +3,8 @@ import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { Gate, pinInput, pinDisplay, pinHint, validName } from './Gate';
 import { truncateBytes } from './ShareApp';
 import { cleanAnchor, cleanWho } from './state';
-import { safeMarkdownHtml } from './PrettyView';
+import { safeMarkdownHtml, PrettyView } from './PrettyView';
+import { PersonBubble } from './PersonBubble';
 import { ShareBar } from './ShareBar';
 import { useDraftSender } from './drafts';
 import { shareIdFrom } from './Splash';
@@ -368,5 +369,41 @@ describe('ShareApp', () => {
     act(() => { ws.frame({ t: 'ended', reason: 'expired' }); });
     expect(screen.getByText('This share has ended or does not exist')).toBeInTheDocument();
     expect(ws.sent.map((s) => JSON.parse(s).t)).not.toContain('draft');
+  });
+});
+
+describe('human messages (PersonBubble)', () => {
+  const u = (seq: number, text: string, viewerName?: string) => ({
+    id: String(seq), seq, kind: 'event', at: 0,
+    payload: { type: 'user', ...(viewerName ? { meta: { source: 'viewer', viewerName } } : {}), message: { content: viewerName ? `[Shared viewer ${viewerName}] ${text}` : text } },
+  });
+
+  it('my own message is the plain user bubble with no name; another person gets a tinted bubble under their name in their colour', () => {
+    const { container } = render(<>
+      <PersonBubble text="mine" own />
+      <PersonBubble text="theirs" from={{ name: 'Mia Ross', color: '#ff8800' }} />
+    </>);
+    const [own, other] = Array.from(container.querySelectorAll('.person-msg'));
+    expect(own.querySelector('.person-bubble--own')).not.toBeNull();
+    expect(own.querySelector('.person-msg__from')).toBeNull();
+    expect(other.querySelector('.person-bubble--own')).toBeNull();
+    const from = other.querySelector<HTMLElement>('.person-msg__from')!;
+    expect(from.textContent).toBe('MRMia Ross');
+    expect(from.style.color).toBe('rgb(255, 136, 0)');
+  });
+
+  it('PrettyView asks senderOf: the owner (null) and other viewers are other people, my own echo is mine', () => {
+    const senderOf = (n: string | null) => (n === 'Ana' ? null : { name: n ?? 'David', color: '#0090ff' });
+    const { container } = render(<PrettyView items={[u(1, 'from the owner'), u(2, 'from me', 'Ana'), u(3, 'from Bo', 'Bo')]} busy={false} senderOf={senderOf} />);
+    const msgs = Array.from(container.querySelectorAll('.person-msg'));
+    expect(msgs.map((m) => m.classList.contains('person-msg--own'))).toEqual([false, true, false]);
+    expect(msgs[0].querySelector('.person-msg__from')!.textContent).toContain('David');
+    expect(msgs[2].querySelector('.person-msg__from')!.textContent).toContain('Bo');
+    expect(msgs[2].querySelector('.person-bubble')!.textContent).toBe('from Bo'); // the prefix is gone
+  });
+
+  it('a name is plain text, never markup', () => {
+    const { container } = render(<PersonBubble text="<b>x</b>" from={{ name: '<img src=x>', color: '#123456' }} />);
+    expect(container.querySelector('img, b')).toBeNull();
   });
 });

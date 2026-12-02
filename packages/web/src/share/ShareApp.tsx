@@ -4,7 +4,7 @@ import { Browsers, Clock, Eye, ChatCircleDots, LinkBreak, WifiSlash } from '@pho
 import { LIMITS, OWNER_COLOR, colorFor, type Who } from './protocol';
 import { getInfo, getMe } from './api';
 import { Gate } from './Gate';
-import { PrettyView } from './PrettyView';
+import { PrettyView, type SenderOf } from './PrettyView';
 import { Composer, PromptTray } from './Composer';
 import { ShareBar } from './ShareBar';
 import { CliFeed } from './cliFeed';
@@ -113,6 +113,13 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const peers: PresencePeer[] = Object.values(s.peers).map((p) => ({ who: p.who, cursor: p.cursor, sel: p.sel, at: p.at }));
   const owner: Who = s.peers.owner?.who ?? s.drafts.owner?.who ?? { id: 'owner', name: s.ownerName ?? 'Owner', color: OWNER_COLOR };
   const people: Who[] = [owner, ...s.viewers.map((v) => (s.me && v.vid === s.me.id ? s.me : { id: v.vid, name: v.name, color: colorFor(v.vid) }))];
+  // The owner's messages and other viewers' messages are other people's; my own echo is mine.
+  const senderOf: SenderOf = (viewerName) => {
+    if (viewerName === null) return { name: owner.name, color: owner.color };
+    if (s.me && viewerName === s.me.name) return null;
+    const p = people.find((x) => x.id !== 'owner' && x.name === viewerName);
+    return { name: viewerName, color: p?.color ?? colorFor(viewerName) };
+  };
   if (s.me && !people.some((p) => p.id === s.me!.id)) people.push(s.me);
   const drafts = Object.values(s.drafts);
   const prompts = visiblePrompts(s.prompts, s.items, s.me);
@@ -134,7 +141,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
             <CliView feed={feed} size={s.cliSize} theme={theme} onReady={(c, t) => { setContainer(c); setTerm(t); }} overlay={overlay} />
           </Suspense>
         ) : (
-          <PrettyView items={s.items} busy={s.busy} onContainer={setContainer} overlay={overlay} />
+          <PrettyView items={s.items} busy={s.busy} onContainer={setContainer} overlay={overlay} senderOf={senderOf} />
         )}
       </div>
       <div className="share-bottom">

@@ -1,10 +1,18 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowBendDownRight, CaretRight, CheckCircle, CircleNotch, Wrench, XCircle } from '@phosphor-icons/react';
+import { CaretRight, CheckCircle, CircleNotch, Wrench, XCircle } from '@phosphor-icons/react';
 import type { ConvItem } from '../api/types';
 import { renderMarkdown } from '../lib/markdown';
 import { sanitize } from '../lib/sanitizeMarkdown';
 import { loadLanguage } from '../lib/highlight';
 import { foldItems, type ViewItem } from './items';
+import { PersonBubble } from './PersonBubble';
+
+/**
+ * Who wrote a human message: `viewerName` is set for a viewer's message, null for the owner's own.
+ * Return null when the reader wrote it (the normal user bubble), else the sender's name and colour.
+ */
+export type SenderOf = (viewerName: string | null) => { name: string; color: string } | null;
+const READER_WROTE_ALL: SenderOf = () => null;
 
 /** One line that says what a tool call does ("npm test", "src/app.ts", "fix the build"). */
 export function toolSummary(name: string | undefined, input: string | undefined): string {
@@ -84,18 +92,12 @@ function ToolRow({ item, result }: { item: ConvItem; result?: ConvItem }) {
   );
 }
 
-function Row({ it, results }: { it: ViewItem; results: Map<string, ConvItem> }): ReactNode {
+function Row({ it, results, senderOf }: { it: ViewItem; results: Map<string, ConvItem>; senderOf: SenderOf }): ReactNode {
   switch (it.kind) {
-    case 'user':
-      if (it.viewerName) {
-        return (
-          <div className="share-user share-user--viewer">
-            <div className="share-from"><ArrowBendDownRight size={11} weight="bold" />FROM {it.viewerName.toUpperCase()}</div>
-            <div className="share-bubble share-bubble--viewer">{it.text}</div>
-          </div>
-        );
-      }
-      return <div className="share-user"><div className="share-bubble">{it.text}</div></div>;
+    case 'user': {
+      const from = senderOf(it.viewerName ?? null);
+      return <PersonBubble text={it.text ?? ''} from={from} own={!from} />;
+    }
     case 'assistant':
       return <div className="share-assistant"><Markdown text={it.text ?? ''} /></div>;
     case 'tool':
@@ -123,10 +125,12 @@ export interface PrettyViewProps {
   /** Drawn inside the scrolling element, after the items (the presence layer). */
   overlay?: ReactNode;
   footer?: ReactNode;
+  /** Who wrote each human message (default: the reader wrote them all). */
+  senderOf?: SenderOf;
 }
 
 /** The read-only conversation. Each journal item is one `data-share-item` block (the presence anchor). */
-export function PrettyView({ items, busy, onContainer, overlay, footer }: PrettyViewProps) {
+export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf = READER_WROTE_ALL }: PrettyViewProps) {
   const { groups, results } = useMemo(() => foldItems(items), [items]);
   const scroller = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
@@ -148,7 +152,7 @@ export function PrettyView({ items, busy, onContainer, overlay, footer }: Pretty
         {groups.length === 0 && !busy && <div className="share-empty">No messages yet.</div>}
         {groups.map((g) => (
           <div key={g.id} className="share-item" data-share-item={g.id}>
-            {g.rows.map((r, i) => <Row key={i} it={r} results={results} />)}
+            {g.rows.map((r, i) => <Row key={i} it={r} results={results} senderOf={senderOf} />)}
           </div>
         ))}
         {busy && <div className="share-working"><span className="share-shimmer">Working…</span></div>}

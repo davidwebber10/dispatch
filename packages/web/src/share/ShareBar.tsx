@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import type { ShareMode, Who } from './protocol';
+import { initials } from './PersonBubble';
 import './shareBar.css';
+
+export { initials };
 
 /** One person's live draft. `at`: when it last changed (ms). */
 export interface ShareBarDraft { who: Who; text: string; at: number }
@@ -21,14 +24,6 @@ export interface ShareBarProps {
 }
 
 export const DRAFT_TTL_MS = 5000;
-
-/** "Ana Lima" → "AL", "ana" → "AN", "" → "?". */
-export function initials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return '?';
-  if (words.length === 1) return Array.from(words[0]).slice(0, 2).join('').toUpperCase();
-  return (Array.from(words[0])[0] + Array.from(words[words.length - 1])[0]).toUpperCase();
-}
 
 /** One line of a draft: the newest words stay visible; the start fades only when the line is cut. */
 function DraftLine({ text }: { text: string }) {
