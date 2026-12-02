@@ -104,7 +104,7 @@ export const DEFAULT_SHARE_MINUTES = 120;
 export const durationValue = (minutes: number | null): string => (minutes === null ? 'forever' : String(minutes));
 export const durationFromValue = (v: string): number | null => (v === 'forever' ? null : Number(v));
 
-export const FOREVER_WARNING = 'Anyone with the link and PIN can join until you stop sharing.';
+export const FOREVER_WARNING = 'Anyone with the link can watch until you end the link.';
 export const INTERACT_NEEDS_END = 'Interact shares need an end time';
 export const HISTORY_HINT = 'Earlier messages can hold secrets or file contents.';
 /** The off state of "Include earlier messages" (second review, M9): a CLI thread can redraw old screen text. */
@@ -126,19 +126,23 @@ export function formatSharePin(pin: string): string {
   return raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : pin;
 }
 /**
- * "Copy link" (owner request 2026-12-02): one URL that opens the thread with no PIN step. The PIN goes
+ * "Copy link with PIN" (owner request 2026-12-02): one URL that opens the thread with no PIN step. The PIN goes
  * only in the fragment (`#pin=`), which a browser never sends to a server, so the relay, its logs and a
  * Referer never see it. Other fragment parts (the hosted relay key `k=`) stay; an old `pin=` is replaced.
  */
 export function shareLinkWithPin(url: string, pin: string): string {
+  if (!url) return '';
   const at = url.indexOf('#');
   const base = at < 0 ? url : url.slice(0, at);
   const parts = at < 0 ? [] : url.slice(at + 1).split('&').filter((p) => p && !p.startsWith('pin='));
   const raw = pin.replace(/[^0-9a-z]/gi, '').toUpperCase();
   return `${base}#${[...parts, `pin=${raw}`].join('&')}`;
 }
-/** The line under "Copy link": the copied URL opens the thread by itself. */
-export const PIN_HINT = 'Anyone with this link can open the thread.';
+/** The line under "Copy link with PIN" (Fable review M2): what a person with the copied URL can do. */
+export const PIN_HINT: Record<'view' | 'interact', string> = {
+  view: 'Anyone with this link can watch the thread.',
+  interact: 'Anyone with this link can join and send messages to the thread.',
+};
 
 /** Time left until `expiresAt`, in words: "1 h 05 min left", "4 min left", "Less than a minute left". */
 export function timeLeft(expiresAt: number | null, now: number): string {

@@ -344,9 +344,9 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
           <span style={{ ...label, width: 30, flexShrink: 0 }}>Link</span>
           <span data-testid="share-link" style={mono} title={share.url}>{share.url}</span>
-          <Button variant="secondary" size="sm" icon={copyIcon(linkDone)} onClick={() => void doCopyLink(shareLinkWithPin(share.url, share.pin), 'Link copied')}>Copy link</Button>
+          <Button variant="secondary" size="sm" icon={copyIcon(linkDone)} onClick={() => void doCopyLink(shareLinkWithPin(share.url, share.pin), 'Link with PIN copied')}>Copy link with PIN</Button>
         </div>
-        <span data-testid="share-pin-hint" style={{ ...hintLine, fontSize: fontVar(11.5) }}>{PIN_HINT}</span>
+        <span data-testid="share-pin-hint" style={{ ...hintLine, fontSize: fontVar(11.5) }}>{PIN_HINT[mode]}</span>
         {/* The quiet way, for owners who send the link and the PIN on two channels. */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, borderTop: '1px solid var(--color-border)', paddingTop: 6 }}>
           <div style={{ flex: 1, minWidth: 0 }}>

@@ -31,12 +31,14 @@ export interface GateProps {
   locked?: boolean;
   /** The PIN from the link's `#pin=` (already gone from the address bar): the PIN step is skipped. */
   linkPin?: string | null;
+  /** Called when the link PIN goes out in a join: it is used once, never again. */
+  onLinkPinUsed?: () => void;
   onJoined: (name: string) => void;
   onEnded: () => void;
 }
 
 /** The PIN gate: the viewer's name (required, remembered) and the 6-digit PIN the owner gave them. */
-export function Gate({ id, locked = false, linkPin = null, onJoined, onEnded }: GateProps) {
+export function Gate({ id, locked = false, linkPin = null, onLinkPinUsed, onJoined, onEnded }: GateProps) {
   // A link PIN in the right shape skips the PIN step (not on a locked share: that gets the normal prompt).
   const linkOk = !!linkPin && isValidPin(linkPin) && !locked;
   const [fromLink, setFromLink] = useState(linkOk);
@@ -50,9 +52,13 @@ export function Gate({ id, locked = false, linkPin = null, onJoined, onEnded }: 
   const pinRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const cleaned = validName(name);
+  // With a link PIN and a remembered name: one button, "Join as <name>" (Fable review M1: never a join with no click).
+  const [nameShown, setNameShown] = useState(() => !validName(loadName()));
+  const joinAs = fromLink && !nameShown && cleaned ? cleaned : null;
+  const joinAsRef = useRef<HTMLButtonElement>(null);
 
-  // The first field to fill: the name with a link PIN, else the PIN (also when a link PIN did not work).
-  useEffect(() => { (fromLink ? nameRef : pinRef).current?.focus(); }, [fromLink]);
+  // The first thing to use: the Join button or the name with a link PIN, else the PIN (also when a link PIN did not work).
+  useEffect(() => { (fromLink ? (nameShown ? nameRef : joinAsRef) : pinRef).current?.focus(); }, [fromLink, nameShown]);
 
   const submit = async (p = pin) => {
     if (busy) return;
@@ -61,11 +67,12 @@ export function Gate({ id, locked = false, linkPin = null, onJoined, onEnded }: 
     if (!isValidPin(p)) { setError(PIN_RULE); pinRef.current?.focus(); return; }
     setBusy(true);
     setError(null);
+    if (fromLink) onLinkPinUsed?.();
     const r = await join(id, p, cleaned);
     setBusy(false);
     if (r.ok) { saveName(cleaned); onJoined(r.name); return; }
-    // The link's PIN did not work: from here on it is the normal PIN prompt.
-    if (r.error === 'wrong-pin' || r.error === 'locked' || r.error === 'bad-pin-format') { setFromLink(false); setPin(''); }
+    // The link PIN is used once: after any failed try it is the normal PIN prompt.
+    if (fromLink) { setFromLink(false); setPin(''); }
     switch (r.error) {
       case 'wrong-pin': setError('Wrong PIN. Check it with the owner and try again.'); setPin(''); pinRef.current?.focus(); break;
       case 'locked': setLockedFor(r.minutes); setError(`Too many wrong PINs. Try again in ${r.minutes} ${r.minutes === 1 ? 'minute' : 'minutes'}.`); setPin(''); break;
@@ -80,15 +87,6 @@ export function Gate({ id, locked = false, linkPin = null, onJoined, onEnded }: 
     }
   };
 
-  // A remembered name and a link PIN: join at once, exactly as if the PIN were typed (once, also in StrictMode).
-  const autoTried = useRef(false);
-  useEffect(() => {
-    if (autoTried.current || !fromLink || !cleaned) return;
-    autoTried.current = true;
-    void submit(pin);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on the first render only
-  }, []);
-
   const onPin = (v: string) => {
     const d = pinInput(v);
     setPin(d);
@@ -102,10 +100,12 @@ export function Gate({ id, locked = false, linkPin = null, onJoined, onEnded }: 
       <form className="share-card share-gate" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }} aria-describedby={error ? 'gate-error' : undefined}>
         <div className="share-gate__icon"><LockKey size={22} /></div>
         <h1 className="share-gate__title">A shared thread</h1>
-        <p className="share-gate__lead">{fromLink
+        <p className="share-gate__lead">{joinAs
+          ? 'Someone shared a live thread with you.'
+          : fromLink
           ? 'Someone shared a live thread with you. Type your name to join.'
           : 'Someone shared a live thread with you. Type your name and the PIN they gave you.'}</p>
-        <label className="share-field">
+        {!joinAs && <label className="share-field">
           <span className="share-field__label">Your name</span>
           <input
             ref={nameRef}
@@ -116,7 +116,7 @@ export function Gate({ id, locked = false, linkPin = null, onJoined, onEnded }: 
             required
             onChange={(e) => { setName(e.target.value); setError(null); }}
           />
-        </label>
+        </label>}
         {!fromLink && <label className="share-field">
           <span className="share-field__label">PIN</span>
           <input
@@ -139,9 +139,12 @@ export function Gate({ id, locked = false, linkPin = null, onJoined, onEnded }: 
         </label>}
         {hint && !error && <div id="gate-pin-hint" className="share-gate__hint">{hint}</div>}
         {error && <div id="gate-error" className="share-gate__error" role="alert">{error}</div>}
-        <button type="submit" className="share-btn share-btn--primary" disabled={busy || lockedFor !== null}>
-          {busy ? <CircleNotch size={16} className="share-spin" /> : 'Join'}
+        <button ref={joinAsRef} type="submit" className="share-btn share-btn--primary" disabled={busy || lockedFor !== null}>
+          {busy ? <CircleNotch size={16} className="share-spin" /> : joinAs ? `Join as ${joinAs}` : 'Join'}
         </button>
+        {joinAs && !busy && (
+          <button type="button" className="share-gate__other" onClick={() => setNameShown(true)}>Use another name</button>
+        )}
       </form>
     </main>
   );

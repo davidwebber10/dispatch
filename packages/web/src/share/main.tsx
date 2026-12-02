@@ -10,8 +10,8 @@ import { Splash } from './Splash';
 // The relay serves this page for every path that is not /api (single-page fallback): `/<share id>`
 // is a share, everything else is the home page.
 const id = shareIdFromPath(location.pathname);
-// A link with `#pin=` skips the PIN step. Read and clear it first, before any request.
-const linkPin = id ? takeLinkPin() : null;
+// A link with `#pin=` skips the PIN step. pin-boot.js already cleared it; take it once, before any request.
+const linkPin = takeLinkPin();
 createRoot(document.getElementById('root')!).render(
-  <StrictMode>{id ? <ShareApp id={id} linkPin={linkPin} /> : <Splash />}</StrictMode>,
+  <StrictMode>{id ? <ShareApp id={id} linkPin={id ? linkPin : null} /> : <Splash />}</StrictMode>,
 );

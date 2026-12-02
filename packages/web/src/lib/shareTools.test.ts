@@ -96,6 +96,7 @@ describe('share PIN', () => {
     // A link that already has a fragment (the hosted relay key) keeps it; an old pin= is replaced.
     expect(shareLinkWithPin('https://x.me/a#k=abc_DEF', 'K7PM3QX9')).toBe('https://x.me/a#k=abc_DEF&pin=K7PM3QX9');
     expect(shareLinkWithPin('https://x.me/a#pin=AAAAAAAA', 'K7PM3QX9')).toBe('https://x.me/a#pin=K7PM3QX9');
+    expect(shareLinkWithPin('', 'K7PM3QX9')).toBe('');
     const u = new URL(shareLinkWithPin('https://x.me/a?q=1', 'K7PM3QX9'));
     expect(u.pathname + u.search).toBe('/a?q=1');
   });
