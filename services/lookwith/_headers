@@ -1,4 +1,5 @@
-# The viewer page's headers when static files do not run the Worker (hosted relay, run_worker_first: ["/api/*"]).
+# The viewer page's headers when static files do not run the Worker (hosted relay, run_worker_first:
+# ["/api/*", "/assets/*"]). /assets/* runs the Worker (src/index.ts sets its cache: a year, or 404 no-store).
 # The same values as SECURITY_HEADERS in src/index.ts. The share build copies this file into dist-share.
 /*
   X-Robots-Tag: noindex, nofollow
@@ -9,7 +10,3 @@
   Strict-Transport-Security: max-age=63072000; includeSubDomains
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'
   Cache-Control: no-cache
-
-/assets/*
-  ! Cache-Control
-  Cache-Control: public, max-age=31536000, immutable

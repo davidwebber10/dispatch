@@ -19,7 +19,7 @@ function entryAsIndex(): Plugin {
     writeBundle() {
       const from = path.resolve(import.meta.dirname, outDir, 'share.html');
       if (fs.existsSync(from)) fs.renameSync(from, path.resolve(import.meta.dirname, outDir, 'index.html'));
-      // The hosted relay serves static files without the Worker: their headers come from _headers.
+      // The hosted relay serves the viewer page without the Worker: its headers come from _headers (/assets/* runs the Worker).
       const headers = path.resolve(import.meta.dirname, '../../services/lookwith/_headers');
       if (fs.existsSync(headers)) fs.copyFileSync(headers, path.resolve(import.meta.dirname, outDir, '_headers'));
     },

@@ -63,6 +63,17 @@ describe('hosted config', () => {
   });
 });
 
+describe('Fable M1: static files', () => {
+  it('the staging config runs the Worker first for /assets/*; _headers has no /assets rule', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const root = resolve(__dirname, '..');
+    const cfg = JSON.parse(readFileSync(resolve(root, 'wrangler.hosted.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
+    expect(cfg.assets.run_worker_first).toEqual(['/api/*', '/assets/*']);
+    expect(readFileSync(resolve(root, '_headers'), 'utf8')).not.toMatch(/^\/assets/m);
+  });
+});
+
 describe('rate keys', () => {
   it('an IPv6 address keys on its /64; IPv4 on the address', () => {
     expect(H.ipKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe('2001:db8:1:2::/64');

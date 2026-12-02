@@ -38,12 +38,13 @@
     "METER_PERSIST_EVERY": "50",
     "METER_FLUSH_EVERY": "1000"
   },
-  // Static files never run the Worker (Fable 2): only /api/* does. Headers for the page come from _headers.
+  // The viewer page never runs the Worker (Fable 2); /api/* and /assets/* do (Fable M1): a missing build file
+  // must be a 404, not the SPA page with the year-long cache of a build file. The page's headers come from _headers.
   "assets": {
     "directory": "../../packages/web/dist-share",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/assets/*"]
   },
   // Burst limits before any Durable Object work, keyed on the IPv6 /64 or the IPv4 address.
   "ratelimits": [

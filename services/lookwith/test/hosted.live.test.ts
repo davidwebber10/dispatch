@@ -3,12 +3,17 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as pathJoin, resolve } from 'node:path';
 import WebSocket from 'ws';
 
 const ROOT = resolve(__dirname, '..');
+/** The staging config's run_worker_first: the live relay runs the same routes through the Worker. */
+function hostedRunWorkerFirst(): string[] {
+  const text = readFileSync(pathJoin(ROOT, 'wrangler.hosted.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  return (JSON.parse(text) as { assets: { run_worker_first: string[] } }).assets.run_worker_first;
+}
 const PORT = 8800 + Math.floor(Math.random() * 90);
 const BASE = `http://127.0.0.1:${PORT}`;
 const RELAY_KEY = randomBytes(32).toString('hex');
@@ -77,11 +82,14 @@ const host = (id: string, token: string) => new Sock(`ws://127.0.0.1:${PORT}/api
 beforeAll(async () => {
   const dir = mkdtempSync(pathJoin(tmpdir(), 'lw-hosted-'));
   writeFileSync(pathJoin(dir, 'index.html'), '<!doctype html><title>viewer</title>');
+  mkdirSync(pathJoin(dir, 'assets'));
+  writeFileSync(pathJoin(dir, 'assets', 'real-abc123.js'), 'console.log(1)');
+  copyFileSync(pathJoin(ROOT, '_headers'), pathJoin(dir, '_headers')); // as the share build does
   mkdirSync(pathJoin(ROOT, '.wrangler'), { recursive: true });
   const cfg = pathJoin(ROOT, '.wrangler', `test-hosted-${PORT}.jsonc`);
   writeFileSync(cfg, JSON.stringify({
     name: 'lookwith-hosted-test', main: '../src/index.ts', compatibility_date: '2026-10-01',
-    assets: { directory: dir, binding: 'ASSETS', not_found_handling: 'single-page-application', run_worker_first: ['/api/*'] },
+    assets: { directory: dir, binding: 'ASSETS', not_found_handling: 'single-page-application', run_worker_first: hostedRunWorkerFirst() },
     durable_objects: { bindings: [{ name: 'ROOM', class_name: 'ShareRoom' }, { name: 'BUDGET', class_name: 'Budget' }] },
     migrations: [{ tag: 'v1', new_sqlite_classes: ['ShareRoom'] }, { tag: 'v2', new_sqlite_classes: ['Budget'] }],
     vars: {
@@ -110,6 +118,22 @@ describe('lookwith hosted relay (live)', () => {
     const bad = await fetch(`${BASE}/api/installs`, { method: 'POST', headers: { 'cf-connecting-ip': freshIp() }, body: JSON.stringify({ ts: Date.now(), nonce: 'x' }) });
     expect([400, 201]).toContain(bad.status); // a random nonce passes 4 bits 1 time in 16
     expect(typeof (await register())).toBe('string');
+  });
+
+  it('Fable M1: a build file is cached for good; a missing one is 404, never the page with a year of cache', async () => {
+    const real = await fetch(`${BASE}/assets/real-abc123.js`);
+    expect(real.status).toBe(200);
+    expect(real.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(real.headers.get('content-security-policy')).toBeTruthy();
+    for (const mode of ['no-cors', 'navigate']) {
+      const miss = await fetch(`${BASE}/assets/nope-zzz.js`, { headers: { 'sec-fetch-mode': mode } });
+      expect(miss.status).toBe(404);
+      expect(miss.headers.get('cache-control')).toBe('no-store');
+      expect(miss.headers.get('content-type') ?? '').not.toMatch(/html/);
+    }
+    const page = await fetch(`${BASE}/abcdefghijkl`, { headers: { 'sec-fetch-mode': 'navigate' } });
+    expect(page.status).toBe(200);
+    expect(page.headers.get('cache-control')).toBe('no-cache');
   });
 
   it('a room belongs to the install that made it; an unknown id is 404', async () => {
