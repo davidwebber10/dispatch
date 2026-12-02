@@ -665,6 +665,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const sharedIntegrations = sharedBridge ? new SharedIntegrations({
     list: () => integrationsService.list(),
     signInOf: (i) => integrationsService.signInOf(i),
+    signInDirOf: (i) => integrationsService.signInDirOf(i),
     resolve: async (names) => {
       const st = secretsService.status();
       const out: Record<string, string> = {};

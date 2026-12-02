@@ -297,8 +297,117 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     proxy.signIn(row);
     await until(() => proxy.status(svc.list()[0])?.state === 'error');
     expect(proxy.status(svc.list()[0])?.message).toMatch(/not complete/);
+    // No client id: turning OAuth off, or adding a client id, are both ways on.
+    expect(proxy.status(svc.list()[0])?.message).toMatch(/turn off "Signs in with OAuth".*client ID/);
     await new Promise((r) => setTimeout(r, 200));
     expect(spawnSpy).toHaveBeenCalledTimes(1); // no normal copy after it
+  });
+
+  describe('Sign in on a row with a client id: the daemon signs in itself', () => {
+    const SCOPES = 'scope.read scope.file';
+    let port: number;
+    let opened: string[];
+    let tokenPosts: URLSearchParams[];
+    let metadata: boolean;
+    let browserAnswers: boolean;
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const fakeFetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (!metadata) return json({}, 404);
+      if (u === 'https://mcp.example.com/.well-known/oauth-protected-resource/mcp') return json({ resource: URL1, authorization_servers: ['https://auth.example.com/'] });
+      if (u === 'https://auth.example.com/.well-known/oauth-authorization-server') {
+        return json({ issuer: 'https://auth.example.com', authorization_endpoint: 'https://auth.example.com/authorize', token_endpoint: 'https://auth.example.com/token', token_endpoint_auth_methods_supported: ['client_secret_post'], code_challenge_methods_supported: ['S256'] });
+      }
+      if (u === 'https://auth.example.com/token' && init?.method === 'POST') {
+        tokenPosts.push(new URLSearchParams(String(init.body)));
+        return json({ access_token: 'access-tok-xyz', token_type: 'Bearer', expires_in: 3600, refresh_token: 'refresh-tok-xyz' });
+      }
+      return json({}, 404);
+    }) as typeof fetch;
+    const openBrowser = async (url: string) => {
+      opened.push(url);
+      if (!browserAnswers) return true;
+      const a = new URL(url);
+      const cb = a.searchParams.get('redirect_uri')!.replace('//localhost:', '//127.0.0.1:');
+      await fetch(`${cb}?code=code-xyz&state=${a.searchParams.get('state')}`).then((r) => r.text());
+      return true;
+    };
+    const makeDirect = () => {
+      proxy.stopAll();
+      spawnSpy = vi.fn((cmd: string, args: string[], o: any) => spawn(cmd, args, { ...o, env: { ...o.env, FAKE_MODE: mode, FAKE_RECORD: record, FAKE_SECRET_NAME: 'CLIENT_SECRET' } }));
+      proxy = new SharedIntegrations({
+        list: () => svc.list(), signInOf: (i) => svc.signInOf(i), signInDirOf: (i) => svc.signInDirOf(i),
+        resolve: async (names) => Object.fromEntries(names.filter((n) => n in values).map((n) => [n, values[n]])),
+        dataDir: root, env: { PATH: process.env.PATH }, spawn: spawnSpy as never, command: { command: process.execPath, args: [FAKE] },
+        startTimeoutMs: 5_000, signInTimeoutMs: 5_000, callTimeoutMs: 5_000, retryAfterMs: 0, fetch: fakeFetch, openBrowser,
+      });
+    };
+    beforeEach(async () => {
+      const s = (await import('node:net')).createServer();
+      await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()));
+      port = (s.address() as any).port;
+      await new Promise<void>((r) => s.close(() => r()));
+      opened = []; tokenPosts = []; metadata = true; browserAnswers = true;
+      values = { CLIENT_SECRET: 'the-client-secret' };
+      makeDirect();
+    });
+
+    it('a server that asks for no sign-in on connect still gets one: token saved, then only the normal copy starts', async () => {
+      const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', scopes: SCOPES, callbackPort: port });
+      expect(proxy.signIn(row)).toMatchObject({ state: 'signing_in' });
+      await until(() => proxy.status(svc.list()[0])?.state === 'connected');
+      expect(proxy.status(svc.list()[0])).toMatchObject({ state: 'connected', signedInAt: expect.any(String), tools: 2 });
+      expect(new URL(opened[0]).searchParams.get('client_id')).toBe('cid-1');
+      expect(tokenPosts[0].get('client_secret')).toBe('the-client-secret');
+      expect(svc.signInOf(svc.list()[0])).toMatchObject({ state: 'signed_in' });
+      const saved = JSON.parse(fs.readFileSync(path.join(configDir, `${serverUrlHash(URL1, {})}_tokens.json`), 'utf8'));
+      expect(saved).toMatchObject({ requested_scope: SCOPES, issuer: 'https://auth.example.com' });
+      // No mcp-remote sign-in run: one spawn, the normal copy behind the no-browser folder.
+      expect(spawnSpy).toHaveBeenCalledTimes(1);
+      const [normal] = starts();
+      expect(normal.argv).not.toContain('--auth-timeout');
+      expect(normal.path.split(path.delimiter)[0]).toBe(noBrowserDir(root));
+      // The row's log has the run and no secret, code or token.
+      const logs = fs.readdirSync(path.join(root, 'logs', 'integrations')).map((f) => fs.readFileSync(path.join(root, 'logs', 'integrations', f), 'utf8')).join('\n');
+      expect(logs).toMatch(/sign-in in the daemon started/);
+      expect(logs).not.toMatch(/the-client-secret|access-tok-xyz|refresh-tok-xyz|code-xyz/);
+    });
+
+    it('a server with no protected-resource metadata falls back to the mcp-remote run, and the card does not say to turn OAuth off', async () => {
+      metadata = false;
+      const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', scopes: SCOPES, callbackPort: port });
+      proxy.signIn(row);
+      await until(() => proxy.status(svc.list()[0])?.state === 'error');
+      const msg = proxy.status(svc.list()[0])?.message ?? '';
+      expect(msg).toMatch(/not complete.*publishes no OAuth sign-in details/);
+      expect(msg).not.toMatch(/turn off/i);
+      expect(opened).toEqual([]);
+      expect(starts()[0].argv).toContain('--auth-timeout'); // the mcp-remote sign-in run
+    });
+
+    it('a row turned off during the browser wait ends the sign-in: no copy starts and the port is free', async () => {
+      browserAnswers = false;
+      const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', scopes: SCOPES, callbackPort: port });
+      proxy.signIn(row);
+      await until(() => opened.length === 1);
+      expect(proxy.status(svc.list()[0])?.message).toMatch(/browser window/);
+      svc.setEnabled(row.id, false);
+      proxy.sync();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(spawnSpy).not.toHaveBeenCalled();
+      const s = (await import('node:net')).createServer();
+      await new Promise<void>((res, rej) => { s.once('error', rej); s.listen(port, '127.0.0.1', () => res()); });
+      await new Promise<void>((r) => s.close(() => r()));
+    });
+
+    it('a client secret Doppler does not have: the card says so and no browser opens', async () => {
+      values = {};
+      const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', callbackPort: port });
+      proxy.signIn(row);
+      await until(() => proxy.status(svc.list()[0])?.state === 'error');
+      expect(proxy.status(svc.list()[0])?.message).toMatch(/Cannot resolve \$\{CLIENT_SECRET\}/);
+      expect(opened).toEqual([]);
+    });
   });
 
   it('when the wrapper exits by itself, its process group is ended too', async () => {

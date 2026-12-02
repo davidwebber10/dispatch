@@ -147,7 +147,18 @@ later on its page:
   backslash or a control character is refused, because `mcp-remote` puts it into JSON text.
 - **Sign in.** The button on an OAuth row's page runs `mcp-remote` once, with a browser on the
   computer that runs Dispatch and a 5-minute wait. When it connects, the normal shared copy starts
-  with the new sign-in. The sign-in lands in `mcp-remote`'s own folder (`~/.mcp-auth/mcp-remote-v1/`,
+  with the new sign-in.
+- **Sign in with your own client ID.** `mcp-remote` starts a sign-in only when the server answers
+  401. Some servers (Google's Workspace servers, for one) answer `initialize` and `tools/list`
+  without a sign-in and ask for one only at a tool call, so that run would save nothing. On a row
+  with OAuth on and a client ID, Sign in therefore runs the sign-in in the daemon: it reads the
+  server's OAuth protected-resource metadata (`/.well-known/oauth-protected-resource` plus the URL
+  path first, then the root), then the authorization server's metadata (RFC 8414, then OpenID
+  Connect discovery), opens the browser with PKCE (S256) on `mcp-remote`'s own callback address
+  (`http://localhost:PORT/oauth/callback`, PORT the callback port or `mcp-remote`'s default for the
+  URL), trades the code for a token with the client secret, and writes the token to `mcp-remote`'s
+  token file in `mcp-remote`'s format. The normal copy then starts signed in and refreshes the token
+  itself. A server with no protected-resource metadata gets the `mcp-remote` run instead. The sign-in lands in `mcp-remote`'s own folder (`~/.mcp-auth/mcp-remote-v1/`,
   or `MCP_REMOTE_CONFIG_DIR`), named by the MD5 of the URL and the header templates, so an earlier
   sign-in for the same URL is reused.
 - **The shared copy never opens a browser.** Its `PATH` starts with a folder whose `open` does

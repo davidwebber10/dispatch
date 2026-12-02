@@ -143,11 +143,11 @@ export class IntegrationsService {
 
   /** Whether mcp-remote has a usable sign-in for this remote row (remote-auth.ts readSignIn). */
   signInOf(i: Integration) {
-    return readSignIn(i.url ?? '', i.headers, i.auth, this.configDirOf(i));
+    return readSignIn(i.url ?? '', i.headers, i.auth, this.signInDirOf(i));
   }
 
   /** Where mcp-remote keeps this row's sign-in: the row's own literal MCP_REMOTE_CONFIG_DIR or HOME wins, as in its process. */
-  private configDirOf(i: Integration): string {
+  signInDirOf(i: Integration): string {
     const literal = (v: unknown) => (typeof v === 'string' && v.trim() && !refsIn(v).length ? v.trim() : undefined);
     const dir = literal(i.env?.MCP_REMOTE_CONFIG_DIR);
     if (dir) return mcpRemoteConfigDir({ MCP_REMOTE_CONFIG_DIR: dir });
