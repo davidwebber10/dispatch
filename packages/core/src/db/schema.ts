@@ -729,6 +729,11 @@ function initializeSchema(db: Database.Database): void {
     const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
     if (!cols.some((c) => c.name === 'mask_secrets')) db.exec('ALTER TABLE thread_shares ADD COLUMN mask_secrets INTEGER NOT NULL DEFAULT 1');
   });
+  // Allow images (spec 2026-12-01-share-viewer-images-design.md): 1 = an Interact viewer may attach an image (off by default).
+  migrate(db, 'thread-shares-images', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'images')) db.exec('ALTER TABLE thread_shares ADD COLUMN images INTEGER NOT NULL DEFAULT 0');
+  });
   migrate(db, 'share-viewer-turns', () => db.exec(`
     CREATE TABLE IF NOT EXISTS share_viewer_turns (
       terminal_id TEXT PRIMARY KEY,
