@@ -662,10 +662,13 @@ export class ShareRoom extends DurableObject<Env> {
       case 'snapshot': {
         if (f.kind !== m.kind || raw.length > LIMITS.snapshotMaxBytes) return;
         const text = JSON.stringify(f);
+        // Load first (Fable re-review M-3): a cold room must know the stored log chunks, so the new snapshot deletes them.
+        const had = (await this.loadSnapshot()) !== null;
         this.newSnapshot(text); this.resyncAt = 0;
         this.scheduleFlush();
         // A snapshot the room asked for (`late`, Fable M5) is for viewers who join; the connected ones have the stream.
-        if (f.late !== true) this.toViewersRaw(text);
+        // When the room had none, a viewer who joined meanwhile has nothing to stream onto: it goes to all (re-review L-1).
+        if (f.late !== true || !had) this.toViewersRaw(text);
         return;
       }
       case 'items': case 'pty': case 'resize': case 'busy': {

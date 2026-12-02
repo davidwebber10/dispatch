@@ -70,6 +70,57 @@ describe('deploy hygiene: a room record with no protocol 2 mark', () => {
   });
 });
 
+describe('Fable re-review: the log after a cold room and an empty room', () => {
+  const snap = (items: unknown[], extra = {}) => ({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items, older: false, ...extra });
+
+  it('M-3: a snapshot that comes to a cold room deletes the old log chunks; a late viewer gets no old frame', async () => {
+    const { r, storage, host, key } = setup();
+    await create(r);
+    await r.onHost(sealed(host, snap([{ id: 'a', text: 'one' }])));
+    await r.onHost(sealed(host, { t: 'items', items: [{ id: 'old1', text: 'OLD-1' }] }));
+    await r.alarm();
+    await r.onHost(sealed(host, { t: 'items', items: [{ id: 'old2', text: 'OLD-2' }] }));
+    await r.onHost(JSON.stringify({ t: 'busy', busy: true }));
+    await r.alarm();
+    // The room idles out; the host connects again and sends its snapshot first.
+    const r2 = new ShareRoom(fakeCtx(storage, [{ tag: 'host', ws: fakeSocket({ role: 'host' }) }]) as never, {} as never) as unknown as Record<string, any>;
+    await r2.loadMeta();
+    await r2.onHost(sealed(host, snap([{ id: 'a', text: 'one' }, { id: 'old1', text: 'OLD-1' }, { id: 'old2', text: 'OLD-2' }])));
+    await r2.onHost(JSON.stringify({ t: 'busy', busy: false }));
+    await r2.alarm();
+    const r3 = new ShareRoom(fakeCtx(storage) as never, {} as never) as unknown as Record<string, any>;
+    const late = fakeSocket({ role: 'viewer', vid: 'v9', name: 'Late', color: '#e5484d' });
+    await r3.sendJoinState(late, await r3.loadMeta());
+    const sent = late.sent as Array<{ t: string; busy?: boolean }>;
+    expect(sent.filter((f) => f.t === 'busy').map((f) => f.busy)).toEqual([false]);
+    expect(sent.filter((f) => f.t === 'items')).toEqual([]);
+    const page = await PageSeal.create(ID, key, PIN); page.vid = 'v9';
+    for (const f of sent) await page.openRoom(f);
+    expect(page.streamProblems).toBe(0);
+  });
+
+  it('L-1: a viewer who joined while the room had no snapshot gets the next one, late or not', async () => {
+    const { r, host, ctx, key } = setup();
+    await create(r);
+    await r.onHost(sealed(host, snap([{ id: 'a', text: 'history the viewer must see' }])));
+    const big = 'x'.repeat(100_000);
+    let i = 0;
+    while (r.snapshot !== null) await r.onHost(sealed(host, { t: 'items', items: [{ id: `i${i++}`, text: big }] }));
+    const v = fakeSocket({ role: 'viewer', vid: 'v1', name: 'Ana', color: '#e5484d' });
+    ctx.sockets.push({ tag: 'viewer', ws: v });
+    await r.sendJoinState(v, await r.loadMeta());
+    await r.onHost(sealed(host, snap([{ id: 'a', text: 'history the viewer must see' }], { late: true })));
+    await r.onHost(sealed(host, { t: 'items', items: [{ id: 'new', text: 'new item' }] }));
+    const sent = v.sent as Array<{ t: string }>;
+    expect(sent.map((f) => f.t)).toContain('snapshot');
+    const page = await PageSeal.create(ID, key, PIN); page.vid = 'v1';
+    const out = [];
+    for (const f of sent) out.push(await page.openRoom(f));
+    expect(out.filter(Boolean).map((f) => (f as { t: string }).t)).toEqual(expect.arrayContaining(['snapshot', 'items']));
+    expect(page.streamProblems).toBe(0);
+  });
+});
+
 describe('create and the host socket (protocol 2)', () => {
   it('an older daemon (no v: 2) gets 426 upgrade_required', async () => {
     const { r } = setup();
