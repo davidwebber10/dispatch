@@ -81,7 +81,8 @@ from the relay. (A slow key derivation for the join proof is not done: it would 
 computer, Web Crypto on the page). Two subkeys come from the key and the PIN with HKDF-SHA256:
 one for your frames (`h`), one for the viewers' frames (`v`). The additional data binds each frame
 to its share, its direction, its type, its counter and its routing fields. A frame that the relay
-changes, moves to another share, or sends again does not open.
+changes or moves to another share does not open. A frame that the relay sends again does open: the
+counter checks below refuse it, within their limits.
 
 **Closed by default.** Each frame type is sealed, or it is on the list of plain types
 (`PLAIN_TYPES` in `protocol.ts`), or it does not go. A receiver drops a plain frame of any other
@@ -92,21 +93,32 @@ share that has no key.
 
 **Order, gaps and age.** The counters come from the clock (microseconds). The daemon keeps a
 high-water mark in the share row, so a restart with the clock behind still counts higher. The page
-counts from the relay's clock (`now` in `hello`), and the daemon tells a page that counts too low
-(`floor` in the message state).
+counts from your computer's clock: every sealed frame from your computer carries its time (`now`,
+sealed), and the page keeps the latest one. The `now` in the relay's plain `hello` is not used. The
+daemon tells a page that counts too low (`floor` in the message state).
 
-- Each item, CLI and snapshot frame from your computer names the counter of the stream frame before
-  it (`prev`, sealed). The page checks the chain. A missing frame, or a snapshot older than the one
-  the page has, shows "Some updates were lost. Reloading…" and the page connects again (it gets the
-  snapshot and the log). After 3 times in one minute it stops and asks for a reload.
-- Your computer takes a viewer's frame (a message, an edit, a draft, a Files request, an image) only
-  when its counter is less than 2 minutes from its own clock, and higher than the last one of its
-  kind from that viewer. A message that is too old shows "This message arrived too late. Send it
-  again." An edit shows "Your edit arrived too late. Edit the message again." A message is never
-  dropped without a word. An old draft or Files request is dropped (the viewer can ask again).
-- What the relay can still do: drop a viewer's frame (the viewer sees no answer), hold any frame for
-  less than 2 minutes, or drop the last stream frames before a quiet time (the page finds the gap at
-  the next frame). It cannot show a viewer frames out of order, an old snapshot, or a frame twice.
+- **Your frames to a page.** Each item, CLI and snapshot frame names the counter of the stream frame
+  before it (`prev`, sealed). Each daemon run starts its chain at its high-water mark, and a page
+  takes stream frames only above the counter of the snapshot it took. A missing frame, or a snapshot
+  older than one the page took, shows "Some updates were lost. Reloading…" and the page connects
+  again (it gets the snapshot and the log). After 3 times in one minute it stops and asks for a
+  reload.
+- **These checks hold within one page session only.** A page that loads (a new tab, a reload) has
+  no counters yet: it takes the snapshot and the log that the relay gives it. The relay can give a
+  new page an older stored snapshot of the share and its log; the page cannot tell. After a "lost"
+  notice the page waits for the next snapshot and takes it when it is not older than the last one
+  it took.
+- **Your frames have no age limit.** The relay can hold a frame from your computer as long as it
+  likes, and the page shows it late. Only the order is checked.
+- **Viewer frames to your computer.** Your computer takes a viewer's frame (a message, an edit, a
+  draft, a Files request, an image) only when its counter is less than 2 minutes from your
+  computer's clock, and higher than the last one of its kind from that viewer. A new message that is
+  too old gets "This message arrived too late. Send it again." An edit that is too old gets "Your
+  edit arrived too late. Edit the message again." An old draft or Files request is dropped (the
+  viewer can ask again). The relay can drop a viewer's frame: then the viewer gets no answer.
+- **Deploy together.** A page refuses a stream frame with no `prev`, so the relay (which serves the
+  page) and the daemon must both run this version. Protocol 2 was not released before it, so no
+  older protocol 2 daemon is in use.
 
 **What is encrypted.** The thread items, the CLI bytes, the live text, the snapshot, the title, your
 name, the tab hints, the plugin tab cards, the Files paths and file text, the older pages, viewer
@@ -143,7 +155,8 @@ the viewer page's own origin, must have a `Content-Length`, and must be within t
 (its log). A late viewer gets both, in order. When the log is long (512 KB or 3,000 frames), the
 relay asks your computer for a new snapshot (`resync`), at most once in 10 seconds. That snapshot
 has `late: true`: the relay keeps it for the next viewer who joins and does not send it to the
-viewers who are there (they have the stream). At 1.5 MB or 6,000 frames the relay drops the log and
+viewers who are there (they have the stream). When the relay had no snapshot (after the limit
+below), it sends that snapshot to every viewer: a viewer who joined meanwhile has nothing else. At 1.5 MB or 6,000 frames the relay drops the log and
 the snapshot and asks again. The relay writes only what changed: a new snapshot, and the new log
 frames as one chunk, at most every 2 seconds.
 
@@ -159,8 +172,11 @@ forward secrecy. A person who has the key (from the link, or from a copy of `~/.
 relay's stored or recorded ciphertext can read all of it, after the end too.
 
 **The link and the server.** A share keeps the server it was made on. Its link and its host socket
-go to that server, also after you change the server in Settings. Your owner secret goes only to the
-server that is in Settings now.
+go to that server. When you change the server in Settings, each live share on the earlier server
+ends: the daemon sends its DELETE there, with that server's secret, and ends it here. (A server
+changed outside Settings, in the file, does not end the shares: their links still name the earlier
+server.) Your owner secret goes only to the server it belongs to. The page takes the title only
+from sealed frames, never from the relay's plain `hello` or `config`.
 
 **Limits.** The person who runs the relay (you, or the operator of the free relay) can change the
 viewer page that the relay serves. A changed page can read the key from the address bar. End-to-end

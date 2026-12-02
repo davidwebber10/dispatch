@@ -19,7 +19,8 @@ Storage: `meta` (with `v: 2`), the sealed `metaFrame`, the sealed `snapshot`, an
 (`log:<seq>`, one chunk per flush with the frames since the last; a new snapshot deletes the old chunks).
 The flush runs on the room's one alarm, at most every 2 s, and writes only what changed. A snapshot that the
 room asked for (`resync`) comes with `late: true`: the room keeps it for the next viewer who joins and does
-not send it to the viewers who are there. A room record with no `v: 2` mark is from protocol 1: the room
+not send it to the viewers who are there, unless the room had no snapshot (then every viewer gets it). A
+snapshot loads the stored log first, so a room that just woke deletes the old chunks too. A room record with no `v: 2` mark is from protocol 1: the room
 deletes all of its storage when a request or its alarm wakes it, and answers as if it is not there.
 
 Each Dispatch owner deploys their own copy on their own domain:
