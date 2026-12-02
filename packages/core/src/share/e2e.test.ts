@@ -11,7 +11,7 @@ const PIN = 'K7Q2M4XP';
 /** A viewer page, as the tests play it: seals with the 'v' key and opens with the 'h' key. */
 function page(key: string, pin = PIN) {
   const k = deriveKeys(ID, key, pin);
-  let n = 1_000;
+  let n = Date.now() * 1000;
   return {
     seal(t: string, aadFields: unknown[], body: unknown): Sealed {
       n += 1;
@@ -69,7 +69,7 @@ describe('ShareSeal.sealHost', () => {
     const w1 = s.sealHost({ t: 'items', items: [{ id: 'a', text: 'the secret plan' }] }) as { t: string; e: Sealed };
     expect(JSON.stringify(w1)).not.toContain('secret plan');
     expect(Object.keys(w1).sort()).toEqual(['e', 't']);
-    expect(page(key).open('items', w1.e, [])).toEqual({ items: [{ id: 'a', text: 'the secret plan' }] });
+    expect(page(key).open('items', w1.e, [])).toEqual({ items: [{ id: 'a', text: 'the secret plan' }], prev: 0 });
     const w2 = s.sealHost({ t: 'older-res', vid: 'v1', rid: 'r1', ok: true, items: [], hasMore: false, next: 3 }) as Record<string, unknown> & { e: Sealed };
     expect(w2).toMatchObject({ t: 'older-res', vid: 'v1', rid: 'r1' });
     expect(w2.e.n).toBeGreaterThan(w1.e.n);
@@ -140,14 +140,10 @@ describe('ShareSeal.openRoom', () => {
     const s = new ShareSeal({ shareId: ID, key, pin: PIN });
     const k = deriveKeys(ID, key, PIN);
     const bytes = randomBytes(300);
-    const n = 5_000;
-    const iv = randomBytes(12);
-    const c = createCipheriv('aes-256-gcm', k.v, iv);
-    c.setAAD(Buffer.from(aadOf(ID, 'v', 'image', n, ['v1'])));
-    const head = Buffer.alloc(8); head.writeBigUInt64BE(BigInt(n));
-    const env = Buffer.concat([head, iv, c.update(bytes), c.final(), c.getAuthTag()]);
-    expect(s.openImage(env, 'v1')?.equals(bytes)).toBe(true);
-    expect(s.openImage(env, 'v2')).toBeNull();
+    const env = imageEnv(k.v, bytes, Date.now() * 1000, 'v1');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    expect(s.openImage(env, 'v2', hash)).toBeNull();
+    expect(s.openImage(env, 'v1', hash)?.equals(bytes)).toBe(true);
   });
 });
 
@@ -170,5 +166,94 @@ describe('Fable L1: sealing is closed by default', () => {
     expect(s.sealHost({ t: 'busy', busy: true })).toEqual({ t: 'busy', busy: true });
     expect(s.openRoom({ t: 'whatever', text: 'from the relay' })).toBeNull();
     expect(s.openRoom({ t: 'resync' })).toEqual({ t: 'resync' });
+  });
+});
+
+function imageEnv(key: Buffer, bytes: Buffer, n: number, vid: string): Buffer {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', key, iv);
+  c.setAAD(Buffer.from(aadOf(ID, 'v', 'image', n, [vid])));
+  const head = Buffer.alloc(8); head.writeBigUInt64BE(BigInt(n));
+  return Buffer.concat([head, iv, c.update(bytes), c.final(), c.getAuthTag()]);
+}
+
+describe('Fable M3: the stream chain', () => {
+  test('each stream frame names the one before it; a snapshot names the last one it holds; a frame not sent does not count', () => {
+    const key = newShareKey();
+    const s = new ShareSeal({ shareId: ID, key, pin: PIN });
+    const open = (w: Record<string, unknown> | null, aad: unknown[] = []) => page(key).open(String(w!.t), w!.e as Sealed, aad) as Record<string, unknown>;
+    const snap0 = s.sealHost({ t: 'snapshot', kind: 'cli', title: '', busy: false, data: '', cols: 80, rows: 24 });
+    expect(open(snap0, ['cli', null]).prev).toBe(0);
+    const a = s.sealHost({ t: 'pty', data: 'YQ==' })!;
+    expect(open(a).prev).toBe(0);
+    const b = s.sealHost({ t: 'items', items: [] })!;
+    expect(open(b).prev).toBe((a.e as Sealed).n);
+    expect(s.sealHost({ t: 'pty', data: 'A'.repeat(4 * 1024 * 1024) })).toBeNull(); // too big: never sent
+    const c = s.sealHost({ t: 'pty', data: 'Yw==' })!;
+    expect(open(c).prev).toBe((b.e as Sealed).n);
+    const snap = s.sealHost({ t: 'snapshot', kind: 'cli', title: '', busy: false, data: '', cols: 80, rows: 24 });
+    expect(open(snap, ['cli', null]).prev).toBe((c.e as Sealed).n);
+    // Other frames are not in the chain.
+    s.sealHost({ t: 'live', seq: 1, blocks: [] });
+    expect(open(s.sealHost({ t: 'pty', data: 'ZA==' })).prev).toBe((c.e as Sealed).n);
+  });
+});
+
+describe('Fable L9: the host counter never goes back, also after a restart with the clock behind', () => {
+  test('the stored high-water mark starts the next run above every counter of the last one', () => {
+    const key = newShareKey();
+    let stored = 0;
+    let now = Date.now();
+    const s1 = new ShareSeal({ shareId: ID, key, pin: PIN, now: () => now, onHwm: (h) => { stored = h; } });
+    const w1 = s1.sealHost({ t: 'items', items: [] })!;
+    const n1 = (w1.e as Sealed).n;
+    expect(stored).toBeGreaterThan(n1);
+    const writes: number[] = [];
+    const s1b = new ShareSeal({ shareId: ID, key, pin: PIN, now: () => now, hwm: stored, onHwm: (h) => writes.push(h) });
+    for (let i = 0; i < 50; i++) s1b.sealHost({ t: 'busy', busy: true });
+    for (let i = 0; i < 50; i++) s1b.sealHost({ t: 'items', items: [] });
+    expect(writes.length).toBeLessThanOrEqual(1); // about one write a minute, not one a frame
+    now -= 3_600_000; // the clock went back an hour; the daemon restarts
+    const s2 = new ShareSeal({ shareId: ID, key, pin: PIN, now: () => now, hwm: stored });
+    const n2 = (s2.sealHost({ t: 'items', items: [] })!.e as Sealed).n;
+    expect(n2).toBeGreaterThan(n1);
+  });
+});
+
+describe('Fable M3, L6: a viewer frame that is too old (or too new) for the daemon clock is refused, and said', () => {
+  test('a prompt held for 3 minutes is refused; the stale callback names its pid and a floor', () => {
+    const key = newShareKey();
+    const stale: { t: string; vid: string; pid?: string; floor: number }[] = [];
+    const s = new ShareSeal({ shareId: ID, key, pin: PIN, onStale: (f) => stale.push(f) });
+    const k = deriveKeys(ID, key, PIN);
+    const at = (n: number, text: string) => { const { iv, ct } = sealWith(k.v, aadOf(ID, 'v', 'prompt', n, ['v1', null]), padPlain(JSON.stringify({ text }))); return { n, iv, ct }; };
+    const old = at((Date.now() - 180_000) * 1000, 'held');
+    expect(s.openRoom({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', e: old })).toBeNull();
+    expect(stale).toEqual([{ t: 'prompt', vid: 'v1', pid: 'p1', floor: expect.any(Number) }]);
+    expect(stale[0].floor).toBeGreaterThanOrEqual((Date.now() - 1000) * 1000);
+    expect(s.openRoom({ t: 'prompt', pid: 'p2', vid: 'v1', name: 'Ana', e: at((Date.now() + 180_000) * 1000, 'future') })).toBeNull();
+    expect(s.openRoom({ t: 'prompt', pid: 'p3', vid: 'v1', name: 'Ana', e: at(Date.now() * 1000, 'now') })).toMatchObject({ text: 'now' });
+    // A replay (counter not new) is said too, with the floor above it.
+    const e = at(Date.now() * 1000 + 5, 'once');
+    expect(s.openRoom({ t: 'prompt', pid: 'p4', vid: 'v1', name: 'Ana', e })).not.toBeNull();
+    expect(s.openRoom({ t: 'prompt', pid: 'p5', vid: 'v1', name: 'Ana', e })).toBeNull();
+    expect(stale.at(-1)).toMatchObject({ pid: 'p5', floor: expect.any(Number) });
+    expect(stale.at(-1)!.floor).toBeGreaterThanOrEqual(e.n);
+    // A frame that does not open is never said (the relay cannot make the daemon answer).
+    const n = stale.length;
+    expect(s.openRoom({ t: 'prompt', pid: 'p6', vid: 'v2', name: 'Bo', e: at(Date.now() * 1000 + 9, 'x') })).toBeNull();
+    expect(stale).toHaveLength(n);
+  });
+
+  test('L6: an image opens only with the hash its sealed prompt names, and only while fresh', () => {
+    const key = newShareKey();
+    const s = new ShareSeal({ shareId: ID, key, pin: PIN });
+    const k = deriveKeys(ID, key, PIN);
+    const bytes = randomBytes(300);
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    expect(s.openImage(imageEnv(k.v, bytes, Date.now() * 1000, 'v1'), 'v1', 'f'.repeat(64))).toBeNull(); // another prompt's image
+    expect(s.openImage(imageEnv(k.v, bytes, Date.now() * 1000 + 1, 'v1'), 'v1', undefined)).toBeNull(); // no hash named
+    expect(s.openImage(imageEnv(k.v, bytes, (Date.now() - 180_000) * 1000, 'v1'), 'v1', hash)).toBeNull(); // held too long
+    expect(s.openImage(imageEnv(k.v, bytes, Date.now() * 1000 + 2, 'v1'), 'v1', hash)?.equals(bytes)).toBe(true);
   });
 });

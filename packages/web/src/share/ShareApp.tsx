@@ -158,7 +158,7 @@ function LiveShare({ id, seal, onSignedOut }: { id: string; seal: PageSeal; onSi
     if (!up.ok) return up.error;
     const localId = `l${++localSeq.current}`;
     dispatch({ type: 'send', localId, text, now: Date.now(), image: { url: image.url, width: image.width, height: image.height } });
-    if (!send({ t: 'prompt', text, imageId: up.imageId })) { dispatch({ type: 'local-error', localId, error: 'Not connected. Try again.' }); }
+    if (!send({ t: 'prompt', text, imageId: up.imageId, imageHash: up.imageHash })) { dispatch({ type: 'local-error', localId, error: 'Not connected. Try again.' }); }
     return null;
   }, [id, s.connected, send, seal]);
 

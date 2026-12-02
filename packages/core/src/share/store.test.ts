@@ -10,7 +10,7 @@ describe('thread_shares', () => {
   test('insert, read back, live lookup, update, end', () => {
     const d = db();
     insertShare(d, row);
-    expect(getShare(d, row.id)).toEqual({ ...row, maskSecrets: true, images: false, tabs: [], toolCalls: false, key: null, seen: {}, endedAt: null });
+    expect(getShare(d, row.id)).toEqual({ ...row, maskSecrets: true, images: false, tabs: [], toolCalls: false, key: null, seen: {}, hwm: 0, endedAt: null });
     expect(liveShareFor(d, 't1', 'view')?.id).toBe(row.id);
     expect(liveShareFor(d, 't1', 'interact')).toBeNull();
     insertShare(d, { ...row, id: 'abcdefghijk3', mode: 'interact' });
@@ -56,5 +56,17 @@ describe('thread_shares', () => {
     const d = db();
     const cols = (d.pragma('table_info(message_source)') as { name: string }[]).map((c) => c.name);
     expect(cols).toContain('name');
+  });
+});
+
+describe('Fable L9: the host counter high-water mark', () => {
+  test('is kept per live share and read back', async () => {
+    const { saveHwm } = await import('./store.js');
+    const d = new Database(':memory:');
+    initSchema(d);
+    insertShare(d, { id: 'abcdefghjkmn', terminalId: 't1', kind: 'cli', mode: 'view', tools: [], approval: 'filter', history: false, startSeq: 0, pin: 'K7Q2M4XP', key: 'k'.repeat(43), expiresAt: null, createdAt: 1 });
+    expect(getShare(d, 'abcdefghjkmn')!.hwm).toBe(0);
+    saveHwm(d, 'abcdefghjkmn', 1_234_567);
+    expect(getShare(d, 'abcdefghjkmn')!.hwm).toBe(1_234_567);
   });
 });

@@ -7,6 +7,10 @@ import type { PageSeal } from './e2e';
 
 /** Reconnect delays after a drop (ms); the last one repeats. */
 export const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
+/** Lost updates (Fable M3): the words, and how many reconnects a minute they may cause. */
+export const LOST_RELOAD = 'Some updates were lost. Reloading…';
+export const LOST_STOP = 'Some updates were lost. Reload the page to see the thread again.';
+const LOST_MAX = 3;
 
 export interface ShareSocketHandlers {
   dispatch: (a: ShareAction) => void;
@@ -26,7 +30,7 @@ export interface ShareSocketHandlers {
  * It never reconnects after `ended`. A socket that stops answering pings (it died with no close) counts as closed.
  */
 /** A viewer frame, or a prompt that names an uploaded image (protocol.ts, viewer images). */
-export type OutgoingFrame = ViewerFrame | { t: 'prompt'; text: string; imageId: string };
+export type OutgoingFrame = ViewerFrame | { t: 'prompt'; text: string; imageId: string; imageHash: string };
 
 export function useShareSocket(id: string, active: boolean, h: ShareSocketHandlers, epoch = 0): { send: (f: OutgoingFrame) => boolean } {
   const wsRef = useRef<WebSocket | null>(null);
@@ -67,6 +71,20 @@ export function useShareSocket(id: string, active: boolean, h: ShareSocketHandle
       const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
       attempt += 1;
       timer = setTimeout(() => { timer = null; void recheck(); }, delay);
+    };
+
+    /**
+     * The stream lost a frame, or the room sent an older snapshot (Fable M3; e2e.ts streamProblems): say so and
+     * reconnect, so the room sends its snapshot and log again. More than LOST_MAX in a minute: the notice stays and
+     * the page stops reconnecting for it (a reload starts a new page).
+     */
+    let lostAt: number[] = [];
+    const lost = (ws: WebSocket) => {
+      const now = Date.now();
+      lostAt = [...lostAt.filter((t) => now - t < 60_000), now];
+      const stop = lostAt.length > LOST_MAX;
+      hRef.current.dispatch({ type: 'frame', frame: { t: 'error', code: 'lost', message: stop ? LOST_STOP : LOST_RELOAD } as never, now });
+      if (!stop) dead(ws);
     };
 
     /** The socket is dead but fired no close: drop it (its late close event is ignored) and reconnect. */
@@ -122,10 +140,12 @@ export function useShareSocket(id: string, active: boolean, h: ShareSocketHandle
         pending++;
         inChain = inChain.then(async () => {
           const failed = seal.failedOpens;
+          const problems = seal.streamProblems;
           const f = await seal.openRoom(raw);
           if (wsRef.current !== ws) return;
           if (!f) {
             if (seal.failedOpens > failed && (r.t === 'snapshot' || r.t === 'meta')) hRef.current.onKeyMismatch?.();
+            else if (seal.streamProblems > problems) lost(ws);
             return;
           }
           take(f);

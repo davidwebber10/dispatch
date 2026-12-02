@@ -27,12 +27,14 @@ export interface ShareRow {
   key: string | null;
   /** The last prompt counter seen per viewer vid (e2e.ts ReplayGuard), kept across a daemon restart. */
   seen: Record<string, number>;
+  /** The host counter's stored high-water mark (e2e.ts ShareSeal, Fable L9). */
+  hwm: number;
   expiresAt: number | null;
   createdAt: number;
   endedAt: number | null;
 }
 
-interface Raw { id: string; terminal_id: string; kind: string; mode: string; tools: string; approval: string; history: number; mask_secrets?: number; images?: number; tabs?: string; tool_calls?: number; start_seq: number; pin: string; e2e_key?: string | null; e2e_seen?: string; expires_at: number | null; created_at: number; ended_at: number | null }
+interface Raw { id: string; terminal_id: string; kind: string; mode: string; tools: string; approval: string; history: number; mask_secrets?: number; images?: number; tabs?: string; tool_calls?: number; start_seq: number; pin: string; e2e_key?: string | null; e2e_seen?: string; e2e_hwm?: number; expires_at: number | null; created_at: number; ended_at: number | null }
 
 function toRow(r: Raw): ShareRow {
   let tools: string[] = [];
@@ -46,13 +48,18 @@ function toRow(r: Raw): ShareRow {
   } catch { /* none */ }
   return {
     id: r.id, terminalId: r.terminal_id, kind: r.kind === 'cli' ? 'cli' : 'pretty', mode: r.mode === 'interact' ? 'interact' : 'view',
-    tools, approval: (APPROVAL_MODES as readonly string[]).includes(r.approval) ? r.approval as ApprovalMode : 'filter', history: r.history === 1, maskSecrets: r.mask_secrets !== 0, images: r.images === 1, tabs, toolCalls: r.tool_calls === 1, startSeq: r.start_seq ?? 0, pin: r.pin, key: r.e2e_key ?? null, seen, expiresAt: r.expires_at, createdAt: r.created_at, endedAt: r.ended_at,
+    tools, approval: (APPROVAL_MODES as readonly string[]).includes(r.approval) ? r.approval as ApprovalMode : 'filter', history: r.history === 1, maskSecrets: r.mask_secrets !== 0, images: r.images === 1, tabs, toolCalls: r.tool_calls === 1, startSeq: r.start_seq ?? 0, pin: r.pin, key: r.e2e_key ?? null, seen, hwm: Number.isSafeInteger(r.e2e_hwm) ? r.e2e_hwm! : 0, expiresAt: r.expires_at, createdAt: r.created_at, endedAt: r.ended_at,
   };
 }
 
-export function insertShare(db: Database.Database, s: Omit<ShareRow, 'endedAt' | 'maskSecrets' | 'images' | 'tabs' | 'toolCalls' | 'key' | 'seen'> & { maskSecrets?: boolean; images?: boolean; tabs?: string[]; toolCalls?: boolean; key?: string | null }): void {
+export function insertShare(db: Database.Database, s: Omit<ShareRow, 'endedAt' | 'maskSecrets' | 'images' | 'tabs' | 'toolCalls' | 'key' | 'seen' | 'hwm'> & { maskSecrets?: boolean; images?: boolean; tabs?: string[]; toolCalls?: boolean; key?: string | null }): void {
   db.prepare(`INSERT INTO thread_shares (id, terminal_id, kind, mode, tools, approval, history, mask_secrets, images, tabs, tool_calls, start_seq, pin, e2e_key, expires_at, created_at, ended_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(s.id, s.terminalId, s.kind, s.mode, JSON.stringify(s.tools), s.approval, s.history ? 1 : 0, s.maskSecrets === false ? 0 : 1, s.images ? 1 : 0, JSON.stringify(s.tabs ?? []), s.toolCalls ? 1 : 0, s.startSeq, s.pin, s.key ?? null, s.expiresAt, s.createdAt);
+}
+
+/** Keep the host counter's high-water mark (e2e.ts ShareSeal onHwm, Fable L9). */
+export function saveHwm(db: Database.Database, id: string, hwm: number): void {
+  db.prepare('UPDATE thread_shares SET e2e_hwm = ? WHERE id = ? AND ended_at IS NULL').run(hwm, id);
 }
 
 /** Keep the last prompt counter seen per viewer (e2e.ts ShareSeal onPromptSeen). */

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // The viewer's image attach (spec 2026-12-01-share-viewer-images-design.md): the page always re-encodes the image
 // on a canvas (no metadata leaves the browser), within fitImage, and uploads it with the viewer cookie.
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -72,7 +73,9 @@ describe('uploadImage', () => {
     vi.stubGlobal('fetch', fetchMock);
     const blob = new Blob([new Uint8Array([1, 2, 3, 4, 5])], { type: 'image/png' });
     const seal = { sealImage: vi.fn(async (b: Uint8Array) => new Uint8Array([9, ...b])) };
-    expect(await uploadImage('abcdefghjkmn', blob, seal)).toEqual({ ok: true, imageId: 'a'.repeat(32) });
+    // The image's SHA-256 goes with the id: the sealed prompt names it (Fable L6).
+    const hash = createHash('sha256').update(Buffer.from([1, 2, 3, 4, 5])).digest('hex');
+    expect(await uploadImage('abcdefghjkmn', blob, seal)).toEqual({ ok: true, imageId: 'a'.repeat(32), imageHash: hash });
     expect([...seal.sealImage.mock.calls[0][0]]).toEqual([1, 2, 3, 4, 5]);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('/api/shares/abcdefghjkmn/images');

@@ -6,7 +6,7 @@
 // (the room can no longer check what it cannot read), and only then given to the reducer. A content frame that
 // comes plain, or does not open, is dropped. The page's own prompts, edits, drafts and files requests leave sealed.
 import {
-  E2E, LIMITS, ReplayGuard, SEALED_VIEWER, aadOf, isPlainType, onlyKeys, routingKeys, sealSpec, cleanCards, cleanFilesAnswer, cleanLive, cleanOlderAnswer,
+  E2E, LIMITS, ReplayGuard, SEALED_VIEWER, STREAM_TYPES, aadOf, isPlainType, onlyKeys, routingKeys, sealSpec, cleanCards, cleanFilesAnswer, cleanLive, cleanOlderAnswer,
   isSealed, kdfInfo, kdfSaltText, nextCounter, padPlain, slotOf, splitFrame, type RoomToViewerFrame, type Sealed, type SealSpec,
 } from './protocol';
 
@@ -38,8 +38,20 @@ export class PageSeal {
   vid: string | null = null;
   /** Sealed frames that did not open (a wrong key or PIN, or a forged frame): the page tells the viewer. */
   failedOpens = 0;
+  /**
+   * The stream went wrong (Fable M3): a stream frame whose `prev` is not the last one I took (the relay dropped one),
+   * or a snapshot older than one I took (a rewind). The socket says "Some updates were lost" and reconnects.
+   */
+  streamProblems = 0;
   private n = 0;
+  /** The room's clock minus mine (ms), from its hello (Fable L9): my counters follow the room's clock, not mine. */
+  private clockOffset = 0;
   private readonly guard = new ReplayGuard();
+  /** The counter of the last snapshot and of the last stream frame I took in this page session (Fable M3). */
+  private lastSnapshot: number | null = null;
+  private lastStream: number | null = null;
+  /** After a stream problem: the next snapshot is taken even when it is the same one again (a reconnect brings it). */
+  private needSnapshot = false;
   /** My files requests' paths by rid: a refusal the room makes (it cannot read the path) gets its path back. */
   private readonly filesPaths = new Map<string, string>();
 
@@ -55,7 +67,13 @@ export class PageSeal {
     return new PageSeal(shareId, key, await sub('h'), await sub('v'));
   }
 
-  private nextN(): number { this.n = nextCounter(this.n, Date.now()); return this.n; }
+  private nextN(): number { this.n = nextCounter(this.n, Date.now() + this.clockOffset); return this.n; }
+
+  /** The room's hello: my vid, and its clock (my counters count from it). */
+  private hello(raw: Record<string, unknown>): void {
+    if (typeof raw.vid === 'string') this.vid = raw.vid;
+    if (typeof raw.now === 'number' && Number.isFinite(raw.now) && raw.now > 0) this.clockOffset = raw.now - Date.now();
+  }
 
   private async open(key: CryptoKey, aad: string, e: Sealed): Promise<unknown> {
     try {
@@ -108,6 +126,7 @@ export class PageSeal {
   plainFrame(raw: unknown): RoomToViewerFrame | null | undefined {
     if (!isObj(raw) || typeof raw.t !== 'string') return null;
     const t = raw.t;
+    if (t === 'hello') this.hello(raw);
     if (t === 'prompt-ack') return undefined;
     if (t === 'draft' && raw.e === undefined) {
       // The room's own empty draft when someone leaves.
@@ -150,11 +169,23 @@ export class PageSeal {
     const sender = viewerDraft ? String((raw.who as { id: unknown }).id) : 'h';
     const useSpec = viewerDraft ? SEALED_VIEWER.draft : spec;
     const slot = slotOf(viewerDraft ? 'v' : 'h', raw as { t: string; tab?: unknown });
-    if (!this.guard.fresh(sender, slot, e.n, useSpec.ge === true)) return null;
+    // (A snapshot's order is checked after it opens, below: a rewind is said, not only dropped.)
+    if (t !== 'snapshot' && !this.guard.fresh(sender, slot, e.n, useSpec.ge === true)) return null;
     const route: Record<string, unknown> = { ...raw, vid: viewerDraft ? sender : this.vid ?? '' };
     const aad = aadOf(this.shareId, viewerDraft ? 'v' : 'h', t, e.n, useSpec.aad.map((k) => route[k]));
     const body = await this.open(viewerDraft ? this.v : this.h, aad, e);
     if (!isObj(body)) return null;
+    // The stream chain and the snapshot order (Fable M3), checked on the opened (authentic) counters.
+    if (t === 'snapshot') {
+      const last = this.lastSnapshot;
+      if (last !== null && (e.n < last || (e.n === last && !this.needSnapshot))) {
+        if (e.n < last) this.streamProblems++; // a rewind: said, never taken
+        return null; // the same one again at a reconnect: I have it
+      }
+    } else if (STREAM_TYPES.includes(t)) {
+      if (this.needSnapshot) return null; // the stream waits for the snapshot the reconnect brings
+      if (this.lastStream !== null && body.prev !== this.lastStream) { this.problem(); return null; }
+    }
     const plain: Record<string, unknown> = {};
     for (const k of spec.plain) if (k !== 'vid' && raw[k] !== undefined) plain[k] = raw[k];
     let out = checkBody(t, { ...body, ...plain, t });
@@ -163,9 +194,27 @@ export class PageSeal {
     if (!out && t === 'files-res' && typeof raw.rid === 'string') out = { t, rid: raw.rid, path: this.filesPaths.get(raw.rid) ?? '', ok: false, error: 'The file could not be shown.' };
     if (!out) return null;
     this.guard.commit(sender, slot, e.n);
-    // A snapshot starts the stream again: the frames after it (the room's log) may come again at a reconnect.
-    if (t === 'snapshot') this.guard.set('h', 'stream', e.n);
+    if (t === 'snapshot') {
+      // A snapshot starts the stream again at the last stream frame it holds: the frames after it (the room's log)
+      // may come again at a reconnect, and they chain from there.
+      const prev = typeof body.prev === 'number' && Number.isSafeInteger(body.prev) && body.prev >= 0 ? body.prev : 0;
+      this.guard.set('h', 'stream', prev);
+      this.lastSnapshot = e.n;
+      this.lastStream = prev;
+      this.needSnapshot = false;
+    } else if (STREAM_TYPES.includes(t)) {
+      this.lastStream = e.n;
+    } else if (t === 'prompt-state' && typeof body.floor === 'number' && Number.isSafeInteger(body.floor)) {
+      // The daemon refused my message for its counter (Fable L9): count above its floor from now on.
+      this.n = Math.max(this.n, body.floor);
+    }
     return out;
+  }
+
+  /** A stream frame is missing: wait for a snapshot (the socket reconnects, and the room sends its snapshot again). */
+  private problem(): void {
+    this.streamProblems++;
+    this.needSnapshot = true;
   }
 }
 

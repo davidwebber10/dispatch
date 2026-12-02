@@ -540,7 +540,7 @@ describe('lookwith relay (live): viewer images', () => {
     expect(got.headers.get('content-type')).toBe('application/octet-stream');
     const env = Buffer.from(await got.arrayBuffer());
     expect(env.equals(Buffer.from(sealedPng))).toBe(true); // as the page sealed it
-    expect(hostSealOf(s).openImage(env, ah.vid)?.equals(Buffer.from(PNG))).toBe(true); // the daemon opens it
+    expect(hostSealOf(s).openImage(env, ah.vid, createHash('sha256').update(Buffer.from(PNG)).digest('hex'))?.equals(Buffer.from(PNG))).toBe(true); // the daemon opens it
     expect((await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: AUTH })).status).toBe(404); // one fetch
     // One use: the same id again is refused.
     await new Promise((r) => setTimeout(r, 3100));
@@ -637,7 +637,7 @@ describe('lookwith relay (live): the relay never sees thread content', () => {
     expect((await h.next('edit-prompt')).text).toBe(S.edit);
     const img = Buffer.from(await (await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: AUTH })).arrayBuffer());
     expect(img.toString('latin1')).not.toContain(S.image);
-    expect(hostSealOf(s).openImage(img, hello.vid)?.toString()).toBe(S.image);
+    expect(hostSealOf(s).openImage(img, hello.vid, createHash('sha256').update(S.image).digest('hex'))?.toString()).toBe(S.image);
     h.send({ t: 'prompt-state', pid: ack.pid, state: 'declined', reason: S.reason });
     expect((await v.next('prompt-state')).reason).toBe(S.reason);
     await new Promise((r) => setTimeout(r, 2600)); // the room's snapshot flush (2 s)

@@ -89,7 +89,11 @@ export type ActivityFrame = { t: 'activity'; who: Who; visible: boolean };
  * The state of one prompt, to the viewer who wrote it only. `text`: the prompt's text now, sent after the viewer's
  * edit was taken (cleaned the way the thread gets it); the viewer shows it in place of the old text.
  */
-export type PromptStateFrame = { t: 'prompt-state'; pid: string; state: PromptState; reason?: string; text?: string };
+/**
+ * `floor` (sealed, Fable L9): the daemon refused a frame of this viewer for its counter (too old, or seen); the page's
+ * next counter goes above it, so the message can be sent again.
+ */
+export type PromptStateFrame = { t: 'prompt-state'; pid: string; state: PromptState; reason?: string; text?: string; floor?: number };
 
 /** A model call that the agent retries now: the attempt, the most it tries, the HTTP status of the last error. */
 export interface RetryState { attempt: number; max: number; status?: number }
@@ -159,7 +163,8 @@ export type ViewerFrame =
 
 /** Frames the room sends to a viewer. */
 export type RoomToViewerFrame =
-  | { t: 'hello'; vid: string; name: string; color: string; kind: ShareKind; config: ShareConfig; hostOnline: boolean; ownerName?: string }
+  /** `now`: the room's clock (ms). The page counts its sealed frames from it, not from its own clock (Fable L9). */
+  | { t: 'hello'; vid: string; name: string; color: string; kind: ShareKind; config: ShareConfig; hostOnline: boolean; ownerName?: string; now?: number }
   | SnapshotFrame
   | { t: 'items'; items: unknown[] }
   | { t: 'busy'; busy: boolean }
@@ -923,7 +928,21 @@ export const E2E = {
   ivBytes: 12,
   tagBytes: 16,
   padTo: 64,
+  /**
+   * A viewer's sealed frame (and image) whose counter is further than this from the daemon's clock is refused
+   * (Fable M3, L6): a frame the relay held, or kept to send again after a daemon restart, is old by then.
+   */
+  freshMs: 120_000,
+  /** The host counter's stored high-water mark runs this far (µs) ahead of the counter: one write a minute (Fable L9). */
+  hwmStepMicros: 60_000_000,
 } as const;
+
+/**
+ * The stream frames (Fable M3): each one's sealed body has `prev`, the counter of the stream frame before it (0: none
+ * since the daemon started), and a snapshot's body has the counter of the last stream frame it holds. A page that
+ * gets a stream frame whose `prev` is not the last one it took knows that the relay dropped one.
+ */
+export const STREAM_TYPES: readonly string[] = ['items', 'pty'];
 
 /** The key's place in the link fragment: `#k=<key>`. */
 export const KEY_FRAGMENT = 'k';
@@ -1073,6 +1092,8 @@ export class ReplayGuard {
   }
   /** Set a slot's counter (a snapshot resets the stream after it: the log after it may come again). */
   set(sender: string, slot: string, n: number): void { this.last.set(`${sender}\n${slot}`, n); }
+  /** The last counter taken from a sender in a slot, or undefined. */
+  lastOf(sender: string, slot: string): number | undefined { return this.last.get(`${sender}\n${slot}`); }
   /** The counters of one slot, by sender (at most `max`, the newest kept). */
   dump(slot: string, max = 200): Record<string, number> {
     const out: [string, number][] = [];

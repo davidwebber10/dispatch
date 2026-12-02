@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -1487,7 +1488,9 @@ describe('ShareService: viewer images', () => {
     db = k.db;
     return { ...k, decode };
   }
-  const imagePrompt = (text = 'look') => ({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text, imageId: IMAGE_ID });
+  /** The sealed prompt names its image's SHA-256 (Fable L6). */
+  const RAW_HASH = createHash('sha256').update(RAW).digest('hex');
+  const imagePrompt = (text = 'look') => ({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text, imageId: IMAGE_ID, imageHash: RAW_HASH });
 
   test('"Allow images" goes to the relay at create; only an Interact link on a Pretty thread with Ask me or AI filter', async () => {
     const k = imgSetup();
@@ -1923,6 +1926,25 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     // A snapshot at a (re)connect is for everyone.
     expect(k.hosts[0].of('snapshot')[0].late).toBeUndefined();
     now += 5_000;
+  });
+
+  test('Fable M3, L9: a viewer prompt that came too late is never dropped in silence: blocked, with a counter floor', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    const row = getShare(k.db, info.id)!;
+    const page = await PageSeal.create(info.id, row.key!, row.pin);
+    page.vid = 'v1';
+    const real = Date.now;
+    let p: Record<string, unknown>;
+    try { Date.now = () => real() - 180_000; p = await page.sealViewer({ t: 'prompt', text: 'held by the relay' }); } finally { Date.now = real; }
+    expect(k.hosts[0].o.seal!.openRoom({ ...p, pid: 'p1', vid: 'v1', name: 'Ana' })).toBeNull();
+    const st = k.hosts[0].of('prompt-state').at(-1);
+    expect(st).toMatchObject({ pid: 'p1', state: 'blocked', reason: 'This message arrived too late. Send it again.' });
+    expect(st.floor).toBeGreaterThanOrEqual((real() - 1000) * 1000);
+    // The stored high-water mark is ahead of every counter sealed (the fake host does not seal: seal one here).
+    const w = k.hosts[0].o.seal!.sealHost({ t: 'items', items: [] }) as { e: { n: number } };
+    expect(getShare(k.db, info.id)!.hwm).toBeGreaterThan(w.e.n);
   });
 
   test('a viewer draft is checked here (the room cannot read it): a string within the cap, else dropped', async () => {

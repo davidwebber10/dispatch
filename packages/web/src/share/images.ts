@@ -88,7 +88,15 @@ function blobBytes(blob: Blob): Promise<Uint8Array> {
   });
 }
 
-export type UploadResult = { ok: true; imageId: string } | { ok: false; error: string };
+/** `imageHash`: the SHA-256 (hex) of the image; the sealed prompt names it, so only this image goes with it (Fable L6). */
+export type UploadResult = { ok: true; imageId: string; imageHash: string } | { ok: false; error: string };
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const d = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes as BufferSource));
+  let s = '';
+  for (const b of d) s += b.toString(16).padStart(2, '0');
+  return s;
+}
 
 /**
  * POST the prepared bytes to the room (the viewer cookie, the share's own origin), sealed (protocol 2: the relay
@@ -96,14 +104,17 @@ export type UploadResult = { ok: true; imageId: string } | { ok: false; error: s
  */
 export async function uploadImage(shareId: string, blob: Blob, seal: Pick<PageSeal, 'sealImage'>): Promise<UploadResult> {
   let r: Response;
+  let imageHash: string;
   try {
-    const body = await seal.sealImage(await blobBytes(blob));
+    const bytes = await blobBytes(blob);
+    imageHash = await sha256Hex(bytes);
+    const body = await seal.sealImage(bytes);
     r = await fetch(`/api/shares/${shareId}/images`, {
       method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/octet-stream' }, body: body as BodyInit,
     });
   } catch { return { ok: false, error: 'Not connected. Try again.' }; }
   const body = (await r.json().catch(() => ({}))) as { imageId?: unknown; error?: unknown };
-  if (r.ok && isImageId(body.imageId)) return { ok: true, imageId: body.imageId };
+  if (r.ok && isImageId(body.imageId)) return { ok: true, imageId: body.imageId, imageHash };
   const code = typeof body.error === 'string' ? body.error : '';
   return { ok: false, error: UPLOAD_ERRORS[code] ?? 'The image could not be sent. Try again.' };
 }

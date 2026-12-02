@@ -771,6 +771,11 @@ function initializeSchema(db: Database.Database): void {
     if (!cols.some((c) => c.name === 'e2e_key')) db.exec('ALTER TABLE thread_shares ADD COLUMN e2e_key TEXT');
     if (!cols.some((c) => c.name === 'e2e_seen')) db.exec("ALTER TABLE thread_shares ADD COLUMN e2e_seen TEXT NOT NULL DEFAULT '{}'");
   });
+  // The host counter's high-water mark (Fable L9): a restart with the clock behind still counts above the last run.
+  migrate(db, 'thread-shares-e2e-hwm', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'e2e_hwm')) db.exec('ALTER TABLE thread_shares ADD COLUMN e2e_hwm INTEGER NOT NULL DEFAULT 0');
+  });
   migrate(db, 'share-tab-cards', () => db.exec(`
     CREATE TABLE IF NOT EXISTS share_tab_cards (
       plugin_id   TEXT NOT NULL,

@@ -48,6 +48,9 @@ export const QUEUE_MAX_PER_SHARE = 5;
 /** The reasons a viewer sees: short and generic, never the screen model's own words. */
 export const VIEWER_REASONS = {
   viewOnly: 'This share is view only.',
+  /** The daemon refused the sealed message for its counter: it came too late or twice (Fable M3, L9). */
+  stale: 'This message arrived too late. Send it again.',
+  staleEdit: 'Your edit arrived too late. Edit the message again.',
   badName: 'That name is not allowed.',
   busyViewer: 'Your last message is still being checked.',
   queueFull: 'Too many messages are waiting. Try again later.',

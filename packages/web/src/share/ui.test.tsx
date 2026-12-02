@@ -15,7 +15,18 @@ import { fitFont } from './CliView';
 // The page's end-to-end layer is tested in e2e.test.ts and useShareSocket.test.tsx (with the real seals): here the
 // frames pass as they are, so these tests stay about the page. The tab has the link's key and the PIN it joined with.
 vi.mock('./e2e', () => ({
-  PageSeal: { create: async () => ({ vid: null, failedOpens: 0, plainFrame: (f: unknown) => f, openRoom: async (f: unknown) => f, sealViewer: async (f: unknown) => f, sealImage: async (b: Uint8Array) => b }) },
+  PageSeal: {
+    create: async () => {
+      // `test-lost` plays a stream problem (e2e.ts streamProblems, Fable M3).
+      const seal = {
+        vid: null, failedOpens: 0, streamProblems: 0,
+        plainFrame: (f: { t?: string }) => (f.t === 'test-lost' ? undefined : f),
+        openRoom: async (f: { t?: string }) => { if (f.t === 'test-lost') { seal.streamProblems++; return null; } return f; },
+        sealViewer: async (f: unknown) => f, sealImage: async (b: Uint8Array) => b,
+      };
+      return seal;
+    },
+  },
 }));
 const TEST_KEY = 'A'.repeat(43);
 beforeEach(() => { sessionStorage.setItem('lookwith:pin:abcdefgh2345', 'K7Q2M4XP'); });
@@ -571,6 +582,19 @@ describe('ShareApp', () => {
     act(() => { ws.frame({ t: 'config', config: cfg([]) }); });
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByText('Run the tests')).toBeNull();
+  });
+
+  it('Fable M3: lost updates: the page says so and reconnects (the room sends its snapshot again)', async () => {
+    const { ws } = await connect('pretty', 'view');
+    act(() => { ws.frame({ t: 'test-lost' }); });
+    await waitFor(() => expect(screen.getByText('Some updates were lost. Reloading…')).toBeInTheDocument());
+    await waitFor(() => expect(FakeWS.last).not.toBe(ws), { timeout: 4000 });
+    const ws2 = FakeWS.last!;
+    act(() => {
+      ws2.open();
+      ws2.frame({ t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config: { mode: 'view', tools: [], expiresAt: null, title: 'T' }, hostOnline: true });
+    });
+    expect(screen.queryByText('Some updates were lost. Reloading…')).toBeNull();
   });
 
   it('view only: no composer, no drafts; offline banner; ended screen', async () => {

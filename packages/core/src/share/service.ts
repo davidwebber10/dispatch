@@ -22,7 +22,7 @@ import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
 import { PromptEditError, PromptPipeline, PromptStaleError, VIEWER_REASONS, editedPromptText, imagesAllowed, type ApprovalMode, type ImageMeta, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike, type ViewerPrompt } from './pipeline.js';
 import { ImageDecoder, ImageRefused, type CanonicalImage } from './image-decode.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
-import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, saveSeen, setShareToolCalls, updateShare, type ShareRow } from './store.js';
+import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, saveHwm, saveSeen, setShareToolCalls, updateShare, type ShareRow } from './store.js';
 import { ShareSeal, newShareKey } from './e2e.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, viewerShown, type ShareItem } from './content.js';
@@ -649,7 +649,7 @@ export class ShareService {
       // The owner's tool-calls choice: a second link of the thread starts with the one the first link has.
       toolCalls: this.livesOf(terminalId).some((l) => l.row.toolCalls),
       startSeq: kind === 'pretty' ? (this.d.journal?.page(terminalId, { limit: 1 }).lastSeq ?? 0) : 0,
-      pin: newPin(), key: newShareKey(), seen: {}, expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
+      pin: newPin(), key: newShareKey(), seen: {}, hwm: 0, expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
     };
     const pinSalt = newPinSalt();
     const ownerName = this.ownerName();
@@ -871,8 +871,11 @@ export class ShareService {
     // key never goes live (Fable L1): its frames would leave plain.
     if (!row.key) throw new ShareError(409, 'share_no_key', 'This link has no end-to-end key. End it and share again.');
     const seal = new ShareSeal({
-      shareId: row.id, key: row.key, pin: row.pin, seen: row.seen,
+      shareId: row.id, key: row.key, pin: row.pin, seen: row.seen, hwm: row.hwm, now: () => this.now(),
       onPromptSeen: (seen) => { try { saveSeen(this.d.db, row.id, seen); } catch { /* kept in memory */ } },
+      onHwm: (hwm) => { try { saveHwm(this.d.db, row.id, hwm); } catch { /* the clock is the floor then */ } },
+      // A viewer's message that came too late or twice is never dropped in silence (Fable M3, L9).
+      onStale: (f) => this.onStaleFrame(row.id, f),
     });
     const opts: HostConnectionOptions = {
       seal,
@@ -1373,7 +1376,12 @@ export class ShareService {
       case 'prompt':
         if (typeof f.pid !== 'string' || typeof f.text !== 'string' || typeof f.name !== 'string') return;
         if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) { this.sendState(shareId, f.pid, 'blocked', 'The message is too long.'); return; }
-        if ((f as HostPromptFrame).imageId !== undefined) { void this.promptWithImage(l, { pid: f.pid, vid: String(f.vid ?? ''), name: f.name, text: f.text }, (f as HostPromptFrame).imageId); return; }
+        if ((f as HostPromptFrame).imageId !== undefined) {
+          // The image's SHA-256 is in the sealed prompt (Fable L6): only that image opens for this message.
+          const hash = typeof (f as { imageHash?: unknown }).imageHash === 'string' ? (f as { imageHash: string }).imageHash : undefined;
+          void this.promptWithImage(l, { pid: f.pid, vid: String(f.vid ?? ''), name: f.name, text: f.text }, (f as HostPromptFrame).imageId, hash);
+          return;
+        }
         void this.pipeline.onPrompt(shareId, { pid: f.pid, vid: String(f.vid ?? ''), name: f.name, text: f.text });
         return;
       // The viewer withdraws or edits their own prompt. `vid` is the room's (from the viewer's socket); the
@@ -1433,7 +1441,7 @@ export class ShareService {
    * (the pipeline checks again, and the pump at the last step). Then the bytes, fetched once from the relay, and
    * the canonical copy (image-decode.ts) that the owner sees and the thread gets (H3).
    */
-  private async promptWithImage(l: Live, p: ViewerPrompt, imageId: unknown): Promise<void> {
+  private async promptWithImage(l: Live, p: ViewerPrompt, imageId: unknown, imageHash?: string): Promise<void> {
     const shareId = l.row.id;
     const row = l.row;
     if (!isImageId(imageId) || row.mode !== 'interact' || row.kind !== 'pretty' || !imagesAllowed(row)) {
@@ -1442,7 +1450,7 @@ export class ShareService {
     }
     this.sendState(shareId, p.pid, 'checking');
     let raw: Buffer;
-    try { raw = await this.fetchImage(l, imageId, p.vid); } catch {
+    try { raw = await this.fetchImage(l, imageId, p.vid, imageHash); } catch {
       this.sendState(shareId, p.pid, 'blocked', 'The image could not be fetched. Attach it again.');
       return;
     }
@@ -1461,9 +1469,9 @@ export class ShareService {
    * The bytes of a viewer's upload from the relay (Fable review M5): the owner secret, no redirect, a time limit, a
    * capped read. Protocol 2: the relay holds the sealed upload; it opens here with the vid of the prompt's writer.
    */
-  private async fetchImage(l: Live, imageId: string, vid: string): Promise<Buffer> {
+  private async fetchImage(l: Live, imageId: string, vid: string, hash: string | undefined): Promise<Buffer> {
     const sealed = await this.fetchImageBytes(l.row.id, imageId);
-    const opened = l.seal.openImage(sealed, vid);
+    const opened = l.seal.openImage(sealed, vid, hash);
     if (!opened) throw new Error('the image did not open');
     return opened;
   }
@@ -1632,8 +1640,24 @@ export class ShareService {
     answer({ ok: true, items: page.items, hasMore: page.hasMore, next: page.next });
   }
 
-  private sendState(shareId: string, pid: string, state: PromptState, reason?: string, text?: string): void {
-    this.live.get(shareId)?.conn.send({ t: 'prompt-state', pid, state, ...(reason ? { reason } : {}), ...(text !== undefined ? { text } : {}) });
+  private sendState(shareId: string, pid: string, state: PromptState, reason?: string, text?: string, floor?: number): void {
+    this.live.get(shareId)?.conn.send({ t: 'prompt-state', pid, state, ...(reason ? { reason } : {}), ...(text !== undefined ? { text } : {}), ...(floor !== undefined ? { floor } : {}) });
+  }
+
+  /**
+   * A viewer's frame opened but its counter was old, too new, or seen (e2e.ts onStale). A new message: blocked, with
+   * words and the counter floor, so the page counts above it and the viewer sends again. An edit: the message keeps
+   * its state, and the viewer learns the edit did not get in. A draft or a files request: nothing to say.
+   */
+  private onStaleFrame(shareId: string, f: { t: string; vid: string; pid?: string; floor: number }): void {
+    if (!f.pid) return;
+    if (f.t === 'prompt') { this.sendState(shareId, f.pid, 'blocked', VIEWER_REASONS.stale, undefined, f.floor); return; }
+    if (f.t === 'edit-prompt') {
+      const pending = this.pipeline.pending(shareId).find((p) => p.pid === f.pid && p.vid === f.vid);
+      const queued = pending ? null : this.pipeline.queued(shareId).find((p) => p.pid === f.pid);
+      const state: PromptState | null = pending ? 'waiting' : queued ? 'queued' : null;
+      if (state) this.sendState(shareId, f.pid, state, VIEWER_REASONS.staleEdit, undefined, f.floor);
+    }
   }
 
   private pipelineShare(shareId: string): PipelineShare | null {
