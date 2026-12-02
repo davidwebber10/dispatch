@@ -56,6 +56,23 @@ describe('parseViewerFrame', () => {
     expect(parseViewerFrame(JSON.stringify({ t: 'presence', cursor: { col: 3, row: 40 }, sel: { start: { col: 0, row: 1 }, end: { col: 5, row: 2 } } }))).not.toBeNull();
     expect(parseViewerFrame(JSON.stringify({ t: 'presence', cursor: null, sel: null }))).toEqual({ t: 'presence', cursor: null, sel: null });
   });
+  it('keeps a precise Pretty anchor (path, part fractions, character, pixel offset) and drops unknown keys', () => {
+    const cursor = { item: '11514', fx: 0.4, fy: 0.2, path: ['tool:toolu_01AB', 'tool:toolu_01AB:output'], px: 0.3, py: 0.6, ch: 42, dx: 3.5, dy: -2, extra: 'x' };
+    const f = parseViewerFrame(JSON.stringify({ t: 'presence', cursor, sel: null }));
+    expect(f).toEqual({ t: 'presence', cursor: { item: '11514', fx: 0.4, fy: 0.2, path: ['tool:toolu_01AB', 'tool:toolu_01AB:output'], px: 0.3, py: 0.6, ch: 42, dx: 3.5, dy: -2 }, sel: null });
+  });
+  it('refuses a precise anchor with a bad optional field', () => {
+    const bad = (over: Record<string, unknown>) => parseViewerFrame(JSON.stringify({ t: 'presence', cursor: { item: '4', fx: 0, fy: 0, ...over }, sel: null }));
+    expect(bad({ path: 'tool:1' })).toBeNull();
+    expect(bad({ path: ['ok', 'has space'] })).toBeNull();
+    expect(bad({ path: ['a'.repeat(LIMITS.anchorPartMaxChars + 1)] })).toBeNull();
+    expect(bad({ path: Array.from({ length: LIMITS.anchorPathMax + 1 }, (_, i) => `p${i}`) })).toBeNull();
+    expect(bad({ ch: -1 })).toBeNull();
+    expect(bad({ ch: 1.5 })).toBeNull();
+    expect(bad({ dx: 1e6 })).toBeNull();
+    expect(bad({ px: 3 })).toBeNull();
+    expect(bad({ path: [] })).not.toBeNull();
+  });
   it('rejects junk', () => {
     expect(parseViewerFrame('nope')).toBeNull();
     expect(parseViewerFrame('{"t":"snapshot"}')).toBeNull();

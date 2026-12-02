@@ -11,8 +11,18 @@ export type ShareKind = 'pretty' | 'cli';
 export type PromptState = 'checking' | 'waiting' | 'sent' | 'declined' | 'blocked';
 export type EndReason = 'revoked' | 'expired' | 'pin-abuse';
 
-/** Pretty: an item id + fractions of the item's box. CLI: a buffer cell. */
-export type Anchor = { item: string; fx: number; fy: number } | { col: number; row: number };
+/**
+ * Optional precision for a Pretty anchor (2026-12-01). Old fields stay the fallback: a side that does
+ * not know these keys, or cannot find what they name, uses the item and its fractions.
+ *   path    the nested parts inside the item, outermost first (`data-share-part` names such as
+ *           `tool:<id>` then `tool:<id>:output`, or `md:<m>.<n>`: block n of the item's m-th Markdown)
+ *   px, py  fractions of the box of the deepest part in `path` (or of the item when there is no path)
+ *   ch      the character under the pointer: an offset in that part's rendered text
+ *   dx, dy  the pointer's pixel offset from that character's box (top-left)
+ */
+export interface AnchorDetail { path?: string[]; px?: number; py?: number; ch?: number; dx?: number; dy?: number }
+/** Pretty: an item id + fractions of the item's box (+ AnchorDetail). CLI: a buffer cell. */
+export type Anchor = ({ item: string; fx: number; fy: number } & AnchorDetail) | { col: number; row: number };
 /** Pretty: text offsets inside one item's rendered text. CLI: two buffer cells. */
 export type Range =
   | { item: string; start: number; end: number }
@@ -109,6 +119,11 @@ export const LIMITS = {
   titleMaxChars: 200,
   toolsMax: 64,
   presencePerSecond: 20,
+  /** A precise Pretty anchor: at most this many nested parts, each at most this many characters. */
+  anchorPathMax: 6,
+  anchorPartMaxChars: 160,
+  /** The largest pixel offset from a character's box (dx, dy). */
+  anchorOffsetMaxPx: 512,
   draftPerSecond: 10,
   snapshotMaxBytes: 2 * 1024 * 1024,
   ptyScrollbackMaxBytes: 512 * 1024,
@@ -154,9 +169,22 @@ const isCell = (v: unknown): v is { col: number; row: number } =>
   && (v.row as number) >= -LIMITS.maxRow && (v.row as number) <= LIMITS.maxRow;
 const isItemId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
 
+const PART_RE = /^[A-Za-z0-9_.:-]+$/;
+const isPart = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= LIMITS.anchorPartMaxChars && PART_RE.test(v);
+const isOffsetPx = (v: unknown): v is number => isNum(v) && Math.abs(v) <= LIMITS.anchorOffsetMaxPx;
+const opt = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || ok(v);
+
+/** The optional precision fields of a Pretty anchor: each one absent or valid. */
+function isAnchorDetail(v: Record<string, unknown>): boolean {
+  return opt(v.path, (p) => Array.isArray(p) && p.length <= LIMITS.anchorPathMax && p.every(isPart))
+    && opt(v.px, isFrac) && opt(v.py, isFrac)
+    && opt(v.ch, (c) => Number.isInteger(c) && (c as number) >= 0 && (c as number) <= 1_000_000)
+    && opt(v.dx, isOffsetPx) && opt(v.dy, isOffsetPx);
+}
+
 export function isAnchor(v: unknown): v is Anchor {
   if (!isObj(v)) return false;
-  if ('item' in v) return isItemId(v.item) && isFrac(v.fx) && isFrac(v.fy);
+  if ('item' in v) return isItemId(v.item) && isFrac(v.fx) && isFrac(v.fy) && isAnchorDetail(v);
   return isCell(v);
 }
 
@@ -190,7 +218,11 @@ export function parseViewerFrame(raw: string): ViewerFrame | null {
 
 /** Copy only the known fields, so extra keys never travel on. */
 export function cleanAnchor(a: Anchor): Anchor {
-  return 'item' in a ? { item: a.item, fx: a.fx, fy: a.fy } : { col: a.col, row: a.row };
+  if (!('item' in a)) return { col: a.col, row: a.row };
+  const out: Anchor = { item: a.item, fx: a.fx, fy: a.fy };
+  if (a.path && a.path.length) out.path = a.path.slice();
+  for (const k of ['px', 'py', 'ch', 'dx', 'dy'] as const) if (a[k] !== undefined) out[k] = a[k];
+  return out;
 }
 export function cleanRange(r: Range): Range {
   return 'item' in r

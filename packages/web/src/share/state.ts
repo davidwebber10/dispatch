@@ -1,5 +1,5 @@
 import {
-  LIMITS, OWNER_COLOR, isAnchor, isRange,
+  LIMITS, OWNER_COLOR, isAnchor, isRange, cleanAnchor as cleanWireAnchor,
   type Anchor, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
 } from './protocol';
 import { foldItems, upsertItems } from './items';
@@ -86,7 +86,7 @@ export function cleanWho(w: unknown): Who | null {
 /** An anchor from a frame, clamped (fractions to -0.5..1.5, cells to the buffer range), or null. */
 export function cleanAnchor(a: unknown): Anchor | null {
   if (!isAnchor(a)) return null;
-  if ('item' in a) return { item: a.item, fx: clamp(a.fx, -0.5, 1.5), fy: clamp(a.fy, -0.5, 1.5) };
+  if ('item' in a) return { ...cleanWireAnchor(a), fx: clamp(a.fx, -0.5, 1.5), fy: clamp(a.fy, -0.5, 1.5) } as Anchor;
   return { col: clamp(a.col, 0, 9999), row: clamp(a.row, -ROW_LIMIT, ROW_LIMIT) };
 }
 
