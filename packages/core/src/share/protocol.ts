@@ -341,3 +341,74 @@ export function colorFor(id: string): string {
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
   return PRESENCE_COLORS[h % PRESENCE_COLORS.length];
 }
+
+// ---- viewer images (docs/superpowers/specs/2026-12-01-share-viewer-images-design.md, Fable review) ------
+//
+// A viewer of an Interact link with "Allow images" on attaches one image to a message. The page shrinks it
+// on a canvas (fitImage) and re-encodes it as png or jpeg, then uploads it: POST /api/shares/:id/images with
+// the viewer cookie, from the share's own origin. The room answers an `imageId` (128 bits) bound to that viewer,
+// for one use, for 2 minutes. The prompt frame names it (`{ t: 'prompt', text, imageId }`, text may be empty).
+// The host fetches the bytes once (owner GET /api/shares/:id/images/:imageId), re-encodes them, and the image
+// ALWAYS waits for the owner (H1). The room keeps waiting images in memory only (M4).
+
+export const IMAGE_LIMITS = {
+  /** The largest upload; the Worker refuses a bigger Content-Length before the room sees it. */
+  uploadMaxBytes: 1_572_864,
+  /** The size the thread's model takes without scaling it again (H3): the long side and the pixel count. */
+  maxSide: 1568,
+  maxPixels: 1_150_000,
+  /** An uploaded image that no prompt claimed is gone after this. */
+  imageTtlMs: 120_000,
+  /** Rates, counted at upload (M2): per viewer and per room. */
+  perViewerInWindow: 6,
+  perViewerWindowMs: 10 * 60 * 1000,
+  perRoomInWindow: 30,
+  perRoomWindowMs: 60 * 60 * 1000,
+  /** Images held in the room's memory at once, per viewer and per room (M4). */
+  waitingPerViewer: 3,
+  waitingPerRoom: 10,
+} as const;
+
+export const IMAGE_TYPES = ['image/png', 'image/jpeg'] as const;
+export type ImageType = (typeof IMAGE_TYPES)[number];
+
+/** An image id as the room makes it: 16 random bytes in lower-case hex. */
+export const IMAGE_ID_RE = /^[0-9a-f]{32}$/;
+export const isImageId = (v: unknown): v is string => typeof v === 'string' && IMAGE_ID_RE.test(v);
+
+/** Png or jpeg by the first bytes, or null (the name and the declared type count for nothing). */
+export function sniffImageType(b: Uint8Array): ImageType | null {
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) return 'image/png';
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  return null;
+}
+
+/**
+ * The `imageId` of a viewer's prompt frame: the id, undefined when the frame has none (or is not a prompt), or
+ * null when it has a malformed one (the room drops the frame).
+ */
+export function promptImageId(raw: string): string | null | undefined {
+  let v: unknown;
+  try { v = JSON.parse(raw); } catch { return undefined; }
+  if (!isObj(v) || v.t !== 'prompt' || v.imageId === undefined) return undefined;
+  return isImageId(v.imageId) ? v.imageId : null;
+}
+
+/** The size a viewer page shrinks an image to: the long side and the pixel count within IMAGE_LIMITS. */
+export function fitImage(width: number, height: number): { width: number; height: number } {
+  const scale = Math.min(1, IMAGE_LIMITS.maxSide / Math.max(width, height), Math.sqrt(IMAGE_LIMITS.maxPixels / (width * height)));
+  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) };
+}
+
+/** Owner → room: "Allow images" in the create body and in a PATCH. The room keeps it off for a CLI link. */
+export interface ShareImagesSetting { images?: boolean }
+/** Room → host: a prompt with an image. */
+export type HostPromptFrame = Extract<RoomToHostFrame, { t: 'prompt' }> & { imageId?: string };
+/** Room → viewer: images on or off for this link (after hello, and at each change), and a refused image. */
+export type ImagesFrame = { t: 'images'; on: boolean };
+export type ImageErrorFrame = { t: 'error'; code: 'image'; message: string };
+export type RoomToViewerImageFrame = RoomToViewerFrame | ImagesFrame | ImageErrorFrame;
+/** The upload's refusals (JSON `{ error }`). */
+export type ImageUploadError =
+  | 'bad_origin' | 'length_required' | 'too_large' | 'unauthorized' | 'view_only' | 'images_off' | 'host_offline'
+  | 'too_many_waiting' | 'rate_limited' | 'bad_type' | 'not_found';

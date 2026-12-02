@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   LIMITS, PROTOCOL_VERSION, cleanName, colorFor, nameKey, isShareConfig, isValidPin, normalizePin, parseHostFrame,
-  parseViewerFrame, pickConfig,
-  type CreateShareBody, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
+  parseViewerFrame, pickConfig, IMAGE_LIMITS, IMAGE_TYPES, promptImageId, sniffImageType,
+  type CreateShareBody, type HostPromptFrame, type ImageType, type ImageUploadError, type RoomToViewerImageFrame, type ShareImagesSetting, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
   type ShareConfig, type SnapshotFrame, type Viewer,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
@@ -20,7 +20,12 @@ export interface Meta extends CreateShareBody {
   /** IPs that were locked at least once: their wrong PINs no longer count toward the share-wide lock. Missing in older records. */
   lockedIps?: string[];
   tokens: number;
+  /** "Allow images" (an Interact Pretty link only). Missing in older records: off. */
+  images?: boolean;
 }
+
+/** An uploaded image, held in memory only (Fable review M4) until the host takes it, it expires, or the share ends. */
+interface HeldImage { vid: string; type: ImageType; bytes: Uint8Array; at: number; pid?: string }
 
 /** At most this many IPs are kept in `lockedIps` (the oldest go first). */
 const LOCKED_IPS_MAX = 500;
@@ -71,6 +76,8 @@ export class ShareRoom extends DurableObject<Env> {
   private presenceBuckets = new Map<string, Bucket>();
   private draftBuckets = new Map<string, Bucket>();
   private activityBuckets = new Map<string, Bucket>();
+  /** Waiting images by imageId (memory only: a restart of the room drops them, and the viewer attaches again). */
+  private heldImages = new Map<string, HeldImage>();
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -116,10 +123,10 @@ export class ShareRoom extends DurableObject<Env> {
   private viewers(): WebSocket[] { return this.ctx.getWebSockets('viewer'); }
   private att(ws: WebSocket): Attachment | null { return (ws.deserializeAttachment() as Attachment | null) ?? null; }
 
-  private send(ws: WebSocket, frame: RoomToViewerFrame | RoomToHostFrame) {
+  private send(ws: WebSocket, frame: RoomToViewerImageFrame | RoomToHostFrame | HostPromptFrame) {
     try { ws.send(JSON.stringify(frame)); } catch { /* socket closing */ }
   }
-  private toViewers(frame: RoomToViewerFrame, except?: WebSocket) {
+  private toViewers(frame: RoomToViewerImageFrame, except?: WebSocket) {
     const text = JSON.stringify(frame);
     for (const ws of this.viewers()) if (ws !== except) { try { ws.send(text); } catch { /* closing */ } }
   }
@@ -157,6 +164,7 @@ export class ShareRoom extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
     this.meta = null;
     this.snapshot = null;
+    this.heldImages.clear();
   }
 
   // ---- HTTP entry (the Worker routes /api/shares/:id/* here) ------------------------------------
@@ -181,6 +189,8 @@ export class ShareRoom extends DurableObject<Env> {
     if (op === 'join' && req.method === 'POST') return this.join(req, ip);
     if (op === 'me' && req.method === 'GET') return this.me(req);
     if (op === 'ws') return this.acceptViewer(req);
+    if (op === 'images' && req.method === 'POST' && !owner && parts.length === 4) return this.uploadImage(req);
+    if (op === 'images' && req.method === 'GET' && owner && parts.length === 5) return this.takeImage(parts[4]);
     return json({ error: 'not_found' }, 404);
   }
 
@@ -188,7 +198,8 @@ export class ShareRoom extends DurableObject<Env> {
     const body = (await req.json().catch(() => null)) as CreateShareBody | null;
     if (!body || !isShareConfig(body) || (body.kind !== 'pretty' && body.kind !== 'cli')
       || !/^[0-9a-f]{64}$/.test(body.pinHash ?? '') || !/^[0-9a-f]{32}$/.test(body.pinSalt ?? '')
-      || (body.ownerName !== undefined && typeof body.ownerName !== 'string')) {
+      || (body.ownerName !== undefined && typeof body.ownerName !== 'string')
+      || ((body as ShareImagesSetting).images !== undefined && typeof (body as ShareImagesSetting).images !== 'boolean')) {
       return json({ error: 'bad_request' }, 400);
     }
     if (await this.loadMeta()) return json({ error: 'exists' }, 409);
@@ -200,7 +211,9 @@ export class ShareRoom extends DurableObject<Env> {
       title: body.title, pinHash: body.pinHash, pinSalt: body.pinSalt,
       ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, LIMITS.nameMaxChars) : undefined,
       createdAt: Date.now(), wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, lockedIps: [], tokens: 0,
+      images: (body as ShareImagesSetting).images === true,
     };
+    this.heldImages.clear();
     await this.saveMeta(m);
     if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
     return json({ ok: true }, 201);
@@ -220,8 +233,11 @@ export class ShareRoom extends DurableObject<Env> {
   private async patch(req: Request): Promise<Response> {
     const m = await this.live();
     if (!m) return json({ error: 'not_found' }, 404);
-    const body = (await req.json().catch(() => null)) as Partial<ShareConfig> | null;
-    return (await this.applyConfig(m, body ?? {})) ? json({ ok: true }) : json({ error: 'bad_request' }, 400);
+    const body = (await req.json().catch(() => null)) as (Partial<ShareConfig> & ShareImagesSetting) | null;
+    if (body?.images !== undefined && typeof body.images !== 'boolean') return json({ error: 'bad_request' }, 400);
+    if (!(await this.applyConfig(m, body ?? {}))) return json({ error: 'bad_request' }, 400);
+    if (typeof body?.images === 'boolean') await this.setImages(m, body.images);
+    return json({ ok: true });
   }
 
   private locked(m: Meta, ip: string, now = Date.now()): number {
@@ -331,6 +347,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.send(server, {
       t: 'hello', vid: v.vid, name: v.name, color, kind: m.kind, config: this.config(m), hostOnline: this.host() !== null, ...(m.ownerName ? { ownerName: m.ownerName } : {}),
     });
+    this.send(server, { t: 'images', on: this.imagesOn(m) });
     const snap = await this.loadSnapshot();
     if (snap) this.send(server, snap);
     this.announceViewers();
@@ -416,7 +433,10 @@ export class ShareRoom extends DurableObject<Env> {
         const vid = await this.ctx.storage.get<string>(`pid:${f.pid}`);
         if (!vid) return;
         this.toVid(vid, { t: 'prompt-state', pid: f.pid, state: f.state, reason: f.reason, ...(typeof f.text === 'string' ? { text: f.text } : {}) });
-        if (FINAL_STATES.includes(f.state)) await this.ctx.storage.delete(`pid:${f.pid}`);
+        if (FINAL_STATES.includes(f.state)) {
+          await this.ctx.storage.delete(`pid:${f.pid}`);
+          for (const [k, im] of this.heldImages) if (im.pid === f.pid) this.heldImages.delete(k);
+        }
         return;
       }
       case 'end':
@@ -462,18 +482,98 @@ export class ShareRoom extends DurableObject<Env> {
     if (m.mode !== 'interact') return this.send(ws, { t: 'error', code: 'view-only', message: 'This share is view only.' });
     if (f.t === 'cancel-prompt' || f.t === 'edit-prompt') return this.onChangePrompt(ws, a, f);
     const text = f.text.trim();
-    if (!text) return;
+    const imageId = promptImageId(raw);
+    if (imageId === null) return;
+    if (!text && !imageId) return;
     if (new TextEncoder().encode(text).length > LIMITS.promptMaxBytes) {
       return this.send(ws, { t: 'error', code: 'too-long', message: 'The message is too long (8 KB at most).' });
     }
     const h = this.host();
     if (!h) return this.send(ws, { t: 'error', code: 'host-offline', message: 'The owner is offline. Try again later.' });
     // Rate limits live in storage, keyed by the person (not the socket), plus a budget for the whole room.
+    // An image: this viewer's own, unclaimed, not expired, and images still on (one use, M2).
+    const held = imageId ? this.heldImage(imageId) : null;
+    if (imageId && (!held || held.vid !== a.vid || held.pid || !this.imagesOn(m))) {
+      return this.send(ws, { t: 'error', code: 'image', message: 'The image is no longer available. Attach it again.' });
+    }
     if (!(await this.takePromptRate(ws, a))) return;
     const pid = randomId(10);
     await this.ctx.storage.put(`pid:${pid}`, a.vid);
+    if (held) { held.pid = pid; held.at = Date.now(); }
     this.send(ws, { t: 'prompt-ack', pid, text });
-    this.send(h, { t: 'prompt', pid, vid: a.vid, name: a.name, text });
+    this.send(h, { t: 'prompt', pid, vid: a.vid, name: a.name, text, ...(imageId ? { imageId } : {}) });
+  }
+
+  // ---- viewer images (spec 2026-12-01-share-viewer-images-design.md, Fable review M1, M2, M4) ---------------
+
+  /** Images are on: the owner allowed them on an Interact Pretty link. */
+  private imagesOn(m: Meta): boolean { return m.images === true && m.mode === 'interact' && m.kind === 'pretty'; }
+
+  private async setImages(m: Meta, on: boolean) {
+    m.images = on;
+    await this.saveMeta(m);
+    if (!this.imagesOn(m)) this.heldImages.clear();
+    this.toViewers({ t: 'images', on: this.imagesOn(m) });
+  }
+
+  /** Lazy cleanup (the room's one alarm is the share's end): an image older than its life goes. */
+  private sweepImages(now = Date.now()) {
+    for (const [k, im] of this.heldImages) if (now - im.at > IMAGE_LIMITS.imageTtlMs) this.heldImages.delete(k);
+  }
+  private heldImage(imageId: string): HeldImage | null {
+    this.sweepImages();
+    return this.heldImages.get(imageId) ?? null;
+  }
+
+  /**
+   * POST /api/shares/:id/images (a viewer). The Worker checked the Origin and the Content-Length. Here, in this
+   * order: the cookie, Interact, images on, the host online, the waiting caps and the rates (counted now, at
+   * upload), then the body: counted while it is read, png or jpeg by its first bytes, matching its type.
+   */
+  private async uploadImage(req: Request): Promise<Response> {
+    const no = (error: ImageUploadError, status: number) => json({ error }, status);
+    const m = await this.live();
+    if (!m) return no('not_found', 404);
+    const v = await this.viewerFromCookie(req, m);
+    if (!v) return no('unauthorized', 401);
+    if (m.mode !== 'interact') return no('view_only', 403);
+    if (!this.imagesOn(m)) return no('images_off', 403);
+    if (!this.host()) return no('host_offline', 409);
+    const now = Date.now();
+    this.sweepImages(now);
+    const held = [...this.heldImages.values()];
+    if (held.filter((x) => x.vid === v.vid).length >= IMAGE_LIMITS.waitingPerViewer || held.length >= IMAGE_LIMITS.waitingPerRoom) {
+      await this.countImageRate(v.vid, now);
+      return no('too_many_waiting', 429);
+    }
+    if (!(await this.countImageRate(v.vid, now))) return no('rate_limited', 429);
+    const type = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (!(IMAGE_TYPES as readonly string[]).includes(type)) return no('bad_type', 415);
+    const bytes = await readCapped(req, IMAGE_LIMITS.uploadMaxBytes);
+    if (!bytes) return no('too_large', 413);
+    if (sniffImageType(bytes) !== type) return no('bad_type', 415);
+    const imageId = randomHex(16);
+    this.heldImages.set(imageId, { vid: v.vid, type: type as ImageType, bytes, at: now });
+    return json({ ok: true, imageId }, 201);
+  }
+
+  /** Count one upload for the viewer and the room (in storage, so a reconnect or a new vid does not reset it). False: over a rate. */
+  private async countImageRate(vid: string, now: number): Promise<boolean> {
+    const mine = ((await this.ctx.storage.get<number[]>(`imgRate:${vid}`)) ?? []).filter((t) => now - t < IMAGE_LIMITS.perViewerWindowMs);
+    const room = ((await this.ctx.storage.get<number[]>('imgRoom')) ?? []).filter((t) => now - t < IMAGE_LIMITS.perRoomWindowMs);
+    const over = mine.length >= IMAGE_LIMITS.perViewerInWindow || room.length >= IMAGE_LIMITS.perRoomInWindow;
+    await this.ctx.storage.put({ [`imgRate:${vid}`]: [...mine, now], imgRoom: [...room, now] });
+    return !over;
+  }
+
+  /** GET /api/shares/:id/images/:imageId (the owner): the bytes of a claimed image, once; then the room forgets them. */
+  private async takeImage(imageId: string | undefined): Promise<Response> {
+    const m = await this.live();
+    if (!m || !imageId) return json({ error: 'not_found' }, 404);
+    const held = this.heldImage(imageId);
+    if (!held || !held.pid) return json({ error: 'not_found' }, 404);
+    this.heldImages.delete(imageId);
+    return new Response(held.bytes, { status: 200, headers: { 'content-type': held.type, 'cache-control': 'no-store' } });
   }
 
   /** The per-person interval and the room budget for prompts (and edits). False: refused, the viewer is told. */
@@ -609,4 +709,31 @@ export function appendB64(a: string, b: string): string {
   const out = new Uint8Array(x.length + y.length);
   out.set(x); out.set(y, x.length);
   return bytesToB64(out.length > LIMITS.ptyScrollbackMaxBytes ? out.subarray(out.length - LIMITS.ptyScrollbackMaxBytes) : out);
+}
+
+/** 16 random bytes as hex (an image id: 128 bits, never guessed). */
+function randomHex(n: number): string {
+  const b = crypto.getRandomValues(new Uint8Array(n));
+  let s = '';
+  for (const x of b) s += x.toString(16).padStart(2, '0');
+  return s;
+}
+
+/** The request body, counted while it is read: null when it passes `max` bytes (the read stops there). */
+async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) { try { await reader.cancel(); } catch { /* gone */ } return null; }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out;
 }

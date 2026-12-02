@@ -364,3 +364,118 @@ describe('lookwith relay (live)', () => {
     expect(await (await fetch(`${BASE}/api/shares/${s}/info`)).json()).toMatchObject({ exists: false });
   }, 15_000);
 });
+
+// ---- viewer images (spec 2026-12-01-share-viewer-images-design.md, Fable review M1, M2, M4) -----------------
+describe('lookwith relay (live): viewer images', () => {
+  const IMG_MAX = 1_572_864; // IMAGE_LIMITS.uploadMaxBytes
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+  async function upload(shareId: string, cookie: string | null, body: BodyInit, o: { type?: string; origin?: string | null; headers?: Record<string, string> } = {}) {
+    const headers: Record<string, string> = { 'content-type': o.type ?? 'image/png', 'cf-connecting-ip': freshIp(), ...(o.headers ?? {}) };
+    if (cookie) headers.cookie = cookie;
+    if (o.origin !== null) headers.origin = o.origin ?? BASE;
+    return fetch(`${BASE}/api/shares/${shareId}/images`, { method: 'POST', headers, body, ...(body instanceof ReadableStream ? { duplex: 'half' } : {}) } as RequestInit);
+  }
+  const imagesOn = (s: string, on: boolean) => fetch(`${BASE}/api/shares/${s}`, { method: 'PATCH', headers: AUTH, body: JSON.stringify({ images: on }) });
+
+  it('refuses an upload in order: origin, length, cookie, interact, images, host', async () => {
+    const s = id('imgorder');
+    await create(s, { mode: 'view' });
+    const { cookie } = await join(s);
+    expect((await upload(s, cookie, PNG, { origin: null })).status).toBe(403); // no Origin
+    expect((await upload(s, cookie, PNG, { origin: 'https://evil.example' })).status).toBe(403);
+    const stream = new ReadableStream({ start(c) { c.enqueue(PNG); c.close(); } });
+    expect((await upload(s, cookie, stream)).status).toBe(411); // no Content-Length
+    expect((await upload(s, null, PNG)).status).toBe(401);
+    const view = await upload(s, cookie, PNG);
+    expect(view.status).toBe(403);
+    expect(await view.json()).toEqual({ error: 'view_only' });
+    const i = id('imgoff');
+    await create(i, { mode: 'interact' });
+    const ic = (await join(i)).cookie;
+    expect(await (await upload(i, ic, PNG)).json()).toEqual({ error: 'images_off' });
+    expect((await imagesOn(i, true)).status).toBe(200);
+    const off = await upload(i, ic, PNG);
+    expect(off.status).toBe(409);
+    expect(await off.json()).toEqual({ error: 'host_offline' });
+    // A CLI link never takes images, even when asked.
+    const c = id('imgcli');
+    await create(c, { mode: 'interact', kind: 'cli', images: true });
+    const cc = (await join(c)).cookie;
+    const h = host(c); await h.open();
+    expect(await (await upload(c, cc, PNG)).json()).toEqual({ error: 'images_off' });
+    h.close();
+  }, 20_000);
+
+  it('refuses a big body by its length, a wrong type, and bytes that are not the type they claim', async () => {
+    const s = id('imgsize');
+    await create(s, { mode: 'interact', images: true });
+    const { cookie } = await join(s);
+    const h = host(s); await h.open();
+    const big = new Uint8Array(IMG_MAX + 1); big.set(PNG);
+    expect((await upload(s, cookie, big)).status).toBe(413);
+    expect((await upload(s, cookie, PNG, { type: 'image/gif' })).status).toBe(415);
+    expect((await upload(s, cookie, new TextEncoder().encode('just text, named png'))).status).toBe(415);
+    expect((await upload(s, cookie, PNG, { type: 'image/jpeg' })).status).toBe(415); // png bytes, jpeg label
+    h.close();
+  }, 20_000);
+
+  it('takes an image, binds it to the viewer, hands it to the host once, then forgets it', async () => {
+    const s = id('imgflow');
+    await create(s, { mode: 'interact', images: false });
+    const ana = await join(s, PIN, 'Ana');
+    const bo = await join(s, PIN, 'Bo');
+    const h = host(s); await h.open();
+    const a = viewer(s, ana.cookie!); await a.open(); await a.next('hello');
+    expect(await a.next('images')).toEqual({ t: 'images', on: false });
+    const b = viewer(s, bo.cookie!); await b.open(); await b.next('hello');
+    await imagesOn(s, true);
+    expect(await a.next('images')).toEqual({ t: 'images', on: true });
+    const up = await upload(s, ana.cookie, PNG);
+    expect(up.status).toBe(201);
+    const { imageId } = await up.json() as { imageId: string };
+    expect(imageId).toMatch(/^[0-9a-f]{32}$/);
+    // Nobody but the owner reads the bytes, and only after the prompt claimed them.
+    expect((await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: { cookie: ana.cookie! } })).status).toBe(401);
+    expect((await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: AUTH })).status).toBe(404);
+    // Bo cannot use Ana's image.
+    b.send({ t: 'prompt', text: 'mine now', imageId });
+    expect((await b.next('error')).code).toBe('image');
+    // Ana sends it with no text: the host gets the imageId.
+    a.send({ t: 'prompt', text: '', imageId });
+    const ack = await a.next('prompt-ack');
+    const hp = await h.next('prompt');
+    expect(hp).toMatchObject({ pid: ack.pid, name: 'Ana', text: '', imageId });
+    const got = await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: AUTH });
+    expect(got.status).toBe(200);
+    expect(got.headers.get('content-type')).toBe('image/png');
+    expect(new Uint8Array(await got.arrayBuffer())).toEqual(PNG);
+    expect((await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: AUTH })).status).toBe(404); // one fetch
+    // One use: the same id again is refused.
+    await new Promise((r) => setTimeout(r, 3100));
+    a.send({ t: 'prompt', text: 'again', imageId });
+    expect((await a.next('error')).code).toBe('image');
+    h.close();
+  }, 30_000);
+
+  it('caps waiting images per viewer, counts the rate at upload, and drops held images when images go off', async () => {
+    const s = id('imgrate');
+    await create(s, { mode: 'interact', images: true });
+    const { cookie } = await join(s);
+    const h = host(s); await h.open();
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) { const r = await upload(s, cookie, PNG); expect(r.status).toBe(201); ids.push((await r.json() as { imageId: string }).imageId); }
+    const full = await upload(s, cookie, PNG);
+    expect(full.status).toBe(429);
+    expect(await full.json()).toEqual({ error: 'too_many_waiting' });
+    await imagesOn(s, false); // held images go
+    await imagesOn(s, true);
+    for (let i = 0; i < 2; i++) expect((await upload(s, cookie, PNG)).status).toBe(201);
+    const rate = await upload(s, cookie, PNG); // the 7th in 10 minutes (the refused one counted too)
+    expect(rate.status).toBe(429);
+    expect(await rate.json()).toEqual({ error: 'rate_limited' });
+    const v = viewer(s, cookie!); await v.open(); await v.next('hello');
+    v.send({ t: 'prompt', text: 'old one', imageId: ids[0] });
+    expect((await v.next('error')).code).toBe('image');
+    h.close();
+  }, 30_000);
+});
