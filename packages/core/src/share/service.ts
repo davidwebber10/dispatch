@@ -20,7 +20,7 @@ import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
 import { PromptPipeline, type ApprovalMode, type PendingPrompt, type PipelineShare, type TurnsLike } from './pipeline.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
-import { denyOutput, toolDenied, toolDeniedSync, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
+import { denyOutput, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
 import { viewerMessage, viewerTagOf } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
@@ -60,6 +60,8 @@ export interface ShareThread {
   structured: boolean;
   /** The working directory: a viewer's file tools stay inside it. */
   cwd?: string | null;
+  /** The MCP servers the thread was started with (config.toolsAvailable): the only ones a share may grant. */
+  mcpServers?: string[] | null;
 }
 
 /** The host socket, as the service uses it (HostConnection; a test passes a fake). */
@@ -340,7 +342,7 @@ export class ShareService {
     const approval = p.approval ?? defaults.approval;
     const tools = mode === 'interact' ? (p.tools ?? defaults.tools) : (p.tools ?? []);
     const minutes = p.minutes === undefined ? defaults.minutes : p.minutes;
-    const combo = comboProblem({ mode, minutes, tools, approval });
+    const combo = comboProblem({ mode, minutes, tools, approval }) ?? toolsProblem(tools, approval, thread.mcpServers ?? []);
     if (combo) throw new ShareError(400, 'bad_share', combo);
     const now = this.now();
     const kind: ShareKind = thread.structured ? 'pretty' : 'cli';
@@ -380,7 +382,7 @@ export class ShareService {
     const tools = p.tools ?? row.tools;
     const expiresAt = p.minutes === undefined ? row.expiresAt : p.minutes === null ? null : this.now() + p.minutes * 60_000;
     const approval = p.approval ?? row.approval;
-    const combo = comboProblem({ mode, expiresAt, tools, approval });
+    const combo = comboProblem({ mode, expiresAt, tools, approval }) ?? toolsProblem(tools, approval, this.d.threads.get(terminalId)?.mcpServers ?? []);
     if (combo) throw new ShareError(400, 'bad_share', combo);
     // The relay keeps mode, tools and the end time; the approval policy is this computer's alone.
     try {

@@ -4,7 +4,8 @@
 // an allowed tool must also pass the input rules (gate-rules.ts). The same decision serves the
 // PreToolUse command hook (CLI and Pretty Claude threads, gate-hook.ts) and the Pretty `can_use_tool` path.
 //
-// The allowlist holds tool names, plus `mcp__<server>` entries (one per MCP server; no wildcard).
+// The allowlist holds tool names, plus one whole-server entry per MCP server: `mcp__<server>__*` (the web's
+// form) or `mcp__<server>`. No other wildcard.
 import { READ_TOOLS, EDIT_TOOLS, fileToolDenied, fetchDenied, fetchDeniedStatic, insideReal, type FetchContext } from './gate-rules.js';
 import type { ApprovalMode } from './pipeline.js';
 
@@ -45,30 +46,54 @@ export function mcpParts(name: string): { server: string; tool: string } | null 
   return { server: rest.slice(0, i), tool: rest.slice(i + 2) };
 }
 
-/** Why `tools` is not a valid allowlist for a share with this approval mode, or null. */
-export function toolsProblem(tools: unknown, approval: ApprovalMode): string | null {
+/** The whole-server grant of one MCP server: `mcp__<server>` or the web's `mcp__<server>__*`; null for anything else. */
+export function mcpServerOf(entry: string): string | null {
+  if (!entry.startsWith('mcp__')) return null;
+  const rest = entry.slice(5);
+  const server = rest.endsWith('__*') ? rest.slice(0, -3) : rest;
+  if (!SERVER_RE.test(server) || server.includes('__')) return null;
+  return server;
+}
+
+/**
+ * True for a tool a share may hold only when the owner approves every message (approval "ask"):
+ * Edit and Run (full control of this Mac), every MCP server (security review 2, M6: a browser or mail
+ * server is full control too), and WebFetch (M8: a name can resolve to a local address after the check).
+ */
+export function needsAsk(tool: string): boolean {
+  return FULL_CONTROL_TOOLS.includes(tool) || tool === 'WebFetch' || tool.startsWith('mcp__');
+}
+
+/**
+ * Why `tools` is not a valid allowlist for a share with this approval mode, or null. `mcpServers`: the MCP
+ * servers the thread was started with; when given, an entry for any other server is refused.
+ */
+export function toolsProblem(tools: unknown, approval: ApprovalMode, mcpServers?: readonly string[] | null): string | null {
   if (!Array.isArray(tools) || tools.length > 64) return 'tools must be a list of at most 64 tool names.';
   for (const t of tools) {
     if (typeof t !== 'string' || !t) return 'tools must be a list of tool names.';
-    if (t.includes('*')) return `"${t}": wildcards are not allowed; name each tool, or each MCP server as mcp__<server>.`;
     if (t.startsWith('mcp__')) {
-      const server = t.slice(5);
-      if (!SERVER_RE.test(server) || server.includes('__')) return `"${t}": name one MCP server as mcp__<server>.`;
+      const server = mcpServerOf(t);
+      if (!server) return `"${t}": name one whole MCP server as mcp__<server>__*; no other wildcard, and no single MCP tool.`;
       if (FORBIDDEN_SERVER_RE.test(server)) return `"${t}": viewers may never use this MCP server.`;
+      if (mcpServers && !mcpServers.includes(server)) return `"${t}": the MCP server "${server}" is not one this thread was started with.`;
+      if (approval !== 'ask') return `"${t}": an MCP server can act for you anywhere it reaches: it needs approval "ask" (the owner approves every message).`;
       continue;
     }
+    if (t.includes('*')) return `"${t}": wildcards are not allowed; name each tool, or each MCP server as mcp__<server>__*.`;
     if (!KNOWN_TOOLS.has(t)) return `"${t}": viewers may not use this tool.`;
     if (FULL_CONTROL_TOOLS.includes(t) && approval !== 'ask') return `"${t}" gives full control of this Mac: it needs approval "ask" (the owner approves every message).`;
+    if (needsAsk(t) && approval !== 'ask') return `"${t}" can reach this Mac's network: it needs approval "ask" (the owner approves every message).`;
   }
   return null;
 }
 
-/** True when `name` is allowed by `tools`: an exact tool name, or an MCP tool of a listed `mcp__<server>`. */
+/** True when `name` is allowed by `tools`: an exact tool name, or an MCP tool of a listed whole server. */
 export function toolAllowed(tools: readonly string[], name: string): boolean {
   const mcp = mcpParts(name);
   if (mcp) {
     if (FORBIDDEN_SERVER_RE.test(mcp.server) || FORBIDDEN_MCP_TOOL_RE.test(mcp.tool)) return false;
-    return tools.includes(`mcp__${mcp.server}`);
+    return tools.includes(`mcp__${mcp.server}`) || tools.includes(`mcp__${mcp.server}__*`);
   }
   return tools.includes(name) && KNOWN_TOOLS.has(name);
 }

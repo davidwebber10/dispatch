@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_SHARE_TOOLS, FULL_CONTROL_TOOLS, TOOL_GROUPS, denyOutput, toolAllowed, toolDenied, toolDeniedSync, toolsProblem, type ViewerTurn } from './tool-gate.js';
+import { DEFAULT_SHARE_TOOLS, FULL_CONTROL_TOOLS, TOOL_GROUPS, denyOutput, needsAsk, toolAllowed, toolDenied, toolDeniedSync, toolsProblem, type ViewerTurn } from './tool-gate.js';
 
 const cwd = fs.realpathSync(os.tmpdir());
 const ctx = { fetch: { ownHosts: ['mac'], ownPorts: [3456], lookup: async () => ['93.184.215.14'] } };
@@ -19,8 +19,8 @@ describe('tool groups (review item 4)', () => {
 });
 
 describe('toolsProblem: what a share may allow', () => {
-  test('read, search, fetch and named MCP servers are fine with any approval', () => {
-    expect(toolsProblem(['Read', 'Grep', 'WebSearch', 'WebFetch', 'mcp__github'], 'allow')).toBeNull();
+  test('read and search are fine with any approval', () => {
+    expect(toolsProblem(['Read', 'Grep', 'WebSearch'], 'allow')).toBeNull();
   });
   test('edit and run (full control of this Mac) need approval "ask"', () => {
     expect(toolsProblem(['Edit'], 'filter')).toMatch(/full control/);
@@ -29,8 +29,7 @@ describe('toolsProblem: what a share may allow', () => {
   });
   test('no wildcard, one entry per MCP server, never dispatch/doppler/secret servers', () => {
     expect(toolsProblem(['mcp__*'], 'ask')).toMatch(/wildcard/);
-    expect(toolsProblem(['mcp__github__*'], 'ask')).toMatch(/wildcard/);
-    expect(toolsProblem(['mcp__github__search'], 'ask')).toMatch(/one MCP server/);
+    expect(toolsProblem(['mcp__github__search'], 'ask')).toMatch(/one whole MCP server/);
     for (const s of ['dispatch', 'doppler', 'my-secrets', 'vault']) expect(toolsProblem([`mcp__${s}`], 'ask'), s).toMatch(/never/);
   });
   test('Agent, Task, Skill, SlashCommand and unknown names are refused', () => {
@@ -98,5 +97,44 @@ describe('security review 2 (Fable): M4, the session working directory', () => {
     expect(await toolDenied(t, 'Grep', { pattern: 'x', glob: '*.ts' }, ctx)).toMatch(/path/);
     expect(await toolDenied(t, 'Glob', { pattern: '**/*.ts' }, ctx)).toMatch(/path/);
     expect(await toolDenied(t, 'Grep', { pattern: 'x', path: path.join(proj, 'sub'), glob: '*.ts' }, ctx)).toBeNull();
+  });
+});
+
+describe('security review 2 (Fable): M6 MCP servers, M8 WebFetch', () => {
+  test('M6: every MCP entry is full control and needs approval "ask"', () => {
+    expect(toolsProblem(['mcp__playwright'], 'allow')).toMatch(/ask/);
+    expect(toolsProblem(['mcp__playwright__*'], 'filter')).toMatch(/ask/);
+    expect(toolsProblem(['mcp__playwright__*'], 'ask')).toBeNull();
+    expect(needsAsk('mcp__x__*')).toBe(true);
+    expect(needsAsk('WebFetch')).toBe(true);
+    expect(needsAsk('Read')).toBe(false);
+  });
+  test('M6: the web format mcp__<server>__* is a whole-server grant; one tool or a partial wildcard is not', () => {
+    expect(toolsProblem(['mcp__github__*'], 'ask')).toBeNull();
+    expect(toolsProblem(['mcp__github__search'], 'ask')).not.toBeNull();
+    expect(toolsProblem(['mcp__github__sea*'], 'ask')).not.toBeNull();
+    expect(toolsProblem(['mcp__*__*'], 'ask')).not.toBeNull();
+    for (const s of ['dispatch', 'doppler', 'my-secrets']) expect(toolsProblem([`mcp__${s}__*`], 'ask'), s).toMatch(/never/);
+    expect(toolAllowed(['mcp__github__*'], 'mcp__github__search')).toBe(true);
+    expect(toolAllowed(['mcp__github__*'], 'mcp__jira__search')).toBe(false);
+    expect(toolAllowed(['mcp__dispatch__*'], 'mcp__dispatch__message_thread')).toBe(false);
+  });
+  test('M6: with the thread\'s servers given, a server it was not started with is refused', () => {
+    expect(toolsProblem(['mcp__github__*'], 'ask', ['github', 'jira'])).toBeNull();
+    expect(toolsProblem(['mcp__playwright__*'], 'ask', ['github'])).toMatch(/not.*this thread/);
+    expect(toolsProblem(['mcp__github'], 'ask', [])).toMatch(/not.*this thread/);
+  });
+  test('M8: WebFetch needs approval "ask"', () => {
+    expect(toolsProblem(['WebFetch'], 'filter')).toMatch(/ask/);
+    expect(toolsProblem(['WebFetch'], 'allow')).toMatch(/ask/);
+    expect(toolsProblem(['WebFetch'], 'ask')).toBeNull();
+  });
+  test('M8: WebFetch only on the default ports 80 and 443', () => {
+    const t = turn({ tools: ['WebFetch'] });
+    expect(toolDeniedSync(t, 'WebFetch', { url: 'https://example.com:8443/' }, ctx)).toMatch(/port/);
+    expect(toolDeniedSync(t, 'WebFetch', { url: 'http://example.com:8080/' }, ctx)).toMatch(/port/);
+    expect(toolDeniedSync(t, 'WebFetch', { url: 'http://example.com:443/' }, ctx)).toMatch(/port/);
+    expect(toolDeniedSync(t, 'WebFetch', { url: 'https://example.com:443/' }, ctx)).toBeNull();
+    expect(toolDeniedSync(t, 'WebFetch', { url: 'http://example.com:80/' }, ctx)).toBeNull();
   });
 });

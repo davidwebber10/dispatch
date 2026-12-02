@@ -650,4 +650,15 @@ describe('ShareService: security review 2 (Fable)', () => {
     expect(await k.svc.hookEvent('t1', pre('WebSearch', { query: 'x' }, os.homedir()))).not.toBeNull();
     expect(await k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'WebSearch', tool_input: { query: 'x' } })).not.toBeNull();
   });
+
+  test('M6: an MCP server must be one the thread was started with, in the web form mcp__<server>__*, with approval ask', async () => {
+    const k = setup({ threads: { t1: { mcpServers: ['github'] }, t2: {} } });
+    await expect(k.svc.create('t1', { mode: 'interact', tools: ['mcp__playwright__*'], minutes: 30, approval: 'ask' })).rejects.toMatchObject({ status: 400 });
+    await expect(k.svc.create('t1', { mode: 'interact', tools: ['mcp__github__*'], minutes: 30, approval: 'allow' })).rejects.toMatchObject({ status: 400 });
+    const ok = await k.svc.create('t1', { mode: 'interact', tools: ['mcp__github__*'], minutes: 30, approval: 'ask' });
+    expect(ok.tools).toEqual(['mcp__github__*']);
+    await expect(k.svc.patch('t1', 'interact', { tools: ['mcp__jira__*'] })).rejects.toMatchObject({ status: 400 });
+    // A thread with no list of servers: no MCP server.
+    await expect(k.svc.create('t2', { mode: 'interact', tools: ['mcp__github__*'], minutes: 30, approval: 'ask' })).rejects.toMatchObject({ status: 400 });
+  });
 });

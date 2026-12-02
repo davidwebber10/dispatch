@@ -219,6 +219,9 @@ export function fetchDeniedStatic(raw: unknown, ctx: FetchContext): { deny: stri
   const own = ctx.ownHosts.map((h) => h.toLowerCase().replace(/\.$/, '')).filter(Boolean);
   if (own.some((h) => host === h || host === `${h}.local` || host.startsWith(`${h}.`))) return { deny: 'Viewers may not fetch this computer.' };
   if (u.port && ctx.ownPorts.includes(Number(u.port))) return { deny: 'Viewers may not fetch this computer.' };
+  // Security review 2 (M8): a name can resolve to a public address for this check and to a local one for
+  // the fetch (DNS rebinding). Only the default web ports keep local services on other ports out of reach.
+  if (u.port) return { deny: 'Viewers may fetch only on the default web port (80 for http, 443 for https).' };
   return { host };
 }
 

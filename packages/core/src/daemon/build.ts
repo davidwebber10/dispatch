@@ -886,7 +886,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         const row = terminalsDb.getById(db, tid);
         if (!row || row.archived_at) return null;
         const dir = row.working_dir || sessionsDb.getById(db, row.session_id)?.working_dir;
-        return { id: row.id, sessionId: row.session_id, type: row.type, label: row.label, status: row.status, structured: sessionService.isStructuredTerminal(row), cwd: dir ? expandHome(dir) : null };
+        let mcpServers: string[] = [];
+        try { const c = JSON.parse(row.config || '{}') as { toolsAvailable?: unknown }; if (Array.isArray(c.toolsAvailable)) mcpServers = c.toolsAvailable.filter((x): x is string => typeof x === 'string'); } catch { /* none */ }
+        return { id: row.id, sessionId: row.session_id, type: row.type, label: row.label, status: row.status, structured: sessionService.isStructuredTerminal(row), cwd: dir ? expandHome(dir) : null, mcpServers };
       },
       send: (tid, text) => { sessionService.sendThreadMessage(tid, text, 'viewer'); },
       interrupt: (tid) => {
