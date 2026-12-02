@@ -1,29 +1,12 @@
-/* The share bar (ShareBar.tsx): the bottom section of a shared thread. Tokens only; each person's
-   colour comes inline. */
-.share-bar { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; padding: 6px var(--space-4); border-top: 1px solid var(--color-border); background: var(--color-base); }
-.share-bar__people { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; flex: 1; min-width: 0; margin: 0; padding: 0; list-style: none; }
-.share-bar__person { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
-.share-bar__person--typing { flex: 0 1 auto; }
-.share-bar__avatar { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 50%; color: var(--color-on-media); font: 600 var(--fs-9-5)/1 var(--font-sans); letter-spacing: .2px; }
-.share-bar__name { display: inline-flex; align-items: center; gap: 5px; flex: none; font: 500 var(--fs-12-5) var(--font-sans); color: var(--color-text-primary); white-space: nowrap; }
-.share-bar__you { padding: 0 5px; border-radius: var(--radius-xs); background: var(--color-elevated); color: var(--color-text-secondary); font: 500 var(--fs-10)/16px var(--font-sans); }
-/* The draft: one line, the newest words visible, faded at the start where it is cut. */
-.share-bar__draft { display: flex; align-items: center; flex: 0 1 auto; min-width: 40px; max-width: min(340px, 40vw); overflow: hidden; font: 400 var(--fs-12-5) var(--font-sans); color: var(--color-text-tertiary); font-style: italic; }
-/* Right-aligned in a flex box: a long line overflows at its START, so the newest words stay visible. */
-.share-bar__draft-clip { display: flex; justify-content: flex-end; flex: 0 1 auto; min-width: 0; overflow: hidden;
-  -webkit-mask-image: linear-gradient(to right, transparent 0, var(--color-text-primary) 28px); mask-image: linear-gradient(to right, transparent 0, var(--color-text-primary) 28px); }
-.share-bar__draft-clip--short { -webkit-mask-image: none; mask-image: none; }
-.share-bar__draft-text { flex: none; white-space: pre; }
-.share-bar__caret { flex: none; display: inline-block; width: 1.5px; height: 1.05em; margin-left: 1px; background: currentColor; }
-@media not (prefers-reduced-motion: reduce) { .share-bar__caret { animation: share-bar-blink 1s step-end infinite; } }
-@keyframes share-bar-blink { 50% { opacity: 0; } }
-.share-bar__end { display: flex; align-items: center; gap: 10px; flex: none; }
-.share-bar__status { display: inline-flex; align-items: center; gap: 6px; font: 500 var(--fs-12) var(--font-sans); color: var(--color-text-secondary); }
+/* The share bar (ShareBar.tsx): the bottom section of a shared thread. Live and the link tag at the left, the
+   people as circles at the right (SharePeople, inline styles). Tokens only; each person's colour comes inline.
+   `position: relative`: a person's panel opens above the bar (a sheet over the composer on a phone). */
+.share-bar { position: relative; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 44px; padding: 6px var(--space-4); border-top: 1px solid var(--color-border); background: var(--color-base); }
+.share-bar__status { display: inline-flex; align-items: center; gap: 6px; flex: none; font: 500 var(--fs-12) var(--font-sans); color: var(--color-text-secondary); }
 .share-bar__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-faint); }
 .share-bar__status--live .share-bar__dot { background: var(--color-status-green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-status-green) 22%, transparent); }
-.share-bar__mode { padding: 2px 8px; border-radius: var(--radius-pill); border: 1px solid var(--color-border-strong); font: 500 var(--fs-11) var(--font-sans); color: var(--color-text-secondary); white-space: nowrap; }
+.share-bar__mode { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 2px 8px; border-radius: var(--radius-pill); border: 1px solid var(--color-border-strong); font: 500 var(--fs-11) var(--font-sans); color: var(--color-text-secondary); white-space: nowrap; }
+.share-bar__end { display: flex; align-items: center; gap: 10px; flex: none; }
 @media (max-width: 600px) {
-  .share-bar__draft { max-width: 62vw; }
-  .share-bar { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px var(--space-3) calc(8px + env(safe-area-inset-bottom)); }
-  .share-bar__end { justify-content: flex-start; }
+  .share-bar { padding: 8px var(--space-3) calc(8px + env(safe-area-inset-bottom)); }
 }

@@ -24,6 +24,12 @@ export interface PersonView {
   lastActiveAt: number;
   /** They left the room at this time (still shown, dimmed). */
   leftAt: number | null;
+  /** The reader's own circle (the viewer page): "You" on the circle and the panel, no live text. */
+  self?: boolean;
+  /** The panel's status line in place of "Viewing now" / "Last active …" (the viewer page: the owner's Online / Offline). */
+  status?: string;
+  /** The panel's last line in place of the owner's link line (the viewer page). */
+  note?: string;
 }
 
 /** Circles shown before "+N" (desktop, phone). A typist always stays visible. */
@@ -37,17 +43,24 @@ const SIZE = 26;
 
 /** The circles to show (in row order) and the rest for "+N": typists first, then people here, then people who left. */
 export function pickVisible(people: PersonView[], max: number): { shown: PersonView[]; rest: PersonView[] } {
+  // The reader's own circle (the viewer page) always shows and does not count, as the owner's You circle.
+  const others = people.filter((p) => !p.self);
   const rank = (p: PersonView) => (p.draft ? 0 : p.leftAt === null ? 1 : 2);
-  const order = people.map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i);
-  const typists = people.filter((p) => p.draft).length;
-  const keep = new Set(order.slice(0, Math.max(max, typists)).map((x) => x.p.id));
+  const order = others.map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i);
+  const typists = others.filter((p) => p.draft).length;
+  const keep = new Set([...order.slice(0, Math.max(max, typists)).map((x) => x.p.id), ...people.filter((p) => p.self).map((p) => p.id)]);
   return { shown: people.filter((p) => keep.has(p.id)), rest: people.filter((p) => !keep.has(p.id)) };
 }
 
+function statusOf(p: PersonView, now: number): string {
+  return p.status ?? activityLabel(p, now);
+}
+
 function personLabel(p: PersonView, now: number): string {
-  if (p.draft) return `${p.name}, typing`;
-  const s = activityLabel(p, now);
-  return `${p.name}, ${s.charAt(0).toLowerCase()}${s.slice(1)}`;
+  const name = p.self ? 'You' : p.name;
+  if (p.draft) return `${name}, typing`;
+  const s = statusOf(p, now);
+  return `${name}, ${s.charAt(0).toLowerCase()}${s.slice(1)}`;
 }
 
 function linkLine(mode: ShareMode | null): string {
@@ -106,11 +119,14 @@ function PersonPanel({ p, text, now, sheet, onClose }: { p: PersonView; text: st
   const txtRef = useRef<HTMLDivElement>(null);
   useEffect(() => { const el = txtRef.current; if (el) el.scrollTop = el.scrollHeight; }, [text]);
   const typing = !!p.draft;
-  const status = activityLabel(p, now);
+  const status = statusOf(p, now);
+  const name = p.self ? 'You' : p.name;
+  // A green dot while they are here and looking (or, for the owner on the viewer page, online).
+  const live = p.leftAt === null && p.visible === true;
   return (
-    <Panel sheet={sheet} label={p.name} testId="share-person-panel">
+    <Panel sheet={sheet} label={name} testId="share-person-panel">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: fontVar(12), fontWeight: 600, color: p.color, minWidth: 0 }}>
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
         {typing && (
           <span data-testid="share-person-typing" style={{ fontWeight: 400, color: 'var(--color-text-tertiary)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             is typing <Dots color="var(--color-text-tertiary)" size={4} />
@@ -118,7 +134,7 @@ function PersonPanel({ p, text, now, sheet, onClose }: { p: PersonView; text: st
         )}
         <CloseX onClose={onClose} />
       </div>
-      {text
+      {p.self ? null : text
         ? (
           <div ref={txtRef} data-testid="share-person-text" style={{ fontSize: fontVar(13.5), color: 'var(--color-text-primary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 180, overflow: 'auto', lineHeight: 1.5 }}>
             {text}
@@ -126,11 +142,11 @@ function PersonPanel({ p, text, now, sheet, onClose }: { p: PersonView; text: st
           </div>
         )
         : <div data-testid="share-person-text" style={{ fontSize: fontVar(13), color: 'var(--color-text-tertiary)', fontStyle: 'italic' }}>Not typing.</div>}
-      <div data-testid="share-person-activity" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: fontVar(11.5), color: status === 'Viewing now' ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)' }}>
-        {status === 'Viewing now' && <span aria-hidden style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--color-status-green)' }} />}
+      <div data-testid="share-person-activity" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: fontVar(11.5), color: live ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)' }}>
+        {live && <span aria-hidden style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--color-status-green)' }} />}
         {status}
       </div>
-      <div data-testid="share-person-meta" style={{ fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)' }}>{linkLine(p.mode)}</div>
+      <div data-testid="share-person-meta" style={{ fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)' }}>{p.note ?? linkLine(p.mode)}</div>
     </Panel>
   );
 }
@@ -162,9 +178,9 @@ function OverflowList({ people, now, sheet, onPick }: { people: PersonView[]; no
       {people.map((p) => (
         <button key={p.id} type="button" data-testid="share-people-more-row" onClick={() => onPick(p.id)}
           style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 6px', margin: '0 -6px', border: 'none', borderRadius: 'var(--radius-md)', background: 'transparent', cursor: 'pointer', textAlign: 'left', opacity: p.leftAt !== null ? 0.6 : 1 }}>
-          <Avatar label={viewerInitials(p.name)} color={p.color} selected={false} />
-          <span style={{ fontSize: fontVar(12.5), fontWeight: 600, color: p.color }}>{p.name}</span>
-          <span style={{ fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)', marginLeft: 'auto', whiteSpace: 'nowrap' }}>{p.draft ? 'typing' : activityLabel(p, now)}</span>
+          <Avatar label={p.self ? 'You' : viewerInitials(p.name)} color={p.color} selected={false} small={p.self} />
+          <span style={{ fontSize: fontVar(12.5), fontWeight: 600, color: p.color }}>{p.self ? 'You' : p.name}</span>
+          <span style={{ fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)', marginLeft: 'auto', whiteSpace: 'nowrap' }}>{p.draft ? 'typing' : statusOf(p, now)}</span>
         </button>
       ))}
     </Panel>
@@ -174,8 +190,10 @@ function OverflowList({ people, now, sheet, onPick }: { people: PersonView[]; no
 const MORE = '+more';
 const ME = 'me';
 
-export function SharePeople({ people, owner, sheet = false, clearSignal, now: nowFn = Date.now }: {
+export function SharePeople({ people, owner, me = true, sheet = false, clearSignal, now: nowFn = Date.now }: {
   people: PersonView[];
+  /** The owner's own "You" circle at the end (the owner's page). The viewer page passes false and lists its reader as a `self` person. */
+  me?: boolean;
   /** The owner's typing switch; absent when the view has no composer (a CLI thread). */
   owner?: { on: boolean; onToggle: () => void };
   /** Phone: panels open as a sheet over the composer, and fewer circles show. */
@@ -234,9 +252,9 @@ export function SharePeople({ people, owner, sheet = false, clearSignal, now: no
         // While any panel is open the dots hide (the panel would cover them; it says "is typing" itself).
         return (
           <button key={p.id} ref={setBtn(p.id)} type="button" data-testid="share-bar-person" data-person={p.id} data-mode={p.mode ?? undefined}
-            data-left={p.leftAt !== null ? '1' : undefined} aria-label={personLabel(p, t)} aria-expanded={sel} title={p.name}
+            data-left={p.leftAt !== null ? '1' : undefined} aria-label={personLabel(p, t)} aria-expanded={sel} title={p.self ? 'You' : p.name}
             onClick={() => toggle(p.id)} style={circleBtn}>
-            <Avatar label={viewerInitials(p.name)} color={p.color} selected={sel} dim={p.leftAt !== null} />
+            <Avatar label={p.self ? 'You' : viewerInitials(p.name)} color={p.color} selected={sel} dim={p.leftAt !== null} small={p.self} />
             {p.draft && !open && (
               <span data-testid="share-typing-dots" aria-hidden style={{
                 position: 'absolute', bottom: 'calc(100% + 5px)', left: '50%', transform: 'translateX(-50%)', display: 'flex', gap: 3, padding: '4px 7px',
@@ -255,7 +273,7 @@ export function SharePeople({ people, owner, sheet = false, clearSignal, now: no
           +{rest.length}
         </button>
       )}
-      <button ref={setBtn(ME)} type="button" data-testid="share-bar-person" data-person="owner" aria-expanded={owner ? open === ME : undefined}
+      {me && <button ref={setBtn(ME)} type="button" data-testid="share-bar-person" data-person="owner" aria-expanded={owner ? open === ME : undefined}
         aria-label={owner ? `You, viewers ${owner.on ? 'see' : 'do not see'} you type` : 'You'} title="You"
         onClick={owner ? () => toggle(ME) : undefined} style={{ ...circleBtn, cursor: owner ? 'pointer' : 'default' }}>
         <Avatar label="You" color={OWNER_COLOR} selected={open === ME} small />
@@ -268,7 +286,7 @@ export function SharePeople({ people, owner, sheet = false, clearSignal, now: no
             {owner.on ? <Eye size={9} weight="bold" /> : <EyeSlash size={9} weight="bold" />}
           </span>
         )}
-      </button>
+      </button>}
       {openPerson && <PersonPanel p={openPerson} text={openPerson.leftAt === null ? openPerson.draft ?? lastText.current.get(openPerson.id) ?? null : null} now={t} sheet={sheet} onClose={() => close(true)} />}
       {open === ME && owner && <OwnerMenu on={owner.on} onToggle={owner.onToggle} sheet={sheet} onClose={() => close(true)} />}
       {open === MORE && <OverflowList people={rest} now={t} sheet={sheet} onPick={(id) => setOpen(id)} />}
