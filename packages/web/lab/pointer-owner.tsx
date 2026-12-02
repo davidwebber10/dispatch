@@ -18,7 +18,8 @@ import { MessageScroller } from '@shadcn/react/message-scroller';
 import { renderTimeline, CHAT_VIEWPORT_STYLE, CHAT_COLUMN_STYLE } from '../src/components/tabs/chat/timeline';
 import { itemsFromEvent } from '../src/lib/convFold';
 import { PresenceLayer, anchorFromPoint, type PresencePeer } from '../src/share/presence';
-import { shareItems, showMouse, type LabApi } from './pointer-data';
+import { shareItems, showMouse, labRunning, type LabApi } from './pointer-data';
+import { WorkingIndicator } from '../src/components/WorkingIndicator';
 import { ShareNameRows } from '../src/share/ViewerBubble';
 import { OWNER_COLOR } from '../src/share/protocol';
 
@@ -35,14 +36,18 @@ function App() {
       anchorAt: (x, y) => (container ? anchorFromPoint(container, x, y) : null),
     };
   }, [container]);
-  const rows = useMemo(() => renderTimeline(items, () => {}, new Set()), [items]);
+  const rows = useMemo(() => renderTimeline(items, () => {}, new Set(), undefined, null, undefined, { turnRunning: labRunning }), [items]);
   return (
     <div className="chat-scope" style={{ display: 'flex', flexDirection: 'column', height: '100dvh', minWidth: 0, background: 'var(--color-base)' }}>
       <MessageScroller.Provider defaultScrollPosition="start">
         <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
           <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
             <MessageScroller.Viewport style={CHAT_VIEWPORT_STYLE}>
-              <MessageScroller.Content style={CHAT_COLUMN_STYLE}><ShareNameRows.Provider value={NAME_ROWS}>{rows}</ShareNameRows.Provider></MessageScroller.Content>
+              <MessageScroller.Content style={CHAT_COLUMN_STYLE}>
+                <ShareNameRows.Provider value={NAME_ROWS}>{rows}</ShareNameRows.Provider>
+                {/* ChatView's busy row (?fixture=helper&running=1). */}
+                {labRunning && <MessageScroller.Item messageId="__working" style={{ display: 'flex' }}><WorkingIndicator /></MessageScroller.Item>}
+              </MessageScroller.Content>
               <span hidden data-presence-marker="" ref={(el) => { const p = el?.parentElement ?? null; if (p !== container) setContainer(p); }} />
               <PresenceLayer peers={peers} container={container} />
             </MessageScroller.Viewport>
