@@ -11,11 +11,17 @@ import { spawnSync } from 'node:child_process';
 import { LIMITS, type ShareMode } from './protocol.js';
 import { DEFAULT_SHARE_TOOLS, toolsProblem } from './tool-gate.js';
 import { APPROVAL_MODES, DEFAULT_APPROVAL, type ApprovalMode } from './pipeline.js';
+import { RELAY_WORDS } from './install.js';
 
 /** `maskSecrets`: the default of a new share's "Hide secrets" switch (true). */
 export interface ShareDefaults { mode: ShareMode; minutes: number | null; tools: string[]; approval: ApprovalMode; maskSecrets: boolean }
-export interface ShareServerSettings { configured: boolean; url: string | null; defaults: ShareDefaults }
-export interface ShareServerFile { url: string | null; secret: string | null; defaults?: Partial<ShareDefaults> }
+/**
+ * `hosted` and `hostedUrl` (the free relay, when the daemon has it on): `hosted` is true while the owner has no
+ * server of their own, and then `configured` is true with `url` null (url is always the owner's own server).
+ */
+export interface ShareServerSettings { configured: boolean; url: string | null; defaults: ShareDefaults; hosted?: boolean; hostedUrl?: string | null }
+/** `installUrl` / `installToken`: the free relay's install token and the relay it belongs to (the token only when no vault took it). */
+export interface ShareServerFile { url: string | null; secret: string | null; defaults?: Partial<ShareDefaults>; installUrl?: string | null; installToken?: string | null }
 export interface ShareServerUpdate { url?: string | null; secret?: string | null; defaults?: Partial<ShareDefaults> }
 
 export const SHARE_SERVER_FILE = 'share-server.json';
@@ -36,6 +42,24 @@ export interface SecretVault {
 
 export const KEYCHAIN_SERVICE = 'dispatch-share-server';
 const KEYCHAIN_ACCOUNT = 'owner-secret';
+/** The free relay's install token: its own Keychain item next to the owner secret. */
+export const KEYCHAIN_INSTALL_ACCOUNT = 'install-token';
+
+/** The free hosted relay (spec 2026-12-01-hosted-relay-design.md): the default share server. */
+export const HOSTED_SHARE_URL = 'https://lookwith.me';
+
+/**
+ * The free relay's URL: DISPATCH_SHARE_HOSTED_URL (a staging relay) or lookwith.me. DISPATCH_SHARE_HOSTED=0 turns
+ * it off. A test run has it off unless it names a URL.
+ */
+export function hostedShareUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env.DISPATCH_SHARE_HOSTED === '0') return null;
+  let custom: string | null = null;
+  if (env.DISPATCH_SHARE_HOSTED_URL) { try { custom = normalizeServerUrl(env.DISPATCH_SHARE_HOSTED_URL); } catch { custom = null; } }
+  if (custom) return custom;
+  if (env.VITEST || env.NODE_ENV === 'test') return null;
+  return HOSTED_SHARE_URL;
+}
 
 type Exec = (cmd: string, args: string[], input?: string) => { status: number | null; stdout: string };
 const realExec: Exec = (cmd, args, input) => {
@@ -44,34 +68,34 @@ const realExec: Exec = (cmd, args, input) => {
 };
 
 /** The macOS login Keychain. The secret is written through `security -i` (stdin), never argv. */
-export function keychainVault(exec: Exec = realExec, ttlMs = 30_000, now: () => number = Date.now): SecretVault {
+export function keychainVault(exec: Exec = realExec, ttlMs = 30_000, now: () => number = Date.now, account = KEYCHAIN_ACCOUNT): SecretVault {
   let cache: { v: string | null; at: number } | null = null;
   return {
     get() {
       if (cache && now() - cache.at < ttlMs) return cache.v;
-      const r = exec('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT, '-w']);
+      const r = exec('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', account, '-w']);
       const v = r.status === 0 ? r.stdout.trim() : '';
       cache = { v: v && SECRET_RE.test(v) ? v : null, at: now() };
       return cache.v;
     },
     set(secret) {
       if (!SECRET_RE.test(secret)) return false;
-      const r = exec('security', ['-i'], `add-generic-password -U -s ${KEYCHAIN_SERVICE} -a ${KEYCHAIN_ACCOUNT} -w ${secret}\n`);
+      const r = exec('security', ['-i'], `add-generic-password -U -s ${KEYCHAIN_SERVICE} -a ${account} -w ${secret}\n`);
       cache = null;
       return r.status === 0 && this.get() === secret;
     },
     clear() {
-      exec('security', ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT]);
+      exec('security', ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', account]);
       cache = null;
     },
   };
 }
 
 /** The vault of this platform: the Keychain on macOS, none elsewhere (the 0600 file). */
-export function defaultVault(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): SecretVault | null {
+export function defaultVault(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, account = KEYCHAIN_ACCOUNT): SecretVault | null {
   // A test run never touches the real login Keychain.
   if (env.VITEST || env.NODE_ENV === 'test') return null;
-  return platform === 'darwin' && env.DISPATCH_SHARE_KEYCHAIN !== '0' ? keychainVault() : null;
+  return platform === 'darwin' && env.DISPATCH_SHARE_KEYCHAIN !== '0' ? keychainVault(realExec, 30_000, Date.now, account) : null;
 }
 
 export class ShareInputError extends Error {
@@ -125,10 +149,53 @@ function cleanDefaults(d: Partial<ShareDefaults> | undefined): ShareDefaults {
   return out;
 }
 
+/** The free relay: its URL (null: off) and where its install token lives (null: the 0600 file). */
+export interface HostedOptions { hostedUrl?: string | null; tokenVault?: SecretVault | null }
+
 export class ShareServerConfigStore {
   readonly file: string;
+  readonly hostedUrl: string | null;
+  private readonly tokenVault: SecretVault | null;
   /** `vault`: where the secret lives (defaultVault() in the daemon and the CLI); null = the 0600 file. */
-  constructor(dataDir: string, private readonly vault: SecretVault | null = null) { this.file = path.join(dataDir, SHARE_SERVER_FILE); }
+  constructor(dataDir: string, private readonly vault: SecretVault | null = null, hosted: HostedOptions = {}) {
+    this.file = path.join(dataDir, SHARE_SERVER_FILE);
+    this.hostedUrl = hosted.hostedUrl ?? null;
+    this.tokenVault = hosted.tokenVault ?? null;
+  }
+
+  // ---- the free relay ----
+
+  /** Where share requests go now: the owner's own server, or the free relay with this install's token (or none yet). */
+  effective(): { url: string | null; secret: string | null; hosted: boolean } {
+    const c = this.read();
+    if (c.url || !this.hostedUrl) return { url: c.url, secret: c.secret, hosted: false };
+    return { url: this.hostedUrl, secret: this.installToken(), hosted: true };
+  }
+
+  /** This install's token for the free relay, or null (none yet, or one of another relay). */
+  installToken(): string | null {
+    if (!this.hostedUrl) return null;
+    const raw = this.readFile();
+    if (!raw?.installUrl || raw.installUrl !== this.hostedUrl) return null;
+    const t = this.tokenVault?.get() ?? (typeof raw.installToken === 'string' ? raw.installToken : null);
+    return t && SECRET_RE.test(t) ? t : null;
+  }
+
+  saveInstallToken(token: string): void {
+    if (!this.hostedUrl || !SECRET_RE.test(token)) throw new ShareInputError('The free relay sent a token of an unknown shape.');
+    const inVault = this.tokenVault ? this.tokenVault.set(token) : false;
+    this.patchInstall({ installUrl: this.hostedUrl, installToken: inVault ? null : token });
+  }
+
+  clearInstallToken(): void {
+    this.tokenVault?.clear();
+    this.patchInstall({ installUrl: null, installToken: null });
+  }
+
+  private patchInstall(p: { installUrl: string | null; installToken: string | null }): void {
+    const raw = this.readFile();
+    this.writeRaw({ url: typeof raw?.url === 'string' && raw.url ? raw.url : null, secret: typeof raw?.secret === 'string' && raw.secret ? raw.secret : null, defaults: cleanDefaults(raw?.defaults), ...p });
+  }
 
   private readFile(): ShareServerFile | null {
     try { return JSON.parse(fs.readFileSync(this.file, 'utf8')) as ShareServerFile; } catch { return null; }
@@ -157,7 +224,9 @@ export class ShareServerConfigStore {
 
   settings(): ShareServerSettings {
     const c = this.read();
-    return { configured: !!(c.url && c.secret), url: c.url, defaults: c.defaults };
+    if (!this.hostedUrl) return { configured: !!(c.url && c.secret), url: c.url, defaults: c.defaults };
+    const hosted = !c.url;
+    return { configured: hosted || !!(c.url && c.secret), url: c.url, defaults: c.defaults, hosted, hostedUrl: this.hostedUrl };
   }
 
   update(body: ShareServerUpdate): ShareServerSettings {
@@ -201,6 +270,18 @@ export class ShareServerConfigStore {
   }
 
   private writeFile(c: { url: string | null; secret: string | null; defaults: ShareDefaults }): void {
+    // The free relay's install fields survive every other write.
+    const raw = this.readFile();
+    this.writeRaw({
+      ...c,
+      ...(raw?.installUrl ? { installUrl: raw.installUrl } : {}),
+      ...(raw?.installToken ? { installToken: raw.installToken } : {}),
+    });
+  }
+
+  private writeRaw(c: ShareServerFile): void {
+    if (!c.installUrl) { delete c.installUrl; delete c.installToken; }
+    else if (!c.installToken) delete c.installToken;
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(c, null, 2), { mode: 0o600 });
@@ -209,7 +290,22 @@ export class ShareServerConfigStore {
   }
 }
 
-export interface ShareServerTest { ok: boolean; version?: string; error?: string }
+/** `relay`: the free relay's day state from /api/health (normal, degraded, full, unknown). */
+export interface ShareServerTest { ok: boolean; version?: string; error?: string; relay?: string }
+
+/** Settings → Sharing on the free relay: /api/health only (no token needed), with today's state. */
+export async function testHostedRelay(url: string, fetchImpl: typeof fetch = fetch): Promise<ShareServerTest> {
+  try {
+    const h = await fetchImpl(`${url}/api/health`, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
+    if (!h.ok) return { ok: false, error: `The free relay answered ${h.status} to /api/health.` };
+    const body = (await h.json().catch(() => null)) as { ok?: unknown; version?: unknown; hosted?: unknown; relay?: unknown } | null;
+    if (!body || body.ok !== true) return { ok: false, error: 'The server is not a Dispatch share server.' };
+    if (body.hosted !== true) return { ok: false, error: RELAY_WORDS.relay_closed };
+    return { ok: true, ...(typeof body.version === 'string' ? { version: body.version } : {}), relay: typeof body.relay === 'string' ? body.relay : 'unknown' };
+  } catch (err) {
+    return { ok: false, error: `Cannot reach the free relay: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
 
 /** Settings → Sharing → Test connection: GET /api/health, then GET /api/owner with the secret. */
 export async function testShareServer(c: { url: string | null; secret: string | null }, fetchImpl: typeof fetch = fetch): Promise<ShareServerTest> {

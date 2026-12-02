@@ -14,8 +14,9 @@ import {
   LIMITS, OWNER_COLOR, cleanAnchor, cleanRange, isAnchor, isRange,
   type CreateShareBody, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
 } from './protocol.js';
-import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
+import { ShareInputError, ShareServerConfigStore, comboProblem, testHostedRelay, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
 import { HostConnection, hostSocketUrl, type HostConnectionOptions } from './host.js';
+import { InstallError, RELAY_WORDS, registerInstall, revokeInstall } from './install.js';
 import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
 import { PromptEditError, PromptPipeline, editedPromptText, type ApprovalMode, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike } from './pipeline.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
@@ -63,8 +64,11 @@ export interface ShareInfo {
 /** A UserPromptSubmit hook answer that adds the daemon's reminder as context (review 2, H3). */
 export interface PromptNoteOutput { hookSpecificOutput: { hookEventName: 'UserPromptSubmit'; additionalContext: string } }
 
-/** A thread's live shares (GET /api/terminals/:tid/share): at most one per mode. */
-export interface ThreadShares { view: ShareInfo | null; interact: ShareInfo | null }
+/**
+ * A thread's live shares (GET /api/terminals/:tid/share): at most one per mode. `notice`: the free relay ended or
+ * stopped a share of this thread (budget, quota, ban), in plain words, until the next share of that mode.
+ */
+export interface ThreadShares { view: ShareInfo | null; interact: ShareInfo | null; notice?: { mode: ShareMode; code: string; message: string; at: number } }
 
 export class ShareError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); this.name = 'ShareError'; }
@@ -276,7 +280,10 @@ export class ShareService {
 
   settings(): ShareServerSettings { return this.d.config.settings(); }
   updateSettings(body: ShareServerUpdate): ShareServerSettings {
+    const before = this.d.config.effective();
     const out = this.d.config.update(body);
+    // "Use my own server": the free relay's token makes no more shares (DELETE /api/installs/me), and is forgotten.
+    if (before.hosted && !this.d.config.effective().hosted) this.dropInstall(before.url);
     this.secretsCache = null;
     this.checkSecret();
     return out;
@@ -287,13 +294,56 @@ export class ShareService {
   /** A new owner secret (Settings, or `share-server rotate` on the store): every host socket connects again. */
   private checkSecret(): void {
     let cur: string | null;
-    try { cur = this.d.config.read().secret; } catch { return; }
+    try { cur = this.d.config.effective().secret; } catch { return; }
     if (this.knownSecret !== undefined && cur !== this.knownSecret) {
       for (const l of this.live.values()) { try { l.conn.reconnect?.(); } catch { /* the next connect reads it */ } }
     }
     this.knownSecret = cur;
   }
-  testServer(): Promise<ShareServerTest> { return testShareServer(this.d.config.read(), this.d.fetch ?? fetch); }
+  testServer(): Promise<ShareServerTest> {
+    const c = this.d.config.effective();
+    if (c.hosted && c.url) return testHostedRelay(c.url, this.d.fetch ?? fetch);
+    return testShareServer(this.d.config.read(), this.d.fetch ?? fetch);
+  }
+
+  // ── the free relay (hosted) ─────────────────────────────────────────────────
+
+  private registering: Promise<void> | null = null;
+  /** The free relay's notices per thread and mode (`<tid>:<mode>`): why a share ended there. */
+  private notices = new Map<string, NonNullable<ThreadShares['notice']>>();
+
+  /** On the free relay with no token yet: register this install once (its first share). */
+  private async ensureServer(): Promise<void> {
+    const c = this.d.config.effective();
+    if (c.hosted && c.url && !c.secret) {
+      const url = c.url;
+      this.registering ??= (async () => {
+        try { this.d.config.saveInstallToken(await registerInstall(url, this.d.fetch ?? fetch)); }
+        catch (e) { throw e instanceof InstallError ? new ShareError(e.status, e.code, e.message) : e; }
+        finally { this.registering = null; }
+      })();
+      await this.registering;
+    }
+    this.server();
+  }
+
+  private dropInstall(url: string | null): void {
+    const token = this.d.config.installToken();
+    this.d.config.clearInstallToken();
+    if (url && token) void revokeInstall(url, token, this.d.fetch ?? fetch).catch(() => {});
+  }
+
+  /** On the free relay a link ends within 24 hours (View only) or 8 hours (Interact); no end is 24 hours. */
+  private capMinutes(mode: ShareMode, minutes: number | null): number | null {
+    if (!this.d.config.effective().hosted) return minutes;
+    const cap = mode === 'view' ? 24 * 60 : 8 * 60;
+    return minutes === null ? cap : Math.min(minutes, cap);
+  }
+
+  private notice(terminalId: string, mode: ShareMode, code: string): void {
+    const message = RELAY_WORDS[code];
+    if (message) this.notices.set(`${terminalId}:${mode}`, { mode, code, message, at: this.now() });
+  }
 
   // ── reads ───────────────────────────────────────────────────────────────────
 
@@ -301,7 +351,7 @@ export class ShareService {
 
   private info(row: ShareRow): ShareInfo {
     const l = this.live.get(row.id);
-    const url = this.d.config.read().url ?? '';
+    const url = this.d.config.effective().url ?? '';
     return {
       id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}` : '', pin: row.pin,
       kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, expiresAt: row.expiresAt, createdAt: row.createdAt,
@@ -327,22 +377,25 @@ export class ShareService {
   forTerminal(terminalId: string): ThreadShares {
     const out: ThreadShares = { view: null, interact: null };
     for (const row of liveSharesFor(this.d.db, terminalId)) out[row.mode] = this.info(row);
+    const notice = [this.notices.get(`${terminalId}:view`), this.notices.get(`${terminalId}:interact`)].filter((n) => !!n).sort((a, b) => b!.at - a!.at)[0];
+    if (notice) out.notice = notice;
     return out;
   }
 
   // ── create, change, stop ────────────────────────────────────────────────────
 
   private server(): { url: string; secret: string } {
-    const c = this.d.config.read();
+    const c = this.d.config.effective();
     if (!c.url || !c.secret) throw new ShareError(409, 'share_server_not_configured', 'Set up a share server first (Settings → Sharing).');
     return { url: c.url, secret: c.secret };
   }
 
-  private async relay(method: 'POST' | 'PATCH' | 'DELETE', id: string, body?: unknown): Promise<void> {
+  /** `id` null: the free relay's create (POST /api/shares), where the relay picks and signs the id. */
+  private async relay(method: 'POST' | 'PATCH' | 'DELETE', id: string | null, body?: unknown): Promise<Response> {
     const { url, secret } = this.server();
     let res: Response;
     try {
-      res = await (this.d.fetch ?? fetch)(`${url}/api/shares/${id}`, {
+      res = await (this.d.fetch ?? fetch)(`${url}/api/shares${id ? `/${id}` : ''}`, {
         method,
         headers: { Authorization: `Bearer ${secret}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -353,9 +406,16 @@ export class ShareService {
       throw new ShareError(502, 'share_server_unreachable', `Cannot reach the share server: ${err instanceof Error ? err.message : String(err)}`);
     }
     if (res.status === 401) throw new ShareError(502, 'share_server_refused', 'The share server refused the owner secret.');
+    if (res.status === 403 || res.status === 429 || res.status === 503) {
+      // The free relay's final refusals, in plain words that name the way out.
+      const b = (await res.clone().json().catch(() => null)) as { error?: unknown } | null;
+      const code = typeof b?.error === 'string' ? b.error : res.headers.get('x-lw-error');
+      if (code && (code === 'relay_budget' || code === 'install_quota' || code === 'banned')) throw new ShareError(res.status, code, RELAY_WORDS[code]);
+    }
     if (res.status === 429) throw new ShareError(429, 'share_server_busy', 'The share server is rate limiting. Try again in a minute.');
     if (res.status === 404 || res.status === 410) throw new ShareError(410, 'share_gone', 'The share server has ended this share.');
     if (!res.ok) throw new ShareError(502, 'share_server_error', `The share server answered ${res.status}.`);
+    return res;
   }
 
   private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean } {
@@ -405,11 +465,11 @@ export class ShareService {
     if (mode === 'interact' && !this.interactAllowed(terminalId)) {
       throw new ShareError(400, 'interact_not_allowed', 'Only a Claude Code thread with the tool gate can be shared to interact. Restart the thread, or share it to view.');
     }
-    this.server();
+    await this.ensureServer();
     const defaults = this.d.config.read().defaults;
     const approval = p.approval ?? defaults.approval;
     const tools = mode === 'interact' ? (p.tools ?? defaults.tools) : (p.tools ?? []);
-    const minutes = p.minutes === undefined ? defaults.minutes : p.minutes;
+    const minutes = this.capMinutes(mode, p.minutes === undefined ? defaults.minutes : p.minutes);
     const combo = comboProblem({ mode, minutes, tools, approval }) ?? toolsProblem(tools, approval, thread.mcpServers ?? []);
     if (combo) throw new ShareError(400, 'bad_share', combo);
     const now = this.now();
@@ -425,7 +485,15 @@ export class ShareService {
       id: row.id, kind: row.kind, mode: row.mode, tools: row.tools, expiresAt: row.expiresAt, title: this.title(terminalId),
       pinSalt, pinHash: hashPin(pinSalt, row.pin), ...(ownerName ? { ownerName } : {}),
     };
-    await this.relay('POST', row.id, create);
+    if (this.d.config.effective().hosted) {
+      // The free relay picks and signs the id (an unknown id never wakes a room there).
+      const got = (await (await this.relay('POST', null, create)).json().catch(() => null)) as { id?: unknown } | null;
+      if (typeof got?.id !== 'string' || !/^[a-z2-7]{12}$/.test(got.id)) throw new ShareError(502, 'share_server_error', 'The free relay did not send a share id.');
+      row.id = got.id;
+    } else {
+      await this.relay('POST', row.id, create);
+    }
+    this.notices.delete(`${terminalId}:${mode}`);
     // A second create in this mode raced this one while the relay answered: keep the first, end ours.
     if (liveShareFor(this.d.db, terminalId, mode)) {
       void this.relay('DELETE', row.id).catch(() => {});
@@ -448,7 +516,8 @@ export class ShareService {
     const p = this.parseBody(body, true);
     if (p.mode !== undefined && p.mode !== row.mode) throw new ShareError(400, 'mode_fixed', 'The mode is set when the share starts. Start a share in the other mode instead.');
     const tools = p.tools ?? row.tools;
-    const expiresAt = p.minutes === undefined ? row.expiresAt : p.minutes === null ? null : this.now() + p.minutes * 60_000;
+    const minutes = p.minutes === undefined ? undefined : this.capMinutes(mode, p.minutes);
+    const expiresAt = minutes === undefined ? row.expiresAt : minutes === null ? null : this.now() + minutes * 60_000;
     const approval = p.approval ?? row.approval;
     const maskSecrets = p.maskSecrets ?? row.maskSecrets;
     const combo = comboProblem({ mode, expiresAt, tools, approval }) ?? toolsProblem(tools, approval, this.d.threads.get(terminalId)?.mcpServers ?? []);
@@ -515,8 +584,9 @@ export class ShareService {
   decline(shareId: string, pid: string): boolean { return this.pipeline.decline(shareId, pid); }
 
   /** Mark a share ended here: its socket closes, its prompts are dropped. */
-  private endLocal(shareId: string): void {
+  private endLocal(shareId: string, why?: string): void {
     const row = getShare(this.d.db, shareId);
+    if (row && why) this.notice(row.terminalId, row.mode, why);
     endShareRow(this.d.db, shareId, this.now());
     const l = this.live.get(shareId);
     if (l) {
@@ -557,12 +627,14 @@ export class ShareService {
     const { url, secret } = this.server();
     if (this.knownSecret === undefined) this.knownSecret = secret;
     const opts: HostConnectionOptions = {
-      // Read at each connect (security review 2, L1): a rotated secret takes effect at the next connect.
-      url: hostSocketUrl(url, row.id), secret: () => this.d.config.read().secret,
+      // Read at each connect (security review 2, L1): a rotated secret takes effect at the next connect. Only while
+      // the server is still the one this socket goes to: a secret never goes to another host.
+      url: hostSocketUrl(url, row.id), secret: () => { const c = this.d.config.effective(); return c.url === url ? c.secret : null; },
       onOpen: () => this.sendSnapshot(row.id),
       onFrame: (f) => this.onRoomFrame(row.id, f),
       onStatus: () => this.changed(row.terminalId, row.mode),
       onGone: () => this.endLocal(row.id),
+      onFinal: (code) => this.endLocal(row.id, code),
     };
     const raw = (this.d.connect ?? ((o) => new HostConnection(o)))(opts);
     // Every frame that leaves this computer has the known secrets masked (review item 8), and always: no notice, no
@@ -828,6 +900,8 @@ export class ShareService {
       this.checkSecret(); // a rotate by the CLI is seen here, at most 10 s late
       const own = this.d.config.read().secret;
       if (own) floor.push(own);
+      const token = this.d.config.installToken();
+      if (token) floor.push(token);
       // The PINs of every live share (security review 2, M9): a view viewer must never see the interact PIN.
       for (const l of this.live.values()) { const pin = l.row.pin; if (pin) floor.push(pin, `${pin.slice(0, 4)}-${pin.slice(4)}`); }
       const order = (v: string[]) => [...new Set(v)].sort((a, b) => b.length - a.length);
@@ -882,7 +956,7 @@ export class ShareService {
         return;
       case 'ended':
         // Ended for good, whatever the reason: a new share gets a new id and a new PIN.
-        this.endLocal(shareId);
+        this.endLocal(shareId, typeof f.reason === 'string' ? f.reason : undefined);
         return;
     }
   }

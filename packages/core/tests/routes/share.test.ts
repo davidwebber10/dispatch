@@ -156,3 +156,25 @@ describe('the owner presence socket', () => {
     expect(first).toEqual({ t: 'viewers', list: [], mode: 'view', shareId: s.id });
   });
 });
+
+describe('the free relay (hosted)', () => {
+  test('no server of my own: Settings say the free relay; Test connection reads its day state; my own server turns it off', async () => {
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(req.url === '/api/health' ? '{"ok":true,"version":"1.0.0","protocol":1,"hosted":true,"relay":"degraded"}' : '{"ok":true}');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    cleanups.push(() => { server.close(); server.closeAllConnections(); });
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    process.env.DISPATCH_SHARE_HOSTED_URL = url;
+    cleanups.push(() => { delete process.env.DISPATCH_SHARE_HOSTED_URL; });
+    const k = kit();
+    const app = k.daemon.app;
+    expect((await request(app).get('/api/settings/share-server').set(ORIGIN)).body).toMatchObject({ configured: true, url: null, hosted: true, hostedUrl: url });
+    expect((await request(app).post('/api/settings/share-server/test').set(ORIGIN)).body).toEqual({ ok: true, version: '1.0.0', relay: 'degraded' });
+    const put = await request(app).put('/api/settings/share-server').set(ORIGIN).send({ url: 'https://mine.example', secret: SECRET });
+    expect(put.body).toMatchObject({ configured: true, url: 'https://mine.example', hosted: false });
+    const back = await request(app).put('/api/settings/share-server').set(ORIGIN).send({ url: null, secret: null });
+    expect(back.body).toMatchObject({ configured: true, url: null, hosted: true });
+  });
+});

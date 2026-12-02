@@ -6,6 +6,8 @@ import WebSocket from 'ws';
 import type { HostFrame, RoomToHostFrame } from './protocol.js';
 
 export const MIN_BACKOFF_MS = 1000;
+/** The free relay's refusals that a retry cannot fix (hosted-routes.ts on the relay sends them in `x-lw-error`). */
+export const FINAL_CODES = new Set(['relay_budget', 'install_quota', 'banned']);
 export const MAX_BACKOFF_MS = 30_000;
 
 export function nextBackoff(prev: number, min = MIN_BACKOFF_MS, max = MAX_BACKOFF_MS): number {
@@ -29,6 +31,11 @@ export interface HostConnectionOptions {
   onStatus(online: boolean): void;
   /** The relay has no such share (404 at the upgrade): it ended while this computer was away. */
   onGone(): void;
+  /**
+   * The free relay refused for good (`x-lw-error`: relay_budget, install_quota, banned): no retry can fix it.
+   * The connection stops (Fable review 5). Absent: the share is gone (onGone).
+   */
+  onFinal?(code: string): void;
   minBackoffMs?: number;
   maxBackoffMs?: number;
 }
@@ -51,6 +58,7 @@ export class HostConnection {
     const ws = new WebSocket(this.o.url, { headers: { Authorization: `Bearer ${secret}` }, handshakeTimeout: 15_000 });
     this.ws = ws;
     let gone = false;
+    let final: string | null = null;
     ws.on('open', () => {
       if (this.ws !== ws) return;
       this.backoff = 0;
@@ -66,6 +74,8 @@ export class HostConnection {
     });
     ws.on('unexpected-response', (_req, res) => {
       if (res.statusCode === 404) gone = true;
+      const code = res.headers['x-lw-error'];
+      if (typeof code === 'string' && FINAL_CODES.has(code)) final = code;
       res.resume();
       ws.terminate();
     });
@@ -76,6 +86,7 @@ export class HostConnection {
       if (this.isOnline) { this.isOnline = false; this.o.onStatus(false); }
       if (this.closed) return;
       if (gone) { this.closed = true; this.o.onGone(); return; }
+      if (final) { this.closed = true; if (this.o.onFinal) this.o.onFinal(final); else this.o.onGone(); return; }
       this.retry();
     });
   }

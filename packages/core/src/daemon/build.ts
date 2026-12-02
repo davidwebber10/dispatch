@@ -128,7 +128,7 @@ import { daemonTimers, startDaemonTimers } from './timers.js';
 import { runBootRecovery } from './boot-recover.js';
 import { privsep } from '../privsep/config.js';
 import { ShareService } from '../share/service.js';
-import { ShareServerConfigStore, defaultVault } from '../share/config.js';
+import { KEYCHAIN_INSTALL_ACCOUNT, ShareServerConfigStore, defaultVault, hostedShareUrl } from '../share/config.js';
 import { TurnStore, markerDir } from '../share/turns.js';
 import { installGateHook } from '../share/gate-hook.js';
 import { GateReadiness } from '../share/gate-ready.js';
@@ -873,7 +873,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const shareGateCtx = { ownHosts: [os.hostname()], ownPorts: [] as number[] };
   const shareInbox = new InboxSecretStore(db, dataDir);
   const share = new ShareService({
-    db, config: new ShareServerConfigStore(dataDir, defaultVault()),
+    // The free relay (lookwith.me) is the default share server while the owner has none of their own; its install
+    // token lives like the owner secret (Keychain on macOS, the 0600 file elsewhere).
+    db, config: new ShareServerConfigStore(dataDir, defaultVault(), { hostedUrl: hostedShareUrl(), tokenVault: defaultVault(undefined, undefined, KEYCHAIN_INSTALL_ACCOUNT) }),
     turns: new TurnStore(db, shareGateDir),
     gateReady: (tid) => shareGateReady.has(tid),
     gateHookSeen: (tid) => shareGateReady.seen(tid),
