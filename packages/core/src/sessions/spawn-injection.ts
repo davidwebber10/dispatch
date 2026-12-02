@@ -14,6 +14,7 @@ import { claudeMemoryProjectDir, prepareOverseerMemory } from '../overseer/memor
 import { isAgentType } from '../providers/agent-types.js';
 import { writeGrokHome, type McpServerEntry } from '../providers/grok-home.js';
 import { claudeSpinnerVerbs } from '../settings/harness-settings.js';
+import { dispatchClaudeSettings } from '../providers/claude-code.js';
 import { reportsStatus, ThreadConfigStore } from './thread-config.js';
 import { gatewayInfo, instructionsHome, osServerNames, osServersNote, PROMPT_INSTRUCTIONS_HARNESSES, resolveOsServerNames, rewriteInstructions, setCurrentOsServerNames } from '../os/os-servers.js';
 import { PLATFORM_NAME } from '../os/platform-name.js';
@@ -168,7 +169,10 @@ export class SpawnInjection {
         // The spinner words chosen in Settings (harness-settings.ts) ride in the same per-thread
         // settings file, so a new or restarted Claude Code thread shows them.
         const spinnerVerbs = claudeSpinnerVerbs(this.db);
-        const settings = spinnerVerbs ? { ...plan.claudeSettings, spinnerVerbs } : plan.claudeSettings;
+        // Dispatch's own floor (MCP startup timeout, transcript retention) rides in THIS file: the CLI keeps
+        // only the last --settings flag, so a second inline flag would drop every hook (E2E 2026-12-01).
+        const base = type === 'claude-code' ? { ...dispatchClaudeSettings(), ...plan.claudeSettings } : plan.claudeSettings;
+        const settings = spinnerVerbs ? { ...base, spinnerVerbs } : base;
         fs.writeFileSync(file, JSON.stringify(settings, null, 2), { mode: 0o600 });
         try { fs.chmodSync(file, 0o600); } catch { /* best effort on FS that lacks chmod */ }
         publishToAgent(file);

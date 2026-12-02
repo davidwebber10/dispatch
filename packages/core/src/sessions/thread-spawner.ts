@@ -352,7 +352,9 @@ export class ThreadSpawner {
       const company = companyDisallowedTools(terminal.type, config, undefined);
       args = hostedClaudeArgs(terminal.type, company ? ['--disallowedTools', ...company, ...cmd.args] : cmd.args);
       // A CLI (PTY) Claude thread: the same MCP timeout and transcript retention as a Pretty one (see dispatchClaudeSettings).
-      if (terminal.type === 'claude-code' && runnerPrompt === undefined) args = [...args, '--settings', JSON.stringify(dispatchClaudeSettings())];
+      // The CLI keeps only the LAST --settings flag: when the thread has a hooks file, Dispatch's settings are
+      // inside it (spawn-injection.ts); a second flag here would drop every hook, the share gate included.
+      if (terminal.type === 'claude-code' && runnerPrompt === undefined && !args.includes('--settings')) args = [...args, '--settings', JSON.stringify(dispatchClaudeSettings())];
     }
 
     // GROK_HOME is how Grok's hooks and MCP servers reach the thread — argv cannot carry
