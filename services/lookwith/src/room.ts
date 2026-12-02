@@ -83,6 +83,7 @@ export class ShareRoom extends DurableObject<Env> {
   /** Hosted relay only: the budget meter and the host socket's limits (meter.ts). */
   private meter: RoomMeter | null | undefined;
   private hostLimiter: HostLimiter | null = null;
+  private viewerLimiters = new WeakMap<WebSocket, HostLimiter>();
   private presenceBuckets = new Map<string, Bucket>();
   private draftBuckets = new Map<string, Bucket>();
   private activityBuckets = new Map<string, Bucket>();
@@ -574,11 +575,19 @@ export class ShareRoom extends DurableObject<Env> {
   /** Count a message before it is parsed; hold the host to its rate; end the room at the top level. False: dropped. */
   private async metered(ws: WebSocket, a: Attachment, message: string | ArrayBuffer): Promise<boolean> {
     const size = typeof message === 'string' ? message.length : message.byteLength;
+    let limiter: HostLimiter | undefined;
     if (a.role === 'host') {
-      this.hostLimiter ??= new HostLimiter({ framesPerSecond: HOSTED_CAPS.hostFramesPerSecond, bytesPerSecond: HOSTED_CAPS.hostBytesPerSecond, frameMaxBytes: HOSTED_CAPS.hostFrameMaxBytes });
-      const r = this.hostLimiter.take(size);
-      if (r !== 'ok') { try { ws.close(r === 'too_big' ? 1009 : 1008, r); } catch { /* closed */ } return false; }
+      limiter = this.hostLimiter ??= new HostLimiter({ framesPerSecond: HOSTED_CAPS.hostFramesPerSecond, bytesPerSecond: HOSTED_CAPS.hostBytesPerSecond, frameMaxBytes: HOSTED_CAPS.hostFrameMaxBytes });
+    } else {
+      // One per viewer socket (Fable M4); in memory, so a wake starts full (never looser than one second).
+      limiter = this.viewerLimiters.get(ws);
+      if (!limiter) {
+        limiter = new HostLimiter({ framesPerSecond: HOSTED_CAPS.viewerFramesPerSecond, bytesPerSecond: HOSTED_CAPS.viewerBytesPerSecond, frameMaxBytes: LIMITS.frameMaxBytes });
+        this.viewerLimiters.set(ws, limiter);
+      }
     }
+    const r = limiter.take(size);
+    if (r !== 'ok') { try { ws.close(r === 'too_big' ? 1009 : 1008, r); } catch { /* closed */ } return false; }
     const level = await this.meterOf()!.msg(a.role === 'host' ? size : 0);
     if (level === 'end' && await this.loadMeta()) { await this.end('budget'); return false; }
     return true;

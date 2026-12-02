@@ -161,3 +161,25 @@ describe('H2: HTTP requests to a hosted room reach the Budget', () => {
     expect(reports.reduce((n, x) => n + x.delta.reqs, 0)).toBeGreaterThanOrEqual(250);
   });
 });
+
+describe('M4: a viewer socket has a frame limit before the meter', () => {
+  it('a flood of presence frames closes the socket with 1008; the frames past the limit are not metered', async () => {
+    const reports: Report[] = [];
+    const { r, ctx } = room(fakeStorage(), hostedEnv(reports));
+    await create(r, {}, INSTALL);
+    const v = fakeSocket({ role: 'viewer', vid: 'v1', name: 'Ana', color: '#123456' });
+    ctx.sockets.push({ tag: 'viewer', ws: v });
+    for (let i = 0; i < 200; i++) await r.webSocketMessage(v as never, JSON.stringify({ t: 'presence', cursor: { x: i, y: 1 }, sel: null }));
+    expect(v.closed[0]).toMatchObject({ code: 1008 });
+    await r.fetch(new Request(`https://relay.test/api/shares/${ID}`, { method: 'DELETE', headers: { 'x-lw-id': ID, 'x-lw-owner': '1', 'x-lw-install': INSTALL } }));
+    expect(reports.reduce((n, x) => n + x.delta.msgs, 0)).toBeLessThanOrEqual(60);
+  });
+  it('a big viewer frame closes the socket with 1009 before the meter', async () => {
+    const { r, ctx } = room(fakeStorage(), hostedEnv());
+    await create(r, {}, INSTALL);
+    const v = fakeSocket({ role: 'viewer', vid: 'v1', name: 'Ana', color: '#123456' });
+    ctx.sockets.push({ tag: 'viewer', ws: v });
+    await r.webSocketMessage(v as never, 'x'.repeat(40 * 1024));
+    expect(v.closed[0]).toMatchObject({ code: 1009 });
+  });
+});

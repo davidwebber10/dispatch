@@ -17,6 +17,9 @@ export const HOSTED_CAPS = {
   hostFrameMaxBytes: 3 * 1024 * 1024,
   hostFramesPerSecond: 60,
   hostBytesPerSecond: 4 * 1024 * 1024,
+  /** Each viewer socket (Fable M4): presence 20/s + drafts 10/s + activity fit; a flood closes the socket (1008). */
+  viewerFramesPerSecond: 40,
+  viewerBytesPerSecond: 128 * 1024,
   /** Installs younger than this share the small new-install pool (Fable 3). */
   youngDays: 7,
   /** The proof of work: leading zero bits of SHA-256 (about a second of one CPU core at 20). */
