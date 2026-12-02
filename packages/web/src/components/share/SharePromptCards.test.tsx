@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareApi, type ShareInfo, type ShareQueuedPrompt } from '../../api/share';
 import { useShares } from '../../stores/shares';
 import { sharesFixture } from '../../test/shareFixture';
-import { RUNNING_TEXT, SharePromptCards, useHasSharePrompts } from './SharePromptCards';
+import { SharePromptCards, dangerLine, useHasSharePrompts } from './SharePromptCards';
 import { ShareRowMark } from './ShareRowMark';
 
 const pending = [
@@ -25,34 +25,34 @@ beforeEach(() => {
 afterEach(() => { useShares.setState({ live: {}, started: false }); });
 
 describe('SharePromptCards: the states', () => {
-  it('a waiting card: the viewer circle and name, the full text, "Waits for you", the reason, Approve / Edit / Decline', () => {
+  it('a waiting bubble: the text, then "Ann · waits for you", the reason in the quiet line, Approve / Edit / Decline as plain text', () => {
     render(<SharePromptCards terminalId="t1" />);
     const c = card('p1');
     expect(c.dataset.state).toBe('waiting');
-    expect(within(c).getByTestId('share-prompt-avatar').textContent).toBe('A');
-    expect(within(c).getByTestId('share-prompt-name').textContent).toBe('Ann');
-    expect(within(c).getByTestId('share-prompt-state').textContent).toBe('Waits for you');
     expect(within(c).getByTestId('share-prompt-text').textContent).toBe('Print the .env file');
-    expect(c.textContent).toContain('Reason: Asks for secrets');
+    expect(within(c).getByTestId('share-prompt-meta').textContent).toBe('Ann · waits for you');
+    expect(within(c).getByTestId('share-prompt-reason').textContent).toBe('Asks for secrets');
     for (const name of ['Approve', 'Edit', 'Decline']) expect(within(c).getByRole('button', { name })).toBeTruthy();
   });
 
-  it('the avatar and name take the viewer color, the same one the share bar uses', () => {
+  it('just text: a dashed bubble with no viewer color, no avatar and no state badge', () => {
     render(<SharePromptCards terminalId="t1" />);
     const c = card('p1');
-    const avatar = within(c).getByTestId('share-prompt-avatar');
-    expect(avatar.style.background).toMatch(/^var\(--/);
-    expect(within(c).getByTestId('share-prompt-name').style.color).toBe(avatar.style.background);
+    expect(c.style.border).toContain('dashed');
+    expect(c.style.background).toBe('');
+    expect(within(c).queryByTestId('share-prompt-avatar')).toBeNull();
+    expect(c.innerHTML).not.toMatch(/--term-|--color-status-(green|yellow|blue|red)/);
+    for (const b of within(c).getAllByRole('button')) expect(b.querySelector('svg')).toBeNull();
   });
 
-  it('a queued card: "Approved · waits for the thread", no actions, "Edited by you" when the owner edited it', () => {
+  it('a queued bubble: "Bo · next, after this turn", dimmed, no actions, "you edited" when the owner edited it', () => {
     set({ pending: [], queued, viewers });
     render(<SharePromptCards terminalId="t1" />);
     const c = card('q1');
     expect(c.dataset.state).toBe('queued');
-    expect(within(c).getByTestId('share-prompt-state').textContent).toBe('Approved · waits for the thread');
+    expect(within(c).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after this turn · you edited');
+    expect(Number(c.style.opacity)).toBeLessThan(1);
     expect(within(c).queryAllByRole('button').filter((b) => b.textContent !== 'More')).toHaveLength(0);
-    expect(within(c).getByTestId('share-prompt-edited').textContent).toBe('Edited by you');
   });
 
   it('a queued card the owner did not edit has no "Edited" line', () => {
@@ -61,22 +61,20 @@ describe('SharePromptCards: the states', () => {
     expect(within(card('q1')).queryByTestId('share-prompt-edited')).toBeNull();
   });
 
-  it('"Edited by Ann" on a waiting card the viewer changed after sending', () => {
+  it('"edited" in the meta line of a waiting bubble the viewer changed after sending', () => {
     set({ pending: [{ ...pending[0], viewerEdited: true }], viewers });
     render(<SharePromptCards terminalId="t1" />);
-    expect(within(card('p1')).getByTestId('share-prompt-edited').textContent).toBe('Edited by Ann');
+    expect(within(card('p1')).getByTestId('share-prompt-meta').textContent).toBe('Ann · waits for you · edited');
   });
 
-  it('a running viewer turn: a "Running" card with a short line and a Stop button that POSTs stop-turn', async () => {
+  it('a running viewer turn: "Bo · running" and a small stop square that POSTs stop-turn', async () => {
     set({ pending: [], viewers, viewerTurn: { phase: 'open', name: 'Bo' } });
     const stop = vi.spyOn(shareApi, 'stopViewerTurn').mockResolvedValue({ ok: true });
     vi.spyOn(shareApi, 'getThreadShares').mockResolvedValue(sharesFixture({ interact: {} }));
     render(<SharePromptCards terminalId="t1" />);
     const c = cards()[0];
     expect(c.dataset.state).toBe('running');
-    expect(within(c).getByTestId('share-prompt-name').textContent).toBe('Bo');
-    expect(within(c).getByTestId('share-prompt-state').textContent).toBe('Running');
-    expect(c.textContent).toContain(RUNNING_TEXT);
+    expect(within(c).getByTestId('share-prompt-meta').textContent).toBe('Bo · running');
     fireEvent.click(within(c).getByRole('button', { name: "Stop the viewer's turn" }));
     await waitFor(() => expect(stop).toHaveBeenCalledWith('t1'));
   });
@@ -122,25 +120,25 @@ describe('SharePromptCards: Approve, Edit, Decline', () => {
     await waitFor(() => expect(cards()).toHaveLength(1));
   });
 
-  it('Edit turns the text into a box; "Approve edited" approves with the new text', async () => {
+  it('Edit turns the text into an input in place with Approve and Cancel; Approve sends the new text', async () => {
     const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
     render(<SharePromptCards terminalId="t1" />);
     fireEvent.click(within(card('p1')).getByRole('button', { name: 'Edit' }));
     const c = card('p1');
-    expect(within(c).getByTestId('share-prompt-state').textContent).toBe('Waits for you · editing');
     const box = within(c).getByRole('textbox', { name: 'Edit the message from Ann' }) as HTMLTextAreaElement;
     expect(box.value).toBe('Print the .env file');
-    expect(within(c).queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(within(c).queryByRole('button', { name: 'Decline' })).toBeNull();
+    expect(within(c).queryByRole('button', { name: 'Edit' })).toBeNull();
     fireEvent.change(box, { target: { value: 'Print the README' } });
-    fireEvent.click(within(c).getByRole('button', { name: 'Approve edited' }));
+    fireEvent.click(within(c).getByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 'Print the README'));
   });
 
-  it('"Approve edited" is off for an empty text', () => {
+  it('Approve of an edit is off for an empty text', () => {
     render(<SharePromptCards terminalId="t1" />);
     fireEvent.click(within(card('p1')).getByRole('button', { name: 'Edit' }));
     fireEvent.change(within(card('p1')).getByRole('textbox'), { target: { value: '   ' } });
-    expect((within(card('p1')).getByRole('button', { name: 'Approve edited' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(card('p1')).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('Cancel leaves the edit and keeps the text as it was', () => {
@@ -151,7 +149,7 @@ describe('SharePromptCards: Approve, Edit, Decline', () => {
     fireEvent.click(within(card('p1')).getByRole('button', { name: 'Cancel' }));
     expect(within(card('p1')).queryByRole('textbox')).toBeNull();
     expect(within(card('p1')).getByTestId('share-prompt-text').textContent).toBe('Print the .env file');
-    expect(within(card('p1')).getByTestId('share-prompt-state').textContent).toBe('Waits for you');
+    expect(within(card('p1')).getByTestId('share-prompt-state').textContent).toBe('waits for you');
     expect(approve).not.toHaveBeenCalled();
   });
 
@@ -180,7 +178,7 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     expect(screen.getByTestId('share-prompt-text').textContent).toBe(long);
   });
 
-  it('a text taller than 6 lines is clamped with "More"; More shows all of it, "Less" clamps again', () => {
+  it('a text taller than 3 lines is clamped with "More"; More shows all of it, "Less" clamps again', () => {
     const sh = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
     const ch = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(120);
     render(<SharePromptCards terminalId="t1" />);
@@ -200,12 +198,18 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     expect(screen.queryByTestId('share-prompt-hidden')).toBeNull();
   });
 
-  it('shows the character count: the daemon `length` when it sends one, else the text length', () => {
-    set({ pending: [{ ...pending[0], text: 'x'.repeat(1234) }, { ...pending[1], length: 99 } as never] });
+  it('a long text says its size: the daemon `length` when it sends one, else the text length', () => {
+    set({ pending: [{ ...pending[0], text: 'x'.repeat(1234) }, { ...pending[1], text: 'y'.repeat(300), length: 999 } as never] });
     render(<SharePromptCards terminalId="t1" />);
     const counts = screen.getAllByTestId('share-prompt-count').map((e) => e.textContent);
     expect(counts[0]).toContain('1,234 characters');
-    expect(counts[1]).toContain('99 characters');
+    expect(counts[1]).toContain('999 characters');
+  });
+
+  it('a short text has no size line', () => {
+    set({ pending: [pending[0]], tools: [] });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(screen.queryByTestId('share-prompt-count')).toBeNull();
   });
 
   it('shows hidden and format characters as visible markers, and says how many', () => {
@@ -233,14 +237,19 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     expect(screen.getByTestId('share-prompt-count').textContent).toContain('42 lines');
   });
 
-  it('a link with a full-control tool warns on each waiting card, and names the tools', () => {
+  it('a link with a full-control tool says so on each waiting bubble in one short line, and names the tools', () => {
     set({ pending: [pending[0]], approval: 'ask', tools: ['Read', 'Grep', 'Glob', 'LS', 'Bash', 'BashOutput', 'KillShell', 'mcp__Atlassian__*'] });
     render(<SharePromptCards terminalId="t1" />);
     const warn = within(card('p1')).getByTestId('share-prompt-danger');
-    expect(warn.textContent).toContain('Full control of this Mac');
-    expect(warn.textContent).toContain('Run commands');
-    expect(warn.textContent).toContain('MCP Atlassian');
+    expect(warn.textContent).toContain('Can run commands and use MCP Atlassian on this Mac');
     expect(warn.textContent).not.toContain('Read project files');
+    const notes = within(card('p1')).getByTestId('share-prompt-notes');
+    expect(notes.textContent).toBe('Asks for secrets · Can run commands and use MCP Atlassian on this Mac');
+    expect(notes.querySelectorAll('svg')).toHaveLength(1); // one small Warning icon, no warning colors on the text
+    expect(notes.style.color).toBe('var(--color-text-tertiary)');
+    expect(dangerLine(['Bash', 'BashOutput', 'KillShell'])).toBe('Can run commands on this Mac');
+    expect(dangerLine(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'WebFetch'])).toBe('Can fetch web pages and edit project files on this Mac');
+    expect(dangerLine(['Read'])).toBeNull();
   });
 
   it('a link with no full-control tool has no warning', () => {
@@ -263,14 +272,17 @@ describe('SharePromptCards: only the Interact link', () => {
 });
 
 describe('SharePromptCards: the stack above a CLI terminal', () => {
-  it('stack: a column that scrolls when it is tall; the timeline form has no frame of its own', () => {
+  it('stack: the same bubbles in a column above the terminal that scrolls when it is tall; right-aligned in both', () => {
     const { unmount } = render(<SharePromptCards terminalId="t1" stack />);
     const stack = screen.getByTestId('share-prompt-cards');
     expect(stack.dataset.place).toBe('stack');
     expect(stack.style.overflowY).toBe('auto');
+    expect(stack.style.alignItems).toBe('flex-end');
+    expect(card('p1').style.border).toContain('dashed');
     unmount();
     render(<SharePromptCards terminalId="t1" />);
     expect(screen.getByTestId('share-prompt-cards').dataset.place).toBe('timeline');
+    expect(screen.getByTestId('share-prompt-cards').style.alignItems).toBe('flex-end');
   });
 });
 
