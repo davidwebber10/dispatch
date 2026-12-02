@@ -97,6 +97,9 @@ describe('lookwith relay (live)', () => {
     expect(page.status).toBe(200);
     expect(page.headers.get('x-robots-tag')).toContain('noindex');
     expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const missing = await fetch(`${BASE}/assets/nope-123.js`);
+    expect(missing.status).toBe(404); // never the HTML fallback for a build file
+    expect(missing.headers.get('cache-control')).toBe('no-store');
   });
 
   it('checks the owner secret', async () => {

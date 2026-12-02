@@ -53,7 +53,18 @@ export default {
     const parts = url.pathname.split('/').filter(Boolean);
     const ip = req.headers.get('cf-connecting-ip') ?? 'local';
 
-    if (parts[0] !== 'api') return withHeaders(await env.ASSETS.fetch(req));
+    if (parts[0] !== 'api') {
+      const res = await env.ASSETS.fetch(req);
+      if (parts[0] === 'assets') {
+        // A build file is either there (hashed name: cache it for good) or missing — never the HTML page,
+        // which a browser would keep and then fail to run as a script during a deploy rollout.
+        if ((res.headers.get('content-type') ?? '').startsWith('text/html')) {
+          return withHeaders(new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } }));
+        }
+        return withHeaders(res, { ...SECURITY_HEADERS, 'cache-control': 'public, max-age=31536000, immutable' });
+      }
+      return withHeaders(res, { ...SECURITY_HEADERS, 'cache-control': 'no-cache' });
+    }
 
     if (url.pathname === '/api/health') {
       return withHeaders(json({ ok: true, version: env.VERSION ?? 'dev', protocol: PROTOCOL_VERSION }));
