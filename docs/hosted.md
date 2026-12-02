@@ -163,14 +163,19 @@ hold that connection's tools. The box writes the person's set as Claude Code ski
   `managed_by`, `id`, `etag`, `contract`). A folder is written only when its marker or its `SKILL.md`
   differs, in a staging folder beside the skills folder and then renamed into place. Every marked folder
   that is not in the set is removed. 304: the last set is checked again (a changed or missing folder is
-  written again, a marked folder outside the set is removed). 404: every marked folder is removed.
-  401, 400, 5xx, a timeout, a network error, an unknown `contract`, a body over 2 MiB or with more than
-  200 skills: nothing changes. `omitted` is ignored.
+  written again, a marked folder outside the set is removed). 404 with the body
+  `{"contract":1,"skills_off":true}`: every marked folder is removed. A 404 without that body (a missing
+  route, a rollback, a proxy's page), 401, 400, 5xx, a redirect (never followed: it would carry the box
+  headers to another address), a timeout, a network error, an unknown `contract`, a body over 2 MiB or
+  with more than 200 skills: nothing changes. `omitted` is ignored.
 - **The checks.** `folder` must match `^os-[a-z0-9]+(-[a-z0-9]+)*$` and be at most 64 characters, and
   `name` must equal it; no path is ever made from `id` or `title`. A body over 48 KiB, a bad `id`, an
   empty or long description, or a duplicate is left out (and so removed if the box had it). A folder
-  without the marker, or a link, is never written, replaced or removed: a person's own skill named
-  `os-...` wins, and the log names it in `conflicts`.
+  without the marker, or a link, is never written, replaced or removed in the person's own folder: a
+  person's own skill named `os-...` blocks the platform skill of that name until it is renamed, and the
+  box logs `os.skills.blocked` (warn, once per change) and a line on the daemon's output. In the managed
+  folder (privilege separation) nothing but this sync writes, so everything there without the marker
+  (an unmarked folder, a file, a link) is removed (`strays` in the log) and never followed.
 - **Where.** With privilege separation: Claude Code's MANAGED skills folder. The image links
   `/etc/claude-code/.claude/skills` to `/run/dispatch/claude-skills` (root, `0755`, made again by the
   entrypoint; a start stops when it is not root-owned and closed to others). The daemon (root) writes

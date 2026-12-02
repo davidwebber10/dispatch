@@ -8,14 +8,20 @@
 //   <skills dir>/<folder>/SKILL.md         frontmatter (name, description) + the body
 //   <skills dir>/<folder>/.os-skill.json   the marker: {"managed_by", "id", "etag", "contract": 1}
 //
-// Only a folder with the marker is ever replaced or removed; a person's own skill is never touched.
+// In the user's own folder (one-user box) only a folder with the marker is ever replaced or removed; a
+// person's own skill is never touched, and one that holds the name of a platform skill blocks that skill
+// (a warning in the box log). The managed folder (privilege separation) is root's and only this sync
+// writes it, so anything in it without the marker is removed.
 //
 // The answers:
 //   200  the whole set: write what changed, remove marked folders that are not in it.
 //   304  no change (If-None-Match): check the folders against the last set (repairs a changed folder).
-//   404  the platform gives this owner no tools: remove every marked folder.
-//   401  do nothing. 5xx, a timeout, another status, or a body that breaks the contract: keep
-//        everything and try again later. Nothing is ever deleted on these.
+//   404  with exactly {"contract":1,"skills_off":true}: the platform gives this owner no skills: remove
+//        every marked folder. A bare 404 (no such body) keeps everything: a missing route or a
+//        rollback must not wipe the skills.
+//   401  do nothing. 5xx, a timeout, a redirect (never followed: it would carry the box headers),
+//        another status, or a body that breaks the contract: keep everything and try again later.
+//        Nothing is ever deleted on these.
 //
 // When: at daemon start, before each thread spawn (coalesced, at most once per 5 s), every 15 minutes,
 // and after a failure (backoff 30 s → 15 min). Hosted boxes only (OS_BASE_URL + the outbound token);
@@ -179,7 +185,9 @@ export function renderMarker(s: OsSkill): string {
 export interface ReconcileResult {
   written: string[];
   removed: string[];
-  /** Folders of the set that a person's own (unmarked) folder already holds: left alone. */
+  /** Managed (root-owned) folder only: entries nobody but the sync should have made, removed. */
+  strays: string[];
+  /** One user only: folders of the set that a person's own (unmarked) folder already holds. Left alone, logged as a warning. */
   conflicts: string[];
   failed: Array<{ folder: string; error: string }>;
 }
@@ -244,7 +252,7 @@ function writeFolder(dir: string, staging: string, s: OsSkill, mode: number): vo
  * a link. Never throws for one folder: a failure is reported and the others go on.
  */
 export function reconcileSkills(target: OsSkillsTarget, skills: readonly OsSkill[] | null): ReconcileResult {
-  const result: ReconcileResult = { written: [], removed: [], conflicts: [], failed: [] };
+  const result: ReconcileResult = { written: [], removed: [], strays: [], conflicts: [], failed: [] };
   const want = skills ?? [];
   const dirMode = target.kind === 'managed' ? 0o755 : 0o700;
   const folderMode = 0o755; // the agent user reads the folders (files 0644)
@@ -270,10 +278,15 @@ export function reconcileSkills(target: OsSkillsTarget, skills: readonly OsSkill
   const marked = new Map<string, { id: string; etag: string }>();
   const present = new Set<string>();
   for (const n of names) {
-    if (!validFolder(n)) continue;
-    present.add(n);
-    const m = readMarker(dir, n);
-    if (m) marked.set(n, m);
+    const m = validFolder(n) ? readMarker(dir, n) : null;
+    if (m) { present.add(n); marked.set(n, m); continue; }
+    if (target.kind === 'managed') {
+      // The managed folder is root's and only this sync writes it: anything else in it (an unmarked
+      // folder, a file, a link, a leftover) did not come from the platform. Removed, never followed.
+      try { fs.rmSync(path.join(dir, n), { recursive: true, force: true }); result.strays.push(n); } catch (e) { result.failed.push({ folder: n, error: (e as Error).message }); }
+      continue;
+    }
+    if (validFolder(n)) present.add(n); // one user: a person's own folder; never touched
   }
   const wanted = new Set<string>();
   for (const s of want) {
@@ -329,6 +342,15 @@ export interface OsSkillsSyncOptions {
   now?: () => number;
 }
 
+/** The platform's "no OS skills for this owner" answer: HTTP 404 with exactly `{"contract":1,"skills_off":true}` (other keys ignored). */
+export function isSkillsOff(text: string | null): boolean {
+  if (!text) return false;
+  try {
+    const o = JSON.parse(text) as Record<string, unknown> | null;
+    return !!o && typeof o === 'object' && !Array.isArray(o) && o.contract === OS_SKILLS_CONTRACT && o.skills_off === true;
+  } catch { return false; }
+}
+
 async function readLimited(res: Response, max: number): Promise<string | null> {
   const declared = Number(res.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > max) { try { await res.body?.cancel(); } catch { /* gone */ } return null; }
@@ -359,6 +381,7 @@ export class OsSkillsSync {
   private lastSet: OsSkill[] | null = null;
   private lastAskAt = 0;
   private lastLogged = '';
+  private lastConflicts = '';
   private inFlight: Promise<SyncResult> | null = null;
   private interval: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
@@ -429,14 +452,18 @@ export class OsSkillsSync {
       if (this.lastEtag && this.lastSet) headers['if-none-match'] = `"${this.lastEtag}"`;
       let res: Response;
       try {
-        res = await this.fetchImpl(`${this.baseUrl}/api/dispatch/skills?contract=${OS_SKILLS_CONTRACT}`, { method: 'GET', headers, signal: controller.signal });
+        res = await this.fetchImpl(`${this.baseUrl}/api/dispatch/skills?contract=${OS_SKILLS_CONTRACT}`, { method: 'GET', headers, redirect: 'error', signal: controller.signal }); // a redirect would carry the box headers elsewhere
       } catch (e) {
         return { outcome: 'kept', reason: (e as Error)?.name === 'AbortError' ? 'timeout' : 'network' };
       }
       const drain = async () => { try { await res.body?.cancel(); } catch { /* gone */ } };
       if (res.status === 401) { await drain(); return { outcome: 'unauthorized', status: 401 }; }
       if (res.status === 404) {
-        await drain();
+        // Only the platform's explicit "off" answer removes the skills. A bare 404 (a route that is
+        // missing, a rollback, a proxy's page) keeps everything.
+        let text: string | null = null;
+        try { text = await readLimited(res, 4096); } catch { text = null; }
+        if (!isSkillsOff(text)) return { outcome: 'kept', status: 404, reason: 'not_found' };
         this.lastEtag = null;
         this.lastSet = [];
         return { outcome: 'off', status: 404, ...reconcileSkills(this.opts.target, null) };
@@ -466,9 +493,17 @@ export class OsSkillsSync {
   }
 
   private after(r: SyncResult, reason: SyncReason): void {
+    if (r.conflicts) {
+      const now = [...r.conflicts].sort().join(',');
+      if (now && now !== this.lastConflicts) {
+        boxLog('os.skills.blocked', { folders: r.conflicts, message: 'A skill folder of the person holds the name of a platform skill; the platform skill is not installed until that folder is renamed or removed.' }, 'warn');
+        console.warn(`OS skills: ${r.conflicts.length} platform skill(s) blocked by a folder of the same name in ${this.opts.target.dir}: ${r.conflicts.join(', ')}`);
+      }
+      this.lastConflicts = now;
+    }
     if (r.outcome === 'kept' || (r.failed?.length ?? 0) > 0) this.scheduleRetry();
     else this.retryDelay = this.retryMinMs;
-    const changed = (r.written?.length ?? 0) + (r.removed?.length ?? 0) > 0;
+    const changed = (r.written?.length ?? 0) + (r.removed?.length ?? 0) + (r.strays?.length ?? 0) > 0;
     const key = `${r.outcome}|${r.status ?? ''}|${r.reason ?? ''}|${r.conflicts?.length ?? 0}|${r.failed?.length ?? 0}|${r.rejected ?? 0}`;
     if (!changed && key === this.lastLogged) return;
     this.lastLogged = key;
@@ -479,6 +514,7 @@ export class OsSkillsSync {
       ...(r.reason ? { reason: r.reason } : {}),
       ...(r.written ? { written: r.written.length } : {}),
       ...(r.removed ? { removed: r.removed.length } : {}),
+      ...(r.strays?.length ? { strays: r.strays.length } : {}),
       ...(r.conflicts?.length ? { conflicts: r.conflicts } : {}),
       ...(r.failed?.length ? { failed: r.failed.map((f) => f.folder) } : {}),
       ...(r.rejected ? { rejected: r.rejected } : {}),

@@ -46,7 +46,7 @@ const read = (folder: string, file = 'SKILL.md') => fs.readFileSync(path.join(ta
 
 describe('folder names', () => {
   test('valid names', () => {
-    for (const ok of ['os-a', 'os-arctic-order-status', 'os-a1-b2', `os-${'a'.repeat(61)}`]) expect(validFolder(ok)).toBe(true);
+    for (const ok of ['os-a', 'os-orders-status-help', 'os-a1-b2', `os-${'a'.repeat(61)}`]) expect(validFolder(ok)).toBe(true);
   });
   test('refused: traversal, separators, bad shape, too long, not a string', () => {
     for (const bad of ['../os-a', 'os-a/../../etc', 'os-a/b', 'os-..', '..', '.', 'os-', 'os--a', 'os-a-', 'OS-a', 'os-A', 'os_a', 'a-os',
@@ -56,11 +56,11 @@ describe('folder names', () => {
 
 describe('the contract', () => {
   test('a good body', () => {
-    const r = parseSkillsResponse(body([wire('arctic_order_status')]));
+    const r = parseSkillsResponse(body([wire('orders_status_help')]));
     expect(r.kind).toBe('ok');
     if (r.kind !== 'ok') return;
     expect(r.etag).toBe(HEX('e'));
-    expect(r.skills).toEqual([{ id: 'arctic_order_status', folder: 'os-arctic-order-status', description: 'About arctic_order_status.', body: '# arctic_order_status\n\nDo the thing.\n', etag: HEX('a') }]);
+    expect(r.skills).toEqual([{ id: 'orders_status_help', folder: 'os-orders-status-help', description: 'About orders_status_help.', body: '# orders_status_help\n\nDo the thing.\n', etag: HEX('a') }]);
     expect(r.rejected).toEqual([]);
   });
 
@@ -206,11 +206,31 @@ describe('the folders', () => {
   });
 
   test('null (404) removes every marked folder; nothing is created when the dir does not exist', () => {
-    expect(reconcileSkills(target, null)).toEqual({ written: [], removed: [], conflicts: [], failed: [] });
+    expect(reconcileSkills(target, null)).toEqual({ written: [], removed: [], strays: [], conflicts: [], failed: [] });
     expect(fs.existsSync(target.dir)).toBe(false);
     reconcileSkills(target, [skill('one'), skill('two')]);
     expect(reconcileSkills(target, null).removed.sort()).toEqual(['os-one', 'os-two']);
     expect(ls()).toEqual([]);
+  });
+
+  test('managed (root-owned) folder: everything without the marker is removed, links included, never followed', () => {
+    const managed: OsSkillsTarget = { dir: target.dir, kind: 'managed' };
+    reconcileSkills(managed, [skill('one')]);
+    const elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.writeFileSync(path.join(elsewhere, 'keep'), 'x');
+    fs.mkdirSync(path.join(target.dir, 'os-two')); // the name of a skill of the set, no marker
+    fs.writeFileSync(path.join(target.dir, 'os-two', 'SKILL.md'), 'forged');
+    fs.mkdirSync(path.join(target.dir, 'other'));
+    fs.writeFileSync(path.join(target.dir, 'loose.md'), 'x');
+    fs.symlinkSync(elsewhere, path.join(target.dir, 'os-link'));
+    const r = reconcileSkills(managed, [skill('one'), skill('two')]);
+    expect(r.strays.sort()).toEqual(['loose.md', 'os-link', 'os-two', 'other']);
+    expect(r.conflicts).toEqual([]);
+    expect(r.written).toEqual(['os-two']);
+    expect(ls()).toEqual(['os-one', 'os-two']);
+    expect(read('os-two')).toBe(renderSkillMd(skill('two')));
+    expect(fs.readdirSync(elsewhere)).toEqual(['keep']);
   });
 
   test('a write failure is reported and does not stop the others', () => {
@@ -294,13 +314,67 @@ describe('the sync', () => {
     expect(ls()).toEqual(['os-two']);
   });
 
-  test('404 removes every marked folder', async () => {
-    const srv = server([ok([wire('one')]), status(404)]);
+  const off = (b: string) => () => new Response(b, { status: 404, headers: { 'content-type': 'application/json' } });
+  test('404 with {"contract":1,"skills_off":true} removes every marked folder', async () => {
+    const srv = server([ok([wire('one')]), off('{"contract":1,"skills_off":true}')]);
     const s = track(make(srv.fetchImpl));
     await s.refresh();
     fs.mkdirSync(path.join(target.dir, 'mine'));
     expect(await s.refresh()).toMatchObject({ outcome: 'off', removed: ['os-one'] });
     expect(ls()).toEqual(['mine']);
+  });
+
+  for (const b of ['', '{"detail":"Not Found"}', '{"contract":1,"skills_off":"true"}', '{"contract":2,"skills_off":true}', '{"skills_off":true}', '<html>404</html>', `{"contract":1,"skills_off":true,"pad":"${'x'.repeat(5000)}"}`]) {
+    test(`a bare or different 404 keeps everything: ${b.slice(0, 40) || '(empty)'}`, async () => {
+      const srv = server([ok([wire('one')]), off(b)]);
+      const s = track(make(srv.fetchImpl));
+      await s.refresh();
+      expect(await s.refresh()).toMatchObject({ outcome: 'kept', status: 404, reason: 'not_found' });
+      expect(ls()).toEqual(['os-one']);
+    });
+  }
+
+  test('a redirect is never followed (the box headers stay with the platform)', async () => {
+    const seen: RequestInit[] = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => { seen.push(init); throw new TypeError('fetch failed: redirect mode is set to error'); }) as unknown as typeof fetch;
+    const s = track(make(fetchImpl));
+    expect(await s.refresh()).toMatchObject({ outcome: 'kept', reason: 'network' });
+    expect(seen[0]!.redirect).toBe('error');
+  });
+
+  test('a redirect, for real: the target never sees the box headers', async () => {
+    const http = await import('node:http');
+    const hits: Array<string | undefined> = [];
+    const target2 = http.createServer((req, res) => { hits.push(req.headers['x-dispatch-box-token'] as string | undefined); res.end('{}'); });
+    await new Promise<void>((r) => target2.listen(0, '127.0.0.1', () => r()));
+    const t2 = (target2.address() as { port: number }).port;
+    const origin = http.createServer((_req, res) => { res.statusCode = 302; res.setHeader('location', `http://127.0.0.1:${t2}/x`); res.end(); });
+    await new Promise<void>((r) => origin.listen(0, '127.0.0.1', () => r()));
+    const o = (origin.address() as { port: number }).port;
+    try {
+      const s = track(make(fetch, { baseUrl: `http://127.0.0.1:${o}` }));
+      expect((await s.refresh()).outcome).toBe('kept');
+      expect(hits).toEqual([]);
+    } finally { origin.close(); target2.close(); }
+  });
+
+  test('a person\'s folder that blocks a platform skill (one user) gives one warning line, not one per refresh', async () => {
+    const lines: string[] = [];
+    setBoxLogForTest({ enabled: true, sink: (l) => lines.push(l) });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      fs.mkdirSync(path.join(target.dir, 'os-one'), { recursive: true });
+      fs.writeFileSync(path.join(target.dir, 'os-one', 'SKILL.md'), 'mine');
+      const srv = server([ok([wire('one')]), status(304)]);
+      const s = track(make(srv.fetchImpl));
+      expect(await s.refresh()).toMatchObject({ outcome: 'updated', conflicts: ['os-one'] });
+      await s.refresh();
+      const blocked = lines.filter((l) => l.includes('"os.skills.blocked"'));
+      expect(blocked.length).toBe(1);
+      expect(JSON.parse(blocked[0]!)).toMatchObject({ level: 'warn', folders: ['os-one'] });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(read('os-one')).toBe('mine');
+    } finally { warn.mockRestore(); }
   });
 
   for (const n of [401, 400, 403, 500, 503]) {
