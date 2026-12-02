@@ -982,6 +982,20 @@ export class ShareService {
     }
   }
 
+  /**
+   * PUT /api/plugins/:id/share/:tab/:terminalId: the owner, or the thread itself (`byThread`, its own key; the route
+   * checks the terminal), replaces the thread's cards of a plugin tab. The Inbox tab is built here, never published.
+   */
+  publishTab(pluginId: string, tab: string, terminalId: string, cards: unknown, byThread: boolean): { ok: true } {
+    if (!this.d.threads.get(terminalId)) throw new ShareError(404, 'not_found', 'Thread not found.');
+    const r = this.d.tabs?.publish?.(pluginId, tab, terminalId, cards, byThread) ?? 'unknown';
+    if (r === 'built-in') throw new ShareError(409, 'built_in', 'Dispatch builds this tab from the plugin\'s own data; it takes no published cards.');
+    if (r === 'no-grant') throw new ShareError(403, 'out_of_scope', `The plugin "${pluginId}" does not let threads publish to its share tab (threads:publish-share).`);
+    if (r !== 'ok') throw new ShareError(404, 'unknown_tab', `No enabled plugin has the share tab "${pluginId}:${tab}".`);
+    this.refreshTab(`${pluginId}:${tab}`, terminalId);
+    return { ok: true };
+  }
+
   /** The plugins changed (enabled, disabled, a new version): every share with a tab on sends its tabs again. */
   refreshAllTabs(): void {
     for (const l of this.live.values()) if (l.row.tabs.length) this.sendTabs(l);

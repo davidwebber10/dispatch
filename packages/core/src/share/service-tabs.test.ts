@@ -240,3 +240,17 @@ describe('the dialog', () => {
     expect(() => k.svc.availableTabs('nope')).toThrow();
   });
 });
+
+describe('publishing to a plugin tab', () => {
+  test('the source decides; the tab is sent again to that thread’s shares; refusals carry a status', async () => {
+    const src = Object.assign(fakeSource(), { publish: vi.fn((plugin: string, tab: string) => (plugin === 'notes' && tab === 'list' ? 'ok' as const : plugin === 'previews' ? 'built-in' as const : 'unknown' as const)) });
+    const k = setup({ source: src });
+    await k.svc.create('t1', { mode: 'view', minutes: 30, tabs: ['previews:inbox'] });
+    k.hosts[0].open();
+    expect(k.svc.publishTab('notes', 'list', 't1', [card('x')], true)).toEqual({ ok: true });
+    expect(src.publish).toHaveBeenCalledWith('notes', 'list', 't1', [card('x')], true);
+    expect(() => k.svc.publishTab('previews', 'inbox', 't1', [], false)).toThrow(expect.objectContaining({ status: 409, code: 'built_in' }));
+    expect(() => k.svc.publishTab('nope', 'x', 't1', [], false)).toThrow(expect.objectContaining({ status: 404 }));
+    expect(() => k.svc.publishTab('notes', 'list', 'gone', [], false)).toThrow(expect.objectContaining({ status: 404 }));
+  });
+});

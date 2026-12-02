@@ -58,7 +58,11 @@ export interface ShareTabSource {
   files(thread: { id: string; cwd?: string | null }, op: 'list' | 'read', rel: string): Promise<FilesBody>;
   /** The texts of live `kind: secret` Inbox items: joined to the share's known secrets (masked everywhere). */
   secretTexts?(): string[];
+  /** Store the cards a caller published for a thread's plugin tab ('ok'), or say why not. */
+  publish?(pluginId: string, tab: string, terminalId: string, cards: unknown, byThread: boolean): PublishResult;
 }
+
+export type PublishResult = 'ok' | 'built-in' | 'unknown' | 'no-grant';
 
 // ── Inbox ─────────────────────────────────────────────────────────────────────
 
@@ -399,11 +403,17 @@ export class ShareTabsSource implements ShareTabSource {
    * Who may publish to a plugin tab: 'ok', 'built-in' (the Inbox: the daemon builds it), 'unknown' (no such tab of an
    * enabled plugin), or 'no-grant' (a thread key, and the plugin does not grant threads:publish-share).
    */
-  publishable(pluginId: string, tab: string, byThread: boolean): 'ok' | 'built-in' | 'unknown' | 'no-grant' {
+  publishable(pluginId: string, tab: string, byThread: boolean): PublishResult {
     const t = this.pluginTabs().find((x) => x.pluginId === pluginId && x.tab.id === tab);
     if (!t) return 'unknown';
     if (t.id === INBOX_TAB) return 'built-in';
     if (byThread && !t.grants) return 'no-grant';
     return 'ok';
+  }
+
+  publish(pluginId: string, tab: string, terminalId: string, cards: unknown, byThread: boolean): PublishResult {
+    const why = this.publishable(pluginId, tab, byThread);
+    if (why === 'ok') setPublishedCards(this.o.db, pluginId, tab, terminalId, cards);
+    return why;
   }
 }
