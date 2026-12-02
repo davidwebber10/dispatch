@@ -17,6 +17,8 @@
  * cards=waiting|queued|running|all (all: one of each, oldest first); edited=1 marks the waiting card as
  * edited by the viewer and the queued one as edited by you. Pretty puts them at the end of the chat,
  * CLI stacks them above the terminal.
+ * Share tabs (2026-12-02): modal-tabs (no link: Show Inbox and Show Files, off) and modal-tabs-live (a live View
+ * only link with both on and earlier messages included).
  * It renders the real components with sample data. `fetch` and `WebSocket` are stand-ins in this
  * page, so nothing reaches a daemon: no thread and no share is made. The CLI scenes draw a stand-in
  * terminal (xterm needs a live PTY socket).
@@ -117,6 +119,7 @@ const viewShare = (over: Partial<ShareInfo> = {}): ShareInfo => share({
 function threadShares(): ThreadShares {
   const online = !scene.includes('offline');
   if (scene === 'modal-view-live') return { view: viewShare({ hostOnline: online }), interact: null };
+  if (scene === 'modal-tabs-live') return { view: viewShare({ hostOnline: online, history: true, tabs: ['previews:inbox', 'files'] }), interact: null };
   if (scene === 'modal-both-live') return { view: viewShare({ hostOnline: online }), interact: share({ hostOnline: online, viewers: [{ vid: 'v2', name: 'Jason Detamore' }] }) };
   if (scene.startsWith('modal-active') || scene === 'modal-stop') {
     return scene.includes('view') ? { view: viewShare({ hostOnline: online }), interact: null } : { view: null, interact: share({ hostOnline: online }) };
@@ -130,10 +133,18 @@ window.fetch = (async (input: RequestInfo | URL) => {
   let body: unknown = {};
   if (path in answers) body = answers[path];
   else if (/\/api\/terminals\/[^/]+\/share$/.test(path)) body = threadShares();
+  // Share tabs (2026-12-02): the modal-tabs scenes; other scenes get no tabs (no rows).
+  else if (/\/api\/terminals\/[^/]+\/share\/tabs$/.test(path)) body = { tabs: scene.startsWith('modal-tabs') ? shareTabOptions : [] };
   else if (path === '/api/shares') body = { shares: Object.values(useShares.getState().live).flatMap((t) => [t.view, t.interact].filter(Boolean)) };
   else if (/\/api\/terminals$|\/api\/sessions\/[^/]+\/terminals$/.test(path)) body = [];
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }) as typeof fetch;
+
+/** The tabs of the modal-tabs scenes: the Inbox with 6 items of this thread, and Files (a git work tree). */
+const shareTabOptions = [
+  { id: 'previews:inbox', label: 'Inbox', icon: 'tray', hint: 'What this thread put in your Inbox. Secrets never show.', count: 6 },
+  { id: 'files', label: 'Files', icon: 'folder' },
+];
 
 const shareSockets: ShareSocketLike[] = [];
 setShareSocketFactory(() => {

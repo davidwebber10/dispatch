@@ -106,19 +106,18 @@ function tabHint(t: ShareTabOption, history: boolean): string {
   return t.hint ?? `What ${t.label} shows for this thread.`;
 }
 
-/** One switch per tab, off by default. A tab that cannot show is disabled unless it is on (so it can go off). */
-function TabRows({ options, on, history, onToggle, disabled }: { options: ShareTabOption[]; on: string[]; history: boolean; onToggle: (id: string) => void; disabled?: boolean }) {
-  return (
-    <>
-      {options.map((t) => {
-        const isOn = on.includes(t.id);
-        return (
-          <SwitchRow key={t.id} title={`Show ${t.label}`} on={isOn} disabled={disabled || (!!t.unavailable && !isOn)} onToggle={() => onToggle(t.id)}
-            hint={<span data-testid={`share-tab-hint-${t.id}`}>{tabHint(t, history)}</span>} />
-        );
-      })}
-    </>
-  );
+/**
+ * One switch per tab, off by default. A tab that cannot show is disabled unless it is on (so it can go off).
+ * An array, not a fragment: `Rows` draws its hairline between its direct children.
+ */
+function tabRows({ options, on, history, onToggle, disabled }: { options: ShareTabOption[] | null; on: string[]; history: boolean; onToggle: (id: string) => void; disabled?: boolean }): React.ReactNode[] {
+  return (options ?? []).map((t) => {
+    const isOn = on.includes(t.id);
+    return (
+      <SwitchRow key={t.id} title={`Show ${t.label}`} on={isOn} disabled={disabled || (!!t.unavailable && !isOn)} onToggle={() => onToggle(t.id)}
+        hint={<span data-testid={`share-tab-hint-${t.id}`}>{tabHint(t, history)}</span>} />
+    );
+  });
 }
 
 /** The tabs on, in the order the daemon lists them. */
@@ -386,10 +385,8 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
         )}
         {mode === 'interact' && <ToolsRow tools={share.tools} onOpen={() => { setError(null); setToolsOpen(true); }} />}
         <SwitchRow title="Hide secrets" hint={HIDE_SECRETS_HINT} on={maskSecrets} disabled={busy !== null} onToggle={() => void change('mask', { maskSecrets: !maskSecrets })} />
-        {tabOptions && tabOptions.length > 0 && (
-          <TabRows options={tabOptions} on={share.tabs ?? []} history={share.history} disabled={busy !== null}
-            onToggle={(id) => void change('tabs', { tabs: toggled(tabOptions, share.tabs ?? [], id) })} />
-        )}
+        {tabRows({ options: tabOptions, on: share.tabs ?? [], history: share.history, disabled: busy !== null,
+          onToggle: (id) => void change('tabs', { tabs: toggled(tabOptions ?? [], share.tabs ?? [], id) }) })}
       </Rows>
 
       <InfoLine>
@@ -469,9 +466,7 @@ function NewLink({ tab, mode, settings, tabOptions }: { tab: Terminal; mode: Sha
         </div>
         <SwitchRow title="Include earlier messages" hint={history ? HISTORY_HINT : HISTORY_OFF_HINT} on={history} onToggle={() => setHistory((h) => !h)} />
         <SwitchRow title="Hide secrets" hint={HIDE_SECRETS_HINT} on={maskSecrets} onToggle={() => setMaskSecrets((m) => !m)} />
-        {tabOptions && tabOptions.length > 0 && (
-          <TabRows options={tabOptions} on={tabsOn} history={history} onToggle={(id) => setTabsOn((on) => toggled(tabOptions, on, id))} />
-        )}
+        {tabRows({ options: tabOptions, on: tabsOn, history, onToggle: (id) => setTabsOn((on) => toggled(tabOptions ?? [], on, id)) })}
       </Rows>
       {mode === 'interact' && <InfoLine>{interactWarning}</InfoLine>}
       {error && <span role="alert" style={errorLine}>{error}</span>}

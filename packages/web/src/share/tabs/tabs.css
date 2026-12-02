@@ -32,7 +32,7 @@
 .share-tab-card__steps li { min-width: 0; }
 .share-tab-card__steps li > span { display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
 .share-tab-card__table { max-width: 100%; overflow-x: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
-.share-tab-card__table table { border-collapse: collapse; font: 400 var(--fs-12-5)/1.4 var(--font-sans); color: var(--color-text-primary); }
+.share-tab-card__table table { width: 100%; border-collapse: collapse; font: 400 var(--fs-12-5)/1.4 var(--font-sans); color: var(--color-text-primary); }
 .share-tab-card__table th, .share-tab-card__table td { padding: 6px 10px; border-bottom: 1px solid var(--color-border); text-align: left; white-space: nowrap; }
 .share-tab-card__table th { font-weight: 600; background: var(--color-elevated); }
 .share-tab-card__table tr:last-child td { border-bottom: none; }
