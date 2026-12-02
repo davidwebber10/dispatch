@@ -17,6 +17,8 @@ describe('scrubText: the owner\'s home, the daemon\'s own URL and its folders', 
     expect(scrubText('cat /Users/owner/proj/a.txt and /Users/owner', CTX)).toBe('cat ~/proj/a.txt and ~');
     expect(scrubText('/Users/ownerX/a', CTX)).toBe('/Users/ownerX/a');
     expect(scrubText('"/Users/owner"', CTX)).toBe('"~"');
+    // A JSON escape right after the folder (Fable review L3).
+    expect(scrubText('"cd /Users/owner\\n"', CTX)).toBe('"cd ~\\n"');
   });
 
   test('loopback URLs of the daemon\'s own ports become [dispatch]; other ports stay', () => {

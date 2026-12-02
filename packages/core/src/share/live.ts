@@ -51,11 +51,26 @@ export function settledText(raw: string, held: readonly string[]): string {
   return raw.slice(0, end);
 }
 
+/**
+ * JSON text (a tool's input as it streams) in one canonical form, the same JSON (Fable review L3): `\/` becomes
+ * `/`, and each `\uXXXX` becomes what JSON.stringify writes for that character (the character itself, or `\"`,
+ * `\\`, `\n`, `\u001b`, …). So a path written `\/Users\/me`, or a secret written with `\u0031`, is in the form
+ * the scrub and the mask know. A `\` escape that is cut at the end stays as it is.
+ */
+export function canonicalJsonText(text: string): string {
+  if (!text.includes('\\')) return text;
+  return text.replace(/\\(?:u([0-9a-fA-F]{4})|([\s\S]))/g, (m, hex: string | undefined, c: string | undefined) => {
+    if (hex !== undefined) return JSON.stringify(String.fromCharCode(parseInt(hex, 16))).slice(1, -1);
+    return c === '/' ? '/' : m;
+  });
+}
+
 /** The text a viewer may get: settled, then masked and scrubbed as a whole. A tool's input is JSON text: a secret's JSON form is masked too. */
 export function liveText(raw: string, kind: LiveKind, secrets: readonly string[], scrub: ScrubContext): string {
   const all = kind === 'tool' ? [...secrets, ...secrets.map((s) => JSON.stringify(s).slice(1, -1)).filter((j) => !secrets.includes(j))].sort((a, b) => b.length - a.length) : secrets;
   const held = [...all, ...(scrub.home ? [scrub.home] : []), ...(scrub.dirs ?? [])];
-  return maskText(unwrapViewerTags(settledText(raw, held)), all, scrub);
+  const settled = settledText(raw, held);
+  return maskText(unwrapViewerTags(kind === 'tool' ? canonicalJsonText(settled) : settled), all, scrub);
 }
 
 /** The first offset where two texts differ. */

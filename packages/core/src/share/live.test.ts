@@ -38,6 +38,17 @@ describe('liveText: settled, then masked as a whole', () => {
     const quoted = 'pa"ss\\word12';
     expect(liveText(`{"pw": "pa\\"ss\\\\word12", `, 'tool', [quoted], {})).toBe('{"pw": "••••", ');
   });
+  test('a tool input: a home path before a JSON escape, an escaped slash, and a \\u-escaped secret are caught (Fable review L3)', () => {
+    const scrub = { home: '/Users/me', dirs: ['/Users/me/.dispatch'] };
+    expect(liveText('{"command": "cat /Users/me\\nls", ', 'tool', [], scrub)).toBe('{"command": "cat ~\\nls", ');
+    expect(liveText('{"p": "/Users/me\\"x", ', 'tool', [], scrub)).toBe('{"p": "~\\"x", ');
+    expect(liveText('{"p": "\\/Users\\/me\\/x.txt", ', 'tool', [], scrub)).toBe('{"p": "~/x.txt", ');
+    expect(liveText('{"p": "\\/Users\\/me\\/.dispatch\\/k", ', 'tool', [], scrub)).toBe('{"p": "[dispatch]", ');
+    expect(liveText(`{"k": "SUPERSECRETVALUE\\u0031\\u0032\\u0033", `, 'tool', [SECRET], scrub)).toBe('{"k": "••••", ');
+    expect(liveText(`{"k": "\\u0053UPERSECRETVALUE123", `, 'tool', [SECRET], scrub)).toBe('{"k": "••••", ');
+    // A JSON escape that stays an escape: a quote, a backslash, a line end.
+    expect(liveText('{"a": "x\\u0022y\\u005cz\\u000a", ', 'tool', [], scrub)).toBe('{"a": "x\\"y\\\\z\\n", ');
+  });
   test('the owner\'s home and a viewer tag are scrubbed', () => {
     expect(liveText('see /Users/me/x.txt and <shared-viewer name="Ana" nonce="abc12345">hi</shared-viewer> ', 'text', [], { home: '/Users/me' }))
       .toBe('see ~/x.txt and [Ana] hi ');

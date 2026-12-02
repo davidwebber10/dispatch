@@ -29,8 +29,8 @@ export interface ScrubContext {
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** The rest of a path or URL: up to white space, a quote or a bracket. */
 const REST = `[^\\s'"\`<>()\\[\\]]*`;
-/** The folder name ends here: nothing more, or a separator. */
-const END = `(?=$|[/\\s'"\`<>():\\]\\[,;])`;
+/** The folder name ends here: nothing more, or a separator (a `\\` too: a JSON escape such as `\\n` or `\\"`, Fable review L3). */
+const END = `(?=$|[/\\s'"\`<>():\\]\\[,;\\\\])`;
 
 const compiled = new WeakMap<ScrubContext, { re: RegExp; to: string }[]>();
 
