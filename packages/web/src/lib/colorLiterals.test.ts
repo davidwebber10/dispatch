@@ -54,6 +54,9 @@ describe('color literals', () => {
     const counts: Record<string, number> = {};
     for (const file of files) {
       const rel = path.relative(SRC, file).split(path.sep).join('/');
+      // The share protocol is a byte-identical copy of services/lookwith/src/protocol.ts: its presence
+      // colors are wire data the room hands out (the same on every page), not this app's chrome.
+      if (rel === 'share/protocol.ts') continue;
       const hits = countLiterals(fs.readFileSync(file, 'utf8'));
       if (!hits.length) continue;
       counts[rel] = hits.length;

@@ -59,8 +59,8 @@ export const useShares = create<SharesState>((set, get) => ({
     set({ live });
   },
   applyEvent: (e) => {
-    if (e.type !== 'share:changed' || typeof (e as { terminalId?: unknown }).terminalId !== 'string') return;
-    const terminalId = (e as { terminalId: string }).terminalId;
+    const terminalId = (e as { terminalId?: unknown }).terminalId;
+    if (e.type !== 'share:changed' || typeof terminalId !== 'string') return;
     void get().loadThread(terminalId);
     if (get().started) void get().loadList();
   },
