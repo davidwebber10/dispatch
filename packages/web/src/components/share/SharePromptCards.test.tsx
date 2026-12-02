@@ -252,6 +252,22 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     expect(dangerLine(['Read'])).toBeNull();
   });
 
+  it('many MCP servers fold into a count; the full list is in the hover text', () => {
+    const tools = ['Bash', 'BashOutput', 'KillShell', 'WebFetch', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', ...['A', 'B', 'C', 'D', 'E'].map((x) => `mcp__${x}__*`)];
+    expect(dangerLine(tools)).toBe('Can fetch web pages, edit project files, run commands and use 5 MCP servers on this Mac');
+    set({ pending: [pending[0]], approval: 'ask', tools });
+    render(<SharePromptCards terminalId="t1" />);
+    const warn = within(card('p1')).getByTestId('share-prompt-danger');
+    expect(warn.title).toContain('MCP servers: A, B, C, D, E');
+  });
+
+  it('under Ask me, the obvious "The owner approves every message." reason is not shown', () => {
+    set({ pending: [{ ...pending[0], reason: 'The owner approves every message.' }], approval: 'ask', tools: ['Read'] });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(screen.queryByTestId('share-prompt-reason')).toBeNull();
+    expect(card('p1').textContent).not.toContain('approves every message');
+  });
+
   it('a link with no full-control tool has no warning', () => {
     set({ pending: [pending[0]], tools: ['Read', 'Grep', 'Glob', 'LS'] });
     render(<SharePromptCards terminalId="t1" />);

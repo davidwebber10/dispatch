@@ -63,13 +63,28 @@ const LONG_CHARS = 280;
 
 const VERBS: Record<string, string> = { webfetch: 'fetch web pages', edit: 'edit project files', run: 'run commands' };
 /** "Can run commands and use MCP Atlassian on this Mac": what a full-control link lets a message do. */
+/** One MCP server by name; more than one as a count (the names are in the hover text, `dangerTitle`). */
+function mcpVerb(servers: readonly string[]): string[] {
+  if (!servers.length) return [];
+  return servers.length === 1 ? [`use MCP ${servers[0]}`] : [`use ${servers.length} MCP servers`];
+}
+
+/** The hover text of the warning: the MCP servers by name, when the line only counts them. */
+export function dangerTitle(tools: readonly string[]): string | undefined {
+  const servers = mcpServersIn(tools.filter((t) => !withoutDanger([t]).length));
+  return servers.length > 1 ? `MCP servers: ${servers.join(', ')}` : undefined;
+}
+
+/** The pipeline's reason under Ask me: "waits for you" already says it, so the bubble does not repeat it. */
+const ASK_REASON = 'The owner approves every message.';
+
 export function dangerLine(tools: readonly string[]): string | null {
   const danger = tools.filter((t) => !withoutDanger([t]).length);
   if (!danger.length) return null;
   const groups = groupsForTools(danger);
   const verbs = [
     ...SHARE_TOOL_GROUPS.filter((g) => groups.includes(g.key) && VERBS[g.key]).map((g) => VERBS[g.key]),
-    ...mcpServersIn(danger).map((s) => `use MCP ${s}`),
+    ...mcpVerb(mcpServersIn(danger)),
   ];
   if (!verbs.length) return 'Has full control of this Mac';
   const list = verbs.length === 1 ? verbs[0] : `${verbs.slice(0, -1).join(', ')} and ${verbs.at(-1)}`;
@@ -83,7 +98,7 @@ const linkBtn = (strong = false): React.CSSProperties => ({
 const metaText: React.CSSProperties = { fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)' };
 
 /** The text with its markers, 3 lines until "More"; and the quiet line under it. */
-function PromptText({ text, length, name, notes }: { text: string; length?: number; name: string; notes: (string | null)[] }) {
+function PromptText({ text, length, name, notes, dangerHint }: { text: string; length?: number; name: string; notes: (string | null)[]; dangerHint?: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [over, setOver] = useState(false);
@@ -116,7 +131,7 @@ function PromptText({ text, length, name, notes }: { text: string; length?: numb
         <span data-testid="share-prompt-notes" style={{ ...metaText, display: 'flex', alignItems: 'flex-start', gap: 5 }}>
           {(hasDanger || shown.hidden > 0) && <Warning size={12} weight="bold" color="var(--color-status-amber)" style={{ flexShrink: 0, marginTop: 2 }} />}
           <span>
-            {quiet.map((q, i) => <span key={i} data-testid={q.startsWith('Can ') || q.startsWith('Has full') ? 'share-prompt-danger' : 'share-prompt-reason'}>{i > 0 ? ' · ' : ''}{q}</span>)}
+            {quiet.map((q, i) => <span key={i} data-testid={q.startsWith('Can ') || q.startsWith('Has full') ? 'share-prompt-danger' : 'share-prompt-reason'} title={q.startsWith('Can ') ? dangerHint : undefined}>{i > 0 ? ' · ' : ''}{q}</span>)}
             {shown.hidden > 0 && <span data-testid="share-prompt-hidden">{quiet.length ? ' · ' : ''}{`${plural(shown.hidden, 'hidden character')}, shown as ⟨U+…⟩`}</span>}
             {long && <span data-testid="share-prompt-count">{quiet.length || shown.hidden ? ' · ' : ''}{plural(n, 'character')}, {plural(shown.lines, 'line')}</span>}
           </span>
@@ -157,6 +172,8 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
   const stopTurn = () => run('running', () => shareApi.stopViewerTurn(terminalId), () => void useShares.getState().loadThread(terminalId));
 
   const danger = dangerLine(share.tools);
+  const dangerHint = dangerTitle(share.tools);
+  const reasonOf = (r: string | undefined) => (r && !(share.approval === 'ask' && r === ASK_REASON) ? r : null);
 
   return (
     <div data-testid="share-prompt-cards" data-place={stack ? 'stack' : 'timeline'}
@@ -193,7 +210,7 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
                   style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: '6px 8px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', background: 'var(--color-base)', color: 'var(--color-text-primary)', font: `400 ${fontVar(13.5)}/1.5 var(--font-sans)`, outline: 'none' }} />
               ) : (
                 <PromptText text={p.text} length={'length' in p ? p.length : undefined} name={p.name}
-                  notes={c.kind === 'waiting' ? [c.p.reason ?? null, danger] : []} />
+                  notes={c.kind === 'waiting' ? [reasonOf(c.p.reason), danger] : []} dangerHint={dangerHint} />
               )}
               <div style={metaRow}>
                 <span data-testid="share-prompt-meta" style={metaText}>
