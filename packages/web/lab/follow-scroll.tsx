@@ -3,7 +3,13 @@
  *   npx vite --config vite.share.config.ts --port 5182  ->  /lab/follow-scroll.html
  * Left: the owner's transcript (wide), with the owner's scroll sender. Right: a viewer page at phone width,
  * with the share bar's "Follow David's scroll" checkbox. A React state stands in for the daemon and the relay.
- * Sample data only: no socket. `window.__lab.ownerScroll(y)` scrolls the owner pane.
+ * Sample data only: no socket. `window.__lab.ownerScroll(y)` scrolls the owner pane; `window.__lab.running(true)`
+ * grows the viewer's last message like a running turn's live text (the case the real pages broke on, 2026-12-02:
+ * the viewer's stick-to-end took it back to the end after every follow scroll).
+ *
+ * The owner pane is a PrettyView, not the real ChatView: ChatView needs the daemon (its stores, the structured
+ * socket, the journal routes). The real owner path is checked end to end with an isolated daemon and the relay
+ * under `wrangler dev` (see the fix/follow-scroll-real branch notes); this page checks the two hooks and the viewer.
  */
 import { createRoot } from 'react-dom/client';
 import { useCallback, useEffect, useState } from 'react';
@@ -41,6 +47,16 @@ function App() {
       ownerScroll: (y: number) => { if (ownerBox) ownerBox.scrollTop = y; },
       ownerEnd: () => { if (ownerBox) ownerBox.scrollTop = ownerBox.scrollHeight; },
       viewer: () => viewerBox, owner: () => ownerBox,
+      running: (on: boolean) => {
+        const w = window as unknown as { __grow?: ReturnType<typeof setInterval> };
+        if (w.__grow) { clearInterval(w.__grow); w.__grow = undefined; }
+        const content = viewerBox?.firstElementChild;
+        if (!on || !content) return;
+        const grow = document.createElement('div');
+        content.insertBefore(grow, content.lastElementChild);
+        let h = 0;
+        w.__grow = setInterval(() => { h += 6; grow.style.height = `${h}px`; }, 100);
+      },
     };
   }, [ownerBox, viewerBox]);
   return (
@@ -51,7 +67,7 @@ function App() {
       </div>
       <div className="share-app share-app--pretty" style={{ width: 390, flex: 'none', height: '100%', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
         <header className="share-header"><h1 className="share-header__title">Canadian tax rounding</h1></header>
-        <div className="share-main"><PrettyView items={shareItems} busy={false} senderOf={senderOf} onContainer={setViewerBox} youColor={ana.color} /></div>
+        <div className="share-main"><PrettyView items={shareItems} busy={false} senderOf={senderOf} onContainer={setViewerBox} youColor={ana.color} following={follow} /></div>
         <div className="share-bottom">
           {stopped && !follow && <FollowStopped onFollow={() => pick(true)} />}
           <ShareBar people={[owner, ana]} drafts={[]} hostOnline mode="view" selfId="v1"
