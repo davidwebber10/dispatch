@@ -404,6 +404,30 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'show the readme'));
   });
 
+  test('Fable L2: a nested send (a delivery inside a delivery) leaves the outer one still passing the hold', async () => {
+    const holds: [string, boolean][] = [];
+    let svc!: ShareService;
+    let nested: (() => void) | null = null;
+    const k = setup({
+      threads: { t1: { structured: true }, t2: { structured: true } },
+      sendHook: (tid) => {
+        if (tid === 't1' && nested) { const n = nested; nested = null; n(); }
+        holds.push([tid, svc.holdStructuredInput(tid, 'viewer', () => {})]);
+      },
+    });
+    svc = k.svc;
+    const a = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    const b = await k.svc.create('t2', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    k.hosts[0].open(); k.hosts[1].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'one' });
+    k.hosts[1].room({ t: 'prompt', pid: 'p2', vid: 'v1', name: 'Ana', text: 'two' });
+    await flush();
+    nested = () => { k.svc.approve(b.id, 'p2', { rev: 1 }); };
+    k.svc.approve(a.id, 'p1', { rev: 1 });
+    expect(holds).toEqual([['t2', false], ['t1', false]]);
+    expect(k.sent.map((x) => x[0])).toEqual(['t2', 't1']);
+  });
+
   test('Fable M4: CLI: the thread is busy from the approved send, so no gated turn starts before its UserPromptSubmit', async () => {
     const k = setup({ sendBusy: false });
     const info = await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30, approval: 'filter' });

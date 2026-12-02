@@ -240,8 +240,10 @@ export class ShareService {
     // drops every other viewer-sourced message (review 2, M1). A gated prompt has its turn open before this; an
     // owner-approved one has none (pipeline.ts header).
     const deliver = (tid: string, name: string, nonce: string, text: string) => {
+      // L2: restore the earlier value, so a send nested inside another keeps the outer one passing the hold.
+      const prev = this.delivering;
       this.delivering = tid;
-      try { d.threads.send(tid, viewerMessage(name, nonce, text)); } finally { this.delivering = null; }
+      try { d.threads.send(tid, viewerMessage(name, nonce, text)); } finally { this.delivering = prev; }
       this.remind.add(tid);
     };
     this.pipeline = new PromptPipeline({
@@ -250,8 +252,9 @@ export class ShareService {
       context: (tid) => this.contextOf(tid),
       deliver,
       deliverApproved: (tid, name, nonce, text) => {
+        const prev = this.approvedSending;
         this.approvedSending = tid;
-        try { deliver(tid, name, nonce, text); } finally { this.approvedSending = null; }
+        try { deliver(tid, name, nonce, text); } finally { this.approvedSending = prev; }
         // M4: a CLI thread is busy only at its UserPromptSubmit hook. Busy from the send, so no gated turn opens
         // between the typed message and its submit. (A Pretty send fires its own 'busy' event.)
         if (!d.threads.get(tid)?.structured) this.setBusy(tid, true);
