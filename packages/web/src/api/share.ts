@@ -9,11 +9,13 @@
 import { apiRequest } from './client';
 
 export type ShareMode = 'view' | 'interact';
+/** What happens to a viewer's message (Interact only): wait for the owner, an AI check first (default), or straight in. */
+export type ShareApproval = 'ask' | 'filter' | 'allow';
 
 export type ShareServerSettings = {
   configured: boolean;            // url and secret both set
   url: string | null;             // e.g. "https://lookwith.me"
-  defaults: { mode: ShareMode; minutes: number | null; tools: string[] };
+  defaults: { mode: ShareMode; minutes: number | null; tools: string[]; approval: ShareApproval };
 };
 
 export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number };
@@ -21,7 +23,7 @@ export type ShareViewer = { vid: string; name: string };
 
 export type ShareInfo = {
   id: string; terminalId: string; url: string; pin: string;
-  kind: 'pretty' | 'cli'; mode: ShareMode; tools: string[];
+  kind: 'pretty' | 'cli'; mode: ShareMode; tools: string[]; approval: ShareApproval;
   expiresAt: number | null; createdAt: number;
   hostOnline: boolean;            // the daemon's socket to the room is open
   viewers: ShareViewer[];
@@ -33,9 +35,9 @@ export type ShareInfo = {
 export type ShareServerSettingsPatch = { url?: string; secret?: string; defaults?: Partial<ShareServerSettings['defaults']> };
 export type ShareServerTest = { ok: boolean; version?: string; error?: string };
 /** POST /api/terminals/:tid/share. `minutes: null` is Forever. */
-export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null };
+export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval };
 /** PATCH /api/terminals/:tid/share. `minutes` sets the end time again from now; null is Forever. */
-export type ShareChangeInput = { mode?: ShareMode; tools?: string[]; minutes?: number | null };
+export type ShareChangeInput = { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ShareApproval };
 
 const json = (data: unknown) => JSON.stringify(data);
 const tid = (terminalId: string) => encodeURIComponent(terminalId);

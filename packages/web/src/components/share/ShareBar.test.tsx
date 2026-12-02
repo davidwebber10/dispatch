@@ -53,6 +53,15 @@ describe('ShareBar', () => {
     expect(screen.queryByTestId('share-bar-draft')).toBeNull();
   });
 
+  it('shows a red Always allow tag only while the policy is Always allow', () => {
+    const { unmount } = render(<ShareBar terminalId="t1" />);
+    expect(screen.queryByTestId('share-bar-allow')).toBeNull();
+    unmount();
+    useShares.setState({ live: { t1: shareFixture({ mode: 'interact', approval: 'allow' }) } });
+    render(<ShareBar terminalId="t1" />);
+    expect(screen.getByTestId('share-bar-allow').textContent).toBe('Always allow');
+  });
+
   it('no typing switch on a CLI thread (no ownerDraft)', () => {
     render(<ShareBar terminalId="t1" />);
     expect(screen.queryByTestId('share-typing-toggle')).toBeNull();

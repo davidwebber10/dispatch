@@ -12,6 +12,7 @@ import { Segmented } from '../common/Segmented';
 import { Select } from '../common/Select';
 import { Button, IconButton } from '../ui';
 import { ShareToolChecks } from '../share/ShareToolChecks';
+import { ApprovalPolicy, DEFAULT_APPROVAL } from '../share/ApprovalPolicy';
 import { SettingsGroup, SettingsPage, SettingsRow, StatusMark, codeChip, fieldFor } from './ui';
 
 export const DEPLOY_COMMAND = './bin/dispatch share-server deploy --domain <your-domain>';
@@ -121,6 +122,9 @@ export function SharingSection() {
             onChange={(v) => void put({ defaults: { minutes: durationFromValue(v) } })}
             options={SHARE_DURATIONS.map((x) => ({ value: durationValue(x.minutes), label: x.label }))} style={{ width: 160 }} />
         )} />
+        <SettingsRow label="Viewer messages" hint="In Interact: what happens to a viewer's message before it reaches the thread.">
+          <ApprovalPolicy value={d.approval ?? DEFAULT_APPROVAL} onChange={(a) => void put({ defaults: { approval: a } })} />
+        </SettingsRow>
         <SettingsRow label="Tools in Interact" hint="What a viewer's prompt may use.">
           <ShareToolChecks value={groups} onChange={(g) => void put({ defaults: { tools: toolsForGroups(g) } })} />
         </SettingsRow>

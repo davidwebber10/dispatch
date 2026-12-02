@@ -77,4 +77,17 @@ describe('Settings > Sharing', () => {
     expect(copyText).toHaveBeenCalledWith(DEPLOY_COMMAND);
     expect(screen.getByRole('link', { name: /sharing guide/ }).getAttribute('href')).toBe(SHARING_DOCS_URL);
   });
+
+  it('the default viewer-message policy: AI filter, Always allow warns, a pick saves', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture());
+    const put = vi.spyOn(shareApi, 'putShareServerSettings').mockImplementation(async (p) => shareSettingsFixture({ defaults: { ...shareSettingsFixture().defaults, ...p.defaults } }));
+    render(<SharingSection />);
+    const group = await screen.findByRole('radiogroup', { name: 'Viewer messages' });
+    expect((within(group).getByRole('radio', { name: /AI filter/ }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(group).getByRole('radio', { name: /Always allow/ }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { approval: 'allow' } }));
+    expect((await screen.findByTestId('share-allow-warning')).textContent).toContain('Use only with people you trust.');
+    // A default needs no tick: the Share dialog asks for it when a share starts.
+    expect(screen.queryByRole('checkbox', { name: 'I understand' })).toBeNull();
+  });
 });

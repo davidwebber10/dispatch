@@ -124,6 +124,12 @@ export function ShareBar({ terminalId, ownerDraft, safeBottom = false }: { termi
         <span aria-hidden style={{ width: 6, height: 6, borderRadius: '50%', background: share.hostOnline ? 'var(--color-status-green)' : 'var(--color-status-red)' }} />
         {share.hostOnline ? 'Live' : 'Offline'}
       </span>
+      {share.mode === 'interact' && share.approval === 'allow' && (
+        <span data-testid="share-bar-allow" title="Viewer messages go straight to the agent with no check"
+          style={{ flexShrink: 0, font: `600 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '0.6px', textTransform: 'uppercase', color: 'var(--color-status-red)', border: '1px solid color-mix(in srgb, var(--color-status-red) 60%, transparent)', background: 'color-mix(in srgb, var(--color-status-red) 10%, transparent)', borderRadius: 'var(--radius-xs)', padding: '1px 5px' }}>
+          Always allow
+        </span>
+      )}
       <span data-testid="share-bar-mode" style={{ flexShrink: 0, font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '0.6px', textTransform: 'uppercase', color: 'var(--color-text-tertiary)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-xs)', padding: '1px 5px' }}>{modeTag}</span>
       <div data-testid="share-bar-people" style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1, minWidth: 0, flexWrap: 'wrap' }}>
         <Person id="owner" name="You" color={OWNER_COLOR} />
