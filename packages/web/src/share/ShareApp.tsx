@@ -5,6 +5,7 @@ import { LIMITS, OWNER_COLOR, colorFor, type Who } from './protocol';
 import { getInfo, getMe } from './api';
 import { Gate } from './Gate';
 import { PrettyView, type SenderOf } from './PrettyView';
+import { liveItems } from './liveItems';
 import { Composer, PromptTray, type AttachedImage } from './Composer';
 import { uploadImage } from './images';
 import { ShareBar } from './ShareBar';
@@ -86,6 +87,9 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const dispatch = useCallback((a: ShareAction) => { dispatchShare(a); dispatchTabs(a); }, []);
   const [activeTab, setActiveTab] = useState<string>(THREAD_TAB);
   const feed = useMemo(() => new CliFeed(), []);
+  // The blocks that still stream, as the owner's in-progress items (liveItems.ts); recomputed only when they change.
+  const live = useMemo(() => liveItems(s), [s.live, s.liveSeq, s.items]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const [epoch, setEpoch] = useState(0);
   const { send } = useShareSocket(id, true, { dispatch, feed, onSignedOut }, epoch);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -186,7 +190,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
             <CliView feed={feed} size={s.cliSize} theme={theme} onReady={(c, t) => { setContainer(c); setTerm(t); }} overlay={overlay} />
           </Suspense>
         ) : (
-          <PrettyView items={s.items} busy={s.busy} onContainer={setContainer} overlay={overlay} senderOf={senderOf} youColor={s.me?.color} />
+          <PrettyView items={s.items} live={live} busy={s.busy} onContainer={setContainer} overlay={overlay} senderOf={senderOf} youColor={s.me?.color} />
         )}
       </div>
       <div className="share-bottom">
