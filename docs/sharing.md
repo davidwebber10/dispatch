@@ -65,38 +65,101 @@ The relay cannot read the thread (protocol 2, `PROTOCOL_VERSION` in `protocol.ts
 the viewer's page encrypt the thread content. The relay passes and stores ciphertext only. This is
 the same for the free relay and for your own relay.
 
-**The key.** Each share gets a new random 256-bit key. The daemon keeps it in the share row (the
-SQLite file in `~/.dispatch`, mode 0600, the same place as the PIN). It goes only into the link's
-`#k=`. The daemon masks it in every frame that leaves, like the PIN. **End link** wipes the key. A
-new link always has a new key. To change the key of a live share, end the link and share again.
+**The key is the secret.** Each share gets a new random 256-bit key. The daemon keeps it in the
+share row (the SQLite file in `~/.dispatch`, mode 0600, the same place as the PIN). It goes only into
+the link's `#k=`. The daemon masks it in every frame that leaves, like the PIN. A new link always has
+a new key. To change the key of a live share, end the link and share again.
+
+**The PIN is an online gate, not a second secret.** The PIN has 8 characters from 31 (about 2^40
+values). The relay keeps SHA-256(salt + PIN), and it sees the PIN in each join request. Thus a person
+who has the relay's data can find the PIN. The PIN stops a person who has the link but not the
+relay's data: the relay limits the wrong PINs per IP and per share. The key and the PIN together make
+the two subkeys (below), so the PIN is part of the encryption too. But only the key keeps the thread
+from the relay. (A slow key derivation for the join proof is not done: it would not change this.)
 
 **The cipher.** AES-256-GCM with a new random 12-byte IV for each frame (node crypto on your
 computer, Web Crypto on the page). Two subkeys come from the key and the PIN with HKDF-SHA256:
-one for your frames, one for the viewers' frames. Thus a person with the link but no PIN cannot
-read the thread, even when they have the relay's data. The additional data binds each frame to its
-share, its direction, its type, its counter and its routing fields. A frame that the relay changes,
-moves to another viewer or sends again does not open. The page and your computer check the
-counters, and your computer keeps the last prompt counter of each viewer across a restart.
+one for your frames (`h`), one for the viewers' frames (`v`). The additional data binds each frame
+to its share, its direction, its type, its counter and its routing fields. A frame that the relay
+changes, moves to another share, or sends again does not open.
+
+**Closed by default.** Each frame type is sealed, or it is on the list of plain types
+(`PLAIN_TYPES` in `protocol.ts`), or it does not go. A receiver drops a plain frame of any other
+type. A sealed frame may carry only its own routing fields beside `t` and `e` (`routingKeys`): the
+receiver refuses a frame with any other field, and builds what it takes from the opened body and
+those fields only. Thus the relay cannot add text to a sealed frame. The daemon refuses to start a
+share that has no key.
+
+**Order, gaps and age.** The counters come from the clock (microseconds). The daemon keeps a
+high-water mark in the share row, so a restart with the clock behind still counts higher. The page
+counts from the relay's clock (`now` in `hello`), and the daemon tells a page that counts too low
+(`floor` in the message state).
+
+- Each item, CLI and snapshot frame from your computer names the counter of the stream frame before
+  it (`prev`, sealed). The page checks the chain. A missing frame, or a snapshot older than the one
+  the page has, shows "Some updates were lost. Reloading…" and the page connects again (it gets the
+  snapshot and the log). After 3 times in one minute it stops and asks for a reload.
+- Your computer takes a viewer's message, edit or Files request only when its counter is less than 2
+  minutes from its own clock, and higher than the last one from that viewer. A message that is too
+  old shows "This message arrived too late. Send it again." An edit shows "Your edit arrived too
+  late. Edit the message again." Nothing is dropped without a word.
+- What the relay can still do: drop a viewer's frame (the viewer sees no answer), hold any frame for
+  less than 2 minutes, or drop the last stream frames before a quiet time (the page finds the gap at
+  the next frame). It cannot show a viewer frames out of order, an old snapshot, or a frame twice.
 
 **What is encrypted.** The thread items, the CLI bytes, the live text, the snapshot, the title, your
-name, the plugin tab cards, the Files paths and file text, the older pages, viewer messages and
-their edits, drafts, the reasons of the message states, and viewer images. Masking and scrubbing
-run before the encryption. Each plaintext is padded to a multiple of 64 bytes.
+name, the tab hints, the plugin tab cards, the Files paths and file text, the older pages, viewer
+messages and their edits, drafts, the reasons of the message states, and viewer images. Your
+presence and drafts go as "Owner": your name is only in the sealed meta frame. Masking and scrubbing
+run before the encryption.
 
-**What the relay still sees.** The share id, the mode, the end time, the tab ids and labels, the
-images switch, the viewer names and colours, cursor and selection positions (item ids and
-fractions), the busy and thread-state flags, the terminal size, the follow-scroll position, the
-older-page request numbers, the message ids and states, the image ids, the sizes and the timing of
-the frames, and the IP addresses. It gets your name only as a salted hash, so that a viewer cannot
-join under your name. The relay applies its size and rate limits to the ciphertext.
+**Padding.** Each plaintext is padded to a multiple of 64 bytes. This step stays at 64 bytes (a
+choice, not a limit): the relay sees the time and the size of every frame anyway, and a bigger step
+costs bytes against the free relay's budget for little gain. A frame's size still tells the relay the
+size of its content, to 64 bytes.
+
+**What the relay still sees.** The share id, the mode, the end time, the tab ids and labels (not the
+hints), the images switch, the viewer names and colours, cursor and selection positions (item ids,
+path parts and fractions: an owner presence id with text in it does not go), the busy and
+thread-state flags (booleans and whole numbers only), the terminal size, the follow-scroll position (a
+seq number), the older-page request numbers, the message ids and states, the image ids, the sizes
+and the timing of the frames, and the IP addresses. It gets your name only as a salted hash, so that
+a viewer cannot join under your name. The relay applies its size and rate limits to the ciphertext.
+
+**The viewers.** Every viewer of a share has both subkeys: a viewer must open your frames and seal
+its own. Thus a viewer who works with the relay operator can make frames that look like yours, for
+the other viewers of the same share. A viewer's identity (its `vid` and name) comes from the relay:
+the additional data binds a frame to a `vid`, but the relay picks the `vid`. A message state is
+bound to the `vid` of its writer, so the page of another viewer does not open it. Your computer
+takes the viewers list from the relay only after a check (a valid `vid`, a valid name, one entry per
+`vid`, 12 at most).
+
+**Images.** The page sends the image's SHA-256 in the sealed message. Your computer opens the image
+only for that message, and only when its hash matches. On the free relay, an upload must come from
+the viewer page's own origin, must have a `Content-Length`, and must be within the size limit.
 
 **A viewer who joins late.** The relay keeps the last sealed snapshot and the sealed frames after it
-(its log). A late viewer gets both, in order. When the log is long (512 KB or 300 frames), the relay
-asks your computer for a new snapshot (`resync`), at most once in 10 seconds.
+(its log). A late viewer gets both, in order. When the log is long (512 KB or 3,000 frames), the
+relay asks your computer for a new snapshot (`resync`), at most once in 10 seconds. That snapshot
+has `late: true`: the relay keeps it for the next viewer who joins and does not send it to the
+viewers who are there (they have the stream). At 1.5 MB or 6,000 frames the relay drops the log and
+the snapshot and asks again. The relay writes only what changed: a new snapshot, and the new log
+frames as one chunk, at most every 2 seconds.
 
 **The page.** The page keeps the key and the PIN in `sessionStorage`, for a reload of the same
 tab. A new tab asks for the PIN again. A link without `#k=` shows "This link is missing its key"
-and sends no request. A key or a PIN that does not open the thread shows a line that says so.
+and sends no request. A key or a PIN that does not open the thread shows a line that says so. When
+the share ends, the page removes the key and the PIN from `sessionStorage`.
+
+**End link and forward secrecy.** **End link** sets the key to NULL in the share row. It does not
+write over the old value first: SQLite can keep old pages in its WAL and on its free list, so a
+write-over does not remove the bytes either. A share uses one key for all of its life: there is no
+forward secrecy. A person who has the key (from the link, or from a copy of `~/.dispatch`) and the
+relay's stored or recorded ciphertext can read all of it, after the end too.
+
+**The link and the server.** A share keeps the server it was made on. Its link and its host socket
+go to that server, also after you change the server in Settings. Your owner secret goes only to the
+server that is in Settings now.
 
 **Limits.** The person who runs the relay (you, or the operator of the free relay) can change the
 viewer page that the relay serves. A changed page can read the key from the address bar. End-to-end
@@ -108,7 +171,9 @@ above is not encrypted.
 `protocol: 2` to a create: the daemon ends the room there and says "The share server runs an older
 version". Deploy the relay again (`./bin/dispatch share-server deploy`). An older daemon gets
 `426 upgrade_required` from a new relay. A live share from before protocol 2 ends when the daemon
-starts, with a notice: make a new link.
+starts, with a notice: make a new link. The daemon sends the DELETE for that room again after 5 s,
+30 s, 2 min, 10 min and 30 min while the relay does not answer. The relay deletes a room record that
+has no protocol 2 mark when a request or its alarm wakes it, and answers as if it is not there.
 
 A thread can have two live shares at the same time: one **view** link and one **interact** link.
 Each has its own link, PIN, end time and viewers. The mode is fixed when you start the share. To
@@ -383,7 +448,7 @@ A viewer's turn cannot drop files into your Inbox: the tool gate refuses
 
 | Frame | From → to | What |
 |-------|-----------|------|
-| `{ t: 'tabs', tabs: TabInfo[] }` | daemon → relay → viewers | the label, icon and hint of each tab that is on |
+| `{ t: 'tabs', tabs: TabInfo[] }` | daemon → relay → viewers | the id, label and icon of each tab that is on (plain). The hints go sealed, in the `meta` frame (`hints` by tab id) |
 | `{ t: 'tab', tab, cards }` | daemon → relay → viewers | all the cards of one plugin tab. The relay keeps the last one for each tab that is on |
 | `{ t: 'files', rid, op: 'list' \| 'read', path }` | viewer → relay → daemon | a Files request. The relay adds `vid` |
 | `{ t: 'files-res', rid, vid, path, ok, ... }` | daemon → relay → that viewer | the answer: `entries` (and `more`), a `file`, or an `error`. Never stored |
@@ -418,7 +483,9 @@ the new frames, and an older relay's `PATCH` does not know `tabs`. Protocol 2 ne
   global history or synced to other devices. A link wrapper (a mail scanner, Microsoft SafeLinks, a
   chat preview) can see the full URL with the fragment. **End link** is the only revoke: it stops the
   link and the PIN at once.
-- The same applies to the key in `#k=`. End link stops the link and wipes the key.
+- The same applies to the key in `#k=`. End link stops the link and drops the key from the share row.
+  It does not undo a copy of the key: see "End link and forward secrecy" in
+  [End-to-end encryption](#end-to-end-encryption).
 - End-to-end encryption does not protect against an operator who changes the viewer page. See
   [End-to-end encryption](#end-to-end-encryption).
 

@@ -11,6 +11,17 @@ It routes by the plain routing fields, and applies its size and rate limits to t
 content frame is dropped. See [End-to-end encryption](../../docs/sharing.md#end-to-end-encryption) for
 what is encrypted and what the relay still sees.
 
+The key is the secret; the PIN is not one against the relay. The relay keeps SHA-256(salt + PIN) and sees
+the PIN in each join request, and a PIN has about 2^40 values. The PIN is an online gate: the relay limits
+wrong PINs per IP and per share.
+
+Storage: `meta` (with `v: 2`), the sealed `metaFrame`, the sealed `snapshot`, and its log in chunks
+(`log:<seq>`, one chunk per flush with the frames since the last; a new snapshot deletes the old chunks).
+The flush runs on the room's one alarm, at most every 2 s, and writes only what changed. A snapshot that the
+room asked for (`resync`) comes with `late: true`: the room keeps it for the next viewer who joins and does
+not send it to the viewers who are there. A room record with no `v: 2` mark is from protocol 1: the room
+deletes all of its storage when a request or its alarm wakes it, and answers as if it is not there.
+
 Each Dispatch owner deploys their own copy on their own domain:
 
 ```bash
@@ -46,6 +57,8 @@ See [docs/sharing.md](../../docs/sharing.md) for the steps, the security model a
 | `GET /api/shares/:id/host?v=2` (WebSocket) | owner | the daemon's outbound host socket (no `v=2`: `426 upgrade_required`) |
 | `POST /api/shares/:id/join` | viewer | `{ pin, name }`, sets the `lw_<id>` cookie |
 | `GET /api/shares/:id/ws` (WebSocket) | viewer | the viewer socket (same-origin only) |
+| `POST /api/shares/:id/images` | viewer | a sealed image upload: same origin only, a `Content-Length` header (else 411), within the size limit (else 413). Also in hosted mode |
+| `GET /api/shares/:id/images/:imageId` | owner | the daemon takes a waiting image once (hosted mode: the install that made the room) |
 
 ## Local run
 
@@ -113,7 +126,8 @@ new share (`429 install_quota`); at 150 % its rooms end. Also: 70 MB of host fra
 a PATCH or the host's config frame cannot move it later or remove it.
 
 What normal use costs at the default prices. A room awake costs about $0.0076 an hour (time awake $0.0058,
-the snapshot write every 2 s $0.0018; messages and requests are small): a 24 h View only link with 3 viewers and
+the snapshot write every 2 s $0.0018, an upper bound now that a flush writes only the new frames; messages and
+requests are small): a 24 h View only link with 3 viewers and
 2 hours of agent work is about $0.015.
 
 | Install | Its quota | 2 h awake | Full (no new link) after | Its rooms end after |
