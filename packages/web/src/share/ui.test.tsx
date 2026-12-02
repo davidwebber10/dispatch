@@ -490,8 +490,8 @@ describe('human messages (PersonBubble)', () => {
     render(<PrettyView items={[u(1, 'from the owner'), u(2, 'from me', 'Ana'), u(3, 'from Bo', 'Bo')]} busy={false} senderOf={senderOf} />);
     expect(screen.getAllByTestId('user-bubble').map((b) => b.textContent)).toEqual(['from me']);
     const senders = screen.getAllByTestId('viewer-sender');
-    expect(senders[0].textContent).toContain('David');
-    expect(senders[1].textContent).toContain('Bo');
+    // A name row on every message (owner 2026-12-02): "You" above my own.
+    expect(senders.map((s) => s.textContent)).toEqual(['DDavid', 'YYou', 'BBo']);
     expect(screen.getAllByTestId('viewer-bubble').map((b) => b.textContent)).toEqual(['from the owner', 'from Bo']); // the prefix is gone
   });
 

@@ -6,6 +6,7 @@ import { SignedOutCard } from './SignedOutCard';
 import { ConnectClaudeCard } from '../../connections/ConnectClaudeCard';
 import { ApprovalCards } from './ApprovalCards';
 import { OwnerPresenceInParent } from '../../share/OwnerPresence';
+import { OwnerNameRows } from '../../share/OwnerNameRows';
 import { SharePromptCards, useHasSharePrompts } from '../../share/SharePromptCards';
 import { InterruptedCard } from './InterruptedCard';
 import { ModelSwitcher } from './ModelSwitcher';
@@ -257,7 +258,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
                   showing "send a message to start" over a thread that may be full of
                   messages is a lie, so that state gets a centered reconnect spinner. */}
               {items.length === 0 && !busy && !compacting && (connStatus === 'open' ? <EmptyState model={model} /> : <ReconnectingState />)}
-              <ToolCallsScope threadId={terminalId}>{timeline}</ToolCallsScope>
+              <OwnerNameRows terminalId={terminalId}><ToolCallsScope threadId={terminalId}>{timeline}</ToolCallsScope></OwnerNameRows>
               {pending?.questions && pending.questions.length > 0 && (
                 <MessageScroller.Item messageId="__ask" style={{ display: 'flex' }}>
                   {/* Interactive AskUserQuestion — answering unblocks the CLI (which is

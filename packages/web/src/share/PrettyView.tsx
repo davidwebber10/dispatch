@@ -9,6 +9,7 @@ import { WorkingIndicator } from '../components/WorkingIndicator';
 import { ImageViewerHost } from '../components/ChatImage';
 import { timelineOf, type ViewItem } from './items';
 import { ViewerColors } from './viewerColors';
+import { ShareNameRows } from './ViewerBubble';
 
 // The viewer's Pretty transcript is the OWNER'S OWN timeline (viewer parity, owner 2026-12-01: "it
 // should use the exact same view"): renderTimeline, the same walk ChatView draws, with the same tool
@@ -83,10 +84,14 @@ export interface PrettyViewProps {
   footer?: ReactNode;
   /** Who wrote each human message (default: the reader wrote them all). */
   senderOf?: SenderOf;
+  /** The reader's colour, for the "You" name row above their own messages. */
+  youColor?: string;
 }
 
 /** The read-only conversation. Each drawn unit is one `data-share-item` block (the presence anchor). */
-export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf = READER_WROTE_ALL }: PrettyViewProps) {
+export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)' }: PrettyViewProps) {
+  // A name row on every human message, as the owner's chat draws while it shares (ViewerBubble.tsx).
+  const nameRows = useMemo(() => ({ youColor }), [youColor]);
   const timeline = useMemo(() => timelineOf(items), [items]);
   const { senders, key } = sendersOf(timeline.items, senderOf);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `senders` (same answers, same walk)
@@ -106,6 +111,7 @@ export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf
   }, [onContainer]);
 
   return (
+    <ShareNameRows.Provider value={nameRows}>
     <DataImagesOnly.Provider value>
     <ViewerColors.Provider value={colorOf}>
     <ImageViewerHost>
@@ -133,5 +139,6 @@ export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf
     </ImageViewerHost>
     </ViewerColors.Provider>
     </DataImagesOnly.Provider>
+    </ShareNameRows.Provider>
   );
 }
