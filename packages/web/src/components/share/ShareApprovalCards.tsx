@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { UserCircle } from '@phosphor-icons/react';
-import { shareApi, type SharePendingPrompt } from '../../api/share';
+import { shareApi, shareErrorText, type SharePendingPrompt } from '../../api/share';
 import { useLiveShares, useShares } from '../../stores/shares';
 import { useFeature } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
@@ -33,7 +33,7 @@ export function ShareApprovalCards({ terminalId }: { terminalId: string }) {
       const now = useShares.getState().live[terminalId]?.interact;
       if (now) useShares.getState().put(terminalId, 'interact', { ...now, pending: now.pending.filter((x) => x.pid !== p.pid) });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(shareErrorText(e));
       void useShares.getState().loadThread(terminalId);
     } finally { setBusy(null); }
   };

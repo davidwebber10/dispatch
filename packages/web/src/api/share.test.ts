@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { shareApi } from './share';
+import { ApiError } from './client';
+import { shareApi, shareErrorText } from './share';
 
 beforeEach(() => { vi.stubGlobal('fetch', vi.fn()); });
 afterEach(() => vi.unstubAllGlobals());
@@ -82,4 +83,15 @@ test('approve and decline POST to the prompt routes of the share', async () => {
   expect(call(0)[0]).toBe('/api/shares/abc/prompts/p1/approve');
   expect(call(0)[1].method).toBe('POST');
   expect(call(1)[0]).toBe('/api/shares/abc/prompts/p2/decline');
+});
+
+test('shareErrorText: each daemon code in plain words; an unknown error keeps its message', () => {
+  expect(shareErrorText(new Error('POST /api/terminals/t1/share failed: 409 — exists'))).toBe('This link is already live.');
+  expect(shareErrorText(new Error('POST /api/terminals/t1/share failed: 400 — interact_not_allowed'))).toBe('Interact needs a Claude thread.');
+  expect(shareErrorText(new Error('PATCH x failed: 400 — mode_fixed'))).toBe('A link keeps its mode. End it and make a new one.');
+  expect(shareErrorText(new Error('PATCH x failed: 404 — no_share'))).toBe('This link has ended.');
+  expect(shareErrorText(new Error('PATCH x failed: 429 — share_server_busy'))).toBe('The share server is busy. Try again in a moment.');
+  expect(shareErrorText(new Error('POST x failed: 404 — no_viewer_turn'))).toBe("No viewer's message is running now.");
+  expect(shareErrorText(new ApiError('x', 410, 'share_gone'))).toBe('This link has ended on the share server.');
+  expect(shareErrorText(new Error('network down'))).toBe('network down');
 });

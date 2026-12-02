@@ -3,7 +3,7 @@ import { Broadcast, ChatCircleText, Eye, EyeSlash, Hourglass } from '@phosphor-i
 import { useTabs, findTerminal } from '../../stores/tabs';
 import { liveLinks, useLiveShares } from '../../stores/shares';
 import { useRoomViewers, useShareSocket } from '../../hooks/useShareSocket';
-import type { ShareMode } from '../../api/share';
+import { turnRuns, type ShareMode } from '../../api/share';
 import { useFeature } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
 import { viewerColor, viewerInitials } from '../../lib/shareViewers';
@@ -137,7 +137,7 @@ export function ShareBar({ terminalId, ownerDraft, safeBottom = false }: { termi
   const n = viewers.length;
   const modeTag = shares.view && shares.interact ? 'View + Interact' : shares.interact ? 'Interact' : 'View only';
   const online = links.every((l) => l.hostOnline);
-  const turn = shares.interact?.viewerTurn;
+  const turn = turnRuns(shares.interact);
 
   return (
     <>

@@ -5,7 +5,7 @@ export function shareFixture(over: Partial<ShareInfo> = {}): ShareInfo {
   return {
     id: 'abcdefghjkmn', terminalId: 't1', url: 'https://lookwith.me/abcdefghjkmn', pin: 'K7PM3QX9',
     kind: 'pretty', mode: 'view', tools: [], approval: 'filter', expiresAt: null, createdAt: 0,
-    hostOnline: true, viewers: [], pending: [], interactAllowed: true, history: false, ...over,
+    hostOnline: true, viewers: [], pending: [], interactAllowed: true, history: false, viewerTurn: null, ...over,
   };
 }
 

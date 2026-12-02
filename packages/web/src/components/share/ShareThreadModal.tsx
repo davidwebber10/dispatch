@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Copy, Eye, LinkSimple, Password, Users, Timer, Warning, ChatCircleText, Plus } from '@phosphor-icons/react';
 import type { Terminal } from '../../api/types';
-import { shareApi, type ShareApproval, type ShareInfo, type ShareMode, type ShareServerSettings, type ThreadShares } from '../../api/share';
+import { shareApi, shareErrorCode, shareErrorText, turnRuns, type ShareApproval, type ShareInfo, type ShareMode, type ShareServerSettings, type ThreadShares } from '../../api/share';
 import { NO_SHARES, useShares } from '../../stores/shares';
 import { useHint } from '../../stores/hint';
 import { useNavigation } from '../../stores/navigation';
@@ -116,7 +116,7 @@ function CopyRow({ icon, title, value, copyLabel, copied }: { icon: React.ReactN
   );
 }
 
-const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const errorText = shareErrorText;
 const errorLine: React.CSSProperties = { fontSize: fontVar(12.5), color: 'var(--color-status-red)' };
 
 function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo; otherLive: boolean }) {
@@ -141,7 +141,12 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
   const run = async (kind: 'save' | 'extend' | 'stop', fn: () => Promise<ShareInfo | null>) => {
     setBusy(kind); setError(null);
     try { useShares.getState().put(tab.id, mode, await fn()); }
-    catch (e) { setError(errorText(e)); }
+    catch (e) {
+      setError(errorText(e));
+      // The link ended elsewhere (expired, PIN abuse, another tab): show what is live now.
+      const code = shareErrorCode(e);
+      if (code === 'no_share' || code === 'share_gone') void useShares.getState().loadThread(tab.id);
+    }
     finally { setBusy(null); }
   };
   // The mode never goes in a PATCH: a link keeps the mode it was made with.
@@ -192,7 +197,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
         </span>
       </div>
 
-      {mode === 'interact' && share.viewerTurn && (
+      {mode === 'interact' && turnRuns(share) && share.viewerTurn && (
         <div data-testid="share-viewer-turn" style={{ ...card, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <span style={{ fontSize: fontVar(13) }}>{share.viewerTurn.name}'s message is running.</span>
           <Button variant="danger" size="sm" loading={busy === 'brake'} disabled={busy !== null} onClick={() => void brake()}>Stop the viewer's turn</Button>
@@ -246,10 +251,9 @@ function NewLink({ tab, mode, settings, startOpen }: { tab: Terminal; mode: Shar
         : { mode, tools: [], minutes, approval: p.approval, history });
       useShares.getState().put(tab.id, mode, share);
     } catch (e) {
-      const msg = errorText(e);
-      // 409: this mode already has a live link (made in another tab): show it.
-      if (/409|exists/.test(msg)) { setError(`${mode === 'interact' ? 'An' : 'A'} ${MODE_TITLE[mode]} link is already live.`); void useShares.getState().loadThread(tab.id); }
-      else setError(msg);
+      // 409 exists: this mode already has a live link (made in another tab): show it.
+      if (shareErrorCode(e) === 'exists') { setError(`${mode === 'interact' ? 'An' : 'A'} ${MODE_TITLE[mode]} link is already live.`); void useShares.getState().loadThread(tab.id); }
+      else setError(errorText(e));
     } finally { setBusy(false); }
   };
 

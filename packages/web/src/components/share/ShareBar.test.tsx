@@ -66,7 +66,7 @@ describe('ShareBar', () => {
     const { unmount } = render(<ShareBar terminalId="t1" />);
     expect(screen.queryByTestId('share-viewer-turn-notice')).toBeNull();
     unmount();
-    useShares.setState({ live: { t1: sharesFixture({ interact: { viewerTurn: { vid: 'a', name: 'Ann' } } }) } });
+    useShares.setState({ live: { t1: sharesFixture({ interact: { viewerTurn: { phase: 'open', name: 'Ann' } } }) } });
     render(<ShareBar terminalId="t1" />);
     expect(screen.getByTestId('share-viewer-turn-notice').textContent).toBe(VIEWER_TURN_NOTICE);
     expect(VIEWER_TURN_NOTICE).toBe("A viewer's message is running. Your message waits until it ends.");

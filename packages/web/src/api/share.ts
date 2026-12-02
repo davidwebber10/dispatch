@@ -30,15 +30,44 @@ export type ShareInfo = {
   pending: SharePendingPrompt[];
   interactAllowed: boolean;       // false for non-Claude harnesses
   history: boolean;               // viewers also see the messages from before the share started
-  /** A viewer's prompt is running now (its turn ends at the thread's next idle). Not in the written
-   *  contract yet: the web reads it when the daemon sends it, and shows nothing without it. */
-  viewerTurn?: { vid: string; name: string } | null;
+  /** A viewer's turn holds the thread: 'pending' | 'open' (it runs now) | 'closed' (stopped; its tools
+   *  are denied until the owner's next turn), or null. Always null on the View only link. */
+  viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
 };
+
+/** A viewer's turn that still holds the thread (pending or open; a closed one is over). */
+export const turnRuns = (s: ShareInfo | null | undefined): boolean => !!s?.viewerTurn && s.viewerTurn.phase !== 'closed';
+
+/** The daemon's share error codes as short plain words (2026-12-01 contract). */
+const SHARE_ERRORS: Record<string, string> = {
+  exists: 'This link is already live.',
+  interact_not_allowed: 'Interact needs a Claude thread.',
+  mode_fixed: 'A link keeps its mode. End it and make a new one.',
+  bad_mode: 'Unknown link type.',
+  no_share: 'This link has ended.',
+  share_gone: 'This link has ended on the share server.',
+  share_server_busy: 'The share server is busy. Try again in a moment.',
+  no_viewer_turn: "No viewer's message is running now.",
+  no_such_prompt: 'That message is no longer waiting.',
+};
+/** The machine code of a share error: the `error` field of the answer, which the client puts after " — ". */
+export function shareErrorCode(e: unknown): string | null {
+  const code = (e as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && code) return code;
+  const m = /—\s*([a-z_]+)\s*$/.exec(e instanceof Error ? e.message : String(e));
+  return m ? m[1] : null;
+}
+/** A share error for the owner: the plain words for a known code, the message otherwise. */
+export function shareErrorText(e: unknown): string {
+  const code = shareErrorCode(e);
+  if (code && SHARE_ERRORS[code]) return SHARE_ERRORS[code];
+  return e instanceof Error ? e.message : String(e);
+}
 
 /** PUT /api/settings/share-server. The secret is write-only: it goes in, it never comes back. */
 export type ShareServerSettingsPatch = { url?: string; secret?: string; defaults?: Partial<ShareServerSettings['defaults']> };
 export type ShareServerTest = { ok: boolean; version?: string; error?: string };
-/** POST /api/terminals/:tid/share. `minutes: null` is Forever. */
+/** POST /api/terminals/:tid/share → `{ share }`. `minutes: null` is Forever (View only only). */
 export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean };
 /**
  * PATCH /api/terminals/:tid/share/:mode. `minutes` sets the end time again from now; null is Forever
@@ -55,7 +84,7 @@ export const SHARE_MODES: readonly ShareMode[] = ['view', 'interact'];
 
 const json = (data: unknown) => JSON.stringify(data);
 
-/** A share answer, bare (the two-link contract) or wrapped in `{ share }` (the one-link daemon). */
+/** A share answer: `{ share }` (the daemon's POST and PATCH); a bare ShareInfo is taken as it is. */
 function oneShare(x: unknown): ShareInfo {
   const o = x as { share?: ShareInfo } & ShareInfo;
   return o && typeof o === 'object' && 'share' in o && o.share ? o.share : o;

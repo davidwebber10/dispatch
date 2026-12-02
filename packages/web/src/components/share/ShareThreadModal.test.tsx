@@ -255,7 +255,7 @@ describe('ShareThreadModal', () => {
 
   it('a 409 (that mode is already live) says so and reads the links again', async () => {
     setup({ shares: sharesFixture({ view: {} }) });
-    vi.spyOn(shareApi, 'startThreadShare').mockRejectedValue(new Error('POST /api/terminals/t1/share failed: 409'));
+    vi.spyOn(shareApi, 'startThreadShare').mockRejectedValue(new Error('POST /api/terminals/t1/share failed: 409 — exists'));
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
     const reads = (shareApi.getThreadShares as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
@@ -301,12 +301,31 @@ describe('ShareThreadModal', () => {
   });
 
   it('a running viewer turn shows Stop the viewer\'s turn, which POSTs stop-turn', async () => {
-    setup({ shares: sharesFixture({ interact: { viewerTurn: { vid: 'a', name: 'Ann' } } }) });
+    setup({ shares: sharesFixture({ interact: { viewerTurn: { phase: 'open', name: 'Ann' } } }) });
     const stopTurn = vi.spyOn(shareApi, 'stopViewerTurn').mockResolvedValue({ ok: true });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     expect((await screen.findByTestId('share-viewer-turn')).textContent).toContain("Ann's message is running.");
     fireEvent.click(screen.getByRole('button', { name: "Stop the viewer's turn" }));
     await waitFor(() => expect(stopTurn).toHaveBeenCalledWith('t1'));
+  });
+
+  it('a closed viewer turn shows no Stop button', async () => {
+    setup({ shares: sharesFixture({ interact: { viewerTurn: { phase: 'closed', name: 'Ann' } } }) });
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await waitFor(() => expect(inInteract().getByTestId('share-active')).toBeTruthy());
+    expect(screen.queryByTestId('share-viewer-turn')).toBeNull();
+  });
+
+  it('daemon error codes show as plain words; a gone link reads the links again', async () => {
+    setup({ shares: sharesFixture({ view: {} }) });
+    vi.spyOn(shareApi, 'changeThreadShare').mockRejectedValue(new Error('PATCH /api/terminals/t1/share/view failed: 410 — share_gone'));
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
+    const reads = (shareApi.getThreadShares as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+    fireEvent.click(inView().getByRole('button', { name: 'Change' }));
+    fireEvent.click(inView().getByRole('button', { name: 'Extend' }));
+    expect((await inView().findByRole('alert')).textContent).toBe('This link has ended on the share server.');
+    expect((shareApi.getThreadShares as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBeGreaterThan(reads);
   });
 
   it('no Stop the viewer\'s turn while no viewer turn runs', async () => {
