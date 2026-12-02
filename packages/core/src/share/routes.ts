@@ -2,6 +2,7 @@
 // credential-free program never reaches them. Mounted at /api by server-routes.ts.
 import type { NextFunction, Request, Response, Router } from 'express';
 import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
+import { ownerOnlyStrictRead } from '../auth/owner-read-proof.js';
 import { ShareInputError } from './config.js';
 import { ShareError, type ShareService } from './service.js';
 import type { ShareMode } from './protocol.js';
@@ -52,7 +53,8 @@ export function createShareRouter(share: ShareService): Router {
     res.json({ ok: true });
   }));
   // The canonical bytes of a viewer's image that waits (the owner's card shows exactly what the thread gets).
-  r.get('/shares/:id/prompts/:pid/image', ownerOnlyStrict, handle((req, res) => {
+  // A GET: an <img> on a plain-http tailnet page sends no Origin and no Sec-Fetch-Site, so the read proof also takes a same-origin Referer.
+  r.get('/shares/:id/prompts/:pid/image', ownerOnlyStrictRead, handle((req, res) => {
     const img = share.promptImage(String(req.params.id), String(req.params.pid));
     if (!img) return res.status(404).json({ error: 'no_such_image' });
     res.setHeader('Content-Type', img.mediaType);
