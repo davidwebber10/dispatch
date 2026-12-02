@@ -39,10 +39,24 @@ const params = new URLSearchParams(typeof location === 'undefined' ? '' : locati
 /** ?fixture=helper: the thread with a helper agent (lab/helper-data.ts); &running=1 while it runs. */
 export const labRunning = params.get('fixture') === 'helper' && params.get('running') === '1';
 
+/**
+ * ?state=compacting | retry | question (one renderer, 2026-12-02): the thread state both pages draw through
+ * ChatBody. `question` adds a waiting AskUserQuestion to the journal; the others are busy turns.
+ */
+const labState = params.get('state');
+export const labThread = {
+  compacting: labState === 'compacting',
+  retry: labState === 'retry' ? { attempt: 3, max: 10, status: 529 } : null,
+  signedOut: false,
+  question: labState === 'question',
+};
+export const labBusy = labRunning || labState === 'compacting' || labState === 'retry' || labState === 'question';
+const questionPayload = { type: 'assistant', uuid: 'lab-q', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_lab_q', name: 'AskUserQuestion', input: { questions: [{ question: 'Round each line, or the total?', header: 'Rounding', options: [{ label: 'Each line', description: 'What the CRA guide shows' }, { label: 'The total' }] }] } }] } };
+
 /** The journal items as the relay sends them ({ id: String(seq), seq, payload }). */
 export const shareItems = params.get('fixture') === 'helper'
   ? (labRunning ? helperRunningItems : helperItems)
-  : payloads.map((payload, i) => ({ id: String(1000 + i), seq: 1000 + i, kind: 'event', at: '2026-12-01T10:00:00Z', payload }));
+  : [...payloads, ...(labState === 'question' ? [questionPayload] : [])].map((payload, i) => ({ id: String(1000 + i), seq: 1000 + i, kind: 'event', at: '2026-12-01T10:00:00Z', payload }));
 
 export type LabApi = {
   container: () => HTMLElement | null;
