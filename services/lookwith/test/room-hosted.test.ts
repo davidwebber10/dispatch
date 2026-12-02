@@ -87,3 +87,25 @@ describe('H4: the snapshot is written by one alarm, not on every host frame', ()
     expect(storage.alarm).toBeLessThan(Date.now() + 3000);
   });
 });
+
+describe('H1: the room reports its counts at the end, also after a hibernation', () => {
+  it('41 host frames, a hibernation, then the end-time alarm: every count reaches the Budget', async () => {
+    const reports: Report[] = [];
+    const env = hostedEnv(reports);
+    const storage = fakeStorage();
+    const { r, ctx } = room(storage, env);
+    const end = Date.now() + HOUR;
+    expect((await create(r, { expiresAt: end }, INSTALL)).status).toBe(201);
+    const host = fakeSocket({ role: 'host' });
+    ctx.sockets.push({ tag: 'host', ws: host });
+    for (let i = 0; i < 41; i++) await r.webSocketMessage(host as never, JSON.stringify({ t: 'busy', busy: i % 2 === 0 }));
+    // Hibernation: a new object on the same storage (the meter in memory is gone).
+    const later = room(storage, env).r;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(end + 10);
+    await later.alarm();
+    expect(reports.at(-1)!.final).toBe(true);
+    expect(reports.reduce((n, x) => n + x.delta.msgs, 0)).toBeGreaterThanOrEqual(41);
+    expect(storage.map.size).toBe(0);
+  });
+});

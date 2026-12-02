@@ -179,8 +179,9 @@ export class ShareRoom extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) { try { ws.close(4001, reason); } catch { /* closed */ } }
     this.snapshotDirty = false;
     this.flushAt = null;
-    // Hosted: the counts go to the budget while the record (and its install) is still here.
-    try { await this.meter?.close(); } catch { /* the budget is down */ }
+    // Hosted: the counts go to the budget while the record (and its install) is still here. meterOf(), not the field:
+    // after a hibernation the meter is not in memory, and its stored counts would go with deleteAll (Fable H1).
+    try { await this.meterOf()?.close(); } catch { /* the budget is down */ }
     this.meter = undefined;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
