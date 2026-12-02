@@ -98,9 +98,18 @@ function systemNotice(item: unknown): boolean {
   return !!p && typeof p === 'object' && p.type === 'system' && p.subtype !== 'model';
 }
 
-/** Pretty items as a viewer gets them: no system notice, no viewer tag. Unchanged items stay the same objects. */
+/** Harness context (Fable review M1): a `context` row, or a payload marked `isMeta` / `dispatch_context`. Also caught here, on the frame path. */
+function harnessContext(item: unknown): boolean {
+  const i = item as { kind?: unknown; payload?: unknown } | null;
+  if (!i || typeof i !== 'object') return false;
+  if (i.kind === 'context') return true;
+  const p = i.payload as Record<string, unknown> | null | undefined;
+  return !!p && typeof p === 'object' && (p.isMeta === true || p.dispatch_context === true);
+}
+
+/** Pretty items as a viewer gets them: no system notice, no harness context, no viewer tag. Unchanged items stay the same objects. */
 export function viewerItems<T>(items: readonly T[]): T[] {
-  return items.filter((i) => !systemNotice(i)).map((i) => walk(i) as T);
+  return items.filter((i) => !systemNotice(i) && !harnessContext(i)).map((i) => walk(i) as T);
 }
 
 // ── the viewer tag in PTY bytes ───────────────────────────────────────────────

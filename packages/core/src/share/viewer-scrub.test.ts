@@ -41,6 +41,13 @@ describe('viewerItems: no daemon or system notices, no viewer tags', () => {
   const model = { id: '4', seq: 4, kind: 'notice', at: 'x', payload: { type: 'system', subtype: 'model', switched: true, model: 'claude-x' } };
   const viewer = { id: '1', seq: 1, kind: 'user', at: 'x', payload: { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<shared-viewer name="Ana" nonce="af40151a4a4ab95e64964355">Read README.md &amp; say &lt;hi&gt;</shared-viewer>' }] }, dispatch_sent: true, meta: { source: 'viewer', viewerName: 'Ana' } } };
 
+  test('a harness context row (kind context, isMeta, dispatch_context) never passes the frame path (Fable review M1)', () => {
+    const ctx = { id: '5', seq: 5, kind: 'context', at: 'x', payload: { type: 'user', message: { content: 'AGENTS.md' } } };
+    const meta = { id: '6', seq: 6, kind: 'user', at: 'x', payload: { type: 'user', isMeta: true, message: { content: '<system-reminder>' } } };
+    const mark = { id: '7', seq: 7, kind: 'user', at: 'x', payload: { type: 'user', dispatch_context: true, message: { content: 'x' } } };
+    expect(viewerItems([ctx, meta, mark, model])).toEqual([model]);
+  });
+
   test('every system payload goes except a model switch', () => {
     const out = viewerItems([notice, refused, init, model]);
     expect(out).toEqual([model]);

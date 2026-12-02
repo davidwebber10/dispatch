@@ -43,7 +43,9 @@ type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareT
   /** Called at each send, before it is recorded (a test checks the input hold there). */
   sendHook?: (tid: string, text: string) => void;
   /** False: a send does not mark the thread busy (a real CLI is busy only at its UserPromptSubmit hook). */
-  sendBusy?: boolean };
+  sendBusy?: boolean;
+  /** A Claude thread's transcript (no journal). */
+  transcript?: (tid: string) => unknown[] | null };
 function setup(opts: SetupOpts = {}) {
   const db = opts.db ?? new Database(':memory:');
   if (!opts.db) initSchema(db);
@@ -79,7 +81,7 @@ function setup(opts: SetupOpts = {}) {
   const svc = new ShareService({
     db, config, journal, pty, managers: [manager], push, screen,
     live: { blocks: (tid) => liveBlocks.get(tid) ?? [], onChange: (l) => { liveListeners.add(l); return () => { liveListeners.delete(l); }; } },
-    threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { opts.sendHook?.(tid, text); sent.push([tid, text]); if (opts.sendBusy !== false) manager.emit('busy', tid); }, interrupt: (tid) => { interrupts.push(tid); } },
+    threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { opts.sendHook?.(tid, text); sent.push([tid, text]); if (opts.sendBusy !== false) manager.emit('busy', tid); }, interrupt: (tid) => { interrupts.push(tid); }, ...(opts.transcript ? { transcript: opts.transcript } : {}) },
     turns, ownerName: () => 'David',
     knownSecrets: () => opts.secrets ?? [],
     alwaysSecrets: () => opts.always ?? [],
@@ -245,6 +247,51 @@ describe('ShareService: the live stream', () => {
     expect(live[1].payload).toEqual({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5900, num_turns: 1 });
     const wire = JSON.stringify([snap, live]);
     expect(wire).not.toMatch(/HELPER|total_cost_usd|input_tokens/);
+  });
+});
+
+describe('ShareService: harness context and cost fields (Fable review M1)', () => {
+  const CTX = { type: 'user', isMeta: true, dispatch_context: true, message: { content: [{ type: 'text', text: 'CTXLEAK <user_instructions>AGENTS.md</user_instructions>' }] } };
+  const GROK_END = { type: 'result', subtype: 'success', is_error: false, duration_ms: 7, telemetry: { costTotalUsd: 12.34 }, session_id: 'SESSLEAK' };
+  const LEAK = /CTXLEAK|costTotalUsd|telemetry|SESSLEAK/;
+
+  test('snapshot (journal): no context row, no isMeta row, no telemetry', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    k.journal.append('t1', { kind: 'user', payload: { type: 'user', message: { content: 'hello' } } });
+    k.journal.append('t1', { kind: 'context', payload: CTX });
+    k.journal.append('t1', { kind: 'user', payload: { ...CTX, kind: undefined } });
+    k.journal.append('t1', { kind: 'result', payload: GROK_END });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30, history: true });
+    k.hosts[0].open();
+    const snap = k.hosts[0].of('snapshot')[0];
+    expect(snap.items.map((i: any) => i.id)).toEqual(['1', '4']);
+    expect(snap.items[1].payload).toEqual({ type: 'result', subtype: 'success', is_error: false, duration_ms: 7 });
+    expect(JSON.stringify(snap)).not.toMatch(LEAK);
+  });
+
+  test('snapshot (transcript, no journal): no isMeta event', async () => {
+    const k = setup({ threads: { t1: { structured: true } }, transcript: () => [{ ...CTX, uuid: 'c1' }, { type: 'user', uuid: 'u1', message: { content: 'hi' } }, { ...GROK_END, uuid: 'r1' }] });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30, history: true });
+    k.hosts[0].open();
+    const snap = k.hosts[0].of('snapshot')[0];
+    expect(snap.items.map((i: any) => i.id)).toEqual(['tx-u1', 'tx-r1']);
+    expect(JSON.stringify(snap)).not.toMatch(LEAK);
+  });
+
+  test('items (new rows and rows updated in place): no context row, no telemetry', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.journal.append('t1', { kind: 'user', nativeId: 'n1', payload: { type: 'user', message: { content: 'hi' } } });
+    k.journal.append('t1', { kind: 'context', payload: CTX });
+    k.journal.append('t1', { kind: 'result', payload: GROK_END });
+    await flush(20);
+    // The row of n1 changes into a context row (the same native id): the update is not sent either.
+    k.journal.append('t1', { kind: 'context', nativeId: 'n1', payload: CTX });
+    await flush(20);
+    const items = k.hosts[0].of('items').flatMap((f: any) => f.items);
+    expect(items.map((i: any) => i.id)).toEqual(['1', '3']);
+    expect(JSON.stringify(k.hosts[0].sent)).not.toMatch(LEAK);
   });
 });
 
