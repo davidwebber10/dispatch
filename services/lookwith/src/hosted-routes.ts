@@ -105,6 +105,12 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
       const installId = await installFromRequest(req, key);
       if (!installId) return json({ error: 'unauthorized' }, 401);
       if (op === '' && req.method === 'POST') return json({ error: 'not_found' }, 404); // creates go to POST /api/shares
+      if (op === 'host') {
+        // A final refusal here stops the daemon's retries (relay_budget, install_quota, banned in x-lw-error).
+        let check: Awaited<ReturnType<ReturnType<typeof budgetStub>['hostCheck']>> | null = null;
+        try { check = await budgetStub(env).hostCheck(installId); } catch { /* the meter is down: a live share goes on */ }
+        if (check && !check.ok) return json({ error: check.error }, check.status);
+      }
       headers.set('x-lw-owner', '1');
       headers.set('x-lw-install', installId); // the room checks it against the install that made it
     } else {

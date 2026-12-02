@@ -224,6 +224,18 @@ export class Budget extends DurableObject<Env> {
     return { ok: true, level: relay };
   }
 
+  /**
+   * May this install's host socket (re)connect? No for a banned install, at the relay's top level, or with the
+   * install at 150 % of its quota: the daemon gets a final code and stops retrying (Fable 5).
+   */
+  async hostCheck(installId: string): Promise<{ ok: true } | Refusal> {
+    if ((await this.ctx.storage.get(`deny:${installId}`)) === 'banned') return { ok: false, status: 403, error: 'banned' };
+    const d = await this.day();
+    if (this.relayLevel(d, installId) === 'end') return { ok: false, status: 503, error: 'relay_budget' };
+    if (installLevel((await this.inst(installId)).usage, this.quotas) === 'end') return { ok: false, status: 429, error: 'install_quota' };
+    return { ok: true };
+  }
+
   /** The room did not come up after admit: free the slot. */
   async release(installId: string, shareId: string): Promise<void> {
     const live = await this.live(installId);

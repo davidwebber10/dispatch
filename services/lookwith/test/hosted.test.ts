@@ -294,6 +294,24 @@ describe('Budget: admit, report, quotas', () => {
   });
 });
 
+describe('Budget: host socket check', () => {
+  it('a banned install, the top level, or an install at 150 % gets a final code; a revoked one may still host', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', INSTALL_MESSAGES_PER_DAY: '100' }, now);
+    const inst = H.newInstallId(now - 30 * DAY);
+    expect(await b.hostCheck(inst)).toEqual({ ok: true });
+    await b.revoke(inst);
+    expect(await b.hostCheck(inst)).toEqual({ ok: true });
+    await b.report(inst, 's', { msgs: 150, reqs: 0, writes: 0, activeMs: 0, bytes: 0 }, false);
+    expect(await b.hostCheck(inst)).toMatchObject({ ok: false, status: 429, error: 'install_quota' });
+    await b.ban(inst);
+    expect(await b.hostCheck(inst)).toMatchObject({ ok: false, status: 403, error: 'banned' });
+    const other = H.newInstallId(now - 30 * DAY);
+    await b.report(other, 's2', { msgs: 450_000, reqs: 0, writes: 0, activeMs: 0, bytes: 0 }, false);
+    expect(await b.hostCheck(H.newInstallId(now - 30 * DAY))).toMatchObject({ ok: false, status: 503, error: 'relay_budget' });
+  });
+});
+
 describe('RoomMeter', () => {
   const zero = { msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 };
   function meter(opts: { persistEvery?: number; flushEvery?: number } = {}) {
@@ -492,6 +510,17 @@ describe('hosted Worker routes', () => {
     expect(r.status).toBe(503);
     expect(r.headers.get('x-lw-error')).toBe('relay_budget');
     expect(await r.json()).toMatchObject({ error: 'relay_budget' });
+  });
+
+  it('the host socket of a banned install gets 403 with x-lw-error before its room wakes', async () => {
+    const { env, b, roomFetch } = await hostedEnv();
+    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
+    await b.ban(installId);
+    const id = await H.signedShareId(KEY);
+    const r = await call(env, `/api/shares/${id}/host`, { headers: { authorization: `Bearer ${token}` } });
+    expect(r.status).toBe(403);
+    expect(r.headers.get('x-lw-error')).toBe('banned');
+    expect(roomFetch).not.toHaveBeenCalled();
   });
 
   it('health reports the day state', async () => {
