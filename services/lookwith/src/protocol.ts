@@ -111,7 +111,8 @@ export type StateFrame = {
 };
 
 /** The share's title and the owner's name (protocol 2): sealed, kept by the room (one slot) for a viewer who joins. */
-export type MetaFrame = { t: 'meta'; title: string; ownerName?: string };
+/** `hints`: each on tab's hint text by tab id (Fable L4: sealed here, never in the plain `tabs` list). */
+export type MetaFrame = { t: 'meta'; title: string; ownerName?: string; hints?: Record<string, string> };
 
 /** Frames the host (owner daemon) sends to the room. */
 export type HostFrame =
@@ -618,7 +619,10 @@ export function isSafeLink(v: unknown): v is string {
   return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password;
 }
 
-/** The tabs of a `tabs` frame that are on (`on`), each with a label, a known icon and a short hint; nothing else. */
+/**
+ * The tabs of a `tabs` frame that are on (`on`), each with a label and a known icon; nothing else. The plain list
+ * carries no hint (Fable L4): the hint text goes sealed, in the meta frame (cleanHints).
+ */
 export function cleanTabs(v: unknown, on: readonly string[]): TabInfo[] {
   if (!Array.isArray(v)) return [];
   const out: TabInfo[] = [];
@@ -627,10 +631,21 @@ export function cleanTabs(v: unknown, on: readonly string[]): TabInfo[] {
     const label = cut(t.label, TAB_LIMITS.labelMaxChars).trim();
     if (!label) continue;
     const icon = (TAB_ICONS as readonly string[]).includes(t.icon as string) ? t.icon as TabIcon : 'squares-four';
-    const hint = cut(t.hint, TAB_LIMITS.hintMaxChars).trim();
-    out.push({ id: t.id, label, icon, ...(hint ? { hint } : {}) });
+    out.push({ id: t.id, label, icon });
   }
   return out.slice(0, TAB_LIMITS.tabsMax);
+}
+
+/** The tab hints of a sealed meta frame (Fable L4): own keys that are tabs on (`on`), text cut to the limit. */
+export function cleanHints(v: unknown, on: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!isObj(v)) return out;
+  for (const id of on) {
+    if (!Object.hasOwn(v, id) || !isTabId(id)) continue;
+    const hint = cut(v[id], TAB_LIMITS.hintMaxChars).trim();
+    if (hint) out[id] = hint;
+  }
+  return out;
 }
 
 const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -1005,7 +1020,7 @@ export const SEALED_HOST: Record<string, SealSpec> = {
   items: { plain: [], aad: [], slot: 'stream', max: sealedChars(1024 * 1024) },
   pty: { plain: [], aad: [], slot: 'stream', max: sealedChars(LIMITS.ptyScrollbackMaxBytes) },
   live: { plain: [], aad: [], slot: 'live', max: sealedChars(LIVE_LIMITS.frameMaxBytes) },
-  meta: { plain: [], aad: [], slot: 'meta', ge: true, max: sealedChars(4096) },
+  meta: { plain: [], aad: [], slot: 'meta', ge: true, max: sealedChars(4096 + TAB_LIMITS.tabsMax * (TAB_LIMITS.hintMaxChars * 4 + 256)) },
   tab: { plain: ['tab'], aad: ['tab'], slot: 'tab', ge: true, max: sealedChars(TAB_LIMITS.tabMaxBytes + 4096) },
   'files-res': { plain: ['vid', 'rid'], aad: ['vid', 'rid'], slot: 'reply', max: sealedChars(TAB_LIMITS.filesTextMaxBytes * 2) },
   'older-res': { plain: ['vid', 'rid'], aad: ['vid', 'rid'], slot: 'reply', max: sealedChars(OLDER_LIMITS.answerMaxBytes + 4096) },

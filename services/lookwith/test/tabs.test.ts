@@ -31,6 +31,13 @@ describe('tab ids and config', () => {
 });
 
 describe('tab info (labels, icons, hints)', () => {
+  it('Fable L4: hints from the sealed meta: own tab ids only, cut to the limit', () => {
+    const h = P.cleanHints({ 'previews:inbox': 'h'.repeat(500), files: 'Your files', 'bad id!': 'x', other: 4, __proto__: { x: 'y' } }, ['previews:inbox', 'files']);
+    expect(h['previews:inbox'].length).toBe(P.TAB_LIMITS.hintMaxChars);
+    expect(h.files).toBe('Your files');
+    expect(Object.keys(h).sort()).toEqual(['files', 'previews:inbox']);
+    expect(P.cleanHints('nope', ['files'])).toEqual({});
+  });
   it('keeps only tabs that are on, with a known icon, and cuts long text', () => {
     const list = P.cleanTabs([
       { id: 'previews:inbox', label: 'Inbox', icon: 'tray', hint: 'h'.repeat(500), extra: 'x' },
@@ -39,7 +46,7 @@ describe('tab info (labels, icons, hints)', () => {
       { id: 'previews:bad', label: 'Bad', icon: 'skull' },
     ], ['previews:inbox', 'files', 'previews:bad']);
     expect(list.map((t) => t.id)).toEqual(['previews:inbox', 'files', 'previews:bad']);
-    expect(list[0].hint!.length).toBe(P.TAB_LIMITS.hintMaxChars);
+    expect(list[0]).not.toHaveProperty('hint'); // the hint goes sealed, in the meta frame (Fable L4)
     expect(list[0]).not.toHaveProperty('extra');
     expect(list[2].icon).toBe('squares-four'); // an unknown icon becomes the plain one
   });

@@ -267,6 +267,8 @@ interface Live {
   seal: ShareSeal;
   /** Which viewer wrote each prompt (pid → vid), so its states are bound to that viewer (Fable L5). Capped. */
   pidVid: Map<string, string>;
+  /** The tab hints last sent in the sealed meta frame (Fable L4), as JSON: sendTabs sends the meta again on a change. */
+  hintsSent?: string;
   /** The last snapshot sent because the room asked (resync), for the throttle. */
   resyncAt: number;
   viewers: Viewer[];
@@ -1106,10 +1108,33 @@ export class ShareService {
     l.conn.send(this.snapshotOf(l.row));
   }
 
-  /** The title and the owner's name, sealed (protocol 2): the room keeps the last one for a viewer who joins. */
+  /**
+   * The title, the owner's name and the tab hints, sealed (protocol 2): the room keeps the last one for a viewer who
+   * joins. The hints are here, not in the plain `tabs` list (Fable L4).
+   */
   private sendMeta(l: Live): void {
     const ownerName = this.ownerName();
-    l.conn.send({ t: 'meta', title: this.title(l.row.terminalId), ...(ownerName ? { ownerName } : {}) });
+    const hints = this.tabHints(l);
+    l.hintsSent = JSON.stringify(hints);
+    l.conn.send({ t: 'meta', title: this.title(l.row.terminalId), ...(ownerName ? { ownerName } : {}), ...(Object.keys(hints).length ? { hints } : {}) });
+  }
+
+  /** The tabs that are on and available, with their hints (only the owner's side has the hints in plain). */
+  private tabInfos(l: Live): TabInfo[] {
+    if (!l.row.tabs.length) return [];
+    const thread = this.d.threads.get(l.row.terminalId);
+    const avail = thread ? this.d.tabs?.available(thread, this.tabSince(l.row)) ?? [] : [];
+    const infos: TabInfo[] = [];
+    for (const id of l.row.tabs) {
+      const t = avail.find((x) => x.id === id);
+      if (t) infos.push({ id: t.id, label: t.label, icon: t.icon, ...(t.hint ? { hint: t.hint } : {}) });
+    }
+    return infos;
+  }
+  private tabHints(l: Live): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const t of this.tabInfos(l)) if (t.hint) out[t.id] = t.hint;
+    return out;
   }
 
   private onJournalAppend(tid: string, seq: number): void {
@@ -1577,14 +1602,10 @@ export class ShareService {
    */
   private sendTabs(l: Live, force = false): void {
     if (!l.conn.online || (!l.row.tabs.length && !force)) return;
-    const thread = this.d.threads.get(l.row.terminalId);
-    const avail = thread ? this.d.tabs?.available(thread, this.tabSince(l.row)) ?? [] : [];
-    const infos: TabInfo[] = [];
-    for (const id of l.row.tabs) {
-      const t = avail.find((x) => x.id === id);
-      if (t) infos.push({ id: t.id, label: t.label, icon: t.icon, ...(t.hint ? { hint: t.hint } : {}) });
-    }
-    l.conn.send({ t: 'tabs', tabs: infos });
+    const infos = this.tabInfos(l);
+    // The plain list: ids, labels and icons. The hints go sealed in the meta frame (Fable L4), sent again when they changed.
+    l.conn.send({ t: 'tabs', tabs: infos.map(({ id, label, icon }) => ({ id, label, icon })) });
+    if (JSON.stringify(this.tabHints(l)) !== l.hintsSent) this.sendMeta(l);
     for (const id of l.row.tabs) if (id !== FILES_TAB && infos.some((t) => t.id === id)) l.conn.send({ t: 'tab', tab: id, cards: this.cardsFor(l.row, id) });
   }
 

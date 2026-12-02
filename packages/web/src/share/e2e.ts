@@ -230,7 +230,11 @@ function checkBody(t: string, f: Record<string, unknown>): RoomToViewerFrame | n
     case 'pty': return typeof f.data === 'string' ? { t: 'pty', data: f.data } : null;
     case 'live': return cleanLive(f);
     case 'meta': return isStr(f.title, LIMITS.titleMaxChars) && (f.ownerName === undefined || isStr(f.ownerName, LIMITS.nameMaxChars))
-      ? { t: 'meta', title: f.title, ...(typeof f.ownerName === 'string' && f.ownerName ? { ownerName: f.ownerName } : {}) } : null;
+      ? {
+        t: 'meta', title: f.title, ...(typeof f.ownerName === 'string' && f.ownerName ? { ownerName: f.ownerName } : {}),
+        // The tab hints (Fable L4): cleaned against the tabs that are on, in tabs/state.ts.
+        ...(f.hints && typeof f.hints === 'object' && !Array.isArray(f.hints) ? { hints: f.hints as Record<string, string> } : {}),
+      } : null;
     case 'tab': return typeof f.tab === 'string' ? { t: 'tab', tab: f.tab, cards: cleanCards(f.cards) } : null;
     case 'files-res': { const a = cleanFilesAnswer(f); return a ? { t: 'files-res', ...a } : null; }
     case 'older-res': { const a = cleanOlderAnswer(f); return a ? { t: 'older-res', ...a } : null; }

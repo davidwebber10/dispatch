@@ -27,6 +27,14 @@ describe('tabs state', () => {
     expect(s.cards['previews:inbox']).toEqual([card('a')]);
   });
 
+  it('Fable L4: a hint comes from the sealed meta only; a hint in the plain list is dropped', () => {
+    let s = fold([hello(['previews:inbox', 'files']), { t: 'tabs', tabs: [{ ...INBOX, hint: 'from the relay' }, FILES] }]);
+    expect(visibleTabs(s)[0]).not.toHaveProperty('hint');
+    s = fold([{ t: 'meta', title: 'T', hints: { 'previews:inbox': 'What the thread sent you.' } } as never], s);
+    expect(visibleTabs(s)[0]).toEqual({ ...INBOX, hint: 'What the thread sent you.' });
+    expect(visibleTabs(s)[1]).toEqual(FILES);
+  });
+
   it('a config without the tab removes it and its cards at once', () => {
     let s = fold([hello(['previews:inbox']), { t: 'tabs', tabs: [INBOX] }, { t: 'tab', tab: 'previews:inbox', cards: [card('a')] }]);
     s = fold([{ t: 'config', config: cfg([]) }], s);

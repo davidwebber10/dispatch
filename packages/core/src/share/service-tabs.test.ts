@@ -97,7 +97,9 @@ describe('the switch per link', () => {
     expect(info.tabs).toEqual(['previews:inbox', 'files']);
     expect(bodyOf(k.calls[0]).tabs).toEqual(['previews:inbox', 'files']);
     k.hosts[0].open();
-    expect(k.hosts[0].of('tabs')).toEqual([{ t: 'tabs', tabs: [{ id: 'previews:inbox', label: 'Inbox', icon: 'tray', hint: 'Inbox hint' }, { id: 'files', label: 'Files', icon: 'folder' }] }]);
+    // The hint text goes sealed in the meta frame (Fable L4); the plain list has the ids, labels and icons only.
+    expect(k.hosts[0].of('tabs')).toEqual([{ t: 'tabs', tabs: [{ id: 'previews:inbox', label: 'Inbox', icon: 'tray' }, { id: 'files', label: 'Files', icon: 'folder' }] }]);
+    expect(k.hosts[0].of('meta').at(-1).hints).toEqual({ 'previews:inbox': 'Inbox hint' });
     expect(k.hosts[0].of('tab')).toEqual([{ t: 'tab', tab: 'previews:inbox', cards: [card('a')] }]);
     // History off: only items from the share's start.
     expect(k.source.cards).toHaveBeenCalledWith('previews:inbox', 't1', info.createdAt);
