@@ -40,6 +40,8 @@ export interface ShareConfig {
   tools: string[];
   expiresAt: number | null;
   title: string;
+  /** Share tabs on for this link (`files`, `<plugin>:<tab>`; see the share tabs block at the end). Absent = none. */
+  tabs?: string[];
 }
 
 /** Body of POST /api/shares (owner). */
@@ -86,6 +88,7 @@ export type HostFrame =
   | PresenceFrame
   | DraftFrame
   | { t: 'config'; config: ShareConfig }
+  | TabsFrame | TabFrame | FilesAnswerHostFrame
   | { t: 'end' };
 
 /** Frames the room sends to the host. */
@@ -98,6 +101,7 @@ export type RoomToHostFrame =
   | PresenceFrame
   | DraftFrame
   | ActivityFrame
+  | FilesRequestFrame
   | { t: 'ended'; reason: EndReason };
 
 /** Frames a viewer sends to the room. */
@@ -109,7 +113,8 @@ export type ViewerFrame =
   | { t: 'draft'; text: string }
   /** My page is visible and focused (true) or not (false). Sent on a change, at most 2 a second. */
   | { t: 'activity'; visible: boolean }
-  | { t: 'presence'; cursor: Anchor | null; sel: Range | null };
+  | { t: 'presence'; cursor: Anchor | null; sel: Range | null }
+  | ViewerFilesFrame;
 
 /** Frames the room sends to a viewer. */
 export type RoomToViewerFrame =
@@ -127,6 +132,7 @@ export type RoomToViewerFrame =
   | { t: 'prompt-ack'; pid: string; text: string }
   | PromptStateFrame
   | { t: 'error'; code: 'rate-limited' | 'view-only' | 'too-long' | 'host-offline' | 'not-editable'; message: string }
+  | TabsFrame | TabFrame | FilesAnswerFrame
   | { t: 'ended'; reason: EndReason };
 
 // ---- limits -----------------------------------------------------------------------------------
@@ -245,6 +251,7 @@ export function parseViewerFrame(raw: string): ViewerFrame | null {
     if (cursor === undefined || sel === undefined) return null;
     return { t: 'presence', cursor, sel };
   }
+  if (v.t === 'files') return parseFilesRequest(v);
   return null;
 }
 
@@ -268,7 +275,7 @@ const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'pty', 'resize', 'promp
 export function parseHostFrame(raw: string): HostFrame | null {
   let v: unknown;
   try { v = JSON.parse(raw); } catch { return null; }
-  if (!isObj(v) || typeof v.t !== 'string' || !HOST_TYPES.has(v.t)) return null;
+  if (!isObj(v) || typeof v.t !== 'string' || (!HOST_TYPES.has(v.t) && !TAB_HOST_TYPES.includes(v.t))) return null;
   return v as unknown as HostFrame;
 }
 
@@ -317,16 +324,19 @@ export function isShareConfig(v: unknown): v is ShareConfig {
     && (v.mode === 'view' || v.mode === 'interact')
     && Array.isArray(v.tools) && v.tools.length <= LIMITS.toolsMax && v.tools.every((t) => typeof t === 'string' && t.length <= 200)
     && (v.expiresAt === null || isNum(v.expiresAt))
-    && typeof v.title === 'string' && v.title.length <= LIMITS.titleMaxChars;
+    && typeof v.title === 'string' && v.title.length <= LIMITS.titleMaxChars
+    && (v.tabs === undefined || isTabIds(v.tabs));
 }
 
-/** Copy only the four config fields (an owner PATCH can never touch the PIN hash or the id). */
+/** Copy only the config fields (an owner PATCH can never touch the PIN hash or the id). */
 export function pickConfig(v: Partial<ShareConfig>, base: ShareConfig): ShareConfig {
+  const tabs = v.tabs ?? base.tabs;
   return {
     mode: v.mode ?? base.mode,
     tools: v.tools ?? base.tools,
     expiresAt: v.expiresAt === undefined ? base.expiresAt : v.expiresAt,
     title: v.title ?? base.title,
+    ...(tabs !== undefined ? { tabs } : {}),
   };
 }
 
@@ -340,4 +350,212 @@ export function colorFor(id: string): string {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
   return PRESENCE_COLORS[h % PRESENCE_COLORS.length];
+}
+
+// ---- share tabs (2026-12-02) ---------------------------------------------------------------------
+//
+// docs/superpowers/specs/2026-12-01-share-plugin-tabs-design.md (with its Fable review). The viewer page
+// shows tabs next to the transcript: `files` (built in, read only) and `<plugin>:<tab>` (a plugin's cards,
+// drawn by the page's own renderers; no plugin code runs on the viewer page). A link's `config.tabs` names
+// the tabs that are on. The room keeps the last `tab` frame of each tab that is on, for a late viewer, and
+// drops it the moment the tab goes off. A Files answer goes to the asking viewer only and is never kept.
+
+export const TAB_LIMITS = {
+  tabsMax: 8,
+  labelMaxChars: 24,
+  hintMaxChars: 160,
+  cardsMax: 200,
+  /** One tab's cards as JSON, in UTF-8 bytes. Larger lists lose their oldest cards. */
+  tabMaxBytes: 512 * 1024,
+  /** One inline image in a card, in base64 characters: well under the tab cap, so one image never fills a tab. */
+  cardImageMaxChars: 128 * 1024,
+  cardIdMaxChars: 100,
+  cardTitleMaxChars: 200,
+  cardNoteMaxChars: 1000,
+  cardTextMaxChars: 64 * 1024,
+  cardListMax: 50,
+  cardItemMaxChars: 4000,
+  tableRowsMax: 200,
+  tableColsMax: 20,
+  tableCellMaxChars: 500,
+  urlMaxChars: 2048,
+  filesPathMaxChars: 1024,
+  filesNameMaxChars: 255,
+  /** One folder level lists at most this many entries (`more: true` past it). */
+  filesEntriesMax: 500,
+  /** The text of one file, in UTF-8 bytes. */
+  filesTextMaxBytes: 256 * 1024,
+  /** Files requests per viewer per second at the room (the daemon has its own limits too). */
+  filesPerSecond: 2,
+  /** Files requests per minute for the whole room. */
+  filesRoomPerMinute: 120,
+} as const;
+
+/** The built-in Files tab. A plugin's tab is `<plugin id>:<tab id>`. */
+export const FILES_TAB = 'files';
+const TAB_ID_RE = /^(?:files|[a-z0-9][a-z0-9-]{0,63}:[a-z0-9][a-z0-9-]{0,31})$/;
+export function isTabId(v: unknown): v is string { return typeof v === 'string' && TAB_ID_RE.test(v); }
+export function isTabIds(v: unknown): v is string[] {
+  return Array.isArray(v) && v.length <= TAB_LIMITS.tabsMax && v.every(isTabId) && new Set(v).size === v.length;
+}
+
+/** The icons a tab may name (Phosphor names; the viewer page draws each one). Anything else shows as squares-four. */
+export const TAB_ICONS = [
+  'tray', 'folder', 'file-text', 'list-checks', 'note', 'link', 'code', 'image', 'table', 'chart-bar', 'terminal',
+  'info', 'star', 'lightbulb', 'bell', 'check-circle', 'clipboard-text', 'book-open', 'squares-four',
+] as const;
+export type TabIcon = typeof TAB_ICONS[number];
+export interface TabInfo { id: string; label: string; icon: TabIcon; hint?: string }
+
+export const CARD_KINDS = ['markdown', 'text', 'command', 'code', 'link', 'steps', 'table', 'diff', 'image'] as const;
+export type CardKind = typeof CARD_KINDS[number];
+/** Images a card may carry inline (never svg: it can hold script). */
+export const CARD_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
+export interface CardStep { text: string; command?: string }
+export interface CardImage { mediaType: typeof CARD_IMAGE_TYPES[number]; data: string }
+/** One card of a plugin tab. `at` is an ISO time; the list is oldest first. */
+export type Card = { id: string; title: string; at: string; note?: string } & (
+  | { kind: 'markdown' | 'text' | 'diff' | 'link'; body: string }
+  | { kind: 'code'; body: string; lang?: string }
+  | { kind: 'command'; body: string[] }
+  | { kind: 'steps'; body: CardStep[] }
+  | { kind: 'table'; body: string[][] }
+  | { kind: 'image'; body: CardImage }
+);
+
+/** Owner → room → viewers: the tabs that are on, with their labels. */
+export type TabsFrame = { t: 'tabs'; tabs: TabInfo[] };
+/** Owner → room → viewers: one tab's whole card list (a full replace). */
+export type TabFrame = { t: 'tab'; tab: string; cards: Card[] };
+
+export interface FilesEntry { name: string; dir: boolean; size?: number }
+export type FilesAnswer = { rid: string; path: string } & (
+  | { ok: true; entries: FilesEntry[]; more?: boolean }
+  | { ok: true; file: { name: string; text: string; size: number } }
+  | { ok: false; error: string }
+);
+/** A viewer asks for one folder level (`list`) or one file's text (`read`); `path` is relative to the thread's folder. */
+export type ViewerFilesFrame = { t: 'files'; rid: string; op: 'list' | 'read'; path: string };
+/** Room → owner: the request, with the room's vid of the asker. */
+export type FilesRequestFrame = ViewerFilesFrame & { vid: string };
+/** Owner → room: the answer, for that vid only. */
+export type FilesAnswerHostFrame = { t: 'files-res'; vid: string } & FilesAnswer;
+/** Room → the asking viewer. */
+export type FilesAnswerFrame = { t: 'files-res' } & FilesAnswer;
+
+const TAB_HOST_TYPES: string[] = ['tabs', 'tab', 'files-res'];
+
+const isStr = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
+const cut = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
+
+/** An http(s) URL with no user name or password. */
+export function isSafeLink(v: unknown): v is string {
+  if (!isStr(v, TAB_LIMITS.urlMaxChars)) return false;
+  let u: URL;
+  try { u = new URL(v); } catch { return false; }
+  return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password;
+}
+
+/** The tabs of a `tabs` frame that are on (`on`), each with a label, a known icon and a short hint; nothing else. */
+export function cleanTabs(v: unknown, on: readonly string[]): TabInfo[] {
+  if (!Array.isArray(v)) return [];
+  const out: TabInfo[] = [];
+  for (const t of v.slice(0, TAB_LIMITS.tabsMax * 2)) {
+    if (!isObj(t) || !isTabId(t.id) || !on.includes(t.id) || out.some((x) => x.id === t.id)) continue;
+    const label = cut(t.label, TAB_LIMITS.labelMaxChars).trim();
+    if (!label) continue;
+    const icon = (TAB_ICONS as readonly string[]).includes(t.icon as string) ? t.icon as TabIcon : 'squares-four';
+    const hint = cut(t.hint, TAB_LIMITS.hintMaxChars).trim();
+    out.push({ id: t.id, label, icon, ...(hint ? { hint } : {}) });
+  }
+  return out.slice(0, TAB_LIMITS.tabsMax);
+}
+
+const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** One card with only its known fields, or null when it is malformed. */
+export function cleanCard(v: unknown): Card | null {
+  if (!isObj(v) || !isStr(v.id, TAB_LIMITS.cardIdMaxChars) || !v.id || !isStr(v.title, TAB_LIMITS.cardTitleMaxChars) || !isStr(v.at, 40)) return null;
+  if (v.note !== undefined && !isStr(v.note, TAB_LIMITS.cardNoteMaxChars)) return null;
+  const head = { id: v.id, title: v.title, at: v.at, ...(typeof v.note === 'string' && v.note ? { note: v.note } : {}) };
+  const b = v.body;
+  const text = (x: unknown): x is string => isStr(x, TAB_LIMITS.cardTextMaxChars);
+  const item = (x: unknown): x is string => isStr(x, TAB_LIMITS.cardItemMaxChars);
+  switch (v.kind) {
+    case 'markdown': case 'text': case 'diff':
+      return text(b) ? { ...head, kind: v.kind, body: b } : null;
+    case 'link':
+      return isSafeLink(b) ? { ...head, kind: 'link', body: b } : null;
+    case 'code': {
+      if (!text(b)) return null;
+      if (v.lang !== undefined && !(isStr(v.lang, 40) && /^[A-Za-z0-9+#._-]*$/.test(v.lang))) return null;
+      return { ...head, kind: 'code', body: b, ...(typeof v.lang === 'string' && v.lang ? { lang: v.lang } : {}) };
+    }
+    case 'command':
+      return Array.isArray(b) && b.length <= TAB_LIMITS.cardListMax && b.every(item) ? { ...head, kind: 'command', body: b.slice() } : null;
+    case 'steps': {
+      if (!Array.isArray(b) || b.length > TAB_LIMITS.cardListMax) return null;
+      const steps: CardStep[] = [];
+      for (const s of b) {
+        if (!isObj(s) || !item(s.text) || (s.command !== undefined && !item(s.command))) return null;
+        steps.push({ text: s.text, ...(typeof s.command === 'string' && s.command ? { command: s.command } : {}) });
+      }
+      return { ...head, kind: 'steps', body: steps };
+    }
+    case 'table': {
+      if (!Array.isArray(b) || b.length > TAB_LIMITS.tableRowsMax) return null;
+      const rows: string[][] = [];
+      for (const r of b) {
+        if (!Array.isArray(r) || r.length > TAB_LIMITS.tableColsMax || !r.every((c) => isStr(c, TAB_LIMITS.tableCellMaxChars))) return null;
+        rows.push(r.slice() as string[]);
+      }
+      return { ...head, kind: 'table', body: rows };
+    }
+    case 'image': {
+      if (!isObj(b) || !(CARD_IMAGE_TYPES as readonly string[]).includes(b.mediaType as string)) return null;
+      if (!isStr(b.data, TAB_LIMITS.cardImageMaxChars) || !b.data || b.data.length % 4 !== 0 || !B64_RE.test(b.data)) return null;
+      return { ...head, kind: 'image', body: { mediaType: b.mediaType as CardImage['mediaType'], data: b.data } };
+    }
+    default:
+      return null;
+  }
+}
+
+/** A card list: bad cards dropped, then the oldest dropped past the count cap and the byte cap. */
+export function cleanCards(v: unknown): Card[] {
+  if (!Array.isArray(v)) return [];
+  let cards = v.map(cleanCard).filter((c): c is Card => c !== null);
+  if (cards.length > TAB_LIMITS.cardsMax) cards = cards.slice(cards.length - TAB_LIMITS.cardsMax);
+  const enc = new TextEncoder();
+  const sizes = cards.map((c) => enc.encode(JSON.stringify(c)).length + 1);
+  let total = sizes.reduce((a, n) => a + n, 2);
+  let drop = 0;
+  while (total > TAB_LIMITS.tabMaxBytes && drop < cards.length) { total -= sizes[drop]; drop += 1; }
+  return drop ? cards.slice(drop) : cards;
+}
+
+function parseFilesRequest(v: Record<string, unknown>): ViewerFilesFrame | null {
+  if (!isPid(v.rid) || (v.op !== 'list' && v.op !== 'read') || !isStr(v.path, TAB_LIMITS.filesPathMaxChars)) return null;
+  return { t: 'files', rid: v.rid, op: v.op, path: v.path };
+}
+
+/** A Files answer with only its known fields (no vid), or null. */
+export function cleanFilesAnswer(v: unknown): FilesAnswer | null {
+  if (!isObj(v) || !isPid(v.rid) || !isStr(v.path, TAB_LIMITS.filesPathMaxChars)) return null;
+  const head = { rid: v.rid, path: v.path };
+  if (v.ok === false) return isStr(v.error, 500) ? { ...head, ok: false, error: v.error } : null;
+  if (v.ok !== true) return null;
+  if (Array.isArray(v.entries)) {
+    if (v.entries.length > TAB_LIMITS.filesEntriesMax) return null;
+    const entries: FilesEntry[] = [];
+    for (const e of v.entries) {
+      if (!isObj(e) || !isStr(e.name, TAB_LIMITS.filesNameMaxChars) || !e.name || typeof e.dir !== 'boolean') return null;
+      entries.push({ name: e.name, dir: e.dir, ...(isNum(e.size) && e.size >= 0 ? { size: e.size } : {}) });
+    }
+    return { ...head, ok: true, entries, ...(v.more === true ? { more: true } : {}) };
+  }
+  const f = v.file;
+  if (!isObj(f) || !isStr(f.name, TAB_LIMITS.filesNameMaxChars) || typeof f.text !== 'string' || !isNum(f.size)) return null;
+  if (new TextEncoder().encode(f.text).length > TAB_LIMITS.filesTextMaxBytes) return null;
+  return { ...head, ok: true, file: { name: f.name, text: f.text, size: f.size } };
 }
