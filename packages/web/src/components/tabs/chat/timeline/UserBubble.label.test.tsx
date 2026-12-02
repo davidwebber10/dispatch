@@ -29,3 +29,9 @@ test("Chat's own message row (EndlessMessageRow) has no YOU label", () => {
   expect(screen.getByTestId('user-bubble').textContent).toBe('hello Chat');
   expect(screen.queryByText('YOU')).toBeNull();
 });
+
+test("a shared viewer's prompt reads FROM <name>, also in a run", () => {
+  render(<><UserBubble text="mine" /><UserBubble text="can you check the tests?" source="viewer" viewerName="Ann" grouped /></>);
+  expect(screen.getByText(/FROM ANN/)).toBeTruthy();
+  expect(screen.queryByText(/VIA/)).toBeNull();
+});

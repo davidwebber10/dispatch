@@ -225,9 +225,12 @@ export function EmptyState({ model }: { model?: string }) {
 // `relayName` overrides the Dispatch name: a thread Chat started reads "via Chat".
 // `sendState` (W2-I): the bubble was added at Send, before the daemon's echo. 'sending' dims it;
 // 'failed' adds a "Not sent" line and, when the surface can send again, a Retry button.
-export const UserBubble = memo(function UserBubble({ text, source, grouped = false, relayName, renderText, sendState, onRetry }: { text: string; source?: 'user' | 'coordinator'; grouped?: boolean; relayName?: string; renderText?: (text: string) => ReactNode; sendState?: 'sending' | 'failed'; onRetry?: () => void }) {
+// A shared viewer's prompt (`source === 'viewer'`, 2026-12-01) reads "FROM <name>" in the same label style.
+export const UserBubble = memo(function UserBubble({ text, source, grouped = false, relayName, viewerName, renderText, sendState, onRetry }: { text: string; source?: 'user' | 'coordinator' | 'viewer'; grouped?: boolean; relayName?: string; viewerName?: string; renderText?: (text: string) => ReactNode; sendState?: 'sending' | 'failed'; onRetry?: () => void }) {
   const dispatchName = useDispatchName();
-  const viaCoordinator = source === 'coordinator';
+  const fromViewer = source === 'viewer';
+  // Not the owner's own words: the muted bubble and a label above it.
+  const viaCoordinator = source === 'coordinator' || fromViewer;
   const ask = askLook();
   return (
     <div style={{ alignSelf: 'flex-end', maxWidth: '82%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, padding: grouped ? '0 0 4px' : '8px 0 4px' }}>
@@ -236,10 +239,11 @@ export const UserBubble = memo(function UserBubble({ text, source, grouped = fal
           and right alignment already say whose it is. A `grouped` bubble (back-to-back sends with
           no agent response between) omits the label: one covers the whole run. No timestamp yet:
           ConvItems carry no wall-clock time, and a fabricated one would lie on every replayed item. */}
-      {grouped || !viaCoordinator ? null : (
+      {/* A viewer's prompt keeps its label in a run: the run may mix the owner and viewers. */}
+      {(grouped && !fromViewer) || !viaCoordinator ? null : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '1.3px', color: 'var(--color-accent)' }}>
           <ArrowBendDownRight size={11} weight="bold" />
-          VIA {(relayName ?? dispatchName).toUpperCase()}
+          {fromViewer ? `FROM ${(viewerName ?? 'a viewer').toUpperCase()}` : `VIA ${(relayName ?? dispatchName).toUpperCase()}`}
         </div>
       )}
       <div
