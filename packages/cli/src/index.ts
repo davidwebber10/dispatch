@@ -52,6 +52,8 @@ export interface Ctx {
   shareExec?: ShareExec;
   /** Test seam: the health check of `dispatch share-server`. */
   shareFetch?: typeof fetch;
+  /** Test seam: where `dispatch share-server` keeps the owner secret (absent = the Keychain on macOS). */
+  shareVault?: import('dispatch-server/share-config').SecretVault | null;
 }
 
 type AccessLib = typeof import('dispatch-server/access');

@@ -39,8 +39,12 @@ function repo(opts: { buildShare?: boolean } = {}) {
 
 const health = (version = '1.2.3') => vi.fn(async () => new Response(JSON.stringify({ ok: true, version, protocol: 1 }), { status: 200 }));
 
-function ctxOf(r: ReturnType<typeof repo>, exec: ShareExec, fetchImpl = health()) {
-  return { daemon: {} as never, port: 3456, repoRoot: r.root, dataDir: r.data, shareExec: exec, shareFetch: fetchImpl as never };
+function ctxOf(r: ReturnType<typeof repo>, exec: ShareExec, fetchImpl = health(), shareVault: unknown = null) {
+  return { daemon: {} as never, port: 3456, repoRoot: r.root, dataDir: r.data, shareExec: exec, shareFetch: fetchImpl as never, shareVault };
+}
+function fakeVault() {
+  const f = { v: null as string | null, get: () => f.v, set: (x: string) => { f.v = x; return true; }, clear: () => { f.v = null; } };
+  return f;
 }
 
 describe('share-server deploy', () => {
@@ -108,7 +112,10 @@ describe('share-server deploy', () => {
   test('a bad or missing domain is refused', async () => {
     const r = repo();
     await expect(runCommand(['share-server', 'deploy'], ctxOf(r, vi.fn()) as never)).rejects.toThrow(/--domain/);
-    await expect(runCommand(['share-server', 'deploy', '--domain', 'https://x.example/'], ctxOf(r, vi.fn()) as never)).rejects.toThrow(/domain/);
+    for (const bad of ['https://x.example/', 'x.example/path', 'x.example:443', '-bad.example', 'a_b.example', 'localhost', 'x.example.', 'x..example', '"x.example"']) {
+      await expect(runCommand(['share-server', 'deploy', '--domain', bad], ctxOf(r, vi.fn()) as never), bad).rejects.toThrow(/domain/);
+    }
+    expect(fs.existsSync(path.join(r.lw, 'wrangler.jsonc'))).toBe(false);
   });
 
   test('a failed step stops the deploy', async () => {
@@ -138,5 +145,45 @@ describe('share-server status', () => {
     const r = repo();
     await runCommand(['share-server', 'status'], ctxOf(r, vi.fn()) as never);
     expect(out.join('\n')).toMatch(/not set up/i);
+  });
+});
+
+describe('share-server: the owner secret (review item 10)', () => {
+  test('deploy with a Keychain vault: the secret goes to the vault and to wrangler on stdin, never to the file', async () => {
+    const r = repo();
+    const v = fakeVault();
+    const calls: { cmd: string; args: string[]; input?: string }[] = [];
+    const exec: ShareExec = (cmd, args, o) => { calls.push({ cmd, args, input: o.input }); };
+    await runCommand(['share-server', 'deploy', '--domain', 'lookwith.example'], ctxOf(r, exec, health(), v) as never);
+    expect(v.v).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(fs.readFileSync(path.join(r.data, 'share-server.json'), 'utf8')).not.toContain(v.v!);
+    expect(calls.find((c) => c.args.includes('secret'))?.input).toBe(v.v);
+    for (const c of calls) expect(c.args.join(' ')).not.toContain(v.v!);
+  });
+
+  test('rotate: a new secret to wrangler on stdin first, then saved; the old one is gone', async () => {
+    const r = repo();
+    const v = fakeVault();
+    await runCommand(['share-server', 'deploy', '--domain', 'lookwith.example'], ctxOf(r, vi.fn(), health(), v) as never);
+    const old = v.v;
+    const calls: { args: string[]; input?: string }[] = [];
+    await runCommand(['share-server', 'rotate'], ctxOf(r, (_c, args, o) => { calls.push({ args, input: o.input }); }, health(), v) as never);
+    expect(v.v).not.toBe(old);
+    expect(calls).toEqual([{ args: ['wrangler', 'secret', 'put', 'OWNER_SECRET'], input: v.v }]);
+    expect(out.join('\n')).not.toContain(v.v!);
+  });
+
+  test('rotate: a failed wrangler step keeps the old secret', async () => {
+    const r = repo();
+    const v = fakeVault();
+    await runCommand(['share-server', 'deploy', '--domain', 'lookwith.example'], ctxOf(r, vi.fn(), health(), v) as never);
+    const old = v.v;
+    await expect(runCommand(['share-server', 'rotate'], ctxOf(r, () => { throw new Error('wrangler failed'); }, health(), v) as never)).rejects.toThrow(/wrangler failed/);
+    expect(v.v).toBe(old);
+  });
+
+  test('rotate with no server set up: a clear error', async () => {
+    const r = repo();
+    await expect(runCommand(['share-server', 'rotate'], ctxOf(r, vi.fn()) as never)).rejects.toThrow(/deploy/);
   });
 });
