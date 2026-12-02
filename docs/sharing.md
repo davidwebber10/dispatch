@@ -78,7 +78,11 @@ The `share:changed` event carries `terminalId` and `mode`.
 
 The tool gate applies in all three modes. The Haiku check is a filter, not a security boundary.
 
-A message that waits for you sends a push alert and shows a card with the full text. The viewer sees
+A message that waits for you sends a push alert and shows a card with the full text. In a Pretty
+thread the cards are the last rows of the chat, where the message will land. In a CLI thread they
+stack above the terminal. Each card has one state: "Running", "Waits for you" (Approve, Edit, Decline)
+or "Approved · waits for the thread". When the message goes in, its card goes and the viewer's message
+takes its place. The viewer sees
 only a short state ("checking", "waiting", "queued", "sent", "declined", "blocked", "cancelled"). The
 viewer never sees the model's reason.
 

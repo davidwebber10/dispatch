@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { shareApi, type ShareQueuedPrompt } from '../../api/share';
+import { shareApi, type ShareInfo, type ShareQueuedPrompt } from '../../api/share';
 import { useShares } from '../../stores/shares';
 import { sharesFixture } from '../../test/shareFixture';
 import { SharePromptCards, useHasSharePrompts } from './SharePromptCards';
@@ -16,7 +16,7 @@ const viewers = [{ vid: 'v1', name: 'Ann' }, { vid: 'v2', name: 'Bo' }];
 
 const cards = () => screen.getAllByTestId('share-prompt-card');
 const card = (pid: string) => cards().find((c) => c.dataset.pid === pid)!;
-const set = (interact: Parameters<typeof sharesFixture>[0]['interact']) => useShares.setState({ live: { t1: sharesFixture({ interact }) } });
+const set = (interact: Partial<ShareInfo>) => useShares.setState({ live: { t1: sharesFixture({ interact }) } });
 
 beforeEach(() => {
   vi.restoreAllMocks();
