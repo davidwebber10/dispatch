@@ -236,6 +236,14 @@ export class Budget extends DurableObject<Env> {
     return { ok: true };
   }
 
+  /** A room's end time changed (PATCH or the host config frame): only a room still on the list is moved. */
+  async setLive(installId: string, shareId: string, expiresAt: number): Promise<void> {
+    const live = await this.live(installId);
+    if (!(shareId in live)) return;
+    live[shareId] = expiresAt;
+    await this.saveLive(installId, live);
+  }
+
   /** The room did not come up after admit: free the slot. */
   async release(installId: string, shareId: string): Promise<void> {
     const live = await this.live(installId);
@@ -253,6 +261,8 @@ export class Budget extends DurableObject<Env> {
     inst.usage = addUsage(inst.usage, u);
     await this.ctx.storage.put({ day: d, [`inst:${installId}`]: inst });
     if (final) await this.release(installId, shareId);
+    // A banned install's room that the ban did not reach ends at its next report (Fable H3).
+    if ((await this.ctx.storage.get(`deny:${installId}`)) === 'banned') return { level: 'end' };
     return { level: maxLevel(this.relayLevel(d, installId), installLevel(inst.usage, this.quotas)) };
   }
 

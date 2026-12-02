@@ -294,6 +294,37 @@ describe('Budget: admit, report, quotas', () => {
   });
 });
 
+describe('H3: the Budget keeps each live room to its real end time', () => {
+  const usage = { msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 };
+  it('setLive moves the end time: short links that a PATCH made longer still fill the 3 slots', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b, setNow } = await budgetWith({}, now);
+    const inst = H.newInstallId(now - 30 * DAY);
+    for (const s of ['a', 'b', 'c']) expect((await b.admit(inst, s, now + 1500)).ok).toBe(true);
+    for (const s of ['a', 'b', 'c']) await b.setLive(inst, s, now + 24 * 3_600_000);
+    setNow(now + 2000);
+    expect(await b.admit(inst, 'd', now + 3_600_000)).toMatchObject({ ok: false, status: 429, error: 'install_quota' });
+  });
+  it('setLive after the end (a final report) does not bring the room back', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b } = await budgetWith({}, now);
+    const inst = H.newInstallId(now - 30 * DAY);
+    await b.admit(inst, 'a', now + 3_600_000);
+    await b.report(inst, 'a', usage, true);
+    await b.setLive(inst, 'a', now + 3_600_000);
+    for (const s of ['x', 'y', 'z']) expect((await b.admit(inst, s, now + 3_600_000)).ok).toBe(true);
+  });
+  it('a banned install hears end on its next report: a room the ban missed ends there', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b } = await budgetWith({}, now);
+    const inst = H.newInstallId(now - 30 * DAY);
+    await b.admit(inst, 'a', now + 3_600_000);
+    expect(await b.report(inst, 'a', usage, false)).toEqual({ level: 'normal' });
+    await b.ban(inst);
+    expect(await b.report(inst, 'a', usage, false)).toEqual({ level: 'end' });
+  });
+});
+
 describe('Budget: host socket check', () => {
   it('a banned install, the top level, or an install at 150 % gets a final code; a revoked one may still host', async () => {
     const now = Date.UTC(2026, 11, 2, 10);

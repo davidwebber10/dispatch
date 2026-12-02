@@ -291,6 +291,21 @@ describe('ShareService on the free relay', () => {
     expect(body.expiresAt).toBe(info.expiresAt);
   });
 
+  test('a change to the end time keeps the cap from the creation time (Fable H3): no end, or more, is created + 24 h', async () => {
+    const k = hostedService(okRelay);
+    let t = Date.now();
+    (k.svc as unknown as { now: () => number }).now = () => t;
+    const info = await k.svc.create('t1', { mode: 'view', tools: [], minutes: 60 });
+    t += 10 * 60 * 60_000; // 10 hours later
+    const a = await k.svc.patch('t1', 'view', { minutes: null });
+    expect(a.expiresAt).toBe(info.createdAt + 24 * 60 * 60_000);
+    expect(JSON.parse(String(k.calls.at(-1)!.init.body)).expiresAt).toBe(a.expiresAt);
+    const b = await k.svc.patch('t1', 'view', { minutes: 20 * 60 });
+    expect(b.expiresAt).toBe(info.createdAt + 24 * 60 * 60_000);
+    const c = await k.svc.patch('t1', 'view', { minutes: 30 });
+    expect(c.expiresAt).toBe(t + 30 * 60_000);
+  });
+
   test('relay_budget and install_quota come back as plain words', async () => {
     let answer: Response = new Response(JSON.stringify({ error: 'relay_budget' }), { status: 503, headers: { 'x-lw-error': 'relay_budget' } });
     const k = hostedService((url, init) => (url.endsWith('/api/shares') ? answer : okRelay(url, init)));

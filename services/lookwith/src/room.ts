@@ -247,9 +247,13 @@ export class ShareRoom extends DurableObject<Env> {
   private async applyConfig(m: Meta, patch: Partial<ShareConfig>): Promise<ShareConfig | null> {
     const next = pickConfig(patch, this.config(m));
     if (!isShareConfig(next)) return null;
+    const hosted = this.hostedCap(m, next);
+    if (hosted) next.expiresAt = hosted;
+    const moved = next.expiresAt !== m.expiresAt;
     m.mode = next.mode; m.tools = next.tools; m.expiresAt = next.expiresAt; m.title = next.title;
     await this.saveMeta(m);
     await this.armAlarm();
+    if (hosted && moved) await this.syncLive(m);
     this.toViewers({ t: 'config', config: next });
     return next;
   }
@@ -588,6 +592,22 @@ export class ShareRoom extends DurableObject<Env> {
   private async sameInstall(install: string | null): Promise<boolean> {
     const m = await this.loadMeta();
     return !m || (m.installId ?? null) === (install ?? null);
+  }
+
+  /**
+   * Hosted: the end time a change may set, never past the creation time + the mode's cap and never "no end" (Fable
+   * H3: a PATCH lifted the cap, and the Budget forgot the room at its first end time). Null: not hosted.
+   */
+  private hostedCap(m: Meta, next: ShareConfig): number | null {
+    if (!m.installId || !isHosted(this.env)) return null;
+    const cap = m.createdAt + (next.mode === 'view' ? HOSTED_CAPS.viewMaxMs : HOSTED_CAPS.interactMaxMs);
+    return next.expiresAt === null ? cap : Math.min(next.expiresAt, cap);
+  }
+
+  /** The Budget's live record follows the room's end time (its 3-slot count and the ban reach the room). */
+  private async syncLive(m: Meta) {
+    if (!m.installId || m.expiresAt === null || !this.env.BUDGET) return;
+    try { await budgetStub(this.env).setLive(m.installId, m.id, m.expiresAt); } catch { /* the budget is down: a report later */ }
   }
 
   private maxViewers(): number { return this.meterOf() ? HOSTED_CAPS.viewersPerShare : LIMITS.maxViewers; }

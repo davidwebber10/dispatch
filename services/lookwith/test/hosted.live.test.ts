@@ -155,6 +155,18 @@ describe('lookwith hosted relay (live)', () => {
     expect(status).toMatchObject({ level: 'normal' });
   });
 
+  it('Fable probe A2/A3: short links PATCHed to "no end" keep their slots, and a ban ends them', async () => {
+    const t = await register();
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push(((await (await create(t, { expiresAt: Date.now() + 1500 })).json()) as { id: string }).id);
+    for (const id of ids) expect((await fetch(`${BASE}/api/shares/${id}`, { method: 'PATCH', headers: auth(t), body: JSON.stringify({ expiresAt: null }) })).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 2000));
+    expect((await create(t)).status).toBe(429); // the 3 slots are still taken
+    const ban = await (await fetch(`${BASE}/api/operator/ban`, { method: 'POST', headers: auth(OPERATOR), body: JSON.stringify({ installId: t.split('.')[1] }) })).json();
+    expect(ban).toMatchObject({ ended: 3 });
+    for (const id of ids) expect(((await (await fetch(`${BASE}/api/shares/${id}/info`, { headers: { 'cf-connecting-ip': freshIp() } })).json()) as { exists: boolean }).exists).toBe(false);
+  }, 20_000);
+
   it('the meter climbs with host messages: the room ends with budget, health says full, creates get relay_budget, a sweep ends the rest', async () => {
     const a = await register();
     const b = await register();

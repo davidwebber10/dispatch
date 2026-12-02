@@ -109,3 +109,43 @@ describe('H1: the room reports its counts at the end, also after a hibernation',
     expect(storage.map.size).toBe(0);
   });
 });
+
+describe('H3: a hosted room keeps its lifetime cap through PATCH and the host config frame', () => {
+  const patch = (r: { fetch(req: Request): Promise<Response> }, body: unknown) =>
+    r.fetch(new Request(`https://relay.test/api/shares/${ID}`, { method: 'PATCH', headers: { 'x-lw-id': ID, 'x-lw-owner': '1', 'x-lw-install': INSTALL }, body: JSON.stringify(body) }));
+
+  it('PATCH with no end, or 400 days, clamps to the creation time + 24 h (View only); the Budget hears the end time', async () => {
+    const live: Array<{ shareId: string; expiresAt: number }> = [];
+    const { r, storage } = room(fakeStorage(), hostedEnv([], live));
+    expect((await create(r, { expiresAt: Date.now() + 60_000 }, INSTALL)).status).toBe(201);
+    const createdAt = (storage.map.get('meta') as { createdAt: number }).createdAt;
+    expect((await patch(r, { expiresAt: null })).status).toBe(200);
+    expect((storage.map.get('meta') as { expiresAt: number }).expiresAt).toBe(createdAt + 24 * HOUR);
+    expect((await patch(r, { expiresAt: Date.now() + 400 * 24 * HOUR })).status).toBe(200);
+    expect((storage.map.get('meta') as { expiresAt: number }).expiresAt).toBe(createdAt + 24 * HOUR);
+    expect(storage.alarm).toBe(createdAt + 24 * HOUR);
+    expect(live.at(-1)).toEqual({ shareId: ID, expiresAt: createdAt + 24 * HOUR });
+    // A shorter end is kept as it is.
+    await patch(r, { expiresAt: createdAt + HOUR });
+    expect((storage.map.get('meta') as { expiresAt: number }).expiresAt).toBe(createdAt + HOUR);
+    expect(live.at(-1)!.expiresAt).toBe(createdAt + HOUR);
+  });
+
+  it('Interact: 8 h from the creation time; the host config frame is clamped too', async () => {
+    const { r, storage } = room(fakeStorage(), hostedEnv());
+    await create(r, { mode: 'interact', expiresAt: Date.now() + HOUR }, INSTALL);
+    const createdAt = (storage.map.get('meta') as { createdAt: number }).createdAt;
+    await r.onHost(JSON.stringify({ t: 'config', config: { mode: 'interact', tools: [], expiresAt: null, title: 'T' } }));
+    expect((storage.map.get('meta') as { expiresAt: number }).expiresAt).toBe(createdAt + 8 * HOUR);
+    // A change to View only keeps the creation time as its start.
+    await patch(r, { mode: 'view', expiresAt: null });
+    expect((storage.map.get('meta') as { expiresAt: number }).expiresAt).toBe(createdAt + 24 * HOUR);
+  });
+
+  it('a self-hosted room keeps "until I end it"', async () => {
+    const { r, storage } = room();
+    await create(r);
+    await r.fetch(new Request(`https://relay.test/api/shares/${ID}`, { method: 'PATCH', headers: { 'x-lw-id': ID, 'x-lw-owner': '1' }, body: JSON.stringify({ expiresAt: null }) }));
+    expect((storage.map.get('meta') as { expiresAt: number | null }).expiresAt).toBeNull();
+  });
+});

@@ -517,7 +517,9 @@ export class ShareService {
     if (p.mode !== undefined && p.mode !== row.mode) throw new ShareError(400, 'mode_fixed', 'The mode is set when the share starts. Start a share in the other mode instead.');
     const tools = p.tools ?? row.tools;
     const minutes = p.minutes === undefined ? undefined : this.capMinutes(mode, p.minutes);
-    const expiresAt = minutes === undefined ? row.expiresAt : minutes === null ? null : this.now() + minutes * 60_000;
+    let expiresAt = minutes === undefined ? row.expiresAt : minutes === null ? null : this.now() + minutes * 60_000;
+    // The free relay counts the cap from the creation time (Fable H3): show the end time the relay keeps.
+    if (expiresAt !== null && this.d.config.effective().hosted) expiresAt = Math.min(expiresAt, row.createdAt + (mode === 'view' ? 24 : 8) * 60 * 60_000);
     const approval = p.approval ?? row.approval;
     const maskSecrets = p.maskSecrets ?? row.maskSecrets;
     const combo = comboProblem({ mode, expiresAt, tools, approval }) ?? toolsProblem(tools, approval, this.d.threads.get(terminalId)?.mcpServers ?? []);
