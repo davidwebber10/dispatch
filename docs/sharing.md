@@ -76,23 +76,47 @@ The `share:changed` event carries `terminalId` and `mode`.
 | `filter` (default) | A small model (Haiku) checks the message. A clean message goes in. A flagged message waits for you. |
 | `allow` | Every message goes in. No check and no approval. |
 
-The tool gate applies in all three modes. The Haiku check is a filter, not a security boundary.
+The tool gate applies to every message that goes in without your approval: a clean message in
+`filter` and every message in `allow`. A message that you approve is different (see below). The Haiku
+check is a filter, not a security boundary.
+
+### A message that you approve goes in like your own
+
+When you select Approve (with or without an edit), the message goes in at once, through the same
+route as your own message, also while the thread is busy. In a Pretty thread Dispatch writes it to the
+CLI at once, as it writes your own chat message during a turn. In a CLI thread Dispatch types it into
+the input box, and the CLI queues it as it queues your own typing. The viewer sees "sent" at once.
+
+It gets no viewer turn and no tool gate. It runs with the thread's own tools, not only the share's
+tools, because you read and approved the exact text. So approve a message only when you would send
+it yourself. It is still tagged as the viewer's message (`<shared-viewer name="…">`), so the model and
+the transcript show who wrote it.
+
+The one exception: if another viewer's message runs in its gated turn at that moment, your approved
+message does not go into that turn. It would get the share's tools there, and it would break the
+gate's count of that turn. It waits at the head of the line, with "next, after the viewer's turn" on
+its card, and goes in the moment that turn ends, ahead of every other waiting message.
+
+Only you can approve: `approve` and `decline` are owner only. A thread key or a program with no
+credential gets 403 or 401, and the room has no frame that approves.
 
 A message that waits for you sends a push alert and shows a card with the full text. In a Pretty
 thread the cards are the last rows of the chat, where the message will land. In a CLI thread they
 stack above the terminal. Each card has one state: "Running", "Waits for you" (Approve, Edit, Decline)
-or "Approved · waits for the thread". When the message goes in, its card goes and the viewer's message
-takes its place. The viewer sees
+or "next, after this turn" (let in by the check or by `allow`, waits for the thread). An approved message
+shows "next, after the viewer's turn" only in the exception above. When the message goes in, its card goes
+and the viewer's message takes its place. The viewer sees
 only a short state ("checking", "waiting", "queued", "sent", "declined", "blocked", "cancelled"). The
 viewer never sees the model's reason.
 
-A viewer message runs in its own turn, so it goes in only when the thread is idle. An approved message
-that waits for the thread is in `queued` of the share info (`by`: `owner`, `filter` or `allow`), and the
-viewer sees "In line".
+A message that you did not approve runs in its own gated turn, so it goes in only when the thread is
+idle. A message that waits is in `queued` of the share info (`by`: `filter` or `allow` waits for the
+thread; `owner` waits only for another viewer's gated turn), and the viewer sees "In line".
 
 You can edit a message before you approve it. Dispatch cleans your text the same way as a viewer's
 text (hidden characters out, long blank runs cut, 8 KB at most). It still goes in as the viewer's
-message, with the share's tools and the tool gate. The queued item has `edited: true`.
+message, at once and with the thread's own tools, like any message you approve. The daemon log line has
+`edited=yes`, and a waiting item has `edited: true`.
 
 A viewer can withdraw or edit their own message while it waits for you or for the thread. Only the
 viewer who wrote it can do this. An edit goes through the approval again: with `ask` it waits for you
@@ -117,8 +141,8 @@ barrier between a viewer and your computer. Dispatch makes it fail closed:
 - A CLI thread counts as gated only after one of its hooks has called Dispatch (hooks can be off with
   `disableAllHooks`). Until then, Dispatch refuses its viewer messages.
 
-A viewer message goes in only when the thread is idle. In a Pretty thread, idle also means that the
-CLI holds no message that it has not answered. The message carries a per-turn nonce. The viewer turn
+A viewer message that you did not approve goes in only when the thread is idle. In a Pretty thread,
+idle also means that the CLI holds no message that it has not answered. The message carries a per-turn nonce. The viewer turn
 starts at the prompt with that nonce, and ends only at that turn's end (Stop, StopFailure, the
 result of the viewer message itself, the process exit or restart). While a viewer turn runs, your
 own input to the thread waits, and goes in when the turn ends.
@@ -186,7 +210,7 @@ them, and they never reach the thread.
 ## Limits
 
 - 12 viewers per share (two shares per thread: one view, one interact), 12 viewer messages a minute per share, one message at a time per viewer.
-- At most 5 approved messages wait for an idle thread. More are refused.
+- At most 5 messages wait for the thread per share. More are refused. A message that you approve is never refused for this.
 - A message is at most 8 KB.
 - At most 2 Haiku checks run at once on this computer. A check that takes more than 20 s counts as flagged.
 - Wrong PINs lock the IP, then the share. Too many end the share.
