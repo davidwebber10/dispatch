@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ApiError } from './client';
-import { approvePrompt, shareApi, shareErrorText } from './share';
+import { approvePrompt, shareApi, shareErrorText, sharePromptImageUrl } from './share';
 
 beforeEach(() => { vi.stubGlobal('fetch', vi.fn()); });
 afterEach(() => vi.unstubAllGlobals());
@@ -68,6 +68,12 @@ test('PATCH never sends mode, even when a caller slips one in', async () => {
   expect('mode' in body).toBe(false);
 });
 
+test('PATCH sends history (the Show earlier messages switch of a live link)', async () => {
+  mockJson({ share: { id: 'a' } });
+  await shareApi.changeThreadShare('t1', 'interact', { history: true });
+  expect(JSON.parse(call()[1].body as string)).toEqual({ history: true });
+});
+
 test('PATCH sends maskSecrets (the Hide secrets switch)', async () => {
   mockJson({ id: 'a' });
   await shareApi.changeThreadShare('t1', 'view', { maskSecrets: false });
@@ -84,22 +90,44 @@ test('an older daemon: { share } goes under its own mode, and a wrapped POST ans
 test('approve and decline POST to the prompt routes of the share', async () => {
   mockJson({ ok: true });
   mockJson({ ok: true });
-  await shareApi.approveSharePrompt('abc', 'p1');
+  await shareApi.approveSharePrompt('abc', 'p1', 1);
   await shareApi.declineSharePrompt('abc', 'p2');
   expect(call(0)[0]).toBe('/api/shares/abc/prompts/p1/approve');
   expect(call(0)[1].method).toBe('POST');
   expect(call(1)[0]).toBe('/api/shares/abc/prompts/p2/decline');
 });
 
-test('approve with an edit sends { text }; approvePrompt is the same call; no edit sends no body', async () => {
+test('approve always sends the revision the owner saw (Fable H1), with { text } for an edit; approvePrompt is the same call', async () => {
   mockJson({ ok: true });
   mockJson({ ok: true });
-  await shareApi.approveSharePrompt('abc', 'p1', 'my words');
-  await approvePrompt('a b', 'p/2');
+  await shareApi.approveSharePrompt('abc', 'p1', 2, 'my words');
+  await approvePrompt('a b', 'p/2', 3);
   expect(call(0)[0]).toBe('/api/shares/abc/prompts/p1/approve');
-  expect(JSON.parse(String(call(0)[1].body))).toEqual({ text: 'my words' });
+  expect(JSON.parse(String(call(0)[1].body))).toEqual({ rev: 2, text: 'my words' });
   expect(call(1)[0]).toBe('/api/shares/a%20b/prompts/p%2F2/approve');
-  expect(call(1)[1].body).toBeUndefined();
+  expect(JSON.parse(String(call(1)[1].body))).toEqual({ rev: 3 });
+});
+
+test('shareErrorText: a changed message (409) and a missing revision are in plain words', () => {
+  expect(shareErrorText(new Error('POST /api/shares/a/prompts/p/approve failed: 409 — prompt_changed'))).toBe('The message changed. Read it again before you approve.');
+  expect(shareErrorText(new Error('POST /api/shares/a/prompts/p/approve failed: 400 — bad_rev'))).toBe('Reload the page, then approve again.');
+});
+
+test('Allow images: PATCH sends images; approve can remove the image (image: false); the image URL of a prompt', async () => {
+  mockJson({ id: 'a' });
+  mockJson({ ok: true });
+  mockJson({ ok: true });
+  await shareApi.changeThreadShare('t1', 'interact', { images: true });
+  await shareApi.approveSharePrompt('abc', 'p1', 4, undefined, { dropImage: true });
+  await shareApi.approveSharePrompt('abc', 'p1', 5, 'my words', { dropImage: true });
+  expect(JSON.parse(call(0)[1].body as string)).toEqual({ images: true });
+  expect(JSON.parse(String(call(1)[1].body))).toEqual({ rev: 4, image: false });
+  expect(JSON.parse(String(call(2)[1].body))).toEqual({ rev: 5, text: 'my words', image: false });
+  expect(sharePromptImageUrl('a b', 'p/1')).toBe('/api/shares/a%20b/prompts/p%2F1/image');
+});
+
+test('shareErrorText: images that do not fit the link are in plain words', () => {
+  expect(shareErrorText(new Error('400 — bad_images'))).toBe('Images need an Interact link on a Pretty thread, with Ask me or AI filter.');
 });
 
 test('shareErrorText: a bad edit is in plain words', () => {

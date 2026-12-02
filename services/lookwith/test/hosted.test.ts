@@ -244,6 +244,25 @@ describe('budget levels', () => {
   });
 });
 
+describe('the frame kinds from main (live, scroll, state, older) fit the hosted socket caps', () => {
+  it('the host cap covers every throttled host kind at its own rate at once (no 1008 at normal use)', async () => {
+    const P = await import('../src/protocol');
+    // The owner's presence and draft, live text, follow-scroll, files and older answers (one per viewer at the room cap).
+    const sum = P.LIMITS.presencePerSecond + P.LIMITS.draftPerSecond + P.LIVE_LIMITS.perSecond + P.SCROLL_LIMITS.perSecond
+      + P.TAB_LIMITS.filesRoomPerMinute / 60 + P.OLDER_LIMITS.roomPerMinute / 60;
+    // Room for the unthrottled kinds (items, busy, state, tabs, prompt-state) on top.
+    expect(H.HOSTED_CAPS.hostFramesPerSecond).toBeGreaterThanOrEqual(sum + 20);
+    // The biggest frames: an older page and a live frame fit under the per-frame cap and the byte rate.
+    expect(H.HOSTED_CAPS.hostFrameMaxBytes).toBeGreaterThan(P.OLDER_LIMITS.answerMaxBytes);
+    expect(H.HOSTED_CAPS.hostBytesPerSecond).toBeGreaterThan(P.LIVE_LIMITS.frameMaxBytes * P.LIVE_LIMITS.perSecond + P.OLDER_LIMITS.answerMaxBytes * 2);
+  });
+  it('a viewer socket cap covers presence, draft, activity, files and older requests at their rates', async () => {
+    const P = await import('../src/protocol');
+    const sum = P.LIMITS.presencePerSecond + P.LIMITS.draftPerSecond + P.LIMITS.activityPerSecond + P.TAB_LIMITS.filesPerSecond + P.OLDER_LIMITS.perSecond;
+    expect(H.HOSTED_CAPS.viewerFramesPerSecond).toBeGreaterThanOrEqual(sum);
+  });
+});
+
 /** A Budget object with a fake storage and fake rooms; `env` overrides. */
 async function budgetWith(env: Record<string, unknown> = {}, now = Date.UTC(2026, 11, 2, 10)) {
   const ctx = fakeCtx();

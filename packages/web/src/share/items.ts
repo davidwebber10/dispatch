@@ -39,6 +39,24 @@ export function upsertItems(base: unknown[], incoming: unknown[]): unknown[] {
   return out;
 }
 
+/**
+ * An older page before the items the page has: its new items first, oldest first (by seq); an item the page has
+ * already is replaced in place, so an anchor (`data-share-item`) is never doubled.
+ */
+export function prependItems(base: unknown[], older: unknown[]): unknown[] {
+  const index = new Map<string, number>();
+  base.forEach((it, i) => { if (isShareItem(it)) index.set(it.id, i); });
+  let out: unknown[] | null = null;
+  const fresh = new Map<string, ShareItem>();
+  for (const it of older) {
+    if (!isShareItem(it)) continue;
+    const at = index.get(it.id);
+    if (at !== undefined) { out ??= base.slice(); out[at] = it; } else fresh.set(it.id, it);
+  }
+  const head = [...fresh.values()].sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+  return [...head, ...(out ?? base)];
+}
+
 /** "[Shared viewer Ana] hello" → { name: 'Ana', text: 'hello' } (the prefix the daemon gives the model). */
 const VIEWER_PREFIX = /^\[Shared viewer ([^\]\n]{1,80})\]\s?/;
 
@@ -53,16 +71,13 @@ export function viewerOf(payload: unknown, text: string): { name: string; text: 
   return null;
 }
 
-/** What the viewer does not show: a clean turn-end footer (cost and tokens are the owner's). Thinking shows, as on the owner's page. */
-function shown(it: ConvItem): boolean {
-  if (it.kind === 'result') return it.isError === true;
-  return true;
-}
-
-/** A failed turn's line, without the owner's cost, tokens, time and turn count. */
+/**
+ * A turn end as the viewer sees it (lead 2026-12-02): the owner's footer row, with the time and the turn
+ * count, never the cost or the tokens (the daemon does not send them; an older one did).
+ */
 function withoutCost(it: ConvItem): ConvItem {
   if (it.kind !== 'result') return it;
-  const { costUsd: _c, tokensIn: _i, tokensOut: _o, durationMs: _d, turns: _t, ...rest } = it;
+  const { costUsd: _c, tokensIn: _i, tokensOut: _o, ...rest } = it;
   return rest;
 }
 
@@ -70,8 +85,8 @@ function withoutCost(it: ConvItem): ConvItem {
 function rowsOf(it: ShareItem): ViewItem[] {
   const seq = typeof it.seq === 'number' ? it.seq : Number(it.id);
   const rows: ViewItem[] = [];
+  // A helper agent's frames fold as on the owner's page (itemsFromEvent): its steps join the timeline, its prose does not.
   for (const c of itemsFromEvent(it.payload, undefined, Number.isFinite(seq) ? seq : undefined)) {
-    if (!shown(c)) continue;
     if (c.kind === 'user') {
       const v = viewerOf(it.payload, c.text ?? '');
       if (v) { rows.push({ ...c, text: v.text, viewerName: v.name }); continue; }
@@ -97,18 +112,29 @@ export function foldItems(raw: unknown[]): Folded {
 }
 
 /**
- * The transcript for the owner's own timeline (renderTimeline, viewer parity 2026-12-01): every
- * ConvItem in order, tool results included (the timeline pairs them), and the journal item each one
- * came from (the presence anchor, `data-share-item`).
+ * The transcript for the one chat body (ChatBody, via useShareChatSource): every ConvItem in order, tool
+ * results included (the timeline pairs them). Each carries its journal seq, the presence anchor
+ * (`data-share-item`), from the owner's fold.
  */
-export interface Timeline { items: ViewItem[]; itemOf: Map<ConvItem, string> }
+export interface Timeline { items: ViewItem[] }
+
+/**
+ * The rows of each journal item, kept while the item object stays (an older page prepended, a live item added):
+ * the same ConvItem objects keep their React keys (timeline/stableId.ts), so the rows already drawn stay mounted
+ * and the scroller keeps the reader's place on them (preserveScrollOnPrepend).
+ */
+const rowsCache = new WeakMap<ShareItem, ViewItem[]>();
+function cachedRows(it: ShareItem): ViewItem[] {
+  let rows = rowsCache.get(it);
+  if (!rows) { rows = rowsOf(it); rowsCache.set(it, rows); }
+  return rows;
+}
 
 export function timelineOf(raw: unknown[]): Timeline {
   const items: ViewItem[] = [];
-  const itemOf = new Map<ConvItem, string>();
   for (const it of raw) {
     if (!isShareItem(it)) continue;
-    for (const c of rowsOf(it)) { items.push(c); itemOf.set(c, it.id); }
+    for (const c of cachedRows(it)) items.push(c);
   }
-  return { items, itemOf };
+  return { items };
 }

@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, SHARE_ID_RE } from './protocol';
+import { IMAGE_ID_RE, IMAGE_LIMITS, PROTOCOL_VERSION, SHARE_ID_RE } from './protocol';
 import { safeEqual } from './crypto';
 import type { Env } from './env';
 import { configProblem, isHosted } from './hosted';
@@ -85,9 +85,11 @@ export default {
     }
 
     // /api/shares/:id[/op]
-    if (parts[1] === 'shares' && parts[2] && SHARE_ID_RE.test(parts[2]) && parts.length <= 4) {
+    // /api/shares/:id/images/:imageId is the owner's one five-part path (the bytes of a viewer's image).
+    const ownerImage = parts[3] === 'images' && parts.length === 5 && IMAGE_ID_RE.test(parts[4] ?? '');
+    if (parts[1] === 'shares' && parts[2] && SHARE_ID_RE.test(parts[2]) && (parts.length <= 4 || ownerImage)) {
       const op = parts[3] ?? '';
-      const ownerOps = op === '' || op === 'host';
+      const ownerOps = op === '' || op === 'host' || ownerImage;
       const owner = await isOwner(req, env);
       if (ownerOps && !owner) return withHeaders(json({ error: 'unauthorized' }, 401));
       if (!owner) {
@@ -101,6 +103,15 @@ export default {
       if (!owner && (op === 'join' || op === 'ws')) {
         const origin = req.headers.get('origin');
         if (origin && origin !== url.origin) return withHeaders(json({ error: 'bad_origin' }, 403));
+      }
+      // A viewer's image upload (Fable review M1): an equal Origin is required (not only checked when sent), and a
+      // Content-Length within the cap, before any Durable Object work. The room counts the bytes again as it reads.
+      if (!owner && op === 'images') {
+        if (req.method !== 'POST' || parts.length !== 4) return withHeaders(json({ error: 'not_found' }, 404));
+        if (req.headers.get('origin') !== url.origin) return withHeaders(json({ error: 'bad_origin' }, 403));
+        const len = req.headers.get('content-length');
+        if (len === null || !/^\d{1,9}$/.test(len)) return withHeaders(json({ error: 'length_required' }, 411));
+        if (Number(len) > IMAGE_LIMITS.uploadMaxBytes) return withHeaders(json({ error: 'too_large' }, 413));
       }
       const headers = new Headers(req.headers);
       headers.delete('x-lw-owner');

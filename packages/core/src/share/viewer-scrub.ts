@@ -13,6 +13,7 @@
 //    becomes "[Name] ". PTY: the opening tag becomes "[Name] " and the closing tag goes; a tag split across two
 //    batches is held (at most 256 bytes) until the next batch or for 50 ms.
 import type { HostFrame } from './protocol.js';
+import { VIEWER_IMAGE_NOTE } from './viewer-prefix.js';
 
 export const DISPATCH_TOKEN = '[dispatch]';
 
@@ -28,8 +29,8 @@ export interface ScrubContext {
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** The rest of a path or URL: up to white space, a quote or a bracket. */
 const REST = `[^\\s'"\`<>()\\[\\]]*`;
-/** The folder name ends here: nothing more, or a separator. */
-const END = `(?=$|[/\\s'"\`<>():\\]\\[,;])`;
+/** The folder name ends here: nothing more, or a separator (a `\\` too: a JSON escape such as `\\n` or `\\"`, Fable review L3). */
+const END = `(?=$|[/\\s'"\`<>():\\]\\[,;\\\\])`;
 
 const compiled = new WeakMap<ScrubContext, { re: RegExp; to: string }[]>();
 
@@ -42,7 +43,13 @@ function rules(ctx: ScrubContext): { re: RegExp; to: string }[] {
   const ports = [...new Set((ctx.ports ?? []).filter((p) => Number.isInteger(p) && p > 0))];
   if (ports.length) r.push({ re: new RegExp(`https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):(?:${ports.join('|')})(?![0-9])${REST}`, 'gi'), to: DISPATCH_TOKEN });
   const home = ctx.home?.replace(/\/+$/, '');
-  if (home && home.length > 1) r.push({ re: new RegExp(`${esc(home)}${END}`, 'g'), to: '~' });
+  if (home && home.length > 1) {
+    r.push({ re: new RegExp(`${esc(home)}${END}`, 'g'), to: '~' });
+    // Claude Code's project folder names the folder with every character that is not a letter or a digit as a
+    // dash: ~/.claude/projects/-Users-owner-Sites-app (Fable review L5). That form ends at a dash or a separator.
+    const dashed = home.replace(/[^A-Za-z0-9]/g, '-');
+    r.push({ re: new RegExp(`${esc(dashed)}(?=$|-|[/\\s'"\`<>():\\]\\[,;\\\\])`, 'g'), to: '~' });
+  }
   compiled.set(ctx, r);
   return r;
 }
@@ -57,17 +64,43 @@ export function scrubText(text: string, ctx: ScrubContext): string {
 // ── the viewer tag ────────────────────────────────────────────────────────────
 
 const unescape = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-const WHOLE_TAG = /^\s*<shared-viewer name="([^"<>&\n]{1,80})" nonce="[a-z0-9]{8,64}">([\s\S]*?)<\/shared-viewer>\s*$/;
-const OPEN_TAG = /<shared-viewer name="([^"<>&\n]{1,80})" nonce="[a-z0-9]{8,64}">/g;
-const CLOSE_TAG = /<\/shared-viewer>/g;
+/**
+ * The opening tag in any form the model may repeat it (Fable review L8): attributes in any order, with spaces
+ * around `=`, double, single or no quotes, any case. Only a tag that carries a nonce is rewritten (a tag with no
+ * nonce has nothing to hide).
+ */
+const ATTRS = `(?:\\s+[A-Za-z_:-]+\\s*=\\s*(?:"[^"<>\\n]*"|'[^'<>\\n]*'|[^\\s"'<>]+))*`;
+const OPEN_SRC = `<\\s*shared-viewer${ATTRS}\\s*\\/?>`;
+const CLOSE_SRC = `<\\s*\\/\\s*shared-viewer\\s*>`;
+const OPEN_TAG = new RegExp(OPEN_SRC, 'gi');
+const CLOSE_TAG = new RegExp(CLOSE_SRC, 'gi');
+const WHOLE_TAG = new RegExp(`^\\s*(${OPEN_SRC})([\\s\\S]*?)${CLOSE_SRC}\\s*$`, 'i');
+/** The first block of a viewer message with an image (viewer-prefix.ts viewerMessageBlocks): the tag opens, no close. */
+const OPEN_IMAGE_BLOCK = new RegExp(`^\\s*(${OPEN_SRC})([\\s\\S]*?)\\n?<dispatch-note>A guest image follows[^<]*<\\/dispatch-note>\\s*$`, 'i');
+const NONCE_ATTR = /\snonce\s*=\s*["']?[a-z0-9]{8,64}/i;
+const NAME_ATTR = /\sname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/i;
 
-/** A Pretty string as a viewer gets it: no viewer tag, no nonce. */
+/** The name a tag gives (at most 80 characters, on one line), or "Viewer". */
+function tagName(tag: string): string {
+  const m = NAME_ATTR.exec(tag);
+  const name = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return name || 'Viewer';
+}
+
+/** A Pretty string as a viewer gets it: no viewer tag, no nonce, no daemon line. */
 export function unwrapViewerTags(text: string): string {
-  if (!text.includes('<shared-viewer')) return text;
+  if (/^\s*<\s*\/\s*shared-viewer\s*>\s*$/i.test(text)) return ''; // the closing block of a message with an image
+  if (!/shared-viewer/i.test(text)) return text;
   const whole = WHOLE_TAG.exec(text);
-  if (whole) return unescape(whole[2]);
+  if (whole && NONCE_ATTR.test(whole[1])) return unescape(whole[2]);
+  const open = OPEN_IMAGE_BLOCK.exec(text);
+  if (open && NONCE_ATTR.test(open[1]) && text.includes(VIEWER_IMAGE_NOTE)) return unescape(open[2]);
   let found = false;
-  const out = text.replace(OPEN_TAG, (_m, name: string) => { found = true; return `[${name}] `; });
+  const out = text.replace(OPEN_TAG, (m: string) => {
+    if (!NONCE_ATTR.test(m)) return m;
+    found = true;
+    return `[${tagName(m)}] `;
+  });
   return found ? out.replace(CLOSE_TAG, '') : text;
 }
 
@@ -92,9 +125,18 @@ function systemNotice(item: unknown): boolean {
   return !!p && typeof p === 'object' && p.type === 'system' && p.subtype !== 'model';
 }
 
-/** Pretty items as a viewer gets them: no system notice, no viewer tag. Unchanged items stay the same objects. */
+/** Harness context (Fable review M1): a `context` row, or a payload marked `isMeta` / `dispatch_context`. Also caught here, on the frame path. */
+function harnessContext(item: unknown): boolean {
+  const i = item as { kind?: unknown; payload?: unknown } | null;
+  if (!i || typeof i !== 'object') return false;
+  if (i.kind === 'context') return true;
+  const p = i.payload as Record<string, unknown> | null | undefined;
+  return !!p && typeof p === 'object' && (p.isMeta === true || p.dispatch_context === true);
+}
+
+/** Pretty items as a viewer gets them: no system notice, no harness context, no viewer tag. Unchanged items stay the same objects. */
 export function viewerItems<T>(items: readonly T[]): T[] {
-  return items.filter((i) => !systemNotice(i)).map((i) => walk(i) as T);
+  return items.filter((i) => !systemNotice(i) && !harnessContext(i)).map((i) => walk(i) as T);
 }
 
 // ── the viewer tag in PTY bytes ───────────────────────────────────────────────
@@ -102,15 +144,22 @@ export function viewerItems<T>(items: readonly T[]): T[] {
 /** A space as the CLI draws it: a space, a line end, or a cursor move (CSI). */
 const CSI = '\\x1b\\[[0-9;?]*[ -/]*[@-~]';
 const SEP = `(?:[ \\t\\r\\n]|${CSI})+`;
-const NAME = `(?:[^"<>&\\n\\x1b]|${CSI}){1,200}`;
-const PTY_OPEN = new RegExp(`<shared-viewer${SEP}name="(${NAME})"${SEP}nonce="[a-z0-9]{1,64}">`, 'g');
+const VAL_D = `(?:[^"<>\\n\\x1b]|${CSI}){0,200}`;
+const VAL_S = `(?:[^'<>\\n\\x1b]|${CSI}){0,200}`;
+/** One attribute, in any order (Fable review L8): `name="Cara"`, `nonce='…'`, spaces or cursor moves around `=`. */
+const PTY_ATTR = `${SEP}[A-Za-z_:-]+(?:${SEP})?=(?:${SEP})?(?:"${VAL_D}"|'${VAL_S}'|[a-zA-Z0-9]{1,64})`;
+const PTY_OPEN = new RegExp(`<shared-viewer(?:${PTY_ATTR})*(?:${SEP})?>`, 'gi');
+const PTY_NONCE = /\snonce\s*=\s*["']?[a-z0-9]{1,64}/i;
 const CSI_RE = new RegExp(CSI, 'g');
 
 /** PTY text with every whole viewer tag rewritten: the opening tag becomes "[Name] ", the closing tag goes. */
 export function rewritePtyViewerTags(text: string): string {
-  if (!text.includes('shared-viewer')) return text;
+  if (!/shared-viewer/i.test(text)) return text;
   return text
-    .replace(PTY_OPEN, (_m, name: string) => `[${name.replace(CSI_RE, ' ').replace(/\s+/g, ' ').trim()}] `)
+    .replace(PTY_OPEN, (m: string) => {
+      const plain = m.replace(CSI_RE, ' ');
+      return PTY_NONCE.test(plain) ? `[${tagName(plain)}] ` : m;
+    })
     .replace(CLOSE_TAG, '');
 }
 
@@ -172,6 +221,10 @@ export class ViewerFrames {
       return items.length ? this.out({ ...f, items } as unknown as HostFrame) : true;
     }
     if (f.t === 'snapshot' && f.kind === 'pretty' && Array.isArray(f.items)) return this.out({ ...f, items: viewerItems(f.items) } as unknown as HostFrame);
+    // An older page: the same rule as the snapshot. Sent even when empty (the viewer waits for its answer).
+    if (f.t === 'older-res') return this.out((Array.isArray(f.items) ? { ...f, items: viewerItems(f.items) } : walk(frame)) as unknown as HostFrame);
+    // Share tabs: a tab's cards, a tab list and a Files answer lose the viewer tag in every string as well.
+    if (f.t === 'tab' || f.t === 'tabs' || f.t === 'files-res') return this.out(walk(frame) as HostFrame);
     if (f.t === 'snapshot' && f.kind === 'cli' && typeof f.data === 'string') {
       // The snapshot is the whole screen again: a held tail is in it.
       this.stop();

@@ -7,6 +7,7 @@
  * settings answer says only `configured` and the URL.
  */
 import { apiRequest } from './client';
+import { apiPath } from '../lib/basePath';
 
 export type ShareMode = 'view' | 'interact';
 /** What happens to a viewer's message (Interact only): wait for the owner, an AI check first (default), or straight in. */
@@ -25,13 +26,29 @@ export type ShareServerSettings = {
 
 /** `length`: the characters of `text`, from the daemon (security review M5); older daemons do not send it.
  *  `viewerEdited`: the viewer changed the text after sending it. */
-export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number; viewerEdited?: boolean };
 /**
- * A prompt let in that waits for an idle thread (a viewer's message needs its own turn). `by`: who let it in
- * ('owner' approved it, 'filter' the AI check passed it, 'allow' the link lets every message in); `edited`: the
- * owner changed the text before approving it.
+ * `rev`: the text's revision (Fable H1). Approve sends it back; the daemon refuses another one with 409 `prompt_changed`.
+ * `image`: the viewer's image, when they attached one (the bytes load from `sharePromptImageUrl`).
  */
-export type ShareQueuedPrompt = { pid: string; vid: string; name: string; text: string; at: number; by: 'owner' | 'filter' | 'allow'; edited: boolean };
+export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number; viewerEdited?: boolean; rev: number; image?: SharePromptImage };
+/**
+ * A viewer's image (spec 2026-12-01-share-viewer-images-design.md): the size of the ONE canonical copy the daemon
+ * made. The bytes are never in this list; the card loads them from `sharePromptImageUrl` with the owner's cookie.
+ */
+export type SharePromptImage = { mediaType: string; width: number; height: number; bytes: number };
+/**
+ * A prompt let in that has not gone in yet. `by`: who let it in ('filter' the AI check passed it, 'allow' the link
+ * lets every message in: both wait for an idle thread, as a gated viewer turn needs its own turn; 'owner' approved
+ * it: it goes in at once like the owner's own message, and waits only while another viewer's gated turn runs);
+ * `edited`: the owner changed the text before approving it.
+ */
+export type ShareQueuedPrompt = {
+  pid: string; vid: string; name: string; text: string; at: number; by: 'owner' | 'filter' | 'allow'; edited: boolean;
+  /** An approved message waits for: another viewer's gated turn, or a CLI dialog (Fable M1). */
+  after?: 'viewer-turn' | 'question';
+  /** Only on a message the owner approved: an image never goes in without the owner. */
+  image?: SharePromptImage;
+};
 export type ShareViewer = { vid: string; name: string };
 
 export type ShareInfo = {
@@ -41,17 +58,29 @@ export type ShareInfo = {
   hostOnline: boolean;            // the daemon's socket to the room is open
   viewers: ShareViewer[];
   pending: SharePendingPrompt[];
-  /** Let in, waiting for the thread to finish its turn, oldest first. An older daemon does not send it. */
+  /** Let in, not gone in yet, in the order they will go. An older daemon does not send it. */
   queued?: ShareQueuedPrompt[];
   interactAllowed: boolean;       // false for non-Claude harnesses
   history: boolean;               // viewers also see the messages from before the share started
   /** Hide secrets: the secret values Dispatch knows are masked for the viewers. Dispatch keys and PINs always are.
    *  An older daemon does not send it (it always masked). */
   maskSecrets?: boolean;
+  /** Allow images: an Interact viewer may attach one image to a message (Pretty thread, Ask me or AI filter only).
+   *  An image always waits for the owner. An older daemon does not send it (off). */
+  images?: boolean;
   /** A viewer's turn holds the thread: 'pending' | 'open' (it runs now) | 'closed' (stopped; its tools
    *  are denied until the owner's next turn), or null. Always null on the View only link. */
   viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
+  /** The tabs the viewers see next to the transcript ('files', '<plugin>:<tab>'). An older daemon does not send it. */
+  tabs?: string[];
 };
+
+/**
+ * A tab the Share dialog can turn on for a thread (GET /api/terminals/:tid/share/tabs). `count`: the Inbox items of
+ * this thread (all of them; the dialog says how history changes what shows). `unavailable`: why the switch cannot go
+ * on (Files outside a git work tree, or in the home folder).
+ */
+export type ShareTabOption = { id: string; label: string; icon: string; hint?: string; count?: number; unavailable?: string };
 
 /** A viewer's turn that still holds the thread (pending or open; a closed one is over). */
 export const turnRuns = (s: ShareInfo | null | undefined): boolean => !!s?.viewerTurn && s.viewerTurn.phase !== 'closed';
@@ -68,6 +97,9 @@ const SHARE_ERRORS: Record<string, string> = {
   no_viewer_turn: "No viewer's message is running now.",
   no_such_prompt: 'That message is no longer waiting.',
   bad_text: 'The edited message is empty or too long.',
+  bad_images: 'Images need an Interact link on a Pretty thread, with Ask me or AI filter.',
+  prompt_changed: 'The message changed. Read it again before you approve.',
+  bad_rev: 'Reload the page, then approve again.',
   // The free relay (hosted, 2026-12-01): refusals no retry can fix, with the way out.
   relay_budget: 'The free relay is full today. Use your own: Settings → Sharing → Use my own server.',
   budget: 'The free relay is full today. Use your own: Settings → Sharing → Use my own server.',
@@ -96,12 +128,12 @@ export type ShareServerSettingsPatch = { url?: string | null; secret?: string | 
 /** `relay`: the free relay's day state (normal, degraded, full, unknown); only on the free relay. */
 export type ShareServerTest = { ok: boolean; version?: string; error?: string; relay?: string };
 /** POST /api/terminals/:tid/share → `{ share }`. `minutes: null` is Forever (View only only). */
-export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean; maskSecrets?: boolean };
+export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean; maskSecrets?: boolean; images?: boolean; tabs?: string[] };
 /**
  * PATCH /api/terminals/:tid/share/:mode. `minutes` sets the end time again from now; null is Forever
  * (the View only link only). No `mode`: a link keeps the mode it was made with (the daemon answers 400).
  */
-export type ShareChangeInput = { tools?: string[]; minutes?: number | null; approval?: ShareApproval; maskSecrets?: boolean };
+export type ShareChangeInput = { tools?: string[]; minutes?: number | null; approval?: ShareApproval; maskSecrets?: boolean; images?: boolean; tabs?: string[]; history?: boolean };
 /**
  * The live links of one thread (owner decision 2026-12-01): at most one per mode, each with its own
  * id, URL, PIN, end time, viewers and approvals. "Otherwise I can't give one person interact access
@@ -145,25 +177,44 @@ export const shareApi = {
     oneShare(await apiRequest<unknown>(`/api/terminals/${tid(terminalId)}/share`, { method: 'POST', body: json(input) })),
   /** Never sends `mode`, even when a caller slips one in: the link's mode is fixed. */
   changeThreadShare: async (terminalId: string, mode: ShareMode, input: ShareChangeInput): Promise<ShareInfo> => {
-    const { tools, minutes, approval, maskSecrets } = input;
+    const { tools, minutes, approval, maskSecrets, images, tabs, history } = input;
     const body: ShareChangeInput = {};
+    if (history !== undefined) body.history = history;
+    if (tabs !== undefined) body.tabs = tabs;
     if (maskSecrets !== undefined) body.maskSecrets = maskSecrets;
+    if (images !== undefined) body.images = images;
     if (tools !== undefined) body.tools = tools;
     if (minutes !== undefined) body.minutes = minutes;
     if (approval !== undefined) body.approval = approval;
     return oneShare(await apiRequest<unknown>(`/api/terminals/${tid(terminalId)}/share/${mode}`, { method: 'PATCH', body: json(body) }));
   },
+  /** The tabs this thread can show viewers (Inbox with its count, Files with its reason when it cannot). */
+  getShareTabs: async (terminalId: string): Promise<ShareTabOption[]> =>
+    (await apiRequest<{ tabs: ShareTabOption[] }>(`/api/terminals/${tid(terminalId)}/share/tabs`)).tabs ?? [],
   /** Stop the viewer's turn that runs now (the owner's brake). */
   stopViewerTurn: (terminalId: string) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/stop-turn`, { method: 'POST' }),
   /** End one link. The other mode's link stays on. */
   stopThreadShare: (terminalId: string, mode: ShareMode) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/${mode}`, { method: 'DELETE' }),
-  /** `text`: the owner's edit; the daemon cleans it like a viewer's message and answers 400 `bad_text` for an empty one. */
-  approveSharePrompt: (shareId: string, pid: string, text?: string) =>
-    apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/approve`,
-      text === undefined ? { method: 'POST' } : { method: 'POST', body: json({ text }) }),
+  /**
+   * `rev`: the revision of the text the owner saw (Fable H1; always sent). `text`: the owner's edit; the daemon cleans
+   * it like a viewer's message and answers 400 `bad_text` for an empty one (empty text is fine while the image stays).
+   * `dropImage`: the owner removes the viewer's image (`image: false`).
+   */
+  approveSharePrompt: (shareId: string, pid: string, rev: number, text?: string, opts?: { dropImage?: boolean }) => {
+    const body: { rev: number; text?: string; image?: false } = { rev };
+    if (text !== undefined) body.text = text;
+    if (opts?.dropImage) body.image = false;
+    return apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/approve`,
+      { method: 'POST', body: json(body) });
+  },
   declineSharePrompt: (shareId: string, pid: string) =>
     apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/decline`, { method: 'POST' }),
 };
 
 /** Approve a waiting viewer message, with the owner's edit of its text when `text` is given. */
-export const approvePrompt = (shareId: string, pid: string, text?: string) => shareApi.approveSharePrompt(shareId, pid, text);
+export const approvePrompt = (shareId: string, pid: string, rev: number, text?: string, opts?: { dropImage?: boolean }) =>
+  opts ? shareApi.approveSharePrompt(shareId, pid, rev, text, opts) : shareApi.approveSharePrompt(shareId, pid, rev, text);
+
+/** The owner-only URL of a waiting viewer image: the canonical bytes, exactly what the thread will get. */
+export const sharePromptImageUrl = (shareId: string, pid: string) =>
+  apiPath(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/image`);

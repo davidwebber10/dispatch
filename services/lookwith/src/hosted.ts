@@ -13,9 +13,13 @@ export const HOSTED_CAPS = {
   viewersPerShare: 10,
   viewMaxMs: 24 * 3_600_000,
   interactMaxMs: 8 * 3_600_000,
-  /** Host frames (Fable 5), counted before parse: a frame above this closes the socket. */
+  /**
+   * Host frames (Fable 5), counted before parse: a frame above this closes the socket. The frame rate covers the
+   * sum of the throttled kinds (presence 20, draft 10, live 10, scroll 10, files and older answers 2 each) plus 20
+   * for items, busy, state, tabs and prompt states. Each message is still charged to the install's quota.
+   */
   hostFrameMaxBytes: 3 * 1024 * 1024,
-  hostFramesPerSecond: 60,
+  hostFramesPerSecond: 80,
   hostBytesPerSecond: 4 * 1024 * 1024,
   /** Each viewer socket (Fable M4): presence 20/s + drafts 10/s + activity fit; a flood closes the socket (1008). */
   viewerFramesPerSecond: 40,

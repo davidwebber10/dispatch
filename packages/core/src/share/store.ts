@@ -10,32 +10,38 @@ export interface ShareRow {
   mode: ShareMode;
   tools: string[];
   approval: ApprovalMode;
-  /** True: viewers see the thread from its start. */
+  /** True: viewers see the thread from its start. Changeable while live (a new snapshot goes to the room). */
   history: boolean;
   /** True (the default): the known secret values are masked for the viewers. Dispatch's own keys always are. */
   maskSecrets: boolean;
+  /** "Allow images": an Interact viewer may attach an image (off by default; never with approval `allow`). */
+  images: boolean;
   /** The journal seq when the share began (Pretty, history off: only later items are sent). */
   startSeq: number;
+  /** The viewer tabs this link shows (share tabs, 2026-12-02): `files`, `<plugin>:<tab>`. Off by default. */
+  tabs: string[];
   pin: string;
   expiresAt: number | null;
   createdAt: number;
   endedAt: number | null;
 }
 
-interface Raw { id: string; terminal_id: string; kind: string; mode: string; tools: string; approval: string; history: number; mask_secrets?: number; start_seq: number; pin: string; expires_at: number | null; created_at: number; ended_at: number | null }
+interface Raw { id: string; terminal_id: string; kind: string; mode: string; tools: string; approval: string; history: number; mask_secrets?: number; images?: number; tabs?: string; start_seq: number; pin: string; expires_at: number | null; created_at: number; ended_at: number | null }
 
 function toRow(r: Raw): ShareRow {
   let tools: string[] = [];
   try { const t = JSON.parse(r.tools); if (Array.isArray(t)) tools = t.filter((x): x is string => typeof x === 'string'); } catch { /* an unreadable list is an empty one */ }
+  let tabs: string[] = [];
+  try { const t = JSON.parse(r.tabs ?? '[]'); if (Array.isArray(t)) tabs = t.filter((x): x is string => typeof x === 'string'); } catch { /* none */ }
   return {
     id: r.id, terminalId: r.terminal_id, kind: r.kind === 'cli' ? 'cli' : 'pretty', mode: r.mode === 'interact' ? 'interact' : 'view',
-    tools, approval: (APPROVAL_MODES as readonly string[]).includes(r.approval) ? r.approval as ApprovalMode : 'filter', history: r.history === 1, maskSecrets: r.mask_secrets !== 0, startSeq: r.start_seq ?? 0, pin: r.pin, expiresAt: r.expires_at, createdAt: r.created_at, endedAt: r.ended_at,
+    tools, approval: (APPROVAL_MODES as readonly string[]).includes(r.approval) ? r.approval as ApprovalMode : 'filter', history: r.history === 1, maskSecrets: r.mask_secrets !== 0, images: r.images === 1, tabs, startSeq: r.start_seq ?? 0, pin: r.pin, expiresAt: r.expires_at, createdAt: r.created_at, endedAt: r.ended_at,
   };
 }
 
-export function insertShare(db: Database.Database, s: Omit<ShareRow, 'endedAt' | 'maskSecrets'> & { maskSecrets?: boolean }): void {
-  db.prepare(`INSERT INTO thread_shares (id, terminal_id, kind, mode, tools, approval, history, mask_secrets, start_seq, pin, expires_at, created_at, ended_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(s.id, s.terminalId, s.kind, s.mode, JSON.stringify(s.tools), s.approval, s.history ? 1 : 0, s.maskSecrets === false ? 0 : 1, s.startSeq, s.pin, s.expiresAt, s.createdAt);
+export function insertShare(db: Database.Database, s: Omit<ShareRow, 'endedAt' | 'maskSecrets' | 'images' | 'tabs'> & { maskSecrets?: boolean; images?: boolean; tabs?: string[] }): void {
+  db.prepare(`INSERT INTO thread_shares (id, terminal_id, kind, mode, tools, approval, history, mask_secrets, images, tabs, start_seq, pin, expires_at, created_at, ended_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(s.id, s.terminalId, s.kind, s.mode, JSON.stringify(s.tools), s.approval, s.history ? 1 : 0, s.maskSecrets === false ? 0 : 1, s.images ? 1 : 0, JSON.stringify(s.tabs ?? []), s.startSeq, s.pin, s.expiresAt, s.createdAt);
 }
 
 export function getShare(db: Database.Database, id: string): ShareRow | null {
@@ -59,8 +65,9 @@ export function listLiveShares(db: Database.Database): ShareRow[] {
 }
 
 /** The mode is fixed when the share is made; a change of mode is a new share. */
-export function updateShare(db: Database.Database, id: string, patch: { tools: string[]; approval: ApprovalMode; expiresAt: number | null; maskSecrets?: boolean }): void {
-  db.prepare('UPDATE thread_shares SET tools = ?, approval = ?, expires_at = ?, mask_secrets = COALESCE(?, mask_secrets) WHERE id = ?').run(JSON.stringify(patch.tools), patch.approval, patch.expiresAt, patch.maskSecrets === undefined ? null : patch.maskSecrets ? 1 : 0, id);
+export function updateShare(db: Database.Database, id: string, patch: { tools: string[]; approval: ApprovalMode; expiresAt: number | null; maskSecrets?: boolean; images?: boolean; tabs?: string[]; history?: boolean }): void {
+  const bit = (v: boolean | undefined) => (v === undefined ? null : v ? 1 : 0);
+  db.prepare('UPDATE thread_shares SET tools = ?, approval = ?, expires_at = ?, mask_secrets = COALESCE(?, mask_secrets), images = COALESCE(?, images), tabs = COALESCE(?, tabs), history = COALESCE(?, history) WHERE id = ?').run(JSON.stringify(patch.tools), patch.approval, patch.expiresAt, bit(patch.maskSecrets), bit(patch.images), patch.tabs === undefined ? null : JSON.stringify(patch.tabs), bit(patch.history), id);
 }
 
 /** Mark a share ended. False when it was not live. */

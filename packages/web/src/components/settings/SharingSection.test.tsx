@@ -65,7 +65,7 @@ describe('Settings > Sharing', () => {
     await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { mode: 'interact' } }));
     pickOption('Default duration', '8 hours');
     await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { minutes: 480 } }));
-    const checks = screen.getByRole('group', { name: 'Tools a viewer may use' });
+    const checks = screen.getByRole('group', { name: 'Tools for messages that do not wait for you' });
     for (const box of within(checks).getAllByRole('checkbox')) expect((box as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(checks).getByRole('checkbox', { name: /Web search/ }));
     await waitFor(() => expect(put).toHaveBeenCalledWith({ defaults: { tools: ['WebSearch'] } }));
@@ -89,7 +89,7 @@ describe('Settings > Sharing', () => {
     const put = vi.spyOn(shareApi, 'putShareServerSettings').mockImplementation(async (p) => shareSettingsFixture({ defaults: { ...shareSettingsFixture().defaults, ...p.defaults } }));
     render(<SharingSection />);
     await screen.findByTestId('share-secret-saved');
-    const checks = screen.getByRole('group', { name: 'Tools a viewer may use' });
+    const checks = screen.getByRole('group', { name: 'Tools for messages that do not wait for you' });
     const edit = within(checks).getByRole('checkbox', { name: /Edit project files/ }) as HTMLInputElement;
     expect(edit.disabled).toBe(false);
     fireEvent.click(edit);

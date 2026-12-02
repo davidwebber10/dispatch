@@ -10,7 +10,7 @@ describe('thread_shares', () => {
   test('insert, read back, live lookup, update, end', () => {
     const d = db();
     insertShare(d, row);
-    expect(getShare(d, row.id)).toEqual({ ...row, maskSecrets: true, endedAt: null });
+    expect(getShare(d, row.id)).toEqual({ ...row, maskSecrets: true, images: false, tabs: [], endedAt: null });
     expect(liveShareFor(d, 't1', 'view')?.id).toBe(row.id);
     expect(liveShareFor(d, 't1', 'interact')).toBeNull();
     insertShare(d, { ...row, id: 'abcdefghijk3', mode: 'interact' });

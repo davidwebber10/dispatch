@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LIMITS, type Anchor, type Range } from '../protocol';
 import { anchorFromPoint, rangeFromSelection } from './anchors';
 import { cellFromPoint, cellRangeFromSelection, type CellGrid } from './cli';
@@ -17,6 +17,30 @@ export interface PresenceSenderOptions {
 /** Presence is for a desktop with a mouse: a phone or a tablet never sends (spec, Non-goals). */
 export function finePointer(): boolean {
   try { return typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches; } catch { return false; }
+}
+
+/**
+ * The screen draws other people's pointers: a mouse and wider than a phone (spec Non-goals; owner
+ * 2026-12-02: "phone never shows pointer"). The same test as presence.css.
+ */
+export const POINTER_SCREEN_QUERY = '(pointer: fine) and (min-width: 601px)';
+export function pointerScreen(): boolean {
+  try { return typeof window.matchMedia === 'function' && window.matchMedia(POINTER_SCREEN_QUERY).matches; } catch { return false; }
+}
+
+/** pointerScreen(), kept current when the window or the input changes. */
+export function usePointerScreen(): boolean {
+  const [on, setOn] = useState(pointerScreen);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    let mq: MediaQueryList;
+    try { mq = window.matchMedia(POINTER_SCREEN_QUERY); } catch { return; }
+    const change = () => setOn(!!mq.matches);
+    change();
+    mq.addEventListener?.('change', change);
+    return () => mq.removeEventListener?.('change', change);
+  }, []);
+  return on;
 }
 
 const MIN_INTERVAL_MS = Math.ceil(1000 / LIMITS.presencePerSecond);
@@ -74,6 +98,13 @@ export function usePresenceSender(container: HTMLElement | null, send: (u: Prese
     const onLeave = () => { mouse = null; cursorDirty = true; schedule(); };
     const onScroll = () => { if (mouse) { cursorDirty = true; schedule(); } };
     const onSel = () => { state.sel = readSel(); schedule(); };
+    // A still mouse over content that changes (new lines, a block that grows, the view following the end):
+    // what is under it changed, so the anchor goes out again, within one frame interval (owner 2026-12-02).
+    const onContent = () => { if (mouse) { cursorDirty = true; schedule(); } };
+    const mo = typeof MutationObserver === 'function' ? new MutationObserver(onContent) : null;
+    mo?.observe(container, { childList: true, subtree: true, characterData: true });
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onContent) : null;
+    if (ro) for (const el of [container, ...Array.from(container.children)]) ro.observe(el);
 
     container.addEventListener('mousemove', onMove);
     container.addEventListener('mouseleave', onLeave);
@@ -89,6 +120,8 @@ export function usePresenceSender(container: HTMLElement | null, send: (u: Prese
       document.removeEventListener('selectionchange', onSel);
       container.removeEventListener('mouseup', onSel);
       termSel?.dispose();
+      mo?.disconnect();
+      ro?.disconnect();
       if (timer) clearTimeout(timer);
       // Gone: tell the others, so the pointer does not hang where it was.
       if (lastKey !== JSON.stringify({ cursor: null, sel: null })) sendRef.current({ cursor: null, sel: null });

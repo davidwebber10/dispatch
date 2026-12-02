@@ -17,12 +17,21 @@ describe('scrubText: the owner\'s home, the daemon\'s own URL and its folders', 
     expect(scrubText('cat /Users/owner/proj/a.txt and /Users/owner', CTX)).toBe('cat ~/proj/a.txt and ~');
     expect(scrubText('/Users/ownerX/a', CTX)).toBe('/Users/ownerX/a');
     expect(scrubText('"/Users/owner"', CTX)).toBe('"~"');
+    // A JSON escape right after the folder (Fable review L3).
+    expect(scrubText('"cd /Users/owner\\n"', CTX)).toBe('"cd ~\\n"');
   });
 
   test('loopback URLs of the daemon\'s own ports become [dispatch]; other ports stay', () => {
     expect(scrubText('see http://localhost:3997/api/x and http://127.0.0.1:3997', CTX)).toBe(`see ${DISPATCH_TOKEN} and ${DISPATCH_TOKEN}`);
     expect(scrubText('dev server http://localhost:3000/ and http://127.0.0.1:39970/', CTX)).toBe('dev server http://localhost:3000/ and http://127.0.0.1:39970/');
     expect(scrubText('http://[::1]:3997/x', CTX)).toBe(DISPATCH_TOKEN);
+  });
+
+  test("the home in Claude's project-folder form (every / and . a -) goes too (Fable review L5)", () => {
+    expect(scrubText('/Users/owner/.claude/projects/-Users-owner-Sites-app/s.jsonl', CTX)).toBe('~/.claude/projects/~-Sites-app/s.jsonl');
+    expect(scrubText('dir -Users-owner', CTX)).toBe('dir ~');
+    expect(scrubText('-Users-ownerX-a', CTX)).toBe('-Users-ownerX-a');
+    expect(scrubText('/Users/david.webber/.claude/projects/-Users-david-webber-x/', { home: '/Users/david.webber' })).toBe('~/.claude/projects/~-x/');
   });
 
   test('a folder outside home (the agent run dir) becomes [dispatch]', () => {
@@ -41,6 +50,13 @@ describe('viewerItems: no daemon or system notices, no viewer tags', () => {
   const model = { id: '4', seq: 4, kind: 'notice', at: 'x', payload: { type: 'system', subtype: 'model', switched: true, model: 'claude-x' } };
   const viewer = { id: '1', seq: 1, kind: 'user', at: 'x', payload: { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<shared-viewer name="Ana" nonce="af40151a4a4ab95e64964355">Read README.md &amp; say &lt;hi&gt;</shared-viewer>' }] }, dispatch_sent: true, meta: { source: 'viewer', viewerName: 'Ana' } } };
 
+  test('a harness context row (kind context, isMeta, dispatch_context) never passes the frame path (Fable review M1)', () => {
+    const ctx = { id: '5', seq: 5, kind: 'context', at: 'x', payload: { type: 'user', message: { content: 'AGENTS.md' } } };
+    const meta = { id: '6', seq: 6, kind: 'user', at: 'x', payload: { type: 'user', isMeta: true, message: { content: '<system-reminder>' } } };
+    const mark = { id: '7', seq: 7, kind: 'user', at: 'x', payload: { type: 'user', dispatch_context: true, message: { content: 'x' } } };
+    expect(viewerItems([ctx, meta, mark, model])).toEqual([model]);
+  });
+
   test('every system payload goes except a model switch', () => {
     const out = viewerItems([notice, refused, init, model]);
     expect(out).toEqual([model]);
@@ -56,6 +72,22 @@ describe('viewerItems: no daemon or system notices, no viewer tags', () => {
   test('a tag inside other text becomes [Name] and its end goes', () => {
     expect(unwrapViewerTags('He wrote <shared-viewer name="Ana Lee" nonce="0123456789abcdef">hi</shared-viewer> then.')).toBe('He wrote [Ana Lee] hi then.');
     expect(unwrapViewerTags('plain <shared-viewer name="…" nonce="…"> note')).toBe('plain <shared-viewer name="…" nonce="…"> note');
+  });
+
+  test('a tag the model repeats in another form (attribute order, spaces, quotes, case) loses its nonce too (Fable review L8)', () => {
+    const N = '0123456789abcdef01234567';
+    expect(unwrapViewerTags(`<shared-viewer nonce="${N}" name="Ana">hi</shared-viewer>`)).toBe('hi');
+    expect(unwrapViewerTags(`  <shared-viewer   name = "Ana"\n  nonce="${N}" >hi</shared-viewer >`)).toBe('hi');
+    expect(unwrapViewerTags(`x <shared-viewer nonce='${N}' name='Ana Lee'>hi</ shared-viewer> y`)).toBe('x [Ana Lee] hi y');
+    expect(unwrapViewerTags(`x <SHARED-VIEWER NAME="Ana" NONCE="${N}">hi</SHARED-VIEWER> y`)).toBe('x [Ana] hi y');
+    expect(unwrapViewerTags(`x <shared-viewer nonce="${N}">hi</shared-viewer> y`)).toBe('x [Viewer] hi y');
+    expect(unwrapViewerTags(`x <shared-viewer name="Ana" from="web" nonce=${N}>hi`)).toBe('x [Ana] hi');
+    for (const t of [`<shared-viewer nonce="${N}" name="Ana">hi</shared-viewer>`, `a <shared-viewer  nonce="${N}"  name="Ana" >b`]) expect(unwrapViewerTags(t)).not.toContain(N);
+  });
+
+  test('PTY: a tag in another attribute order loses its nonce too (Fable review L8)', () => {
+    expect(rewritePtyViewerTags('x <shared-viewer nonce="2b8d6c6013646e8b1ec2b47b"\x1b[18G name="Cara">hi</shared-viewer> y')).toBe('x [Cara] hi y');
+    expect(rewritePtyViewerTags("x <shared-viewer  name='Cara'  nonce='2b8d6c6013646e8b1ec2b47b' >hi")).toBe('x [Cara] hi');
   });
 
   test('items without a tag or a notice are the same objects', () => {
@@ -99,3 +131,32 @@ describe('PTY: the viewer tag in the echo', () => {
 });
 
 afterEach(() => { vi.useRealTimers(); });
+
+// ── viewer images (Fable review H2, Low) ────────────────────────────────────────────────────────────────────
+import { maskFrame } from './mask.js';
+import { VIEWER_IMAGE_NOTE, viewerMessageBlocks } from './viewer-prefix.js';
+describe('a viewer message with an image, as other viewers get it', () => {
+  const NONCE = 'a1b2c3d4e5f6a1b2c3d4e5f6';
+  const IMG = { mediaType: 'image/png' as const, data: 'iVBORw0KGgoAAAANSUhEUg==', width: 1, height: 1, bytes: 16 };
+  test('no tag, no nonce, no daemon line: the viewer\'s words, the image, and an empty closing block', () => {
+    const blocks = viewerMessageBlocks('Ana', NONCE, 'a < b', IMG);
+    const [item] = viewerItems([{ id: '1', kind: 'user', payload: { type: 'user', message: { content: blocks } } }]);
+    const content = (item as any).payload.message.content;
+    expect(content[0]).toEqual({ type: 'text', text: 'a < b' });
+    expect(content[1]).toEqual(blocks[1]);
+    expect(content[2]).toEqual({ type: 'text', text: '' });
+    expect(JSON.stringify(item)).not.toContain(NONCE);
+    expect(JSON.stringify(item)).not.toContain(VIEWER_IMAGE_NOTE);
+  });
+  test('unwrapViewerTags handles the open block and the lone closing block', () => {
+    expect(unwrapViewerTags(`<shared-viewer name="Ana" nonce="${NONCE}">hi\n${VIEWER_IMAGE_NOTE}`)).toBe('hi');
+    expect(unwrapViewerTags('</shared-viewer>')).toBe('');
+  });
+  test('the mask never touches base64 image data (a secret-shaped run in it stays: pixels are not text)', () => {
+    const data = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=';
+    const frame = { t: 'items', items: [{ id: '1', payload: { content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data } }, { type: 'text', text: 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=' }] } }] } as any;
+    const out = maskFrame(frame, ['QUJDREVGR0hJSktM']) as any;
+    expect(out.items[0].payload.content[0].source.data).toBe(data);
+    expect(out.items[0].payload.content[1].text).toContain('••••');
+  });
+});

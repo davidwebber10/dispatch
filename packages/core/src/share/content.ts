@@ -4,6 +4,9 @@
 // remote one, or one the journal no longer has becomes a short text notice.
 import { LIMITS } from './protocol.js';
 
+/** journal/recorder.ts CONTEXT_MARK (not imported: the recorder's module graph stays out of the share's). */
+const CONTEXT_MARK = 'dispatch_context';
+
 export const IMAGE_INLINE_MAX_BYTES = 300 * 1024;
 export const SNAPSHOT_MAX_ITEMS = 400;
 /** Under the relay's 2 MB snapshot cap, with room for the frame around the items. */
@@ -53,9 +56,82 @@ function walk(v: unknown, images: ImageReader): unknown {
   return out ?? o;
 }
 
+/** A helper agent's frame (subagents-v1): it carries the id of the Agent call that started the helper. */
+function helperFrame(o: Record<string, unknown>): boolean {
+  return o.parent_tool_use_id != null;
+}
+
+/** The blocks of a helper's assistant frame that the owner's timeline draws: its tool calls (lib/convFold.ts). */
+function helperSteps(content: unknown): unknown[] {
+  return Array.isArray(content) ? content.filter((b) => (b as { type?: unknown } | null)?.type === 'tool_use') : [];
+}
+
+/**
+ * A frame of the thread's main timeline as the owner's page draws it (owner parity, 2026-12-02): the thread's
+ * own frames, and a helper agent's STEPS (its tool calls and their results), which fold into the owner's step
+ * group. A helper's prose and thinking, and its turn end, are not in the owner's timeline (the web's
+ * itemsFromEvent drops them), so a frame with nothing else never goes to viewers.
+ */
+export function mainThread(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return true;
+  const o = payload as Record<string, unknown>;
+  // Harness context (Fable review M1): a system reminder, AGENTS.md, <user_instructions>, <environment_context>.
+  // The owner's page skips it (`isMeta`); a viewer never gets it.
+  if (o.isMeta === true || o[CONTEXT_MARK] === true) return false;
+  if (!helperFrame(o)) return true;
+  if (o.type === 'result') return false;
+  if (o.type === 'assistant') return helperSteps((o.message as { content?: unknown } | undefined)?.content).length > 0;
+  return true;
+}
+
+/** A journal item a viewer may get: not a `context` row (harness context), and a frame of the main timeline. */
+export function viewerShown(item: { kind?: unknown; payload: unknown }): boolean {
+  return item.kind !== 'context' && mainThread(item.payload);
+}
+
+/**
+ * The fields of a turn end that a viewer gets (Fable review M1: an ALLOW-list, so a new field, such as Grok's
+ * `telemetry.costTotalUsd`, never leaks): what the viewer's footer draws (web lib/convFold.ts: the error flag, the
+ * time, the turn count, and an error's text). `parent_tool_use_id` marks a helper's turn end, which the fold skips.
+ */
+const RESULT_FIELDS = ['type', 'subtype', 'is_error', 'duration_ms', 'num_turns', 'parent_tool_use_id'] as const;
+
+function resultForViewer(o: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of RESULT_FIELDS) if (k in o) out[k] = o[k];
+  // The final text of a turn that went well is in its assistant item; only an error shows `result` (errorText).
+  if (o.is_error === true) {
+    if (typeof o.result === 'string') out.result = o.result;
+    if (Array.isArray(o.errors)) out.errors = o.errors.filter((e) => typeof e === 'string');
+  }
+  return out;
+}
+
+/**
+ * What a viewer never gets in a frame (lead 2026-12-02): the cost and the token counts (a turn end keeps only the
+ * allow-listed fields; an assistant message loses its `usage`), and a helper's prose and thinking.
+ * A turn end keeps its time and turn count: the viewer's footer shows them.
+ */
+function forViewer(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  const o = payload as Record<string, unknown>;
+  let out = o;
+  if (o.type === 'result') out = resultForViewer(o);
+  const msg = o.message;
+  if (o.type === 'assistant' && msg && typeof msg === 'object' && !Array.isArray(msg)) {
+    const m = msg as Record<string, unknown>;
+    const helper = helperFrame(o);
+    if ('usage' in m || helper) {
+      const { usage: _u, ...rest } = m;
+      out = { ...o, message: helper ? { ...rest, content: helperSteps(m.content) } : rest };
+    }
+  }
+  return out;
+}
+
 /** One journal item as the viewer gets it. */
 export function shareItem(item: ItemIn, images: ImageReader): ShareItem {
-  return { id: String(item.seq), ...item, payload: walk(item.payload, images) };
+  return { id: String(item.seq), ...item, payload: walk(forViewer(item.payload), images) };
 }
 
 /** The newest items that fit: at most `maxItems`, and JSON under `maxChars`. */
@@ -79,7 +155,8 @@ export function transcriptItems(events: unknown[], images: ImageReader): ShareIt
     const kind = typeof o.type === 'string' ? o.type : 'notice';
     const id = typeof o.uuid === 'string' ? `tx-${o.uuid}` : `tx-${i}`;
     const at = typeof o.timestamp === 'string' ? o.timestamp : new Date(0).toISOString();
-    out.push({ id, seq: -(events.length - i), kind, at, payload: walk(e, images) });
+    if (!mainThread(e)) return;
+    out.push({ id, seq: -(events.length - i), kind, at, payload: walk(forViewer(e), images) });
   });
   return out;
 }

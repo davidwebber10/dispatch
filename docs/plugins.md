@@ -374,7 +374,56 @@ removed. Anything not listed is refused: `The plugin "<id>" lacks the permission
 | `threads:read-storage` | a thread key may read this plugin's documents |
 | `threads:write-storage` | a thread key may write them; the daemon stamps the writing thread on the document |
 | `threads:call-worker` | a thread key may call the plugin's worker through the proxy |
+| `threads:publish-share` | a thread key may send the cards of this plugin's share tabs for its own thread (see Share tabs) |
 | `storage` | implied: the plugin's own documents and settings |
+
+## Share tabs
+
+A plugin can add a tab to the viewer page of a shared thread (see [Sharing › Tabs for viewers](sharing.md#tabs-for-viewers)).
+The tab shows **cards**: data that the viewer page draws with its own renderers. No plugin code runs
+on the viewer page. Name the tabs in the manifest:
+
+```json
+"share": {
+  "tabs": [
+    { "id": "checks", "label": "Checks", "icon": "list-checks", "hint": "What this thread checked." }
+  ]
+},
+"permissions": ["threads:publish-share"]
+```
+
+- `id`: lower-case letters, digits and `-`, at most 32 characters. The tab id on the wire is `<plugin>:<id>`.
+- `label`: at most 24 characters. `hint`: at most 160.
+- `icon`: one of `tray`, `folder`, `file-text`, `list-checks`, `note`, `link`, `code`, `image`,
+  `table`, `chart-bar`, `terminal`, `info`, `star`, `lightbulb`, `bell`, `check-circle`,
+  `clipboard-text`, `book-open`, `squares-four`.
+- At most 4 tabs for one plugin.
+
+The owner turns each tab on for each link in the Share dialog ("Show Checks"). The tab is off by
+default.
+
+Send all the cards of the tab for one thread. Each PUT replaces the cards before it:
+
+```bash
+curl -X PUT "$DISPATCH_API/api/plugins/my-plugin/share/checks/$DISPATCH_TERMINAL_ID" \
+  -H "Authorization: Bearer $DISPATCH_AUTH" -H 'Content-Type: application/json' \
+  -d '{ "cards": [
+        { "id": "c1", "title": "Tests pass", "kind": "command", "at": "2026-12-02T10:00:00Z", "body": ["npm test"] },
+        { "id": "c2", "title": "Docs", "kind": "link", "at": "2026-12-02T10:01:00Z", "body": "https://example.com/docs" }
+      ] }'
+```
+
+Who can send: the owner, or the key of that same thread when the plugin grants
+`threads:publish-share`. A plugin key, a role run, a Chat and another thread cannot. The answer is
+403 `out_of_scope` without the grant, 404 `unknown_tab` for a tab the manifest does not name, and
+409 `built_in` for the Inbox tab (Dispatch builds that one itself).
+
+A card is `{ id, title, kind, at, body, note? }`, and `lang?` for `code`. The `body` by kind:
+`markdown`, `text`, `code`, `diff` and `link` take a string; `command` takes a list of strings;
+`steps` takes `[{ text, command? }]`; `table` takes rows of strings (the first row is the head);
+`image` takes `{ mediaType, data }` with base64 png, jpeg, gif or webp. A card that fails a check
+does not show. Past 200 cards or 512 KB, the oldest cards go first. Dispatch masks every card
+before it leaves your computer.
 
 ## Storage and settings routes
 

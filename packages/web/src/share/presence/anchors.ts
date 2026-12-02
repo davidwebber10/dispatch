@@ -210,8 +210,11 @@ function detailAt(els: HTMLElement[], itemEl: HTMLElement, target: Element, x: n
   return out;
 }
 
-/** A shown part's marker: where it is docked and what it is in. */
-export interface Dock { part: string; label: string }
+/**
+ * A pointer inside a part that is closed here: the part, what it is in ("in output"), and `box`, the
+ * container-local box of the row (or tab) that opens it, where the layer draws who is inside.
+ */
+export interface Dock { part: string; label: string; box: PresenceRect }
 export interface Located { point: Point; dock?: Dock }
 
 /** The control that shows `part` inside `el`: a tab that names it, else a closed header (a toggle). */
@@ -263,7 +266,11 @@ export function locateAnchor(container: HTMLElement, anchor: PrettyAnchor): Loca
       const opener = openerIn(el, part);
       if (!opener) continue;
       const b = opener.getBoundingClientRect();
-      return { point: toLocal(container, b.left + Math.min(16, b.width / 2), b.top + b.height / 2), dock: { part, label: partLabel(part) } };
+      const o = toLocal(container, b.left, b.top);
+      return {
+        point: toLocal(container, b.left + Math.min(16, b.width / 2), b.top + b.height / 2),
+        dock: { part, label: partLabel(part), box: { x: o.x, y: o.y, width: b.width, height: b.height } },
+      };
     }
   } else {
     if (anchor.ch !== undefined && (deepest || path.length === 0)) {

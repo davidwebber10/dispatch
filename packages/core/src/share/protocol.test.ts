@@ -15,3 +15,22 @@ describe('share protocol copy', () => {
     expect(copy.equals(source)).toBe(true);
   });
 });
+
+describe('the frame kinds after the older-pages merge (Fable review M3)', () => {
+  test('parseHostFrame accepts older-res, scroll, live and state (and still refuses an unknown kind)', async () => {
+    const { parseHostFrame } = await import('./protocol.js');
+    for (const f of [
+      { t: 'older-res', vid: 'v1', rid: 'r1', ok: true, items: [], hasMore: false, next: 1 },
+      { t: 'scroll', item: '12', fy: 0.5, bottom: false },
+      { t: 'live', seq: 3, blocks: [] },
+      { t: 'state', busy: true, compacting: false, retry: null, signedOut: false, question: false },
+    ]) expect(parseHostFrame(JSON.stringify(f))).toMatchObject({ t: f.t });
+    expect(parseHostFrame(JSON.stringify({ t: 'nope' }))).toBeNull();
+  });
+
+  test('a refused older page keeps its retry flag (Fable review M2)', async () => {
+    const { cleanOlderAnswer } = await import('./protocol.js');
+    expect(cleanOlderAnswer({ rid: 'r1', ok: false, error: 'busy', retry: true })).toEqual({ rid: 'r1', ok: false, error: 'busy', retry: true });
+    expect(cleanOlderAnswer({ rid: 'r1', ok: false, error: 'no', retry: 'yes' })).toEqual({ rid: 'r1', ok: false, error: 'no' });
+  });
+});

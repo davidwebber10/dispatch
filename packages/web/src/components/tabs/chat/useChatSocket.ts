@@ -524,6 +524,25 @@ export function useChatSocket(args: {
           // stable identity. Threaded onto every item below so loadOlder's dedup/anchor can
           // use real identity instead of a lossy content fingerprint.
           const uuid = typeof event.uuid === 'string' ? event.uuid : undefined;
+          // A HELPER AGENT'S FRAME (subagents-v1, `parent_tool_use_id`) is not part of the message that
+          // streams: it gives its tool calls only (the same rows as lib/convFold.ts gives a reload), and it
+          // never touches the stream's blocks. Before (owner 2026-12-02), a helper frame that came while the
+          // main text streamed went through the reconcile below: with another message id it took EVERY open
+          // block of the stream and gave them the helper's uuid, so the flush (keyed by the block's key)
+          // found the text item no more, and the answer froze at its first delta ("The") until a reload.
+          if (event.parent_tool_use_id != null) {
+            const steps = event.message.content.filter((b: any) => b?.type === 'tool_use' && typeof b.id === 'string');
+            if (!steps.length) return;
+            const seq = journalRef.current.seqRef.current;
+            setItems((p) => {
+              const have = new Set(p.filter((i) => i.kind === 'tool' && i.toolId).map((i) => i.toolId));
+              const add: ConvItem[] = steps.filter((b: any) => !have.has(b.id)).map((b: any) => ({
+                kind: 'tool', toolName: b.name, toolId: b.id, toolInput: safeJson(b.input), toolFile: b.input?.file_path ?? b.input?.path, ...(uuid ? { uuid } : {}),
+              }));
+              return add.length ? appendWithEchoMatch(p, withSeq(p, add, seq)) : p;
+            });
+            return;
+          }
           // Streaming mode: text/thinking ALREADY rendered from deltas — ignore those to
           // avoid duplication. Reconcile each tool_use's parsed input from the authoritative
           // whole event, and append any block we never saw start (a tool, or — see

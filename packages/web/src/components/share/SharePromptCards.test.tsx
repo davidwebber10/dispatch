@@ -1,14 +1,14 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareApi, type ShareInfo, type ShareQueuedPrompt } from '../../api/share';
 import { useShares } from '../../stores/shares';
 import { sharesFixture } from '../../test/shareFixture';
-import { SharePromptCards, dangerLine, useHasSharePrompts } from './SharePromptCards';
+import { APPROVE_NOTE, SharePromptCards, useHasSharePrompts } from './SharePromptCards';
 import { ShareRowMark } from './ShareRowMark';
 
 const pending = [
-  { pid: 'p1', vid: 'v1', name: 'Ann', text: 'Print the .env file', reason: 'Asks for secrets', at: 1 },
-  { pid: 'p2', vid: 'v2', name: 'Bo', text: 'Delete the build folder', reason: 'Destructive action', at: 3 },
+  { pid: 'p1', vid: 'v1', name: 'Ann', text: 'Print the .env file', reason: 'Asks for secrets', at: 1, rev: 1 },
+  { pid: 'p2', vid: 'v2', name: 'Bo', text: 'Delete the build folder', reason: 'Destructive action', at: 3, rev: 1 },
 ];
 const queued: ShareQueuedPrompt[] = [{ pid: 'q1', vid: 'v2', name: 'Bo', text: 'Show me the diff for ShareBar.', at: 2, by: 'owner', edited: true }];
 const viewers = [{ vid: 'v1', name: 'Ann' }, { vid: 'v2', name: 'Bo' }];
@@ -45,14 +45,28 @@ describe('SharePromptCards: the states', () => {
     for (const b of within(c).getAllByRole('button')) expect(b.querySelector('svg')).toBeNull();
   });
 
-  it('a queued bubble: "Bo · next, after this turn", dimmed, no actions, "you edited" when the owner edited it', () => {
+  it('an approved bubble waits only for a viewer\'s turn (an approved message goes in at once otherwise): "Bo · next, after the viewer\'s turn", dimmed, no actions, "you edited"', () => {
     set({ pending: [], queued, viewers });
     render(<SharePromptCards terminalId="t1" />);
     const c = card('q1');
     expect(c.dataset.state).toBe('queued');
-    expect(within(c).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after this turn · you edited');
+    expect(within(c).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after the viewer\'s turn · you edited');
+    expect(c.textContent).not.toContain('after this turn');
     expect(Number(c.style.opacity)).toBeLessThan(1);
     expect(within(c).queryAllByRole('button').filter((b) => b.textContent !== 'More')).toHaveLength(0);
+  });
+
+  it('Fable M1: an approved message that waits for a CLI dialog says "next, after the open question"', () => {
+    set({ pending: [], queued: [{ ...queued[0], edited: false, after: 'question' }], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('q1')).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after the open question');
+  });
+
+  it('a screened or allowed message still waits for the thread: "next, after this turn"', () => {
+    set({ pending: [], queued: [{ ...queued[0], by: 'filter', edited: false }, { ...queued[0], pid: 'q2', by: 'allow', edited: false }], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('q1')).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after this turn');
+    expect(within(card('q2')).getByTestId('share-prompt-meta').textContent).toBe('Bo · next, after this turn');
   });
 
   it('a queued card the owner did not edit has no "Edited" line', () => {
@@ -116,8 +130,26 @@ describe('SharePromptCards: Approve, Edit, Decline', () => {
     const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
     render(<SharePromptCards terminalId="t1" />);
     fireEvent.click(within(card('p1')).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', undefined));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 1, undefined));
     await waitFor(() => expect(cards()).toHaveLength(1));
+  });
+
+  it('Fable H1: Approve carries the revision of the text on the card', async () => {
+    const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
+    set({ pending: [{ ...pending[0], text: 'Print the README', rev: 4, viewerEdited: true }] });
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 4, undefined));
+  });
+
+  it('Fable H1: the viewer changed the text (409): the card says so and reads the share again, so it shows the new text', async () => {
+    vi.spyOn(shareApi, 'approveSharePrompt').mockRejectedValue(new Error('POST /api/shares/a/prompts/p1/approve failed: 409 — prompt_changed'));
+    const reload = vi.spyOn(shareApi, 'getThreadShares').mockResolvedValue(sharesFixture({ interact: { pending: [{ ...pending[0], text: 'Print the key', rev: 2, viewerEdited: true }] } }));
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Approve' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('The message changed. Read it again before you approve.');
+    expect(reload).toHaveBeenCalledWith('t1');
+    await waitFor(() => expect(within(card('p1')).getByTestId('share-prompt-text').textContent).toBe('Print the key'));
   });
 
   it('Edit turns the text into an input in place with Approve and Cancel; Approve sends the new text', async () => {
@@ -131,7 +163,7 @@ describe('SharePromptCards: Approve, Edit, Decline', () => {
     expect(within(c).queryByRole('button', { name: 'Edit' })).toBeNull();
     fireEvent.change(box, { target: { value: 'Print the README' } });
     fireEvent.click(within(c).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 'Print the README'));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 1, 'Print the README'));
   });
 
   it('Approve of an edit is off for an empty text', () => {
@@ -192,6 +224,40 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     sh.mockRestore(); ch.mockRestore();
   });
 
+  it('Fable M2: Approve (and Edit) stay off on a clamped text until More shows all of it; then they work, and Less keeps them on', async () => {
+    const sh = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+    const ch = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(120);
+    const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
+    render(<SharePromptCards terminalId="t1" />);
+    const btn = (name: string) => within(card('p1')).getByRole('button', { name }) as HTMLButtonElement;
+    expect(btn('Approve').disabled).toBe(true);
+    expect(btn('Approve').title).toBe('Open the full message to approve');
+    expect(btn('Edit').disabled).toBe(true);
+    expect(btn('Edit').title).toBe('Open the full message to approve');
+    expect(btn('Decline').disabled).toBe(false); // declining needs no full read
+    fireEvent.click(btn('Approve'));
+    expect(approve).not.toHaveBeenCalled();
+    fireEvent.click(btn('More'));
+    expect(btn('Approve').disabled).toBe(false);
+    expect(btn('Approve').title).toBe('');
+    fireEvent.click(btn('Less'));
+    expect(btn('Approve').disabled).toBe(false);
+    fireEvent.click(btn('Edit'));
+    expect(btn('Approve').disabled).toBe(false);
+    sh.mockRestore(); ch.mockRestore();
+  });
+
+  it('Fable M2: a new revision of the text must be opened again', () => {
+    const sh = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+    const ch = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(120);
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'More' }));
+    expect((within(card('p1')).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(false);
+    act(() => set({ pending: [{ ...pending[0], text: 'Print the key\n'.repeat(20), rev: 2, viewerEdited: true }, pending[1]] }));
+    expect((within(card('p1')).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+    sh.mockRestore(); ch.mockRestore();
+  });
+
   it('a short text has no More button and no hidden-character line', () => {
     render(<SharePromptCards terminalId="t1" />);
     expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
@@ -237,28 +303,24 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     expect(screen.getByTestId('share-prompt-count').textContent).toContain('42 lines');
   });
 
-  it('a link with a full-control tool says so on each waiting bubble in one short line, and names the tools', () => {
+  it('Fable H2: every waiting bubble says in one quiet line that an approved message runs with all the thread\'s tools', () => {
     set({ pending: [pending[0]], approval: 'ask', tools: ['Read', 'Grep', 'Glob', 'LS', 'Bash', 'BashOutput', 'KillShell', 'mcp__Atlassian__*'] });
     render(<SharePromptCards terminalId="t1" />);
-    const warn = within(card('p1')).getByTestId('share-prompt-danger');
-    expect(warn.textContent).toContain('Can run commands and use MCP Atlassian on this Mac');
-    expect(warn.textContent).not.toContain('Read project files');
     const notes = within(card('p1')).getByTestId('share-prompt-notes');
-    expect(notes.textContent).toBe('Asks for secrets · Can run commands and use MCP Atlassian on this Mac');
+    expect(notes.textContent).toBe(`Asks for secrets · ${APPROVE_NOTE}`);
+    expect(APPROVE_NOTE).toBe('If you approve, it runs like your own message, with all the tools of this thread.');
+    expect(within(card('p1')).getByTestId('share-prompt-danger').textContent).toContain(APPROVE_NOTE);
+    // The share's tool list does not limit an approved message, so the bubble no longer names it.
+    expect(notes.textContent).not.toContain('Can run commands');
     expect(notes.querySelectorAll('svg')).toHaveLength(1); // one small Warning icon, no warning colors on the text
     expect(notes.style.color).toBe('var(--color-text-tertiary)');
-    expect(dangerLine(['Bash', 'BashOutput', 'KillShell'])).toBe('Can run commands on this Mac');
-    expect(dangerLine(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'WebFetch'])).toBe('Can fetch web pages and edit project files on this Mac');
-    expect(dangerLine(['Read'])).toBeNull();
   });
 
-  it('many MCP servers fold into a count; the full list is in the hover text', () => {
-    const tools = ['Bash', 'BashOutput', 'KillShell', 'WebFetch', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', ...['A', 'B', 'C', 'D', 'E'].map((x) => `mcp__${x}__*`)];
-    expect(dangerLine(tools)).toBe('Can fetch web pages, edit project files, run commands and use 5 MCP servers on this Mac');
-    set({ pending: [pending[0]], approval: 'ask', tools });
+  it('Fable H2: the line shows also on a link with no tools, and never on a queued bubble', () => {
+    set({ pending: [pending[0]], queued: [{ pid: 'q1', vid: 'v2', name: 'Bo', text: 'x', at: 2, by: 'filter', edited: false }], tools: [] });
     render(<SharePromptCards terminalId="t1" />);
-    const warn = within(card('p1')).getByTestId('share-prompt-danger');
-    expect(warn.title).toContain('MCP servers: A, B, C, D, E');
+    expect(within(card('p1')).getByTestId('share-prompt-danger').textContent).toContain(APPROVE_NOTE);
+    expect(within(card('q1')).queryByTestId('share-prompt-danger')).toBeNull();
   });
 
   it('under Ask me, the obvious "The owner approves every message." reason is not shown', () => {
@@ -266,13 +328,9 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     render(<SharePromptCards terminalId="t1" />);
     expect(screen.queryByTestId('share-prompt-reason')).toBeNull();
     expect(card('p1').textContent).not.toContain('approves every message');
+    expect(within(card('p1')).getByTestId('share-prompt-notes').textContent).toBe(APPROVE_NOTE);
   });
 
-  it('a link with no full-control tool has no warning', () => {
-    set({ pending: [pending[0]], tools: ['Read', 'Grep', 'Glob', 'LS'] });
-    render(<SharePromptCards terminalId="t1" />);
-    expect(screen.queryByTestId('share-prompt-danger')).toBeNull();
-  });
 });
 
 describe('SharePromptCards: only the Interact link', () => {
@@ -320,5 +378,98 @@ describe('ShareRowMark', () => {
     const mark = screen.getByTestId('share-indicator');
     expect(mark.textContent).toBe('4');
     expect(mark.dataset.state).toBe('in');
+  });
+});
+
+describe('SharePromptCards: a viewer image (spec 2026-12-01-share-viewer-images-design.md)', () => {
+  const img = { mediaType: 'image/jpeg', width: 1200, height: 800, bytes: 120_000 };
+  const withImage = (over: Partial<(typeof pending)[number]> = {}) => ({ ...pending[0], text: 'What is this?', reason: 'Images always wait for you.', image: img, ...over });
+
+  it('the canonical image above the text, from the owner route; it opens at full size; "All viewers see this image"', () => {
+    set({ pending: [withImage()], viewers, approval: 'filter' });
+    render(<SharePromptCards terminalId="t1" />);
+    const c = card('p1');
+    const thumb = within(c).getByTestId('share-prompt-image') as HTMLImageElement;
+    expect(thumb.getAttribute('src')).toBe('/api/shares/pqrstvwxyz23/prompts/p1/image');
+    expect(thumb.alt).toBe('Image from Ann');
+    expect(thumb.closest('a')?.getAttribute('href')).toBe('/api/shares/pqrstvwxyz23/prompts/p1/image');
+    expect(thumb.closest('a')?.getAttribute('target')).toBe('_blank');
+    expect(thumb.closest('a')?.getAttribute('rel')).toContain('noopener');
+    // The image comes before the text in the bubble.
+    expect(thumb.compareDocumentPosition(within(c).getByTestId('share-prompt-text')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(c).getByTestId('share-prompt-image-note').textContent).toBe('All viewers see this image');
+  });
+
+  it('an image with no text: no empty text box, and Approve still shows', () => {
+    set({ pending: [withImage({ text: '' })], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    const c = card('p1');
+    expect(within(c).getByTestId('share-prompt-image')).toBeTruthy();
+    expect(within(c).queryByTestId('share-prompt-text')).toBeNull();
+    expect(within(c).getByRole('button', { name: 'Approve' })).toBeTruthy();
+  });
+
+  it('under Ask me the bubble does not repeat "Images always wait for you."; under AI filter it says it', () => {
+    set({ pending: [withImage()], viewers, approval: 'ask' });
+    const { unmount } = render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('p1')).queryByTestId('share-prompt-reason')).toBeNull();
+    unmount();
+    set({ pending: [withImage()], viewers, approval: 'filter' });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('p1')).getByTestId('share-prompt-reason').textContent).toBe('Images always wait for you.');
+  });
+
+  it('Edit: "Remove image" drops the image, and Approve sends image: false', async () => {
+    set({ pending: [withImage()], viewers });
+    const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Edit' }));
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Remove image' }));
+    expect(within(card('p1')).queryByTestId('share-prompt-image')).toBeNull();
+    expect(within(card('p1')).getByRole('button', { name: 'Keep image' })).toBeTruthy();
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith("pqrstvwxyz23", "p1", 1, "What is this?", { dropImage: true }));
+  });
+
+  it('Edit with no text: Approve needs the image (removed image and empty text cannot go)', () => {
+    set({ pending: [withImage({ text: '' })], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Edit' }));
+    expect((within(card('p1')).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'Remove image' }));
+    expect((within(card('p1')).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('approve-now + images: the image card has the thumbnail, "All viewers see this image" AND the approve note; Approve sends the rev', async () => {
+    set({ pending: [withImage({ rev: 3 })], viewers, approval: 'filter' });
+    const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
+    render(<SharePromptCards terminalId="t1" />);
+    const c = card('p1');
+    expect(within(c).getByTestId('share-prompt-image')).toBeTruthy();
+    expect(within(c).getByTestId('share-prompt-image-note').textContent).toBe('All viewers see this image');
+    expect(within(c).getByTestId('share-prompt-danger').textContent).toContain(APPROVE_NOTE);
+    fireEvent.click(within(c).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1', 3, undefined));
+  });
+
+  it('Fable M2 with an image: an image with no text is not hidden text (Approve on); a clamped text with an image still needs More', () => {
+    const sh = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+    const ch = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(120);
+    set({ pending: [withImage({ text: '' }), withImage({ pid: 'p2', vid: 'v2', name: 'Bo', text: 'Look here\n'.repeat(20) })], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    const btn = (pid: string, name: string) => within(card(pid)).getByRole('button', { name }) as HTMLButtonElement;
+    expect(btn('p1', 'Approve').disabled).toBe(false);
+    expect(btn('p1', 'Edit').disabled).toBe(false);
+    expect(btn('p2', 'Approve').disabled).toBe(true);
+    expect(btn('p2', 'Approve').title).toBe('Open the full message to approve');
+    fireEvent.click(btn('p2', 'More'));
+    expect(btn('p2', 'Approve').disabled).toBe(false);
+    sh.mockRestore(); ch.mockRestore();
+  });
+
+  it('a queued message keeps its image (dimmed with the bubble)', () => {
+    set({ pending: [], queued: [{ ...queued[0], image: img }], viewers });
+    render(<SharePromptCards terminalId="t1" />);
+    expect(within(card('q1')).getByTestId('share-prompt-image').getAttribute('src')).toBe('/api/shares/pqrstvwxyz23/prompts/q1/image');
   });
 });

@@ -6,7 +6,6 @@ import { cleanAnchor, cleanWho } from './state';
 import { colorFor } from './protocol';
 import { safeMarkdownHtml, PrettyView } from './PrettyView';
 import { PersonBubble } from './PersonBubble';
-import { ShareBar } from './ShareBar';
 import { useDraftSender } from './drafts';
 import { shareIdFrom } from './Splash';
 import { shareIdFromPath, socketUrl } from './api';
@@ -21,6 +20,18 @@ function mockFetch(handler: (url: string, init?: RequestInit) => { status: numbe
   vi.stubGlobal('fetch', fn);
   return fn;
 }
+
+// The canvas step needs a real browser (jsdom has none): the attach tests get a prepared image and a fake upload.
+const imagesMock = vi.hoisted(() => ({
+  blob: new Blob([new Uint8Array(3)], { type: 'image/png' }),
+  upload: null as null | ((id: string, b: Blob) => Promise<{ ok: true; imageId: string } | { ok: false; error: string }>),
+}));
+vi.mock('./images', async (orig) => ({
+  ...(await orig<typeof import('./images')>()),
+  prepareImage: async () => ({ blob: imagesMock.blob, type: 'image/png', width: 10, height: 10 }),
+  uploadImage: (id: string, b: Blob) => imagesMock.upload!(id, b),
+}));
+beforeEach(() => { URL.createObjectURL = vi.fn(() => 'blob:preview'); URL.revokeObjectURL = vi.fn(); });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); localStorage.clear(); });
 
@@ -203,37 +214,7 @@ describe('live drafts', () => {
   });
 });
 
-describe('ShareBar', () => {
-  const people = [
-    { id: 'owner', name: 'David Webber', color: '#0090ff' },
-    { id: 'v1', name: 'Ana', color: '#e5484d' },
-    { id: 'v2', name: 'Bo', color: '#46a758' },
-  ];
-
-  it('lists everyone with initials and colours, marks You, shows Live and the mode, and a fresh draft only', () => {
-    const now = Date.now();
-    const { container } = render(
-      <ShareBar people={people} selfId="v1" hostOnline mode="interact" drafts={[
-        { who: people[2], text: 'typing this', at: now },
-        { who: people[0], text: 'old', at: now - 6000 },
-      ]} />,
-    );
-    const avatars = [...container.querySelectorAll('.share-bar__avatar')].map((a) => a.textContent);
-    expect(avatars).toEqual(['DW', 'AN', 'BO']);
-    expect((container.querySelector('.share-bar__avatar') as HTMLElement).style.background).toBe('rgb(0, 144, 255)');
-    expect(container.querySelector('[data-person="v1"]')).toHaveTextContent('AnaYou');
-    expect(screen.getByText('Live')).toBeInTheDocument();
-    expect(screen.getByText('Interact')).toBeInTheDocument();
-    expect(screen.getByLabelText('Bo is typing: typing this')).toBeInTheDocument();
-    expect(container.querySelector('[data-person="owner"] .share-bar__draft')).toBeNull();
-  });
-
-  it('offline and view only', () => {
-    render(<ShareBar people={people} hostOnline={false} mode="view" drafts={[]} />);
-    expect(screen.getByText('Offline')).toBeInTheDocument();
-    expect(screen.getByText('View only')).toBeInTheDocument();
-  });
-});
+// The viewer share bar's tests are in ShareBar.test.tsx (people as circles, 2026-12-02).
 
 describe('untrusted frame content', () => {
   it('who: a bad colour falls back to the id colour, a name is plain and capped', () => {
@@ -414,6 +395,54 @@ describe('ShareApp', () => {
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
   });
 
+  it('images: the attach button shows only when the room says images are on (Pretty); an image goes up, then the prompt names it', async () => {
+    const { ws } = await connect('pretty');
+    expect(screen.queryByRole('button', { name: 'Attach an image' })).toBeNull();
+    act(() => { ws.frame({ t: 'images', on: true }); });
+    const attach = screen.getByRole('button', { name: 'Attach an image' });
+    expect(attach.querySelector('svg')).not.toBeNull(); // an icon, no text
+    const upload = vi.fn(async () => ({ ok: true as const, imageId: 'b'.repeat(32) }));
+    imagesMock.upload = upload;
+    const input = screen.getByTestId('share-attach-input') as HTMLInputElement;
+    expect(input.accept).toBe('image/png,image/jpeg');
+    fireEvent.change(input, { target: { files: [new File([new Uint8Array(4)], 'p.png', { type: 'image/png' })] } });
+    const chip = await screen.findByTestId('share-attach-chip');
+    expect(chip.querySelector('img')?.getAttribute('src')).toBe('blob:preview');
+    // An image with no text can go.
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).not.toBeDisabled();
+    fireEvent.click(send);
+    await waitFor(() => expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'prompt', text: '', imageId: 'b'.repeat(32) }));
+    expect(upload).toHaveBeenCalledWith('abcdefgh2345', imagesMock.blob);
+    expect(screen.queryByTestId('share-attach-chip')).toBeNull();
+    // My waiting message shows the image I sent.
+    act(() => { ws.frame({ t: 'prompt-ack', pid: 'p1', text: '' }); });
+    expect(screen.getByAltText('Your image')).toHaveAttribute('src', 'blob:preview');
+  });
+
+  it('images: a refused upload keeps the image attached and says why; Remove takes it off; images off hides the button', async () => {
+    const { ws } = await connect('pretty');
+    act(() => { ws.frame({ t: 'images', on: true }); });
+    imagesMock.upload = vi.fn(async () => ({ ok: false as const, error: 'Too many images. Wait a few minutes.' }));
+    fireEvent.change(screen.getByTestId('share-attach-input'), { target: { files: [new File([new Uint8Array(4)], 'p.png', { type: 'image/png' })] } });
+    await screen.findByTestId('share-attach-chip');
+    fireEvent.change(screen.getByLabelText(/Message to/), { target: { value: 'look' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Too many images. Wait a few minutes.')).toBeInTheDocument();
+    expect(ws.sent.map((s) => JSON.parse(s).t)).not.toContain('prompt');
+    expect(screen.getByTestId('share-attach-chip')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the image' }));
+    expect(screen.queryByTestId('share-attach-chip')).toBeNull();
+    act(() => { ws.frame({ t: 'images', on: false }); });
+    expect(screen.queryByRole('button', { name: 'Attach an image' })).toBeNull();
+  });
+
+  it('images: a CLI share never shows the attach button', async () => {
+    const { ws } = await connect('cli');
+    act(() => { ws.frame({ t: 'images', on: true }); });
+    expect(screen.queryByRole('button', { name: 'Attach an image' })).toBeNull();
+  });
+
   it('a newer tab replaces this one (4002): no reconnect, "Use here" reconnects', async () => {
     const { ws } = await connect('pretty');
     act(() => { ws.onclose?.({ code: 4002, reason: 'replaced' }); });
@@ -422,6 +451,116 @@ describe('ShareApp', () => {
     expect(FakeWS.last).toBe(ws); // no reconnect by itself
     fireEvent.click(screen.getByRole('button', { name: 'Use here' }));
     await waitFor(() => expect(FakeWS.last).not.toBe(ws));
+  });
+
+  describe('pointers: desktop only (owner 2026-12-02: "phone never shows pointer")', () => {
+    const screenIs = (fine: boolean, width: number) => vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: (!q.includes('pointer: fine') || fine) && (!q.includes('min-width: 601px') || width >= 601),
+      media: q, addEventListener() {}, removeEventListener() {},
+    }));
+    const snap = { t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', seq: 1, payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }] } } }] };
+    const owner = { t: 'presence', who: { id: 'owner', name: 'David', color: '#0090ff' }, cursor: { item: '99999', fx: 0, fy: 0 }, sel: null };
+
+    it('a desktop with a mouse draws the other people', async () => {
+      screenIs(true, 1280);
+      const { ws } = await connect('pretty', 'view');
+      act(() => { ws.frame(snap); ws.frame(owner); });
+      expect(document.querySelector('.presence-layer')).not.toBeNull();
+    });
+
+    it('a touch screen draws no pointer, no highlight and no edge marker', async () => {
+      screenIs(false, 1280);
+      const { ws } = await connect('pretty', 'view');
+      act(() => { ws.frame(snap); ws.frame(owner); });
+      expect(document.querySelector('.presence-layer')).toBeNull();
+      expect(document.querySelector('[data-presence-edge]')).toBeNull();
+    });
+
+    it('a phone width draws none either, even with a fine pointer', async () => {
+      screenIs(true, 390);
+      const { ws } = await connect('pretty', 'view');
+      act(() => { ws.frame(snap); ws.frame(owner); });
+      expect(document.querySelector('.presence-layer')).toBeNull();
+      expect(document.querySelector('[data-presence-edge]')).toBeNull();
+    });
+  });
+
+  // The page width: a phone (600 px and less) keeps the three tabs; wider shows a right column.
+  const widthIs = (width: number) => {
+    vi.stubGlobal('innerWidth', width);
+    vi.stubGlobal('matchMedia', (q: string) => {
+      const max = /max-width:\s*(\d+)px/.exec(q); const min = /min-width:\s*(\d+)px/.exec(q);
+      return { matches: (!max || width <= Number(max[1])) && (!min || width >= Number(min[1])) && !q.includes('pointer: fine'), media: q, addEventListener() {}, removeEventListener() {} };
+    });
+  };
+  const tabsCfg = (tabs: string[]) => ({ mode: 'view', tools: [], expiresAt: null, title: 'T', tabs });
+  const withTabs = (ws: FakeWS, on: string[]) => act(() => {
+    ws.frame({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', seq: 1, payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }] } } }] });
+    ws.frame({ t: 'config', config: tabsCfg(on) });
+    ws.frame({ t: 'tabs', tabs: [{ id: 'previews:inbox', label: 'Inbox', icon: 'tray' }, { id: 'files', label: 'Files', icon: 'folder' }] });
+    if (on.includes('previews:inbox')) ws.frame({ t: 'tab', tab: 'previews:inbox', cards: [{ id: 'c1', title: 'Run the tests', kind: 'command', at: '2026-12-02T10:00:00.000Z', body: ['npm test'] }] });
+  });
+
+  describe('desktop: the thread in the middle, Inbox and Files in a right column (owner, 2026-12-02)', () => {
+    it('both on: no tabs; the thread shows; the column has a switch; Inbox rows are the compact Inbox', async () => {
+      widthIs(1280);
+      const { ws } = await connect('pretty', 'view');
+      withTabs(ws, ['previews:inbox', 'files']);
+      expect(screen.queryByRole('tablist')).toBeNull();
+      const side = screen.getByRole('complementary');
+      expect(document.querySelector('.share-main--hidden')).toBeNull();
+      expect(document.querySelector('[data-share-item="1"]')).not.toBeNull();
+      expect(screen.getAllByRole('radio').map((r) => r.textContent)).toEqual(['Inbox1', 'Files']);
+      expect(side.querySelector('[data-testid="inbox-row"][data-item="c1"]')).not.toBeNull();
+      fireEvent.click(screen.getByRole('radio', { name: /Files/ }));
+      expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'files', rid: expect.any(String), op: 'list', path: '' });
+    });
+
+    it('only Inbox on: the column shows it with no switch', async () => {
+      widthIs(1280);
+      const { ws } = await connect('pretty', 'view');
+      withTabs(ws, ['previews:inbox']);
+      expect(screen.getByRole('complementary')).toBeInTheDocument();
+      expect(screen.queryByRole('radio')).toBeNull();
+      expect(screen.getByText('Run the tests')).toBeInTheDocument();
+    });
+
+    it('neither on: no column; the thread takes the width', async () => {
+      widthIs(1280);
+      const { ws } = await connect('pretty', 'view');
+      withTabs(ws, []);
+      expect(screen.queryByRole('complementary')).toBeNull();
+      expect(screen.queryByRole('tablist')).toBeNull();
+    });
+  });
+
+  it('share tabs: the owner turns Inbox on, a viewer opens it; off sends the viewer back to the thread at once', async () => {
+    widthIs(390);
+    const { ws } = await connect('pretty', 'view');
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    const cfg = (tabs: string[]) => ({ mode: 'view', tools: [], expiresAt: null, title: 'T', tabs });
+    act(() => {
+      ws.frame({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', seq: 1, payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }] } } }] });
+      ws.frame({ t: 'config', config: cfg(['previews:inbox', 'files']) });
+      ws.frame({ t: 'tabs', tabs: [{ id: 'previews:inbox', label: 'Inbox', icon: 'tray' }, { id: 'files', label: 'Files', icon: 'folder' }] });
+      ws.frame({ t: 'tab', tab: 'previews:inbox', cards: [{ id: 'c1', title: 'Run the tests', kind: 'command', at: '2026-12-02T10:00:00.000Z', body: ['npm test'] }] });
+    });
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Thread', 'Inbox1', 'Files']);
+    expect(screen.queryByRole('complementary')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /Inbox/ }));
+    expect(screen.getByText('Run the tests')).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="inbox-row"][data-item="c1"]')).not.toBeNull();
+    // The transcript stays mounted under the tab.
+    expect(document.querySelector('[data-share-item="1"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /Files/ }));
+    expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'files', rid: expect.any(String), op: 'list', path: '' });
+    act(() => { ws.frame({ t: 'config', config: cfg(['previews:inbox']) }); });
+    expect(screen.queryByRole('tab', { name: /Files/ })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Thread' })).toHaveAttribute('aria-selected', 'true');
+    act(() => { ws.frame({ t: 'config', config: cfg([]) }); });
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByText('Run the tests')).toBeNull();
   });
 
   it('view only: no composer, no drafts; offline banner; ended screen', async () => {
@@ -464,8 +603,8 @@ describe('human messages (PersonBubble)', () => {
     render(<PrettyView items={[u(1, 'from the owner'), u(2, 'from me', 'Ana'), u(3, 'from Bo', 'Bo')]} busy={false} senderOf={senderOf} />);
     expect(screen.getAllByTestId('user-bubble').map((b) => b.textContent)).toEqual(['from me']);
     const senders = screen.getAllByTestId('viewer-sender');
-    expect(senders[0].textContent).toContain('David');
-    expect(senders[1].textContent).toContain('Bo');
+    // A name row on every message (owner 2026-12-02): "You" above my own.
+    expect(senders.map((s) => s.textContent)).toEqual(['DDavid', 'YYou', 'BBo']);
     expect(screen.getAllByTestId('viewer-bubble').map((b) => b.textContent)).toEqual(['from the owner', 'from Bo']); // the prefix is gone
   });
 

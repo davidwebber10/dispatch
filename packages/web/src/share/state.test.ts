@@ -16,17 +16,20 @@ describe('journal items → ConvItems', () => {
     expect(groups[0].rows.map((r) => r.kind)).toEqual(['assistant', 'tool']);
   });
 
-  it('pairs a tool result with its tool by id, shows thinking as the owner does, and hides a clean turn end', () => {
+  it('pairs a tool result with its tool by id, shows thinking as the owner does, and shows a turn end with time and turns only', () => {
     const { groups, results } = foldItems([
       item(1, assistant([{ type: 'thinking', thinking: 'hmm' }, { type: 'tool_use', id: 't9', name: 'Bash', input: { command: 'ls' } }])),
       item(2, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't9', content: [{ type: 'text', text: 'a\nb' }] }] } }),
-      item(3, { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1 }),
-      item(4, { type: 'result', subtype: 'error', is_error: true, result: 'boom' }),
+      item(3, { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1, duration_ms: 5900, num_turns: 1, usage: { input_tokens: 500, output_tokens: 101 } }),
+      item(4, { type: 'result', subtype: 'error', is_error: true, result: 'boom', total_cost_usd: 2, duration_ms: 1000 }),
     ]);
-    expect(groups.map((g) => g.id)).toEqual(['1', '4']);
+    expect(groups.map((g) => g.id)).toEqual(['1', '3', '4']);
     expect(groups[0].rows.map((r) => r.kind)).toEqual(['thinking', 'tool']);
     expect(results.get('t9')?.text).toBe('a\nb');
-    expect(groups[1].rows[0]).toMatchObject({ kind: 'result', isError: true, text: 'boom' });
+    // The owner's footer row, with the time and the turns; never the cost or the tokens (lead 2026-12-02).
+    expect(groups[1].rows[0]).toEqual({ kind: 'result', isError: false, durationMs: 5900, turns: 1, seq: 3 });
+    expect(groups[2].rows[0]).toMatchObject({ kind: 'result', isError: true, text: 'boom', durationMs: 1000 });
+    expect(groups[2].rows[0]).not.toHaveProperty('costUsd');
   });
 
   it('a viewer message names its sender (meta, or the model prefix) and drops the prefix', () => {
@@ -37,6 +40,19 @@ describe('journal items → ConvItems', () => {
     expect(viewerOf(null, 'plain')).toBeNull();
     const own = foldItems([item(2, userText('my own words'))]);
     expect(own.groups[0].rows[0].viewerName).toBeUndefined();
+  });
+
+  it("a helper agent: its steps join the timeline as on the owner's page, its prose does not", () => {
+    const { groups, results } = foldItems([
+      item(1, assistant([{ type: 'text', text: 'main words' }])),
+      item(2, { ...assistant([{ type: 'text', text: 'Now the service changes.' }]), parent_tool_use_id: 'toolu_9' }),
+      item(3, { ...assistant([{ type: 'tool_use', id: 's1', name: 'Bash', input: { command: 'ls' } }]), parent_tool_use_id: 'toolu_9' }),
+      item(4, { type: 'user', parent_tool_use_id: 'toolu_9', message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'x' }] } }),
+      item(5, { type: 'result', subtype: 'success', is_error: false, duration_ms: 9, parent_tool_use_id: 'toolu_9' }),
+    ]);
+    expect(groups.map((g) => g.id)).toEqual(['1', '3']);
+    expect(groups[1].rows.map((r) => r.kind)).toEqual(['tool']);
+    expect(results.get('s1')?.text).toBe('x');
   });
 
   it('skips malformed items', () => {
@@ -83,6 +99,27 @@ describe('frames', () => {
     expect(s.viewers).toHaveLength(2);
     s = reduce(s, { t: 'ended', reason: 'revoked' });
     expect(s.ended).toBe('revoked');
+  });
+
+  it('hello on a reconnect: the page is as after a refresh (no stale live text, cursors or drafts), my prompts stay', () => {
+    const hello = { t: 'hello' as const, vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty' as const, config, hostOnline: true };
+    let s = reduce(initialState, hello);
+    s = reduce(s, { t: 'live', seq: 4, blocks: [{ key: 'b1', kind: 'tool', at: 0, text: '{"command":"npm test"}', full: true, name: 'Bash', id: 't1' }] });
+    s = reduce(s, { t: 'presence', who: { id: 'owner', name: 'David', color: '#000' }, cursor: { col: 1, row: 1 }, sel: null });
+    s = reduce(s, { t: 'draft', who: { id: 'owner', name: 'David', color: '#000' }, text: 'typing' });
+    s = reduce(s, { t: 'scroll', item: '4', fy: 0.5, bottom: false });
+    s = act(s, { type: 'send', localId: 'l1', text: 'hi', now: 1 });
+    expect(s.live).toHaveLength(1);
+    s = act(s, { type: 'socket', open: false });
+    // The relay restarted; the frames that ended the step went while this page was away.
+    s = reduce(s, hello);
+    expect(s.live).toEqual([]);
+    expect(s.liveSeq).toBe(0);
+    expect(s.peers).toEqual({});
+    expect(s.drafts).toEqual({});
+    expect(s.ownerScroll).toBeNull();
+    expect(s.prompts).toHaveLength(1);
+    expect(s.ownerName).toBe('David');
   });
 
   it('hello: learns the owner name before the owner moves', () => {
@@ -194,5 +231,58 @@ describe('cleanAnchor keeps a precise anchor', () => {
   });
   it('refuses a bad detail', () => {
     expect(cleanAnchor({ item: '7', fx: 0.1, fy: 0.2, path: ['bad part'] })).toBeNull();
+  });
+});
+
+describe('viewer images (spec 2026-12-01-share-viewer-images-design.md)', () => {
+  it('images are off until the room says on; the images frame turns them on and off', () => {
+    expect(initialState.images).toBe(false);
+    let s = reduce(initialState, { t: 'images', on: true } as never);
+    expect(s.images).toBe(true);
+    s = reduce(s, { t: 'images', on: false } as never);
+    expect(s.images).toBe(false);
+  });
+
+  it('an unknown frame leaves the state as it is (a newer room never breaks the page)', () => {
+    const s = reduce(initialState, { t: 'something-new' } as never);
+    expect(s).toBe(initialState);
+  });
+
+  it('a message with an image keeps its preview, and an image with no text matches its ack', () => {
+    let s = act(initialState, { type: 'send', localId: 'l1', text: '', now: 1, image: { url: 'blob:x', width: 40, height: 30 } });
+    expect(s.prompts[0].image).toEqual({ url: 'blob:x', width: 40, height: 30 });
+    s = reduce(s, { t: 'prompt-ack', pid: 'p1', text: '' });
+    expect(s.prompts[0]).toMatchObject({ pid: 'p1', state: 'checking', image: { url: 'blob:x' } });
+  });
+
+  it('a refused image fails the message that waits for its ack, in plain words', () => {
+    let s = act(initialState, { type: 'send', localId: 'l1', text: 'look', now: 1, image: { url: 'blob:x', width: 4, height: 4 } });
+    s = reduce(s, { t: 'error', code: 'image', message: 'Images are off for this link.' } as never);
+    expect(s.prompts[0]).toMatchObject({ state: 'failed', error: 'Images are off for this link.' });
+    expect(s.notice).toBeNull();
+  });
+});
+
+// The state frame (one renderer, 2026-12-02): the thread's busy, compaction, API retry, sign-in and question state.
+describe('the state frame', () => {
+  const live: ShareState = { ...initialState, connected: true, hostOnline: true };
+  const frame = (f: Record<string, unknown>) => shareReducer(live, { type: 'frame', frame: f as unknown as RoomToViewerFrame, now: 1 });
+  const ok = { t: 'state', busy: true, compacting: true, retry: { attempt: 2, max: 10, status: 529 }, signedOut: false, question: false };
+
+  it('sets busy and the thread state, copied (an unknown key is dropped)', () => {
+    const s = frame({ ...ok, usage: { input_tokens: 1 } });
+    expect(s.busy).toBe(true);
+    expect(s.thread).toEqual({ compacting: true, retry: { attempt: 2, max: 10, status: 529 }, signedOut: false, question: false });
+  });
+
+  it('a malformed frame changes nothing', () => {
+    expect(frame({ ...ok, busy: 'yes' })).toBe(live);
+    expect(frame({ ...ok, retry: { attempt: -3, max: 1 } })).toBe(live);
+  });
+
+  it('the host going offline, or the share ending, clears it', () => {
+    const s = frame(ok);
+    expect(shareReducer(s, { type: 'frame', frame: { t: 'host', online: false }, now: 2 }).thread).toBeNull();
+    expect(shareReducer(s, { type: 'frame', frame: { t: 'ended', reason: 'revoked' } as RoomToViewerFrame, now: 2 }).thread).toBeNull();
   });
 });

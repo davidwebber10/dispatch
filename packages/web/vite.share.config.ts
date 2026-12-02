@@ -50,7 +50,8 @@ export function viewerShims(): Plugin {
 export default defineConfig({
   plugins: [viewerShims(), react(), iconWeights(), entryAsIndex()],
   resolve: { alias: { '@': path.resolve(import.meta.dirname, 'src') } },
-  publicDir: false,
+  // Only the share page's own static files (pin-boot.js), never the app's public folder.
+  publicDir: 'share-public',
   base: '/',
   server: {
     port: 5174,

@@ -98,14 +98,23 @@ export function imagesFromContent(content: unknown, sessionId?: string, urls?: I
 /** The daemon's mark on the echo of a SENT message (core conversation/task-notification.ts SENT_MARK). */
 export const SENT_MARK = 'dispatch_sent';
 
+/** The first block of a viewer message with an image: the open tag, the words, the daemon's image line (viewer-prefix.ts). */
+const VIEWER_IMAGE_OPEN = /^\s*<shared-viewer [^>]*>\n?([\s\S]*?)\n?<dispatch-note>A guest image follows[^<]*<\/dispatch-note>\s*$/;
+
 export function userOrNotice(text: string, source: ConvItem['source'], uuid?: string, sent = false, viewerName?: string): ConvItem | null {
   // A shared viewer's prompt (share a thread live, 2026-12-01): their words, as written, with their name.
   // The daemon hands the model a wrapped copy; the echo keeps a mark the bubble strips, and shows the name instead.
   if (source === 'viewer') {
     // Inside the tag the daemon escaped & < > (viewer-prefix.ts): give them back. Text without the tag (the share
     // stream sends the viewer's own words, viewer-scrub.ts) stays as written.
-    const shown = text.replace(/^\[Shared viewer [^\]]*\] /, '').replace(/^<shared-viewer[^>]*>\n?([\s\S]*?)\n?<\/shared-viewer>\s*$/,
-      (_m, inner: string) => inner.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+    const unescape = (inner: string) => inner.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    // A message with an image (Fable review H2) comes as three blocks: the open tag with the words and the daemon
+    // line, the image, and the closing tag alone. The owner sees the words and the image, never the tag or the line.
+    if (text.trim() === '</shared-viewer>') return null;
+    const withImage = VIEWER_IMAGE_OPEN.exec(text);
+    const shown = withImage ? unescape(withImage[1]) : text.replace(/^\[Shared viewer [^\]]*\] /, '').replace(/^<shared-viewer[^>]*>\n?([\s\S]*?)\n?<\/shared-viewer>\s*$/,
+      (_m, inner: string) => unescape(inner));
+    if (withImage && !shown.trim()) return null;
     return { kind: 'user', text: shown, source, ...(viewerName ? { viewerName } : {}), ...(uuid ? { uuid } : {}) };
   }
   // A message someone SENT (the daemon marks its echo `dispatch_sent`) is the sender's words, shown as
@@ -177,8 +186,14 @@ export function itemsFromEvent(event: unknown, sessionId: string | undefined, se
     }
   } else if (e.type === 'assistant' && Array.isArray(e.message?.content)) {
     const uuid = typeof e.uuid === 'string' ? e.uuid : undefined;
+    // A helper agent's frame (subagents-v1, `parent_tool_use_id`): its STEPS join the thread's timeline (they
+    // fold into the step group), its prose and thinking do not. The same rows the live socket draws: Claude
+    // sends a helper's frames whole, and the socket fold adds only their tool calls (useChatSocket.ts, the
+    // whole-assistant reconcile). Without this, a reload showed the helper's words as the thread's own.
+    const helper = e.parent_tool_use_id != null;
     for (const b of e.message.content) {
       if (!b) continue;
+      if (helper && b.type !== 'tool_use') continue;
       if (b.type === 'text' && b.text) out.push({ kind: 'assistant', text: b.text, ...(uuid ? { uuid } : {}) });
       else if (b.type === 'thinking') out.push({ kind: 'thinking', text: b.thinking ?? b.text ?? '', ...(uuid ? { uuid } : {}) });
       else if (b.type === 'tool_use') out.push({ kind: 'tool', toolName: b.name, toolId: b.id, toolInput: safeJson(b.input), toolFile: b.input?.file_path ?? b.input?.path, ...(uuid ? { uuid } : {}) });

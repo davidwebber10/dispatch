@@ -57,7 +57,9 @@ export function ShareToolChecks({ value, onChange, approval, mcpServers = [] }: 
   const onCount = servers.filter((s) => value.includes(mcpServerTool(s))).length;
   const [open, setOpen] = useState(false);
   return (
-    <div role="group" aria-label="Tools a viewer may use" style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%' }}>
+    <div role="group" aria-label="Tools for messages that do not wait for you" style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%' }}>
+      {/* Fable H2: a message the owner approves goes in like the owner's own, with every tool of the thread. */}
+      <span data-testid="share-tools-scope" style={hintStyle}>For messages that do not wait for you. A message you approve runs with all the tools of this thread.</span>
       <span data-testid="share-full-control-note" style={{ ...hintStyle, display: 'flex', alignItems: 'center', gap: 5 }}>
         <Warning size={12} weight="bold" style={{ color: 'var(--color-status-red)', flexShrink: 0 }} aria-hidden />
         <span>{DANGER_LABEL}.{approval !== 'ask' ? ' A tick sets Ask me every time.' : ''}</span>

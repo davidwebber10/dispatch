@@ -6,3 +6,4 @@ import '@fontsource/ibm-plex-sans/latin-600.css';
 import '@fontsource/jetbrains-mono/latin-400.css';
 import '../theme.css';
 import './share.css';
+import './tabs/tabs.css';

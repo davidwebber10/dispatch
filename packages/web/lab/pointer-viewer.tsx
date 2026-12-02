@@ -12,7 +12,7 @@ import { OWNER_COLOR } from '../src/share/protocol';
 import { viewerColorOf } from '../src/share/colors';
 import { useViewerTheme } from '../src/share/theme';
 import { PresenceLayer, anchorFromPoint, type PresencePeer } from '../src/share/presence';
-import { shareItems, showMouse, type LabApi } from './pointer-data';
+import { shareItems, showMouse, labBusy, labThread, type LabApi } from './pointer-data';
 
 // The reader is a third person (Ana): the owner's and Jason's messages carry their names, as on the
 // share page. ?reader=jason makes Jason the reader (his own message is then his plain bubble).
@@ -33,7 +33,7 @@ function App() {
     <div className="share-app share-app--pretty">
       <header className="share-header"><h1 className="share-header__title">Canadian tax rounding</h1></header>
       <div className="share-main">
-        <PrettyView items={shareItems} busy={false} senderOf={senderOf} onContainer={setContainer} overlay={<PresenceLayer peers={peers} container={container} />} />
+        <PrettyView items={shareItems} busy={labBusy} thread={labThread} ownerName="David" senderOf={senderOf} onContainer={setContainer} overlay={<PresenceLayer peers={peers} container={container} />} />
       </div>
     </div>
   );

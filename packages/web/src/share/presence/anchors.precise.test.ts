@@ -193,7 +193,9 @@ describe('a pointer inside a part that is closed here', () => {
   it('docks on the closed tool call header, with "in output"', () => {
     const { c } = page({ left: 100, top: 50, outputOpen: false });
     const at = locateAnchor(c, inOutput)!;
-    expect(at.dock).toEqual({ part: 'tool:toolu_01:output', label: 'in output' });
+    // The row that hides it, container-local: the indication goes on it (no pointer glyph).
+    expect(at.dock).toMatchObject({ part: 'tool:toolu_01:output', label: 'in output' });
+    expect(at.dock!.box).toEqual({ x: 0, y: 60, width: 800, height: 30 });
     expect(at.point).toEqual({ x: 16, y: 60 + 15 });
   });
 
