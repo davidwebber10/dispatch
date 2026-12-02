@@ -47,8 +47,15 @@ Open the thread and select Share. Choose:
 - **Show Inbox** and **Show Files**. Off by default. Each one adds a tab next to the transcript on
   the viewer page. See [Tabs for viewers](#tabs-for-viewers).
 
-You get a link and an 8-character PIN (shown as `XXXX-XXXX`). Give both to the viewer.
+You get a link and an 8-character PIN (shown as `XXXX-XXXX`). **Copy link with PIN** copies one URL,
+`https://<relay>/<id>#pin=<PIN>`. The viewer opens it, gives a name (or clicks **Join as <name>**), and
+does not type the PIN. Anyone with this URL can open the thread. To send the link and the PIN on two
+channels, use **Copy without PIN** and **Copy PIN**.
 Each new share has a new link and a new PIN. A share that ended never comes back.
+
+The PIN is in the fragment (after `#`). A browser does not send the fragment to a server, so the
+relay, its logs and the Referer header do not get it. The viewer page removes `pin=` from the address
+bar before it loads anything else (`share-public/pin-boot.js`) and uses the PIN for one join only.
 
 A thread can have two live shares at the same time: one **view** link and one **interact** link.
 Each has its own link, PIN, end time and viewers. The mode is fixed when you start the share. To
@@ -351,6 +358,12 @@ the new frames, and an older relay's `PATCH` does not know `tabs`.
 - Wrong PINs lock the IP, then the share. Too many end the share.
 
 ## Known limits
+
+- A link with PIN: the page removes the PIN from the address bar with `history.replaceState`. That
+  changes only the current entry. It does not erase an entry that the browser already wrote to its
+  global history or synced to other devices. A link wrapper (a mail scanner, Microsoft SafeLinks, a
+  chat preview) can see the full URL with the fragment. **End link** is the only revoke: it stops the
+  link and the PIN at once.
 
 - Grep with no `glob` looks only at the names in the top level of its folder. A secret file deeper
   in that folder, that is neither hidden nor git-ignored, can match.

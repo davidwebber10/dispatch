@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SHARE_TOOLS, SHARE_DURATIONS, SHARE_TOOL_GROUPS, groupsForTools, mcpServerTool, mcpServersIn, offerableMcpServer,
-  formatSharePin, shareLinkAndPin, SHARE_PIN_ALPHABET, timeLeft, toolsForGroups, toolsSummary, withGroup, withoutDanger, needsAsk,
+  formatSharePin, shareLinkWithPin, SHARE_PIN_ALPHABET, timeLeft, toolsForGroups, toolsSummary, withGroup, withoutDanger, needsAsk,
 } from './shareTools';
 
 describe('share tool groups (security review)', () => {
@@ -90,7 +90,14 @@ describe('share PIN', () => {
     for (const c of 'IL O01') expect(SHARE_PIN_ALPHABET.includes(c)).toBe(false);
     expect(SHARE_PIN_ALPHABET).toHaveLength(31);
   });
-  it('Copy link and PIN gives two lines', () => {
-    expect(shareLinkAndPin('https://x.me/a', 'K7PM3QX9')).toBe('https://x.me/a\nPIN: K7PM-3QX9');
+  it('Copy link puts the PIN in the fragment only, never in the path or query', () => {
+    expect(shareLinkWithPin('https://x.me/a', 'K7PM3QX9')).toBe('https://x.me/a#pin=K7PM3QX9');
+    expect(shareLinkWithPin('https://x.me/a', 'k7pm-3qx9')).toBe('https://x.me/a#pin=K7PM3QX9');
+    // A link that already has a fragment (the hosted relay key) keeps it; an old pin= is replaced.
+    expect(shareLinkWithPin('https://x.me/a#k=abc_DEF', 'K7PM3QX9')).toBe('https://x.me/a#k=abc_DEF&pin=K7PM3QX9');
+    expect(shareLinkWithPin('https://x.me/a#pin=AAAAAAAA', 'K7PM3QX9')).toBe('https://x.me/a#pin=K7PM3QX9');
+    expect(shareLinkWithPin('', 'K7PM3QX9')).toBe('');
+    const u = new URL(shareLinkWithPin('https://x.me/a?q=1', 'K7PM3QX9'));
+    expect(u.pathname + u.search).toBe('/a?q=1');
   });
 });

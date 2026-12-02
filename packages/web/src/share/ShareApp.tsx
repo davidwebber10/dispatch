@@ -229,10 +229,13 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   );
 }
 
-/** The share page `/<id>`: the check, the PIN gate, then the live thread. */
-export function ShareApp({ id }: { id: string }) {
+/** The share page `/<id>`: the check, the PIN gate, then the live thread. `linkPin` came in the link's `#pin=`. */
+export function ShareApp({ id, linkPin = null }: { id: string; linkPin?: string | null }) {
   useViewerTheme();
   const [phase, setPhase] = useState<Phase>({ t: 'loading' });
+  // The link PIN is used once (Fable review M1): the first try drops it, so a later gate (after a sign-out) asks for the PIN.
+  const [pinFromLink, setPinFromLink] = useState(linkPin);
+  const dropLinkPin = useCallback(() => setPinFromLink(null), []);
 
   const check = useCallback(async () => {
     try {
@@ -250,7 +253,7 @@ export function ShareApp({ id }: { id: string }) {
   switch (phase.t) {
     case 'loading': return <main className="share-center"><span className="share-shimmer">Loading…</span></main>;
     case 'missing': return <EndedScreen />;
-    case 'gate': return <Gate id={id} locked={phase.locked} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
+    case 'gate': return <Gate id={id} locked={phase.locked} linkPin={pinFromLink} onLinkPinUsed={dropLinkPin} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
     case 'live': return <LiveShare id={id} onSignedOut={() => void check()} />;
   }
 }

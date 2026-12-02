@@ -330,7 +330,7 @@ describe('ShareThreadModal', () => {
     await screen.findByTestId('share-section-view');
     expect(screen.queryByTestId('share-forever-warning')).toBeNull();
     pickOption('Duration', 'Forever');
-    expect(inView().getByTestId('share-forever-warning').textContent).toBe('Anyone with the link and PIN can join until you stop sharing.');
+    expect(inView().getByTestId('share-forever-warning').textContent).toBe('Anyone with the link can watch until you end the link.');
     fireEvent.click(inView().getByRole('button', { name: 'Create View only link' }));
     await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: null, approval: 'filter', history: false, maskSecrets: true }));
   });
@@ -380,24 +380,43 @@ describe('ShareThreadModal', () => {
     expect(screen.queryByTestId('share-new')).toBeNull();
   });
 
-  it('copy buttons copy the link, the PIN and both', async () => {
+  it('Copy link copies one URL with the PIN in the fragment; the bare link and the PIN stay available', async () => {
     setup({ shares: sharesFixture({ view: {} }) });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
-    expect(inView().getByTestId('share-pin-hint').textContent).toBe('Send the PIN separately from the link for more safety.');
-    fireEvent.click(inView().getByRole('button', { name: 'Copy link' }));
+    expect(inView().getByTestId('share-pin-hint').textContent).toBe('Anyone with this link can watch the thread.');
+    // The shown link is the bare one: the PIN is never on screen inside a URL.
+    expect(inView().getByTestId('share-link').textContent).toBe('https://lookwith.me/abcdefghjkmn');
+    expect(inView().queryByRole('button', { name: 'Copy link and PIN' })).toBeNull();
+    expect(inView().queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(inView().getAllByRole('button', { name: 'Copy link with PIN' })).toHaveLength(1);
+
+    fireEvent.click(inView().getByRole('button', { name: 'Copy link with PIN' }));
+    expect(copyText).toHaveBeenLastCalledWith('https://lookwith.me/abcdefghjkmn#pin=K7PM3QX9');
+    const copied = new URL(vi.mocked(copyText).mock.lastCall![0]);
+    expect(copied.pathname + copied.search).not.toContain('K7PM');
+    expect(copied.hash).toBe('#pin=K7PM3QX9');
+
+    fireEvent.click(inView().getByRole('button', { name: 'Copy without PIN' }));
+    expect(copyText).toHaveBeenLastCalledWith('https://lookwith.me/abcdefghjkmn');
     fireEvent.click(inView().getByRole('button', { name: 'Copy PIN' }));
-    fireEvent.click(inView().getByRole('button', { name: 'Copy link and PIN' }));
-    expect(copyText).toHaveBeenCalledWith('https://lookwith.me/abcdefghjkmn');
-    expect(copyText).toHaveBeenCalledWith('K7PM-3QX9');
-    expect(copyText).toHaveBeenCalledWith('https://lookwith.me/abcdefghjkmn\nPIN: K7PM-3QX9');
+    expect(copyText).toHaveBeenLastCalledWith('K7PM-3QX9');
+  });
+
+  it('Interact: the same one copy action, and the hint says a viewer can send messages', async () => {
+    setup({ shares: sharesFixture({ interact: {} }) });
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await waitFor(() => expect(inInteract().getByTestId('share-active')).toBeTruthy());
+    expect(inInteract().getByTestId('share-pin-hint').textContent).toBe('Anyone with this link can join and send messages to the thread.');
+    fireEvent.click(inInteract().getByRole('button', { name: 'Copy link with PIN' }));
+    expect(vi.mocked(copyText).mock.lastCall![0]).toMatch(/^https:\/\/lookwith\.me\/[a-z0-9]+#pin=[A-Z0-9]{8}$/);
   });
 
   it('a copy button shows a check mark for a moment, then the copy icon again', async () => {
     setup({ shares: sharesFixture({ view: {} }) });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
-    const btn = inView().getByRole('button', { name: 'Copy link' });
+    const btn = inView().getByRole('button', { name: 'Copy link with PIN' });
     expect(within(btn).queryByTestId('share-copied-check')).toBeNull();
     fireEvent.click(btn);
     await waitFor(() => expect(within(btn).getByTestId('share-copied-check')).toBeTruthy());
