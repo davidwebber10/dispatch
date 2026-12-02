@@ -70,6 +70,11 @@ export interface ChatBodyProps {
   emptyText?: string;
   /** Called with the scrolling element after mount (the presence container, the follow-scroll hook). */
   onScrollerRef?: (el: HTMLDivElement | null) => void;
+  /**
+   * The viewer follows the owner's scroll (useFollowScroll): the scroller's own stick-to-end is off then. At the
+   * end, every new piece of content (a running turn) took the view back to the end, over the follow scroll.
+   */
+  following?: boolean;
 }
 
 /**
@@ -98,7 +103,7 @@ export function usePageBoundaries(items: ConvItem[]): Set<ConvItem> {
 
 const NO_HIDDEN = new Set<ConvItem>();
 
-export function ChatBody({ scopeId, source, ext, onViewFile, loginItem = null, hidden = NO_HIDDEN, relayName, noticeFilter, rowsWrap, question, trailing, overlay, viewport, emptyText, onScrollerRef }: ChatBodyProps) {
+export function ChatBody({ scopeId, source, ext, onViewFile, loginItem = null, hidden = NO_HIDDEN, relayName, noticeFilter, rowsWrap, question, trailing, overlay, viewport, emptyText, onScrollerRef, following = false }: ChatBodyProps) {
   const { items, busy, compacting, apiRetry, connected, model, stale, paging } = source;
   const hasMore = paging?.hasMore ?? false;
   const loadingOlder = paging?.loadingOlder ?? false;
@@ -184,7 +189,7 @@ export function ChatBody({ scopeId, source, ext, onViewFile, loginItem = null, h
   const rows = <ToolCallsScope threadId={scopeId}>{timeline}</ToolCallsScope>;
 
   return (
-    <MessageScroller.Provider autoScroll defaultScrollPosition="end" scrollEdgeThreshold={48}>
+    <MessageScroller.Provider autoScroll={!following} defaultScrollPosition="end" scrollEdgeThreshold={48}>
       {/* The wrapper (not Root) hosts the not-ready spinner so it isn't hidden with the
           scroller; visibility (not display) keeps geometry/scroll math working while hidden. */}
       {/* minWidth: 0 on this row chain is REQUIRED: without it the flex items refuse to
@@ -235,7 +240,7 @@ export function ChatBody({ scopeId, source, ext, onViewFile, loginItem = null, h
             "Loading earlier…" pill while a loadOlder() fetch is in flight. */}
         {paging && <LoadingOlderPill show={loadingOlder} />}
         <JumpButton />
-        <StickToEndOnLoad terminalId={scopeId} count={items.length} onReady={handleReady} />
+        <StickToEndOnLoad terminalId={scopeId} count={items.length} onReady={handleReady} paused={following} />
         {paging && <BootstrapOlderPages hasMore={hasMore} loadingOlder={loadingOlder} loadOlder={paging.loadOlder} />}
       </MessageScroller.Root>
       {!ready && !hasQuestion && (

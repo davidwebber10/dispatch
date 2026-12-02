@@ -236,6 +236,26 @@ describe('useOwnerScrollSender: the owner side', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('a frame the socket could not send (not open yet) goes out again, so a viewer gets the position', () => {
+    // Seen on the real owner page (2026-12-02): opened with a viewer already in the room, the first frame went
+    // out before the share socket was open and was dropped; nothing more went out until the owner scrolled.
+    vi.useFakeTimers();
+    const { c } = scroller([{ id: '10', top: 0, h: 1000 }, { id: '11', top: 1000, h: 1000 }]);
+    let open = false;
+    const send = vi.fn((_f: unknown) => open);
+    renderHook(() => useOwnerScrollSender(c, send, true));
+    expect(send).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(600);
+    expect(send.mock.calls.length).toBeGreaterThan(1);
+    open = true;
+    vi.advanceTimersByTime(600);
+    const n = send.mock.calls.length;
+    expect(send.mock.calls.at(-1)![0]).toEqual({ t: 'scroll', item: '10', fy: 0, bottom: false });
+    // Sent: no more retries.
+    vi.advanceTimersByTime(2000);
+    expect(send).toHaveBeenCalledTimes(n);
+  });
+
   it('roomHasViewers: a viewer in either room, from the socket list first, else the share list', () => {
     expect(roomHasViewers({}, [])).toBe(false);
     expect(roomHasViewers({}, [{ mode: 'view', viewers: [{ vid: 'v1', name: 'Ana' }] }])).toBe(true);

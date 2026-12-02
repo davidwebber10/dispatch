@@ -43,6 +43,9 @@ export function useFollowScroll(container: HTMLElement | null, pos: ScrollPos | 
     mo?.observe(container, { childList: true, subtree: true, characterData: true });
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(again) : null;
     ro?.observe(container);
+    // The content too: it grows with no DOM change of its own (an image that loads). The scroller's stick-to-end
+    // is off while following (PrettyView `following`), so this hook keeps a viewer at the end there.
+    if (container.firstElementChild) ro?.observe(container.firstElementChild);
     return () => { mo?.disconnect(); ro?.disconnect(); if (frame) cancelAnimationFrame(frame); };
   }, [container, following]);
 
