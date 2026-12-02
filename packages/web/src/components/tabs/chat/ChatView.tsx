@@ -5,6 +5,7 @@ import { ConnectClaudeCard } from '../../connections/ConnectClaudeCard';
 import { ApprovalCards } from './ApprovalCards';
 import { OwnerPresenceInParent } from '../../share/OwnerPresence';
 import { OwnerScrollInParent } from '../../share/OwnerScroll';
+import { OwnerToolCalls } from '../../share/OwnerToolCalls';
 import { OwnerNameRows } from '../../share/OwnerNameRows';
 import { SharePromptCards, useHasSharePrompts } from '../../share/SharePromptCards';
 import { InterruptedCard } from './InterruptedCard';
@@ -197,6 +198,8 @@ export function ChatView({ terminalId }: { terminalId: string }) {
           <OwnerPresenceInParent terminalId={terminalId} kind="pretty" />
           {/* Follow the owner's scroll: where this chat is scrolled to, out to the viewers (phone too). */}
           <OwnerScrollInParent terminalId={terminalId} />
+          {/* The owner's "show or hide tool calls" choice, out to the viewers (they follow it). */}
+          <OwnerToolCalls terminalId={terminalId} />
         </>}
       />
 

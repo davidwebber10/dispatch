@@ -86,7 +86,7 @@ export function PrettyView({ items, busy, connected = true, live, thread = null,
     <ViewerColors.Provider value={colorOf}>
     <ImageViewerHost>
     <div className="chat-scope share-pretty">
-      <ChatBody scopeId={scopeId} source={source} ext={ext} loginItem={loginItem} hidden={hidden} question={questionCard}
+      <ChatBody scopeId={scopeId} toolCalls={thread?.toolCalls === true} source={source} ext={ext} loginItem={loginItem} hidden={hidden} question={questionCard}
         overlay={overlay} viewport={VIEWPORT} emptyText="No messages yet." onScrollerRef={onContainer} following={following} />
     </div>
     </ImageViewerHost>

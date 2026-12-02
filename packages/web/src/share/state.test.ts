@@ -272,7 +272,14 @@ describe('the state frame', () => {
   it('sets busy and the thread state, copied (an unknown key is dropped)', () => {
     const s = frame({ ...ok, usage: { input_tokens: 1 } });
     expect(s.busy).toBe(true);
-    expect(s.thread).toEqual({ compacting: true, retry: { attempt: 2, max: 10, status: 529 }, signedOut: false, question: false });
+    expect(s.thread).toEqual({ compacting: true, retry: { attempt: 2, max: 10, status: 529 }, signedOut: false, question: false, toolCalls: false });
+  });
+
+  it("carries the owner's tool-calls choice; a frame without it (an older daemon) is Hidden", () => {
+    expect(frame({ ...ok, toolCalls: true }).thread?.toolCalls).toBe(true);
+    expect(frame({ ...ok, toolCalls: false }).thread?.toolCalls).toBe(false);
+    expect(frame(ok).thread?.toolCalls).toBe(false);
+    expect(frame({ ...ok, toolCalls: 'shown' }).thread?.toolCalls).toBe(false);
   });
 
   it('a malformed frame changes nothing', () => {

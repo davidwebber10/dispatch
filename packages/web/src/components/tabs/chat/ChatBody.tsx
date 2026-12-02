@@ -47,6 +47,9 @@ export interface ChatBodySource {
 export interface ChatBodyProps {
   /** The thread's id on this page (the owner's terminal id, the viewer's share id): the tool-calls scope and the open gate's key. */
   scopeId: string;
+  /** Tool calls shown (true) or hidden (false) by the page, in place of this browser's choice for `scopeId`
+   *  (the share viewer follows the owner's choice). Absent: this browser's choice. */
+  toolCalls?: boolean;
   source: ChatBodySource;
   ext?: TimelineExtensions;
   onViewFile?: (path: string) => void;
@@ -103,7 +106,7 @@ export function usePageBoundaries(items: ConvItem[]): Set<ConvItem> {
 
 const NO_HIDDEN = new Set<ConvItem>();
 
-export function ChatBody({ scopeId, source, ext, onViewFile, loginItem = null, hidden = NO_HIDDEN, relayName, noticeFilter, rowsWrap, question, trailing, overlay, viewport, emptyText, onScrollerRef, following = false }: ChatBodyProps) {
+export function ChatBody({ scopeId, toolCalls, source, ext, onViewFile, loginItem = null, hidden = NO_HIDDEN, relayName, noticeFilter, rowsWrap, question, trailing, overlay, viewport, emptyText, onScrollerRef, following = false }: ChatBodyProps) {
   const { items, busy, compacting, apiRetry, connected, model, stale, paging } = source;
   const hasMore = paging?.hasMore ?? false;
   const loadingOlder = paging?.loadingOlder ?? false;
@@ -186,7 +189,7 @@ export function ChatBody({ scopeId, source, ext, onViewFile, loginItem = null, h
     return () => onScrollerRef(null);
   }, [onScrollerRef]);
 
-  const rows = <ToolCallsScope threadId={scopeId}>{timeline}</ToolCallsScope>;
+  const rows = <ToolCallsScope threadId={scopeId} shown={toolCalls}>{timeline}</ToolCallsScope>;
 
   return (
     <MessageScroller.Provider autoScroll={!following} defaultScrollPosition="end" scrollEdgeThreshold={48}>

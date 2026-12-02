@@ -33,7 +33,11 @@ export interface DraftState { who: Who; text: string; at: number }
  * The thread's state that no journal item holds (the room's `state` frame, one renderer 2026-12-02): a running
  * compaction, a model call the agent retries, the owner's agent login signed out, a question for the owner.
  */
-export interface ThreadState { compacting: boolean; retry: RetryState | null; signedOut: boolean; question: boolean }
+export interface ThreadState {
+  compacting: boolean; retry: RetryState | null; signedOut: boolean; question: boolean;
+  /** The owner shows tool calls in this thread (their "show or hide tool calls" choice). Absent or false: Hidden. */
+  toolCalls?: boolean;
+}
 
 export interface ShareState {
   connected: boolean;
@@ -254,7 +258,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
       // Untrusted: checked and copied (booleans and whole numbers only), else ignored.
       const st = cleanState(f);
       if (!st) return s;
-      return { ...s, busy: st.busy, thread: { compacting: st.compacting, retry: st.retry, signedOut: st.signedOut, question: st.question } };
+      return { ...s, busy: st.busy, thread: { compacting: st.compacting, retry: st.retry, signedOut: st.signedOut, question: st.question, toolCalls: st.toolCalls === true } };
     }
     case 'pty':
       return s;

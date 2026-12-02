@@ -41,6 +41,24 @@ describe('the viewer draws the thread state', () => {
     expect(working()).toBeNull();
   });
 
+  // Viewers follow the owner's "show or hide tool calls" choice (owner 2026-12-02): the state frame's toolCalls.
+  it("tool calls: Hidden by default (the compact fold), and every call's row when the owner shows them", () => {
+    const calls = at({ type: 'assistant', uuid: 'vt', message: { role: 'assistant', content: [
+      { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: '/a.ts' } },
+      { type: 'tool_use', id: 'r2', name: 'Read', input: { file_path: '/b.ts' } },
+    ] } });
+    const done = at({ type: 'user', message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'r1', content: 'one' }, { type: 'tool_result', tool_use_id: 'r2', content: 'two' },
+    ] } });
+    const items = [user('go'), calls, done, assistant('done')];
+    const { rerender } = render(<PrettyView scopeId="share:tc" items={items} busy={false} thread={idle} />);
+    expect(screen.queryAllByTestId('tool-row')).toHaveLength(0);
+    rerender(<PrettyView scopeId="share:tc" items={items} busy={false} thread={{ ...idle, toolCalls: true }} />);
+    expect(screen.queryAllByTestId('tool-row').length).toBeGreaterThanOrEqual(2);
+    rerender(<PrettyView scopeId="share:tc" items={items} busy={false} thread={{ ...idle, toolCalls: false }} />);
+    expect(screen.queryAllByTestId('tool-row')).toHaveLength(0);
+  });
+
   it('busy with no state frame (an older daemon): the Working row, as before', () => {
     render(<PrettyView items={[user('go')]} busy />);
     expect(working()).not.toBeNull();
