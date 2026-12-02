@@ -883,9 +883,12 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     knownSecrets: () => {
       const out = secretsService.knownValues();
       try { for (const r of shareInbox.list()) { const v = shareInbox.readValue(r.id); if (v) out.push(v); } } catch { /* none */ }
-      // The daemon's access token (security review 2, M9). Thread keys are masked by their shape (share/mask.ts).
-      try { const t = readAccessToken(dataDir); if (t) out.push(t); } catch { /* none */ }
       return out;
+    },
+    // The daemon's access token (security review 2, M9): masked even with Hide secrets off. Thread keys are
+    // masked by their shape (share/mask.ts).
+    alwaysSecrets: () => {
+      try { const t = readAccessToken(dataDir); return t ? [t] : []; } catch { return []; }
     },
     threads: {
       get: (tid) => {

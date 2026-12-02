@@ -32,6 +32,11 @@ export interface ShareInfo {
   approval: ApprovalMode;
   /** True: viewers see the thread from its start. False (default): only what happens after the share began. */
   history: boolean;
+  /**
+   * Hide secrets (default true): the secret values Dispatch knows (Doppler, the secrets service, Inbox secrets) are
+   * masked for the viewers. Thread keys, the access token, the owner secret and the PINs are masked always.
+   */
+  maskSecrets: boolean;
   expiresAt: number | null; createdAt: number;
   hostOnline: boolean;
   viewers: { vid: string; name: string }[];
@@ -101,8 +106,10 @@ export interface ShareServiceDeps {
   };
   /** The viewer turns (turns.ts TurnStore: SQLite + the marker files). */
   turns: TurnsLike & { closeAllOnBoot?(): string[] };
-  /** The values of the secrets this daemon knows: masked as •••• in every frame that leaves. */
+  /** The values of the secrets this daemon knows: masked as •••• in every frame of a share with Hide secrets on. */
   knownSecrets?: () => string[];
+  /** Dispatch's own credentials (the access token): masked in every frame that leaves, whatever the share says. */
+  alwaysSecrets?: () => string[];
   /** The owner's display name (viewers may not join under it). */
   ownerName?: () => string | null;
   /**
@@ -280,7 +287,7 @@ export class ShareService {
     const url = this.d.config.read().url ?? '';
     return {
       id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}` : '', pin: row.pin,
-      kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, expiresAt: row.expiresAt, createdAt: row.createdAt,
+      kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
       pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at }) => ({ pid, vid, name, text, length, reason, at })),
@@ -333,9 +340,13 @@ export class ShareService {
     if (!res.ok) throw new ShareError(502, 'share_server_error', `The share server answered ${res.status}.`);
   }
 
-  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean } {
+  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean } {
     const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
-    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean } = {};
+    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean } = {};
+    if (b.maskSecrets !== undefined) {
+      if (typeof b.maskSecrets !== 'boolean') throw new ShareError(400, 'bad_mask_secrets', 'maskSecrets must be true or false.');
+      out.maskSecrets = b.maskSecrets;
+    }
     if (b.history !== undefined) {
       if (partial) throw new ShareError(400, 'bad_history', 'history is set when the share starts; stop and share again to change it.');
       if (typeof b.history !== 'boolean') throw new ShareError(400, 'bad_history', 'history must be true or false.');
@@ -386,7 +397,7 @@ export class ShareService {
     const now = this.now();
     const kind: ShareKind = thread.structured ? 'pretty' : 'cli';
     const row: Omit<ShareRow, 'endedAt'> = {
-      id: newShareId(), terminalId, kind, mode, tools, approval, history: p.history === true,
+      id: newShareId(), terminalId, kind, mode, tools, approval, history: p.history === true, maskSecrets: p.maskSecrets ?? defaults.maskSecrets,
       startSeq: kind === 'pretty' ? (this.d.journal?.page(terminalId, { limit: 1 }).lastSeq ?? 0) : 0,
       pin: newPin(), expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
     };
@@ -421,6 +432,7 @@ export class ShareService {
     const tools = p.tools ?? row.tools;
     const expiresAt = p.minutes === undefined ? row.expiresAt : p.minutes === null ? null : this.now() + p.minutes * 60_000;
     const approval = p.approval ?? row.approval;
+    const maskSecrets = p.maskSecrets ?? row.maskSecrets;
     const combo = comboProblem({ mode, expiresAt, tools, approval }) ?? toolsProblem(tools, approval, this.d.threads.get(terminalId)?.mcpServers ?? []);
     if (combo) throw new ShareError(400, 'bad_share', combo);
     // The relay keeps mode, tools and the end time; the approval policy is this computer's alone.
@@ -431,7 +443,7 @@ export class ShareService {
       if (err instanceof ShareError && err.code === 'share_gone') this.endLocal(row.id);
       throw err;
     }
-    updateShare(this.d.db, row.id, { tools, approval, expiresAt });
+    updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets });
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
@@ -525,7 +537,8 @@ export class ShareService {
       start: () => raw.start(),
       close: () => raw.close(),
       reconnect: () => raw.reconnect?.(),
-      send: (f) => raw.send(maskFrame(f, this.secrets())),
+      // Read the share's Hide secrets switch at each frame: a PATCH takes effect at once.
+      send: (f) => raw.send(maskFrame(f, this.secrets(this.live.get(row.id)?.row.maskSecrets ?? row.maskSecrets))),
       get online() { return raw.online; },
     };
     const l: Live = {
@@ -752,20 +765,27 @@ export class ShareService {
     return out.slice(-2);
   }
 
-  private secretsCache: { at: number; v: string[] } | null = null;
-  /** The secret values to mask (8 characters or more), refreshed every 10 s. */
-  private secrets(): string[] {
+  private secretsCache: { at: number; all: string[]; floor: string[] } | null = null;
+  /**
+   * The secret values to mask (8 characters or more), refreshed every 10 s. `known` false (Hide secrets off): only
+   * the floor, Dispatch's own credentials and the PINs; thread keys are masked by their shape in mask.ts either way.
+   */
+  private secrets(known = true): string[] {
     const now = this.now();
-    if (this.secretsCache && now - this.secretsCache.at < 10_000) return this.secretsCache.v;
-    let v: string[] = [];
-    try { v = (this.d.knownSecrets?.() ?? []).filter((x) => typeof x === 'string' && x.length >= 8); } catch { /* none */ }
-    this.checkSecret(); // a rotate by the CLI is seen here, at most 10 s late
-    const own = this.d.config.read().secret;
-    if (own) v.push(own);
-    // The PINs of every live share (security review 2, M9): a view viewer must never see the interact PIN.
-    for (const l of this.live.values()) { const pin = l.row.pin; if (pin) v.push(pin, `${pin.slice(0, 4)}-${pin.slice(4)}`); }
-    this.secretsCache = { at: now, v: [...new Set(v)].sort((a, b) => b.length - a.length) };
-    return this.secretsCache.v;
+    if (!this.secretsCache || now - this.secretsCache.at >= 10_000) {
+      const long = (f?: () => string[]): string[] => {
+        try { return (f?.() ?? []).filter((x) => typeof x === 'string' && x.length >= 8); } catch { return []; }
+      };
+      const floor = long(this.d.alwaysSecrets);
+      this.checkSecret(); // a rotate by the CLI is seen here, at most 10 s late
+      const own = this.d.config.read().secret;
+      if (own) floor.push(own);
+      // The PINs of every live share (security review 2, M9): a view viewer must never see the interact PIN.
+      for (const l of this.live.values()) { const pin = l.row.pin; if (pin) floor.push(pin, `${pin.slice(0, 4)}-${pin.slice(4)}`); }
+      const order = (v: string[]) => [...new Set(v)].sort((a, b) => b.length - a.length);
+      this.secretsCache = { at: now, all: order([...long(this.d.knownSecrets), ...floor]), floor: order(floor) };
+    }
+    return known ? this.secretsCache.all : this.secretsCache.floor;
   }
 
   private onRoomFrame(shareId: string, f: RoomToHostFrame): void {

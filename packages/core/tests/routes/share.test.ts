@@ -56,6 +56,9 @@ describe('share-server settings', () => {
     expect(JSON.stringify(got.body)).not.toContain(SECRET);
     expect(fs.statSync(path.join(k.dir, 'share-server.json')).mode & 0o777).toBe(0o600);
     expect((await request(app).put('/api/settings/share-server').set(ORIGIN).send({ secret: 'short' })).status).toBe(400);
+    expect(got.body.defaults.maskSecrets).toBe(true);
+    const off = await request(app).put('/api/settings/share-server').set(ORIGIN).send({ defaults: { maskSecrets: false } });
+    expect(off.body.defaults.maskSecrets).toBe(false);
   });
 
   test('test connection: health then owner with the Bearer secret', async () => {
@@ -94,8 +97,10 @@ describe('thread share routes', () => {
     expect(got.interact).toBeNull();
     expect((await request(app).get('/api/shares').set(ORIGIN)).body.shares.map((x: { id: string }) => x.id)).toEqual([s.id]);
     // PATCH and DELETE name the mode.
-    const patched = await request(app).patch('/api/terminals/term/share/view').set(ORIGIN).send({ minutes: null });
+    expect(s.maskSecrets).toBe(true);
+    const patched = await request(app).patch('/api/terminals/term/share/view').set(ORIGIN).send({ minutes: null, maskSecrets: false });
     expect(patched.body.share.expiresAt).toBeNull();
+    expect(patched.body.share.maskSecrets).toBe(false);
     expect(relay.calls.at(-1)?.method).toBe('PATCH');
     const fixed = await request(app).patch('/api/terminals/term/share/view').set(ORIGIN).send({ mode: 'interact' });
     expect(fixed.status).toBe(400);

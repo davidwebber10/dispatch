@@ -12,7 +12,8 @@ import { LIMITS, type ShareMode } from './protocol.js';
 import { DEFAULT_SHARE_TOOLS, toolsProblem } from './tool-gate.js';
 import { APPROVAL_MODES, DEFAULT_APPROVAL, type ApprovalMode } from './pipeline.js';
 
-export interface ShareDefaults { mode: ShareMode; minutes: number | null; tools: string[]; approval: ApprovalMode }
+/** `maskSecrets`: the default of a new share's "Hide secrets" switch (true). */
+export interface ShareDefaults { mode: ShareMode; minutes: number | null; tools: string[]; approval: ApprovalMode; maskSecrets: boolean }
 export interface ShareServerSettings { configured: boolean; url: string | null; defaults: ShareDefaults }
 export interface ShareServerFile { url: string | null; secret: string | null; defaults?: Partial<ShareDefaults> }
 export interface ShareServerUpdate { url?: string | null; secret?: string | null; defaults?: Partial<ShareDefaults> }
@@ -116,6 +117,7 @@ function cleanDefaults(d: Partial<ShareDefaults> | undefined): ShareDefaults {
     minutes: d && validMinutes(d.minutes) ? d.minutes : DEFAULT_SHARE_MINUTES,
     tools: d && validTools(d.tools) ? [...d.tools] : [...DEFAULT_SHARE_TOOLS],
     approval: d && validApproval(d.approval) ? d.approval : DEFAULT_APPROVAL,
+    maskSecrets: d?.maskSecrets !== false,
   };
   // A saved file from an older daemon may hold a combination that is no longer allowed: fall back.
   if (toolsProblem(out.tools, out.approval)) out.tools = [...DEFAULT_SHARE_TOOLS];
@@ -180,6 +182,7 @@ export class ShareServerConfigStore {
       if (d.minutes !== undefined && !validMinutes(d.minutes)) throw new ShareInputError('defaults.minutes must be a positive whole number or null.');
       if (d.tools !== undefined && !validTools(d.tools)) throw new ShareInputError('defaults.tools must be a list of tool names.');
       if (d.approval !== undefined && !validApproval(d.approval)) throw new ShareInputError('defaults.approval must be "ask", "filter" or "allow".');
+      if (d.maskSecrets !== undefined && typeof d.maskSecrets !== 'boolean') throw new ShareInputError('defaults.maskSecrets must be true or false.');
       next.defaults = { ...cur.defaults, ...d } as ShareDefaults;
       const combo = comboProblem(next.defaults);
       if (combo) throw new ShareInputError(`defaults: ${combo}`);

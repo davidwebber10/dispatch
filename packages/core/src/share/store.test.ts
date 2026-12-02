@@ -10,7 +10,7 @@ describe('thread_shares', () => {
   test('insert, read back, live lookup, update, end', () => {
     const d = db();
     insertShare(d, row);
-    expect(getShare(d, row.id)).toEqual({ ...row, endedAt: null });
+    expect(getShare(d, row.id)).toEqual({ ...row, maskSecrets: true, endedAt: null });
     expect(liveShareFor(d, 't1', 'view')?.id).toBe(row.id);
     expect(liveShareFor(d, 't1', 'interact')).toBeNull();
     insertShare(d, { ...row, id: 'abcdefghijk3', mode: 'interact' });
@@ -18,7 +18,9 @@ describe('thread_shares', () => {
     endShareRow(d, 'abcdefghijk3', 8000);
     expect(listLiveShares(d).map((s) => s.id)).toEqual([row.id]);
     updateShare(d, row.id, { tools: ['Read', 'Bash'], approval: 'allow', expiresAt: null });
-    expect(getShare(d, row.id)).toMatchObject({ mode: 'view', tools: ['Read', 'Bash'], approval: 'allow', expiresAt: null });
+    expect(getShare(d, row.id)).toMatchObject({ mode: 'view', tools: ['Read', 'Bash'], approval: 'allow', expiresAt: null, maskSecrets: true });
+    updateShare(d, row.id, { tools: ['Read'], approval: 'allow', expiresAt: null, maskSecrets: false });
+    expect(getShare(d, row.id)?.maskSecrets).toBe(false);
     expect(endShareRow(d, row.id, 9000)).toBe(true);
     expect(endShareRow(d, row.id, 9001)).toBe(false);
     expect(liveShareFor(d, 't1', 'view')).toBeNull();
