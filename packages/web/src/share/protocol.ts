@@ -8,7 +8,11 @@ export const PROTOCOL_VERSION = 1;
 
 export type ShareMode = 'view' | 'interact';
 export type ShareKind = 'pretty' | 'cli';
-export type PromptState = 'checking' | 'waiting' | 'sent' | 'declined' | 'blocked';
+/**
+ * checking → waiting (the owner reviews it) → queued (let in; it waits for the thread to finish its turn) → sent.
+ * declined, blocked, cancelled (the viewer withdrew it) and sent are final.
+ */
+export type PromptState = 'checking' | 'waiting' | 'queued' | 'sent' | 'declined' | 'blocked' | 'cancelled';
 export type EndReason = 'revoked' | 'expired' | 'pin-abuse';
 
 /** Pretty: an item id + fractions of the item's box. CLI: a buffer cell. */
@@ -49,6 +53,18 @@ export type PresenceFrame = { t: 'presence'; who: Who; cursor: Anchor | null; se
 /** A live draft (text being typed, not sent). Empty text = the draft was cleared. Never stored. */
 export type DraftFrame = { t: 'draft'; who: Who; text: string };
 
+/**
+ * A viewer's page is in front of them (the tab is visible and focused) or not. To the host only, so the owner can
+ * show "Viewing now" or "Last active". Never stored, never sent to other viewers.
+ */
+export type ActivityFrame = { t: 'activity'; who: Who; visible: boolean };
+
+/**
+ * The state of one prompt, to the viewer who wrote it only. `text`: the prompt's text now, sent after the viewer's
+ * edit was taken (cleaned the way the thread gets it); the viewer shows it in place of the old text.
+ */
+export type PromptStateFrame = { t: 'prompt-state'; pid: string; state: PromptState; reason?: string; text?: string };
+
 /** Frames the host (owner daemon) sends to the room. */
 export type HostFrame =
   | SnapshotFrame
@@ -56,7 +72,7 @@ export type HostFrame =
   | { t: 'busy'; busy: boolean }
   | { t: 'pty'; data: string }
   | { t: 'resize'; cols: number; rows: number }
-  | { t: 'prompt-state'; pid: string; state: PromptState; reason?: string }
+  | PromptStateFrame
   | PresenceFrame
   | DraftFrame
   | { t: 'config'; config: ShareConfig }
@@ -66,14 +82,23 @@ export type HostFrame =
 export type RoomToHostFrame =
   | { t: 'viewers'; list: Viewer[] }
   | { t: 'prompt'; pid: string; vid: string; name: string; text: string }
+  /** The viewer withdraws or edits a prompt that has not gone in. `vid` is the room's, from the viewer's socket. */
+  | { t: 'cancel-prompt'; pid: string; vid: string }
+  | { t: 'edit-prompt'; pid: string; vid: string; text: string }
   | PresenceFrame
   | DraftFrame
+  | ActivityFrame
   | { t: 'ended'; reason: EndReason };
 
 /** Frames a viewer sends to the room. */
 export type ViewerFrame =
   | { t: 'prompt'; text: string }
+  /** Withdraw (cancel) or change (edit) my prompt while it waits for the owner or for the thread. */
+  | { t: 'cancel-prompt'; pid: string }
+  | { t: 'edit-prompt'; pid: string; text: string }
   | { t: 'draft'; text: string }
+  /** My page is visible and focused (true) or not (false). Sent on a change, at most 2 a second. */
+  | { t: 'activity'; visible: boolean }
   | { t: 'presence'; cursor: Anchor | null; sel: Range | null };
 
 /** Frames the room sends to a viewer. */
@@ -90,8 +115,8 @@ export type RoomToViewerFrame =
   | { t: 'viewers'; list: Viewer[] }
   | { t: 'host'; online: boolean }
   | { t: 'prompt-ack'; pid: string; text: string }
-  | { t: 'prompt-state'; pid: string; state: PromptState; reason?: string }
-  | { t: 'error'; code: 'rate-limited' | 'view-only' | 'too-long' | 'host-offline'; message: string }
+  | PromptStateFrame
+  | { t: 'error'; code: 'rate-limited' | 'view-only' | 'too-long' | 'host-offline' | 'not-editable'; message: string }
   | { t: 'ended'; reason: EndReason };
 
 // ---- limits -----------------------------------------------------------------------------------
@@ -110,6 +135,8 @@ export const LIMITS = {
   toolsMax: 64,
   presencePerSecond: 20,
   draftPerSecond: 10,
+  /** Activity frames (visible / not) per viewer per second; the room drops the rest. */
+  activityPerSecond: 2,
   snapshotMaxBytes: 2 * 1024 * 1024,
   ptyScrollbackMaxBytes: 512 * 1024,
   /** Wrong PINs from one IP within the window lock that IP. */
@@ -152,6 +179,8 @@ const isFrac = (v: unknown): v is number => isNum(v) && v >= -0.5 && v <= 1.5;
 const isCell = (v: unknown): v is { col: number; row: number } =>
   isObj(v) && Number.isInteger(v.col) && Number.isInteger(v.row) && (v.col as number) >= 0 && (v.col as number) < 10000
   && (v.row as number) >= -LIMITS.maxRow && (v.row as number) <= LIMITS.maxRow;
+/** A prompt id as the room makes it (randomId): short letters and digits. */
+const isPid = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
 const isItemId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
 
 export function isAnchor(v: unknown): v is Anchor {
@@ -176,9 +205,12 @@ export function parseViewerFrame(raw: string): ViewerFrame | null {
   try { v = JSON.parse(raw); } catch { return null; }
   if (!isObj(v)) return null;
   if (v.t === 'prompt') return typeof v.text === 'string' ? { t: 'prompt', text: v.text } : null;
+  if (v.t === 'cancel-prompt') return isPid(v.pid) ? { t: 'cancel-prompt', pid: v.pid } : null;
+  if (v.t === 'edit-prompt') return isPid(v.pid) && typeof v.text === 'string' ? { t: 'edit-prompt', pid: v.pid, text: v.text } : null;
   if (v.t === 'draft') {
     return typeof v.text === 'string' && v.text.length <= LIMITS.promptMaxBytes ? { t: 'draft', text: v.text } : null;
   }
+  if (v.t === 'activity') return typeof v.visible === 'boolean' ? { t: 'activity', visible: v.visible } : null;
   if (v.t === 'presence') {
     const cursor = v.cursor === null || v.cursor === undefined ? null : isAnchor(v.cursor) ? cleanAnchor(v.cursor) : undefined;
     const sel = v.sel === null || v.sel === undefined ? null : isRange(v.sel) ? cleanRange(v.sel) : undefined;

@@ -5,8 +5,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { SignedOutCard } from './SignedOutCard';
 import { ConnectClaudeCard } from '../../connections/ConnectClaudeCard';
 import { ApprovalCards } from './ApprovalCards';
-import { ShareApprovalCards } from '../../share/ShareApprovalCards';
 import { OwnerPresenceInParent } from '../../share/OwnerPresence';
+import { SharePromptCards, useHasSharePrompts } from '../../share/SharePromptCards';
 import { InterruptedCard } from './InterruptedCard';
 import { ModelSwitcher } from './ModelSwitcher';
 import { isClaudeAuthError } from '../../endless/ClaudeLogin';
@@ -218,6 +218,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
   const [ready, setReady] = useState(opensFromCache);
   const handleReady = useCallback(() => setReady(true), []);
   const hasPendingQuestion = !!pending?.questions?.length;
+  const sharePrompts = useHasSharePrompts(terminalId);
   // Doc chips and link clicks in this thread's messages, whichever harness wrote them.
   const threadDocs = useThreadDocChips(sessionId, terminalId);
   // Re-hide on an in-place thread switch — a layout effect so it lands before paint.
@@ -272,6 +273,12 @@ export function ChatView({ terminalId }: { terminalId: string }) {
                   {apiRetry ? <ApiRetryIndicator retry={apiRetry} /> : <WorkingIndicator />}
                 </MessageScroller.Item>
               )}
+              {/* A viewer's message on its way (share, 2026-12-01): the last row, where the message will land. */}
+              {sharePrompts && (
+                <MessageScroller.Item messageId="__share-prompts" style={{ display: 'flex' }}>
+                  <SharePromptCards terminalId={terminalId} />
+                </MessageScroller.Item>
+              )}
             </MessageScroller.Content>
             {/* Share a thread live: the viewers' pointers and highlights over the messages, and the
                 owner's own pointer out to them (desktop, live share only). Not a Content child: the
@@ -296,8 +303,6 @@ export function ChatView({ terminalId }: { terminalId: string }) {
 
       {/* Gated tools and blocked actions waiting for the person, pinned above the composer. */}
       <ApprovalCards terminalId={terminalId} pending={pending} refreshKey={`${items.length}:${connStatus}`} />
-      {/* A shared viewer's flagged prompt, waiting for the owner (share a thread live, 2026-12-01). */}
-      <ShareApprovalCards terminalId={terminalId} />
       {tab && <InterruptedCard tab={tab} />}
 
       {/* A hosted box signed out of Claude: the one guided "Connect your Claude account" step, above the composer. */}

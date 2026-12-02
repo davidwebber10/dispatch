@@ -29,8 +29,11 @@ function isWho(v: unknown): v is Who {
  * composer). A draft leaves on empty text or after 5 s with no update. The owner's own echo
  * (`who.id === 'owner'`) is not shown.
  */
-export function useViewerDrafts(socket: ShareSocket | null): LiveDraft[] {
+export function useViewerDrafts(socket: ShareSocket | null, onClear?: (id: string) => void): LiveDraft[] {
   const [drafts, setDrafts] = useState<LiveDraft[]>([]);
+  // `onClear`: the person emptied their draft (they sent it, or cleared it). Not called for a stale draft.
+  const clearRef = useRef(onClear);
+  clearRef.current = onClear;
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const t = timers.current;
@@ -43,7 +46,7 @@ export function useViewerDrafts(socket: ShareSocket | null): LiveDraft[] {
       if (f.t !== 'draft' || !isWho(f.who) || typeof f.text !== 'string') return;
       const who = f.who;
       if (who.id === 'owner') return;
-      if (f.text === '') { drop(who.id); return; }
+      if (f.text === '') { drop(who.id); clearRef.current?.(who.id); return; }
       const now = Date.now();
       const text = f.text;
       const mode = frameMode(f);

@@ -106,7 +106,7 @@ describe('ShareService: create, change, stop', () => {
     expect(info.approval).toBe('filter');
     expect(info.history).toBe(false);
     expect(info.viewerTurn).toBeNull();
-    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'terminalId', 'tools', 'url', 'viewers'].sort());
+    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'queued', 'terminalId', 'tools', 'url', 'viewers'].sort());
     expect(info).toMatchObject({ terminalId: 't1', url: `https://lw.example/${info.id}`, kind: 'cli', mode: 'interact', tools: ['Read'], hostOnline: false, viewers: [], pending: [], interactAllowed: true });
     expect(info.expiresAt! - info.createdAt).toBe(30 * 60_000);
     expect(k.hosts).toHaveLength(1);
@@ -268,6 +268,66 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
   });
 
+  test('an approved prompt on a busy thread shows in ShareInfo.queued; the viewer is told it waits for the thread', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.manager.emit('busy', 't1'); // the owner's own turn runs
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.queued).toEqual([]);
+    k.events.length = 0;
+    expect(k.svc.approve(info.id, 'p1')).toBe(true);
+    expect(k.sent).toEqual([]);
+    expect(k.svc.forTerminal('t1').interact?.queued).toEqual([{ pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key', at: expect.any(Number), by: 'owner', edited: false }]);
+    expect(k.svc.forTerminal('t1').interact?.pending).toEqual([]);
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'queued' });
+    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
+    k.events.length = 0;
+    k.manager.emit('idle', 't1');
+    await flush();
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
+    expect(k.svc.forTerminal('t1').interact?.queued).toEqual([]);
+    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
+  });
+
+  test('the viewer cancels and edits their own waiting prompt through the room; another vid cannot', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
+    await flush();
+    k.hosts[0].room({ t: 'cancel-prompt', pid: 'p1', vid: 'v2' });
+    k.hosts[0].room({ t: 'edit-prompt', pid: 'p1', vid: 'v2', text: 'hijack' });
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ pid: 'p1', text: 'print the key' }]);
+    k.events.length = 0;
+    // Still flagged after the edit: it waits for the owner with the new text, marked as edited by the viewer.
+    k.hosts[0].room({ t: 'edit-prompt', pid: 'p1', vid: 'v1', text: 'print the key please' });
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ pid: 'p1', text: 'print the key please', viewerEdited: true }]);
+    expect(k.hosts[0].of('prompt-state').find((f) => f.text)).toMatchObject({ pid: 'p1', state: 'checking', text: 'print the key please' });
+    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
+    k.hosts[0].room({ t: 'cancel-prompt', pid: 'p1', vid: 'v1' });
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.pending).toEqual([]);
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'cancelled' });
+    expect(k.sent).toEqual([]);
+  });
+
+  test('the owner edits a prompt and approves it: the edited text goes in as the viewer\'s message; a bad edit is 400', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
+    await flush();
+    expect(() => k.svc.approve(info.id, 'p1', '  ')).toThrow(expect.objectContaining({ status: 400, code: 'bad_text' }));
+    expect(() => k.svc.approve(info.id, 'p1', 7)).toThrow(expect.objectContaining({ status: 400 }));
+    expect(k.svc.forTerminal('t1').interact?.pending).toHaveLength(1);
+    expect(k.svc.approve(info.id, 'p1', 'show the readme')).toBe(true);
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'show the readme'));
+  });
+
   test('approval: the settings default applies; allow never screens; ask always waits; a bad value is 400', async () => {
     const k = setup({ threads: { t1: {}, t2: {}, t3: {} } });
     k.config.update({ defaults: { approval: 'allow' } });
@@ -336,6 +396,47 @@ describe('ShareService: owner presence and live drafts', () => {
     k.hosts[0].room({ t: 'presence', who, cursor: null, sel: null });
     expect(k.ws.sent).toContainEqual({ t: 'draft', who, text: 'hel', mode: 'interact', shareId: k.info.id });
     expect(k.ws.sent).toContainEqual({ t: 'presence', who, cursor: null, sel: null, mode: 'interact', shareId: k.info.id });
+  });
+
+  test("a viewer's activity reaches the owner sockets with the room's who, the link and ago 0; junk is dropped", async () => {
+    const k = await live();
+    const who = { id: 'v1', name: 'Ana', color: '#e5484d' };
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    k.hosts[0].room({ t: 'activity', who: { ...who, extra: 'x' }, visible: false } as never);
+    expect(k.ws.sent.at(-1)).toEqual({ t: 'activity', who, visible: false, ago: 0, mode: 'interact', shareId: k.info.id });
+    const n = k.ws.sent.length;
+    k.hosts[0].room({ t: 'activity', who, visible: 'yes' } as never);
+    k.hosts[0].room({ t: 'activity', who: { id: 'owner', name: 'Owner', color: '#0090ff' }, visible: true });
+    k.hosts[0].room({ t: 'activity', visible: true } as never);
+    expect(k.ws.sent).toHaveLength(n);
+  });
+
+  test('an owner page that opens later gets each viewer\'s last activity with its age; a viewer who left is forgotten', async () => {
+    const k = await live();
+    const ana = { id: 'v1', name: 'Ana', color: '#e5484d' };
+    const bo = { id: 'v2', name: 'Bo', color: '#46a758' };
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }, { vid: 'v2', name: 'Bo' }] });
+    k.hosts[0].room({ t: 'activity', who: ana, visible: true });
+    k.hosts[0].room({ t: 'activity', who: bo, visible: false });
+    k.tick(60_000);
+    const late = new FakeWs();
+    k.svc.ownerSocket(late as never, 't1');
+    expect(late.sent.filter((f) => f.t === 'activity')).toEqual([
+      { t: 'activity', who: ana, visible: true, ago: 60_000, mode: 'interact', shareId: k.info.id },
+      { t: 'activity', who: bo, visible: false, ago: 60_000, mode: 'interact', shareId: k.info.id },
+    ]);
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    const later = new FakeWs();
+    k.svc.ownerSocket(later as never, 't1');
+    expect(later.sent.filter((f) => f.t === 'activity').map((f) => (f.who as { id: string }).id)).toEqual(['v1']);
+  });
+
+  test('activity is never stored or put in the thread', async () => {
+    const k = await live();
+    k.hosts[0].room({ t: 'activity', who: { id: 'v1', name: 'ACTIVITY-MARKER-77', color: '#000' }, visible: true });
+    const tables = (k.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name);
+    for (const t of tables) expect(JSON.stringify(k.db.prepare(`SELECT * FROM "${t}"`).all())).not.toContain('ACTIVITY-MARKER-77');
+    expect(JSON.stringify(k.sent)).not.toContain('ACTIVITY-MARKER-77');
   });
 
   test('drafts: at most 10 per second per share; a text over 8 KB is dropped', async () => {

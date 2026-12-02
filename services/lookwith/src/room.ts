@@ -29,7 +29,7 @@ interface ViewerAttachment { role: 'viewer'; vid: string; name: string; color: s
 interface HostAttachment { role: 'host' }
 type Attachment = ViewerAttachment | HostAttachment;
 
-const FINAL_STATES: PromptState[] = ['sent', 'declined', 'blocked'];
+const FINAL_STATES: PromptState[] = ['sent', 'declined', 'blocked', 'cancelled'];
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
@@ -70,6 +70,7 @@ export class ShareRoom extends DurableObject<Env> {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private presenceBuckets = new Map<string, Bucket>();
   private draftBuckets = new Map<string, Bucket>();
+  private activityBuckets = new Map<string, Bucket>();
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -365,6 +366,7 @@ export class ShareRoom extends DurableObject<Env> {
       if (h) { this.send(h, { t: 'presence', who, cursor: null, sel: null }); this.send(h, { t: 'draft', who, text: '' }); }
       this.presenceBuckets.delete(a.vid);
       this.draftBuckets.delete(a.vid);
+      this.activityBuckets.delete(a.vid);
       this.announceViewers(ws);
     }
   }
@@ -413,7 +415,7 @@ export class ShareRoom extends DurableObject<Env> {
         // Only the person who wrote the prompt learns its state (and the reason).
         const vid = await this.ctx.storage.get<string>(`pid:${f.pid}`);
         if (!vid) return;
-        this.toVid(vid, { t: 'prompt-state', pid: f.pid, state: f.state, reason: f.reason });
+        this.toVid(vid, { t: 'prompt-state', pid: f.pid, state: f.state, reason: f.reason, ...(typeof f.text === 'string' ? { text: f.text } : {}) });
         if (FINAL_STATES.includes(f.state)) await this.ctx.storage.delete(`pid:${f.pid}`);
         return;
       }
@@ -440,6 +442,13 @@ export class ShareRoom extends DurableObject<Env> {
     }
     const m = await this.live();
     if (!m) return;
+    if (f.t === 'activity') {
+      // Visible or not, to the host only (the owner's "Viewing now"); never to other viewers, never stored.
+      if (!bucket(this.activityBuckets, a.vid, LIMITS.activityPerSecond).take()) return;
+      const h = this.host();
+      if (h) this.send(h, { t: 'activity', who, visible: f.visible });
+      return;
+    }
     if (f.t === 'draft') {
       // Drafts only from people who can send prompts; relayed live, never stored.
       if (m.mode !== 'interact') return;
@@ -451,6 +460,7 @@ export class ShareRoom extends DurableObject<Env> {
       return;
     }
     if (m.mode !== 'interact') return this.send(ws, { t: 'error', code: 'view-only', message: 'This share is view only.' });
+    if (f.t === 'cancel-prompt' || f.t === 'edit-prompt') return this.onChangePrompt(ws, a, f);
     const text = f.text.trim();
     if (!text) return;
     if (new TextEncoder().encode(text).length > LIMITS.promptMaxBytes) {
@@ -459,17 +469,45 @@ export class ShareRoom extends DurableObject<Env> {
     const h = this.host();
     if (!h) return this.send(ws, { t: 'error', code: 'host-offline', message: 'The owner is offline. Try again later.' });
     // Rate limits live in storage, keyed by the person (not the socket), plus a budget for the whole room.
-    const now = Date.now();
-    const last = (await this.ctx.storage.get<number>(`rate:${a.vid}`)) ?? 0;
-    const room = ((await this.ctx.storage.get<number[]>('roomPrompts')) ?? []).filter((t) => now - t < 60_000);
-    if (now - last < LIMITS.promptMinIntervalMs || room.length >= LIMITS.roomPromptsPerMinute) {
-      return this.send(ws, { t: 'error', code: 'rate-limited', message: 'Wait a few seconds before the next message.' });
-    }
-    await this.ctx.storage.put({ [`rate:${a.vid}`]: now, roomPrompts: [...room, now] });
+    if (!(await this.takePromptRate(ws, a))) return;
     const pid = randomId(10);
     await this.ctx.storage.put(`pid:${pid}`, a.vid);
     this.send(ws, { t: 'prompt-ack', pid, text });
     this.send(h, { t: 'prompt', pid, vid: a.vid, name: a.name, text });
+  }
+
+  /** The per-person interval and the room budget for prompts (and edits). False: refused, the viewer is told. */
+  private async takePromptRate(ws: WebSocket, a: ViewerAttachment): Promise<boolean> {
+    const now = Date.now();
+    const last = (await this.ctx.storage.get<number>(`rate:${a.vid}`)) ?? 0;
+    const room = ((await this.ctx.storage.get<number[]>('roomPrompts')) ?? []).filter((t) => now - t < 60_000);
+    if (now - last < LIMITS.promptMinIntervalMs || room.length >= LIMITS.roomPromptsPerMinute) {
+      this.send(ws, { t: 'error', code: 'rate-limited', message: 'Wait a few seconds before the next message.' });
+      return false;
+    }
+    await this.ctx.storage.put({ [`rate:${a.vid}`]: now, roomPrompts: [...room, now] });
+    return true;
+  }
+
+  /**
+   * The viewer withdraws or edits a prompt that has not gone in. Only its writer may: the pid must map to this
+   * socket's vid (a final state deletes the map, so a sent prompt is never changed). The host gets the room's vid,
+   * never one from the frame; the daemon checks the prompt's state and its owner again.
+   */
+  private async onChangePrompt(ws: WebSocket, a: ViewerAttachment, f: { t: 'cancel-prompt'; pid: string } | { t: 'edit-prompt'; pid: string; text: string }) {
+    const owner = await this.ctx.storage.get<string>(`pid:${f.pid}`);
+    if (owner !== a.vid) return this.send(ws, { t: 'error', code: 'not-editable', message: 'That message can no longer change.' });
+    const h = this.host();
+    if (!h) return this.send(ws, { t: 'error', code: 'host-offline', message: 'The owner is offline. Try again later.' });
+    if (f.t === 'cancel-prompt') return this.send(h, { t: 'cancel-prompt', pid: f.pid, vid: a.vid });
+    const text = f.text.trim();
+    if (!text) return;
+    if (new TextEncoder().encode(text).length > LIMITS.promptMaxBytes) {
+      return this.send(ws, { t: 'error', code: 'too-long', message: 'The message is too long (8 KB at most).' });
+    }
+    // An edit is checked again like a new prompt: the same per-person and room limits.
+    if (!(await this.takePromptRate(ws, a))) return;
+    this.send(h, { t: 'edit-prompt', pid: f.pid, vid: a.vid, text });
   }
 
   async alarm() {

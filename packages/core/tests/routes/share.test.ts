@@ -109,6 +109,13 @@ describe('thread share routes', () => {
     expect((await request(app).patch('/api/terminals/term/share/edit').set(ORIGIN).send({ minutes: 5 })).status).toBe(400);
     expect((await request(app).delete('/api/terminals/term/share/edit').set(ORIGIN)).status).toBe(400);
     expect((await request(app).post(`/api/shares/${s.id}/prompts/nope/approve`).set(ORIGIN)).status).toBe(404);
+    // Edit before approve: an optional { text }; an empty or non-string text is 400, a good one still needs the prompt.
+    const emptyEdit = await request(app).post(`/api/shares/${s.id}/prompts/nope/approve`).set(ORIGIN).send({ text: ' \n ' });
+    expect(emptyEdit.status).toBe(400);
+    expect(emptyEdit.body.error).toBe('bad_text');
+    expect((await request(app).post(`/api/shares/${s.id}/prompts/nope/approve`).set(ORIGIN).send({ text: 5 })).status).toBe(400);
+    expect((await request(app).post(`/api/shares/${s.id}/prompts/nope/approve`).set(ORIGIN).send({ text: 'fine' })).status).toBe(404);
+    expect(got.view.queued).toEqual([]);
     expect((await request(app).post('/api/terminals/term/share/stop-turn').set(ORIGIN)).status).toBe(404);
     const again = await request(app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'view', tools: [], minutes: 30 });
     expect(again.status).toBe(409);

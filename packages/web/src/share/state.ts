@@ -178,8 +178,11 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
       if (prompts === s.prompts) prompts = patchPrompt(s.prompts, waiting, { pid: f.pid, state: 'checking', text: f.text });
       return { ...s, prompts };
     }
-    case 'prompt-state':
-      return { ...s, prompts: patchPrompt(s.prompts, (p) => p.pid === f.pid, { state: f.state, reason: f.reason }) };
+    case 'prompt-state': {
+      // `text`: the daemon took my edit; it is the text the thread will get (cleaned). Anything else is ignored.
+      const text = typeof f.text === 'string' && f.text.trim() ? { text: f.text.slice(0, LIMITS.promptMaxBytes) } : {};
+      return { ...s, prompts: patchPrompt(s.prompts, (p) => p.pid === f.pid, { state: f.state, reason: f.reason, ...text }) };
+    }
     case 'error': {
       if (PROMPT_ERRORS.has(f.code)) {
         const prompts = patchPrompt(s.prompts, (p) => p.state === 'sending' && !p.pid, { state: 'failed', error: f.message });
@@ -217,12 +220,19 @@ export function liveDrafts(drafts: Record<string, DraftState>, now: number): Dra
   return Object.values(drafts).filter((d) => d.text && now - d.at <= DRAFT_TTL_MS).sort((a, b) => a.at - b.at);
 }
 
+/** My message may still change (Edit, Withdraw): it waits for the owner or for the thread, and the room knows it. */
+export function canChange(p: MyPrompt): boolean {
+  return !!p.pid && (p.state === 'waiting' || p.state === 'queued');
+}
+
 /** The words for a prompt state (Checking → Waiting for the owner → Sent / Declined / Blocked). */
 export function promptLabel(p: MyPrompt): string {
   switch (p.state) {
     case 'sending': return 'Sending';
     case 'checking': return 'Checking';
     case 'waiting': return 'Waiting for the owner';
+    case 'queued': return 'In line';
+    case 'cancelled': return 'Withdrawn';
     case 'sent': return 'Sent';
     case 'declined': return p.reason ? `Declined: ${p.reason}` : 'Declined';
     case 'blocked': return p.reason ? `Blocked: ${p.reason}` : 'Blocked';

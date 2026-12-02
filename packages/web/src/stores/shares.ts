@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
-import { shareApi, type ShareInfo, type ShareMode, type ThreadShares } from '../api/share';
+import { shareApi, type ShareInfo, type ShareMode, type ShareQueuedPrompt, type ThreadShares } from '../api/share';
 import type { ServerEvent } from '../api/events-socket';
 import { can } from '../lib/profile';
 
@@ -122,4 +122,9 @@ export function shareTotals(t: ThreadShares): ShareTotals | null {
     // Approvals come only from the Interact link.
     waiting: (t.interact?.pending.length ?? 0) > 0,
   };
+}
+
+/** The Interact link's messages that are let in and wait for the thread to finish its turn, oldest first. */
+export function queuedPrompts(t: ThreadShares): ShareQueuedPrompt[] {
+  return t.interact?.queued ?? [];
 }

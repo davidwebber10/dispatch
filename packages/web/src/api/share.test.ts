@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ApiError } from './client';
-import { shareApi, shareErrorText } from './share';
+import { approvePrompt, shareApi, shareErrorText } from './share';
 
 beforeEach(() => { vi.stubGlobal('fetch', vi.fn()); });
 afterEach(() => vi.unstubAllGlobals());
@@ -89,6 +89,21 @@ test('approve and decline POST to the prompt routes of the share', async () => {
   expect(call(0)[0]).toBe('/api/shares/abc/prompts/p1/approve');
   expect(call(0)[1].method).toBe('POST');
   expect(call(1)[0]).toBe('/api/shares/abc/prompts/p2/decline');
+});
+
+test('approve with an edit sends { text }; approvePrompt is the same call; no edit sends no body', async () => {
+  mockJson({ ok: true });
+  mockJson({ ok: true });
+  await shareApi.approveSharePrompt('abc', 'p1', 'my words');
+  await approvePrompt('a b', 'p/2');
+  expect(call(0)[0]).toBe('/api/shares/abc/prompts/p1/approve');
+  expect(JSON.parse(String(call(0)[1].body))).toEqual({ text: 'my words' });
+  expect(call(1)[0]).toBe('/api/shares/a%20b/prompts/p%2F2/approve');
+  expect(call(1)[1].body).toBeUndefined();
+});
+
+test('shareErrorText: a bad edit is in plain words', () => {
+  expect(shareErrorText(new Error('POST /api/shares/a/prompts/p/approve failed: 400 — bad_text'))).toBe('The edited message is empty or too long.');
 });
 
 test('shareErrorText: each daemon code in plain words; an unknown error keeps its message', () => {

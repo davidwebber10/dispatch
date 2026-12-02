@@ -1,40 +1,87 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
-import { CheckCircle, CircleNotch, Hourglass, PaperPlaneRight, ShieldWarning, WarningCircle, X, XCircle } from '@phosphor-icons/react';
+import { ArrowUUpLeft, CheckCircle, CircleNotch, Hourglass, PencilSimple, PaperPlaneRight, ShieldWarning, WarningCircle, X, XCircle } from '@phosphor-icons/react';
 import { LIMITS } from './protocol';
-import { promptLabel, type MyPrompt } from './state';
+import { canChange, promptLabel, type MyPrompt } from './state';
 import { useDraftSender } from './drafts';
 
 function StateIcon({ p }: { p: MyPrompt }) {
   switch (p.state) {
     case 'sending':
     case 'checking': return <CircleNotch size={13} className="share-spin" />;
-    case 'waiting': return <Hourglass size={13} />;
+    case 'waiting':
+    case 'queued': return <Hourglass size={13} />;
     case 'sent': return <CheckCircle size={14} weight="fill" />;
     case 'declined': return <XCircle size={14} weight="fill" />;
     case 'blocked': return <ShieldWarning size={14} weight="fill" />;
+    case 'cancelled': return <ArrowUUpLeft size={14} />;
     case 'failed': return <WarningCircle size={14} weight="fill" />;
   }
 }
 
-const DONE = new Set(['declined', 'blocked', 'failed', 'sent']);
+const DONE = new Set(['declined', 'blocked', 'failed', 'sent', 'cancelled']);
+
+const bytesOf = (s: string) => new TextEncoder().encode(s).length;
+
+/** One of my messages. While it waits (for the owner or the thread) I can edit it or withdraw it. */
+function PromptRow({ p, onDismiss, onCancel, onEdit }: { p: MyPrompt; onDismiss: (localId: string) => void; onCancel?: (pid: string) => void; onEdit?: (pid: string, text: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const changeable = canChange(p);
+  const editing = draft !== null && changeable;
+  const tooLong = editing && bytesOf(draft.trim()) > LIMITS.promptMaxBytes;
+  const save = () => {
+    const t = draft?.trim();
+    if (!t || tooLong || !p.pid) return;
+    onEdit?.(p.pid, t);
+    setDraft(null);
+  };
+  // Waiting and queued states carry a short reason from the daemon (who or what it waits for, or why an edit was refused).
+  const note = changeable && p.reason ? p.reason : null;
+  return (
+    <li className={`share-prompt share-prompt--${p.state}`}>
+      {editing ? (
+        <div className="share-prompt__edit">
+          <textarea className="share-prompt__editbox" aria-label="Edit your message" value={draft} rows={3} autoFocus
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); } if (e.key === 'Escape') setDraft(null); }} />
+          {tooLong && <div className="share-prompt__note share-prompt__note--error">The message is too long (8 KB at most).</div>}
+          <div className="share-prompt__actions">
+            <button type="button" className="share-chip-btn" onClick={() => setDraft(null)}>Cancel</button>
+            <button type="button" className="share-chip-btn share-chip-btn--primary" disabled={!draft.trim() || tooLong} onClick={save}>Save</button>
+          </div>
+        </div>
+      ) : (
+        <div className="share-prompt__text">{p.text}</div>
+      )}
+      <div className="share-prompt__state" role="status">
+        <StateIcon p={p} />
+        <span>{promptLabel(p)}</span>
+        {DONE.has(p.state) && (
+          <button type="button" className="share-icon-btn" aria-label="Dismiss" onClick={() => onDismiss(p.localId)}><X size={12} weight="bold" /></button>
+        )}
+      </div>
+      {note && !editing && <div className="share-prompt__note">{note}</div>}
+      {changeable && !editing && p.pid && (
+        <div className="share-prompt__actions">
+          {onEdit && <button type="button" className="share-chip-btn" onClick={() => setDraft(p.text)}><PencilSimple size={13} />Edit</button>}
+          {onCancel && <button type="button" className="share-chip-btn" onClick={() => onCancel(p.pid!)}><ArrowUUpLeft size={13} />Withdraw</button>}
+        </div>
+      )}
+    </li>
+  );
+}
 
 /** My messages on their way: the text and the state the room reports. */
-export function PromptTray({ prompts, onDismiss, max = 3 }: { prompts: MyPrompt[]; onDismiss: (localId: string) => void; max?: number }) {
+export function PromptTray({ prompts, onDismiss, onCancel, onEdit, max = 3 }: {
+  prompts: MyPrompt[]; onDismiss: (localId: string) => void; max?: number;
+  /** Withdraw my message (it has not gone in yet). */
+  onCancel?: (pid: string) => void;
+  /** Change my message (it has not gone in yet); the daemon checks it again. */
+  onEdit?: (pid: string, text: string) => void;
+}) {
   if (!prompts.length) return null;
   return (
     <ul className="share-prompts" aria-label="Your messages">
-      {prompts.slice(-max).map((p) => (
-        <li key={p.localId} className={`share-prompt share-prompt--${p.state}`}>
-          <div className="share-prompt__text">{p.text}</div>
-          <div className="share-prompt__state" role="status">
-            <StateIcon p={p} />
-            <span>{promptLabel(p)}</span>
-            {DONE.has(p.state) && (
-              <button type="button" className="share-icon-btn" aria-label="Dismiss" onClick={() => onDismiss(p.localId)}><X size={12} weight="bold" /></button>
-            )}
-          </div>
-        </li>
-      ))}
+      {prompts.slice(-max).map((p) => <PromptRow key={p.localId} p={p} onDismiss={onDismiss} onCancel={onCancel} onEdit={onEdit} />)}
     </ul>
   );
 }

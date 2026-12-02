@@ -56,6 +56,22 @@ describe('parseViewerFrame', () => {
     expect(parseViewerFrame(JSON.stringify({ t: 'presence', cursor: { col: 3, row: 40 }, sel: { start: { col: 0, row: 1 }, end: { col: 5, row: 2 } } }))).not.toBeNull();
     expect(parseViewerFrame(JSON.stringify({ t: 'presence', cursor: null, sel: null }))).toEqual({ t: 'presence', cursor: null, sel: null });
   });
+  it('accepts cancel and edit of my prompt, with a well-formed pid only; extra keys (a vid) never travel on', () => {
+    expect(parseViewerFrame(JSON.stringify({ t: 'cancel-prompt', pid: 'abc234', vid: 'someone-else' }))).toEqual({ t: 'cancel-prompt', pid: 'abc234' });
+    expect(parseViewerFrame(JSON.stringify({ t: 'edit-prompt', pid: 'abc234', text: 'new', vid: 'x' }))).toEqual({ t: 'edit-prompt', pid: 'abc234', text: 'new' });
+    expect(parseViewerFrame(JSON.stringify({ t: 'cancel-prompt', pid: '../x' }))).toBeNull();
+    expect(parseViewerFrame(JSON.stringify({ t: 'cancel-prompt' }))).toBeNull();
+    expect(parseViewerFrame(JSON.stringify({ t: 'edit-prompt', pid: 'abc234' }))).toBeNull();
+    expect(parseViewerFrame(JSON.stringify({ t: 'edit-prompt', pid: 'abc234', text: 5 }))).toBeNull();
+  });
+  it('accepts activity with a boolean only; extra keys (a who, a time) never travel on', () => {
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity', visible: true }))).toEqual({ t: 'activity', visible: true });
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity', visible: false, who: { id: 'owner' }, at: 1 }))).toEqual({ t: 'activity', visible: false });
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity', visible: 'yes' }))).toBeNull();
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity', visible: 1 }))).toBeNull();
+    expect(parseViewerFrame(JSON.stringify({ t: 'activity' }))).toBeNull();
+    expect(LIMITS.activityPerSecond).toBe(2);
+  });
   it('rejects junk', () => {
     expect(parseViewerFrame('nope')).toBeNull();
     expect(parseViewerFrame('{"t":"snapshot"}')).toBeNull();

@@ -66,7 +66,16 @@ button { font-family: inherit; }
 .share-prompt { max-width: 82%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .share-prompt__text { padding: 8px 13px; border-radius: var(--radius-lg); background: var(--color-elevated); border: 1px dashed var(--color-border-hover); color: var(--color-text-primary); font: 400 var(--fs-14)/1.5 var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; }
 .share-prompt__state { display: inline-flex; align-items: center; gap: 5px; font: 500 var(--fs-12) var(--font-sans); color: var(--color-text-secondary); }
-.share-prompt--waiting .share-prompt__state { color: var(--color-status-amber); }
+.share-prompt--waiting .share-prompt__state, .share-prompt--queued .share-prompt__state { color: var(--color-status-amber); }
+.share-prompt__note { font: 400 var(--fs-12)/1.4 var(--font-sans); color: var(--color-text-secondary); text-align: right; }
+.share-prompt__note--error { color: var(--color-status-red); }
+.share-prompt__actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.share-prompt__edit { display: flex; flex-direction: column; gap: 6px; width: min(560px, 100%); }
+.share-prompt__editbox { width: 100%; min-height: 64px; max-height: 30vh; resize: vertical; padding: 8px 12px; border-radius: var(--radius-lg); border: 1px solid var(--color-border-strong); background: var(--color-elevated); color: var(--color-text-primary); font: 400 var(--fs-14)/1.5 var(--font-sans); }
+.share-chip-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: var(--radius-md); border: 1px solid var(--color-border-strong); background: var(--color-elevated); color: var(--color-text-primary); font: 500 var(--fs-12) var(--font-sans); cursor: pointer; }
+.share-chip-btn:hover { background: var(--color-hover); }
+.share-chip-btn:disabled { opacity: 0.5; cursor: default; }
+.share-chip-btn--primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-on-accent); }
 .share-prompt--sent .share-prompt__state { color: var(--color-status-green); }
 .share-prompt--declined .share-prompt__state, .share-prompt--blocked .share-prompt__state, .share-prompt--failed .share-prompt__state { color: var(--color-status-red); }
 .share-composer { max-width: 780px; margin: 0 auto; padding: 10px var(--space-4) 10px; }

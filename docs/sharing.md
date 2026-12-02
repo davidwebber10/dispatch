@@ -63,7 +63,7 @@ interact share can send messages to the thread, and only its viewers' turns go t
 | `DELETE /api/terminals/:tid/share/:mode` | end that share |
 | `POST /api/terminals/:tid/share/stop-turn` | stop the running viewer turn |
 | `GET /api/shares` | every live share (a thread can be there two times) |
-| `POST /api/shares/:id/prompts/:pid/approve` and `…/decline` | answer a waiting message |
+| `POST /api/shares/:id/prompts/:pid/approve` and `…/decline` | answer a waiting message. `approve` takes an optional JSON body `{ "text": "…" }`: your edit of the message. An empty or too long edit is 400 `bad_text` |
 | `WS /api/terminals/:tid/share/ws` | the owner socket: the frames of both rooms, each with `mode` and `shareId` |
 
 The `share:changed` event carries `terminalId` and `mode`.
@@ -78,9 +78,27 @@ The `share:changed` event carries `terminalId` and `mode`.
 
 The tool gate applies in all three modes. The Haiku check is a filter, not a security boundary.
 
-A message that waits for you sends a push alert and shows a card with the full text. The viewer sees
-only a short state ("checking", "waiting", "sent", "declined", "blocked"). The viewer never sees the
-model's reason.
+A message that waits for you sends a push alert and shows a card with the full text. In a Pretty
+thread the cards are the last rows of the chat, where the message will land. In a CLI thread they
+stack above the terminal. Each card has one state: "Running", "Waits for you" (Approve, Edit, Decline)
+or "Approved · waits for the thread". When the message goes in, its card goes and the viewer's message
+takes its place. The viewer sees
+only a short state ("checking", "waiting", "queued", "sent", "declined", "blocked", "cancelled"). The
+viewer never sees the model's reason.
+
+A viewer message runs in its own turn, so it goes in only when the thread is idle. An approved message
+that waits for the thread is in `queued` of the share info (`by`: `owner`, `filter` or `allow`), and the
+viewer sees "In line".
+
+You can edit a message before you approve it. Dispatch cleans your text the same way as a viewer's
+text (hidden characters out, long blank runs cut, 8 KB at most). It still goes in as the viewer's
+message, with the share's tools and the tool gate. The queued item has `edited: true`.
+
+A viewer can withdraw or edit their own message while it waits for you or for the thread. Only the
+viewer who wrote it can do this. An edit goes through the approval again: with `ask` it waits for you
+with the new text (also when you approved the old text), with `filter` the model checks it again. With
+`allow` a viewer can only withdraw a message. A message that went in cannot change. A card for a
+message that the viewer edited has `viewerEdited: true`.
 
 ## The tool gate
 

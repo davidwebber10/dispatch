@@ -186,6 +186,18 @@ describe('lookwith relay (live)', () => {
     expect((await v2.next('draft')).text).toBe('please re');
     h.send({ t: 'draft', who: { id: 'owner', name: 'David', color: '#0090ff' }, text: 'sure, one sec' });
     expect((await v.next('draft')).who.id).toBe('owner');
+
+    // Activity goes to the host only, with the room's who (never the frame's), at most 2 a second.
+    v.send({ t: 'activity', visible: false, who: { id: 'owner', name: 'David', color: '#0090ff' } });
+    expect(await h.next('activity')).toEqual({ t: 'activity', who: { id: hp.who.id, name: 'Ana', color: hp.who.color }, visible: false });
+    for (let i = 0; i < 6; i++) v.send({ t: 'activity', visible: i % 2 === 0 });
+    v.send({ t: 'activity', visible: 'yes' }); // malformed: dropped
+    await new Promise((r) => setTimeout(r, 400));
+    const burst = h.frames.filter((f) => f.t === 'activity');
+    expect(burst.length).toBeGreaterThanOrEqual(1);
+    expect(burst.length).toBeLessThanOrEqual(3);
+    expect(burst.every((f) => typeof f.visible === 'boolean' && f.who.name === 'Ana')).toBe(true);
+    expect(v2.frames.some((f) => f.t === 'activity')).toBe(false);
     v.send({ t: 'prompt', text: 'please read README' });
     const ack = await v.next('prompt-ack');
     const hpr = await h.next('prompt');
@@ -306,6 +318,41 @@ describe('lookwith relay (live)', () => {
     expect(c.ws.readyState).toBeGreaterThanOrEqual(2);
     h.close();
   });
+
+  it('cancel and edit: only the writer of a prompt, forwarded with the room\'s vid; a final prompt is not editable', async () => {
+    const s = id('editp');
+    await create(s, { mode: 'interact', tools: [] });
+    const ana = await join(s, PIN, 'Ana');
+    const bo = await join(s, PIN, 'Bo');
+    const h = host(s); await h.open();
+    const a = viewer(s, ana.cookie!); await a.open(); const ah = await a.next('hello');
+    const b = viewer(s, bo.cookie!); await b.open(); await b.next('hello');
+    a.send({ t: 'prompt', text: 'first words' });
+    const ack = await a.next('prompt-ack');
+    await h.next('prompt');
+    // Bo cannot touch Ana's prompt (the vid in a frame body is ignored).
+    b.send({ t: 'cancel-prompt', pid: ack.pid, vid: ah.vid });
+    expect((await b.next('error')).code).toBe('not-editable');
+    b.send({ t: 'edit-prompt', pid: ack.pid, text: 'hijack', vid: ah.vid });
+    expect((await b.next('error')).code).toBe('not-editable');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(h.frames.some((f) => f.t === 'cancel-prompt' || f.t === 'edit-prompt')).toBe(false);
+    // Ana edits (after the per-person interval) and cancels: the host gets her vid.
+    await new Promise((r) => setTimeout(r, 3100));
+    a.send({ t: 'edit-prompt', pid: ack.pid, text: '  better words  ' });
+    expect(await h.next('edit-prompt')).toEqual({ t: 'edit-prompt', pid: ack.pid, vid: ah.vid, text: 'better words' });
+    h.send({ t: 'prompt-state', pid: ack.pid, state: 'checking', text: 'better words' });
+    expect(await a.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'checking', text: 'better words' });
+    a.send({ t: 'cancel-prompt', pid: ack.pid });
+    expect(await h.next('cancel-prompt')).toEqual({ t: 'cancel-prompt', pid: ack.pid, vid: ah.vid });
+    h.send({ t: 'prompt-state', pid: ack.pid, state: 'cancelled' });
+    expect(await a.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'cancelled' });
+    // Final: the room forgets the pid, so a later edit is refused.
+    await new Promise((r) => setTimeout(r, 200));
+    a.send({ t: 'cancel-prompt', pid: ack.pid });
+    expect((await a.next('error')).code).toBe('not-editable');
+    h.close();
+  }, 20_000);
 
   it('ends the share at its end time', async () => {
     const s = id('expire');

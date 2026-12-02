@@ -17,7 +17,7 @@ import {
 import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
 import { HostConnection, hostSocketUrl, type HostConnectionOptions } from './host.js';
 import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
-import { PromptPipeline, type ApprovalMode, type PendingPrompt, type PipelineShare, type TurnsLike } from './pipeline.js';
+import { PromptEditError, PromptPipeline, editedPromptText, type ApprovalMode, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike } from './pipeline.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
@@ -45,7 +45,13 @@ export interface ShareInfo {
    * The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. `text` has its
    * hidden characters removed (exactly what the thread will get); `length` is its full length in characters.
    */
-  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number }[];
+  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number; viewerEdited?: boolean }[];
+  /**
+   * The prompts let in that wait for an idle thread (a viewer turn needs its own turn), oldest first. `by`: who let
+   * it in ('owner' approved it, 'filter' the AI check passed it, 'allow' the share lets every prompt in);
+   * `edited`: the owner changed the text before approving it. Always empty on the View only link.
+   */
+  queued: QueuedPrompt[];
   interactAllowed: boolean;
   /**
    * A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's
@@ -184,6 +190,8 @@ interface Live {
   /** Recent send times of owner drafts and presence (rate limits). */
   draftTimes: number[];
   presenceTimes: number[];
+  /** Each viewer's latest activity report (visible and focused, or not): live state only, never stored. */
+  activity: Map<string, { who: Who; visible: boolean; at: number }>;
   /** CLI, history off: the bytes since the share began (capped), the snapshot after a reconnect. */
   ptySince: string[];
   ptySinceBytes: number;
@@ -233,7 +241,7 @@ export class ShareService {
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
       isBusy: (tid) => this.busy.has(tid) || this.inFlight(tid) > 0,
       share: (id) => this.pipelineShare(id),
-      sendState: (id, pid, state, reason) => this.sendState(id, pid, state, reason),
+      sendState: (id, pid, state, reason, text) => this.sendState(id, pid, state, reason, text),
       notifyFlagged: (share, p) => this.notifyFlagged(share, p),
       changed: (tid) => this.changed(tid, 'interact'),
       released: (tid) => this.release(tid),
@@ -299,7 +307,8 @@ export class ShareService {
       kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
-      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at }) => ({ pid, vid, name, text, length, reason, at })),
+      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at, viewerEdited }) => ({ pid, vid, name, text, length, reason, at, ...(viewerEdited ? { viewerEdited } : {}) })),
+      queued: this.pipeline.queued(row.id),
       interactAllowed: this.interactAllowed(row.terminalId),
       viewerTurn: row.mode === 'interact' ? this.viewerTurnOf(row.terminalId) : null,
     };
@@ -472,7 +481,19 @@ export class ShareService {
     if (err && !(err instanceof ShareError && err.code === 'share_server_not_configured')) console.warn('[share] the relay did not confirm the end:', err instanceof Error ? err.message : err);
   }
 
-  approve(shareId: string, pid: string): boolean { return this.pipeline.approve(shareId, pid); }
+  /**
+   * The owner approves a waiting prompt (POST /api/shares/:id/prompts/:pid/approve). `text` (optional, the JSON
+   * body's): the owner's edit, cleaned like a viewer prompt; a bad one is 400 `bad_text` and the prompt still waits.
+   */
+  approve(shareId: string, pid: string, text?: unknown): boolean {
+    if (text === undefined) return this.pipeline.approve(shareId, pid);
+    const e = editedPromptText(text);
+    if ('error' in e) throw new ShareError(400, 'bad_text', e.error);
+    try { return this.pipeline.approve(shareId, pid, e.text); } catch (err) {
+      if (err instanceof PromptEditError) throw new ShareError(400, 'bad_text', err.message);
+      throw err;
+    }
+  }
 
   /**
    * The owner stops a viewer's turn (POST /api/terminals/:tid/share/stop-turn): the gate denies every
@@ -557,7 +578,7 @@ export class ShareService {
     };
     const l: Live = {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
-      draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0,
+      draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(),
     };
     this.live.set(row.id, l);
     this.secretsCache = null; // the new PIN is masked from the first frame
@@ -823,6 +844,7 @@ export class ShareService {
     switch (f.t) {
       case 'viewers':
         l.viewers = Array.isArray(f.list) ? f.list.filter((v) => v && typeof v.vid === 'string' && typeof v.name === 'string') : [];
+        for (const vid of [...l.activity.keys()]) if (!l.viewers.some((v) => v.vid === vid)) l.activity.delete(vid);
         this.sendOwners(tid, { t: 'viewers', list: l.viewers, ...from });
         this.changed(tid, l.row.mode);
         return;
@@ -831,6 +853,28 @@ export class ShareService {
         if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) { this.sendState(shareId, f.pid, 'blocked', 'The message is too long.'); return; }
         void this.pipeline.onPrompt(shareId, { pid: f.pid, vid: String(f.vid ?? ''), name: f.name, text: f.text });
         return;
+      // The viewer withdraws or edits their own prompt. `vid` is the room's (from the viewer's socket); the
+      // pipeline takes it only for that viewer's prompt that has not gone in.
+      case 'cancel-prompt':
+        if (typeof f.pid !== 'string' || typeof f.vid !== 'string' || !f.vid) return;
+        this.pipeline.cancel(shareId, f.vid, f.pid);
+        return;
+      case 'edit-prompt':
+        if (typeof f.pid !== 'string' || typeof f.vid !== 'string' || !f.vid || typeof f.text !== 'string') return;
+        if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) return;
+        void this.pipeline.edit(shareId, f.vid, f.pid, f.text);
+        return;
+      case 'activity': {
+        // The viewer's page is in front of them or not. Kept in memory for an owner page that opens later; never
+        // stored, logged or put in the thread. `ago`: how long since the report (the owner's clock may differ).
+        const who = f.who as Partial<Who> | undefined;
+        if (!who || typeof who.id !== 'string' || !who.id || who.id === OWNER_WHO.id || typeof who.name !== 'string' || typeof who.color !== 'string') return;
+        if (typeof f.visible !== 'boolean') return;
+        const clean: Who = { id: who.id, name: who.name, color: who.color };
+        l.activity.set(clean.id, { who: clean, visible: f.visible, at: this.now() });
+        this.sendOwners(tid, { t: 'activity', who: clean, visible: f.visible, ago: 0, ...from });
+        return;
+      }
       case 'presence':
       case 'draft':
         // Passed to the owner's open pages only: never stored, logged or put in the thread.
@@ -843,8 +887,8 @@ export class ShareService {
     }
   }
 
-  private sendState(shareId: string, pid: string, state: PromptState, reason?: string): void {
-    this.live.get(shareId)?.conn.send({ t: 'prompt-state', pid, state, ...(reason ? { reason } : {}) });
+  private sendState(shareId: string, pid: string, state: PromptState, reason?: string, text?: string): void {
+    this.live.get(shareId)?.conn.send({ t: 'prompt-state', pid, state, ...(reason ? { reason } : {}), ...(text !== undefined ? { text } : {}) });
   }
 
   private pipelineShare(shareId: string): PipelineShare | null {
@@ -933,6 +977,10 @@ export class ShareService {
     set.add(ws);
     for (const l0 of this.livesOf(terminalId)) {
       try { ws.send(JSON.stringify({ t: 'viewers', list: l0.viewers, mode: l0.row.mode, shareId: l0.row.id })); } catch { /* closing */ }
+      for (const a of l0.activity.values()) {
+        const frame = { t: 'activity', who: a.who, visible: a.visible, ago: Math.max(0, this.now() - a.at), mode: l0.row.mode, shareId: l0.row.id };
+        try { ws.send(JSON.stringify(frame)); } catch { /* closing */ }
+      }
     }
     // Security review 2 (L3): a socket with no credential (a local program, not a browser) only listens.
     if (allowInput) ws.on('message', (data) => this.onOwnerFrame(terminalId, String(data)));
