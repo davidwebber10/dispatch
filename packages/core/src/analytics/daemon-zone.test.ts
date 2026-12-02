@@ -41,18 +41,25 @@ const days = (db: Database.Database, zone: string) => {
   };
 };
 
+/**
+ * The zones the daemon may give for TZ=America/Indiana/Indianapolis. ICU names it by its CLDR name
+ * (America/Indianapolis) in Node 22 and 24, and a later ICU may give the IANA name: both are right.
+ * On a system with no zone files at all, SQLite is on UTC, and the daemon must say UTC.
+ */
+const expectedZones = (db: Database.Database): string[] =>
+  db.prepare("SELECT date('2026-11-29T04:59:59.000Z', 'localtime')").pluck().get() === '2026-11-29'
+    ? ['UTC']
+    : ['America/Indianapolis', 'America/Indiana/Indianapolis'];
+
 describe('the zone of the daemon is the clock of its days', () => {
   it('is the zone of the process', () => {
     const db = new Database(':memory:');
-    // ICU gives the CLDR name of the zone (America/Indianapolis), which every browser knows.
-    expect(daemonTimeZone(db)).toBe('America/Indianapolis');
+    expect(expectedZones(db)).toContain(daemonTimeZone(db));
     db.close();
   });
 
   it("SQLite's localtime and the zone give the same day, just before and just after midnight", () => {
     const db = new Database(':memory:');
-    // The zone files of the system know this name, so SQLite is on the zone too, not on UTC.
-    expect(db.prepare("SELECT date('2026-11-29T04:59:59.000Z', 'localtime')").pluck().get()).toBe('2026-11-28');
     const { sqlite, zone } = days(db, daemonTimeZone(db));
     expect(sqlite).toEqual(zone);
     db.close();
@@ -65,14 +72,14 @@ describe('the zone of the daemon is the clock of its days', () => {
     app.use('/api/analytics', createAnalyticsRouter(db));
     const res = await request(app).get('/api/analytics/tracking');
     expect(res.status).toBe(200);
-    expect(res.body.timeZone).toBe('America/Indianapolis');
+    expect(expectedZones(db)).toContain(res.body.timeZone);
     db.close();
   });
 
   describe('TZ is a name that the zone files of the system may not have', () => {
     let before: string | undefined;
     beforeAll(() => { before = process.env.TZ; process.env.TZ = 'America/Indianapolis'; });
-    afterAll(() => { process.env.TZ = before; });
+    afterAll(() => { if (before === undefined) delete process.env.TZ; else process.env.TZ = before; });
 
     it("the zone is still the clock of SQLite's localtime (UTC where the system lacks the name)", () => {
       const db = new Database(':memory:');

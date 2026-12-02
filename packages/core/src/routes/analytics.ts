@@ -185,12 +185,16 @@ export function createAnalyticsRouter(db: Database.Database): Router {
 }
 
 /**
- * The IANA zone of the clock of SQLite's `localtime` in this process: the zone of TZ, else the
- * system zone, as Intl names it. Intl reads TZ with its own zone data; SQLite reads it with the C
+ * The zone the web counts its days in: the zone of TZ, else the system zone, as Intl names it, with
+ * one correction. Intl reads TZ with its own zone data; SQLite's `localtime` reads it with the C
  * library and the zone files of the system. When the system has no file for the name (an old alias
  * such as America/Indianapolis on Ubuntu 24.04, or a slim image with no zone files), the C library
  * falls back to UTC while Intl still knows the zone. SQLite then puts the turns on UTC days, so the
- * zone the web must count in is UTC (zoneOfClock).
+ * zone is UTC (zoneOfClock).
+ *
+ * Limits: this finds only that fallback to UTC. It does not make the two clocks agree at every
+ * instant. Where the zone data of ICU and of the system read a rule in two ways (Casablanca), or a
+ * TZ that the C library reads and ICU does not (a POSIX rule such as `<+03>-3`), the Intl zone stays.
  */
 export function daemonTimeZone(db: Database.Database): string {
   const offset = db.prepare("SELECT CAST(strftime('%s', ?, 'localtime') AS INTEGER) - CAST(strftime('%s', ?) AS INTEGER)").pluck();
@@ -215,7 +219,8 @@ function intlOffsetMs(zone: string, ms: number): number {
  * The zone that names the clock of the C library, given the zone of Intl and the offset of the C
  * clock (`cOffsetMs`). The probes are noon UTC on the 15th of each month of `year`. If the C clock
  * is UTC at each probe and the Intl zone is not, the C library fell back to UTC: the answer is UTC.
- * Else the Intl zone stays, also where the two read one zone's rules in two ways (Casablanca).
+ * Else the Intl zone stays, also where the two read one zone's rules in two ways (Casablanca). The
+ * probes are in one year only: they detect the fallback, they do not prove the two agree at all times.
  */
 export function zoneOfClock(intlZone: string, cOffsetMs: (ms: number) => number, year: number): string {
   const probes = Array.from({ length: 12 }, (_, month) => Date.UTC(year, month, 15, 12));
