@@ -147,9 +147,38 @@ later on its page:
   backslash or a control character is refused, because `mcp-remote` puts it into JSON text.
 - **Sign in.** The button on an OAuth row's page runs `mcp-remote` once, with a browser on the
   computer that runs Dispatch and a 5-minute wait. When it connects, the normal shared copy starts
-  with the new sign-in. The sign-in lands in `mcp-remote`'s own folder (`~/.mcp-auth/mcp-remote-v1/`,
+  with the new sign-in.
+- **Sign in with your own client ID.** `mcp-remote` starts a sign-in only when the server answers
+  401. Some servers (Google's Workspace servers, for one) answer `initialize` and `tools/list`
+  without a sign-in and ask for one only at a tool call, so that run would save nothing. On a row
+  with OAuth on and a client ID, Sign in therefore runs the sign-in in the daemon:
+  - It reads the server's OAuth protected-resource metadata (`/.well-known/oauth-protected-resource`
+    plus the URL path first, then the root). The resource it names must be this server. Then it
+    reads the authorization server's metadata (RFC 8414, then OpenID Connect discovery), whose
+    issuer must be the one named.
+  - It opens the browser with PKCE (S256) and a state on `mcp-remote`'s own callback address
+    (`http://localhost:PORT/oauth/callback`, PORT the callback port or `mcp-remote`'s default for
+    the URL). For Google it also asks for offline access and a new consent, so a refresh token
+    comes back.
+  - It trades the code for a token with the client secret (in the body when the server takes
+    `client_secret_post`, else Basic) and writes the token to `mcp-remote`'s token file, only the
+    fields `mcp-remote` reads. The normal copy then starts signed in and refreshes the token itself.
+  - A server with no protected-resource metadata (a 4xx or a redirect at both addresses) gets the
+    `mcp-remote` run instead. Metadata that cannot be reached (no answer, a 5xx, 408 or 429, a body
+    that never ends) is a try-again message, not that fallback. A document without a resource that
+    is this server's is refused.
+  - It refuses a server that answers a plain GET with 200 while its sign-in server is on another
+    host: `mcp-remote` 0.14.3 then skips the metadata and would send token refreshes to the
+    server's own host. A server that does not answer that GET is refused too, and so is one whose
+    GET redirects to another origin or more than five times (`mcp-remote` would follow those, and
+    Dispatch cannot tell what it would see). The row's headers never go to another origin.
+  - Known limit: at each start `mcp-remote` trusts what the server's own discovery says about its
+    sign-in server. Dispatch checks it once, at sign-in.
+- **Where a sign-in lands.** Both ways write `mcp-remote`'s own folder (`~/.mcp-auth/mcp-remote-v1/`,
   or `MCP_REMOTE_CONFIG_DIR`), named by the MD5 of the URL and the header templates, so an earlier
-  sign-in for the same URL is reused.
+  sign-in for the same URL is reused. A row that pins its scopes and a token with no record of the
+  scopes it asked for (a sign-in from before the pin) counts as "scopes changed", and Sign in
+  removes such a token before the `mcp-remote` run, which would otherwise keep it.
 - **The shared copy never opens a browser.** Its `PATH` starts with a folder whose `open` does
   nothing. An OAuth row with no usable sign-in (no token file, an expired token with no refresh token,
   or changed scopes, by the same rule `mcp-remote` uses) does not start at all. When the server asks

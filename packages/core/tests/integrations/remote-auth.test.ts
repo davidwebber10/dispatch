@@ -111,6 +111,12 @@ describe('the token file rule (pinned to mcp-remote 0.14.3)', () => {
       expect(readSignIn(url, {}, { scopes: 'read:a' }, dir).state).toBe('signed_in');
       expect(readSignIn(url, {}, { scopes: 'read:a write:a' }, dir)).toMatchObject({ state: 'needs_sign_in', reason: 'scopes_changed' });
     });
+    it('pinned scopes and a token with no scope record (signed in before the pin): needs a sign-in', () => {
+      write({ access_token: 'a', token_type: 'Bearer', refresh_token: 'r' });
+      expect(readSignIn(url, {}, null, dir).state).toBe('signed_in');
+      expect(readSignIn(url, {}, { oauth: true }, dir).state).toBe('signed_in');
+      expect(readSignIn(url, {}, { scopes: 'read:a' }, dir)).toMatchObject({ state: 'needs_sign_in', reason: 'scopes_changed' });
+    });
     it('like mcp-remote: a token needs token_type, and a numeric text expires_at counts as a number', () => {
       const now = 1_000_000_000_000;
       write({ access_token: 'a', expires_at: now + 3_600_000 });

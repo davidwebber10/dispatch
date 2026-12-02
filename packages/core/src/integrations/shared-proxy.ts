@@ -22,15 +22,16 @@
  * session's own answer; `notifications/tools/list_changed` from the server goes to every open event
  * stream of that row.
  */
-import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as readline from 'node:readline';
 import type { Integration } from '../db/integrations.js';
 import type { McpServerSpec } from '../mcp/injection.js';
 import { buildLaunch, integrationLogPath, openIntegrationLog, pipeRedacted, pruneIntegrationLogs, redactor, unsafeValues, type LaunchSpec } from './launcher.js';
-import { filterHiddenTools, toolHidden, type SignInFacts } from './remote-auth.js';
-import { findSecretRefs } from './secret-refs.js';
+import { filterHiddenTools, serverUrlHash, toolHidden, type SignInFacts } from './remote-auth.js';
+import { defaultCallbackPort, runDirectSignIn } from './oauth-sign-in.js';
+import { findSecretRefs, substituteSecretRefs } from './secret-refs.js';
 import { inheritedEnv } from '../platform/inherited-env.js';
 
 type Json = Record<string, any>;
@@ -83,6 +84,15 @@ export interface SharedProxyDeps {
   serving?: () => boolean;
   /** After a failed start, wait this long before the next try (ms). */
   retryAfterMs?: number;
+  /**
+   * mcp-remote's sign-in folder for a row (IntegrationsService.signInDirOf). With it, Sign in on an
+   * OAuth row with a client id runs the sign-in in the daemon (oauth-sign-in.ts) and saves the token there.
+   */
+  signInDirOf?: (i: Integration) => string;
+  /** Tests: the fetch of the daemon's own sign-in. */
+  fetch?: typeof fetch;
+  /** Tests: open a sign-in page; resolves false when no browser started. */
+  openBrowser?: (url: string) => Promise<boolean>;
 }
 
 /** The protocol version the daemon's own session asks for, and the versions it answers a thread with. */
@@ -133,6 +143,8 @@ class Connection {
   stopping = false;
   /** Moves on at every start and stop; a start whose generation is gone stops where it is. */
   gen = 0;
+  /** The daemon's own sign-in in flight (Sign in on a row with a client id); a stop ends it. */
+  abort: AbortController | null = null;
 
   constructor(readonly id: string, readonly name: string) {}
 
@@ -277,6 +289,8 @@ export class SharedIntegrations {
   private stopConn(c: Connection, opts: { keepReady?: boolean } = {}): Promise<void> {
     c.gen++;
     c.stopping = true;
+    c.abort?.abort();
+    c.abort = null;
     const child = c.child;
     c.child = null;
     c.init = null;
@@ -326,7 +340,7 @@ export class SharedIntegrations {
     }
     if (!c.ready) {
       if (c.state === 'error' && Date.now() - c.failedAt < this.retryAfterMs) return c;
-      this.run(c, () => this.start(c, i, 'normal'));
+      void this.run(c, () => this.start(c, i, 'normal'));
     }
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([c.ready, new Promise<void>((r) => { timer = setTimeout(r, waitMs); timer.unref?.(); })]);
@@ -335,9 +349,12 @@ export class SharedIntegrations {
   }
 
   /**
-   * The Sign in button: stop the shared copy, run mcp-remote once with a real browser and a long
-   * sign-in wait, and when it connects, start the normal copy again. Returns at once. A second click
-   * while a sign-in runs changes nothing.
+   * The Sign in button: stop the shared copy, sign in, and then start the normal copy again. Returns
+   * at once. A second click while a sign-in runs changes nothing.
+   *
+   * A row with OAuth on and its own client id signs in in the daemon (oauth-sign-in.ts): the server
+   * need not ask for a sign-in first. Every other row, and a server with no protected-resource
+   * metadata, gets one mcp-remote run with a real browser and a long sign-in wait.
    */
   signIn(i: Integration): IntegrationStatus | null {
     if (i.type !== 'remote' || !i.url) return null;
@@ -347,27 +364,112 @@ export class SharedIntegrations {
     const gen = c.gen; // any later stop (row off, removed, changed) moves it on
     c.refusedAt = 0;
     this.set(c, 'signing_in', 'Starting the sign-in…');
-    this.run(c, async () => {
+    void this.run(c, async () => {
       await stopped;
       const row = this.ownRow(c);
       if (c.gen !== gen || !row) return;
+      if (row.auth?.oauth && row.auth.clientId && this.deps.signInDirOf) {
+        const direct = await this.directSignIn(c, row, gen);
+        if (direct === 'stopped' || direct === 'failed') return;
+        if (direct === 'signed_in') return this.afterSignIn(c, gen);
+        // 'fallback': the server publishes no metadata; mcp-remote's own run is the way left.
+      }
+      const stuck = this.dropStaleToken(row);
+      if (stuck) return this.failStart(c, stuck);
       await this.start(c, row, 'sign_in');
       if (c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in') return;
-      // Signed in: the run that may open a browser ends; the normal copy starts with the new sign-in.
-      // `starting` and the kept `ready` make a thread's request in this gap wait for that copy.
-      if (this.deps.serving && !this.deps.serving()) {
-        // Threads run their own copies (the way back): no shared copy would have a user.
-        await this.stopConn(c, { keepReady: true });
-        this.set(c, 'idle', undefined);
-        return;
-      }
-      this.set(c, 'starting', undefined);
-      await this.stopConn(c, { keepReady: true });
-      const now = this.ownRow(c);
-      if (c.gen !== gen + 2 || !now) return;
-      await this.start(c, now, 'normal');
+      await this.afterSignIn(c, gen + 1);
     });
     return this.status(i);
+  }
+
+  /**
+   * Signed in: the normal copy starts with the new sign-in. `gen` is the connection's generation now
+   * (any stop in between moves it on). `starting` and the kept `ready` make a thread's request in
+   * this gap wait for that copy.
+   */
+  private async afterSignIn(c: Connection, gen: number): Promise<void> {
+    if (this.deps.serving && !this.deps.serving()) {
+      // Threads run their own copies (the way back): no shared copy would have a user.
+      await this.stopConn(c, { keepReady: true });
+      this.set(c, 'idle', undefined);
+      return;
+    }
+    this.set(c, 'starting', undefined);
+    await this.stopConn(c, { keepReady: true });
+    const now = this.ownRow(c);
+    if (c.gen !== gen + 1 || !now) return;
+    await this.start(c, now, 'normal');
+  }
+
+  /**
+   * Before mcp-remote's sign-in run: a token Dispatch counts as "scopes changed" may be one mcp-remote
+   * still accepts (no record of its scopes), and then the run would keep it and save nothing new. The
+   * person asked to sign in, so that token goes.
+   */
+  private dropStaleToken(i: Integration): string | null {
+    if (!this.deps.signInDirOf || !i.url) return null;
+    let facts: SignInFacts | null = null;
+    try { facts = this.deps.signInOf(i); } catch { return null; }
+    if (facts?.reason !== 'scopes_changed') return null;
+    try { fs.unlinkSync(path.join(this.deps.signInDirOf(i), `${serverUrlHash(i.url, i.headers)}_tokens.json`)); } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT') return `The old sign-in for this row could not be removed (${code ?? 'error'}), so a new one cannot replace it. Check the sign-in folder's permissions.`;
+    }
+    return null;
+  }
+
+  /** The daemon's own sign-in for a row with a client id. 'fallback': no metadata, use mcp-remote's run. */
+  private async directSignIn(c: Connection, i: Integration, gen: number): Promise<'signed_in' | 'fallback' | 'failed' | 'stopped'> {
+    const live = () => c.gen === gen && this.conns.get(c.id) === c;
+    const auth = i.auth!;
+    c.print = fingerprint(i); // a change of the row from now on stops this sign-in
+    const names = findSecretRefs(i);
+    let values: Record<string, string> = {};
+    try { values = names.length ? await this.deps.resolve(names) : {}; } catch { values = {}; }
+    if (!live()) return 'stopped';
+    const missing = names.filter((n) => !Object.hasOwn(values, n));
+    if (missing.length) { this.failStart(c, `Cannot resolve ${missing.map((n) => '${' + n + '}').join(', ')}: not set in Doppler or the daemon environment.`); return 'failed'; }
+    const secretRef = auth.clientSecret ? /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(auth.clientSecret)?.[1] : undefined;
+    const clientSecret = secretRef ? values[secretRef] : undefined;
+
+    const hash = serverUrlHash(i.url!, i.headers);
+    const headers = Object.fromEntries(Object.entries(i.headers ?? {}).map(([k, v]) => [k, substituteSecretRefs(v, values)]));
+    const logFile = integrationLogPath(this.deps.dataDir, `${i.name}-shared`, process.pid);
+    let log: ReturnType<typeof openIntegrationLog> | null = null;
+    try { pruneIntegrationLogs(this.deps.dataDir, `${i.name}-shared`); } catch { /* best effort */ }
+    try { log = openIntegrationLog(logFile); } catch { log = null; }
+    const redact = redactor(Object.values(values));
+    const write = (line: string) => log?.write(redact(`${line}\n`));
+    write(`--- ${new Date().toISOString()} sign-in in the daemon started ---`);
+    const abort = new AbortController();
+    c.abort = abort;
+    try {
+      const r = await runDirectSignIn({
+        serverUrl: i.url!,
+        clientId: auth.clientId!,
+        ...(clientSecret ? { clientSecret } : {}),
+        ...(auth.scopes ? { scopes: auth.scopes } : {}),
+        headers,
+        callbackPort: auth.callbackPort ?? defaultCallbackPort(hash),
+        tokenFile: path.join(this.deps.signInDirOf!(i), `${hash}_tokens.json`),
+        timeoutMs: this.signInTimeoutMs,
+        signal: abort.signal,
+        openBrowser: this.deps.openBrowser ?? openBrowser,
+        onStatus: (text) => { if (live() && c.state === 'signing_in') this.set(c, 'signing_in', text.replace("the row's log", logFile)); },
+        log: write,
+        ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
+      });
+      if (!live() || abort.signal.aborted) return 'stopped';
+      if (r.ok) return 'signed_in';
+      if (r.reason === 'no_metadata') { write('--- falling back to the sign-in run of mcp-remote ---'); return 'fallback'; }
+      this.failStart(c, r.message.replace("the row's log", logFile));
+      return 'failed';
+    } finally {
+      if (c.abort === abort) c.abort = null;
+      write(`--- ${new Date().toISOString()} sign-in in the daemon ended ---`);
+      log?.close();
+    }
   }
 
   /** A tool list the thread may see (the row's hidden tools left out). */
@@ -518,8 +620,13 @@ export class SharedIntegrations {
       // The server let the run in without a sign-in, so no token was saved; an OAuth row would stay held back.
       c.lastStart = { at: new Date().toISOString(), ok: false };
       void this.stopConn(c);
-      return this.failStart(c, 'The sign-in is not complete: the server answered without asking for one, so no token was saved. '
-        + 'If this server needs no sign-in, turn off "Signs in with OAuth" for this row. If a tool asks for a sign-in later, the card says so.');
+      return this.failStart(c, i.auth.clientId
+        // A row with a client id came here only because the server publishes no metadata to sign in with.
+        ? 'The sign-in is not complete: the server answered without asking for one, and it publishes no OAuth sign-in details '
+          + '(protected-resource metadata), so Dispatch could not start the sign-in itself. Check the URL, then click Sign in again.'
+        : 'The sign-in is not complete: the server answered without asking for one, so no token was saved. '
+          + 'If this server needs no sign-in, turn off "Signs in with OAuth" for this row. If it needs one, add your own '
+          + 'client ID in its sign-in settings, so Dispatch can start the sign-in itself.');
     }
     c.lastStart = { at: new Date().toISOString(), ok: true };
     if (Array.isArray(list.result?.tools)) c.tools = filterHiddenTools(list.result.tools, i.auth?.hiddenTools).length;
@@ -675,6 +782,16 @@ function endChild(child: ChildProcess): Promise<void> {
       if (waited >= 6_000) { clearInterval(tick); resolve(); }
     }, 100);
     // Referenced on purpose: at daemon shutdown the process stays until the group is gone or the deadline passes.
+  });
+}
+
+/** Open a page in the default browser of this computer. Resolves false when no browser started. */
+export function openBrowser(url: string): Promise<boolean> {
+  const [cmd, args] = process.platform === 'darwin' ? ['/usr/bin/open', [url]]
+    : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
+    : ['xdg-open', [url]];
+  return new Promise((resolve) => {
+    try { execFile(cmd, args as string[], { timeout: 10_000 }, (err) => resolve(!err)); } catch { resolve(false); }
   });
 }
 
