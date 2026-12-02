@@ -121,3 +121,33 @@ viewer-scrub and masking.
 3. Files: path traversal, symlinks, case tricks on macOS, secrets-file bypass, large-folder DoS.
 4. A secret that reaches Inbox as a non-secret kind (a `text` drop that holds a token): what masks it?
 5. Late joiner and turn-off races in the relay (a cached `tab` after the switch went off).
+
+## Fable review (2026-12-01): required changes
+
+The review said "do not build as written". These changes are binding and override the sections above.
+
+1. **Files (High).** Use the rules of `readProjectCodeFile` (packages/core/src/plugins/files.ts), not the
+   gate's block list: no hidden path segment, `openInside`, `nlink === 1` (no hard links), `isSecretPath`,
+   `holdsSecret`, `deniedName` on every segment, all checks on the real path. Show **git-tracked files
+   only**. Refuse the switch when the cwd is the home folder, a parent of it, or not a git work tree. List
+   one folder level at a time with an entry limit; rate limit per vid and per room in the daemon. A Files
+   answer goes only to the asking vid and the relay never caches it.
+2. **Inbox past items (High).** The Inbox tab obeys the share's `history` setting: history off → only
+   items made after the share started. The dialog shows the item count. The text of live `kind: secret`
+   items joins `knownSecrets` for masking.
+3. **The daemon builds the Inbox list (High).** Not the MCP server. At send time the daemon reads the
+   stored `previews` documents, selects by the stamped writer (`writerOf` → terminalId, never the body's
+   `terminalId`), reads `kind` from the document (drops `secret`), and sends again on the `plugin:data`
+   event (covers deletes and prune). For other plugins, v1 publish is: the owner, or a thread key for its
+   own terminal only, with a new grant `threads:publish-share`; never a plugin key, never a role run.
+4. **Turning a tab off (Medium).** `tabs` lives in `ShareConfig` and goes in the HTTP PATCH (a failure
+   shows to the owner). The relay drops a `tab` frame whose tab is not in `meta.tabs` and deletes its
+   cached copy in the same PATCH. The daemon re-sends `tabs` and each `tab` after every host reconnect.
+   Deploy the relay before the daemon (it drops unknown host frames today).
+5. **Scrub the new frames (Medium).** Add `tab` and the Files answer to `ViewerFrames` with the viewer-tag
+   walk. Images: png, jpeg, gif, webp only (no svg). Refuse links with user info; hide local and tailnet
+   hosts (`fetchDeniedStatic`). Masking is per string: secrets split across cells or encoded are a known
+   limit, written in docs/sharing.md.
+6. **Manifest text.** Icons from the fixed SDK list; length limits on label and hint; mask them.
+7. **Smaller.** Raise the tab limit above one inline image or cap images lower; add `mcp__plugin-previews__preview`
+   with `paths` to the viewer-turn tool block (today only `inbox_secret` is blocked).
