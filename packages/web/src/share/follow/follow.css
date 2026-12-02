@@ -1,0 +1,8 @@
+/* Follow the owner's scroll (FollowToggle.tsx): a small checkbox in the share bar, and a quiet line when the
+   viewer scrolled away. Tokens only. */
+.share-follow { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; cursor: pointer; font: 500 var(--fs-12) var(--font-sans); color: var(--color-text-secondary); white-space: nowrap; user-select: none; }
+.share-follow:hover { color: var(--color-text-primary); }
+.share-follow__box { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--color-accent); cursor: pointer; }
+.share-follow__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.share-follow-stopped { padding-top: 4px; padding-bottom: 4px; font-size: var(--fs-12); }
+.share-follow-stopped__again { color: var(--color-accent); }
