@@ -108,6 +108,8 @@ export const FOREVER_WARNING = 'Anyone with the link and PIN can join until you 
 export const INTERACT_NEEDS_END = 'Interact shares need an end time';
 export const HISTORY_HINT = 'Earlier messages can hold secrets or file contents.';
 /** The off state of "Include earlier messages" (second review, M9): a CLI thread can redraw old screen text. */
+/** The Hide secrets switch (owner decision 2026-12-01): one help line in the modal and in Settings. */
+export const HIDE_SECRETS_HINT = 'Hides secret values Dispatch knows (Doppler, Inbox secrets) from viewers.';
 export const HISTORY_OFF_HINT = `Off: viewers see only what happens after sharing starts. A CLI thread can still draw earlier screen text again when its window changes size. ${HISTORY_HINT}`;
 /** The Interact section (second review, H3): history off does not hide history from the agent, and a viewer's words stay. */
 export const INTERACT_WARNING = "People with this link can ask the thread about anything in its history, also with earlier messages off. What they write stays in the thread's context after their turn.";

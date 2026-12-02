@@ -15,7 +15,8 @@ export type ShareApproval = 'ask' | 'filter' | 'allow';
 export type ShareServerSettings = {
   configured: boolean;            // url and secret both set
   url: string | null;             // e.g. "https://lookwith.me"
-  defaults: { mode: ShareMode; minutes: number | null; tools: string[]; approval: ShareApproval };
+  /** `maskSecrets`: the default of the Hide secrets switch; an older daemon does not send it (on). */
+  defaults: { mode: ShareMode; minutes: number | null; tools: string[]; approval: ShareApproval; maskSecrets?: boolean };
 };
 
 /** `length`: the characters of `text`, from the daemon (security review M5); older daemons do not send it. */
@@ -31,6 +32,9 @@ export type ShareInfo = {
   pending: SharePendingPrompt[];
   interactAllowed: boolean;       // false for non-Claude harnesses
   history: boolean;               // viewers also see the messages from before the share started
+  /** Hide secrets: the secret values Dispatch knows are masked for the viewers. Dispatch keys and PINs always are.
+   *  An older daemon does not send it (it always masked). */
+  maskSecrets?: boolean;
   /** A viewer's turn holds the thread: 'pending' | 'open' (it runs now) | 'closed' (stopped; its tools
    *  are denied until the owner's next turn), or null. Always null on the View only link. */
   viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
@@ -69,12 +73,12 @@ export function shareErrorText(e: unknown): string {
 export type ShareServerSettingsPatch = { url?: string; secret?: string; defaults?: Partial<ShareServerSettings['defaults']> };
 export type ShareServerTest = { ok: boolean; version?: string; error?: string };
 /** POST /api/terminals/:tid/share → `{ share }`. `minutes: null` is Forever (View only only). */
-export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean };
+export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean; maskSecrets?: boolean };
 /**
  * PATCH /api/terminals/:tid/share/:mode. `minutes` sets the end time again from now; null is Forever
  * (the View only link only). No `mode`: a link keeps the mode it was made with (the daemon answers 400).
  */
-export type ShareChangeInput = { tools?: string[]; minutes?: number | null; approval?: ShareApproval };
+export type ShareChangeInput = { tools?: string[]; minutes?: number | null; approval?: ShareApproval; maskSecrets?: boolean };
 /**
  * The live links of one thread (owner decision 2026-12-01): at most one per mode, each with its own
  * id, URL, PIN, end time, viewers and approvals. "Otherwise I can't give one person interact access
@@ -116,8 +120,9 @@ export const shareApi = {
     oneShare(await apiRequest<unknown>(`/api/terminals/${tid(terminalId)}/share`, { method: 'POST', body: json(input) })),
   /** Never sends `mode`, even when a caller slips one in: the link's mode is fixed. */
   changeThreadShare: async (terminalId: string, mode: ShareMode, input: ShareChangeInput): Promise<ShareInfo> => {
-    const { tools, minutes, approval } = input;
+    const { tools, minutes, approval, maskSecrets } = input;
     const body: ShareChangeInput = {};
+    if (maskSecrets !== undefined) body.maskSecrets = maskSecrets;
     if (tools !== undefined) body.tools = tools;
     if (minutes !== undefined) body.minutes = minutes;
     if (approval !== undefined) body.approval = approval;

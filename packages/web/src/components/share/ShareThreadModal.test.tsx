@@ -7,6 +7,7 @@ import { useNavigation } from '../../stores/navigation';
 import { shareFixture, shareSettingsFixture, sharesFixture } from '../../test/shareFixture';
 import { pickOption } from '../../test/select';
 import { ShareThreadModal, SHARE_POLL_MS } from './ShareThreadModal';
+import { HIDE_SECRETS_HINT } from '../../lib/shareTools';
 
 vi.mock('../../lib/clipboard', () => ({ copyText: vi.fn(async () => {}) }));
 import { copyText } from '../../lib/clipboard';
@@ -56,13 +57,13 @@ describe('ShareThreadModal', () => {
     expect(inInteract().queryByTestId('share-new')).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
     fireEvent.click(inView().getByRole('button', { name: 'Create link' }));
-    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: 120, approval: 'filter', history: false }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: 120, approval: 'filter', history: false, maskSecrets: true }));
     await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
     expect(useShares.getState().live.t1.view?.id).toBe('abcdefghjkmn');
   });
 
   it('the Interact default opens the Interact form first', async () => {
-    setup({ settings: shareSettingsFixture({ defaults: { mode: 'interact', minutes: 120, tools: [], approval: 'filter' } }) });
+    setup({ settings: shareSettingsFixture({ defaults: { mode: 'interact', minutes: 120, tools: [], approval: 'filter', maskSecrets: true } }) });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await screen.findByTestId('share-section-interact');
     expect(inInteract().getByTestId('share-new')).toBeTruthy();
@@ -92,7 +93,7 @@ describe('ShareThreadModal', () => {
     fireEvent.click(within(checks).getByRole('checkbox', { name: /Web search/ }));
     fireEvent.click(inInteract().getByRole('button', { name: 'Create link' }));
     await waitFor(() => expect(start).toHaveBeenCalledWith('t1', {
-      mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch'], minutes: 120, approval: 'filter', history: false,
+      mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch'], minutes: 120, approval: 'filter', history: false, maskSecrets: true,
     }));
   });
 
@@ -193,11 +194,11 @@ describe('ShareThreadModal', () => {
     pickOption('Duration', 'Forever');
     expect(inView().getByTestId('share-forever-warning').textContent).toBe('Anyone with the link and PIN can join until you stop sharing.');
     fireEvent.click(inView().getByRole('button', { name: 'Create link' }));
-    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: null, approval: 'filter', history: false }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: null, approval: 'filter', history: false, maskSecrets: true }));
   });
 
   it('a thread that is not Claude: the Interact section says why and offers no form', async () => {
-    setup({ settings: shareSettingsFixture({ defaults: { mode: 'interact', minutes: 120, tools: [], approval: 'filter' } }) });
+    setup({ settings: shareSettingsFixture({ defaults: { mode: 'interact', minutes: 120, tools: [], approval: 'filter', maskSecrets: true } }) });
     render(<ShareThreadModal tab={codexTab} onClose={() => {}} />);
     await screen.findByTestId('share-section-interact');
     expect(inInteract().getByTestId('share-interact-hint').textContent).toBe('Interact needs a Claude thread');
@@ -300,6 +301,40 @@ describe('ShareThreadModal', () => {
     // The View only section offers a new link; the Interact link is still shown.
     expect(inView().getByRole('button', { name: 'Create link' })).toBeTruthy();
     expect(inInteract().getByTestId('share-active')).toBeTruthy();
+  });
+
+  it('Hide secrets: on by default with its help line in each section; off goes in the POST body', async () => {
+    setup();
+    const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue(shareFixture());
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-view');
+    openInteract();
+    for (const s of [inView(), inInteract()]) {
+      expect(s.getByRole('switch', { name: 'Hide secrets' }).getAttribute('aria-checked')).toBe('true');
+      expect(s.getByText(HIDE_SECRETS_HINT)).toBeTruthy();
+    }
+    fireEvent.click(inView().getByRole('switch', { name: 'Hide secrets' }));
+    expect(inView().getByRole('switch', { name: 'Hide secrets' }).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(inView().getByRole('button', { name: 'Create link' }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', { mode: 'view', tools: [], minutes: 120, approval: 'filter', history: false, maskSecrets: false }));
+  });
+
+  it('Hide secrets: the default comes from Settings', async () => {
+    setup({ settings: shareSettingsFixture({ defaults: { mode: 'view', minutes: 120, tools: [], approval: 'filter', maskSecrets: false } }) });
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-view');
+    expect(inView().getByRole('switch', { name: 'Hide secrets' }).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('Hide secrets on a live link shows its state and PATCHes a change at once (no mode)', async () => {
+    setup({ shares: sharesFixture({ view: {}, interact: { maskSecrets: false } }) });
+    const change = vi.spyOn(shareApi, 'changeThreadShare').mockResolvedValue(shareFixture({ maskSecrets: false }));
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
+    expect(inInteract().getByRole('switch', { name: 'Hide secrets' }).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(inView().getByRole('switch', { name: 'Hide secrets' }));
+    await waitFor(() => expect(change).toHaveBeenCalledWith('t1', 'view', { maskSecrets: false }));
+    await waitFor(() => expect(inView().getByRole('switch', { name: 'Hide secrets' }).getAttribute('aria-checked')).toBe('false'));
   });
 
   it('Extend patches minutes on that mode; the PATCH never has a mode', async () => {
