@@ -1,0 +1,54 @@
+// The share routes (spec "Daemon REST API"). All owner only (`ownerOnlyStrict`): a thread key or a
+// credential-free program never reaches them. Mounted at /api by server-routes.ts.
+import type { NextFunction, Request, Response, Router } from 'express';
+import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
+import { ShareInputError } from './config.js';
+import { ShareError, type ShareService } from './service.js';
+
+type Handler = (req: Request, res: Response) => unknown;
+
+/** Answers a ShareError / ShareInputError with its status; anything else goes to the JSON error handler. */
+function handle(fn: Handler) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    Promise.resolve()
+      .then(() => fn(req, res))
+      .catch((err: unknown) => {
+        if (err instanceof ShareError) return void res.status(err.status).json({ error: err.code, message: err.message });
+        if (err instanceof ShareInputError) return void res.status(400).json({ error: 'bad_request', message: err.message });
+        next(err);
+      });
+  };
+}
+
+export function createShareRouter(share: ShareService): Router {
+  const r = policyRouter();
+
+  r.get('/settings/share-server', ownerOnlyStrict, handle((_req, res) => res.json(share.settings())));
+  r.put('/settings/share-server', ownerOnlyStrict, handle((req, res) => {
+    const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    res.json(share.updateSettings({
+      ...(b.url !== undefined ? { url: b.url as string | null } : {}),
+      ...(b.secret !== undefined ? { secret: b.secret as string | null } : {}),
+      ...(b.defaults !== undefined ? { defaults: b.defaults as never } : {}),
+    }));
+  }));
+  r.post('/settings/share-server/test', ownerOnlyStrict, handle(async (_req, res) => res.json(await share.testServer())));
+
+  r.get('/shares', ownerOnlyStrict, handle((_req, res) => res.json({ shares: share.list() })));
+  r.post('/shares/:id/prompts/:pid/approve', ownerOnlyStrict, handle((req, res) => {
+    if (!share.approve(String(req.params.id), String(req.params.pid))) return res.status(404).json({ error: 'no_such_prompt' });
+    res.json({ ok: true });
+  }));
+  r.post('/shares/:id/prompts/:pid/decline', ownerOnlyStrict, handle((req, res) => {
+    if (!share.decline(String(req.params.id), String(req.params.pid))) return res.status(404).json({ error: 'no_such_prompt' });
+    res.json({ ok: true });
+  }));
+
+  r.get('/terminals/:terminalId/share', ownerOnlyStrict, handle((req, res) => res.json({ share: share.forTerminal(String(req.params.terminalId)) })));
+  r.post('/terminals/:terminalId/share', ownerOnlyStrict, handle(async (req, res) => res.json({ share: await share.create(String(req.params.terminalId), req.body) })));
+  r.patch('/terminals/:terminalId/share', ownerOnlyStrict, handle(async (req, res) => res.json({ share: await share.patch(String(req.params.terminalId), req.body) })));
+  r.delete('/terminals/:terminalId/share', ownerOnlyStrict, handle(async (req, res) => { await share.stop(String(req.params.terminalId)); res.json({ ok: true }); }));
+
+  return r;
+}

@@ -540,6 +540,8 @@ function wakeActivity(toolName: string, input: unknown): string {
  * xterm/runner data path. Permissions are auto-allowed (parity with today).
  */
 export class ClaudeStructuredSessionManager extends StructuredEmitter implements IStructuredManager {
+  /** Share a thread live: a deny message for a tool a shared viewer's turn may not use, else null (share/service.ts canUseTool). */
+  viewerGate?: (terminalId: string, toolName: string) => string | null;
   readonly repliesToQuestions = true;
   private sessions = new Map<string, Session>();
   /** Messages of a thread whose resume was refused, kept past the exit of its process (see takeUnanswered). */
@@ -664,7 +666,14 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         const denied = isAsk
           ? null
           : (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(toolName, r?.input) : null);
-        if (denied && !denied.allow) {
+        // A shared viewer's turn (share/tool-gate.ts): a tool outside the share's allowlist is denied first.
+        const viewerDeny = this.viewerGate?.(terminalId, toolName) ?? null;
+        if (viewerDeny) {
+          this.write(terminalId, {
+            type: 'control_response',
+            response: { subtype: 'success', request_id: event.request_id, response: { behavior: 'deny', message: viewerDeny } },
+          });
+        } else if (denied && !denied.allow) {
           // Policy deny: answer the CLI immediately with the instructive message — the model
           // sees it as the tool result and can redirect (spawn an agent) within the same turn.
           this.write(terminalId, {

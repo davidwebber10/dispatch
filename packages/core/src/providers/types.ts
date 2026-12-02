@@ -125,5 +125,5 @@ export interface SessionProvider {
    * `antigravityDir` (Antigravity only) is the per-thread folder with the system prompt and the MCP
    * servers, passed as `--add-dir` (providers/antigravity-home.ts).
    */
-  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; antigravityDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null } }): { command: string; args: string[] };
+  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; antigravityDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null }; gateHook?: { url: string; keyed: boolean } }): { command: string; args: string[] };
 }

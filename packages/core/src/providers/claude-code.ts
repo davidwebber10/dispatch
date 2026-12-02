@@ -149,7 +149,7 @@ export const claudeCodeProvider: SessionProvider = {
     };
   },
 
-  buildStructuredCommand({ workDir, secretsMcp, appendSystemPrompt, resumeSessionId, model, effort, disallowedTools, autoMemoryDirectory, smartApprovals }: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; /** Smart approvals (os/approvals.ts): auto mode, plus the inline `ask` rules settings when there are rules. */ smartApprovals?: { settings: string | null } }) {
+  buildStructuredCommand({ workDir, secretsMcp, appendSystemPrompt, resumeSessionId, model, effort, disallowedTools, autoMemoryDirectory, smartApprovals, gateHook }: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; /** Smart approvals (os/approvals.ts): auto mode, plus the inline `ask` rules settings when there are rules. */ smartApprovals?: { settings: string | null }; /** Share a thread live: the PreToolUse HTTP hook of the viewer tool gate. */ gateHook?: { url: string; keyed: boolean } }) {
     // The spike-verified stream-json control protocol. Parity permissions come from
     // the StructuredSessionManager's auto-allow loop, NOT --dangerously-skip-permissions.
     const args: string[] = [
@@ -193,6 +193,14 @@ export const claudeCodeProvider: SessionProvider = {
     const inline: Record<string, unknown> = { ...dispatchClaudeSettings() };
     if (autoMemoryDirectory) Object.assign(inline, JSON.parse(autoMemorySettingsArg(autoMemoryDirectory)));
     if (smartApprovals?.settings) Object.assign(inline, JSON.parse(smartApprovals.settings));
+    // The share tool gate (share/tool-gate.ts): a blocking PreToolUse HTTP hook for every tool. The daemon
+    // answers 204 except in a shared viewer's turn, where a tool outside the share's allowlist gets a deny.
+    // The permission path cannot stop a tool that runs with no can_use_tool request; this hook can.
+    if (gateHook) {
+      const hook = { type: 'http', url: gateHook.url, ...(gateHook.keyed ? { headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' }, allowedEnvVars: ['DISPATCH_AUTH'] } : {}) };
+      const hooks = (inline.hooks && typeof inline.hooks === 'object' ? inline.hooks : {}) as Record<string, unknown[]>;
+      inline.hooks = { ...hooks, PreToolUse: [...(Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []), { matcher: '*', hooks: [hook] }] };
+    }
     args.push('--settings', JSON.stringify(inline));
     return { command: 'claude', args };
   },

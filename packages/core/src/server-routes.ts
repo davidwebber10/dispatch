@@ -81,6 +81,8 @@ import { createUsageLimitsRouter } from './routes/usage-limits.js';
 import { createBootstrapRouter } from './routes/bootstrap.js';
 import { hostContextResponse, type HostContext } from './profile/host-context.js';
 import { createChatsRouter } from './routes/chats.js';
+import { createShareRouter } from './share/routes.js';
+import type { ShareService } from './share/service.js';
 import { signOutCodexCli } from './auth/codex-signout.js';
 
 /** Everything the `/api` routes need. `createApp` (tests) and `startServer` (daemon) both build one. */
@@ -150,6 +152,8 @@ export interface ApiRouteDeps {
    * profile change from OS applies without a restart. Absent (a bare createApp): developer, not hosted.
    */
   hostContext?: HostContext | (() => HostContext);
+  /** Share a thread live (share/service.ts). Absent in a bare app: the share routes are not mounted. */
+  share?: ShareService;
   usageLimits?: {
     /** The Refresh button of the usage window (2026-11-09): read every account now. */
     refresh?: () => Promise<void>;
@@ -209,6 +213,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('', top);
   for (const r of d.osRouters ?? []) mount('/api', r);
   mount('/api', createChatsRouter(d.db)); // docs/headless-api.md
+  if (d.share) mount('/api', createShareRouter(d.share)); // share a thread live (spec 2026-12-01)
   mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db));
   mount('/api', createTerminalsRouter(d.sessionService, d.terminalsBroadcaster, d.statusService));
   if (d.journal) mount('/api', createJournalRouter(d.journal, (id) => !!d.sessionService.getTerminal(id))); // W3-D
@@ -237,7 +242,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   }));
   // The Inbox for a view outside this web client (docs/headless-api.md section 11).
   mount('/api', createInboxRouter(d.db, { broadcast: (e) => d.plugins.broadcast(e), secretRoots: defaultSecretRoots(d.dataDir), dataDir: d.dataDir }));
-  mount('/api/events', createEventsRouter(d.statusService));
+  mount('/api/events', createEventsRouter(d.statusService, d.share ? (tid, payload, gateOnly) => d.share!.hookEvent(tid, payload, gateOnly) : undefined));
   mount('/api/agents', createAgentsRouter(d.agentService));
   mount('/api/roles', createRolesRouter(d.rolesService));
   mount('/api/providers', createProvidersRouter());
