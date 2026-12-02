@@ -48,6 +48,28 @@ async function create(r: Record<string, any>, over: Record<string, unknown> = {}
 }
 const sealed = (host: ShareSeal, f: Record<string, unknown>) => JSON.stringify(host.sealHost(f as never));
 
+describe('deploy hygiene: a room record with no protocol 2 mark', () => {
+  it('is deleted whole on its first access and answers as missing', async () => {
+    const { r, storage } = setup();
+    // A protocol 1 record: plain title and tools, an object snapshot, a token.
+    storage.map.set('meta', { ...body({ v: undefined, title: 'Plain title', tools: ['Read'] }), createdAt: 1, wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, tokens: 1 });
+    storage.map.set('snapshot', { t: 'snapshot', title: 'Plain title', items: [{ id: 'a', text: SECRET_TEXT }] });
+    storage.map.set('tok:abc', { vid: 'v1', name: 'Ana' });
+    const res = await r.fetch(new Request(`https://relay.test/api/shares/${ID}/info`, { headers: { 'x-lw-id': ID } }));
+    expect(await res.json()).toEqual({ exists: false });
+    expect([...storage.map.keys()]).toEqual([]);
+  });
+
+  it('a room made now carries the mark, and stays', async () => {
+    const { r, storage } = setup();
+    expect((await create(r)).status).toBe(201);
+    expect((storage.map.get('meta') as { v?: number }).v).toBe(2);
+    const r2 = new ShareRoom(fakeCtx(storage) as never, {} as never) as unknown as Record<string, any>;
+    const res = await r2.fetch(new Request(`https://relay.test/api/shares/${ID}/info`, { headers: { 'x-lw-id': ID } }));
+    expect(await res.json()).toMatchObject({ exists: true });
+  });
+});
+
 describe('create and the host socket (protocol 2)', () => {
   it('an older daemon (no v: 2) gets 426 upgrade_required', async () => {
     const { r } = setup();

@@ -140,7 +140,19 @@ export class ShareRoom extends DurableObject<Env> {
   // ---- storage ----------------------------------------------------------------------------------
 
   private async loadMeta(): Promise<Meta | null> {
-    if (this.meta === undefined) this.meta = (await this.ctx.storage.get<Meta>('meta')) ?? null;
+    if (this.meta === undefined) {
+      const m = (await this.ctx.storage.get<Meta>('meta')) ?? null;
+      // Deploy hygiene: a record with no protocol 2 mark is from protocol 1 (a plain title, plain tools, a plain
+      // snapshot). It is deleted whole on its first access, and the room answers as missing.
+      if (m && (m as { v?: unknown }).v !== PROTOCOL_VERSION) {
+        for (const ws of this.ctx.getWebSockets()) { try { ws.close(4001, 'revoked'); } catch { /* closed */ } }
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.snapshot = null; this.log = []; this.logBytes = 0;
+        this.resetFlush();
+        this.meta = null;
+      } else this.meta = m;
+    }
     return this.meta;
   }
   private async saveMeta(m: Meta) { this.meta = m; await this.ctx.storage.put('meta', m); }
@@ -339,7 +351,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.resetFlush();
     const m: Meta = {
       // The title and the tools stay with the owner (Fable 7): the viewers get the title in the sealed meta frame.
-      id, kind: body.kind, mode: body.mode, tools: [], expiresAt: body.expiresAt,
+      v: PROTOCOL_VERSION, id, kind: body.kind, mode: body.mode, tools: [], expiresAt: body.expiresAt,
       title: '', tabs: body.tabs ?? [], pinHash: body.pinHash, pinSalt: body.pinSalt,
       ...(body.ownerNameHash ? { ownerNameHash: body.ownerNameHash } : {}),
       createdAt: Date.now(), wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, lockedIps: [], tokens: 0,

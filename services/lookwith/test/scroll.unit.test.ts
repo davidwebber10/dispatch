@@ -23,7 +23,7 @@ function room() {
   const data = new Map<string, unknown>();
   const puts: string[] = [];
   const meta = {
-    id: 'abcdefghijkl', kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', pinHash: 'x', pinSalt: 'y',
+    v: 2, id: 'abcdefghijkl', kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', pinHash: 'x', pinSalt: 'y',
     createdAt: 0, wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, tokens: 0,
   };
   data.set('meta', meta);
