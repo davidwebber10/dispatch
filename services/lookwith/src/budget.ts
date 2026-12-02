@@ -186,7 +186,7 @@ export class Budget extends DurableObject<Env> {
     else await this.ctx.storage.delete(`live:${id}`);
   }
 
-  private async endRoom(shareId: string, reason: 'budget' | 'banned'): Promise<void> {
+  private async endRoom(shareId: string, reason: 'budget' | 'banned' | 'revoked'): Promise<void> {
     try { await this.env.ROOM.get(this.env.ROOM.idFromName(shareId)).endBy(reason); } catch { /* it ends on its next wake */ }
   }
 
@@ -221,10 +221,17 @@ export class Budget extends DurableObject<Env> {
     return { ok: true, installId: newInstallId(this.now()) };
   }
 
-  /** DELETE /api/installs/me: the token no longer makes shares. */
-  async revoke(installId: string): Promise<{ ok: true }> {
+  /** DELETE /api/installs/me: the token makes no more shares, and its live rooms end (Fable M2). */
+  async revoke(installId: string): Promise<{ ok: true; ended: number }> {
     await this.ctx.storage.put(`deny:${installId}`, 'revoked');
-    return { ok: true };
+    return { ok: true, ended: await this.endInstallRooms(installId, 'revoked') };
+  }
+
+  private async endInstallRooms(installId: string, reason: 'banned' | 'revoked'): Promise<number> {
+    const live = await this.live(installId);
+    for (const shareId of Object.keys(live)) await this.endRoom(shareId, reason);
+    await this.ctx.storage.delete(`live:${installId}`);
+    return Object.keys(live).length;
   }
 
   /** May this install make a share now? Records it as live until `expiresAt`. */
@@ -244,11 +251,11 @@ export class Budget extends DurableObject<Env> {
   }
 
   /**
-   * May this install's host socket (re)connect? No for a banned install, at the relay's top level, or with the
-   * install at 150 % of its quota: the daemon gets a final code and stops retrying (Fable 5).
+   * May this install's host socket (re)connect? No for a banned or revoked install (Fable M2), at the relay's top
+   * level, or with the install at 150 % of its quota: the daemon gets a final code and stops retrying (Fable 5).
    */
   async hostCheck(installId: string): Promise<{ ok: true } | Refusal> {
-    if ((await this.ctx.storage.get(`deny:${installId}`)) === 'banned') return { ok: false, status: 403, error: 'banned' };
+    if (await this.ctx.storage.get(`deny:${installId}`)) return { ok: false, status: 403, error: 'banned' };
     const d = await this.day();
     if (this.relayLevel(d, installId) === 'end') return { ok: false, status: 503, error: 'relay_budget' };
     if (this.instLevel(installId, (await this.inst(installId)).usage) === 'end') return { ok: false, status: 429, error: 'install_quota' };
@@ -299,10 +306,7 @@ export class Budget extends DurableObject<Env> {
   /** The operator: ban an install (no new shares) and end its live rooms. */
   async ban(installId: string): Promise<{ ended: number }> {
     await this.ctx.storage.put(`deny:${installId}`, 'banned');
-    const live = await this.live(installId);
-    for (const shareId of Object.keys(live)) await this.endRoom(shareId, 'banned');
-    await this.ctx.storage.delete(`live:${installId}`);
-    return { ended: Object.keys(live).length };
+    return { ended: await this.endInstallRooms(installId, 'banned') };
   }
 
   async unban(installId: string): Promise<{ ok: true }> {

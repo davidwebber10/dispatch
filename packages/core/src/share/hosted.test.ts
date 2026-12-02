@@ -357,6 +357,25 @@ describe('ShareService on the free relay', () => {
     expect(secretFn()).toBeNull();
   });
 
+  test('M2: "Use my own server" first ends each live free-relay share there (DELETE with the token), then revokes', async () => {
+    const k = hostedService(okRelay);
+    const info = await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.svc.updateSettings({ url: 'https://mine.example', secret: OWN_SECRET });
+    await new Promise((r) => setTimeout(r, 30));
+    const after = k.calls.slice(2).map((c) => `${c.init.method} ${c.url} ${(c.init.headers as Record<string, string>).Authorization}`);
+    expect(after).toEqual([`DELETE ${HOSTED}/api/shares/${info.id} Bearer ${TOKEN}`, `DELETE ${HOSTED}/api/installs/me Bearer ${TOKEN}`]);
+    expect(k.svc.forTerminal('t1').view).toBeNull();
+    expect(k.hosts[0].closed).toBe(true);
+  });
+
+  test('M2: a final code on the host socket ends the room on the relay too (DELETE)', async () => {
+    const k = hostedService(okRelay);
+    const info = await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].o.onFinal?.('install_quota');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(k.calls.some((c) => c.init.method === 'DELETE' && c.url === `${HOSTED}/api/shares/${info.id}`)).toBe(true);
+  });
+
   test('the token is masked in every frame like the owner secret', async () => {
     const k = hostedService(okRelay);
     await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });

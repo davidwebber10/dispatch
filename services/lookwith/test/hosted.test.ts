@@ -359,13 +359,24 @@ describe('H3: the Budget keeps each live room to its real end time', () => {
   });
 });
 
+describe('M2: a revoked token ends its rooms', () => {
+  it('revoke ends the live rooms like a ban (reason revoked); its host socket is refused', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b, ended } = await budgetWith({}, now);
+    const inst = H.newInstallId(now - 30 * DAY);
+    await b.admit(inst, 'r1', now + 3_600_000);
+    await b.admit(inst, 'r2', now + 3_600_000);
+    expect(await b.revoke(inst)).toMatchObject({ ok: true, ended: 2 });
+    expect(ended).toEqual([{ id: 'r1', reason: 'revoked' }, { id: 'r2', reason: 'revoked' }]);
+    expect(await b.hostCheck(inst)).toMatchObject({ ok: false, status: 403, error: 'banned' });
+  });
+});
+
 describe('Budget: host socket check', () => {
-  it('a banned install, the top level, or an install at 150 % gets a final code; a revoked one may still host', async () => {
+  it('a banned install, the top level, or an install at 150 % gets a final code', async () => {
     const now = Date.UTC(2026, 11, 2, 10);
     const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1' }, now);
     const inst = H.newInstallId(now - 30 * DAY);
-    expect(await b.hostCheck(inst)).toEqual({ ok: true });
-    await b.revoke(inst);
     expect(await b.hostCheck(inst)).toEqual({ ok: true });
     await b.report(inst, 's', { msgs: 38_000, reqs: 0, writes: 0, activeMs: 0, bytes: 0 }, false);
     expect(await b.hostCheck(inst)).toMatchObject({ ok: false, status: 429, error: 'install_quota' });

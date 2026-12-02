@@ -282,8 +282,13 @@ export class ShareService {
   updateSettings(body: ShareServerUpdate): ShareServerSettings {
     const before = this.d.config.effective();
     const out = this.d.config.update(body);
-    // "Use my own server": the free relay's token makes no more shares (DELETE /api/installs/me), and is forgotten.
-    if (before.hosted && !this.d.config.effective().hosted) this.dropInstall(before.url);
+    // "Use my own server": each live share there ends (DELETE with the token), then the token makes no more shares
+    // (DELETE /api/installs/me) and is forgotten (Fable M2). The shares end here too: their links were on the free relay.
+    if (before.hosted && !this.d.config.effective().hosted) {
+      const ids = listLiveShares(this.d.db).map((r) => r.id);
+      for (const id of ids) this.endLocal(id);
+      this.dropInstall(before.url, ids);
+    }
     this.secretsCache = null;
     this.checkSecret();
     return out;
@@ -327,10 +332,17 @@ export class ShareService {
     this.server();
   }
 
-  private dropInstall(url: string | null): void {
+  private dropInstall(url: string | null, shareIds: string[] = []): void {
     const token = this.d.config.installToken();
     this.d.config.clearInstallToken();
-    if (url && token) void revokeInstall(url, token, this.d.fetch ?? fetch).catch(() => {});
+    if (!url || !token) return;
+    const f = this.d.fetch ?? fetch;
+    void (async () => {
+      for (const id of shareIds) {
+        await f(`${url}/api/shares/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(15_000) }).catch(() => null);
+      }
+      await revokeInstall(url, token, f).catch(() => {});
+    })();
   }
 
   /** On the free relay a link ends within 24 hours (View only) or 8 hours (Interact); no end is 24 hours. */
@@ -637,7 +649,8 @@ export class ShareService {
       onFrame: (f) => this.onRoomFrame(row.id, f),
       onStatus: () => this.changed(row.terminalId, row.mode),
       onGone: () => this.endLocal(row.id),
-      onFinal: (code) => this.endLocal(row.id, code),
+      // A final code: the room may still be up on the relay (it holds a live slot); end it there too (Fable M2).
+      onFinal: (code) => { void this.relay('DELETE', row.id).catch(() => {}); this.endLocal(row.id, code); },
     };
     const raw = (this.d.connect ?? ((o) => new HostConnection(o)))(opts);
     // Every frame that leaves this computer has the known secrets masked (review item 8), and always: no notice, no

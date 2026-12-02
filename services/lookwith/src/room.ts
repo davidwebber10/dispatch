@@ -613,7 +613,7 @@ export class ShareRoom extends DurableObject<Env> {
   private maxViewers(): number { return this.meterOf() ? HOSTED_CAPS.viewersPerShare : LIMITS.maxViewers; }
 
   /** Hosted relay: the budget meter (top level) or the operator ends this room. Returns the install that made it. */
-  async endBy(reason: 'budget' | 'banned'): Promise<string | null> {
+  async endBy(reason: 'budget' | 'banned' | 'revoked'): Promise<string | null> {
     const m = await this.loadMeta();
     if (!m) return null;
     await this.end(reason);
