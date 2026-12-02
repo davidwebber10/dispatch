@@ -62,7 +62,7 @@ export function Gate({ id, title, locked = false, onJoined, onEnded }: GateProps
 
   return (
     <main className="share-center">
-      <form className="share-card share-gate" onSubmit={(e) => { e.preventDefault(); void submit(); }} aria-describedby={error ? 'gate-error' : undefined}>
+      <form className="share-card share-gate" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }} aria-describedby={error ? 'gate-error' : undefined}>
         <div className="share-gate__icon"><LockKey size={22} weight="duotone" /></div>
         <h1 className="share-gate__title">{title || 'A shared thread'}</h1>
         <p className="share-gate__lead">Someone shared a live thread with you. Type your name and the PIN they gave you.</p>

@@ -1,0 +1,281 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { Gate, digitsOnly } from './Gate';
+import { ShareBar } from './ShareBar';
+import { useDraftSender } from './drafts';
+import { shareIdFrom } from './Splash';
+import { shareIdFromPath, socketUrl } from './api';
+import { initialState, shareReducer, draftsAfterMessages } from './state';
+import { fitFont } from './CliView';
+
+function mockFetch(handler: (url: string, init?: RequestInit) => { status: number; body: unknown }) {
+  const fn = vi.fn(async (url: string, init?: RequestInit) => {
+    const r = handler(url, init);
+    return { ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => r.body } as Response;
+  });
+  vi.stubGlobal('fetch', fn);
+  return fn;
+}
+
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); localStorage.clear(); });
+
+describe('the PIN gate', () => {
+  const setup = () => {
+    const onJoined = vi.fn();
+    const onEnded = vi.fn();
+    render(<Gate id="abcdefgh2345" title="Fix the build" onJoined={onJoined} onEnded={onEnded} />);
+    return { onJoined, onEnded, pin: screen.getByLabelText('PIN') as HTMLInputElement, name: screen.getByLabelText('Your name') as HTMLInputElement };
+  };
+
+  it('focuses the PIN, keeps digits only from a paste, joins and remembers the name', async () => {
+    const fetchFn = mockFetch(() => ({ status: 200, body: { ok: true, name: 'Ana' } }));
+    const { onJoined, pin, name } = setup();
+    expect(document.activeElement).toBe(pin);
+    fireEvent.change(name, { target: { value: 'Ana' } });
+    fireEvent.paste(pin, { clipboardData: { getData: () => ' 12-34 56 ' } });
+    await waitFor(() => expect(onJoined).toHaveBeenCalledWith('Ana'));
+    expect(fetchFn).toHaveBeenCalledWith('/api/shares/abcdefgh2345/join', expect.objectContaining({ method: 'POST', body: JSON.stringify({ pin: '123456', name: 'Ana' }) }));
+    expect(localStorage.getItem('lookwith:name')).toBe('Ana');
+  });
+
+  it('requires a name', async () => {
+    const fetchFn = mockFetch(() => ({ status: 200, body: {} }));
+    const { pin } = setup();
+    fireEvent.change(pin, { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Join' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Type your name');
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('wrong PIN: says so and clears the PIN', async () => {
+    mockFetch(() => ({ status: 401, body: { error: 'wrong_pin' } }));
+    const { pin, name } = setup();
+    fireEvent.change(name, { target: { value: 'Ana' } });
+    fireEvent.change(pin, { target: { value: '111111' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Wrong PIN');
+    expect(pin.value).toBe('');
+  });
+
+  it('locked: shows the minutes and disables the PIN', async () => {
+    mockFetch(() => ({ status: 429, body: { error: 'locked', retryAfterMs: 7 * 60_000 + 1 } }));
+    const { pin, name } = setup();
+    fireEvent.change(name, { target: { value: 'Ana' } });
+    fireEvent.change(pin, { target: { value: '111111' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try again in 8 minutes');
+    expect(pin).toBeDisabled();
+  });
+
+  it('ended: hands over to the ended screen', async () => {
+    mockFetch(() => ({ status: 410, body: { error: 'ended' } }));
+    const { onEnded, pin, name } = setup();
+    fireEvent.change(name, { target: { value: 'Ana' } });
+    fireEvent.change(pin, { target: { value: '111111' } });
+    await waitFor(() => expect(onEnded).toHaveBeenCalled());
+  });
+
+  it('digitsOnly', () => { expect(digitsOnly('a1b2c3d4e5f6g7')).toBe('123456'); });
+});
+
+describe('live drafts', () => {
+  const who = { id: 'v2', name: 'Bo', color: '#46a758' };
+
+  it('the reducer keeps others\' drafts, drops empty ones and mine, and a real message ends a draft', () => {
+    let s = shareReducer(initialState, { type: 'frame', now: 1, frame: { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config: { mode: 'interact', tools: [], expiresAt: null, title: '' }, hostOnline: true } });
+    s = shareReducer(s, { type: 'frame', now: 5, frame: { t: 'draft', who, text: 'hel' } });
+    s = shareReducer(s, { type: 'frame', now: 6, frame: { t: 'draft', who: { id: 'v1', name: 'Ana', color: '#e5484d' }, text: 'mine' } });
+    s = shareReducer(s, { type: 'frame', now: 7, frame: { t: 'draft', who: { id: 'owner', name: 'David', color: '#0090ff' }, text: 'ok' } });
+    expect(Object.keys(s.drafts)).toEqual(['v2', 'owner']);
+    expect(s.drafts.v2).toMatchObject({ text: 'hel', at: 5 });
+    s = shareReducer(s, { type: 'frame', now: 8, frame: { t: 'draft', who, text: '' } });
+    expect(Object.keys(s.drafts)).toEqual(['owner']);
+    // The owner's own message arrives: the owner's draft goes.
+    s = shareReducer(s, { type: 'frame', now: 9, frame: { t: 'items', items: [{ id: '1', seq: 1, payload: { type: 'user', message: { content: 'ok go' } } }] } });
+    expect(s.drafts).toEqual({});
+  });
+
+  it('a viewer message ends that viewer\'s draft only', () => {
+    const drafts = { v2: { who, text: 'x', at: 1 }, owner: { who: { id: 'owner', name: 'D', color: '#000' }, text: 'y', at: 1 } };
+    const out = draftsAfterMessages(drafts, [{ id: '1', seq: 1, payload: { type: 'user', meta: { source: 'viewer', viewerName: 'Bo' }, message: { content: '[Shared viewer Bo] x' } } }]);
+    expect(Object.keys(out)).toEqual(['owner']);
+  });
+
+  function Probe({ text, send, enabled }: { text: string; send: (t: string) => void; enabled: boolean }) {
+    useDraftSender(text, send, enabled);
+    return null;
+  }
+
+  it('sends the composer text at most 10 times a second, the last text always', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const send = vi.fn();
+    const { rerender } = render(<Probe text="h" send={send} enabled />);
+    expect(send).toHaveBeenLastCalledWith('h');
+    rerender(<Probe text="he" send={send} enabled />);
+    rerender(<Probe text="hel" send={send} enabled />);
+    expect(send).toHaveBeenCalledTimes(1);
+    act(() => { vi.advanceTimersByTime(120); });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith('hel');
+  });
+
+  it('view-only: never sends a draft', () => {
+    const send = vi.fn();
+    const { rerender, unmount } = render(<Probe text="a" send={send} enabled={false} />);
+    rerender(<Probe text="ab" send={send} enabled={false} />);
+    unmount();
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('ShareBar', () => {
+  const people = [
+    { id: 'owner', name: 'David Webber', color: '#0090ff' },
+    { id: 'v1', name: 'Ana', color: '#e5484d' },
+    { id: 'v2', name: 'Bo', color: '#46a758' },
+  ];
+
+  it('lists everyone with initials and colours, marks You, shows Live and the mode, and a fresh draft only', () => {
+    const now = Date.now();
+    const { container } = render(
+      <ShareBar people={people} selfId="v1" hostOnline mode="interact" drafts={[
+        { who: people[2], text: 'typing this', at: now },
+        { who: people[0], text: 'old', at: now - 6000 },
+      ]} />,
+    );
+    const avatars = [...container.querySelectorAll('.share-bar__avatar')].map((a) => a.textContent);
+    expect(avatars).toEqual(['DW', 'AN', 'BO']);
+    expect((container.querySelector('.share-bar__avatar') as HTMLElement).style.background).toBe('rgb(0, 144, 255)');
+    expect(container.querySelector('[data-person="v1"]')).toHaveTextContent('AnaYou');
+    expect(screen.getByText('Live')).toBeInTheDocument();
+    expect(screen.getByText('Interact')).toBeInTheDocument();
+    expect(screen.getByLabelText('Bo is typing: typing this')).toBeInTheDocument();
+    expect(container.querySelector('[data-person="owner"] .share-bar__draft')).toBeNull();
+  });
+
+  it('offline and view only', () => {
+    render(<ShareBar people={people} hostOnline={false} mode="view" drafts={[]} />);
+    expect(screen.getByText('Offline')).toBeInTheDocument();
+    expect(screen.getByText('View only')).toBeInTheDocument();
+  });
+});
+
+describe('links and paths', () => {
+  it('reads a share id from the page path, a pasted link or a bare code', () => {
+    expect(shareIdFromPath('/abcdefgh2345')).toBe('abcdefgh2345');
+    expect(shareIdFromPath('/')).toBeNull();
+    expect(shareIdFromPath('/about')).toBeNull();
+    expect(shareIdFrom('https://lookwith.me/abcdefgh2345')).toBe('abcdefgh2345');
+    expect(shareIdFrom('  ABCDEFGH2345 ')).toBe('abcdefgh2345');
+    expect(shareIdFrom('abcdefgh234')).toBeNull();
+    expect(shareIdFrom('https://x.y/abcdefgh2345?pin=1')).toBe('abcdefgh2345');
+  });
+
+  it('socket URL: wss on https, ws on http', () => {
+    expect(socketUrl('abcdefgh2345', { protocol: 'https:', host: 'a.b' })).toBe('wss://a.b/api/shares/abcdefgh2345/ws');
+    expect(socketUrl('abcdefgh2345', { protocol: 'http:', host: 'localhost:8798' })).toBe('ws://localhost:8798/api/shares/abcdefgh2345/ws');
+  });
+});
+
+describe('CLI fit', () => {
+  it('scales the font down to fit, never up past 13 px, never below 4 px', () => {
+    expect(fitFont(13, 1300, 650)).toBe(6.5);
+    expect(fitFont(13, 400, 1000)).toBe(13);
+    expect(fitFont(13, 5000, 100)).toBe(4);
+  });
+});
+
+// ---- the whole page over a fake socket ------------------------------------------------------------
+
+class FakeWS {
+  static OPEN = 1;
+  static last: FakeWS | null = null;
+  readyState = 0;
+  sent: string[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: ((e: { code: number; reason: string }) => void) | null = null;
+  constructor(public url: string) { FakeWS.last = this; }
+  send(s: string) { this.sent.push(s); }
+  close() { this.readyState = 3; }
+  open() { this.readyState = 1; this.onopen?.(); }
+  frame(f: unknown) { this.onmessage?.({ data: JSON.stringify(f) }); }
+}
+
+const xtermCalls = vi.hoisted(() => ({ resize: [] as [number, number][], created: [] as { cols: number; rows: number }[] }));
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class {
+    cols: number; rows: number;
+    options: Record<string, unknown> = {};
+    buffer = { active: { viewportY: 0, baseY: 0 } };
+    constructor(o: { cols: number; rows: number }) { this.cols = o.cols; this.rows = o.rows; xtermCalls.created.push({ cols: o.cols, rows: o.rows }); }
+    open(el: HTMLElement) { const s = document.createElement('div'); s.className = 'xterm-screen'; el.appendChild(s); }
+    write() {}
+    reset() {}
+    resize(c: number, r: number) { this.cols = c; this.rows = r; xtermCalls.resize.push([c, r]); }
+    dispose() {}
+    getSelectionPosition() { return undefined; }
+  },
+}));
+
+describe('ShareApp', () => {
+  beforeEach(() => {
+    FakeWS.last = null;
+    vi.stubGlobal('WebSocket', FakeWS);
+    mockFetch((url) => (url.endsWith('/info') ? { status: 200, body: { exists: true, title: 'T' } } : { status: 200, body: { ok: true, name: 'Ana' } }));
+  });
+
+  async function connect(kind: 'pretty' | 'cli', mode: 'view' | 'interact' = 'interact') {
+    const { ShareApp } = await import('./ShareApp');
+    const view = render(<ShareApp id="abcdefgh2345" />);
+    await waitFor(() => expect(FakeWS.last).not.toBeNull());
+    const ws = FakeWS.last!;
+    act(() => {
+      ws.open();
+      ws.frame({ t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind, config: { mode, tools: [], expiresAt: null, title: 'T' }, hostOnline: true });
+    });
+    return { ws, view };
+  }
+
+  it('a CLI share takes the host size and never sends a resize', async () => {
+    const { ws } = await connect('cli');
+    act(() => { ws.frame({ t: 'snapshot', kind: 'cli', title: 'T', busy: false, data: btoa('hello'), cols: 120, rows: 40 }); });
+    await waitFor(() => expect(xtermCalls.created.length).toBeGreaterThan(0));
+    act(() => { ws.frame({ t: 'resize', cols: 100, rows: 30 }); });
+    await waitFor(() => expect(xtermCalls.resize).toContainEqual([100, 30]));
+    expect(xtermCalls.created.at(-1)).toEqual({ cols: 120, rows: 40 });
+    // Window resizes change nothing on the host side.
+    act(() => { window.dispatchEvent(new Event('resize')); });
+    expect(xtermCalls.resize.every(([c, r]) => (c === 100 && r === 30) || (c === 120 && r === 40))).toBe(true);
+    expect(ws.sent.map((s) => JSON.parse(s).t)).not.toContain('resize');
+  });
+
+  it('Pretty, interact: a prompt goes through Checking, Waiting for the owner, Sent; the composer text goes out as drafts', async () => {
+    const { ws } = await connect('pretty');
+    act(() => { ws.frame({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', seq: 1, payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }] } } }] }); });
+    expect(document.querySelector('[data-share-item="1"]')).toHaveTextContent('Hi');
+    const box = screen.getByLabelText(/Message to/);
+    fireEvent.change(box, { target: { value: 'please check' } });
+    await waitFor(() => expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'draft', text: 'please check' }));
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'prompt', text: 'please check' });
+    expect(ws.sent.map((s) => JSON.parse(s)).at(-1)).toEqual({ t: 'draft', text: '' });
+    act(() => { ws.frame({ t: 'prompt-ack', pid: 'p1', text: 'please check' }); });
+    expect(screen.getByText('Checking')).toBeInTheDocument();
+    act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'waiting' }); });
+    expect(screen.getByText('Waiting for the owner')).toBeInTheDocument();
+    act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'sent' }); });
+    expect(screen.getByText('Sent')).toBeInTheDocument();
+  });
+
+  it('view only: no composer, no drafts; offline banner; ended screen', async () => {
+    const { ws } = await connect('pretty', 'view');
+    expect(screen.queryByLabelText(/Message to/)).toBeNull();
+    expect(screen.getAllByText('View only').length).toBeGreaterThan(0);
+    act(() => { ws.frame({ t: 'presence', who: { id: 'owner', name: 'David', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null }); });
+    act(() => { ws.frame({ t: 'host', online: false }); });
+    expect(screen.getByText('David is offline. The thread resumes when their Mac is back.')).toBeInTheDocument();
+    act(() => { ws.frame({ t: 'ended', reason: 'expired' }); });
+    expect(screen.getByText('This share has ended or does not exist')).toBeInTheDocument();
+    expect(ws.sent.map((s) => JSON.parse(s).t)).not.toContain('draft');
+  });
+});
