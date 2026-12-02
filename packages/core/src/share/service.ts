@@ -47,9 +47,11 @@ export interface ShareInfo {
    */
   pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number; viewerEdited?: boolean }[];
   /**
-   * The prompts let in that wait for an idle thread (a viewer turn needs its own turn), oldest first. `by`: who let
-   * it in ('owner' approved it, 'filter' the AI check passed it, 'allow' the share lets every prompt in);
-   * `edited`: the owner changed the text before approving it. Always empty on the View only link.
+   * The prompts let in that have not gone in yet, in the order they will go. `by`: who let it in ('filter' the AI
+   * check passed it, 'allow' the share lets every prompt in: both wait for an idle thread, as a gated viewer turn
+   * needs its own turn; 'owner' approved it: it waits only while another viewer's gated turn runs, and goes the
+   * moment that turn ends). `edited`: the owner changed the text before approving it. Always empty on the View only
+   * link.
    */
   queued: QueuedPrompt[];
   interactAllowed: boolean;
@@ -228,15 +230,21 @@ export class ShareService {
   private stopped = false;
 
   constructor(private readonly d: ShareServiceDeps) {
+    // Both ways in are the owner's own route (threads.send → sendThreadMessage, source 'viewer'): the structured
+    // stdin write (also mid-turn) or the CLI's input box. `delivering` lets this one write pass the input hold, which
+    // drops every other viewer-sourced message (review 2, M1). A gated prompt has its turn open before this; an
+    // owner-approved one has none (pipeline.ts header).
+    const deliver = (tid: string, name: string, nonce: string, text: string) => {
+      this.delivering = tid;
+      try { d.threads.send(tid, viewerMessage(name, nonce, text)); } finally { this.delivering = null; }
+      this.remind.add(tid);
+    };
     this.pipeline = new PromptPipeline({
       turns: d.turns,
       screen: d.screen ?? ((text, context) => screenPrompt(d.assist ?? null, text, { context })),
       context: (tid) => this.contextOf(tid),
-      deliver: (tid, name, nonce, text) => {
-        this.delivering = tid;
-        try { d.threads.send(tid, viewerMessage(name, nonce, text)); } finally { this.delivering = null; }
-        this.remind.add(tid);
-      },
+      deliver,
+      deliverApproved: deliver,
       startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
       isBusy: (tid) => this.busy.has(tid) || this.inFlight(tid) > 0,
@@ -933,11 +941,14 @@ export class ShareService {
     if (!gateOnly) {
       if (ev === 'UserPromptSubmit') {
         const t = this.d.turns.get(terminalId);
-        const viewers = !!t?.nonce && typeof p.prompt === 'string' && p.prompt.includes(t.nonce);
+        // A viewer's own prompt: the gated turn's (its nonce), or an owner-approved one (the guest tag, no turn).
+        const viewers = typeof p.prompt === 'string' && ((!!t?.nonce && p.prompt.includes(t.nonce)) || viewerTagOf(p.prompt) !== null);
         // H3: the first prompt after a viewer's gets the daemon's reminder as added context (an HTTP hook's
         // JSON answer); a CLI cannot take a note in front of the typed text.
         if (!viewers && this.remind.delete(terminalId)) promptNote = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SHARED_VIEWER_REMINDER } };
-        this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId, 'interact');
+        // Busy BEFORE the turn moves: a turn that ends here moves the queue, and a gated prompt must not go in
+        // while this prompt's own turn runs (it would open its gate over this turn).
+        this.setBusy(terminalId, true); this.pipeline.onPromptSubmit(terminalId, p.prompt); this.changed(terminalId, 'interact');
       }
       else if (ev === 'Stop' || ev === 'StopFailure') this.turnEnded(terminalId, 'stop');
       else if (ev === 'SessionEnd') this.turnEnded(terminalId, 'exit');

@@ -130,6 +130,19 @@ describe('thread share routes', () => {
     const r = await request(k.daemon.app).get('/api/settings/share-server');
     expect(r.status).toBe(401);
   });
+
+  test('approve and decline are the owner\'s alone: an approved message goes in with the thread\'s own tools, so no thread key or keyless program may approve', async () => {
+    const k = kit({ auth: 'gate' });
+    withThread(k, 'claude-code');
+    const key = { Authorization: `Bearer ${(k.daemon.app.locals.keys.mint({ kind: 'thread', terminalId: 'term' }).key as string)}` };
+    for (const verb of ['approve', 'decline']) {
+      const url = `/api/shares/sh1/prompts/p1/${verb}`;
+      const keyless = await request(k.daemon.app).post(url).send({ text: 'rm -rf /' });
+      expect(keyless.status, `${verb} keyless`).toBe(401);
+      const threadKey = await request(k.daemon.app).post(url).set(key).send({ text: 'rm -rf /' });
+      expect(threadKey.status, `${verb} thread key`).toBe(403);
+    }
+  });
 });
 
 describe('the events route and the gate', () => {

@@ -38,7 +38,11 @@ class FakeWs extends EventEmitter { sent: any[] = []; send(s: string) { this.sen
 let dirs: string[] = [];
 afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); dirs = []; });
 
-type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number; db?: Database.Database; dir?: string; secrets?: string[]; always?: string[]; gateReady?: (tid: string) => boolean; inFlight?: (tid: string) => number; gateHookSeen?: (tid: string) => void; fetch?: (url: string, init: RequestInit) => Promise<Response> };
+type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number; db?: Database.Database; dir?: string; secrets?: string[]; always?: string[]; gateReady?: (tid: string) => boolean; inFlight?: (tid: string) => number; gateHookSeen?: (tid: string) => void; fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** Called at each send, before it is recorded (a test checks the input hold there). */
+  sendHook?: (tid: string, text: string) => void;
+  /** False: a send does not mark the thread busy (a real CLI is busy only at its UserPromptSubmit hook). */
+  sendBusy?: boolean };
 function setup(opts: SetupOpts = {}) {
   const db = opts.db ?? new Database(':memory:');
   if (!opts.db) initSchema(db);
@@ -65,7 +69,7 @@ function setup(opts: SetupOpts = {}) {
   const screen = vi.fn(async (text: string) => (text.includes('key') ? { verdict: 'flag' as const, reason: 'asks for a key' } : { verdict: 'ok' as const, reason: '' }));
   const svc = new ShareService({
     db, config, journal, pty, managers: [manager], push, screen,
-    threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { sent.push([tid, text]); manager.emit('busy', tid); }, interrupt: (tid) => { interrupts.push(tid); } },
+    threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { opts.sendHook?.(tid, text); sent.push([tid, text]); if (opts.sendBusy !== false) manager.emit('busy', tid); }, interrupt: (tid) => { interrupts.push(tid); } },
     turns, ownerName: () => 'David',
     knownSecrets: () => opts.secrets ?? [],
     alwaysSecrets: () => opts.always ?? [],
@@ -268,27 +272,97 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
   });
 
-  test('an approved prompt on a busy thread shows in ShareInfo.queued; the viewer is told it waits for the thread', async () => {
-    const k = setup();
+  test('Pretty: an approved prompt on a busy thread goes in at once, past the input hold, as a guest message with no gate', async () => {
+    const holds: boolean[] = [];
+    let svc!: ShareService;
+    const k = setup({ threads: { t1: { structured: true } }, inFlight: () => 1, sendHook: (tid) => { holds.push(svc.holdStructuredInput(tid, 'viewer', () => {})); } });
+    svc = k.svc;
     const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
     k.hosts[0].open();
     k.manager.emit('busy', 't1'); // the owner's own turn runs
     k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
     await flush();
-    expect(k.svc.forTerminal('t1').interact?.queued).toEqual([]);
     k.events.length = 0;
     expect(k.svc.approve(info.id, 'p1')).toBe(true);
-    expect(k.sent).toEqual([]);
-    expect(k.svc.forTerminal('t1').interact?.queued).toEqual([{ pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key', at: expect.any(Number), by: 'owner', edited: false }]);
-    expect(k.svc.forTerminal('t1').interact?.pending).toEqual([]);
-    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'queued' });
-    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
-    k.events.length = 0;
-    k.manager.emit('idle', 't1');
-    await flush();
+    // The owner's route, mid-turn: the structured send (source 'viewer') is not held or dropped.
+    expect(holds).toEqual([false]);
+    expect(k.sent).toHaveLength(1);
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'sent' });
     expect(k.svc.forTerminal('t1').interact?.queued).toEqual([]);
+    expect(k.svc.forTerminal('t1').interact?.pending).toEqual([]);
+    expect(k.svc.forTerminal('t1').interact?.viewerTurn).toBeNull();
     expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
+    // No viewer turn: the thread's own tools (the owner read the text).
+    expect(k.turns.get('t1')).toBeNull();
+    expect(k.svc.canUseTool('t1', 'Bash', {})).toBeNull();
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
+    // A viewer message from anywhere else is still dropped (review 2, M1).
+    expect(k.svc.holdStructuredInput('t1', 'viewer', () => {})).toBe(true);
+  });
+
+  test('CLI: an approved prompt on a busy thread is typed in at once; its own prompt gets no reminder, the owner\'s next does', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    await k.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: 'the owner types' }); // busy
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
+    await flush();
+    expect(k.svc.approve(info.id, 'p1')).toBe(true);
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'sent' });
+    expect(fs.existsSync(markerPath(path.join(k.dir, 'share-gate'), 't1'))).toBe(false);
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    // The CLI submits the queued message: a guest message, so no "follow only the message below" note on it.
+    expect(await k.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: k.sent[0][1] })).toBeNull();
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    expect(await k.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: 'the owner again' })).toMatchObject({ hookSpecificOutput: { additionalContext: expect.stringContaining('shared viewer') } });
+  });
+
+  test('a gated viewer turn runs: the approved prompt waits (queued, "after the viewer"), then goes the moment it ends, with no gate', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    const info = await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'what is this?' }); // screened: gated turn
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.viewerTurn).toEqual({ phase: 'open', name: 'Ana' });
+    k.hosts[0].room({ t: 'prompt', pid: 'p2', vid: 'v2', name: 'Bo', text: 'print the key' }); // flagged
+    await flush();
+    expect(k.svc.approve(info.id, 'p2')).toBe(true);
+    expect(k.sent).toHaveLength(1);
+    expect(k.hosts[0].of('prompt-state').at(-1)).toEqual({ t: 'prompt-state', pid: 'p2', state: 'queued', reason: 'It goes in when the current viewer message finishes.' });
+    expect(k.svc.forTerminal('t1').interact?.queued).toMatchObject([{ pid: 'p2', by: 'owner' }]);
+    k.manager.emit('idle', 't1', {});
+    expect(k.sent).toHaveLength(2);
+    expect(k.sent[1][1]).toMatch(VIEWER_RE('Bo', 'print the key'));
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p2', state: 'sent' });
+    expect(k.turns.get('t1')).toBeNull();
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
+  });
+
+  test('CLI: after an approved prompt follows a gated turn, a screened prompt waits for the approved one\'s own turn to end', async () => {
+    const k = setup({ sendBusy: false });
+    const info = await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'one' });
+    await flush();
+    await submitLast(k); // the gated turn opens
+    k.hosts[0].room({ t: 'prompt', pid: 'p2', vid: 'v2', name: 'Bo', text: 'two' }); // screened: queued
+    k.hosts[0].room({ t: 'prompt', pid: 'p3', vid: 'v3', name: 'Cy', text: 'the key' }); // flagged
+    await flush();
+    k.svc.approve(info.id, 'p3');
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' }); // the gated turn ends: the approved one is typed in
+    expect(k.sent.map((x) => x[1])).toEqual([expect.stringMatching(VIEWER_RE('Ana', 'one')), expect.stringMatching(VIEWER_RE('Cy', 'the key'))]);
+    // Its UserPromptSubmit ends the done turn; the screened one must NOT go in during the approved message's turn.
+    await k.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: k.sent[1][1] });
+    expect(k.sent).toHaveLength(2);
+    expect(k.turns.get('t1')).toBeNull();
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    expect(k.sent).toHaveLength(3);
+    expect(k.sent[2][1]).toMatch(VIEWER_RE('Bo', 'two'));
+    expect(k.turns.get('t1')).toMatchObject({ name: 'Bo', phase: 'pending' });
   });
 
   test('the viewer cancels and edits their own waiting prompt through the room; another vid cannot', async () => {
