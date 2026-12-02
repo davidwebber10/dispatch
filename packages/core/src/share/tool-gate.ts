@@ -5,7 +5,7 @@
 // PreToolUse command hook (CLI and Pretty Claude threads, gate-hook.ts) and the Pretty `can_use_tool` path.
 //
 // The allowlist holds tool names, plus `mcp__<server>` entries (one per MCP server; no wildcard).
-import { READ_TOOLS, EDIT_TOOLS, fileToolDenied, fetchDenied, fetchDeniedStatic, type FetchContext } from './gate-rules.js';
+import { READ_TOOLS, EDIT_TOOLS, fileToolDenied, fetchDenied, fetchDeniedStatic, insideReal, type FetchContext } from './gate-rules.js';
 import type { ApprovalMode } from './pipeline.js';
 
 /** The modal's checkbox groups and the tool names each one allows. */
@@ -97,7 +97,16 @@ export function denyOutput(reason: string): DenyOutput {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
 }
 
-export interface GateContext { fetch: FetchContext; home?: string }
+export interface GateContext {
+  fetch: FetchContext;
+  home?: string;
+  /**
+   * The session's working directory from the PreToolUse payload (security review 2, M4). An earlier turn may
+   * have run `cd`: the call is denied when it is outside the turn's folder, and a relative path resolves
+   * against it. Absent on the Pretty `can_use_tool` path (the hook before it has checked it).
+   */
+  sessionCwd?: string;
+}
 
 /**
  * Why a viewer turn may not run this tool call, without DNS (the Pretty `can_use_tool` path, which must
@@ -108,7 +117,10 @@ export function toolDeniedSync(turn: ViewerTurn, toolName: string, input: unknow
     if (turn.phase === 'pending') return `A message from ${turn.name}, a shared viewer, has not started yet; no tool may run.`;
     if (turn.phase === 'closed') return 'A shared viewer\'s turn was stopped. No tool may run until the owner sends the next message.';
     if (!toolName || !toolAllowed(turn.tools, toolName)) return denyReason(turn.name, turn.tools);
-    const fileDeny = fileToolDenied(toolName, input, { cwd: turn.cwd, home: ctx.home });
+    if (ctx.sessionCwd !== undefined && (!turn.cwd || !insideReal(turn.cwd, ctx.sessionCwd))) {
+      return `The session now runs outside the thread's working directory, so no tool may run for ${turn.name}, a shared viewer.`;
+    }
+    const fileDeny = fileToolDenied(toolName, input, { cwd: turn.cwd, home: ctx.home, ...(ctx.sessionCwd !== undefined ? { base: ctx.sessionCwd } : {}) });
     if (fileDeny) return `${fileDeny} (${turn.name} is a shared viewer.)`;
     if (toolName === 'WebFetch') {
       const st = fetchDeniedStatic(urlOf(input), ctx.fetch);

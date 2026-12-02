@@ -63,7 +63,12 @@ function rootHoldsSecrets(root: string): string | null {
   return null;
 }
 
-export interface PathContext { cwd: string | null; home?: string }
+export interface PathContext {
+  cwd: string | null;
+  home?: string;
+  /** The session's own working directory (the PreToolUse payload's `cwd`): a relative path resolves against it. */
+  base?: string;
+}
 
 /** The realpath of `p`; for a path that does not exist yet, the realpath of its nearest existing parent plus the rest. */
 export function realpathLoose(p: string): string {
@@ -88,7 +93,7 @@ function inside(root: string, p: string): boolean {
 export function resolveViewerPath(raw: string, ctx: PathContext): string {
   const home = ctx.home ?? os.homedir();
   const expanded = raw === '~' || raw.startsWith('~/') ? path.join(home, raw.slice(1)) : raw;
-  const abs = path.isAbsolute(expanded) ? expanded : path.resolve(ctx.cwd ?? '/', expanded);
+  const abs = path.isAbsolute(expanded) ? expanded : path.resolve(ctx.base ?? ctx.cwd ?? '/', expanded);
   return realpathLoose(abs);
 }
 
@@ -121,6 +126,13 @@ export function globBase(pattern: string): string {
 export const READ_TOOLS = ['Read', 'Grep', 'Glob', 'LS', 'NotebookRead'] as const;
 export const EDIT_TOOLS = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'] as const;
 
+const NO_SEARCH_PATH = 'Viewers must give Grep and Glob a path: the folder to search, inside the thread\'s working directory.';
+
+/** True when `p` is `root` or inside it, after symlinks are followed. */
+export function insideReal(root: string, p: string): boolean {
+  return inside(realpathLoose(root), realpathLoose(p));
+}
+
 /** Why a file tool's input is outside the rules, or null. A tool this does not know is not a file tool (null). */
 export function fileToolDenied(tool: string, input: unknown, ctx: PathContext): string | null {
   const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
@@ -132,7 +144,9 @@ export function fileToolDenied(tool: string, input: unknown, ctx: PathContext): 
     case 'LS':
       return pathDenied(i.path, ctx);
     case 'Grep': {
-      const base = typeof i.path === 'string' && i.path ? i.path : ctx.cwd ?? '';
+      // Security review 2 (M4): the session may run in another folder than the gate knows; name the folder.
+      if (typeof i.path !== 'string' || !i.path) return NO_SEARCH_PATH;
+      const base = i.path;
       const p = pathDenied(base, ctx);
       if (p) return p;
       if (i.glob !== undefined) {
@@ -143,7 +157,8 @@ export function fileToolDenied(tool: string, input: unknown, ctx: PathContext): 
       return rootHoldsSecrets(resolveViewerPath(base, ctx));
     }
     case 'Glob': {
-      const base = typeof i.path === 'string' && i.path ? i.path : ctx.cwd ?? '';
+      if (typeof i.path !== 'string' || !i.path) return NO_SEARCH_PATH;
+      const base = i.path;
       const p = pathDenied(base, ctx);
       if (p) return p;
       if (typeof i.pattern !== 'string') return 'The tool gave no pattern.';

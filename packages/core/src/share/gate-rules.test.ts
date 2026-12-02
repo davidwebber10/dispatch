@@ -40,6 +40,11 @@ describe('pathDenied: inside the working directory only', () => {
     expect(pathDenied('~/.ssh/id_ed25519', ctx)).not.toBeNull();
     expect(pathDenied(path.join(home, '.ssh', 'id_ed25519'), ctx)).not.toBeNull();
   });
+  test('M4: a relative path resolves against the session folder (base) when given', () => {
+    const { home, cwd, ctx } = world();
+    expect(pathDenied('.zsh_history', { ...ctx, base: home })).toMatch(/inside/);
+    expect(pathDenied('a.ts', { ...ctx, base: path.join(cwd, 'src') })).toBeNull();
+  });
   test('a symlink inside that points outside is followed and denied', () => {
     const { cwd, ctx } = world();
     expect(pathDenied(path.join(cwd, 'keys', 'id_ed25519'), ctx)).not.toBeNull();
@@ -82,14 +87,16 @@ describe('fileToolDenied: where each tool keeps its paths', () => {
     expect(fileToolDenied('Grep', { pattern: 'TODO', path: path.join(cwd, 'src') }, ctx)).toBeNull();
     expect(fileToolDenied('Glob', { pattern: '**/*.ts', path: path.join(cwd, 'src') }, ctx)).toBeNull();
     expect(fileToolDenied('Grep', { pattern: 'x', path: '/etc' }, ctx)).not.toBeNull();
-    expect(fileToolDenied('Glob', { pattern: '../../**' }, ctx)).not.toBeNull();
+    expect(fileToolDenied('Glob', { pattern: '../../**', path: cwd }, ctx)).not.toBeNull();
+    expect(fileToolDenied('Grep', { pattern: 'TODO' }, ctx)).toMatch(/path/);
+    expect(fileToolDenied('Glob', { pattern: '**/*.ts' }, ctx)).toMatch(/path/);
     expect(fileToolDenied('Glob', { pattern: '/Users/*/.ssh/*' }, ctx)).not.toBeNull();
     expect(fileToolDenied('Grep', { pattern: 'x', glob: '../**/*' }, ctx)).not.toBeNull();
   });
   test('a pattern that names a denied file is denied', () => {
-    const { ctx } = world();
-    expect(fileToolDenied('Grep', { pattern: 'KEY', glob: '.env*' }, ctx)).not.toBeNull();
-    expect(fileToolDenied('Glob', { pattern: '**/*.pem' }, ctx)).toMatch(/secret/);
+    const { cwd, ctx } = world();
+    expect(fileToolDenied('Grep', { pattern: 'KEY', glob: '.env*', path: cwd }, ctx)).not.toBeNull();
+    expect(fileToolDenied('Glob', { pattern: '**/*.pem', path: cwd }, ctx)).toMatch(/secret/);
   });
   test('other tools are not file tools', () => {
     expect(fileToolDenied('WebSearch', { query: 'x' }, { cwd: null })).toBeNull();

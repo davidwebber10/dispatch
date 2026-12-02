@@ -749,7 +749,7 @@ export class ShareService {
    * A CLI thread's status hooks also drive its busy state, its viewer turn and its turn end.
    */
   async hookEvent(terminalId: string, payload: unknown, gateOnly = false): Promise<DenyOutput | null> {
-    const p = (payload && typeof payload === 'object' ? payload : {}) as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; prompt?: unknown };
+    const p = (payload && typeof payload === 'object' ? payload : {}) as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; prompt?: unknown; cwd?: unknown };
     const ev = p.hook_event_name;
     if (!gateOnly) {
       if (ev === 'UserPromptSubmit') { this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId, 'interact'); }
@@ -759,7 +759,9 @@ export class ShareService {
     if (ev !== 'PreToolUse') return null;
     const turn = this.d.turns.get(terminalId);
     if (!turn) return null;
-    const reason = await toolDenied(turn, typeof p.tool_name === 'string' ? p.tool_name : '', p.tool_input, this.gateContext());
+    // The session's own folder (security review 2, M4): a payload with no string cwd is judged as if outside.
+    const sessionCwd = typeof p.cwd === 'string' && p.cwd ? p.cwd : '';
+    const reason = await toolDenied(turn, typeof p.tool_name === 'string' ? p.tool_name : '', p.tool_input, { ...this.gateContext(), sessionCwd });
     return reason ? denyOutput(reason) : null;
   }
 

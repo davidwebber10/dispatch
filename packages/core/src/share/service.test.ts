@@ -42,6 +42,7 @@ function setup(opts: SetupOpts = {}) {
   if (!opts.db) initSchema(db);
   const dir = opts.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'share-svc-'));
   if (!opts.dir) dirs.push(dir);
+  lastDir = dir;
   const config = new ShareServerConfigStore(dir);
   if (opts.configured !== false) config.update({ url: 'https://lw.example', secret: SECRET });
   const threads: Record<string, ShareThread> = {};
@@ -81,7 +82,9 @@ const VIEWER_RE = (name: string, text: string) => new RegExp(`^<shared-viewer na
 async function submitLast(k: ReturnType<typeof setup>, tid = 't1') {
   await k.svc.hookEvent(tid, { hook_event_name: 'UserPromptSubmit', prompt: k.sent.at(-1)![1] });
 }
-const pre = (tool: string, input: unknown = {}) => ({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input });
+/** The PreToolUse payload; `cwd` is the session's folder (the last setup's thread folder unless given). */
+let lastDir = '';
+const pre = (tool: string, input: unknown = {}, cwd: string = lastDir) => ({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, cwd });
 
 describe('ShareService: create, change, stop', () => {
   test('create posts CreateShareBody to the relay, stores the row, opens the host socket; ShareInfo has the contract shape', async () => {
@@ -629,5 +632,22 @@ describe('ShareService: two shares per thread (owner decision 2026-12-01)', () =
     await expect(k.svc.create('t1', { mode: 'interact', tools: [], minutes: null })).rejects.toMatchObject({ status: 400 });
     await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
     await expect(k.svc.patch('t1', 'interact', { minutes: null })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('ShareService: security review 2 (Fable)', () => {
+  async function viewerTurn(k: ReturnType<typeof setup>, text = 'hello', name = 'Ana') {
+    k.hosts.at(-1)!.open();
+    k.hosts.at(-1)!.room({ t: 'prompt', pid: `p${k.sent.length + 1}`, vid: `v${k.sent.length + 1}`, name, text });
+    await flush();
+  }
+
+  test('M4: the PreToolUse payload cwd must be inside the thread folder; a payload with no cwd is denied', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'interact', tools: ['Read', 'WebSearch'], minutes: 30 });
+    await viewerTurn(k);
+    expect(await k.svc.hookEvent('t1', pre('WebSearch', { query: 'x' }))).toBeNull();
+    expect(await k.svc.hookEvent('t1', pre('WebSearch', { query: 'x' }, os.homedir()))).not.toBeNull();
+    expect(await k.svc.hookEvent('t1', { hook_event_name: 'PreToolUse', tool_name: 'WebSearch', tool_input: { query: 'x' } })).not.toBeNull();
   });
 });

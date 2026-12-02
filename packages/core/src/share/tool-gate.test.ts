@@ -78,3 +78,25 @@ describe('toolDenied: phases, allowlist, input rules', () => {
     expect(denyOutput('no')).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } });
   });
 });
+
+describe('security review 2 (Fable): M4, the session working directory', () => {
+  const proj = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gate-m4-')));
+  fs.mkdirSync(path.join(proj, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'sub', 'a.txt'), 'x');
+  const t = turn({ cwd: proj, tools: ['Read', 'Grep', 'Glob', 'WebSearch'] });
+  test('a session cwd outside the turn working directory denies every tool', async () => {
+    expect(await toolDenied(t, 'WebSearch', { query: 'x' }, { ...ctx, sessionCwd: os.homedir() })).toMatch(/working directory/);
+    expect(await toolDenied(t, 'Read', { file_path: '.zsh_history' }, { ...ctx, sessionCwd: os.homedir() })).not.toBeNull();
+    expect(toolDeniedSync(t, 'WebSearch', { query: 'x' }, { ...ctx, sessionCwd: '/' })).not.toBeNull();
+  });
+  test('a relative path resolves against the session cwd when it is inside', async () => {
+    expect(await toolDenied(t, 'Read', { file_path: 'a.txt' }, { ...ctx, sessionCwd: path.join(proj, 'sub') })).toBeNull();
+    expect(await toolDenied(t, 'Read', { file_path: '../../x' }, { ...ctx, sessionCwd: path.join(proj, 'sub') })).not.toBeNull();
+    expect(await toolDenied(t, 'WebSearch', { query: 'x' }, { ...ctx, sessionCwd: proj })).toBeNull();
+  });
+  test('Grep and Glob with no path are refused', async () => {
+    expect(await toolDenied(t, 'Grep', { pattern: 'x', glob: '*.ts' }, ctx)).toMatch(/path/);
+    expect(await toolDenied(t, 'Glob', { pattern: '**/*.ts' }, ctx)).toMatch(/path/);
+    expect(await toolDenied(t, 'Grep', { pattern: 'x', path: path.join(proj, 'sub'), glob: '*.ts' }, ctx)).toBeNull();
+  });
+});
