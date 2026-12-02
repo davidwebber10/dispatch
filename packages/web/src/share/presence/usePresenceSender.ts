@@ -98,6 +98,13 @@ export function usePresenceSender(container: HTMLElement | null, send: (u: Prese
     const onLeave = () => { mouse = null; cursorDirty = true; schedule(); };
     const onScroll = () => { if (mouse) { cursorDirty = true; schedule(); } };
     const onSel = () => { state.sel = readSel(); schedule(); };
+    // A still mouse over content that changes (new lines, a block that grows, the view following the end):
+    // what is under it changed, so the anchor goes out again, within one frame interval (owner 2026-12-02).
+    const onContent = () => { if (mouse) { cursorDirty = true; schedule(); } };
+    const mo = typeof MutationObserver === 'function' ? new MutationObserver(onContent) : null;
+    mo?.observe(container, { childList: true, subtree: true, characterData: true });
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onContent) : null;
+    if (ro) for (const el of [container, ...Array.from(container.children)]) ro.observe(el);
 
     container.addEventListener('mousemove', onMove);
     container.addEventListener('mouseleave', onLeave);
@@ -113,6 +120,8 @@ export function usePresenceSender(container: HTMLElement | null, send: (u: Prese
       document.removeEventListener('selectionchange', onSel);
       container.removeEventListener('mouseup', onSel);
       termSel?.dispose();
+      mo?.disconnect();
+      ro?.disconnect();
       if (timer) clearTimeout(timer);
       // Gone: tell the others, so the pointer does not hang where it was.
       if (lastKey !== JSON.stringify({ cursor: null, sel: null })) sendRef.current({ cursor: null, sel: null });
