@@ -220,8 +220,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'POST /api/shares/:id/prompts/:pid/decline': refuse('share.prompt', NO_SHARING),
   [`GET ${T}/share`]: refuse('share.read', NO_SHARING),
   [`POST ${T}/share`]: refuse('share.create', NO_SHARING),
-  [`PATCH ${T}/share`]: refuse('share.update', NO_SHARING),
-  [`DELETE ${T}/share`]: refuse('share.stop', NO_SHARING),
+  [`PATCH ${T}/share/:mode`]: refuse('share.update', NO_SHARING),
+  [`DELETE ${T}/share/:mode`]: refuse('share.stop', NO_SHARING),
   [`POST ${T}/share/stop-turn`]: refuse('share.stop-turn', NO_SHARING),
 
   // ── the decision ledger (Control Plane: hidden) ─────────────────────────────────────────────────

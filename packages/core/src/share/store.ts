@@ -41,18 +41,24 @@ export function getShare(db: Database.Database, id: string): ShareRow | null {
   return r ? toRow(r) : null;
 }
 
-/** The live share of a thread (at most one), or null. */
-export function liveShareFor(db: Database.Database, terminalId: string): ShareRow | null {
-  const r = db.prepare('SELECT * FROM thread_shares WHERE terminal_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1').get(terminalId) as Raw | undefined;
+/** The live share of a thread in one mode (at most one per mode: owner decision 2026-12-01), or null. */
+export function liveShareFor(db: Database.Database, terminalId: string, mode: ShareMode): ShareRow | null {
+  const r = db.prepare('SELECT * FROM thread_shares WHERE terminal_id = ? AND mode = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1').get(terminalId, mode) as Raw | undefined;
   return r ? toRow(r) : null;
+}
+
+/** Every live share of a thread (a view one and an interact one at most). */
+export function liveSharesFor(db: Database.Database, terminalId: string): ShareRow[] {
+  return (db.prepare('SELECT * FROM thread_shares WHERE terminal_id = ? AND ended_at IS NULL ORDER BY created_at').all(terminalId) as Raw[]).map(toRow);
 }
 
 export function listLiveShares(db: Database.Database): ShareRow[] {
   return (db.prepare('SELECT * FROM thread_shares WHERE ended_at IS NULL ORDER BY created_at').all() as Raw[]).map(toRow);
 }
 
-export function updateShare(db: Database.Database, id: string, patch: { mode: ShareMode; tools: string[]; approval: ApprovalMode; expiresAt: number | null }): void {
-  db.prepare('UPDATE thread_shares SET mode = ?, tools = ?, approval = ?, expires_at = ? WHERE id = ?').run(patch.mode, JSON.stringify(patch.tools), patch.approval, patch.expiresAt, id);
+/** The mode is fixed when the share is made; a change of mode is a new share. */
+export function updateShare(db: Database.Database, id: string, patch: { tools: string[]; approval: ApprovalMode; expiresAt: number | null }): void {
+  db.prepare('UPDATE thread_shares SET tools = ?, approval = ?, expires_at = ? WHERE id = ?').run(JSON.stringify(patch.tools), patch.approval, patch.expiresAt, id);
 }
 
 /** Mark a share ended. False when it was not live. */

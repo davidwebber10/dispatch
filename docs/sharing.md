@@ -48,6 +48,26 @@ Open the thread and select Share. Choose:
 You get a link and an 8-character PIN (shown as `XXXX-XXXX`). Give both to the viewer.
 Each new share has a new link and a new PIN. A share that ended never comes back.
 
+A thread can have two live shares at the same time: one **view** link and one **interact** link.
+Each has its own link, PIN, end time and viewers. The mode is fixed when you start the share. To
+change it, start a share in the other mode. Ending one share leaves the other alone. Only the
+interact share can send messages to the thread, and only its viewers' turns go through the tool gate.
+
+### The routes
+
+| Route | What |
+|-------|------|
+| `GET /api/terminals/:tid/share` | `{ view, interact }`: the thread's live share in each mode, or null |
+| `POST /api/terminals/:tid/share` | start a share; `mode` in the body. 409 `exists` when that mode is live |
+| `PATCH /api/terminals/:tid/share/:mode` | change tools, approval or the end time. A new mode is 400 `mode_fixed` |
+| `DELETE /api/terminals/:tid/share/:mode` | end that share |
+| `POST /api/terminals/:tid/share/stop-turn` | stop the running viewer turn |
+| `GET /api/shares` | every live share (a thread can be there two times) |
+| `POST /api/shares/:id/prompts/:pid/approve` and `…/decline` | answer a waiting message |
+| `WS /api/terminals/:tid/share/ws` | the owner socket: the frames of both rooms, each with `mode` and `shareId` |
+
+The `share:changed` event carries `terminalId` and `mode`.
+
 ## Approval modes
 
 | Mode | What happens to a viewer message |
@@ -122,7 +142,7 @@ them, and they never reach the thread.
 
 ## Limits
 
-- 12 viewers per share, 12 viewer messages a minute per share, one message at a time per viewer.
+- 12 viewers per share (two shares per thread: one view, one interact), 12 viewer messages a minute per share, one message at a time per viewer.
 - At most 5 approved messages wait for an idle thread. More are refused.
 - A message is at most 8 KB.
 - At most 2 Haiku checks run at once on this computer. A check that takes more than 20 s counts as flagged.

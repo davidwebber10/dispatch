@@ -19,7 +19,7 @@ import { HostConnection, hostSocketUrl, type HostConnectionOptions } from './hos
 import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
 import { PromptPipeline, type ApprovalMode, type PendingPrompt, type PipelineShare, type TurnsLike } from './pipeline.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
-import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, updateShare, type ShareRow } from './store.js';
+import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, toolDenied, toolDeniedSync, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
 import { viewerMessage, viewerTagOf } from './viewer-prefix.js';
@@ -41,6 +41,9 @@ export interface ShareInfo {
   /** A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's next turn), or null. */
   viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
 }
+
+/** A thread's live shares (GET /api/terminals/:tid/share): at most one per mode. */
+export interface ThreadShares { view: ShareInfo | null; interact: ShareInfo | null }
 
 export class ShareError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); this.name = 'ShareError'; }
@@ -103,7 +106,7 @@ export interface ShareServiceDeps {
   /** The structured managers: `busy` and the turn ends. */
   managers?: Iterable<EventEmitter>;
   push?: { notifyThread(input: { terminalId: string; sessionId: string; title: string; body: string }): Promise<void> };
-  broadcast(event: { type: 'share:changed'; terminalId: string }): void;
+  broadcast(event: { type: 'share:changed'; terminalId: string; mode: ShareMode }): void;
   assist?: AssistRunner | null;
   /** Test seams. */
   screen?: (text: string) => Promise<Verdict>;
@@ -169,7 +172,8 @@ const STOP_KEYS = new Set(['\x1b', '\x03']);
 export class ShareService {
   readonly pipeline: PromptPipeline;
   private readonly live = new Map<string, Live>(); // by share id
-  private readonly byTerminal = new Map<string, string>(); // terminal id → share id
+  /** Terminal id → its live share ids: at most one per mode (a view link and an interact link). */
+  private readonly byTerminal = new Map<string, Set<string>>();
   private readonly owners = new Map<string, Set<WebSocket>>(); // terminal id → owner presence sockets
   private readonly busy = new Set<string>();
   private readonly unsubs: (() => void)[] = [];
@@ -194,7 +198,7 @@ export class ShareService {
       share: (id) => this.pipelineShare(id),
       sendState: (id, pid, state, reason) => this.sendState(id, pid, state, reason),
       notifyFlagged: (share, p) => this.notifyFlagged(share, p),
-      changed: (tid) => this.changed(tid),
+      changed: (tid) => this.changed(tid, 'interact'),
       released: (tid) => this.release(tid),
       now: () => this.now(),
     });
@@ -242,7 +246,7 @@ export class ShareService {
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
       pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, reason, at }) => ({ pid, vid, name, text, reason, at })),
       interactAllowed: this.interactAllowed(row.terminalId),
-      viewerTurn: this.viewerTurnOf(row.terminalId),
+      viewerTurn: row.mode === 'interact' ? this.viewerTurnOf(row.terminalId) : null,
     };
   }
 
@@ -254,10 +258,11 @@ export class ShareService {
   /** The live shares (GET /api/shares). */
   list(): ShareInfo[] { return listLiveShares(this.d.db).map((r) => this.info(r)); }
 
-  /** The live share of a thread, or null (GET /api/terminals/:tid/share). */
-  forTerminal(terminalId: string): ShareInfo | null {
-    const row = liveShareFor(this.d.db, terminalId);
-    return row ? this.info(row) : null;
+  /** The live shares of a thread, one slot per mode (GET /api/terminals/:tid/share). */
+  forTerminal(terminalId: string): ThreadShares {
+    const out: ThreadShares = { view: null, interact: null };
+    for (const row of liveSharesFor(this.d.db, terminalId)) out[row.mode] = this.info(row);
+    return out;
   }
 
   // ── create, change, stop ────────────────────────────────────────────────────
@@ -317,17 +322,21 @@ export class ShareService {
 
   private title(tid: string): string { return (this.d.threads.get(tid)?.label ?? 'Thread').slice(0, LIMITS.titleMaxChars); }
 
-  /** Start sharing a thread. A thread with a live share keeps it: the answer is that share. */
+  /**
+   * Start sharing a thread in one mode. A thread has at most one live share per mode: a second one
+   * in the same mode is 409 `exists` (the owner ends the first, or changes it with PATCH).
+   */
   async create(terminalId: string, body: unknown): Promise<ShareInfo> {
     const thread = this.d.threads.get(terminalId);
     if (!thread) throw new ShareError(404, 'not_found', 'Thread not found.');
-    const existing = liveShareFor(this.d.db, terminalId);
-    if (existing) return this.info(existing);
     const p = this.parseBody(body, false);
+    const mode: ShareMode = p.mode!;
+    if (liveShareFor(this.d.db, terminalId, mode)) throw new ShareError(409, 'exists', `This thread already has a live ${mode} share.`);
+    if (mode === 'interact' && !this.interactAllowed(terminalId)) {
+      throw new ShareError(400, 'interact_not_allowed', 'Only a Claude Code thread with the tool gate can be shared to interact. Restart the thread, or share it to view.');
+    }
     this.server();
     const defaults = this.d.config.read().defaults;
-    const interact = this.interactAllowed(terminalId);
-    const mode: ShareMode = interact ? p.mode! : 'view';
     const approval = p.approval ?? defaults.approval;
     const tools = mode === 'interact' ? (p.tools ?? defaults.tools) : (p.tools ?? []);
     const minutes = p.minutes === undefined ? defaults.minutes : p.minutes;
@@ -347,22 +356,27 @@ export class ShareService {
       pinSalt, pinHash: hashPin(pinSalt, row.pin), ...(ownerName ? { ownerName } : {}),
     };
     await this.relay('POST', row.id, create);
-    // A second create raced this one while the relay answered: keep the first, drop ours.
-    const raced = liveShareFor(this.d.db, terminalId);
-    if (raced) { void this.relay('DELETE', row.id).catch(() => {}); return this.info(raced); }
+    // A second create in this mode raced this one while the relay answered: keep the first, end ours.
+    if (liveShareFor(this.d.db, terminalId, mode)) {
+      void this.relay('DELETE', row.id).catch(() => {});
+      throw new ShareError(409, 'exists', `This thread already has a live ${mode} share.`);
+    }
     insertShare(this.d.db, row);
     if (thread.status === 'working') this.busy.add(terminalId);
     this.goLive(getShare(this.d.db, row.id)!);
-    this.changed(terminalId);
+    this.changed(terminalId, mode);
     return this.info(getShare(this.d.db, row.id)!);
   }
 
-  /** Change mode, tools or the end time (minutes from now; null = no end). */
-  async patch(terminalId: string, body: unknown): Promise<ShareInfo> {
-    const row = liveShareFor(this.d.db, terminalId);
-    if (!row) throw new ShareError(404, 'no_share', 'This thread is not shared.');
+  /**
+   * Change the tools, the approval or the end time (minutes from now; null = no end) of the thread's
+   * share in `mode`. The mode is fixed at create: a body that changes it is 400 `mode_fixed`.
+   */
+  async patch(terminalId: string, mode: ShareMode, body: unknown): Promise<ShareInfo> {
+    const row = liveShareFor(this.d.db, terminalId, mode);
+    if (!row) throw new ShareError(404, 'no_share', `This thread has no live ${mode} share.`);
     const p = this.parseBody(body, true);
-    const mode: ShareMode = this.interactAllowed(terminalId) ? (p.mode ?? row.mode) : 'view';
+    if (p.mode !== undefined && p.mode !== row.mode) throw new ShareError(400, 'mode_fixed', 'The mode is set when the share starts. Start a share in the other mode instead.');
     const tools = p.tools ?? row.tools;
     const expiresAt = p.minutes === undefined ? row.expiresAt : p.minutes === null ? null : this.now() + p.minutes * 60_000;
     const approval = p.approval ?? row.approval;
@@ -373,20 +387,20 @@ export class ShareService {
       await this.relay('PATCH', row.id, { mode, tools, expiresAt, title: this.title(terminalId) });
     } catch (err) {
       // The relay no longer has it: the share is over for good (never re-created under the same id or PIN).
-      if (err instanceof ShareError && err.code === 'share_gone') { this.endLocal(row.id); this.changed(terminalId); }
+      if (err instanceof ShareError && err.code === 'share_gone') this.endLocal(row.id);
       throw err;
     }
-    updateShare(this.d.db, row.id, { mode, tools, approval, expiresAt });
+    updateShare(this.d.db, row.id, { tools, approval, expiresAt });
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
-    this.changed(terminalId);
+    this.changed(terminalId, mode);
     return this.info(next);
   }
 
-  /** Stop sharing (the owner): the relay ends the room, then this side. */
-  async stop(terminalId: string): Promise<void> {
-    const row = liveShareFor(this.d.db, terminalId);
+  /** Stop the thread's share in `mode` (the owner): the relay ends the room, then this side. The other mode's share goes on. */
+  async stop(terminalId: string, mode: ShareMode): Promise<void> {
+    const row = liveShareFor(this.d.db, terminalId, mode);
     if (!row) return;
     let err: unknown = null;
     try { await this.relay('DELETE', row.id); } catch (e) { err = e; }
@@ -403,7 +417,7 @@ export class ShareService {
   stopTurn(terminalId: string): boolean {
     if (!this.pipeline.stopTurn(terminalId)) return false;
     try { this.d.threads.interrupt?.(terminalId); } catch (err) { console.warn('[share] cannot interrupt the thread:', err instanceof Error ? err.message : err); }
-    this.changed(terminalId);
+    this.changed(terminalId, 'interact');
     return true;
   }
 
@@ -419,15 +433,17 @@ export class ShareService {
     const l = this.live.get(shareId);
     if (l) {
       this.live.delete(shareId);
-      if (this.byTerminal.get(l.row.terminalId) === shareId) this.byTerminal.delete(l.row.terminalId);
+      const ids = this.byTerminal.get(l.row.terminalId);
+      ids?.delete(shareId);
+      if (ids && !ids.size) this.byTerminal.delete(l.row.terminalId);
       for (const t of [l.expiry, l.ptyTimer, l.itemsTimer]) if (t) clearTimeout(t);
       l.conn.close();
     }
     this.pipeline.dropShare(shareId);
     if (row) {
       // A viewer turn of this share that still runs keeps its gate until the turn ends.
-      this.sendOwners(row.terminalId, { t: 'viewers', list: [] });
-      this.changed(row.terminalId);
+      this.sendOwners(row.terminalId, { t: 'viewers', list: [], mode: row.mode, shareId: row.id });
+      this.changed(row.terminalId, row.mode);
     }
   }
 
@@ -455,7 +471,7 @@ export class ShareService {
       url: hostSocketUrl(url, row.id), secret,
       onOpen: () => this.sendSnapshot(row.id),
       onFrame: (f) => this.onRoomFrame(row.id, f),
-      onStatus: () => this.changed(row.terminalId),
+      onStatus: () => this.changed(row.terminalId, row.mode),
       onGone: () => this.endLocal(row.id),
     };
     const raw = (this.d.connect ?? ((o) => new HostConnection(o)))(opts);
@@ -471,7 +487,9 @@ export class ShareService {
       draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0,
     };
     this.live.set(row.id, l);
-    this.byTerminal.set(row.terminalId, row.id);
+    let ids = this.byTerminal.get(row.terminalId);
+    if (!ids) this.byTerminal.set(row.terminalId, ids = new Set());
+    ids.add(row.id);
     this.armExpiry(l);
     conn.start();
   }
@@ -492,10 +510,15 @@ export class ShareService {
     l.expiry.unref?.();
   }
 
+  /** Run `f` for each live share of the thread (its view share and its interact share). */
   private withLive(terminalId: string, f: (l: Live) => void): void {
-    const id = this.byTerminal.get(terminalId);
-    const l = id ? this.live.get(id) : undefined;
-    if (l) f(l);
+    for (const l of this.livesOf(terminalId)) f(l);
+  }
+
+  private livesOf(terminalId: string): Live[] {
+    const out: Live[] = [];
+    for (const id of this.byTerminal.get(terminalId) ?? []) { const l = this.live.get(id); if (l) out.push(l); }
+    return out;
   }
 
   /** The thread as it is now: one snapshot frame, sent at every (re)connect. */
@@ -592,7 +615,7 @@ export class ShareService {
     this.setBusy(tid, false);
     const had = this.d.turns.has(tid);
     this.pipeline.onTurnEnd(tid, why);
-    if (had !== this.d.turns.has(tid)) this.changed(tid);
+    if (had !== this.d.turns.has(tid)) this.changed(tid, 'interact');
   }
 
   // ── the owner's input during a viewer turn (review item 2) ─────────────────
@@ -602,7 +625,7 @@ export class ShareService {
     const list = this.held.get(tid);
     this.held.delete(tid);
     for (const f of list ?? []) { try { f(); } catch (err) { console.warn('[share] held input failed:', err instanceof Error ? err.message : err); } }
-    this.changed(tid);
+    this.changed(tid, 'interact');
   }
 
   /**
@@ -611,7 +634,7 @@ export class ShareService {
    */
   holdPtyInput(tid: string, data: string, write: () => void): boolean {
     if (this.delivering === tid || !this.pipeline.holding(tid)) return false;
-    if (STOP_KEYS.has(data)) { this.pipeline.stopTurn(tid); this.changed(tid); return false; }
+    if (STOP_KEYS.has(data)) { this.pipeline.stopTurn(tid); this.changed(tid, 'interact'); return false; }
     const list = this.held.get(tid) ?? [];
     list.push(write);
     this.held.set(tid, list);
@@ -663,11 +686,12 @@ export class ShareService {
     const l = this.live.get(shareId);
     if (!l) return;
     const tid = l.row.terminalId;
+    const from = { mode: l.row.mode, shareId: l.row.id };
     switch (f.t) {
       case 'viewers':
         l.viewers = Array.isArray(f.list) ? f.list.filter((v) => v && typeof v.vid === 'string' && typeof v.name === 'string') : [];
-        this.sendOwners(tid, { t: 'viewers', list: l.viewers });
-        this.changed(tid);
+        this.sendOwners(tid, { t: 'viewers', list: l.viewers, ...from });
+        this.changed(tid, l.row.mode);
         return;
       case 'prompt':
         if (typeof f.pid !== 'string' || typeof f.text !== 'string' || typeof f.name !== 'string') return;
@@ -677,7 +701,7 @@ export class ShareService {
       case 'presence':
       case 'draft':
         // Passed to the owner's open pages only: never stored, logged or put in the thread.
-        this.sendOwners(tid, f);
+        this.sendOwners(tid, { ...f, ...from });
         return;
       case 'ended':
         // Ended for good, whatever the reason: a new share gets a new id and a new PIN.
@@ -705,8 +729,8 @@ export class ShareService {
     void this.d.push.notifyThread({ terminalId: thread.id, sessionId: thread.sessionId, title: thread.label || 'Shared thread', body: `${p.name} wants to send: ${text}` }).catch(() => {});
   }
 
-  private changed(terminalId: string): void {
-    try { this.d.broadcast({ type: 'share:changed', terminalId }); } catch { /* a missed event is caught by the next refetch */ }
+  private changed(terminalId: string, mode: ShareMode): void {
+    try { this.d.broadcast({ type: 'share:changed', terminalId, mode }); } catch { /* a missed event is caught by the next refetch */ }
   }
 
   // ── the tool gate ───────────────────────────────────────────────────────────
@@ -728,7 +752,7 @@ export class ShareService {
     const p = (payload && typeof payload === 'object' ? payload : {}) as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; prompt?: unknown };
     const ev = p.hook_event_name;
     if (!gateOnly) {
-      if (ev === 'UserPromptSubmit') { this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId); }
+      if (ev === 'UserPromptSubmit') { this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId, 'interact'); }
       else if (ev === 'Stop' || ev === 'StopFailure') this.turnEnded(terminalId, 'stop');
       else if (ev === 'SessionEnd') this.turnEnded(terminalId, 'exit');
     }
@@ -755,37 +779,36 @@ export class ShareService {
     for (const ws of set) { try { ws.send(text); } catch { /* closing */ } }
   }
 
-  /** WS /api/terminals/:tid/share/ws: the owner's pointer, selection and draft out; viewers' in. */
+  /**
+   * WS /api/terminals/:tid/share/ws: the owner's pointer, selection and draft out to every live room
+   * of the thread; the viewers' frames in from both rooms, each with its `mode` and `shareId`.
+   */
   ownerSocket(ws: WebSocket, terminalId: string): void {
     let set = this.owners.get(terminalId);
     if (!set) this.owners.set(terminalId, set = new Set());
     set.add(ws);
-    const l0 = this.liveOf(terminalId);
-    try { ws.send(JSON.stringify({ t: 'viewers', list: l0?.viewers ?? [] })); } catch { /* closing */ }
+    for (const l0 of this.livesOf(terminalId)) {
+      try { ws.send(JSON.stringify({ t: 'viewers', list: l0.viewers, mode: l0.row.mode, shareId: l0.row.id })); } catch { /* closing */ }
+    }
     ws.on('message', (data) => this.onOwnerFrame(terminalId, String(data)));
     ws.on('close', () => {
       set!.delete(ws);
       if (!set!.size) this.owners.delete(terminalId);
-      // The owner left: clear their pointer and draft on the viewers' pages.
-      const l = this.liveOf(terminalId);
-      if (l && !this.owners.has(terminalId)) {
+      // The owner left: clear their pointer and draft on the viewers' pages, in every room.
+      if (this.owners.has(terminalId)) return;
+      for (const l of this.livesOf(terminalId)) {
         l.conn.send({ t: 'presence', who: OWNER_WHO, cursor: null, sel: null });
         l.conn.send({ t: 'draft', who: OWNER_WHO, text: '' });
       }
     });
   }
 
-  private liveOf(terminalId: string): Live | null {
-    const id = this.byTerminal.get(terminalId);
-    return (id && this.live.get(id)) || null;
-  }
-
   /** One frame from the owner's browser. Exported for tests through `ownerFrame`. */
   ownerFrame(terminalId: string, raw: string): void { this.onOwnerFrame(terminalId, raw); }
 
   private onOwnerFrame(terminalId: string, raw: string): void {
-    const l = this.liveOf(terminalId);
-    if (!l || raw.length > LIMITS.promptMaxBytes * 2) return;
+    const lives = this.livesOf(terminalId);
+    if (!lives.length || raw.length > LIMITS.promptMaxBytes * 2) return;
     let v: Record<string, unknown>;
     try { v = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
     if (!v || typeof v !== 'object') return;
@@ -793,12 +816,12 @@ export class ShareService {
       const cursor = v.cursor == null ? null : isAnchor(v.cursor) ? v.cursor : undefined;
       const sel = v.sel == null ? null : isRange(v.sel) ? v.sel : undefined;
       if (cursor === undefined || sel === undefined) return;
-      if (!underRate(l.presenceTimes, this.now(), LIMITS.presencePerSecond)) return;
-      l.conn.send({ t: 'presence', who: OWNER_WHO, cursor: cursor && cleanAnchor(cursor), sel: sel && cleanRange(sel) });
+      const frame: HostFrame = { t: 'presence', who: OWNER_WHO, cursor: cursor && cleanAnchor(cursor), sel: sel && cleanRange(sel) };
+      for (const l of lives) if (underRate(l.presenceTimes, this.now(), LIMITS.presencePerSecond)) l.conn.send(frame);
     } else if (v.t === 'draft') {
       if (typeof v.text !== 'string' || Buffer.byteLength(v.text, 'utf8') > LIMITS.promptMaxBytes) return;
-      if (!underRate(l.draftTimes, this.now(), LIMITS.draftPerSecond)) return;
-      l.conn.send({ t: 'draft', who: OWNER_WHO, text: v.text });
+      const frame: HostFrame = { t: 'draft', who: OWNER_WHO, text: v.text };
+      for (const l of lives) if (underRate(l.draftTimes, this.now(), LIMITS.draftPerSecond)) l.conn.send(frame);
     }
   }
 

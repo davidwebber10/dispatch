@@ -4,6 +4,7 @@ import type { NextFunction, Request, Response, Router } from 'express';
 import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
 import { ShareInputError } from './config.js';
 import { ShareError, type ShareService } from './service.js';
+import type { ShareMode } from './protocol.js';
 
 type Handler = (req: Request, res: Response) => unknown;
 
@@ -19,6 +20,13 @@ function handle(fn: Handler) {
         next(err);
       });
   };
+}
+
+/** The `:mode` path part: 'view' or 'interact'; anything else is 400. */
+function modeParam(req: Request): ShareMode {
+  const m = String(req.params.mode);
+  if (m !== 'view' && m !== 'interact') throw new ShareError(400, 'bad_mode', 'mode must be "view" or "interact".');
+  return m;
 }
 
 export function createShareRouter(share: ShareService): Router {
@@ -45,15 +53,21 @@ export function createShareRouter(share: ShareService): Router {
     res.json({ ok: true });
   }));
 
-  r.get('/terminals/:terminalId/share', ownerOnlyStrict, handle((req, res) => res.json({ share: share.forTerminal(String(req.params.terminalId)) })));
+  // A thread has at most one live share per mode: a view link and an interact link (owner decision 2026-12-01).
+  r.get('/terminals/:terminalId/share', ownerOnlyStrict, handle((req, res) => res.json(share.forTerminal(String(req.params.terminalId)))));
   r.post('/terminals/:terminalId/share', ownerOnlyStrict, handle(async (req, res) => res.json({ share: await share.create(String(req.params.terminalId), req.body) })));
-  r.patch('/terminals/:terminalId/share', ownerOnlyStrict, handle(async (req, res) => res.json({ share: await share.patch(String(req.params.terminalId), req.body) })));
   // The owner stops a shared viewer's running turn: every tool is denied until the owner's next turn.
   r.post('/terminals/:terminalId/share/stop-turn', ownerOnlyStrict, handle((req, res) => {
     if (!share.stopTurn(String(req.params.terminalId))) return res.status(404).json({ error: 'no_viewer_turn' });
     res.json({ ok: true });
   }));
-  r.delete('/terminals/:terminalId/share', ownerOnlyStrict, handle(async (req, res) => { await share.stop(String(req.params.terminalId)); res.json({ ok: true }); }));
+  r.patch('/terminals/:terminalId/share/:mode', ownerOnlyStrict, handle(async (req, res) => {
+    res.json({ share: await share.patch(String(req.params.terminalId), modeParam(req), req.body) });
+  }));
+  r.delete('/terminals/:terminalId/share/:mode', ownerOnlyStrict, handle(async (req, res) => {
+    await share.stop(String(req.params.terminalId), modeParam(req));
+    res.json({ ok: true });
+  }));
 
   return r;
 }

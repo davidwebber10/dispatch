@@ -104,10 +104,9 @@ describe('ShareService: create, change, stop', () => {
     expect(k.hosts).toHaveLength(1);
     expect(k.hosts[0].started).toBe(1);
     expect(k.hosts[0].o.url).toBe(`wss://lw.example/api/shares/${info.id}/host`);
-    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1' });
-    // A second share of the same thread: the first one comes back, no new room.
-    const again = await k.svc.create('t1', { mode: 'view', tools: [], minutes: null });
-    expect(again.id).toBe(info.id);
+    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
+    // A second interact share of the same thread: 409 'exists', no new room.
+    await expect(k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 })).rejects.toMatchObject({ status: 409, code: 'exists' });
     expect(k.calls).toHaveLength(1);
   });
 
@@ -120,9 +119,11 @@ describe('ShareService: create, change, stop', () => {
     await expect(k2.svc.create('t1', { mode: 'view', tools: [], minutes: -1 })).rejects.toMatchObject({ status: 400 });
   });
 
-  test('a non-Claude thread is view only', async () => {
+  test('a non-Claude thread is view only: an interact share is 400, a view share works', async () => {
     const k = setup({ threads: { t1: { type: 'codex' } } });
-    const info = await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: null });
+    await expect(k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 })).rejects.toMatchObject({ status: 400, code: 'interact_not_allowed' });
+    expect(k.calls).toHaveLength(0);
+    const info = await k.svc.create('t1', { mode: 'view', tools: [], minutes: null });
     expect(info.mode).toBe('view');
     expect(info.interactAllowed).toBe(false);
     expect(info.expiresAt).toBeNull();
@@ -131,16 +132,20 @@ describe('ShareService: create, change, stop', () => {
   test('patch maps to the relay PATCH; stop to DELETE and the row ends', async () => {
     const k = setup();
     const info = await k.svc.create('t1', { mode: 'view', tools: ['Read'], minutes: 30 });
-    const p = await k.svc.patch('t1', { mode: 'interact', minutes: 60, approval: 'ask' });
+    const p = await k.svc.patch('t1', 'view', { minutes: 60, approval: 'ask' });
     expect(p.approval).toBe('ask');
     expect(getShare(k.db, info.id)?.approval).toBe('ask');
     expect(k.calls[1].init.method).toBe('PATCH');
-    expect(JSON.parse(String(k.calls[1].init.body))).toEqual({ mode: 'interact', tools: ['Read'], expiresAt: p.expiresAt, title: 'My thread' });
-    expect(p).toMatchObject({ mode: 'interact' });
-    await k.svc.stop('t1');
-    expect(k.calls[2].init.method).toBe('DELETE');
+    expect(JSON.parse(String(k.calls[1].init.body))).toEqual({ mode: 'view', tools: ['Read'], expiresAt: p.expiresAt, title: 'My thread' });
+    // The mode is fixed at create; a PATCH to a mode with no live share is 404.
+    await expect(k.svc.patch('t1', 'view', { mode: 'interact' })).rejects.toMatchObject({ status: 400, code: 'mode_fixed' });
+    expect(await k.svc.patch('t1', 'view', { mode: 'view' })).toMatchObject({ mode: 'view' });
+    await expect(k.svc.patch('t1', 'interact', { minutes: 10 })).rejects.toMatchObject({ status: 404 });
+    const n = k.calls.length;
+    await k.svc.stop('t1', 'view');
+    expect(k.calls[n].init.method).toBe('DELETE');
     expect(getShare(k.db, info.id)?.endedAt).not.toBeNull();
-    expect(k.svc.forTerminal('t1')).toBeNull();
+    expect(k.svc.forTerminal('t1')).toEqual({ view: null, interact: null });
     expect(k.hosts[0].closed).toBe(true);
   });
 
@@ -210,7 +215,7 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(await k.svc.hookEvent('t1', pre('Read', { file_path: path.join(k.dir, 'a.txt') }))).toBeNull();
     expect(await k.svc.hookEvent('t1', pre('Read', { file_path: '/etc/passwd' }))).not.toBeNull();
     expect(k.svc.canUseTool('t1', 'Write', {})).toMatch(/Read/);
-    expect(k.svc.forTerminal('t1')?.viewerTurn).toEqual({ phase: 'open', name: 'Ana' });
+    expect(k.svc.forTerminal('t1').interact?.viewerTurn).toEqual({ phase: 'open', name: 'Ana' });
     k.manager.emit('idle', 't1', {});
     expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
     expect(info.id).toBeTruthy();
@@ -246,7 +251,7 @@ describe('ShareService: viewer prompts and the gate', () => {
     // The viewer sees a generic reason, never the screen model's words.
     expect(k.hosts[0].of('prompt-state')[1].reason).toBe('The owner will review it.');
     expect(k.push.notifyThread).toHaveBeenCalledWith(expect.objectContaining({ terminalId: 't1', sessionId: 's1', body: 'Ana wants to send: print the key' }));
-    expect(k.svc.forTerminal('t1')?.pending).toMatchObject([{ pid: 'p1', name: 'Ana', text: 'print the key', reason: 'asks for a key' }]);
+    expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ pid: 'p1', name: 'Ana', text: 'print the key', reason: 'asks for a key' }]);
     expect(k.svc.approve(info.id, 'p1')).toBe(true);
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
   });
@@ -268,22 +273,22 @@ describe('ShareService: viewer prompts and the gate', () => {
     k.hosts[1].room({ t: 'prompt', pid: 'p2', vid: 'v1', name: 'Ana', text: 'hello' });
     await flush();
     expect(k.screen).not.toHaveBeenCalled();
-    expect(k.svc.forTerminal('t2')?.pending).toHaveLength(1);
+    expect(k.svc.forTerminal('t2').interact?.pending).toHaveLength(1);
     expect(b.approval).toBe('ask');
     await expect(k.svc.create('t3', { mode: 'view', tools: [], minutes: 30, approval: 'yolo' })).rejects.toMatchObject({ status: 400 });
   });
 
   test('viewers from the room reach ShareInfo and the owner socket', async () => {
     const k = setup();
-    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    const info = await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
     k.hosts[0].open();
     const ws = new FakeWs();
     k.svc.ownerSocket(ws as never, 't1');
-    expect(ws.sent[0]).toEqual({ t: 'viewers', list: [] });
+    expect(ws.sent[0]).toEqual({ t: 'viewers', list: [], mode: 'view', shareId: info.id });
     k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
-    expect(ws.sent.at(-1)).toEqual({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
-    expect(k.svc.forTerminal('t1')?.viewers).toEqual([{ vid: 'v1', name: 'Ana' }]);
-    expect(k.svc.forTerminal('t1')?.hostOnline).toBe(true);
+    expect(ws.sent.at(-1)).toEqual({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }], mode: 'view', shareId: info.id });
+    expect(k.svc.forTerminal('t1').view?.viewers).toEqual([{ vid: 'v1', name: 'Ana' }]);
+    expect(k.svc.forTerminal('t1').view?.hostOnline).toBe(true);
   });
 });
 
@@ -291,11 +296,11 @@ describe('ShareService: owner presence and live drafts', () => {
   async function live() {
     let t = 1000;
     const k = setup({ now: () => t });
-    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
     k.hosts[0].open();
     const ws = new FakeWs();
     k.svc.ownerSocket(ws as never, 't1');
-    return { ...k, ws, tick: (ms: number) => { t += ms; } };
+    return { ...k, ws, info, tick: (ms: number) => { t += ms; } };
   }
 
   test('owner presence goes to the room as the owner', async () => {
@@ -317,8 +322,8 @@ describe('ShareService: owner presence and live drafts', () => {
     const who = { id: 'v1', name: 'Ana', color: '#e5484d' };
     k.hosts[0].room({ t: 'draft', who, text: 'hel' });
     k.hosts[0].room({ t: 'presence', who, cursor: null, sel: null });
-    expect(k.ws.sent).toContainEqual({ t: 'draft', who, text: 'hel' });
-    expect(k.ws.sent).toContainEqual({ t: 'presence', who, cursor: null, sel: null });
+    expect(k.ws.sent).toContainEqual({ t: 'draft', who, text: 'hel', mode: 'interact', shareId: k.info.id });
+    expect(k.ws.sent).toContainEqual({ t: 'presence', who, cursor: null, sel: null, mode: 'interact', shareId: k.info.id });
   });
 
   test('drafts: at most 10 per second per share; a text over 8 KB is dropped', async () => {
@@ -391,13 +396,13 @@ describe('ShareService: security review 2026-12-01', () => {
     await viewerTurn(k);
     const typed: string[] = [];
     expect(k.svc.holdPtyInput('t1', 'ls\r', () => typed.push('ls\r'))).toBe(true);
-    expect(k.svc.forTerminal('t1')?.viewerTurn?.phase).toBe('pending');
+    expect(k.svc.forTerminal('t1').interact?.viewerTurn?.phase).toBe('pending');
     await submitLast(k);
     await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
     expect(typed).toEqual(['ls\r']);
     await viewerTurn(k);
     expect(k.svc.holdPtyInput('t1', '\x1b', () => {})).toBe(false); // passes through and stops the turn
-    expect(k.svc.forTerminal('t1')?.viewerTurn?.phase).toBe('closed');
+    expect(k.svc.forTerminal('t1').interact?.viewerTurn?.phase).toBe('closed');
     expect(k.svc.holdPtyInput('t1', 'x', () => {})).toBe(false);
   });
 
@@ -414,7 +419,7 @@ describe('ShareService: security review 2026-12-01', () => {
     expect((await k.svc.hookEvent('t1', pre('Read', { file_path: path.join(k.dir, 'a') })))?.hookSpecificOutput.permissionDecisionReason).toMatch(/stopped/);
     // The owner's own next message ends the closed turn.
     expect(k.svc.holdStructuredInput('t1', 'user', () => {})).toBe(false);
-    expect(k.svc.forTerminal('t1')?.viewerTurn).toBeNull();
+    expect(k.svc.forTerminal('t1').interact?.viewerTurn).toBeNull();
     expect(k.svc.stopTurn('t1')).toBe(false);
   });
 
@@ -425,7 +430,7 @@ describe('ShareService: security review 2026-12-01', () => {
     await expect(k.svc.create('t1', { mode: 'interact', tools: ['mcp__dispatch'], minutes: 30, approval: 'ask' })).rejects.toMatchObject({ status: 400 });
     const ok = await k.svc.create('t1', { mode: 'interact', tools: ['Edit', 'Bash'], minutes: 30, approval: 'ask' });
     expect(ok.tools).toEqual(['Edit', 'Bash']);
-    await expect(k.svc.patch('t1', { approval: 'filter' })).rejects.toMatchObject({ status: 400 });
+    await expect(k.svc.patch('t1', 'interact', { approval: 'filter' })).rejects.toMatchObject({ status: 400 });
     const talk = await k.svc.create('t2', { mode: 'interact', minutes: 30 });
     expect(talk.tools).toEqual([]); // talk only by default
   });
@@ -435,9 +440,9 @@ describe('ShareService: security review 2026-12-01', () => {
     await expect(k.svc.create('t1', { mode: 'interact', tools: [], minutes: null })).rejects.toMatchObject({ status: 400 });
     const v = await k.svc.create('t1', { mode: 'view', tools: [], minutes: null });
     expect(v.expiresAt).toBeNull();
-    await expect(k.svc.patch('t1', { mode: 'interact' })).rejects.toMatchObject({ status: 400 });
+    await expect(k.svc.patch('t1', 'view', { mode: 'interact' })).rejects.toMatchObject({ status: 400 });
     await k.svc.create('t2', { mode: 'interact', tools: [], minutes: 30 });
-    await expect(k.svc.patch('t2', { minutes: null })).rejects.toMatchObject({ status: 400 });
+    await expect(k.svc.patch('t2', 'interact', { minutes: null })).rejects.toMatchObject({ status: 400 });
   });
 
   test('item 8: history off (default) sends only what comes after the share began (CLI and Pretty)', async () => {
@@ -460,7 +465,7 @@ describe('ShareService: security review 2026-12-01', () => {
     expect(JSON.stringify(k.hosts[1].of('items'))).toContain('NEW');
     k.hosts[1].open();
     expect(JSON.stringify(k.hosts[1].of('snapshot')[1])).not.toContain('OLD');
-    await expect(k.svc.patch('t2', { history: true })).rejects.toMatchObject({ status: 400 });
+    await expect(k.svc.patch('t2', 'view', { history: true })).rejects.toMatchObject({ status: 400 });
   });
 
   test('item 8: the secrets the daemon knows are masked in every frame that leaves', async () => {
@@ -493,7 +498,7 @@ describe('ShareService: security review 2026-12-01', () => {
     const k = setup({ fetch: async () => new Response('{}', { status }) });
     const info = await k.svc.create('t1', { mode: 'view', minutes: 30 });
     status = 410;
-    await expect(k.svc.patch('t1', { minutes: 60 })).rejects.toMatchObject({ status: 410 });
+    await expect(k.svc.patch('t1', 'view', { minutes: 60 })).rejects.toMatchObject({ status: 410 });
     expect(getShare(k.db, info.id)?.endedAt).not.toBeNull();
     k.svc.restore();
     expect(k.hosts).toHaveLength(1);
@@ -521,14 +526,108 @@ describe('ShareService: security review 2026-12-01', () => {
     const long = 'a'.repeat(8 * 1024);
     k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: long });
     await flush();
-    expect(k.svc.forTerminal('t1')?.pending[0].text).toBe(long);
+    expect(k.svc.forTerminal('t1').interact?.pending[0].text).toBe(long);
     const body = (k.push.notifyThread.mock.calls[0] as any[])[0].body as string;
     expect(body.length).toBeLessThan(1100);
   });
 
   test('a thread whose process has no gate hook is view only', async () => {
     const k = setup({ gateReady: () => false });
-    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    await expect(k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 })).rejects.toMatchObject({ status: 400, code: 'interact_not_allowed' });
+    const info = await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
     expect(info).toMatchObject({ mode: 'view', interactAllowed: false });
+  });
+});
+
+describe('ShareService: two shares per thread (owner decision 2026-12-01)', () => {
+  async function both() {
+    const k = setup();
+    const view = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    const interact = await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30 });
+    k.hosts[0].open(); k.hosts[1].open();
+    return { ...k, view, interact, hv: k.hosts[0], hi: k.hosts[1] };
+  }
+
+  test('one view and one interact share at once: own id, PIN, room; a third in either mode is 409', async () => {
+    const k = await both();
+    expect(k.view.id).not.toBe(k.interact.id);
+    expect(k.view.pin).not.toBe(k.interact.pin);
+    expect(k.hosts.map((h) => h.o.url)).toEqual([`wss://lw.example/api/shares/${k.view.id}/host`, `wss://lw.example/api/shares/${k.interact.id}/host`]);
+    const both2 = k.svc.forTerminal('t1');
+    expect(both2.view?.id).toBe(k.view.id);
+    expect(both2.interact?.id).toBe(k.interact.id);
+    expect(k.svc.list().map((s) => s.terminalId)).toEqual(['t1', 't1']);
+    await expect(k.svc.create('t1', { mode: 'view', minutes: 30 })).rejects.toMatchObject({ status: 409, code: 'exists' });
+    await expect(k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 })).rejects.toMatchObject({ status: 409, code: 'exists' });
+    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'view' });
+    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
+  });
+
+  test('the thread streams to both rooms; a prompt in the view room is refused, in the interact room it goes in', async () => {
+    const k = await both();
+    k.pty.emit('data', 't1', 'out');
+    await flush(20);
+    expect(k.hv.of('pty')).toHaveLength(1);
+    expect(k.hi.of('pty')).toHaveLength(1);
+    k.hv.room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Bob', text: 'run rm' });
+    await flush();
+    expect(k.hv.of('prompt-state').map((f) => f.state)).toEqual(['blocked']);
+    expect(k.sent).toEqual([]);
+    k.hi.room({ t: 'prompt', pid: 'p2', vid: 'v2', name: 'Ana', text: 'hello' });
+    await flush();
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'hello'));
+    // The viewer turn and the gate belong to the interact share only.
+    expect(k.svc.forTerminal('t1').interact?.viewerTurn?.name).toBe('Ana');
+    expect(k.svc.forTerminal('t1').view?.viewerTurn).toBeNull();
+  });
+
+  test('the owner socket: frames from both rooms carry mode and shareId; the owner\'s draft and presence go to both rooms', async () => {
+    const k = await both();
+    const ws = new FakeWs();
+    k.svc.ownerSocket(ws as never, 't1');
+    expect(ws.sent).toEqual([
+      { t: 'viewers', list: [], mode: 'view', shareId: k.view.id },
+      { t: 'viewers', list: [], mode: 'interact', shareId: k.interact.id },
+    ]);
+    const who = { id: 'v1', name: 'Bob', color: '#e5484d' };
+    k.hv.room({ t: 'draft', who, text: 'hm' });
+    k.hi.room({ t: 'viewers', list: [{ vid: 'v2', name: 'Ana' }] });
+    expect(ws.sent).toContainEqual({ t: 'draft', who, text: 'hm', mode: 'view', shareId: k.view.id });
+    expect(ws.sent).toContainEqual({ t: 'viewers', list: [{ vid: 'v2', name: 'Ana' }], mode: 'interact', shareId: k.interact.id });
+    ws.emit('message', Buffer.from(JSON.stringify({ t: 'draft', text: 'typing' })));
+    ws.emit('message', Buffer.from(JSON.stringify({ t: 'presence', cursor: { col: 1, row: 1 }, sel: null })));
+    for (const h of [k.hv, k.hi]) {
+      expect(h.of('draft')).toEqual([{ t: 'draft', who: OWNER_WHO, text: 'typing' }]);
+      expect(h.of('presence')).toEqual([{ t: 'presence', who: OWNER_WHO, cursor: { col: 1, row: 1 }, sel: null }]);
+    }
+    ws.emit('close');
+    for (const h of [k.hv, k.hi]) expect(h.of('draft').at(-1)).toEqual({ t: 'draft', who: OWNER_WHO, text: '' });
+  });
+
+  test('ending one share leaves the other alone (stop, room ended, expiry)', async () => {
+    const k = await both();
+    await k.svc.stop('t1', 'view');
+    expect(k.hv.closed).toBe(true);
+    expect(k.hi.closed).toBeFalsy();
+    expect(k.svc.forTerminal('t1')).toMatchObject({ view: null, interact: { id: k.interact.id } });
+    k.pty.emit('data', 't1', 'more');
+    await flush(20);
+    expect(k.hi.of('pty').length).toBeGreaterThan(0);
+    // A new view share comes back beside the interact one.
+    const v2 = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    expect(v2.id).not.toBe(k.view.id);
+    k.hosts[2].open();
+    k.hosts[2].room({ t: 'ended', reason: 'owner' });
+    expect(k.svc.forTerminal('t1')).toMatchObject({ view: null, interact: { id: k.interact.id } });
+    await k.svc.stop('t1', 'view'); // nothing live in that mode: a no-op
+    expect(k.hi.closed).toBeFalsy();
+  });
+
+  test('forever stays view only with two shares: an interact share needs an end time', async () => {
+    const k = setup();
+    expect((await k.svc.create('t1', { mode: 'view', minutes: null })).expiresAt).toBeNull();
+    await expect(k.svc.create('t1', { mode: 'interact', tools: [], minutes: null })).rejects.toMatchObject({ status: 400 });
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    await expect(k.svc.patch('t1', 'interact', { minutes: null })).rejects.toMatchObject({ status: 400 });
   });
 });

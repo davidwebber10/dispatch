@@ -77,24 +77,40 @@ describe('thread share routes', () => {
     const app = k.daemon.app;
     expect((await request(app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'view', tools: [], minutes: 30 })).status).toBe(409);
     await request(app).put('/api/settings/share-server').set(ORIGIN).send({ url: relay.url, secret: SECRET });
-    const created = await request(app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'interact', tools: ['Read'], minutes: 30 });
+    // This thread is not a Claude Code thread: an interact share is 400, a view share works.
+    const refused = await request(app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'interact', tools: ['Read'], minutes: 30 });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toBe('interact_not_allowed');
+    const created = await request(app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'view', tools: [], minutes: 30 });
     expect(created.status).toBe(200);
     const s = created.body.share;
     expect(s).toMatchObject({ terminalId: 'term', kind: 'cli', mode: 'view', interactAllowed: false, url: `${relay.url}/${s.id}` });
     expect(s.pin).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
     expect(relay.calls[0]).toMatchObject({ method: 'POST', url: `/api/shares/${s.id}`, auth: `Bearer ${SECRET}` });
     await until(() => relay.hosts.length === 1);
-    expect((await request(app).get('/api/terminals/term/share').set(ORIGIN)).body.share.id).toBe(s.id);
+    // GET has one slot per mode.
+    const got = (await request(app).get('/api/terminals/term/share').set(ORIGIN)).body;
+    expect(got.view.id).toBe(s.id);
+    expect(got.interact).toBeNull();
     expect((await request(app).get('/api/shares').set(ORIGIN)).body.shares.map((x: { id: string }) => x.id)).toEqual([s.id]);
-    const patched = await request(app).patch('/api/terminals/term/share').set(ORIGIN).send({ minutes: null });
+    // PATCH and DELETE name the mode.
+    const patched = await request(app).patch('/api/terminals/term/share/view').set(ORIGIN).send({ minutes: null });
     expect(patched.body.share.expiresAt).toBeNull();
     expect(relay.calls.at(-1)?.method).toBe('PATCH');
+    const fixed = await request(app).patch('/api/terminals/term/share/view').set(ORIGIN).send({ mode: 'interact' });
+    expect(fixed.status).toBe(400);
+    expect(fixed.body.error).toBe('mode_fixed');
+    expect((await request(app).patch('/api/terminals/term/share/interact').set(ORIGIN).send({ minutes: 5 })).status).toBe(404);
+    expect((await request(app).patch('/api/terminals/term/share/edit').set(ORIGIN).send({ minutes: 5 })).status).toBe(400);
+    expect((await request(app).delete('/api/terminals/term/share/edit').set(ORIGIN)).status).toBe(400);
     expect((await request(app).post(`/api/shares/${s.id}/prompts/nope/approve`).set(ORIGIN)).status).toBe(404);
     expect((await request(app).post('/api/terminals/term/share/stop-turn').set(ORIGIN)).status).toBe(404);
-    expect((await request(app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'interact', tools: ['Bash'], minutes: 30 })).status).toBe(200); // the live share comes back
-    expect((await request(app).delete('/api/terminals/term/share').set(ORIGIN)).body).toEqual({ ok: true });
+    const again = await request(app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'view', tools: [], minutes: 30 });
+    expect(again.status).toBe(409);
+    expect(again.body.error).toBe('exists');
+    expect((await request(app).delete('/api/terminals/term/share/view').set(ORIGIN)).body).toEqual({ ok: true });
     expect(relay.calls.at(-1)?.method).toBe('DELETE');
-    expect((await request(app).get('/api/terminals/term/share').set(ORIGIN)).body).toEqual({ share: null });
+    expect((await request(app).get('/api/terminals/term/share').set(ORIGIN)).body).toEqual({ view: null, interact: null });
   });
 
   test('a credential-free program call (no Origin) is refused: owner only, strict', async () => {
@@ -115,13 +131,16 @@ describe('the events route and the gate', () => {
 });
 
 describe('the owner presence socket', () => {
-  test('opens for the owner and sends the viewer list', async () => {
+  test('opens for the owner and sends the viewer list of each live share, with its mode and shareId', async () => {
+    const relay = await fakeRelay();
     const k = kit();
     withThread(k);
+    await request(k.daemon.app).put('/api/settings/share-server').set(ORIGIN).send({ url: relay.url, secret: SECRET });
+    const s = (await request(k.daemon.app).post('/api/terminals/term/share').set(ORIGIN).send({ mode: 'view', tools: [], minutes: 30 })).body.share;
     const port = await k.port();
     const ws = new WebSocket(`ws://127.0.0.1:${port}/api/terminals/term/share/ws`, { headers: ORIGIN });
     cleanups.push(() => ws.terminate());
     const first = await new Promise<unknown>((resolve, reject) => { ws.once('message', (d) => resolve(JSON.parse(String(d)))); ws.once('error', reject); });
-    expect(first).toEqual({ t: 'viewers', list: [] });
+    expect(first).toEqual({ t: 'viewers', list: [], mode: 'view', shareId: s.id });
   });
 });
