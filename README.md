@@ -20,6 +20,9 @@ couch, or your phone — including as an installable PWA. Put it behind a
 
 Agents run with your full user rights and with approvals off. That is by design: it lets them work unattended. See [Security notes](docs/security.md).
 
+> **Setup:** [docs/setup.md](docs/setup.md) is the full install and setup guide: requirements,
+> install, agent sign-in, first run, phone access, sharing, secrets and troubleshooting.
+
 > **Setting this up with an AI agent?** Point it at [`AGENTS.md`](AGENTS.md) — it contains
 > step-by-step, idempotent setup instructions written for a coding agent.
 

@@ -4,6 +4,8 @@ You are an AI coding agent setting up **Dispatch** on the user's macOS machine. 
 steps in order. They are **idempotent** — safe to re-run. Stop and ask the user only when a
 step needs a credential or a decision you can't make safely.
 
+The human-readable setup guide (with expected output and troubleshooting) is [`docs/setup.md`](docs/setup.md).
+
 ## Goal
 
 A running Dispatch daemon on `http://localhost:3456`, optionally exposed publicly via
