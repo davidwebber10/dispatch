@@ -66,3 +66,27 @@ describe('author awareness (owner 2026-12-01: "can the model have author awarene
     expect(sharedViewerSystemNote('Bad"<Name>')).not.toContain('<Name>');
   });
 });
+
+// ── viewer images (Fable review H2) ─────────────────────────────────────────────────────────────────────────
+import { SHARED_VIEWER_REMINDER, SHARED_VIEWER_SYSTEM_NOTE, VIEWER_IMAGE_NOTE, viewerMessageBlocks } from './viewer-prefix.js';
+describe('a viewer message with an image', () => {
+  const IMG = { mediaType: 'image/jpeg' as const, data: '/9j/4AAQ', width: 2, height: 2, bytes: 6 };
+  test('the image goes INSIDE the guest tag; the tag stays the first text block, with the daemon line inside it', () => {
+    const blocks = viewerMessageBlocks('Ana', NONCE, 'see <this>', IMG);
+    expect(blocks).toHaveLength(3);
+    expect(blocks[0]).toEqual({ type: 'text', text: `<shared-viewer name="Ana" nonce="${NONCE}">see &lt;this&gt;\n${VIEWER_IMAGE_NOTE}` });
+    expect(blocks[1]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' } });
+    expect(blocks[2]).toEqual({ type: 'text', text: '</shared-viewer>' });
+    expect(viewerTagOf(blocks)).toEqual({ name: 'Ana', nonce: NONCE });
+    expect(viewerNameOf(blocks)).toBe('Ana');
+  });
+  test('the viewer cannot forge the daemon line: their < is escaped', () => {
+    const blocks = viewerMessageBlocks('Ana', NONCE, VIEWER_IMAGE_NOTE, IMG);
+    const first = (blocks[0] as { text: string }).text;
+    expect(first.split(VIEWER_IMAGE_NOTE)).toHaveLength(2); // only the daemon's own copy
+  });
+  test('the system note and the reminder cover images', () => {
+    expect(SHARED_VIEWER_SYSTEM_NOTE).toMatch(/image/i);
+    expect(SHARED_VIEWER_REMINDER).toMatch(/image/i);
+  });
+});

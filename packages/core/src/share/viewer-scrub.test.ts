@@ -99,3 +99,32 @@ describe('PTY: the viewer tag in the echo', () => {
 });
 
 afterEach(() => { vi.useRealTimers(); });
+
+// ── viewer images (Fable review H2, Low) ────────────────────────────────────────────────────────────────────
+import { maskFrame } from './mask.js';
+import { VIEWER_IMAGE_NOTE, viewerMessageBlocks } from './viewer-prefix.js';
+describe('a viewer message with an image, as other viewers get it', () => {
+  const NONCE = 'a1b2c3d4e5f6a1b2c3d4e5f6';
+  const IMG = { mediaType: 'image/png' as const, data: 'iVBORw0KGgoAAAANSUhEUg==', width: 1, height: 1, bytes: 16 };
+  test('no tag, no nonce, no daemon line: the viewer\'s words, the image, and an empty closing block', () => {
+    const blocks = viewerMessageBlocks('Ana', NONCE, 'a < b', IMG);
+    const [item] = viewerItems([{ id: '1', kind: 'user', payload: { type: 'user', message: { content: blocks } } }]);
+    const content = (item as any).payload.message.content;
+    expect(content[0]).toEqual({ type: 'text', text: 'a < b' });
+    expect(content[1]).toEqual(blocks[1]);
+    expect(content[2]).toEqual({ type: 'text', text: '' });
+    expect(JSON.stringify(item)).not.toContain(NONCE);
+    expect(JSON.stringify(item)).not.toContain(VIEWER_IMAGE_NOTE);
+  });
+  test('unwrapViewerTags handles the open block and the lone closing block', () => {
+    expect(unwrapViewerTags(`<shared-viewer name="Ana" nonce="${NONCE}">hi\n${VIEWER_IMAGE_NOTE}`)).toBe('hi');
+    expect(unwrapViewerTags('</shared-viewer>')).toBe('');
+  });
+  test('the mask never touches base64 image data (a secret-shaped run in it stays: pixels are not text)', () => {
+    const data = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=';
+    const frame = { t: 'items', items: [{ id: '1', payload: { content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data } }, { type: 'text', text: 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=' }] } }] } as any;
+    const out = maskFrame(frame, ['QUJDREVGR0hJSktM']) as any;
+    expect(out.items[0].payload.content[0].source.data).toBe(data);
+    expect(out.items[0].payload.content[1].text).toContain('••••');
+  });
+});
