@@ -85,6 +85,11 @@ html.pwa-standalone, html.pwa-standalone body { height: 100%; }
 html.pwa-standalone #root { position: fixed; inset: 0; height: auto; }
 body { background: var(--color-canvas); color: var(--color-text-primary); font-family: var(--font-sans); }
 ::selection { background: var(--color-selection); }
+/* Text on an accent fill (the owner's chat bubble). The selection above is the accent at 25%,
+   so on an accent fill it does not show. Invert the fill instead: on-accent behind, accent text.
+   The doubled class outranks `.overseer-root ::selection`, whatever the load order. */
+.on-accent-select.on-accent-select::selection,
+.on-accent-select.on-accent-select ::selection { background: var(--color-on-accent); color: var(--color-accent); }
 /* xterm computes its scrollbar reservation as offsetWidth-scrollArea OR 15 when
    that's 0 — so a fully hidden/overlay scrollbar makes FitAddon reserve 15px and
    leave a dead gap on the right. A 1px transparent scrollbar measures 1, so the

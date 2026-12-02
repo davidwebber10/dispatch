@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
 import { LimitSnapshots } from './snapshot.js';
-import { parseClaudeUsage, parseClaudeResets, limitKey, createClaudeUsageReader, readClaudeToken, nextReadAfter, anthropicBase, USAGE_READ_URL as USAGE_URL, PROFILE_URL } from './claude-usage.js';
+import { parseClaudeUsage, parseClaudeResets, limitKey, createClaudeUsageReader, readClaudeToken, nextReadAfter, anthropicBase, fetchClaudeProfile, planOfProfile, USAGE_READ_URL as USAGE_URL, PROFILE_URL } from './claude-usage.js';
 
 // The shape api.anthropic.com/api/oauth/usage answered on 2026-11-06 (figures shortened).
 const BODY = {
@@ -65,6 +65,32 @@ describe('createClaudeUsageReader', () => {
     now += 60_000;
     await read();
     expect(calls).toHaveLength(3); // the usage again, not the profile
+  });
+
+  it('names the plan of a Team seat (no plan_display_name) and keeps no plan from an earlier login of the same person', async () => {
+    // 2026-12-01: the CLI login moved from a personal Ultra org to the POLYWOOD Team org of the same
+    // person. The profile of a Team seat has no plan_display_name, so "Ultra" stayed on the card.
+    const TEAM_PROFILE = { account: { has_claude_max: true }, organization: { organization_type: 'claude_team', seat_tier: 'team_tier_1' } };
+    const { snaps, f } = setup({ [USAGE_URL]: { status: 200, body: { ...BODY, five_hour: { utilization: 89, resets_at: '2026-11-10T03:00:00Z' } } }, [PROFILE_URL]: { status: 200, body: TEAM_PROFILE } });
+    snaps.record('claude-code', 'user-1:org-personal', { seven_day: { usedPercent: 1, resetsAt: null } }, 500_000, 'Ultra', true);
+    const read = createClaudeUsageReader({ snapshots: snaps, accountFor: () => 'user-1:org-team', token: async () => 'tok', fetch: f, now: () => 1_000_000, log: () => {} });
+    expect((await read()).ok).toBe(true);
+    const s = snaps.get('claude-code', 'user-1:org-team')!;
+    expect(s.plan).toBe('Team');
+    expect(s.windows.five_hour.usedPercent).toBe(89);
+    expect(await fetchClaudeProfile('tok', f)).toMatchObject({ plan: 'Team' });
+  });
+
+  it('planOfProfile: the display name first, then the org type, then the person flags', () => {
+    expect(planOfProfile({ organization: { plan_display_name: 'Ultra', organization_type: 'claude_max' } })).toBe('Ultra');
+    expect(planOfProfile({ organization: { organization_type: 'claude_team' } })).toBe('Team');
+    expect(planOfProfile({ organization: { organization_type: 'claude_enterprise' } })).toBe('Enterprise');
+    expect(planOfProfile({ organization: { organization_type: 'claude_max' } })).toBe('Max');
+    expect(planOfProfile({ organization: { organization_type: 'claude_pro' } })).toBe('Pro');
+    expect(planOfProfile({ account: { has_claude_max: true }, organization: {} })).toBe('Max');
+    expect(planOfProfile({ account: { has_claude_pro: true } })).toBe('Pro');
+    expect(planOfProfile({})).toBeUndefined();
+    expect(planOfProfile(null)).toBeUndefined();
   });
 
   it('is false, and records nothing, without a token, on a 401, and on a body with no windows', async () => {
