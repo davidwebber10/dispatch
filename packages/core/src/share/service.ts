@@ -239,6 +239,11 @@ interface Live {
   liveStream: LiveStream;
   liveTimer: ReturnType<typeof setTimeout> | null;
   liveAt: number;
+  /**
+   * History off (Fable review L6): the keys of the blocks that streamed already when the share began (or when the
+   * owner turned history off). Their live text never goes. A key leaves the set when its block ends.
+   */
+  liveSkip: Set<string>;
   /** The last state frame sent (JSON), so the same state is not sent twice. Null: send at the next chance. */
   lastState: string | null;
 }
@@ -582,6 +587,8 @@ export class ShareService {
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
+    // History went off while live: the blocks that stream now send no more live text (Fable review L6).
+    if (l && row.history && !history) for (const k of this.openBlockKeys(next)) l.liveSkip.add(k);
     // Show earlier messages changed: the room gets a new snapshot (masked like every frame). The viewers' pages and
     // the relay's stored snapshot (for a late joiner) take it whole: ON fills in the earlier items above, OFF drops
     // them. The tabs go again too, as their floor (tabSince) follows the switch.
@@ -736,7 +743,7 @@ export class ShareService {
     };
     const l: Live = {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
-      liveStream: new LiveStream(), liveTimer: null, liveAt: 0,
+      liveStream: new LiveStream(), liveTimer: null, liveAt: 0, liveSkip: row.history ? new Set() : this.openBlockKeys(row),
       draftTimes: [], presenceTimes: [], scrollTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
       lastState: null,
     };
@@ -855,6 +862,12 @@ export class ShareService {
     l.liveTimer.unref?.();
   }
 
+  /** The keys of the thread's blocks that stream now (Pretty). */
+  private openBlockKeys(row: ShareRow): Set<string> {
+    if (row.kind !== 'pretty' || !this.d.live) return new Set();
+    try { return new Set(this.d.live.blocks(row.terminalId).map((b) => b.key)); } catch { return new Set(); }
+  }
+
   private sendLive(l: Live): void {
     if (!this.d.live || this.live.get(l.row.id) !== l || !l.conn.online) return;
     // No viewer in the room (Fable review L4): nothing leaves. The `viewers` frame of the first one resets the
@@ -865,6 +878,10 @@ export class ShareService {
     const tid = l.row.terminalId;
     let source: LiveSource[];
     try { source = this.d.live.blocks(tid); } catch { return; }
+    if (l.liveSkip.size) {
+      for (const k of [...l.liveSkip]) if (!source.some((b) => b.key === k)) l.liveSkip.delete(k);
+      source = source.filter((b) => !l.liveSkip.has(b.key));
+    }
     // The WHOLE text of each block is masked here, before LiveStream cuts the part to send (a secret split
     // across two deltas). The frame is masked again on its way out, as every frame is.
     const secrets = this.secrets(l.row.maskSecrets);

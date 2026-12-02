@@ -1762,6 +1762,28 @@ describe('ShareService: live text (2026-12-02)', () => {
     expect(k.hosts[0].of('live').length).toBe(count);
   });
 
+  test('history off: a block that streams since before the share began sends no live text; a new block does (Fable review L6)', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'OLDBLOCK began before ' }], false);
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room(ANA);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'OLDBLOCK began before the share ' }]);
+    await flush(150);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'OLDBLOCK began before the share TAILLEAK ' }, { key: 'b2', kind: 'text', text: 'New block ' }]);
+    await flush(150);
+    expect(JSON.stringify(k.hosts[0].of('live'))).not.toMatch(/OLDBLOCK|TAILLEAK|share/);
+    expect(foldLive(k.hosts[0].of('live'))).toEqual([{ key: 'b2', kind: 'text', base: 0, text: 'New block ' }]);
+    // History on: the same block goes.
+    const k2 = setup({ threads: { t1: { structured: true } } });
+    k2.setLive('t1', [{ key: 'b1', kind: 'text', text: 'OLDBLOCK began before ' }], false);
+    await k2.svc.create('t1', { mode: 'view', tools: [], minutes: 30, history: true });
+    k2.hosts[0].open();
+    k2.hosts[0].room(ANA);
+    await flush(150);
+    expect(foldLive(k2.hosts[0].of('live'))).toEqual([{ key: 'b1', kind: 'text', base: 0, text: 'OLDBLOCK began before ' }]);
+  });
+
   test('a new viewer gets the whole text again; a CLI share gets no live frames', async () => {
     const k = setup({ threads: { t1: { structured: true }, t2: {} } });
     await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
