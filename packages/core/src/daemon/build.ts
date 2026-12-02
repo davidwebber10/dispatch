@@ -581,7 +581,10 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
   onEndlessStatus = (terminalId, status) => endless.onThreadStatus(terminalId, status);
   // Chat voice mode (2026-11-28): a voice model in front of Chat. It holds the voice key and the open session.
-  const voice = new VoiceService({ db, secrets: secretsService, broadcaster, chat: () => opts.endless ?? endless, env });
+  // Through the plugin registry: a voice send's plugin:data then reaches the registry's taps too (a shared
+  // thread's Inbox tab follows it); every other event goes to the same broadcaster as before.
+  const voiceEvents: EventBroadcaster = { broadcast: (e) => plugins.broadcast(e) };
+  const voice = new VoiceService({ db, secrets: secretsService, broadcaster: voiceEvents, chat: () => opts.endless ?? endless, env });
   // Chat's sign-in pill (endless/signed-out.ts): a thread Chat started that stops on its login is recorded.
   const stopChatSignedOut = wireChatThreadSignedOut({ db, managers: harnesses.managers.values(), record: endless.signedOut });
 
