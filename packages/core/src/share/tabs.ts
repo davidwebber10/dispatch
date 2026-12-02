@@ -16,7 +16,6 @@
 // Every card and every Files answer leaves through the share's ViewerFrames and secret mask (service.ts goLive).
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import type Database from 'better-sqlite3';
 import * as pluginData from '../db/plugin-data.js';
 import { ProjectFileError, readProjectCodeFile } from '../plugins/files.js';
@@ -25,6 +24,10 @@ import type { PathPolicy } from '../files/path-policy.js';
 import type { PluginShareTab } from '../plugins/manifest.js';
 import { snapshotPath } from '../plugins/snapshots.js';
 import { deniedName } from './gate-rules.js';
+// Git only through the daemon's guarded helpers: `core.fsmonitor` off (a repository's own config never runs a
+// command here), no shell, no optional lock, the GIT_* location variables dropped (tests/privsep/spawn-sites).
+import { git as gitSync } from '../docs/git.js';
+import { gitOrNull } from '../git/exec.js';
 import { FILES_TAB, TAB_LIMITS, cleanCards, type Card, type CardImage, type FilesEntry, type TabIcon, type TabInfo } from './protocol.js';
 
 export const INBOX_PLUGIN_ID = 'previews';
@@ -229,9 +232,7 @@ export function setPublishedCards(db: Database.Database, pluginId: string, tab: 
 const realOr = (p: string): string => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 
 function isGitWorkTree(dir: string): boolean {
-  try {
-    return execFileSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() === 'true';
-  } catch { return false; }
+  return gitSync(dir, ['rev-parse', '--is-inside-work-tree'])?.trim() === 'true';
 }
 
 /** Why the Files switch cannot be on for this folder, or null when it can. */
@@ -272,15 +273,13 @@ export class ShareFiles {
   private now(): number { return this.o.now?.() ?? Date.now(); }
 
   /** The tracked files under the folder (paths relative to it) that a viewer may see. Cached for a few seconds. */
-  private tracked(real: string): string[] | null {
+  private async tracked(real: string): Promise<string[] | null> {
     const hit = this.cache.get(real);
     if (hit && this.now() - hit.at < TRACKED_TTL_MS) return hit.files;
-    let out: Buffer;
-    try {
-      out = execFileSync('git', ['-C', real, '-c', 'core.quotepath=off', 'ls-files', '-z', '--cached'], { timeout: 5000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-    } catch { return null; }
+    const out = await gitOrNull(real, ['ls-files', '-z', '--cached'], { timeoutMs: 5000, maxBuffer: 64 * 1024 * 1024 });
+    if (out === null) return null;
     const files: string[] = [];
-    for (const f of out.toString('utf8').split('\0')) {
+    for (const f of out.split('\0')) {
       if (!f || files.length >= TRACKED_MAX) continue;
       if (f.split('/').some(blockedPart)) continue;
       if (isSecretPath(path.join(real, f), this.o.secretRoots)) continue;
@@ -295,7 +294,7 @@ export class ShareFiles {
     const rel = cleanRel(p);
     if (rel === null || (rel && rel.split('/').some(blockedPart))) return { ok: false, error: 'No such folder.' };
     const real = realOr(cwd);
-    const files = this.tracked(real);
+    const files = await this.tracked(real);
     if (!files) return { ok: false, error: 'The folder cannot be listed.' };
     const prefix = rel ? `${rel}/` : '';
     const kids = new Map<string, boolean>();
@@ -319,7 +318,7 @@ export class ShareFiles {
     const rel = cleanRel(p);
     if (!rel) return { ok: false, error: REFUSED };
     const real = realOr(cwd);
-    const files = this.tracked(real);
+    const files = await this.tracked(real);
     if (!files || !files.includes(rel)) return { ok: false, error: REFUSED };
     // Every check again on the real path: a tracked link to a hidden or secrets file is refused too.
     let realFile: string;
