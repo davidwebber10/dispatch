@@ -14,7 +14,7 @@ import type { HostConnectionOptions } from './host.js';
 import { getShare, insertShare } from './store.js';
 import { PageSeal } from '../../../web/src/share/e2e.js';
 import { TurnStore, markerPath } from './turns.js';
-import { applyLive, cleanLive, isValidPin, type LiveText } from './protocol.js';
+import { applyLive, cleanLive, isValidPin, parseHostWire, type LiveText } from './protocol.js';
 
 const SECRET = 'S'.repeat(43);
 const flush = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -2040,6 +2040,45 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     expect(getShare(k.db, 'aaaaaaaaaaaa')?.endedAt).not.toBeNull();
     expect(k.calls.map((c) => c.init.method)).toEqual(['DELETE']);
     expect(k.svc.forTerminal('t1').notice).toMatchObject({ mode: 'view', code: 'e2e_upgrade' });
+  });
+
+  test('Fable re-review M-1: a new prompt that came too late gets a notice that its writer\'s page opens, with the floor', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    const row = getShare(k.db, info.id)!;
+    const page = await PageSeal.create(info.id, row.key!, row.pin); page.vid = 'v1';
+    const real = Date.now;
+    let p: Record<string, unknown>;
+    try { Date.now = () => real() - 180_000; p = await page.sealViewer({ t: 'prompt', text: 'held by the relay' }); } finally { Date.now = real; }
+    const seal = k.hosts[0].o.seal!;
+    expect(seal.openRoom({ ...p, pid: 'p1', vid: 'v1', name: 'Ana' } as never)).toBeNull();
+    const st = k.hosts[0].of('prompt-state').at(-1);
+    expect(st).toMatchObject({ pid: 'p1', vid: 'v1', state: 'blocked' });
+    // What the room does on the way: parse, take the vid off.
+    const { vid: _v, ...toPage } = parseHostWire(JSON.stringify(seal.sealHost(st))) as Record<string, unknown>;
+    const got = await page.openRoom(toPage);
+    expect(got).toMatchObject({ t: 'prompt-state', pid: 'p1', state: 'blocked', reason: 'This message arrived too late. Send it again.' });
+    // The page took the floor: its next message counts above it.
+    expect(typeof st.floor).toBe('number');
+    const next = await page.sealViewer({ t: 'prompt', text: 'again' });
+    expect((next.e as { n: number }).n).toBeGreaterThan(st.floor);
+  });
+
+  test('Fable re-review M-1: the relay cannot name a live prompt on a resent frame to block it', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'hello' });
+    await flush(10);
+    const before = k.hosts[0].of('prompt-state').length;
+    const row = getShare(k.db, info.id)!;
+    const page = await PageSeal.create(info.id, row.key!, row.pin); page.vid = 'v1';
+    const real = Date.now;
+    let p: Record<string, unknown>;
+    try { Date.now = () => real() - 180_000; p = await page.sealViewer({ t: 'prompt', text: 'old' }); } finally { Date.now = real; }
+    expect(k.hosts[0].o.seal!.openRoom({ ...p, pid: 'p1', vid: 'v1', name: 'Ana' } as never)).toBeNull();
+    expect(k.hosts[0].of('prompt-state').slice(before).filter((f) => f.state === 'blocked')).toEqual([]);
   });
 
   test('deploy hygiene: restore\'s DELETE of an old room retries with backoff until the relay answers; shutdown stops it', async () => {

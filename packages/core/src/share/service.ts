@@ -1747,7 +1747,15 @@ export class ShareService {
    */
   private onStaleFrame(shareId: string, f: { t: string; vid: string; pid?: string; floor: number }): void {
     if (!f.pid) return;
-    if (f.t === 'prompt') { this.sendState(shareId, f.pid, 'blocked', VIEWER_REASONS.stale, undefined, f.floor); return; }
+    if (f.t === 'prompt') {
+      // Fable re-review M-1: a pid the daemon knows is a live prompt (the relay put its pid on an old frame): no
+      // notice. A new pid gets the notice, bound to its writer's vid, so that page opens it and takes the floor.
+      const l = this.live.get(shareId);
+      if (!l || l.pidVid.has(f.pid)) return;
+      rememberVid(l, f.pid, f.vid);
+      this.sendState(shareId, f.pid, 'blocked', VIEWER_REASONS.stale, undefined, f.floor);
+      return;
+    }
     if (f.t === 'edit-prompt') {
       const pending = this.pipeline.pending(shareId).find((p) => p.pid === f.pid && p.vid === f.vid);
       const queued = pending ? null : this.pipeline.queued(shareId).find((p) => p.pid === f.pid);
