@@ -152,7 +152,8 @@ export class ThreadMessages {
     // discard the live terminal the human may be reading. Fail loudly instead.
     if (!this.ptyManager.isAlive(terminalId)) throw new Error('thread process is not running');
     // The sender rides along to the share gate's input hold (share/service.ts holdPtyInput, review 2 M3).
-    this.ptyManager.write(terminalId, ptyMessagePayload(text), source ?? 'daemon');
+    // A shared viewer's message clears the input box first (share review 2, L5).
+    this.ptyManager.write(terminalId, ptyMessagePayload(text, { clearFirst: source === 'viewer' }), source ?? 'daemon');
     return { transport: 'pty', droppedNonText, delivered: text };
   }
 }
