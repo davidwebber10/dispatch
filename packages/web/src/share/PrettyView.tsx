@@ -41,6 +41,7 @@ export function safeMarkdownHtml(text: string, missing?: (lang: string) => void)
 
 /** No page boundaries: the viewer gets the whole journal window at once. */
 const NO_BOUNDARIES = new Set<ConvItem>();
+const NO_LIVE: ConvItem[] = [];
 
 /**
  * Human messages as the owner's UserBubble draws them: the reader's own message is the plain user
@@ -76,6 +77,8 @@ function people(items: ViewItem[], senders: Senders): { shown: ConvItem[]; color
 
 export interface PrettyViewProps {
   items: unknown[];
+  /** Streaming items (liveItems.ts): drawn after the journal items, as the owner's chat draws a block in progress. */
+  live?: ConvItem[];
   busy: boolean;
   /** Called with the scrolling element (the presence container). */
   onContainer?: (el: HTMLDivElement | null) => void;
@@ -89,7 +92,7 @@ export interface PrettyViewProps {
 }
 
 /** The read-only conversation. Each drawn unit is one `data-share-item` block (the presence anchor). */
-export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)' }: PrettyViewProps) {
+export function PrettyView({ items, live = NO_LIVE, busy, onContainer, overlay, footer, senderOf = READER_WROTE_ALL, youColor = 'var(--color-accent)' }: PrettyViewProps) {
   // A name row on every human message, as the owner's chat draws while it shares (ViewerBubble.tsx).
   const nameRows = useMemo(() => ({ youColor }), [youColor]);
   const timeline = useMemo(() => timelineOf(items), [items]);
@@ -101,7 +104,8 @@ export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf
   // The presence anchors (`data-share-item`, the journal seq) come from renderTimeline itself
   // (shareItemAttr), the same anchors the owner's chat carries: no second frame here.
   const ext = useMemo<TimelineExtensions>(() => ({ turnRunning: busy }), [busy]);
-  const rows = useMemo(() => renderTimeline(shown, undefined, NO_BOUNDARIES, undefined, null, undefined, ext), [shown, ext]);
+  const all = useMemo(() => (live.length ? [...shown, ...live] : shown), [shown, live]);
+  const rows = useMemo(() => renderTimeline(all, undefined, NO_BOUNDARIES, undefined, null, undefined, ext), [all, ext]);
   // The scrolling element (the presence container) is MessageScroller's Viewport, which takes no ref
   // on React 18: found in the frame after mount.
   const wrap = useRef<HTMLDivElement | null>(null);

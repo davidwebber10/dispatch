@@ -926,7 +926,10 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         return dir ? readSessionBackfill(expandHome(dir), row.external_id, 400) : null;
       },
     },
-    journal: journalWiring.journal, pty: ptyManager, managers: [...harnesses.managers.values()], push: pushService,
+    journal: journalWiring.journal,
+    // Live text (2026-12-02): the main agent's blocks that still stream reach the viewers word by word.
+    live: { blocks: (tid) => journalWiring.recorder.liveBlocks(tid), onChange: (f) => journalWiring.recorder.onLive(f) },
+    pty: ptyManager, managers: [...harnesses.managers.values()], push: pushService,
     broadcast: (e) => broadcaster.broadcast(e), assist: assistRunner,
   });
   // The Pretty permission path checks the viewer gate first (belt and braces with the PreToolUse hook),

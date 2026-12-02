@@ -12,7 +12,7 @@ import { OWNER_WHO, ShareService, type HostLike, type ShareThread } from './serv
 import type { HostConnectionOptions } from './host.js';
 import { getShare, insertShare } from './store.js';
 import { TurnStore, markerPath } from './turns.js';
-import { isValidPin } from './protocol.js';
+import { applyLive, cleanLive, isValidPin, type LiveText } from './protocol.js';
 
 const SECRET = 'S'.repeat(43);
 const flush = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -67,9 +67,18 @@ function setup(opts: SetupOpts = {}) {
   const events: unknown[] = [];
   const sent: [string, any][] = [];
   const push = { notifyThread: vi.fn(async () => {}) };
+  // The journal recorder's open blocks (recorder.ts liveBlocks / onLive).
+  const liveListeners = new Set<(tid: string) => void>();
+  const liveBlocks = new Map<string, { key: string; kind: 'text' | 'thinking' | 'tool'; text: string; name?: string; id?: string }[]>();
+  const setLive = (tid: string, blocks: { key: string; kind: 'text' | 'thinking' | 'tool'; text: string; name?: string; id?: string }[], tell = true) => {
+    liveBlocks.set(tid, blocks);
+    if (tell) for (const l of liveListeners) l(tid);
+  };
+  const tellLive = (tid: string) => { for (const l of liveListeners) l(tid); };
   const screen = vi.fn(async (text: string) => (text.includes('key') ? { verdict: 'flag' as const, reason: 'asks for a key' } : { verdict: 'ok' as const, reason: '' }));
   const svc = new ShareService({
     db, config, journal, pty, managers: [manager], push, screen,
+    live: { blocks: (tid) => liveBlocks.get(tid) ?? [], onChange: (l) => { liveListeners.add(l); return () => { liveListeners.delete(l); }; } },
     threads: { get: (id) => threads[id] ?? null, send: (tid, text) => { opts.sendHook?.(tid, text); sent.push([tid, text]); if (opts.sendBusy !== false) manager.emit('busy', tid); }, interrupt: (tid) => { interrupts.push(tid); } },
     turns, ownerName: () => 'David',
     knownSecrets: () => opts.secrets ?? [],
@@ -85,7 +94,7 @@ function setup(opts: SetupOpts = {}) {
     ptyBatchMs: 5, itemsBatchMs: 5,
     ...(opts.decode ? { images: { decode: opts.decode } } : {}),
   });
-  return { db, dir, config, svc, journal, pty, manager, hosts, calls, fetchImpl, events, sent, push, screen, threads, turns, interrupts };
+  return { db, dir, config, svc, journal, pty, manager, hosts, calls, fetchImpl, events, sent, push, screen, threads, turns, interrupts, setLive, tellLive };
 }
 
 const VIEWER_RE = (name: string, text: string) => new RegExp(`^<shared-viewer name="${name}" nonce="([a-f0-9]{24})">${text.replace(/[?.]/g, '\\$&')}</shared-viewer>$`);
@@ -1599,5 +1608,87 @@ describe('ShareService: viewer images', () => {
     bad.hosts[0].room(imagePrompt());
     await flush(5);
     expect(bad.hosts[0].of('prompt-state').at(-1)).toMatchObject({ state: 'blocked', reason: 'An animated image is not allowed.' });
+  });
+});
+
+describe('ShareService: live text (2026-12-02)', () => {
+  const SECRET_VALUE = 'SUPERSECRETVALUE123';
+  /** The page's live blocks after every live frame the host sent. */
+  const foldLive = (frames: any[]): LiveText[] => { let st: LiveText[] = []; for (const f of frames) st = applyLive(st, cleanLive(f)!); return st; };
+
+  test('deltas reach View only and Interact viewers as throttled live frames (about 10 a second), word by word', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    for (const h of k.hosts) h.open();
+    let text = '';
+    for (let i = 0; i < 30; i++) {
+      text += `word${i} `;
+      k.setLive('t1', [{ key: 'b1', kind: 'text', text: `${text}par` }]);
+      await flush(10);
+    }
+    await flush(250);
+    for (const h of k.hosts) {
+      const frames = h.of('live');
+      // ~300 ms of deltas at most 10 a second: a handful of frames, never one per delta.
+      expect(frames.length).toBeGreaterThanOrEqual(2);
+      expect(frames.length).toBeLessThanOrEqual(6);
+      expect(foldLive(frames)).toEqual([{ key: 'b1', kind: 'text', base: 0, text }]); // never the unfinished "par"
+      // A later frame carries only what was added.
+      expect(frames.at(-1).blocks[0].at).toBeGreaterThan(0);
+    }
+  });
+
+  test('a secret split across two deltas is masked: no frame ever holds a part of it', async () => {
+    const k = setup({ threads: { t1: { structured: true } }, secrets: [SECRET_VALUE] });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'my key is SUPERSEC' }]);
+    await flush(150);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: `my key is ${SECRET_VALUE} ok ` }]);
+    await flush(150);
+    const frames = k.hosts[0].of('live');
+    expect(frames.length).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(frames)).not.toContain('SUPERSEC');
+    expect(foldLive(frames)[0].text).toBe('my key is •••• ok ');
+  });
+
+  test('the item that ends a block goes before the live frame that drops it; then no live frame comes', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'Hello world ' }]);
+    await flush(150);
+    expect(k.hosts[0].of('live').at(-1)).toMatchObject({ seq: 0, blocks: [{ key: 'b1', text: 'Hello world ' }] });
+    // The recorder ends the block and writes its item in one step.
+    k.setLive('t1', [], false);
+    const seq = k.journal.append('t1', { kind: 'assistant', payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'Hello world.' }] } } });
+    k.tellLive('t1');
+    await flush(200);
+    const after = k.hosts[0].sent.filter((f) => f.t === 'items' || f.t === 'live').slice(-2);
+    expect(after[0]).toMatchObject({ t: 'items', items: [{ seq }] });
+    expect(after[1]).toEqual({ t: 'live', seq, blocks: [] });
+    const count = k.hosts[0].of('live').length;
+    k.tellLive('t1');
+    await flush(150);
+    expect(k.hosts[0].of('live').length).toBe(count);
+  });
+
+  test('a new viewer gets the whole text again; a CLI share gets no live frames', async () => {
+    const k = setup({ threads: { t1: { structured: true }, t2: {} } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.setLive('t1', [{ key: 'b1', kind: 'tool', text: '{"command": "ls ', name: 'Bash', id: 'tu1' }]);
+    await flush(150);
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    k.setLive('t1', [{ key: 'b1', kind: 'tool', text: '{"command": "ls -la ', name: 'Bash', id: 'tu1' }]);
+    await flush(150);
+    const last = k.hosts[0].of('live').at(-1);
+    expect(last.blocks[0]).toMatchObject({ at: 0, full: true, text: '{"command": "ls -la ', name: 'Bash', id: 'tu1' });
+    await k.svc.create('t2', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[1].open();
+    k.setLive('t2', [{ key: 'b9', kind: 'text', text: 'cli text ' }]);
+    await flush(150);
+    expect(k.hosts[1].of('live')).toEqual([]);
   });
 });

@@ -246,6 +246,37 @@ describe('lookwith relay (live)', () => {
     v2.close();
   }, 30_000);
 
+  it('forwards live text to every viewer, never stores it, and drops a bad or oversized live frame', async () => {
+    const s = id('livetext');
+    await create(s);
+    const { cookie } = await join(s);
+    const h = host(s); await h.open();
+    const v = viewer(s, cookie!); await v.open();
+    await v.next('hello');
+    await h.next('viewers', 5000, (f) => f.list.some((x: any) => x.name === 'Ana'));
+    h.send({ t: 'snapshot', kind: 'pretty', title: 'T', busy: true, items: [{ id: '1', seq: 1, kind: 'user', payload: {} }] });
+    await v.next('snapshot');
+    const frame = { t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'text', at: 0, text: 'Hello wor', extra: 'x' }] };
+    h.send(frame);
+    expect(await v.next('live')).toEqual({ t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'text', at: 0, text: 'Hello wor' }] });
+    // Malformed (unknown kind) and oversized (a block past blockMaxChars): dropped, nothing reaches the viewer.
+    h.send({ t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'image', at: 0, text: 'x' }] });
+    h.send({ t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'text', at: 0, text: 'y'.repeat(9000) }] });
+    h.send({ t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'text', at: 9, text: 'ld' }] });
+    expect((await v.next('live')).blocks[0]).toMatchObject({ at: 9, text: 'ld' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(v.frames.filter((f) => f.t === 'live')).toHaveLength(0);
+    // A late viewer gets the snapshot only: live text is never kept by the room.
+    const late = await join(s, PIN, 'Bo');
+    const v2 = viewer(s, late.cookie!); await v2.open();
+    await v2.next('hello');
+    const snap = await v2.next('snapshot', 6000);
+    expect(JSON.stringify(snap)).not.toContain('Hello wor');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(v2.frames.some((f) => f.t === 'live')).toBe(false);
+    h.close(); v.close(); v2.close();
+  }, 30_000);
+
   it('relays CLI bytes and keeps the scrollback for late viewers', async () => {
     const s = id('cli');
     await create(s, { kind: 'cli' });
