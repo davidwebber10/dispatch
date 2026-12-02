@@ -109,4 +109,20 @@ describe('HostConnection', () => {
     await new Promise((res) => setTimeout(res, 100));
     expect(opens).toBe(1);
   });
+
+  test('review 2 (L1): the secret is read at each connect; reconnect() opens a new socket with the current secret', async () => {
+    const r = await relay();
+    let secret = SECRET;
+    let opens = 0;
+    const c = new HostConnection({ url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: () => secret, minBackoffMs: 20, onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {} });
+    cleanups.push(() => c.close());
+    c.start();
+    await until(() => opens === 1);
+    secret = 'N'.repeat(43);
+    c.reconnect();
+    await until(() => opens === 2);
+    expect(r.auths).toEqual([`Bearer ${SECRET}`, `Bearer ${'N'.repeat(43)}`]);
+    expect(r.sockets[0].readyState).not.toBe(1); // the old socket is gone
+  });
 });
+

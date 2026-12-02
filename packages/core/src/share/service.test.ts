@@ -21,12 +21,14 @@ class FakeHost implements HostLike {
   sent: any[] = [];
   online = false;
   started = 0;
+  reconnects = 0;
   closed = false;
   constructor(readonly o: HostConnectionOptions) {}
   start() { this.started++; }
   open() { this.online = true; this.o.onStatus(true); this.o.onOpen(); }
   send(f: any) { if (!this.online || this.closed) return false; this.sent.push(f); return true; }
   close() { this.closed = true; this.online = false; }
+  reconnect() { this.reconnects++; }
   room(f: any) { this.o.onFrame(f); }
   of(t: string) { return this.sent.filter((f) => f.t === t); }
 }
@@ -842,5 +844,45 @@ describe('ShareService: security review 2 (Fable)', () => {
     expect(all).not.toContain(KEY);
     expect(all).not.toContain(inter.pin);
     expect(all).not.toContain(dashed);
+  });
+
+  test('L1: the host socket reads the owner secret at each connect; a new secret reconnects every host socket', async () => {
+    let t = 1000;
+    const k = setup({ now: () => t });
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    const read = k.hosts[0].o.secret as () => string;
+    expect(read()).toBe(SECRET);
+    const NEW = 'N'.repeat(43);
+    // The CLI's `share-server rotate` writes the store directly; the daemon notices at its next secret refresh.
+    k.config.update({ secret: NEW });
+    expect(read()).toBe(NEW);
+    t += 11_000;
+    k.pty.emit('data', 't1', 'x');
+    await flush(20);
+    expect(k.hosts[0].reconnects).toBe(1);
+    // Through the daemon's own settings route: at once.
+    k.svc.updateSettings({ secret: 'M'.repeat(43) });
+    expect(k.hosts[0].reconnects).toBe(2);
+  });
+
+  test('L2: the relay calls never follow a redirect', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    expect(k.calls[0].init.redirect).toBe('error');
+  });
+
+  test('L3: an owner presence socket with no credential (allowInput false) only listens', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    const ws = new FakeWs();
+    k.svc.ownerSocket(ws as never, 't1', false);
+    ws.emit('message', Buffer.from(JSON.stringify({ t: 'draft', text: 'forged' })));
+    ws.emit('message', Buffer.from(JSON.stringify({ t: 'presence', cursor: { col: 1, row: 1 }, sel: null })));
+    expect(k.hosts[0].of('draft')).toEqual([]);
+    expect(k.hosts[0].of('presence')).toEqual([]);
+    k.hosts[0].room({ t: 'draft', who: { id: 'v1', name: 'Ana', color: '#000' }, text: 'hi' });
+    expect(ws.sent.some((f) => f.t === 'draft')).toBe(true); // it still sees the viewers
   });
 });

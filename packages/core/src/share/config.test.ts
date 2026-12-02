@@ -60,7 +60,17 @@ describe('ShareServerConfigStore', () => {
   test('plain http is fine for a server on this computer (wrangler dev)', () => {
     const s = new ShareServerConfigStore(tmp());
     expect(s.update({ url: 'http://127.0.0.1:8799' }).url).toBe('http://127.0.0.1:8799');
-    expect(s.update({ url: 'http://localhost:8799' }).url).toBe('http://localhost:8799');
+    expect(s.update({ url: 'http://localhost:8799', secret: SECRET }).url).toBe('http://localhost:8799');
+  });
+
+  test('review 2 (L2): a URL with another origin needs a new secret in the same request', () => {
+    const s = new ShareServerConfigStore(tmp());
+    s.update({ url: 'https://a.example', secret: SECRET });
+    expect(() => s.update({ url: 'https://evil.example' })).toThrow(/secret/);
+    expect(s.read().url).toBe('https://a.example');
+    s.update({ url: 'https://a.example/' }); // the same origin: fine
+    s.update({ url: 'https://b.example', secret: 'N'.repeat(43) });
+    expect(s.read()).toMatchObject({ url: 'https://b.example', secret: 'N'.repeat(43) });
   });
 
   test('an empty url clears it', () => {
@@ -136,6 +146,9 @@ describe('testShareServer', () => {
     expect(f.mock.calls[0][0]).toBe('https://a.example/api/health');
     expect(f.mock.calls[1][0]).toBe('https://a.example/api/owner');
     expect((f.mock.calls[1][1] as RequestInit).headers).toEqual({ Authorization: `Bearer ${SECRET}` });
+    // review 2 (L2): a redirect never carries the secret to another host.
+    expect((f.mock.calls[0][1] as RequestInit).redirect).toBe('error');
+    expect((f.mock.calls[1][1] as RequestInit).redirect).toBe('error');
   });
 
   test('a refused secret or an unreachable server is an error with the version when known', async () => {

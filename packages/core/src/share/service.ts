@@ -74,7 +74,7 @@ export interface ShareThread {
 }
 
 /** The host socket, as the service uses it (HostConnection; a test passes a fake). */
-export interface HostLike { start(): void; send(frame: HostFrame): boolean; close(): void; readonly online: boolean }
+export interface HostLike { start(): void; send(frame: HostFrame): boolean; close(): void; readonly online: boolean; reconnect?(): void }
 
 interface JournalLike {
   page(terminalId: string, opts?: { afterSeq?: number; beforeSeq?: number; limit?: number }): { items: { seq: number; kind: string; at: string; payload: unknown; truncated: boolean }[]; lastSeq: number };
@@ -251,7 +251,24 @@ export class ShareService {
   // ── settings ────────────────────────────────────────────────────────────────
 
   settings(): ShareServerSettings { return this.d.config.settings(); }
-  updateSettings(body: ShareServerUpdate): ShareServerSettings { return this.d.config.update(body); }
+  updateSettings(body: ShareServerUpdate): ShareServerSettings {
+    const out = this.d.config.update(body);
+    this.secretsCache = null;
+    this.checkSecret();
+    return out;
+  }
+
+  /** The owner secret the host sockets last connected with (security review 2, L1). */
+  private knownSecret: string | null | undefined;
+  /** A new owner secret (Settings, or `share-server rotate` on the store): every host socket connects again. */
+  private checkSecret(): void {
+    let cur: string | null;
+    try { cur = this.d.config.read().secret; } catch { return; }
+    if (this.knownSecret !== undefined && cur !== this.knownSecret) {
+      for (const l of this.live.values()) { try { l.conn.reconnect?.(); } catch { /* the next connect reads it */ } }
+    }
+    this.knownSecret = cur;
+  }
   testServer(): Promise<ShareServerTest> { return testShareServer(this.d.config.read(), this.d.fetch ?? fetch); }
 
   // ── reads ───────────────────────────────────────────────────────────────────
@@ -304,6 +321,7 @@ export class ShareService {
         method,
         headers: { Authorization: `Bearer ${secret}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        redirect: 'error', // a redirect never takes the owner secret to another host (security review 2, L2)
         signal: AbortSignal.timeout(15_000),
       });
     } catch (err) {
@@ -492,8 +510,10 @@ export class ShareService {
   private goLive(row: ShareRow): void {
     if (this.stopped || this.live.has(row.id)) return;
     const { url, secret } = this.server();
+    if (this.knownSecret === undefined) this.knownSecret = secret;
     const opts: HostConnectionOptions = {
-      url: hostSocketUrl(url, row.id), secret,
+      // Read at each connect (security review 2, L1): a rotated secret takes effect at the next connect.
+      url: hostSocketUrl(url, row.id), secret: () => this.d.config.read().secret,
       onOpen: () => this.sendSnapshot(row.id),
       onFrame: (f) => this.onRoomFrame(row.id, f),
       onStatus: () => this.changed(row.terminalId, row.mode),
@@ -504,6 +524,7 @@ export class ShareService {
     const conn: HostLike = {
       start: () => raw.start(),
       close: () => raw.close(),
+      reconnect: () => raw.reconnect?.(),
       send: (f) => raw.send(maskFrame(f, this.secrets())),
       get online() { return raw.online; },
     };
@@ -738,6 +759,7 @@ export class ShareService {
     if (this.secretsCache && now - this.secretsCache.at < 10_000) return this.secretsCache.v;
     let v: string[] = [];
     try { v = (this.d.knownSecrets?.() ?? []).filter((x) => typeof x === 'string' && x.length >= 8); } catch { /* none */ }
+    this.checkSecret(); // a rotate by the CLI is seen here, at most 10 s late
     const own = this.d.config.read().secret;
     if (own) v.push(own);
     // The PINs of every live share (security review 2, M9): a view viewer must never see the interact PIN.
@@ -858,14 +880,15 @@ export class ShareService {
    * WS /api/terminals/:tid/share/ws: the owner's pointer, selection and draft out to every live room
    * of the thread; the viewers' frames in from both rooms, each with its `mode` and `shareId`.
    */
-  ownerSocket(ws: WebSocket, terminalId: string): void {
+  ownerSocket(ws: WebSocket, terminalId: string, allowInput = true): void {
     let set = this.owners.get(terminalId);
     if (!set) this.owners.set(terminalId, set = new Set());
     set.add(ws);
     for (const l0 of this.livesOf(terminalId)) {
       try { ws.send(JSON.stringify({ t: 'viewers', list: l0.viewers, mode: l0.row.mode, shareId: l0.row.id })); } catch { /* closing */ }
     }
-    ws.on('message', (data) => this.onOwnerFrame(terminalId, String(data)));
+    // Security review 2 (L3): a socket with no credential (a local program, not a browser) only listens.
+    if (allowInput) ws.on('message', (data) => this.onOwnerFrame(terminalId, String(data)));
     ws.on('close', () => {
       set!.delete(ws);
       if (!set!.size) this.owners.delete(terminalId);

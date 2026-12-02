@@ -162,6 +162,11 @@ export class ShareServerConfigStore {
     const cur = this.read();
     const next = { ...cur };
     if (body.url !== undefined) next.url = body.url === null || body.url === '' ? null : normalizeServerUrl(String(body.url));
+    // Security review 2 (L2): the saved secret never goes to a new host. A URL with another origin needs the
+    // secret of that server in the same request.
+    if (next.url && cur.url && new URL(next.url).origin !== new URL(cur.url).origin && (typeof body.secret !== 'string' || !body.secret)) {
+      throw new ShareInputError('A server URL on another host needs its owner secret in the same request.');
+    }
     if (body.secret !== undefined) {
       if (body.secret === null || body.secret === '') next.secret = null;
       else if (typeof body.secret !== 'string' || !SECRET_RE.test(body.secret)) {
@@ -208,7 +213,7 @@ export async function testShareServer(c: { url: string | null; secret: string | 
   if (!c.url || !c.secret) return { ok: false, error: 'Set the server URL and the owner secret first.' };
   let version: string | undefined;
   try {
-    const h = await fetchImpl(`${c.url}/api/health`, { signal: AbortSignal.timeout(10_000) });
+    const h = await fetchImpl(`${c.url}/api/health`, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
     if (!h.ok) return { ok: false, error: `The server answered ${h.status} to /api/health.` };
     const body = (await h.json().catch(() => null)) as { ok?: unknown; version?: unknown } | null;
     if (!body || body.ok !== true) return { ok: false, error: 'The server is not a Dispatch share server.' };
@@ -217,7 +222,8 @@ export async function testShareServer(c: { url: string | null; secret: string | 
     return { ok: false, error: `Cannot reach the server: ${err instanceof Error ? err.message : String(err)}` };
   }
   try {
-    const o = await fetchImpl(`${c.url}/api/owner`, { headers: { Authorization: `Bearer ${c.secret}` }, signal: AbortSignal.timeout(10_000) });
+    // A redirect never takes the secret to another host (security review 2, L2).
+    const o = await fetchImpl(`${c.url}/api/owner`, { headers: { Authorization: `Bearer ${c.secret}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
     if (o.status === 401) return { ok: false, ...(version ? { version } : {}), error: 'The server refused the owner secret.' };
     if (!o.ok) return { ok: false, ...(version ? { version } : {}), error: `The server answered ${o.status} to /api/owner.` };
   } catch (err) {
