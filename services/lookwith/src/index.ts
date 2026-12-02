@@ -104,6 +104,7 @@ export default {
       }
       const headers = new Headers(req.headers);
       headers.delete('x-lw-owner');
+      headers.delete('x-lw-install'); // only the hosted Worker sets it
       headers.set('x-lw-ip', ip); // the room never trusts a client-sent value: this one always overwrites it
       headers.set('x-lw-id', parts[2]);
       if (owner) headers.set('x-lw-owner', '1');
