@@ -130,6 +130,10 @@ body { background: var(--color-canvas); color: var(--color-text-primary); font-f
 @media not (prefers-reduced-motion: reduce) { .endless-spin { animation: dispatchSpin 0.8s linear infinite; } }
 @keyframes dispatchSlideUp { from { transform: translateY(100%) } to { transform: translateY(0) } }
 @keyframes dispatchWiggle { 0%,100% { transform: scale(1.2) rotate(-7deg) } 50% { transform: scale(1.2) rotate(7deg) } }
+/* The three typing dots of a person in the share bar (share typing, 2026-12-01). */
+@keyframes dispatchTypingDot { 0%,60%,100% { opacity: .35; transform: translateY(0) } 30% { opacity: 1; transform: translateY(-2px) } }
+.share-typing-dot { width: 5px; height: 5px; border-radius: 50%; display: inline-block; opacity: .6; }
+@media not (prefers-reduced-motion: reduce) { .share-typing-dot { animation: dispatchTypingDot 1.2s infinite; } .share-typing-dot:nth-child(2) { animation-delay: .15s; } .share-typing-dot:nth-child(3) { animation-delay: .3s; } }
 
 /* Rendered markdown (File editor → View) */
 .md-view { color: var(--color-text-primary); font-size: var(--fs-14); line-height: 1.65; }

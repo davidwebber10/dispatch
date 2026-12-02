@@ -37,20 +37,57 @@ describe('ShareBar', () => {
   it('lists the owner and each viewer, the mode and Live, and opens the share socket of the thread', async () => {
     render(<ShareBar terminalId="t1" />);
     const people = screen.getAllByTestId('share-bar-person');
-    expect(people.map((p) => p.textContent)).toEqual(['YYou', 'ALAnn Lee', 'BBo']);
+    // Viewers in join order, You last.
+    expect(people.map((p) => p.dataset.person)).toEqual(['a', 'b', 'owner']);
+    expect(people.map((p) => p.textContent)).toEqual(['AL', 'B', 'You']);
     expect(screen.getByTestId('share-bar-mode').textContent).toBe('Interact');
     expect(screen.getByTestId('share-bar-status').textContent).toBe('Live');
     expect(sockets[0].url).toMatch(/\/api\/terminals\/t1\/share\/ws$/);
   });
 
-  it("a viewer's draft shows on their line, with the color from the room, and leaves after 5 s", async () => {
+  it("a viewer's draft: dots over their circle (not the text in the bar); a click shows the live text; dots go after 5 s", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     render(<ShareBar terminalId="t1" />);
     frame({ t: 'draft', who: { id: 'a', name: 'Ann Lee', color: 'var(--term-magenta)' }, text: 'can you run the tests' });
-    const ann = screen.getAllByTestId('share-bar-person').find((p) => p.dataset.person === 'a')!;
-    expect(within(ann).getByTestId('share-bar-draft').textContent).toBe('can you run the tests');
+    const ann = () => screen.getAllByTestId('share-bar-person').find((p) => p.dataset.person === 'a')!;
+    expect(within(ann()).getByTestId('share-typing-dots')).toBeTruthy();
+    expect(screen.getByTestId('share-bar').textContent).not.toContain('can you run the tests');
+    fireEvent.click(ann());
+    expect(screen.getByTestId('share-person-text').textContent).toBe('can you run the tests');
+    fireEvent.click(ann());
     act(() => { vi.advanceTimersByTime(DRAFT_STALE_MS + 10); });
-    expect(screen.queryByTestId('share-bar-draft')).toBeNull();
+    expect(screen.queryByTestId('share-typing-dots')).toBeNull();
+  });
+
+  it('the panel closes by itself when the typist sends (an empty draft)', () => {
+    render(<ShareBar terminalId="t1" />);
+    frame({ t: 'draft', who: { id: 'a', name: 'Ann Lee', color: 'var(--term-magenta)' }, text: 'run it' });
+    fireEvent.click(screen.getAllByTestId('share-bar-person').find((p) => p.dataset.person === 'a')!);
+    expect(screen.getByTestId('share-person-panel')).toBeTruthy();
+    frame({ t: 'draft', who: { id: 'a', name: 'Ann Lee', color: 'var(--term-magenta)' }, text: '' });
+    expect(screen.queryByTestId('share-person-panel')).toBeNull();
+  });
+
+  it('activity: "Viewing now" from the viewer page, else "Last active"; a viewer who leaves stays dimmed with "Left"', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<ShareBar terminalId="t1" />);
+    await act(async () => { await Promise.resolve(); });
+    frame({ t: 'activity', who: { id: 'a', name: 'Ann Lee', color: 'var(--term-magenta)' }, visible: true, ago: 0, mode: 'interact', shareId: 'abcdefghjkmn' });
+    frame({ t: 'activity', who: { id: 'b', name: 'Bo', color: 'var(--term-cyan)' }, visible: false, ago: 4 * 60_000, mode: 'interact', shareId: 'abcdefghjkmn' });
+    const circle = (id: string) => screen.getAllByTestId('share-bar-person').find((p) => p.dataset.person === id)!;
+    expect(circle('a').getAttribute('aria-label')).toBe('Ann Lee, viewing now');
+    expect(circle('b').getAttribute('aria-label')).toBe('Bo, last active 4 min ago');
+    frame({ t: 'viewers', mode: 'interact', shareId: 'abcdefghjkmn', list: [{ vid: 'a', name: 'Ann Lee' }] });
+    expect(circle('b').dataset.left).toBe('1');
+    act(() => { vi.advanceTimersByTime(10 * 60_000); });
+    fireEvent.click(circle('b'));
+    expect(screen.getByTestId('share-person-activity').textContent).toBe('Left 10 min ago');
+  });
+
+  it('the bar stays one line: no wrap, and the "Visible to N people" pill is gone', () => {
+    render(<ShareBar terminalId="t1" ownerDraft="" />);
+    expect(screen.getByTestId('share-bar').style.flexWrap).toBe('nowrap');
+    expect(screen.getByTestId('share-bar').textContent).not.toMatch(/Visible to|typing is private/);
   });
 
   it('shows a red Always allow tag only while the policy is Always allow', () => {
@@ -72,20 +109,20 @@ describe('ShareBar', () => {
     expect(VIEWER_TURN_NOTICE).toBe("A viewer's message is running. Your message waits until it ends.");
   });
 
-  it('two links: the viewers of both, a "can send" mark only on the Interact ones, one socket', () => {
+  it('two links: the viewers of both, each panel names its link, one socket', () => {
     useShares.setState({ live: { t1: sharesFixture({
       view: { viewers: [{ vid: 'v1', name: 'Vera' }, { vid: 'v2', name: 'Will' }] },
       interact: { viewers: [{ vid: 'i1', name: 'Ivan' }] },
     }) } });
     render(<ShareBar terminalId="t1" ownerDraft="" />);
     const people = screen.getAllByTestId('share-bar-person');
-    expect(people.map((p) => p.textContent)).toEqual(['YYou', 'VVera', 'WWill', 'IIvan']);
-    expect(people.map((p) => p.dataset.mode ?? '')).toEqual(['', 'view', 'view', 'interact']);
-    const marks = screen.getAllByTestId('share-bar-can-send');
-    expect(marks).toHaveLength(1);
-    expect(people[3].contains(marks[0])).toBe(true);
+    expect(people.map((p) => p.dataset.person)).toEqual(['v1', 'v2', 'i1', 'owner']);
+    expect(people.map((p) => p.dataset.mode ?? '')).toEqual(['view', 'view', 'interact', '']);
+    fireEvent.click(people[2]);
+    expect(screen.getByTestId('share-person-meta').textContent).toBe('Interact link · Only you see this.');
+    fireEvent.click(people[0]);
+    expect(screen.getByTestId('share-person-meta').textContent).toBe('View only link: cannot send messages.');
     expect(screen.getByTestId('share-bar-mode').textContent).toBe('View + Interact');
-    expect(screen.getByTestId('share-typing-toggle').textContent).toBe('Your typing is private');
     expect(sockets).toHaveLength(1);
   });
 
@@ -95,40 +132,45 @@ describe('ShareBar', () => {
     await act(async () => { await Promise.resolve(); });
     frame({ t: 'viewers', mode: 'interact', shareId: 'pqrstvwxyz23', list: [{ vid: 'i9', name: 'Iris' }] });
     const people = screen.getAllByTestId('share-bar-person');
-    expect(people.map((p) => `${p.dataset.mode ?? ''}:${p.dataset.person}`)).toEqual([':owner', 'view:v1', 'interact:i9']);
+    expect(people.map((p) => `${p.dataset.mode ?? ''}:${p.dataset.person}`)).toEqual(['view:v1', 'interact:i9', ':owner']);
   });
 
-  it('a View only link alone: no can-send mark, the tag says View only', () => {
+  it('a View only link alone: the tag says View only', () => {
     useShares.setState({ live: { t1: sharesFixture({ view: { viewers: [{ vid: 'v1', name: 'Vera' }] } }) } });
     render(<ShareBar terminalId="t1" />);
-    expect(screen.queryByTestId('share-bar-can-send')).toBeNull();
     expect(screen.getByTestId('share-bar-mode').textContent).toBe('View only');
   });
 
   it('no typing switch on a CLI thread (no ownerDraft)', () => {
     render(<ShareBar terminalId="t1" />);
+    fireEvent.click(screen.getAllByTestId('share-bar-person').find((p) => p.dataset.person === 'owner')!);
     expect(screen.queryByTestId('share-typing-toggle')).toBeNull();
   });
 
   it('the typing switch is off by default and sends nothing; on, it sends the draft; off again, an empty draft', async () => {
     const { rerender } = render(<ShareBar terminalId="t1" ownerDraft="" />);
     await act(async () => { await Promise.resolve(); });
-    const toggle = screen.getByTestId('share-typing-toggle');
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle.textContent).toBe('Your typing is private');
+    fireEvent.click(screen.getAllByTestId('share-bar-person').find((p) => p.dataset.person === 'owner')!);
+    const toggle = () => screen.getByTestId('share-typing-toggle');
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+    expect(toggle().textContent).toContain('Viewers see me type');
+    expect(screen.getByTestId('share-owner-eye').dataset.on).toBe('0');
     rerender(<ShareBar terminalId="t1" ownerDraft="secret plan" />);
     expect(sentDrafts()).toEqual([]);
-    fireEvent.click(toggle);
-    expect(toggle.textContent).toBe('Visible to 2 people');
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('share-owner-eye').dataset.on).toBe('1');
     expect(sentDrafts()).toEqual(['secret plan']);
     expect(localStorage.getItem('dispatch:share:ownerDrafts:abcdefghjkmn')).toBe('1');
-    fireEvent.click(toggle);
+    fireEvent.click(toggle());
     expect(sentDrafts()).toEqual(['secret plan', '']);
   });
 
   it('remembers the switch for the share', async () => {
     localStorage.setItem('dispatch:share:ownerDrafts:abcdefghjkmn', '1');
     render(<ShareBar terminalId="t1" ownerDraft="" />);
+    expect(screen.getByTestId('share-owner-eye').dataset.on).toBe('1');
+    fireEvent.click(screen.getAllByTestId('share-bar-person').find((p) => p.dataset.person === 'owner')!);
     expect(screen.getByTestId('share-typing-toggle').getAttribute('aria-checked')).toBe('true');
   });
 });

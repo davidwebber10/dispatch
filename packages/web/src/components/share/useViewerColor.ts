@@ -18,14 +18,14 @@ export function useViewerColorByName(name: string | undefined): string {
   });
 }
 
-/** The colors the room gave each viewer, learned from their presence and draft frames (the viewers list has none). */
+/** The colors the room gave each viewer, learned from their presence, draft and activity frames (the viewers list has none). */
 export function useViewerColors(subscribe: ((fn: (f: ShareFrame) => void) => () => void) | undefined): Record<string, string> {
   const [colors, setColors] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!subscribe) return;
     return subscribe((f) => {
       const who = f.who as { id?: unknown; color?: unknown } | undefined;
-      if ((f.t !== 'presence' && f.t !== 'draft') || !who || typeof who.id !== 'string' || typeof who.color !== 'string') return;
+      if ((f.t !== 'presence' && f.t !== 'draft' && f.t !== 'activity') || !who || typeof who.id !== 'string' || typeof who.color !== 'string') return;
       const id = who.id, color = who.color;
       setColors((c) => (c[id] === color ? c : { ...c, [id]: color }));
     });
