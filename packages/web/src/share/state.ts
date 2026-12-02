@@ -1,7 +1,7 @@
 import type {
   EndReason, PresenceFrame, PromptState, RoomToViewerFrame, ShareConfig, ShareKind, Viewer, Who,
 } from './protocol';
-import { upsertItems } from './items';
+import { foldItems, upsertItems } from './items';
 
 // The viewer's state, folded from the room's frames (a pure reducer, so every frame is testable).
 // CLI bytes (snapshot data, pty) are not state: the socket hands them to the terminal (cliFeed.ts).
@@ -20,6 +20,9 @@ export interface MyPrompt {
 
 export interface PeerState extends PresenceFrame { at: number }
 
+/** Someone's live draft (text typed, not sent yet). */
+export interface DraftState { who: Who; text: string; at: number }
+
 export interface ShareState {
   connected: boolean;
   ended: EndReason | null;
@@ -36,13 +39,15 @@ export interface ShareState {
   /** The owner's name, learned from their presence frames (the room does not send it otherwise). */
   ownerName: string | null;
   prompts: MyPrompt[];
+  /** Other people's live drafts by person id (the owner's and other viewers'). */
+  drafts: Record<string, DraftState>;
   /** A room error that is not about a prompt this viewer is sending. */
   notice: string | null;
 }
 
 export const initialState: ShareState = {
   connected: false, ended: null, me: null, kind: null, config: null, hostOnline: false, busy: false, title: '',
-  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], notice: null,
+  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, notice: null,
 };
 
 export type ShareAction =
@@ -84,8 +89,17 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
     case 'snapshot':
       if (f.kind === 'pretty') return { ...s, kind: 'pretty', title: f.title || s.title, busy: f.busy, items: Array.isArray(f.items) ? f.items : [] };
       return { ...s, kind: 'cli', title: f.title || s.title, busy: f.busy, cliSize: { cols: f.cols, rows: f.rows } };
-    case 'items':
-      return { ...s, items: upsertItems(s.items, Array.isArray(f.items) ? f.items : []) };
+    case 'items': {
+      const incoming = Array.isArray(f.items) ? f.items : [];
+      return { ...s, items: upsertItems(s.items, incoming), drafts: draftsAfterMessages(s.drafts, incoming) };
+    }
+    case 'draft': {
+      if (s.me && f.who.id === s.me.id) return s;
+      const drafts = { ...s.drafts };
+      if (!f.text) delete drafts[f.who.id];
+      else drafts[f.who.id] = { who: f.who, text: f.text, at: now };
+      return { ...s, drafts };
+    }
     case 'busy':
       return { ...s, busy: f.busy };
     case 'pty':
@@ -105,7 +119,9 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
       const ids = new Set(f.list.map((v) => v.vid));
       const peers: Record<string, PeerState> = {};
       for (const [id, p] of Object.entries(s.peers)) if (id === 'owner' || ids.has(id)) peers[id] = p;
-      return { ...s, viewers: f.list, peers };
+      const drafts: Record<string, DraftState> = {};
+      for (const [id, d] of Object.entries(s.drafts)) if (id === 'owner' || ids.has(id)) drafts[id] = d;
+      return { ...s, viewers: f.list, peers, drafts };
     }
     case 'host':
       return { ...s, hostOnline: f.online, ...(f.online ? {} : { busy: false }) };
@@ -128,6 +144,31 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
     case 'ended':
       return { ...s, ended: f.reason, connected: false, busy: false };
   }
+}
+
+/**
+ * A real message ends its sender's draft: a viewer's message (it names the viewer) clears the drafts
+ * of viewers with that name; any other user message clears the owner's draft.
+ */
+export function draftsAfterMessages(drafts: Record<string, DraftState>, incoming: unknown[]): Record<string, DraftState> {
+  if (Object.keys(drafts).length === 0) return drafts;
+  let out = drafts;
+  for (const g of foldItems(incoming).groups) {
+    for (const r of g.rows) {
+      if (r.kind !== 'user') continue;
+      for (const [id, d] of Object.entries(out)) {
+        const hit = r.viewerName ? id !== 'owner' && d.who.name === r.viewerName : id === 'owner';
+        if (hit) { if (out === drafts) out = { ...drafts }; delete out[id]; }
+      }
+    }
+  }
+  return out;
+}
+
+/** Drafts to show: updated in the last 5 s, oldest first (the newest is at the bottom). */
+export const DRAFT_TTL_MS = 5000;
+export function liveDrafts(drafts: Record<string, DraftState>, now: number): DraftState[] {
+  return Object.values(drafts).filter((d) => d.text && now - d.at <= DRAFT_TTL_MS).sort((a, b) => a.at - b.at);
 }
 
 /** The words for a prompt state (Checking → Waiting for the owner → Sent / Declined / Blocked). */

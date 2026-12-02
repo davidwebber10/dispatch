@@ -4,7 +4,6 @@
 import './presence.css';
 
 export { PresenceLayer, STALE_MS, IDLE_MS, stackLabels, type PresenceLayerProps, type PresencePeer } from './PresenceLayer';
-export { PresenceAvatars, initials, type PresenceAvatarsProps } from './PresenceAvatars';
 export { usePresenceSender, finePointer, type PresenceUpdate, type PresenceSenderOptions } from './usePresenceSender';
 export {
   anchorFromPoint, pointFromAnchor, rangeFromSelection, rectsFromRange, itemElement, itemOfNode, toLocal, ITEM_ATTR,

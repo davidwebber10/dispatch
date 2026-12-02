@@ -3,7 +3,6 @@ import { render, act } from '@testing-library/react';
 import { anchorFromPoint, pointFromAnchor, rangeFromSelection, rectsFromRange } from './anchors';
 import { cellFromPoint, cellRangeFromSelection, pointFromCell, rectsFromCells, type CellGrid } from './cli';
 import { PresenceLayer, stackLabels } from './PresenceLayer';
-import { PresenceAvatars, initials } from './PresenceAvatars';
 import { usePresenceSender, type PresenceUpdate } from './usePresenceSender';
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -222,16 +221,5 @@ describe('usePresenceSender', () => {
 describe('many people', () => {
   it('stackLabels pushes a label down when another one is near', () => {
     expect(stackLabels([{ x: 0, y: 0 }, { x: 30, y: 5 }, { x: 500, y: 0 }, { x: 10, y: 10 }])).toEqual([0, 20, 0, 40]);
-  });
-
-  it('PresenceAvatars: initials in each colour, the count, "+N" past the max', () => {
-    expect(initials('Ana Lima')).toBe('AL');
-    expect(initials('bob')).toBe('BO');
-    expect(initials('  ')).toBe('?');
-    const people = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((n, i) => ({ id: `p${i}`, name: n, color: '#123456' }));
-    const { getByRole, container } = render(<PresenceAvatars people={people} selfId="p0" max={5} />);
-    expect(container.querySelectorAll('.presence-avatar')).toHaveLength(6);
-    expect(container.textContent).toContain('+2');
-    expect(getByRole('group').getAttribute('aria-label')).toMatch(/^7 people here: A \(you\), B/);
   });
 });

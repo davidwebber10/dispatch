@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-share/
 coverage/
 *.tsbuildinfo
 .DS_Store

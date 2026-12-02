@@ -1,0 +1,155 @@
+import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { Terminal } from '@xterm/xterm';
+import { Clock, Eye, ChatCircleDots, LinkBreak, WifiSlash } from '@phosphor-icons/react';
+import { PRESENCE_COLORS, colorFor, type Who } from './protocol';
+import { getInfo, getMe } from './api';
+import { Gate } from './Gate';
+import { PrettyView } from './PrettyView';
+import { Composer, PromptTray } from './Composer';
+import { ShareBar } from './ShareBar';
+import { CliFeed } from './cliFeed';
+import { foldItems } from './items';
+import { ENDED_COPY, initialState, shareReducer, timeLeft, type MyPrompt, type ShareState } from './state';
+import { useShareSocket } from './useShareSocket';
+import { useViewerTheme } from './theme';
+import { PresenceLayer, usePresenceSender, type PresencePeer } from './presence';
+
+/** xterm only for a CLI share: a Pretty share never downloads it. */
+const CliView = lazy(() => import('./CliView').then((m) => ({ default: m.CliView })));
+
+/** The owner's pointer colour (spec: the daemon sends the owner's presence as #0090ff). */
+const OWNER_COLOR = PRESENCE_COLORS[5];
+
+type Phase = { t: 'loading' } | { t: 'missing' } | { t: 'gate'; title: string; locked: boolean } | { t: 'live' };
+
+export function EndedScreen({ reason }: { reason?: string }) {
+  return (
+    <main className="share-center">
+      <div className="share-card share-ended" role="status">
+        <LinkBreak size={26} weight="duotone" className="share-ended__icon" />
+        <h1 className="share-gate__title">This share has ended or does not exist</h1>
+        <p className="share-gate__lead">{reason ?? 'Ask the owner for a new link.'}</p>
+      </div>
+    </main>
+  );
+}
+
+function useNow(ms: number): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), ms); return () => clearInterval(t); }, [ms]);
+  return now;
+}
+
+function Header({ s }: { s: ShareState }) {
+  const now = useNow(30_000);
+  const left = timeLeft(s.config?.expiresAt, now);
+  const interact = s.config?.mode === 'interact';
+  return (
+    <header className="share-header">
+      <h1 className="share-header__title" title={s.title}>{s.title || 'Shared thread'}</h1>
+      <div className="share-header__meta">
+        {left && <span className="share-header__left"><Clock size={13} />{left}</span>}
+        <span className="share-badge">{interact ? <ChatCircleDots size={13} /> : <Eye size={13} />}{interact ? 'Interact' : 'View only'}</span>
+      </div>
+    </header>
+  );
+}
+
+/** A sent prompt leaves the tray once the thread shows it. */
+function visiblePrompts(prompts: MyPrompt[], items: unknown[], me: Who | null): MyPrompt[] {
+  if (!prompts.some((p) => p.state === 'sent')) return prompts;
+  const echoed = new Set<string>();
+  for (const g of foldItems(items).groups) for (const r of g.rows) if (r.kind === 'user' && r.viewerName && (!me || r.viewerName === me.name)) echoed.add((r.text ?? '').trim());
+  return prompts.filter((p) => !(p.state === 'sent' && echoed.has(p.text.trim())));
+}
+
+function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void }) {
+  const theme = useViewerTheme();
+  const [s, dispatch] = useReducer(shareReducer, initialState);
+  const feed = useMemo(() => new CliFeed(), []);
+  const { send } = useShareSocket(id, true, { dispatch, feed, onSignedOut });
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const [term, setTerm] = useState<Terminal | null>(null);
+  const localSeq = useRef(0);
+
+  const interact = s.config?.mode === 'interact' && !s.ended;
+  const ownerName = s.ownerName ?? 'The owner';
+
+  usePresenceSender(container, (u) => { send({ t: 'presence', cursor: u.cursor, sel: u.sel }); }, { kind: s.kind ?? 'pretty', term, enabled: !s.ended && s.connected });
+
+  const onSend = useCallback((text: string): string | null => {
+    if (!s.connected) return 'Not connected. Wait a moment and try again.';
+    const localId = `l${++localSeq.current}`;
+    dispatch({ type: 'send', localId, text, now: Date.now() });
+    if (!send({ t: 'prompt', text })) { dispatch({ type: 'local-error', localId, error: 'Not connected. Try again.' }); }
+    return null;
+  }, [s.connected, send]);
+
+  const onDraft = useCallback((text: string) => { if (interact) send({ t: 'draft', text }); }, [interact, send]);
+
+  if (s.ended) return <EndedScreen reason={ENDED_COPY[s.ended]} />;
+
+  const peers: PresencePeer[] = Object.values(s.peers).map((p) => ({ who: p.who, cursor: p.cursor, sel: p.sel, at: p.at }));
+  const owner: Who = s.peers.owner?.who ?? s.drafts.owner?.who ?? { id: 'owner', name: s.ownerName ?? 'Owner', color: OWNER_COLOR };
+  const people: Who[] = [owner, ...s.viewers.map((v) => (s.me && v.vid === s.me.id ? s.me : { id: v.vid, name: v.name, color: colorFor(v.vid) }))];
+  if (s.me && !people.some((p) => p.id === s.me!.id)) people.push(s.me);
+  const drafts = Object.values(s.drafts);
+  const prompts = visiblePrompts(s.prompts, s.items, s.me);
+  const overlay = <PresenceLayer peers={peers} container={container} kind={s.kind ?? 'pretty'} term={term} />;
+
+  return (
+    <div className={`share-app share-app--${s.kind ?? 'pretty'}`}>
+      <Header s={s} />
+      {!s.hostOnline && s.me && (
+        <div className="share-offline" role="status"><WifiSlash size={15} />{ownerName} is offline. The thread resumes when their Mac is back.</div>
+      )}
+      {!s.connected && s.me && s.hostOnline && <div className="share-offline share-offline--quiet" role="status">Reconnecting…</div>}
+      {s.notice && <div className="share-offline share-offline--quiet" role="status">{s.notice}</div>}
+      <div className="share-main">
+        {!s.me ? (
+          <div className="share-center"><span className="share-shimmer">Connecting…</span></div>
+        ) : s.kind === 'cli' ? (
+          <Suspense fallback={<div className="share-center"><span className="share-shimmer">Loading the terminal…</span></div>}>
+            <CliView feed={feed} size={s.cliSize} theme={theme} onReady={(c, t) => { setContainer(c); setTerm(t); }} overlay={overlay} />
+          </Suspense>
+        ) : (
+          <PrettyView items={s.items} busy={s.busy} onContainer={setContainer} overlay={overlay} />
+        )}
+      </div>
+      <div className="share-bottom">
+        {interact && <PromptTray prompts={prompts} onDismiss={(localId) => dispatch({ type: 'dismiss', localId })} />}
+        {interact && <Composer hostOnline={s.hostOnline} ownerName={ownerName} onSend={onSend} onDraft={onDraft} />}
+        {s.me && (
+          <ShareBar people={people} drafts={drafts} hostOnline={s.hostOnline} mode={s.config?.mode ?? 'view'} selfId={s.me.id} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The share page `/<id>`: the check, the PIN gate, then the live thread. */
+export function ShareApp({ id }: { id: string }) {
+  useViewerTheme();
+  const [phase, setPhase] = useState<Phase>({ t: 'loading' });
+
+  const check = useCallback(async () => {
+    try {
+      const info = await getInfo(id);
+      if (!info.exists) { setPhase({ t: 'missing' }); return; }
+      if (info.title) document.title = `${info.title} — shared thread`;
+      const me = await getMe(id);
+      setPhase(me.ok ? { t: 'live' } : { t: 'gate', title: info.title ?? '', locked: info.locked === true });
+    } catch {
+      setPhase({ t: 'missing' });
+    }
+  }, [id]);
+
+  useEffect(() => { void check(); }, [check]);
+
+  switch (phase.t) {
+    case 'loading': return <main className="share-center"><span className="share-shimmer">Loading…</span></main>;
+    case 'missing': return <EndedScreen />;
+    case 'gate': return <Gate id={id} title={phase.title} locked={phase.locked} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
+    case 'live': return <LiveShare id={id} onSignedOut={() => void check()} />;
+  }
+}
