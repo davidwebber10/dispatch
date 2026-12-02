@@ -40,10 +40,35 @@ export type ShareServerSettingsPatch = { url?: string; secret?: string; defaults
 export type ShareServerTest = { ok: boolean; version?: string; error?: string };
 /** POST /api/terminals/:tid/share. `minutes: null` is Forever. */
 export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean };
-/** PATCH /api/terminals/:tid/share. `minutes` sets the end time again from now; null is Forever. */
-export type ShareChangeInput = { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ShareApproval };
+/**
+ * PATCH /api/terminals/:tid/share/:mode. `minutes` sets the end time again from now; null is Forever
+ * (the View only link only). No `mode`: a link keeps the mode it was made with (the daemon answers 400).
+ */
+export type ShareChangeInput = { tools?: string[]; minutes?: number | null; approval?: ShareApproval };
+/**
+ * The live links of one thread (owner decision 2026-12-01): at most one per mode, each with its own
+ * id, URL, PIN, end time, viewers and approvals. "Otherwise I can't give one person interact access
+ * without giving it to everyone."
+ */
+export type ThreadShares = { view: ShareInfo | null; interact: ShareInfo | null };
+export const SHARE_MODES: readonly ShareMode[] = ['view', 'interact'];
 
 const json = (data: unknown) => JSON.stringify(data);
+
+/** A share answer, bare (the two-link contract) or wrapped in `{ share }` (the one-link daemon). */
+function oneShare(x: unknown): ShareInfo {
+  const o = x as { share?: ShareInfo } & ShareInfo;
+  return o && typeof o === 'object' && 'share' in o && o.share ? o.share : o;
+}
+/** `{ view, interact }`; an older daemon's `{ share }` goes under its own mode. */
+export function threadSharesFrom(x: unknown): ThreadShares {
+  const o = (x ?? {}) as Partial<ThreadShares> & { share?: ShareInfo | null };
+  if ('share' in o && !('view' in o) && !('interact' in o)) {
+    const s = o.share ?? null;
+    return { view: s?.mode === 'view' ? s : null, interact: s?.mode === 'interact' ? s : null };
+  }
+  return { view: o.view ?? null, interact: o.interact ?? null };
+}
 const tid = (terminalId: string) => encodeURIComponent(terminalId);
 
 export const shareApi = {
@@ -53,14 +78,25 @@ export const shareApi = {
   testShareServer: () => apiRequest<ShareServerTest>('/api/settings/share-server/test', { method: 'POST' }),
   /** The live shares only. */
   listShares: () => apiRequest<{ shares: ShareInfo[] }>('/api/shares'),
-  getThreadShare: (terminalId: string) => apiRequest<{ share: ShareInfo | null }>(`/api/terminals/${tid(terminalId)}/share`),
-  startThreadShare: (terminalId: string, input: ShareStartInput) =>
-    apiRequest<{ share: ShareInfo }>(`/api/terminals/${tid(terminalId)}/share`, { method: 'POST', body: json(input) }),
-  changeThreadShare: (terminalId: string, input: ShareChangeInput) =>
-    apiRequest<{ share: ShareInfo }>(`/api/terminals/${tid(terminalId)}/share`, { method: 'PATCH', body: json(input) }),
+  /** Both links of the thread; a mode with no live link is null. */
+  getThreadShares: async (terminalId: string): Promise<ThreadShares> =>
+    threadSharesFrom(await apiRequest<unknown>(`/api/terminals/${tid(terminalId)}/share`)),
+  /** A new link in `input.mode`. The daemon answers 409 `{ error: 'exists' }` while that mode has a live link. */
+  startThreadShare: async (terminalId: string, input: ShareStartInput): Promise<ShareInfo> =>
+    oneShare(await apiRequest<unknown>(`/api/terminals/${tid(terminalId)}/share`, { method: 'POST', body: json(input) })),
+  /** Never sends `mode`, even when a caller slips one in: the link's mode is fixed. */
+  changeThreadShare: async (terminalId: string, mode: ShareMode, input: ShareChangeInput): Promise<ShareInfo> => {
+    const { tools, minutes, approval } = input;
+    const body: ShareChangeInput = {};
+    if (tools !== undefined) body.tools = tools;
+    if (minutes !== undefined) body.minutes = minutes;
+    if (approval !== undefined) body.approval = approval;
+    return oneShare(await apiRequest<unknown>(`/api/terminals/${tid(terminalId)}/share/${mode}`, { method: 'PATCH', body: json(body) }));
+  },
   /** Stop the viewer's turn that runs now (the owner's brake). */
   stopViewerTurn: (terminalId: string) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/stop-turn`, { method: 'POST' }),
-  stopThreadShare: (terminalId: string) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share`, { method: 'DELETE' }),
+  /** End one link. The other mode's link stays on. */
+  stopThreadShare: (terminalId: string, mode: ShareMode) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/${mode}`, { method: 'DELETE' }),
   approveSharePrompt: (shareId: string, pid: string) =>
     apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/approve`, { method: 'POST' }),
   declineSharePrompt: (shareId: string, pid: string) =>

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Copy, Eye, LinkSimple, Password, Users, Timer, Warning, ChatCircleText } from '@phosphor-icons/react';
+import { Copy, Eye, LinkSimple, Password, Users, Timer, Warning, ChatCircleText, Plus } from '@phosphor-icons/react';
 import type { Terminal } from '../../api/types';
-import { shareApi, type ShareApproval, type ShareInfo, type ShareMode, type ShareServerSettings } from '../../api/share';
-import { useShares } from '../../stores/shares';
+import { shareApi, type ShareApproval, type ShareInfo, type ShareMode, type ShareServerSettings, type ThreadShares } from '../../api/share';
+import { NO_SHARES, useShares } from '../../stores/shares';
 import { useHint } from '../../stores/hint';
 import { useNavigation } from '../../stores/navigation';
 import { useIsMobile } from '../../hooks/useIsMobile';
@@ -15,7 +15,6 @@ import {
 import { Toggle } from '../settings/ui';
 import { Modal } from '../common/Modal';
 import { ConfirmModal } from '../common/ConfirmModal';
-import { Segmented } from '../common/Segmented';
 import { Select } from '../common/Select';
 import { Button, IconButton } from '../ui';
 import { ShareToolChecks } from './ShareToolChecks';
@@ -32,13 +31,16 @@ const body: React.CSSProperties = { fontSize: fontVar(13), lineHeight: 1.5, colo
 const card: React.CSSProperties = { border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-pane)', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 10 };
 const mono: React.CSSProperties = { font: `400 ${fontVar(12.5)} var(--font-mono)`, color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 };
 
-const MODE_OPTIONS = (interactAllowed: boolean) => [
-  { value: 'view', label: 'View only', hint: 'The viewer watches the thread. They cannot send prompts.' },
-  { value: 'interact', label: 'Interact', disabled: !interactAllowed, hint: 'The viewer can send prompts. A check screens each prompt before it reaches the thread.' },
-];
+/** The two links of a thread (owner decision 2026-12-01): one per mode, each with its own URL and PIN. */
+export const MODE_TITLE: Record<ShareMode, string> = { view: 'View only', interact: 'Interact' };
+const MODE_HINT: Record<ShareMode, string> = {
+  view: 'People with this link watch the thread. They cannot send messages.',
+  interact: 'People with this link can also send messages. You choose the check and the tools.',
+};
+const otherMode = (m: ShareMode): ShareMode => (m === 'view' ? 'interact' : 'view');
 const APPROVAL_LABEL: Record<ShareApproval, string> = { ask: 'Ask me every time', filter: 'AI filter', allow: 'Always allow' };
-/** The durations; Forever only for View only (security review: an Interact share needs an end time). */
-const durationOptions = (mode: ShareMode) => SHARE_DURATIONS.map((d) => ({ value: durationValue(d.minutes), label: d.label, disabled: d.minutes === null && mode === 'interact' }));
+/** The durations; Forever only in the View only link (security review: an Interact link needs an end time). */
+const durationOptions = (mode: ShareMode) => SHARE_DURATIONS.filter((d) => d.minutes !== null || mode === 'view').map((d) => ({ value: durationValue(d.minutes), label: d.label }));
 /** The MCP servers the thread was started with (Thread details lists the same), for one box each. */
 const mcpServersOf = (tab: Terminal): string[] => {
   const list = (tab.config as { toolsAvailable?: unknown } | undefined)?.toolsAvailable;
@@ -114,12 +116,16 @@ function CopyRow({ icon, title, value, copyLabel, copied }: { icon: React.ReactN
   );
 }
 
-function ActiveShare({ tab, share }: { tab: Terminal; share: ShareInfo }) {
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const errorLine: React.CSSProperties = { fontSize: fontVar(12.5), color: 'var(--color-status-red)' };
+
+function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo; otherLive: boolean }) {
+  const mode = share.mode;
   const [now, setNow] = useState(() => Date.now());
-  const [mode, setMode] = useState<ShareMode>(share.mode);
   const shareApproval = share.approval ?? DEFAULT_APPROVAL;
   const p = useApprovalAndTools(shareApproval, share.tools);
   const [minutes, setMinutes] = useState<number | null>(DEFAULT_SHARE_MINUTES);
+  const [changing, setChanging] = useState(false);
   const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -128,35 +134,33 @@ function ActiveShare({ tab, share }: { tab: Terminal; share: ShareInfo }) {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [share.expiresAt]);
-  // Interact needs an end time: Forever is not on offer, and a move to Interact gives a share with none an end.
-  useEffect(() => { if (mode === 'interact' && minutes === null) setMinutes(DEFAULT_SHARE_MINUTES); }, [mode, minutes]);
 
-  const dirty = mode !== share.mode || (mode === 'interact' && (p.tools.join() !== share.tools.join() || p.approval !== shareApproval));
-  // Switching a live share to Always allow needs the same "I understand" as a new one.
+  const dirty = mode === 'interact' && (p.tools.join() !== share.tools.join() || p.approval !== shareApproval);
+  // Switching a live link to Always allow needs the same "I understand" as a new one.
   const needsConfirm = mode === 'interact' && p.approval === 'allow' && shareApproval !== 'allow' && !p.allowConfirmed;
   const run = async (kind: 'save' | 'extend' | 'stop', fn: () => Promise<ShareInfo | null>) => {
     setBusy(kind); setError(null);
-    try { useShares.getState().put(tab.id, await fn()); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    try { useShares.getState().put(tab.id, mode, await fn()); }
+    catch (e) { setError(errorText(e)); }
     finally { setBusy(null); }
   };
-  const save = () => run('save', async () => (await shareApi.changeThreadShare(tab.id, mode === 'interact'
-    ? { mode, tools: p.tools, approval: p.approval, ...(share.expiresAt === null ? { minutes: minutes ?? DEFAULT_SHARE_MINUTES } : {}) }
-    : { mode, tools: [] })).share);
-  const extend = () => run('extend', async () => (await shareApi.changeThreadShare(tab.id, { minutes })).share);
-  const stop = () => { setConfirmStop(false); void run('stop', async () => { await shareApi.stopThreadShare(tab.id); return null; }); };
+  // The mode never goes in a PATCH: a link keeps the mode it was made with.
+  const save = () => run('save', () => shareApi.changeThreadShare(tab.id, mode, { tools: p.tools, approval: p.approval }));
+  const extend = () => run('extend', () => shareApi.changeThreadShare(tab.id, mode, { minutes }));
+  const stop = () => { setConfirmStop(false); void run('stop', async () => { await shareApi.stopThreadShare(tab.id, mode); return null; }); };
   const copyBoth = async () => {
     try { await copyText(shareLinkAndPin(share.url, share.pin)); useHint.getState().show('Link and PIN copied'); } catch { useHint.getState().show('Could not copy'); }
   };
   const brake = async () => {
     setBusy('brake'); setError(null);
     try { await shareApi.stopViewerTurn(tab.id); void useShares.getState().loadThread(tab.id); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    catch (e) { setError(errorText(e)); }
     finally { setBusy(null); }
   };
+  const title = MODE_TITLE[mode];
 
   return (
-    <div data-testid="share-active" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <div data-testid="share-active" data-mode={mode} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={card}>
         <CopyRow icon={<LinkSimple size={15} />} title="Link" value={share.url} copyLabel="Copy link" copied="Link copied" />
         <CopyRow icon={<Password size={15} />} title="PIN" value={formatSharePin(share.pin)} copyLabel="Copy PIN" copied="PIN copied" />
@@ -171,10 +175,11 @@ function ActiveShare({ tab, share }: { tab: Terminal; share: ShareInfo }) {
           <span aria-hidden style={{ width: 7, height: 7, borderRadius: '50%', background: share.hostOnline ? 'var(--color-accent)' : 'var(--color-status-red)' }} />
           {share.hostOnline ? 'Connected to the share server' : 'Offline: not connected to the share server'}
         </span>
-        <span data-testid="share-summary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          {share.mode === 'view' ? <Eye size={14} /> : <ChatCircleText size={14} />}
-          {share.mode === 'view' ? 'View only' : `Interact · ${APPROVAL_LABEL[shareApproval]} · ${toolsSummary(share.tools)}`}
-        </span>
+        {mode === 'interact' && (
+          <span data-testid="share-summary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <ChatCircleText size={14} /> {`${APPROVAL_LABEL[shareApproval]} · ${toolsSummary(share.tools)}`}
+          </span>
+        )}
         <span data-testid="share-history" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--color-text-secondary)' }}>
           {share.history ? 'Viewers also see the earlier messages' : 'Viewers see only what happens after sharing started'}
         </span>
@@ -187,73 +192,79 @@ function ActiveShare({ tab, share }: { tab: Terminal; share: ShareInfo }) {
         </span>
       </div>
 
-      {share.viewerTurn && (
+      {mode === 'interact' && share.viewerTurn && (
         <div data-testid="share-viewer-turn" style={{ ...card, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <span style={{ fontSize: fontVar(13) }}>{share.viewerTurn.name}'s message is running.</span>
           <Button variant="danger" size="sm" loading={busy === 'brake'} disabled={busy !== null} onClick={() => void brake()}>Stop the viewer's turn</Button>
         </div>
       )}
 
-      <div style={{ height: 1, background: 'var(--color-hover)' }} />
-
-      <Field title="Mode">
-        <Segmented ariaLabel="Share mode" value={mode} onChange={(v) => setMode(v as ShareMode)} options={MODE_OPTIONS(share.interactAllowed)} />
-        {!share.interactAllowed && <span data-testid="share-interact-hint" style={hintLine}>{INTERACT_NEEDS_CLAUDE}</span>}
-      </Field>
-      {mode === 'interact' && <InteractFields tab={tab} {...p} confirm={shareApproval !== 'allow'} />}
-      {dirty && (
-        <div><Button variant="primary" size="sm" loading={busy === 'save'} disabled={busy !== null || needsConfirm} onClick={() => void save()}>Save changes</Button></div>
+      {changing && (
+        <div data-testid="share-change" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {mode === 'interact' && <InteractFields tab={tab} {...p} confirm={shareApproval !== 'allow'} />}
+          {dirty && (
+            <div><Button variant="primary" size="sm" loading={busy === 'save'} disabled={busy !== null || needsConfirm} onClick={() => void save()}>Save changes</Button></div>
+          )}
+          <DurationField title="Extend" aria="New duration" mode={mode} minutes={minutes} setMinutes={setMinutes}>
+            <Button variant="ghost" size="sm" loading={busy === 'extend'} disabled={busy !== null} onClick={() => void extend()}>Extend</Button>
+          </DurationField>
+          <span style={{ ...hintLine, marginTop: -8 }}>Extend sets the end time again, counted from now.</span>
+        </div>
       )}
 
-      <DurationField title="Extend" aria="New duration" mode={share.mode} minutes={minutes} setMinutes={setMinutes}>
-        <Button variant="ghost" size="sm" loading={busy === 'extend'} disabled={busy !== null} onClick={() => void extend()}>Extend</Button>
-      </DurationField>
-      <span style={{ ...hintLine, marginTop: -8 }}>Extend sets the end time again, counted from now.</span>
+      {error && <span role="alert" style={errorLine}>{error}</span>}
 
-      {error && <span role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{error}</span>}
-
-      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <Button variant="danger" size="md" loading={busy === 'stop'} disabled={busy !== null} onClick={() => setConfirmStop(true)}>Stop sharing</Button>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+        <Button variant="ghost" size="sm" aria-expanded={changing} onClick={() => setChanging((c) => !c)}>{changing ? 'Done' : 'Change'}</Button>
+        <Button variant="danger" size="sm" loading={busy === 'stop'} disabled={busy !== null} onClick={() => setConfirmStop(true)}>End link</Button>
       </div>
-      <ConfirmModal open={confirmStop} title="Stop sharing?" danger confirmLabel="Stop sharing"
-        message="The link stops working at once and every viewer is disconnected. A new share gets a new link and PIN."
+      <ConfirmModal open={confirmStop} title={`End the ${title} link?`} danger confirmLabel="End link"
+        message={`This link stops working at once and its viewers are disconnected.${otherLive ? ` The ${MODE_TITLE[otherMode(mode)]} link stays on.` : ''} A new link gets a new URL and PIN.`}
         onConfirm={stop} onCancel={() => setConfirmStop(false)} />
     </div>
   );
 }
 
-function NewShare({ tab, settings }: { tab: Terminal; settings: ShareServerSettings }) {
-  const interactAllowed = interactAllowedFor(tab);
+function NewLink({ tab, mode, settings, startOpen }: { tab: Terminal; mode: ShareMode; settings: ShareServerSettings; startOpen: boolean }) {
+  const allowed = mode === 'view' || interactAllowedFor(tab);
   const d = settings.defaults;
-  const [mode, setMode] = useState<ShareMode>(interactAllowed ? d.mode : 'view');
+  const [open, setOpen] = useState(startOpen && allowed);
   const p = useApprovalAndTools(d.approval ?? DEFAULT_APPROVAL, d.tools ?? DEFAULT_SHARE_TOOLS);
-  const [minutes, setMinutes] = useState<number | null>(d.minutes === undefined ? DEFAULT_SHARE_MINUTES : d.minutes);
+  const defaultMinutes = d.minutes === undefined ? DEFAULT_SHARE_MINUTES : d.minutes;
+  // Interact needs an end time: a Forever default becomes 2 hours there.
+  const [minutes, setMinutes] = useState<number | null>(mode === 'interact' && defaultMinutes === null ? DEFAULT_SHARE_MINUTES : defaultMinutes);
   const [history, setHistory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Interact needs an end time.
-  useEffect(() => { if (mode === 'interact' && minutes === null) setMinutes(DEFAULT_SHARE_MINUTES); }, [mode, minutes]);
-  // Always allow is dangerous: Start waits for "I understand".
+  // Always allow is dangerous: Create link waits for "I understand".
   const needsConfirm = mode === 'interact' && p.approval === 'allow' && !p.allowConfirmed;
   const start = async () => {
     setBusy(true); setError(null);
     try {
-      const { share } = await shareApi.startThreadShare(tab.id, mode === 'interact'
+      const share = await shareApi.startThreadShare(tab.id, mode === 'interact'
         ? { mode, tools: p.tools, minutes, approval: p.approval, history }
         : { mode, tools: [], minutes, approval: p.approval, history });
-      useShares.getState().put(tab.id, share);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setBusy(false); }
+      useShares.getState().put(tab.id, mode, share);
+    } catch (e) {
+      const msg = errorText(e);
+      // 409: this mode already has a live link (made in another tab): show it.
+      if (/409|exists/.test(msg)) { setError(`${mode === 'interact' ? 'An' : 'A'} ${MODE_TITLE[mode]} link is already live.`); void useShares.getState().loadThread(tab.id); }
+      else setError(msg);
+    } finally { setBusy(false); }
   };
+
+  if (!allowed) {
+    return <span data-testid="share-interact-hint" style={hintLine}>{INTERACT_NEEDS_CLAUDE}</span>;
+  }
+  if (!open) {
+    return (
+      <div>
+        <Button variant="ghost" size="sm" icon={<Plus size={14} />} onClick={() => setOpen(true)}>Create link</Button>
+      </div>
+    );
+  }
   return (
-    <div data-testid="share-new" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <p style={{ ...body, margin: 0 }}>
-        Anyone with the link and the PIN can watch this thread live. Stop sharing at any time.
-      </p>
-      <Field title="Mode">
-        <Segmented ariaLabel="Share mode" value={mode} onChange={(v) => setMode(v as ShareMode)} options={MODE_OPTIONS(interactAllowed)} />
-        {!interactAllowed && <span data-testid="share-interact-hint" style={hintLine}>{INTERACT_NEEDS_CLAUDE}</span>}
-      </Field>
+    <div data-testid="share-new" data-mode={mode} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {mode === 'interact' && <InteractFields tab={tab} {...p} confirm />}
       <Field title="Earlier messages">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
@@ -265,13 +276,47 @@ function NewShare({ tab, settings }: { tab: Terminal; settings: ShareServerSetti
         </div>
       </Field>
       <DurationField title="Duration" aria="Duration" mode={mode} minutes={minutes} setMinutes={setMinutes} />
-      {error && <span role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{error}</span>}
-      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <Button variant="primary" size="md" loading={busy} disabled={needsConfirm} onClick={() => void start()}>Start sharing</Button>
+      {error && <span role="alert" style={errorLine}>{error}</span>}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+        {!startOpen && <Button variant="secondary" size="sm" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>}
+        <Button variant="primary" size="sm" loading={busy} disabled={needsConfirm} onClick={() => void start()}>Create link</Button>
       </div>
     </div>
   );
 }
+
+/** One link of the thread: its title and hint, then the live link or the form to make it. */
+function LinkSection({ tab, mode, shares, settings, startOpen }: { tab: Terminal; mode: ShareMode; shares: ThreadShares; settings: ShareServerSettings | null; startOpen: boolean }) {
+  const share = shares[mode];
+  const Icon = mode === 'view' ? Eye : ChatCircleText;
+  return (
+    <section data-testid={`share-section-${mode}`} aria-label={`${MODE_TITLE[mode]} link`} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Icon size={16} weight="bold" color={share ? 'var(--color-accent)' : 'var(--color-text-secondary)'} />
+          <span style={{ fontSize: fontVar(14), fontWeight: 600, color: 'var(--color-text-primary)' }}>{MODE_TITLE[mode]}</span>
+          {share && (
+            <span data-testid="share-live-tag" style={{ font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '0.6px', textTransform: 'uppercase', color: 'var(--color-accent)', border: '1px solid color-mix(in srgb, var(--color-accent) 50%, transparent)', borderRadius: 'var(--radius-xs)', padding: '1px 5px' }}>
+              Live · {share.viewers.length}
+            </span>
+          )}
+        </div>
+        <span style={hintLine}>{MODE_HINT[mode]}</span>
+      </div>
+      {share ? (
+        <ActiveLink key={share.id} tab={tab} share={share} otherLive={!!shares[otherMode(mode)]} />
+      ) : settings?.configured ? (
+        <NewLink tab={tab} mode={mode} settings={settings} startOpen={startOpen} />
+      ) : (
+        <span style={hintLine}>Set up the share server in Settings › Sharing to make this link.</span>
+      )}
+    </section>
+  );
+}
+
+/** With no live link, the form of the default mode opens (View only where Interact is not offered). */
+const startMode = (tab: Terminal, settings: ShareServerSettings | null): ShareMode =>
+  settings?.defaults.mode === 'interact' && interactAllowedFor(tab) ? 'interact' : 'view';
 
 function NotConfigured({ onClose }: { onClose: () => void }) {
   return (
@@ -288,13 +333,17 @@ function NotConfigured({ onClose }: { onClose: () => void }) {
 
 /**
  * The Share dialog of one thread (spec 2026-12-01): opened from "Share…" in the thread menu and
- * from the Sharing chip. It shows one of three states: the share server is not set up, a new share
- * (mode, tools, duration), or the live share (link, PIN, viewers, time left, change, stop). While it
- * is open it reads the share again every 5 s, besides the `share:changed` events.
+ * from the share bar. A thread has up to two links at once (owner decision 2026-12-01), so the
+ * dialog has two sections, View only and Interact. Each shows its live link (URL, PIN, viewers,
+ * time left, Change, End link) or a short form to make it. The Interact settings (viewer messages,
+ * tools) are only in the Interact section; Forever is only in the View only section. Ending one
+ * link leaves the other on. With no live link and no share server set up, it says how to set one
+ * up. While it is open it reads the links again every 5 s, besides the `share:changed` events.
  */
 export function ShareThreadModal({ tab, onClose }: { tab: Terminal; onClose: () => void }) {
   const isMobile = useIsMobile();
-  const share = useShares((s) => s.live[tab.id] ?? null);
+  const shares = useShares((s) => s.live[tab.id] ?? NO_SHARES);
+  const anyLive = !!(shares.view || shares.interact);
   const [settings, setSettings] = useState<ShareServerSettings | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -314,15 +363,18 @@ export function ShareThreadModal({ tab, onClose }: { tab: Terminal; onClose: () 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingBottom: isMobile ? 8 : 0 }}>
         {!loaded ? (
           <span style={body}>Loading…</span>
-        ) : share ? (
-          <ActiveShare key={share.id} tab={tab} share={share} />
-        ) : loadError && !settings ? (
+        ) : !anyLive && loadError && !settings ? (
           <span role="alert" style={{ ...body, color: 'var(--color-status-red)' }}>Could not read the sharing settings. {loadError}</span>
-        ) : settings && !settings.configured ? (
+        ) : !anyLive && settings && !settings.configured ? (
           <NotConfigured onClose={onClose} />
-        ) : settings ? (
-          <NewShare tab={tab} settings={settings} />
-        ) : null}
+        ) : (
+          <>
+            <p style={{ ...body, margin: 0 }}>Each link has its own PIN. Give the Interact link only to people who may send messages.</p>
+            <LinkSection tab={tab} mode="view" shares={shares} settings={settings} startOpen={!anyLive && startMode(tab, settings) === 'view'} />
+            <div style={{ height: 1, background: 'var(--color-hover)' }} />
+            <LinkSection tab={tab} mode="interact" shares={shares} settings={settings} startOpen={!anyLive && startMode(tab, settings) === 'interact'} />
+          </>
+        )}
       </div>
     </Modal>
   );

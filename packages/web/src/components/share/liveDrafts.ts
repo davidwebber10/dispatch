@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ShareFrame, ShareSocket } from '../../api/share-socket';
+import { frameMode, type ShareFrame, type ShareSocket } from '../../api/share-socket';
+import type { ShareMode } from '../../api/share';
 import type { Who } from '../../share/protocol';
 
 /**
@@ -15,7 +16,8 @@ export const DRAFT_THROTTLE_MS = 100;
 /** At most this many ghost bubbles; "and N more" says the rest. */
 export const MAX_GHOSTS = 3;
 
-export interface LiveDraft { who: Who; text: string; since: number; at: number }
+/** `mode`: the link the typist is on (null from an older daemon that sends no mode). */
+export interface LiveDraft { who: Who; text: string; since: number; at: number; mode: ShareMode | null }
 
 function isWho(v: unknown): v is Who {
   const o = v as Who | null;
@@ -44,9 +46,10 @@ export function useViewerDrafts(socket: ShareSocket | null): LiveDraft[] {
       if (f.text === '') { drop(who.id); return; }
       const now = Date.now();
       const text = f.text;
+      const mode = frameMode(f);
       setDrafts((l) => {
         const old = l.find((d) => d.who.id === who.id);
-        return old ? l.map((d) => (d.who.id === who.id ? { ...d, who, text, at: now } : d)) : [...l, { who, text, since: now, at: now }];
+        return old ? l.map((d) => (d.who.id === who.id ? { ...d, who, text, at: now, mode } : d)) : [...l, { who, text, since: now, at: now, mode }];
       });
       clearTimeout(t.get(who.id));
       t.set(who.id, setTimeout(() => drop(who.id), DRAFT_STALE_MS));

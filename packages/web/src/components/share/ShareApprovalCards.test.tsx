@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareApi } from '../../api/share';
 import { useShares } from '../../stores/shares';
-import { shareFixture } from '../../test/shareFixture';
+import { shareFixture, sharesFixture } from '../../test/shareFixture';
 import { ShareApprovalCards } from './ShareApprovalCards';
 import { ShareRowMark } from './ShareRowMark';
 
@@ -14,14 +14,14 @@ const pending = [
 beforeEach(() => {
   vi.restoreAllMocks();
   // The list counts as loaded: the components must not fetch it in these tests.
-  useShares.setState({ live: { t1: shareFixture({ pending, viewers: [{ vid: 'v1', name: 'Ann' }, { vid: 'v2', name: 'Bo' }] }) }, started: true });
+  useShares.setState({ live: { t1: sharesFixture({ interact: { pending, viewers: [{ vid: 'v1', name: 'Ann' }, { vid: 'v2', name: 'Bo' }] } }) }, started: true });
 });
 afterEach(() => { useShares.setState({ live: {}, started: false }); });
 
 describe('ShareApprovalCards', () => {
   it('shows the full text of a long prompt (up to 8 KB) in a scroll box', () => {
     const long = 'x'.repeat(8192);
-    useShares.setState({ live: { t1: shareFixture({ pending: [{ ...pending[0], text: long }] }) } });
+    useShares.setState({ live: { t1: sharesFixture({ interact: { pending: [{ ...pending[0], text: long }] } }) } });
     render(<ShareApprovalCards terminalId="t1" />);
     const box = screen.getByTestId('share-approval-text');
     expect(box.textContent).toBe(long);
@@ -44,7 +44,7 @@ describe('ShareApprovalCards', () => {
     const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
     render(<ShareApprovalCards terminalId="t1" />);
     fireEvent.click(within(screen.getAllByTestId('share-approval')[0]).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(approve).toHaveBeenCalledWith('abcdefghjkmn', 'p1'));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('pqrstvwxyz23', 'p1'));
     await waitFor(() => expect(screen.getAllByTestId('share-approval')).toHaveLength(1));
   });
 
@@ -52,12 +52,12 @@ describe('ShareApprovalCards', () => {
     const decline = vi.spyOn(shareApi, 'declineSharePrompt').mockResolvedValue({ ok: true });
     render(<ShareApprovalCards terminalId="t1" />);
     fireEvent.click(within(screen.getAllByTestId('share-approval')[1]).getByRole('button', { name: 'Decline' }));
-    await waitFor(() => expect(decline).toHaveBeenCalledWith('abcdefghjkmn', 'p2'));
+    await waitFor(() => expect(decline).toHaveBeenCalledWith('pqrstvwxyz23', 'p2'));
   });
 
   it('a failed answer shows the error and reads the share again', async () => {
     vi.spyOn(shareApi, 'approveSharePrompt').mockRejectedValue(new Error('POST failed: 404'));
-    const reload = vi.spyOn(shareApi, 'getThreadShare').mockResolvedValue({ share: shareFixture({ pending }) });
+    const reload = vi.spyOn(shareApi, 'getThreadShares').mockResolvedValue(sharesFixture({ interact: { pending } }));
     render(<ShareApprovalCards terminalId="t1" />);
     fireEvent.click(within(screen.getAllByTestId('share-approval')[0]).getByRole('button', { name: 'Approve' }));
     expect((await screen.findByRole('alert')).textContent).toContain('404');
@@ -65,7 +65,7 @@ describe('ShareApprovalCards', () => {
   });
 
   it('renders nothing with no pending prompt or no share', () => {
-    useShares.setState({ live: { t1: shareFixture() } });
+    useShares.setState({ live: { t1: sharesFixture({ interact: {} }) } });
     const { container } = render(<><ShareApprovalCards terminalId="t1" /><ShareApprovalCards terminalId="t2" /></>);
     expect(container.textContent).toBe('');
   });
@@ -78,5 +78,28 @@ describe('ShareRowMark', () => {
     expect(marks).toHaveLength(1);
     expect(marks[0].dataset.state).toBe('waiting');
     expect(marks[0].textContent).toBe('2');
+  });
+
+  it('the count sums the viewers of both links', () => {
+    useShares.setState({ live: { t1: sharesFixture({
+      view: { viewers: [{ vid: 'a', name: 'Ann' }, { vid: 'b', name: 'Bo' }, { vid: 'c', name: 'Cy' }] },
+      interact: { viewers: [{ vid: 'd', name: 'Di' }] },
+    }) } });
+    render(<ShareRowMark terminalId="t1" />);
+    const mark = screen.getByTestId('share-indicator');
+    expect(mark.textContent).toBe('4');
+    expect(mark.dataset.state).toBe('in');
+  });
+});
+
+describe('ShareApprovalCards: only the Interact link', () => {
+  it('a View only link has no cards, and the cards of the Interact link show beside it', () => {
+    useShares.setState({ live: { t1: sharesFixture({ view: { pending } }) } });
+    const { container, unmount } = render(<ShareApprovalCards terminalId="t1" />);
+    expect(container.textContent).toBe('');
+    unmount();
+    useShares.setState({ live: { t1: sharesFixture({ view: {}, interact: { pending: [pending[1]] } }) } });
+    render(<ShareApprovalCards terminalId="t1" />);
+    expect(screen.getAllByTestId('share-approval')).toHaveLength(1);
   });
 });

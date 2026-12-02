@@ -30,13 +30,13 @@ describe.each([['desktop', false], ['phone', true]] as const)('the Share… row 
 
   it('opens the Share dialog for that thread', async () => {
     vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture());
-    vi.spyOn(shareApi, 'getThreadShare').mockResolvedValue({ share: null });
+    vi.spyOn(shareApi, 'getThreadShares').mockResolvedValue({ view: null, interact: null });
     render(<ThreadMenu at={{ tab: tab(), x: 10, y: 10 }} onClose={() => {}} onBranched={() => {}} />);
     const row = screen.getByRole('button', { name: 'Share…' });
     expect(row.textContent).toContain('A live link someone else can watch');
     fireEvent.click(row);
     expect(await screen.findByRole('dialog', { name: 'Share thread' })).toBeTruthy();
-    expect(await screen.findByRole('button', { name: 'Start sharing' })).toBeTruthy();
+    expect((await screen.findAllByRole('button', { name: 'Create link' })).length).toBeGreaterThan(0);
   });
 });
 

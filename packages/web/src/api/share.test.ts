@@ -38,22 +38,40 @@ test('listShares GETs /api/shares', async () => {
   expect(call()[0]).toBe('/api/shares');
 });
 
-test('the thread share routes use GET, POST, PATCH and DELETE on /api/terminals/:tid/share', async () => {
-  mockJson({ share: null });
-  mockJson({ share: { id: 'a' } });
-  mockJson({ share: { id: 'a' } });
+test('GET and POST on /api/terminals/:tid/share; PATCH and DELETE on /share/:mode', async () => {
+  mockJson({ view: null, interact: null });
+  mockJson({ id: 'a', mode: 'interact' });
+  mockJson({ id: 'a', mode: 'interact' });
   mockJson({ ok: true });
-  await shareApi.getThreadShare('t1');
-  await shareApi.startThreadShare('t1', { mode: 'interact', tools: ['Read'], minutes: 60, approval: 'ask', history: false });
-  await shareApi.changeThreadShare('t1', { minutes: 60 });
-  await shareApi.stopThreadShare('t1');
+  expect(await shareApi.getThreadShares('t1')).toEqual({ view: null, interact: null });
+  expect(await shareApi.startThreadShare('t1', { mode: 'interact', tools: ['Read'], minutes: 60, approval: 'ask', history: false })).toEqual({ id: 'a', mode: 'interact' });
+  await shareApi.changeThreadShare('t1', 'interact', { minutes: 60 });
+  await shareApi.stopThreadShare('t1', 'view');
   expect(call(0)[0]).toBe('/api/terminals/t1/share');
   expect(call(0)[1].method).toBe('GET');
+  expect(call(1)[0]).toBe('/api/terminals/t1/share');
   expect(call(1)[1].method).toBe('POST');
   expect(JSON.parse(call(1)[1].body as string)).toEqual({ mode: 'interact', tools: ['Read'], minutes: 60, approval: 'ask', history: false });
+  expect(call(2)[0]).toBe('/api/terminals/t1/share/interact');
   expect(call(2)[1].method).toBe('PATCH');
   expect(JSON.parse(call(2)[1].body as string)).toEqual({ minutes: 60 });
+  expect(call(3)[0]).toBe('/api/terminals/t1/share/view');
   expect(call(3)[1].method).toBe('DELETE');
+});
+
+test('PATCH never sends mode, even when a caller slips one in', async () => {
+  mockJson({ id: 'a' });
+  await shareApi.changeThreadShare('t1', 'view', { minutes: null, mode: 'interact' } as never);
+  const body = JSON.parse(call()[1].body as string);
+  expect(body).toEqual({ minutes: null });
+  expect('mode' in body).toBe(false);
+});
+
+test('an older daemon: { share } goes under its own mode, and a wrapped POST answer is unwrapped', async () => {
+  mockJson({ share: { id: 'a', mode: 'interact' } });
+  mockJson({ share: { id: 'b', mode: 'view' } });
+  expect(await shareApi.getThreadShares('t1')).toEqual({ view: null, interact: { id: 'a', mode: 'interact' } });
+  expect(await shareApi.startThreadShare('t1', { mode: 'view', tools: [], minutes: 60, approval: 'filter', history: false })).toEqual({ id: 'b', mode: 'view' });
 });
 
 test('approve and decline POST to the prompt routes of the share', async () => {

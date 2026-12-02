@@ -4,7 +4,7 @@ import type { Terminal } from '../../api/types';
 import { useShares } from '../../stores/shares';
 import { useTabs } from '../../stores/tabs';
 import { useViewing } from '../../stores/viewing';
-import { shareFixture } from '../../test/shareFixture';
+import { sharesFixture } from '../../test/shareFixture';
 import { setShareSocketFactory, type ShareSocketLike } from '../../api/share-socket';
 import { DRAFT_STALE_MS } from './liveDrafts';
 import { ShareBar, VIEWER_TURN_NOTICE } from './ShareBar';
@@ -24,7 +24,7 @@ beforeEach(() => {
   useViewing.setState({ id: 't1' });
   setShareSocketFactory(fakeWs);
   useTabs.setState({ byProject: { s1: [{ id: 't1', sessionId: 's1', type: 'claude-code', label: 'T', config: {} } as unknown as Terminal] } } as never);
-  useShares.setState({ live: { t1: shareFixture({ mode: 'interact', viewers: [{ vid: 'a', name: 'Ann Lee' }, { vid: 'b', name: 'Bo' }] }) }, started: true });
+  useShares.setState({ live: { t1: sharesFixture({ interact: { id: 'abcdefghjkmn', viewers: [{ vid: 'a', name: 'Ann Lee' }, { vid: 'b', name: 'Bo' }] } }) }, started: true });
 });
 afterEach(() => { useViewing.setState({ id: null }); setShareSocketFactory(null); useShares.setState({ live: {}, started: false }); localStorage.clear(); vi.useRealTimers(); });
 
@@ -57,7 +57,7 @@ describe('ShareBar', () => {
     const { unmount } = render(<ShareBar terminalId="t1" />);
     expect(screen.queryByTestId('share-bar-allow')).toBeNull();
     unmount();
-    useShares.setState({ live: { t1: shareFixture({ mode: 'interact', approval: 'allow' }) } });
+    useShares.setState({ live: { t1: sharesFixture({ interact: { approval: 'allow' } }) } });
     render(<ShareBar terminalId="t1" />);
     expect(screen.getByTestId('share-bar-allow').textContent).toBe('Always allow');
   });
@@ -66,10 +66,43 @@ describe('ShareBar', () => {
     const { unmount } = render(<ShareBar terminalId="t1" />);
     expect(screen.queryByTestId('share-viewer-turn-notice')).toBeNull();
     unmount();
-    useShares.setState({ live: { t1: shareFixture({ mode: 'interact', viewerTurn: { vid: 'a', name: 'Ann' } }) } });
+    useShares.setState({ live: { t1: sharesFixture({ interact: { viewerTurn: { vid: 'a', name: 'Ann' } } }) } });
     render(<ShareBar terminalId="t1" />);
     expect(screen.getByTestId('share-viewer-turn-notice').textContent).toBe(VIEWER_TURN_NOTICE);
     expect(VIEWER_TURN_NOTICE).toBe("A viewer's message is running. Your message waits until it ends.");
+  });
+
+  it('two links: the viewers of both, a "can send" mark only on the Interact ones, one socket', () => {
+    useShares.setState({ live: { t1: sharesFixture({
+      view: { viewers: [{ vid: 'v1', name: 'Vera' }, { vid: 'v2', name: 'Will' }] },
+      interact: { viewers: [{ vid: 'i1', name: 'Ivan' }] },
+    }) } });
+    render(<ShareBar terminalId="t1" ownerDraft="" />);
+    const people = screen.getAllByTestId('share-bar-person');
+    expect(people.map((p) => p.textContent)).toEqual(['YYou', 'VVera', 'WWill', 'IIvan']);
+    expect(people.map((p) => p.dataset.mode ?? '')).toEqual(['', 'view', 'view', 'interact']);
+    const marks = screen.getAllByTestId('share-bar-can-send');
+    expect(marks).toHaveLength(1);
+    expect(people[3].contains(marks[0])).toBe(true);
+    expect(screen.getByTestId('share-bar-mode').textContent).toBe('View + Interact');
+    expect(screen.getByTestId('share-typing-toggle').textContent).toBe('Your typing is private');
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('a viewers frame with a mode replaces that link\'s list only', async () => {
+    useShares.setState({ live: { t1: sharesFixture({ view: { viewers: [{ vid: 'v1', name: 'Vera' }] }, interact: { viewers: [] } }) } });
+    render(<ShareBar terminalId="t1" />);
+    await act(async () => { await Promise.resolve(); });
+    frame({ t: 'viewers', mode: 'interact', shareId: 'pqrstvwxyz23', list: [{ vid: 'i9', name: 'Iris' }] });
+    const people = screen.getAllByTestId('share-bar-person');
+    expect(people.map((p) => `${p.dataset.mode ?? ''}:${p.dataset.person}`)).toEqual([':owner', 'view:v1', 'interact:i9']);
+  });
+
+  it('a View only link alone: no can-send mark, the tag says View only', () => {
+    useShares.setState({ live: { t1: sharesFixture({ view: { viewers: [{ vid: 'v1', name: 'Vera' }] } }) } });
+    render(<ShareBar terminalId="t1" />);
+    expect(screen.queryByTestId('share-bar-can-send')).toBeNull();
+    expect(screen.getByTestId('share-bar-mode').textContent).toBe('View only');
   });
 
   it('no typing switch on a CLI thread (no ownerDraft)', () => {

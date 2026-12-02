@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { UserCircle } from '@phosphor-icons/react';
 import { shareApi, type SharePendingPrompt } from '../../api/share';
-import { useLiveShare, useShares } from '../../stores/shares';
+import { useLiveShares, useShares } from '../../stores/shares';
 import { useFeature } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
 import { Button } from '../ui';
@@ -14,12 +14,13 @@ const card: React.CSSProperties = {
 /**
  * A viewer's prompt that the screen flagged waits for the owner (spec 2026-12-01): one card per
  * prompt, in the thread view (above a Pretty thread's composer, above a CLI thread's terminal), with
- * the viewer's name, the text, the reason and Approve / Decline. The cards come from the share's
- * `pending` list, which `share:changed` keeps live.
+ * the viewer's name, the text, the reason and Approve / Decline. The cards come from the `pending`
+ * list of the thread's Interact link only (a View only link has no prompts), which `share:changed`
+ * keeps live.
  */
 export function ShareApprovalCards({ terminalId }: { terminalId: string }) {
   const allowed = useFeature('share');
-  const share = useLiveShare(allowed ? terminalId : null);
+  const share = useLiveShares(allowed ? terminalId : null).interact;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!allowed || !share || share.pending.length === 0) return null;
@@ -29,8 +30,8 @@ export function ShareApprovalCards({ terminalId }: { terminalId: string }) {
     try {
       if (decision === 'approve') await shareApi.approveSharePrompt(share.id, p.pid);
       else await shareApi.declineSharePrompt(share.id, p.pid);
-      const now = useShares.getState().live[terminalId];
-      if (now) useShares.getState().put(terminalId, { ...now, pending: now.pending.filter((x) => x.pid !== p.pid) });
+      const now = useShares.getState().live[terminalId]?.interact;
+      if (now) useShares.getState().put(terminalId, 'interact', { ...now, pending: now.pending.filter((x) => x.pid !== p.pid) });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       void useShares.getState().loadThread(terminalId);
