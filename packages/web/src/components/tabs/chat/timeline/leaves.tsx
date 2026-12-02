@@ -6,7 +6,7 @@ import { ClaudeLogin } from '../../../endless/ClaudeLogin';
 import { useDispatchName } from '../../../../stores/settings';
 import { InsightText } from '../../../InsightText';
 import type { LedgerChips } from '../../../../lib/ledgerRefs';
-import { useThreadDocs } from '../../../threadDocs';
+import { useThreadDocs } from '../../../threadDocsContext';
 import { Spinner } from '../../../common/Spinner';
 import { ToolCall, editDiffStat } from '../../ToolCall';
 import { useToolExpanded, useToolGroupExpanded, useThoughtExpanded, uiKeyOf } from '../../../../hooks/useToolUIState';
@@ -118,7 +118,7 @@ export type ToolPair = { tool: ConvItem; result?: ConvItem };
  * groups within one settled parallel-tool turn would otherwise collide on the same
  * `group:<uuid>` key and share one expansion toggle. `toolId` is unique per tool_use.
  */
-export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile: (p: string) => void }) {
+export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile?: (p: string) => void }) {
   const firstId = uiKeyOf(pairs[0].tool);
   const running = pairs.some((p) => !p.result);
   // Shown (lib/toolCallsMode.ts): an untouched group is open, settled or not.
