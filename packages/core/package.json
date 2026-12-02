@@ -37,7 +37,7 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc && node scripts/strip-test-output.mjs && mkdir -p dist/tools && cp src/tools/default-tools.json dist/tools/default-tools.json && cp src/providers/no-agent-summary.preload.js dist/providers/no-agent-summary.preload.js",
+    "build": "tsc && node scripts/strip-test-output.mjs && mkdir -p dist/tools && cp src/tools/default-tools.json dist/tools/default-tools.json && cp src/providers/no-agent-summary.preload.js dist/providers/no-agent-summary.preload.js && cp src/share/image-worker.js dist/share/image-worker.js",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "test:watch": "vitest"
