@@ -5,6 +5,7 @@ import {
   type CreateShareBody, type HostPromptFrame, type ImageType, type ImageUploadError, type RoomToViewerImageFrame, type ShareImagesSetting, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
   type ShareConfig, type SnapshotFrame, type Viewer,
   FILES_TAB, TAB_LIMITS, cleanCards, cleanFilesAnswer, cleanTabs, isTabId, type TabInfo, type ViewerFilesFrame,
+  cleanState, type StateFrame,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
@@ -81,6 +82,8 @@ export class ShareRoom extends DurableObject<Env> {
   private heldImages = new Map<string, HeldImage>();
   private filesBuckets = new Map<string, Bucket>();
   private filesRoom: number[] = [];
+  /** The host's last state frame (busy, compaction, retry, sign-in, question): memory only, for a viewer who joins. */
+  private lastState: StateFrame | null = null;
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -357,6 +360,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.send(server, { t: 'images', on: this.imagesOn(m) });
     const snap = await this.loadSnapshot();
     if (snap) this.send(server, snap);
+    if (this.lastState && this.host()) this.send(server, this.lastState);
     await this.sendTabsTo(server, m);
     this.announceViewers();
     return new Response(null, { status: 101, webSocket: client });
@@ -421,7 +425,7 @@ export class ShareRoom extends DurableObject<Env> {
     const a = this.att(ws);
     if (a?.role === 'host') {
       const h = this.host();
-      if (!h || h === ws) this.toViewers({ t: 'host', online: false });
+      if (!h || h === ws) { this.lastState = null; this.toViewers({ t: 'host', online: false }); }
     } else if (a?.role === 'viewer') {
       // A replaced socket of the same viewer leaves the person in the room.
       const stillHere = this.viewers().some((o) => o !== ws && (this.att(o) as ViewerAttachment | null)?.vid === a.vid);
@@ -474,6 +478,15 @@ export class ShareRoom extends DurableObject<Env> {
         const snap = await this.loadSnapshot();
         if (snap) { this.snapshot = { ...snap, busy: f.busy }; this.scheduleFlush(); }
         this.toViewers(f);
+        return;
+      }
+      case 'state': {
+        // The thread's state: checked and copied, kept in memory (the latest only), never stored.
+        if (m.kind !== 'pretty') return;
+        const st = cleanState(f);
+        if (!st) return;
+        this.lastState = st;
+        this.toViewers(st);
         return;
       }
       case 'config':
