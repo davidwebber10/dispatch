@@ -19,8 +19,9 @@ export type ShareServerSettings = {
   defaults: { mode: ShareMode; minutes: number | null; tools: string[]; approval: ShareApproval; maskSecrets?: boolean };
 };
 
-/** `length`: the characters of `text`, from the daemon (security review M5); older daemons do not send it. */
-export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number };
+/** `length`: the characters of `text`, from the daemon (security review M5); older daemons do not send it.
+ *  `viewerEdited`: the viewer changed the text after sending it. */
+export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number; viewerEdited?: boolean };
 /**
  * A prompt let in that waits for an idle thread (a viewer's message needs its own turn). `by`: who let it in
  * ('owner' approved it, 'filter' the AI check passed it, 'allow' the link lets every message in); `edited`: the

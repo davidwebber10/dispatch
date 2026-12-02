@@ -45,7 +45,7 @@ export interface ShareInfo {
    * The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. `text` has its
    * hidden characters removed (exactly what the thread will get); `length` is its full length in characters.
    */
-  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number }[];
+  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number; viewerEdited?: boolean }[];
   /**
    * The prompts let in that wait for an idle thread (a viewer turn needs its own turn), oldest first. `by`: who let
    * it in ('owner' approved it, 'filter' the AI check passed it, 'allow' the share lets every prompt in);
@@ -239,7 +239,7 @@ export class ShareService {
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
       isBusy: (tid) => this.busy.has(tid) || this.inFlight(tid) > 0,
       share: (id) => this.pipelineShare(id),
-      sendState: (id, pid, state, reason) => this.sendState(id, pid, state, reason),
+      sendState: (id, pid, state, reason, text) => this.sendState(id, pid, state, reason, text),
       notifyFlagged: (share, p) => this.notifyFlagged(share, p),
       changed: (tid) => this.changed(tid, 'interact'),
       released: (tid) => this.release(tid),
@@ -305,7 +305,7 @@ export class ShareService {
       kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
-      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at }) => ({ pid, vid, name, text, length, reason, at })),
+      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at, viewerEdited }) => ({ pid, vid, name, text, length, reason, at, ...(viewerEdited ? { viewerEdited } : {}) })),
       queued: this.pipeline.queued(row.id),
       interactAllowed: this.interactAllowed(row.terminalId),
       viewerTurn: row.mode === 'interact' ? this.viewerTurnOf(row.terminalId) : null,
@@ -847,6 +847,17 @@ export class ShareService {
         if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) { this.sendState(shareId, f.pid, 'blocked', 'The message is too long.'); return; }
         void this.pipeline.onPrompt(shareId, { pid: f.pid, vid: String(f.vid ?? ''), name: f.name, text: f.text });
         return;
+      // The viewer withdraws or edits their own prompt. `vid` is the room's (from the viewer's socket); the
+      // pipeline takes it only for that viewer's prompt that has not gone in.
+      case 'cancel-prompt':
+        if (typeof f.pid !== 'string' || typeof f.vid !== 'string' || !f.vid) return;
+        this.pipeline.cancel(shareId, f.vid, f.pid);
+        return;
+      case 'edit-prompt':
+        if (typeof f.pid !== 'string' || typeof f.vid !== 'string' || !f.vid || typeof f.text !== 'string') return;
+        if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) return;
+        void this.pipeline.edit(shareId, f.vid, f.pid, f.text);
+        return;
       case 'presence':
       case 'draft':
         // Passed to the owner's open pages only: never stored, logged or put in the thread.
@@ -859,8 +870,8 @@ export class ShareService {
     }
   }
 
-  private sendState(shareId: string, pid: string, state: PromptState, reason?: string): void {
-    this.live.get(shareId)?.conn.send({ t: 'prompt-state', pid, state, ...(reason ? { reason } : {}) });
+  private sendState(shareId: string, pid: string, state: PromptState, reason?: string, text?: string): void {
+    this.live.get(shareId)?.conn.send({ t: 'prompt-state', pid, state, ...(reason ? { reason } : {}), ...(text !== undefined ? { text } : {}) });
   }
 
   private pipelineShare(shareId: string): PipelineShare | null {

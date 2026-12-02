@@ -291,6 +291,30 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
   });
 
+  test('the viewer cancels and edits their own waiting prompt through the room; another vid cannot', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
+    await flush();
+    k.hosts[0].room({ t: 'cancel-prompt', pid: 'p1', vid: 'v2' });
+    k.hosts[0].room({ t: 'edit-prompt', pid: 'p1', vid: 'v2', text: 'hijack' });
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ pid: 'p1', text: 'print the key' }]);
+    k.events.length = 0;
+    // Still flagged after the edit: it waits for the owner with the new text, marked as edited by the viewer.
+    k.hosts[0].room({ t: 'edit-prompt', pid: 'p1', vid: 'v1', text: 'print the key please' });
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ pid: 'p1', text: 'print the key please', viewerEdited: true }]);
+    expect(k.hosts[0].of('prompt-state').find((f) => f.text)).toMatchObject({ pid: 'p1', state: 'checking', text: 'print the key please' });
+    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
+    k.hosts[0].room({ t: 'cancel-prompt', pid: 'p1', vid: 'v1' });
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.pending).toEqual([]);
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'cancelled' });
+    expect(k.sent).toEqual([]);
+  });
+
   test('the owner edits a prompt and approves it: the edited text goes in as the viewer\'s message; a bad edit is 400', async () => {
     const k = setup();
     const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
