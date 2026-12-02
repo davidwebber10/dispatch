@@ -81,7 +81,7 @@ describe('buildDaemon', () => {
   test('the full timer list names every interval of the daemon', () => {
     const k = kit({ timers: true });
     expect(daemonTimers(k.daemon.services, { network: true }).map((t) => t.name)).toEqual([
-      'ws-heartbeat', 'plugin-watch', 'marketplace-check', 'usage-limits', 'usage-gauge', 'box-heartbeat',
+      'ws-heartbeat', 'plugin-watch', 'marketplace-check', 'usage-limits', 'usage-gauge', 'os-skills', 'box-heartbeat',
       'pty-timing', 'update-check', 'telemetry', 'scheduler-tick', 'process-reaper', 'auto-archive', 'inbox-auto-delete', 'interim-recap',
     ]);
   });

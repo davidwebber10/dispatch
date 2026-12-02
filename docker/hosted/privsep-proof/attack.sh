@@ -106,6 +106,16 @@ done
 must_fail "replace the mcp folder" mv "$RUN/mcp" "$RUN/mcp2"
 must_fail "write the harness managed policy" sh -c ": >> /etc/claude-code/managed-settings.json"
 must_fail "create a managed policy drop-in" sh -c ": > /etc/claude-code/x.json"
+# Claude Code's managed skills (the platform's connection skills, written by the daemon as root).
+must_fail "forge a managed skill (new folder)" mkdir /etc/claude-code/.claude/skills/os-forged
+must_fail "forge a managed skill (in the run folder)" mkdir /run/dispatch/claude-skills/os-forged
+must_fail "replace the managed skills link" sh -c "rm -f /etc/claude-code/.claude/skills || ln -sfn /tmp /etc/claude-code/.claude/skills"
+for f in /run/dispatch/claude-skills/*/SKILL.md; do
+  [ -e "$f" ] || continue
+  must_fail "edit a managed skill" sh -c "echo x >> '$f'"
+  must_fail "remove a managed skill" rm -rf "$(dirname "$f")"
+  break
+done
 must_fail "change the daemon's code" sh -c ": >> /app/packages/core/dist/server.js"
 must_fail "change the entrypoint" sh -c ": >> /usr/local/bin/entrypoint.sh"
 must_fail "put a program earlier on the system path" sh -c ": > /usr/local/bin/git"

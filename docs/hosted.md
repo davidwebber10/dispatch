@@ -89,6 +89,8 @@ of a business person). See `packages/core/src/os/approvals.ts`.
   script against the shell served now): new sockets and a state reload in place, so drafts, tabs and
   the grid stay. Back on a new build: one reload, only after the shell answered 200 HTML
   (`web/src/lib/boxRestart.ts`).
+- **Connection skills.** The platform's skills for the person, written as Claude Code skills and kept
+  current ("Connection skills" below).
 - **Updates.** From OS (`/api/dispatch/box/update`), one step: the workspace moves to the new image.
 - **Projects.** A name alone makes `~/projects/<name>`.
 - **Box log.** One JSON line per event on stdout (`os/box-log.ts`): `daemon.start` (version, profile,
@@ -143,6 +145,81 @@ servers are fixed at thread start, so it reaches new threads only. For Codex, a 
 the app-server unloaded it (`thread/unsubscribe`, then `thread/resume` after
 `thread_unload_delay_secs`) does load the new tools with its history (measured); Dispatch does not do
 that by itself yet.
+
+## Connection skills
+
+The platform keeps a skills library. A skill can belong to a connection; the person gets it while they
+hold that connection's tools. The box writes the person's set as Claude Code skills
+(`packages/core/src/os/os-skills.ts`, contract 1 of the platform's "connection skills" document).
+
+- **The request.** `GET {OS_BASE_URL}/api/dispatch/skills?contract=1` with the box headers of the
+  connections fetch (`x-dispatch-box-token`, `x-dispatch-owner`) and `If-None-Match` after the first
+  answer. A locked box reaches it through the same gateway listener as `/api/dispatch/connections`.
+- **When.** At daemon start (timer `os-skills`), every 15 minutes, before each thread spawn (in the
+  background, coalesced, at most once per 5 s), and after a failure (30 s, doubling to 15 minutes).
+  A local install never asks.
+- **The answers.** 200: the COMPLETE set. Each skill becomes `<folder>/SKILL.md` (frontmatter `name`,
+  and `description` as a YAML double-quoted string) and `<folder>/.os-skill.json` (the marker:
+  `managed_by`, `id`, `etag`, `contract`). A folder is written only when its marker or its `SKILL.md`
+  differs, in a staging folder beside the skills folder and then renamed into place. Every marked folder
+  that is not in the set is removed. 304: the last set is checked again (a changed or missing folder is
+  written again, a marked folder outside the set is removed). 404 with the body
+  `{"contract":1,"skills_off":true}`: every marked folder is removed. A 404 without that body (a missing
+  route, a rollback, a proxy's page), 401, 400, 5xx, a redirect (never followed: it would carry the box
+  headers to another address), a timeout, a network error, an unknown `contract`, a body over 2 MiB or
+  with more than 200 skills: nothing changes. `omitted` is ignored.
+- **The checks.** `folder` must match `^os-[a-z0-9]+(-[a-z0-9]+)*$` and be at most 64 characters, and
+  `name` must equal it; no path is ever made from `id` or `title`. A body over 48 KiB, a bad `id`, an
+  empty or long description, or a duplicate is left out. A folder
+  without the marker, or a link, is never written, replaced or removed in the person's own folder: a
+  person's own skill named `os-...` blocks the platform skill of that name until it is renamed, and the
+  box logs `os.skills.blocked` (warn, once per change) and a line on the daemon's output. In the managed
+  folder (privilege separation) nothing but this sync writes, so everything there without the marker
+  (an unmarked folder, a file, a link) is removed (`strays` in the log) and never followed. That removal
+  runs only when the folder is exactly `/run/dispatch/claude-skills`, a real directory (not a link),
+  root-owned with mode `0755`, and the target of `/etc/claude-code/.claude/skills`; otherwise the box
+  logs `straysRefused` (warn) and leaves unmarked entries alone, so a wrong `DISPATCH_CLAUDE_SKILLS_DIR`
+  cannot make the daemon empty another folder.
+- **A rejected update keeps the installed skill.** When a 200 carries an entry the box rejects (a body
+  over 48 KiB, a bad folder, a bad etag) for an id the box already has, the installed folder stays
+  (`keptRejected` in the log, warn) until a good entry arrives or the id leaves `skills`. Only an id
+  absent from `skills` is removed.
+- **Where.** With privilege separation: Claude Code's MANAGED skills folder. The image links
+  `/etc/claude-code/.claude/skills` to `/run/dispatch/claude-skills` (root, `0755`, made again by the
+  entrypoint; a start stops when it is not root-owned and closed to others). The daemon (root) writes
+  there with plain file calls, because no part of that path is the agent's. The agent user can read the
+  skills and cannot change, add or remove one. One folder serves every Claude account of the box.
+  Without privilege separation (one user): `skills/` of the primary Claude config dir
+  (`CLAUDE_CONFIG_DIR`, else `~/.claude`), which every added account links to
+  (`auth/claude-config-dirs.ts`).
+- **The limit of the one-user layout.** There the agent is the daemon's user and can write the skills
+  folder. It can edit a platform skill or make a folder with a forged marker. The next refresh (at the
+  latest the next spawn, or 15 minutes) writes the edited folder again and removes the forged one, so a
+  forgery does not reach a new thread through the sync. It can still write a skill under any other name,
+  as on every install. A business person runs only on a box with privilege separation.
+- **What the managed folder does not stop.** The agent can still write its own skills in
+  `~/.claude/skills`, as any person can; such a skill is not a platform skill and does not carry the
+  platform's authority. A user skill with the SAME name as a managed platform skill does not replace
+  it: measured 2026-12-02 in the image (Claude Code 2.1.322), the skill list sent to the model held only
+  the managed one.
+- **Box log.** `os.skills` (outcome, trigger, target `managed` or `user`, status, counts of written and
+  removed folders, the folders in `conflicts` and `failed`, `rejected`): a line when the result changes
+  or a folder was written or removed. No skill text, no header.
+- **The proof.** `docker/hosted/privsep-proof/run-proof.sh` gives the box one skill from its stand-in
+  platform and checks: the folder, the link and the skill belong to root (`755`/`644`); the agent user
+  reads the skill through `/etc/claude-code/.claude/skills`; the agent user cannot add, edit or remove a
+  skill, nor move the folder or replace the link. `attack.sh` tries the same from a workload.
+- **To measure on the first start with the image.** Claude Code must load the managed folder (measured
+  2026-12-02 in a local build of the image, Claude Code 2.1.322: `managed=/etc/claude-code/.claude/skills`,
+  and a managed skill reached the model's skill list). As the agent user, in a project folder:
+
+  ```sh
+  claude --debug -p 'list your skills' 2>&1 | grep 'Loading skills from'
+  ```
+
+  The line must start `Loading skills from: managed=/etc/claude-code/.claude/skills`, and the answer
+  must name `os-...` skills the platform sent. If the managed path differs, Claude Code does not see the
+  platform's skills on a box with privilege separation: change the image link, not the daemon.
 
 ## Idle thread processes
 
@@ -797,4 +874,5 @@ What the self-check cannot see. Measure each once, at the first start on the rea
 | Task volumes at `/run/dispatch` and `/tmp` take the image's owner and mode (`/tmp`: `1777`) | A chat thread answers a turn; `stat -c '%a' /tmp` prints `1777` | The harnesses cannot write scratch files |
 | A workload cannot learn the path of the task's credential endpoint | As uid 1000: the task metadata address without its identifier gives no credential path (assumption 2 covers the environments) | An agent can use the box's own role: its own two access points, nothing of another box |
 | `fs.protected_symlinks` is 1 | `cat /proc/sys/fs/protected_symlinks` | A 0 matters only for `/tmp`, which the daemon does not trust |
+| Claude Code reads its managed skills from `/etc/claude-code/.claude/skills` (the platform's connection skills) | As uid 1000: `claude --debug -p 'list your skills' 2>&1 \| grep 'Loading skills from'` prints `managed=/etc/claude-code/.claude/skills` ("Connection skills") | Threads do not get the platform's skills; nothing else changes |
 | A workload cannot make a user namespace (the platform's default seccomp filter refuses it; the sysctl `user.max_user_namespaces` cannot be set on Fargate) | `unshare -Ur true` as uid 1000 must fail; the box log has no self-check failure `userns`; the capabilities include `privsep-v1` | A user namespace is NOT harmless: in one a workload mounts an empty folder over `/etc/claude-code` and a nested harness runs with no managed policy. The self-check fails, `privsep-v1` is not reported, and the platform gives the box no business person |
