@@ -112,7 +112,7 @@ export const HISTORY_HINT = 'Earlier messages can hold secrets or file contents.
 export const HIDE_SECRETS_HINT = 'Hides secret values Dispatch knows (Doppler, Inbox secrets) from viewers.';
 export const HISTORY_OFF_HINT = `Off: viewers see only what happens after sharing starts. A CLI thread can still draw earlier screen text again when its window changes size. ${HISTORY_HINT}`;
 /** The Interact section (second review, H3): history off does not hide history from the agent, and a viewer's words stay. */
-export const INTERACT_WARNING = "People with this link can ask the thread about anything in its history, also with earlier messages off. What they write stays in the thread's context after their turn.";
+export const INTERACT_WARNING = 'Viewers can ask the thread about its whole history, also with earlier messages off. What they write stays in the thread.';
 export const INTERACT_NEEDS_CLAUDE = 'Interact needs a Claude thread';
 
 /** The PIN alphabet (owner request 2026-12-01): letters and digits with no look-alikes (no I, L, O, 0, 1). */

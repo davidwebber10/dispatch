@@ -1,7 +1,9 @@
 /**
  * Review page for "share a thread live" (owner UI, 2026-12-01). Dev server only:
  *   DISPATCH_API_TARGET=http://127.0.0.1:9 npx vite --port 5181  ->  /lab/share-screens.html?scene=<name>
- * Two-link modal scenes (2026-12-01): modal (no link), modal-view-live, modal-both-live; the bar with
+ * Two-link modal scenes (2026-12-01): modal (no link), modal-view-live, modal-both-live, modal-active,
+ * modal-active-offline (the redesigned dialog; approval=ask adds an MCP server to the sample tools,
+ * which the daemon takes only with Ask me every time); the bar with
  * both links: pretty-both.
  * Security review 2 (2026-12-01): pretty-approval&long=1&hidden=1 (an approval card with a long text, a
  * run of empty lines and hidden characters); modal-full-control (the Interact form with Run commands
@@ -67,7 +69,7 @@ const other = { ...claude, id: 't4', label: 'Update the README', config: {} } as
 const viewers = [{ vid: 'v1', name: 'Jeff Hill' }, { vid: 'v2', name: 'Jason Detamore' }];
 const share = (over: Partial<ShareInfo> = {}): ShareInfo => ({
   id: 'k3m9q2wz7hxa', terminalId: 't1', url: 'https://lookwith.me/k3m9q2wz7hxa', pin: 'HT4WN8RZ', kind: 'pretty',
-  mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'mcp__Atlassian__*'], approval: (q.get('approval') as ShareInfo['approval']) ?? 'filter',
+  mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch', ...(q.get('approval') === 'ask' ? ['mcp__Atlassian__*'] : [])], approval: (q.get('approval') as ShareInfo['approval']) ?? 'filter',
   expiresAt: NOW + (65 * 60 + 12) * 1000, createdAt: NOW - 55 * 60_000, history: q.get('history') === '1',
   viewerTurn: q.get('turn') ? { phase: 'open', name: 'Jason Detamore' } : null,
   hostOnline: true, viewers, pending: [], interactAllowed: true, maskSecrets: q.get('mask') !== '0', ...over,

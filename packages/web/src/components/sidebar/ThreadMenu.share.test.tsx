@@ -36,7 +36,7 @@ describe.each([['desktop', false], ['phone', true]] as const)('the Share… row 
     expect(row.textContent).toContain('A live link someone else can watch');
     fireEvent.click(row);
     expect(await screen.findByRole('dialog', { name: 'Share thread' })).toBeTruthy();
-    expect((await screen.findAllByRole('button', { name: 'Create link' })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByRole('button', { name: /^Create (View only|Interact) link$/ })).length).toBeGreaterThan(0);
   });
 });
 
