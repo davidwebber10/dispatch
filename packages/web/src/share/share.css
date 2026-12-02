@@ -49,7 +49,7 @@ button { font-family: inherit; }
 .share-main { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .share-bottom { flex: none; background: var(--color-base); }
 
-/* Pretty: the conversation. PrettyView draws the owner's own timeline (renderTimeline and its leaves,
+/* Pretty: the conversation. PrettyView draws the owner's own chat body (ChatBody: renderTimeline and its leaves,
    inline-styled with theme.css tokens), so only the frame around it lives here. */
 .share-pretty { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--color-base); }
 .share-scroll { overscroll-behavior: contain; }
@@ -58,7 +58,6 @@ button { font-family: inherit; }
    tabs 3px taller here, so a pointer in a tool output landed 3px off (pointer lab, 2026-12-01).
    :where() keeps this below any class rule (the presence markers set their own font). */
 :where(.share-pretty) button { font-family: revert; }
-.share-empty { padding: var(--space-8) 0; text-align: center; color: var(--color-text-tertiary); font: 400 var(--fs-13) var(--font-sans); }
 
 /* CLI: the terminal, at the host's size, scaled by font to the width */
 .share-cli { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-3); background: var(--color-canvas); display: flex; justify-content: safe center; align-items: flex-start; }

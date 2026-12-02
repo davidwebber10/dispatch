@@ -94,18 +94,17 @@ export function foldItems(raw: unknown[]): Folded {
 }
 
 /**
- * The transcript for the owner's own timeline (renderTimeline, viewer parity 2026-12-01): every
- * ConvItem in order, tool results included (the timeline pairs them), and the journal item each one
- * came from (the presence anchor, `data-share-item`).
+ * The transcript for the one chat body (ChatBody, via useShareChatSource): every ConvItem in order, tool
+ * results included (the timeline pairs them). Each carries its journal seq, the presence anchor
+ * (`data-share-item`), from the owner's fold.
  */
-export interface Timeline { items: ViewItem[]; itemOf: Map<ConvItem, string> }
+export interface Timeline { items: ViewItem[] }
 
 export function timelineOf(raw: unknown[]): Timeline {
   const items: ViewItem[] = [];
-  const itemOf = new Map<ConvItem, string>();
   for (const it of raw) {
     if (!isShareItem(it)) continue;
-    for (const c of rowsOf(it)) { items.push(c); itemOf.set(c, it.id); }
+    for (const c of rowsOf(it)) items.push(c);
   }
-  return { items, itemOf };
+  return { items };
 }
