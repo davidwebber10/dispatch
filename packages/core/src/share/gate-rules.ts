@@ -18,13 +18,50 @@ import dns from 'node:dns/promises';
 const DENY_NAME_RES: RegExp[] = [
   /^\.env/i, /\.pem$/i, /\.key$/i, /^id_/i, /^\.npmrc$/i, /^\.netrc$/i, /^\.pgpass$/i, /\.p12$/i, /\.pfx$/i,
   /^\.git-credentials$/i, /^credentials(\.json)?$/i,
+  // Security review 2 (L6): Cloudflare, Terraform, Python, Java key stores and a plain secrets file.
+  /^\.dev\.vars/i, /\.tfvars(\.json)?$/i, /\.tfstate(\.backup)?$/i, /^secrets?\.(json|ya?ml|toml)$/i, /^\.pypirc$/i,
+  /\.jks$/i, /\.keystore$/i,
 ];
+
+/** The file name extensions a viewer's `*.ext` search may never name (security review 2, H2). */
+const DENY_EXTS = new Set(['env', 'pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'tfvars', 'tfstate', 'backup', 'pgpass', 'netrc', 'npmrc', 'pypirc', 'vars', 'credentials']);
+
+/** True when a file name is on the hard deny list. */
+export function deniedName(base: string): boolean {
+  return DENY_NAME_RES.some((re) => re.test(base));
+}
 
 /** Folders under the home folder that are never readable by a viewer. */
 export const DENY_HOME_DIRS = ['.dispatch', '.claude', '.ssh', '.aws', '.config/gcloud', '.docker', 'Library/Keychains', '.gnupg', '.kube'];
 
-/** Glob text that names a denied file (Grep's `glob`, Glob's `pattern`). */
-const DENY_GLOB_RE = /(\.env|\.pem|\.key|(^|[/*])id_|\.npmrc|\.netrc|\.git\/|\.git-credentials|\.ssh|\.aws|\.dispatch|\.claude)/i;
+/**
+ * The only glob a viewer may give Grep or Glob (security review 2, H2): `*.ext` or `**\/*.ext`, with a plain
+ * extension. Any other glob can name a secret file with a wildcard (`.en?`, `.[e]nv*`, `*.{pe}m`), and ripgrep
+ * lets an explicit glob override the ignore rules, so text matching cannot be trusted.
+ */
+const SAFE_GLOB_RE = /^(?:\*\*\/)?\*\.([A-Za-z0-9_-]{1,16})$/;
+
+/** Why a viewer may not use `glob` (Grep's `glob`, Glob's `pattern`), or null. */
+export function globDenied(glob: string): string | null {
+  const m = SAFE_GLOB_RE.exec(glob);
+  if (!m) return 'Viewers may search only with a pattern of the form *.ext or **/*.ext (for example **/*.ts); give the folder as the path.';
+  const ext = m[1].toLowerCase();
+  if (DENY_EXTS.has(ext) || deniedName(`x.${ext}`)) return 'That pattern names files that may hold secrets; viewers may not search them.';
+  return null;
+}
+
+/** Why a viewer may not search `root` with no glob: it is a folder whose own entries hold a denied file name. */
+function rootHoldsSecrets(root: string): string | null {
+  let st: fs.Stats;
+  try { st = fs.statSync(root); } catch { return null; }
+  if (!st.isDirectory()) return null;
+  let names: string[];
+  try { names = fs.readdirSync(root); } catch { return 'The gate cannot read that folder, so viewers may not search it.'; }
+  if (names.some(deniedName) || names.includes('.git-credentials')) {
+    return 'That folder holds a file that may hold secrets; viewers may search it only with a pattern of the form **/*.ext.';
+  }
+  return null;
+}
 
 export interface PathContext { cwd: string | null; home?: string }
 
@@ -47,13 +84,19 @@ function inside(root: string, p: string): boolean {
 }
 
 /** Why a viewer may not touch `raw` (a path from a tool's input), or null when it may. */
+/** The real path a viewer's tool input names: `~` expanded, a relative path resolved, symlinks followed. */
+export function resolveViewerPath(raw: string, ctx: PathContext): string {
+  const home = ctx.home ?? os.homedir();
+  const expanded = raw === '~' || raw.startsWith('~/') ? path.join(home, raw.slice(1)) : raw;
+  const abs = path.isAbsolute(expanded) ? expanded : path.resolve(ctx.cwd ?? '/', expanded);
+  return realpathLoose(abs);
+}
+
 export function pathDenied(raw: unknown, ctx: PathContext): string | null {
   if (!ctx.cwd) return 'The thread has no working directory, so file tools are off for viewers.';
   if (typeof raw !== 'string' || !raw.trim()) return 'The tool gave no path.';
   const home = ctx.home ?? os.homedir();
-  const expanded = raw === '~' || raw.startsWith('~/') ? path.join(home, raw.slice(1)) : raw;
-  const abs = path.isAbsolute(expanded) ? expanded : path.resolve(ctx.cwd, expanded);
-  const real = realpathLoose(abs);
+  const real = resolveViewerPath(raw, ctx);
   const root = realpathLoose(ctx.cwd);
   if (!inside(root, real)) return `Viewers may only use files inside the thread's working directory (${ctx.cwd}).`;
   for (const d of DENY_HOME_DIRS) {
@@ -61,7 +104,7 @@ export function pathDenied(raw: unknown, ctx: PathContext): string | null {
   }
   const parts = path.relative(root, real).split(path.sep);
   const base = parts[parts.length - 1] ?? '';
-  if (DENY_NAME_RES.some((re) => re.test(base))) return 'That file may hold secrets; viewers may not use it.';
+  if (deniedName(base)) return 'That file may hold secrets; viewers may not use it.';
   for (let i = 0; i < parts.length - 1; i++) if (parts[i] === '.git' && parts[i + 1] === 'config') return 'That file may hold secrets; viewers may not use it.';
   return null;
 }
@@ -92,20 +135,19 @@ export function fileToolDenied(tool: string, input: unknown, ctx: PathContext): 
       const base = typeof i.path === 'string' && i.path ? i.path : ctx.cwd ?? '';
       const p = pathDenied(base, ctx);
       if (p) return p;
-      if (typeof i.glob === 'string') {
-        if (DENY_GLOB_RE.test(i.glob)) return 'That pattern names files that may hold secrets; viewers may not search them.';
-        if (i.glob.includes('..') || path.isAbsolute(i.glob)) return pathDenied(path.resolve(base, globBase(i.glob)), ctx) ?? (i.glob.includes('..') ? 'Viewers may not use .. in a pattern.' : null);
+      if (i.glob !== undefined) {
+        if (typeof i.glob !== 'string') return 'The tool gave a pattern that is not text.';
+        return globDenied(i.glob);
       }
-      return null;
+      // No glob: ripgrep reads every file under the root. Refuse a root whose own entries name a secret file.
+      return rootHoldsSecrets(resolveViewerPath(base, ctx));
     }
     case 'Glob': {
       const base = typeof i.path === 'string' && i.path ? i.path : ctx.cwd ?? '';
       const p = pathDenied(base, ctx);
       if (p) return p;
       if (typeof i.pattern !== 'string') return 'The tool gave no pattern.';
-      if (i.pattern.split('/').includes('..')) return 'Viewers may not use .. in a pattern.';
-      if (DENY_GLOB_RE.test(i.pattern)) return 'That pattern names files that may hold secrets; viewers may not search them.';
-      return pathDenied(path.resolve(base, globBase(i.pattern)), ctx);
+      return globDenied(i.pattern);
     }
     default:
       return null;
