@@ -33,6 +33,7 @@ export interface Env {
   PRICE_GB_SECOND_PER_MILLION?: string;
   PRICE_WRITE_PER_MILLION?: string;
   DO_MEMORY_GB?: string;
+  HEALTH_CACHE_MS?: string;
   REGISTRATIONS_PER_NET_PER_DAY?: string;
   REGISTRATIONS_PER_ASN_PER_DAY?: string;
   REGISTRATIONS_PER_POW_BIT?: string;

@@ -190,3 +190,16 @@ export function powBits(env: Pick<Env, 'POW_BITS'>): number {
   const n = Number(env.POW_BITS);
   return Number.isInteger(n) && n >= 0 && n <= 32 ? n : HOSTED_CAPS.powBits;
 }
+
+// ---- /api/health: the day state, kept 30 s in the Worker (Fable M5) --------------------------------
+
+const HEALTH_TTL_MS = 30_000;
+let health: { state: string; at: number } | null = null;
+/** HEALTH_CACHE_MS (env) changes the 30 s; the live test sets 0. */
+export function cachedHealth(now: number, env: Pick<Env, 'HEALTH_CACHE_MS'> = {}): string | null {
+  const n = Number(env.HEALTH_CACHE_MS);
+  const ttl = env.HEALTH_CACHE_MS !== undefined && Number.isFinite(n) && n >= 0 ? n : HEALTH_TTL_MS;
+  return health && now - health.at < ttl ? health.state : null;
+}
+export function keepHealth(state: string, now: number): void { health = { state, at: now }; }
+export function resetHealthCache(): void { health = null; }

@@ -144,6 +144,15 @@ function dayKey(day: string): string | null {
   return Number.isFinite(t) ? Math.floor(t / DAY_MS).toString(36) : null;
 }
 
+/** A Budget call gives up after this long (Fable M5): a slow meter never holds a room or a request. */
+export const BUDGET_TIMEOUT_MS = 2000;
+
+export function withTimeout<P extends PromiseLike<unknown>>(p: P, ms = BUDGET_TIMEOUT_MS): Promise<Awaited<P>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const t = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('budget_timeout')), ms); });
+  return (Promise.race([p, t]) as Promise<Awaited<P>>).finally(() => clearTimeout(timer));
+}
+
 export function budgetStub(env: Env): DurableObjectStub<Budget> {
   return env.BUDGET!.get(env.BUDGET!.idFromName('global'));
 }

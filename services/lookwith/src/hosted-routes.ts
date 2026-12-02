@@ -4,9 +4,9 @@
 // id never wakes a Durable Object.
 import { PROTOCOL_VERSION, SHARE_ID_RE, type CreateShareBody } from './protocol';
 import { safeEqual } from './crypto';
-import { budgetStub } from './budget';
+import { budgetStub, withTimeout } from './budget';
 import {
-  HOSTED_CAPS, checkPow, installFromRequest, installToken, ipKey, ipTag, keyTag, leadingZeroBits, netKey, powBits, shareIdValid, signedShareId,
+  HOSTED_CAPS, cachedHealth, checkPow, installFromRequest, keepHealth, installToken, ipKey, ipTag, keyTag, leadingZeroBits, netKey, powBits, shareIdValid, signedShareId,
 } from './hosted';
 import type { Env } from './env';
 
@@ -37,8 +37,10 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
 
   if (url.pathname === '/api/health') {
     if (await limited(env.API_LIMIT, rateKey)) return json({ error: 'rate_limited' }, 429);
-    let relay: string = 'unknown';
-    try { relay = (await budgetStub(env).health()).state; } catch { /* the meter is down: say so */ }
+    let relay = cachedHealth(Date.now(), env) ?? 'unknown';
+    if (relay === 'unknown') {
+      try { relay = (await withTimeout(budgetStub(env).health())).state; keepHealth(relay, Date.now()); } catch { /* the meter is down: say so */ }
+    }
     return json({ ok: true, version: env.VERSION ?? 'dev', protocol: PROTOCOL_VERSION, hosted: true, relay });
   }
 
@@ -58,7 +60,7 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
     const asn = String((req as Request & { cf?: { asn?: unknown } }).cf?.asn ?? 'unknown');
     let r;
     try {
-      r = await budgetStub(env).register(rateKey, pow.key, { net: await keyTag(key, 'net', netKey(ip)), asn: await keyTag(key, 'asn', asn), bits: leadingZeroBits(pow.key) });
+      r = await withTimeout(budgetStub(env).register(rateKey, pow.key, { net: await keyTag(key, 'net', netKey(ip)), asn: await keyTag(key, 'asn', asn), bits: leadingZeroBits(pow.key) }));
     } catch { return json({ error: 'relay_unavailable' }, 503); }
     if (!r.ok) return json({ error: r.error, ...(r.bits ? { bits: r.bits } : {}) }, r.status);
     return json({ installId: r.installId, token: await installToken(key, r.installId) }, 201);
@@ -66,7 +68,7 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
   if (url.pathname === '/api/installs/me' && req.method === 'DELETE') {
     const installId = await installFromRequest(req, key);
     if (!installId) return json({ error: 'unauthorized' }, 401);
-    try { await budgetStub(env).revoke(installId); } catch { return json({ error: 'relay_unavailable' }, 503); }
+    try { await withTimeout(budgetStub(env).revoke(installId)); } catch { return json({ error: 'relay_unavailable' }, 503); }
     return json({ ok: true });
   }
 
@@ -85,14 +87,14 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
     const id = await signedShareId(key);
     const budget = budgetStub(env);
     let admit;
-    try { admit = await budget.admit(installId, id, body.expiresAt); } catch { return json({ error: 'relay_budget' }, 503); }
+    try { admit = await withTimeout(budget.admit(installId, id, body.expiresAt)); } catch { return json({ error: 'relay_budget' }, 503); }
     if (!admit.ok) return json({ error: admit.error }, admit.status);
     const headers = new Headers({ 'content-type': 'application/json', 'x-lw-id': id, 'x-lw-owner': '1', 'x-lw-install': installId });
     const res = await env.ROOM.get(env.ROOM.idFromName(id)).fetch(new Request(`${url.origin}/api/shares/${id}`, {
       method: 'POST', headers, body: JSON.stringify({ ...body, id }),
     }));
     if (res.status !== 201) {
-      try { await budget.release(installId, id); } catch { /* it expires */ }
+      try { await withTimeout(budget.release(installId, id)); } catch { /* it expires */ }
       return res;
     }
     return json({ ok: true, id }, 201);
@@ -116,7 +118,7 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
       if (op === 'host') {
         // A final refusal here stops the daemon's retries (relay_budget, install_quota, banned in x-lw-error).
         let check: Awaited<ReturnType<ReturnType<typeof budgetStub>['hostCheck']>> | null = null;
-        try { check = await budgetStub(env).hostCheck(installId); } catch { /* the meter is down: a live share goes on */ }
+        try { check = await withTimeout(budgetStub(env).hostCheck(installId)); } catch { /* the meter is down: a live share goes on */ }
         if (check && !check.ok) return json({ error: check.error }, check.status);
       }
       headers.set('x-lw-owner', '1');

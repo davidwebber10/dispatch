@@ -93,7 +93,7 @@ beforeAll(async () => {
     durable_objects: { bindings: [{ name: 'ROOM', class_name: 'ShareRoom' }, { name: 'BUDGET', class_name: 'Budget' }] },
     migrations: [{ tag: 'v1', new_sqlite_classes: ['ShareRoom'] }, { tag: 'v2', new_sqlite_classes: ['Budget'] }],
     vars: {
-      HOSTED: '1', POW_BITS: '4', METER_PERSIST_EVERY: '2', METER_FLUSH_EVERY: '5', REGISTRATIONS_PER_NET_PER_DAY: '1000', // every test IP is in 10.9.0.0/24
+      HOSTED: '1', POW_BITS: '4', METER_PERSIST_EVERY: '2', METER_FLUSH_EVERY: '5', REGISTRATIONS_PER_NET_PER_DAY: '1000', HEALTH_CACHE_MS: '0', // every test IP is in 10.9.0.0/24; health read live
       DAILY_BUDGET_USD: '1', NEW_POOL_USD: '1', PRICE_WS_MESSAGE_PER_MILLION: '30000',
       PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0', INSTALL_SHARE_OF_DAY: '1', INSTALL_SHARE_OF_POOL: '1',
     },

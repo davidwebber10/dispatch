@@ -7,7 +7,7 @@ import {
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
-import { atLeast, budgetStub, type Level, type Usage } from './budget';
+import { atLeast, budgetStub, withTimeout, type Level, type Usage } from './budget';
 import { HostLimiter, RoomMeter } from './meter';
 import { HOSTED_CAPS, isHosted } from './hosted';
 
@@ -569,7 +569,7 @@ export class ShareRoom extends DurableObject<Env> {
   private async report(delta: Usage, final: boolean): Promise<Level> {
     const m = await this.loadMeta();
     if (!m?.installId) return 'normal';
-    return (await budgetStub(this.env).report(m.installId, m.id, delta, final)).level;
+    return (await withTimeout(budgetStub(this.env).report(m.installId, m.id, delta, final))).level;
   }
 
   /** Count a message before it is parsed; hold the host to its rate; end the room at the top level. False: dropped. */
@@ -616,7 +616,7 @@ export class ShareRoom extends DurableObject<Env> {
   /** The Budget's live record follows the room's end time (its 3-slot count and the ban reach the room). */
   private async syncLive(m: Meta) {
     if (!m.installId || m.expiresAt === null || !this.env.BUDGET) return;
-    try { await budgetStub(this.env).setLive(m.installId, m.id, m.expiresAt); } catch { /* the budget is down: a report later */ }
+    try { await withTimeout(budgetStub(this.env).setLive(m.installId, m.id, m.expiresAt)); } catch { /* the budget is down: a report later */ }
   }
 
   private maxViewers(): number { return this.meterOf() ? HOSTED_CAPS.viewersPerShare : LIMITS.maxViewers; }

@@ -499,7 +499,7 @@ describe('RoomMeter', () => {
     await b.msg(1);
     await b.close();
     expect(reports.at(-1)!.final).toBe(true);
-    expect(reports.reduce((n, r) => n + r.delta.msgs, 0)).toBe(6);
+    expect(reports.reduce((n, r) => n + r.delta.msgs, 0)).toBe(6 + 4); // + the wake charge (persistEvery − 1)
   });
 
   it('flushes on close with the requests and the active time', async () => {
@@ -512,7 +512,7 @@ describe('RoomMeter', () => {
     expect(reports.at(-1)!.final).toBe(true);
     const sum = (k: keyof typeof zero) => reports.reduce((n, r) => n + r.delta[k], 0);
     expect(sum('reqs')).toBe(1);
-    expect(sum('msgs')).toBe(2);
+    expect(sum('msgs')).toBe(2 + 4); // + the wake charge (persistEvery − 1)
     expect(sum('activeMs')).toBeGreaterThanOrEqual(4000);
   });
 
@@ -585,6 +585,50 @@ describe('H2: HTTP requests count like messages', () => {
     expect(st.level).toBe('normal');
     const older = H.newInstallId(now - 30 * DAY);
     expect((await b.admit(older, 'o', now + 3_600_000)).ok).toBe(true);
+  });
+});
+
+describe('M5: the meter under load', () => {
+  const zero = { msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 };
+  it('a report in flight: messages that arrive meanwhile are neither counted twice nor lost', async () => {
+    const storage = fakeStorage();
+    const reports: Array<typeof zero> = [];
+    let release: () => void = () => {};
+    let hold = false;
+    const m = new M.RoomMeter(storage as never, async (d) => {
+      reports.push(d);
+      if (hold) await new Promise<void>((r) => { release = r; });
+      return 'normal';
+    }, { persistEvery: 2, flushEvery: 4, now: () => 1 });
+    await m.msg(1); // the wake check
+    const charged = reports[0].msgs;
+    hold = true;
+    const all: Promise<unknown>[] = [];
+    for (let i = 0; i < 12; i++) all.push(m.msg(1)); // the input gate is open while a report waits
+    await new Promise((r) => setTimeout(r, 5));
+    hold = false;
+    release();
+    for (let k = 0; k < 10; k++) { await new Promise((r) => setTimeout(r, 1)); release(); }
+    await Promise.all(all);
+    await m.close();
+    expect(reports.reduce((n, r) => n + r.msgs, 0)).toBe(charged + 12);
+  });
+  it('each wake is charged persistEvery − 1 messages: the counts a hibernation may drop from memory', async () => {
+    const storage = fakeStorage();
+    const reports: Array<typeof zero> = [];
+    const m = new M.RoomMeter(storage as never, async (d) => { reports.push(d); return 'normal'; }, { persistEvery: 50, flushEvery: 1000, now: () => 1 });
+    await m.msg(1);
+    expect(reports[0].msgs).toBe(50);
+  });
+  it('Budget calls give up after 2 s', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = B.withTimeout(new Promise(() => {}), 2000);
+      const caught = p.catch((e: Error) => e.message);
+      await vi.advanceTimersByTimeAsync(2001);
+      expect(await caught).toBe('budget_timeout');
+      expect(await B.withTimeout(Promise.resolve(7), 2000)).toBe(7);
+    } finally { vi.useRealTimers(); }
   });
 });
 
@@ -732,6 +776,25 @@ describe('hosted Worker routes', () => {
     expect((await call(env, `/api/shares/${id}/host`, { headers: auth, ip: '203.0.113.3' })).status).toBe(429);
     expect(keys.filter((k) => k === `install:${installId}`)).toHaveLength(3);
   });
+
+  it('M5: /api/health keeps the level for 30 s in the Worker', async () => {
+    const { env, b } = await hostedEnv();
+    H.resetHealthCache();
+    const spy = vi.spyOn(b, 'health');
+    await call(env, '/api/health');
+    await call(env, '/api/health');
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('M5: a Budget that does not answer: a create is refused with relay_budget after 2 s', async () => {
+    const { env } = await hostedEnv();
+    const { token } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string };
+    const stuck = { ...(env as object), BUDGET: { idFromName: () => 'g', get: () => ({ admit: () => new Promise(() => {}) }) } } as never;
+    const t0 = Date.now();
+    const r = await call(stuck, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
+    expect(r.status).toBe(503);
+    expect(Date.now() - t0).toBeLessThan(3500);
+  }, 6000);
 
   it('health reports the day state', async () => {
     const { env } = await hostedEnv();

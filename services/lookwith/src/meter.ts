@@ -62,7 +62,7 @@ export class RoomMeter {
   async req(): Promise<Level> {
     this.touch();
     this.mem.reqs += 1;
-    return this.counted();
+    return this.serial(() => this.counted());
   }
   /** A storage row written (the snapshot). */
   write(): void { this.mem.writes += 1; }
@@ -72,7 +72,19 @@ export class RoomMeter {
     this.touch();
     this.mem.msgs += 1;
     this.mem.bytes += bytes;
-    return this.counted();
+    return this.serial(() => this.counted());
+  }
+
+  /**
+   * One storage-and-report step at a time (Fable M5): a report is an RPC, the input gate opens while it waits,
+   * and a second step that read the same stored counts would report them twice (or delete what the first wrote).
+   * The counts in memory grow meanwhile; the next step takes them all.
+   */
+  private chain: Promise<unknown> = Promise.resolve();
+  private serial<T>(f: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(f, f);
+    this.chain = run.catch(() => {});
+    return run;
   }
 
   /** Messages and requests: one count for the wake check, the persist and the report. */
@@ -88,12 +100,12 @@ export class RoomMeter {
 
   /** A socket closed: write the counts in memory to storage (a flush only when enough have gathered). */
   async save(): Promise<void> {
-    if (events(this.mem) || this.mem.writes) await this.persist(false);
+    await this.serial(async () => { if (events(this.mem) || this.mem.writes) await this.persist(false); });
   }
 
   /** The room ends: everything goes to the Budget. */
   async close(): Promise<Level> {
-    await this.persist(true);
+    await this.serial(() => this.persist(true));
     return this.level;
   }
 
@@ -106,6 +118,9 @@ export class RoomMeter {
 
   private async wakeCheck(): Promise<void> {
     const m = this.takeMem();
+    // A wake: the hibernation before it may have dropped up to persistEvery − 1 counts from memory (no timer
+    // persists them). Charge them here, so a room that sleeps often never runs below its real count (Fable M5).
+    m.msgs += this.persistEvery - 1;
     try {
       this.level = await this.report(m, false);
     } catch {
