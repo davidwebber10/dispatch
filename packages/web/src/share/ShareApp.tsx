@@ -24,7 +24,7 @@ export function EndedScreen({ reason }: { reason?: string }) {
   return (
     <main className="share-center">
       <div className="share-card share-ended" role="status">
-        <LinkBreak size={26} weight="duotone" className="share-ended__icon" />
+        <LinkBreak size={26} className="share-ended__icon" />
         <h1 className="share-gate__title">This share has ended or does not exist</h1>
         <p className="share-gate__lead">{reason ?? 'Ask the owner for a new link.'}</p>
       </div>
@@ -101,7 +101,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
     return (
       <main className="share-center">
         <div className="share-card share-ended" role="status">
-          <Browsers size={26} weight="duotone" className="share-ended__icon" />
+          <Browsers size={26} className="share-ended__icon" />
           <h1 className="share-gate__title">This share is open in another tab.</h1>
           <p className="share-gate__lead">One tab at a time can watch. Use this tab and the other one stops.</p>
           <button type="button" className="share-btn share-btn--primary" onClick={() => { dispatch({ type: 'replaced', on: false }); setEpoch((n) => n + 1); }}>Use here</button>
