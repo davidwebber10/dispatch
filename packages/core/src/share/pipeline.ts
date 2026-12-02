@@ -1,10 +1,23 @@
 // The viewer prompt pipeline (spec "Daemon", hardened by the security review of 2026-12-01):
-// mode check → name check → (filter) Haiku screen / (ask) the owner → queue → delivery at an idle
-// turn boundary with a per-turn nonce → the tool gate for exactly that turn.
+// mode check → name check → (filter) Haiku screen / (ask) the owner → one of two ways in:
 //
-// Turn boundary (review item 2): a viewer prompt goes in ONLY when the thread is idle. Its turn is
-// written (turns.ts: SQLite + the marker file) BEFORE the text reaches the thread. A CLI turn opens
-// at the UserPromptSubmit that carries its nonce; a Pretty turn opens at the send (the echo is
+//  1. The AI check passed it (`by: 'screen'`) or the share lets every prompt in (`by: 'allow'`):
+//     queue → delivery at an idle turn boundary with a per-turn nonce → the tool gate for exactly
+//     that turn. Nobody read the text, so the share's tools are all it gets.
+//  2. The owner approved it (`by: 'owner'`, with or without an edit; owner decision 2026-12-01: "if i
+//     approve someones message it should go in just like mine do"): it goes in AT ONCE, through the
+//     same route as the owner's own message, also while the thread is busy (Pretty: the stdin write
+//     the owner's chat uses mid-turn; CLI: typed into the input box, where the CLI queues it like the
+//     owner's own typing). No viewer turn, no tool gate: the owner read the exact text, so it runs with
+//     the thread's own tools. It is still wrapped as a guest message (<shared-viewer name nonce>, source
+//     'viewer'), so the model and the transcript know who wrote it. The one exception: while a GATED
+//     viewer turn holds the thread (pending or open), it never goes into that turn (it would get the
+//     share's tools and break the gate's accounting). It waits at the head of the queue and goes the
+//     moment that turn ends, busy or not, ahead of every screened or allowed prompt.
+//
+// Turn boundary (review item 2) for way 1: a viewer prompt goes in ONLY when the thread is idle. Its
+// turn is written (turns.ts: SQLite + the marker file) BEFORE the text reaches the thread. A CLI turn
+// opens at the UserPromptSubmit that carries its nonce; a Pretty turn opens at the send (the echo is
 // synchronous). It closes only at that turn's end: Stop or StopFailure, or the process's exit or
 // restart. While it runs, the owner's own input to the thread is held (service.ts).
 import crypto from 'node:crypto';
@@ -34,6 +47,8 @@ export const VIEWER_REASONS = {
   queueFull: 'Too many messages are waiting. Try again later.',
   waiting: 'The owner will review it.',
   queued: 'It goes in when the thread finishes its turn.',
+  /** An approved prompt that waits for a gated viewer turn (the only time an approved prompt waits). */
+  afterViewerTurn: 'It goes in when the current viewer message finishes.',
   cancelled: 'You cancelled it.',
   cancelOnly: 'This share lets every message in, so it cannot change now. You can cancel it.',
   emptyEdit: 'The edit is empty. The message did not change.',
@@ -108,6 +123,11 @@ export interface PipelineDeps {
   context?(terminalId: string): ScreenContext[];
   /** Put the viewer's message (already wrapped with the nonce) in the thread. Throws when it cannot. */
   deliver(terminalId: string, name: string, nonce: string, text: string): void;
+  /**
+   * Put an owner-approved viewer message in the thread NOW, through the owner's own route (busy or not), wrapped
+   * as a guest message with `nonce`. No viewer turn is open for it. Throws when it cannot.
+   */
+  deliverApproved(terminalId: string, name: string, nonce: string, text: string): void;
   /** 'open' for a thread whose turn starts at the send (Pretty); 'pending' for one that confirms it (CLI). */
   startPhase(terminalId: string): 'pending' | 'open';
   /** The thread's working directory: the file tools' limit. */
@@ -131,6 +151,9 @@ export interface PipelineDeps {
 }
 
 interface Queued { shareId: string; terminalId: string; pid: string; vid: string; name: string; text: string; path: DeliveryPath; at: number; edited: boolean; shown?: boolean }
+
+/** An owner-approved prompt in the queue: it waits only for a gated viewer turn to end, never for idle. */
+const isApproved = (q: Queued): boolean => q.path.by === 'owner';
 
 export class PromptPipeline {
   private readonly waiting = new Map<string, PendingPrompt[]>(); // by share id
@@ -251,9 +274,11 @@ export class PromptPipeline {
   }
 
   /**
-   * The owner approved a waiting prompt: it goes in. False when no such prompt waits. `edit`: the owner's own
-   * text in place of the viewer's (cleaned like a viewer prompt; PromptEditError when it cannot go in, and the
-   * prompt still waits). It still goes in as the viewer's message, with the share's tools and gate.
+   * The owner approved a waiting prompt: it goes in at once, like the owner's own message (see the header). False
+   * when no such prompt waits. `edit`: the owner's own text in place of the viewer's (cleaned like a viewer prompt;
+   * PromptEditError when it cannot go in, and the prompt still waits). It still goes in as the viewer's message
+   * (the guest tag), but with no viewer turn and so the thread's own tools. During a gated viewer turn it waits for
+   * that turn's end, at the head of the queue.
    */
   approve(shareId: string, pid: string, edit?: string): boolean {
     let text: string | undefined;
@@ -271,9 +296,52 @@ export class PromptPipeline {
       try { (this.deps.log ?? console.log)(`[share] viewer prompt edited by the owner: share=${shareId} thread=${share.terminalId} pid=${pid}`); } catch { /* a log line never blocks */ }
     }
     this.deps.changed(share.terminalId);
-    // The owner chose this one: the queue cap does not refuse it.
-    this.enqueue(share, edited ? { ...p, text: text! } : p, { approval: share.approval, verdict: p.verdict ?? 'flag', by: 'owner' }, edited);
+    const tid = share.terminalId;
+    const item: Queued = { shareId, terminalId: tid, pid: p.pid, vid: p.vid, name: p.name, text: edited ? text! : p.text, path: { approval: share.approval, verdict: p.verdict ?? 'flag', by: 'owner' }, at: this.now(), edited };
+    if (this.holding(tid)) {
+      // A gated viewer turn runs: never into it. Next in line, after the approved ones already waiting. The owner
+      // chose this one: the queue cap does not refuse it.
+      let at = 0;
+      while (at < this.queue.length && (this.queue[at].terminalId !== tid || isApproved(this.queue[at]))) at++;
+      this.queue.splice(at, 0, item);
+      item.shown = true;
+      this.deps.sendState(shareId, p.pid, 'queued', VIEWER_REASONS.afterViewerTurn);
+      this.deps.changed(tid);
+      return true;
+    }
+    this.deliverApproved(item);
     return true;
+  }
+
+  /**
+   * An owner-approved prompt goes in now (no viewer turn, no gate). A Pretty thread's done or closed turn ends
+   * first, exactly as at the owner's own message (onOwnerTurn): the structured send bypasses that hold. A CLI
+   * thread's ends at this message's own UserPromptSubmit (onPromptSubmit), as at the owner's own typing, so a late
+   * tool call of the viewer's turn stays denied until the CLI really starts this message.
+   */
+  private deliverApproved(q: Queued): void {
+    const share = this.deps.share(q.shareId);
+    if (!share) return;
+    if (share.mode !== 'interact' || !share.interactAllowed) {
+      this.deps.sendState(q.shareId, q.pid, 'blocked', VIEWER_REASONS.failed);
+      this.log(q, 'failed');
+      return;
+    }
+    const tid = q.terminalId;
+    const t = this.deps.turns.get(tid);
+    if (t && (t.phase === 'done' || t.phase === 'closed') && this.deps.startPhase(tid) === 'open') {
+      // No pump here: a gated prompt must never slip in ahead of this one.
+      this.deps.turns.end(tid);
+      try { this.deps.released?.(tid); } catch { /* best effort */ }
+    }
+    try {
+      this.deps.deliverApproved(tid, q.name, this.nonce(), q.text);
+      this.deps.sendState(q.shareId, q.pid, 'sent');
+      this.log(q, 'delivered');
+    } catch {
+      this.deps.sendState(q.shareId, q.pid, 'blocked', VIEWER_REASONS.failed);
+      this.log(q, 'failed');
+    }
   }
 
   /** The viewer's own prompt that has not gone in: waiting for the owner, or in the queue. Null for any other. */
@@ -465,7 +533,7 @@ export class PromptPipeline {
   }
 
   private log(q: Queued, outcome: 'delivered' | 'failed'): void {
-    const line = `[share] viewer prompt ${outcome}: share=${q.shareId} thread=${q.terminalId} pid=${q.pid} approval=${q.path.approval} verdict=${q.path.verdict} by=${q.path.by}${q.edited ? ' edited=yes' : ''}`;
+    const line = `[share] viewer prompt ${outcome}: share=${q.shareId} thread=${q.terminalId} pid=${q.pid} approval=${q.path.approval} verdict=${q.path.verdict} by=${q.path.by}${isApproved(q) ? ' gate=none' : ''}${q.edited ? ' edited=yes' : ''}`;
     try { (this.deps.log ?? console.log)(line); } catch { /* a log line never blocks */ }
   }
 
@@ -478,6 +546,20 @@ export class PromptPipeline {
   }
 
   private pumpQueue(terminalId: string, moved: (q: Queued) => void): void {
+    // Owner-approved prompts that waited for a gated viewer turn: they go as soon as no viewer turn holds the
+    // thread, busy or not (the owner's own messages do not wait for idle either).
+    let approved = false;
+    while (!this.holding(terminalId)) {
+      const i = this.queue.findIndex((q) => q.terminalId === terminalId && isApproved(q));
+      if (i < 0) break;
+      const [q] = this.queue.splice(i, 1);
+      moved(q);
+      this.deliverApproved(q);
+      approved = true;
+    }
+    // A CLI thread is busy only at its UserPromptSubmit hook: a gated prompt never goes in the same pump as an
+    // approved one (it would open its gated turn while the approved message runs). Its turn's end moves the queue.
+    if (approved) return;
     while (this.free(terminalId) && !this.deps.isBusy(terminalId)) {
       const i = this.queue.findIndex((q) => q.terminalId === terminalId);
       if (i < 0) return;
