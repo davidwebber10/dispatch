@@ -2,10 +2,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as pathJoin, resolve } from 'node:path';
 import WebSocket from 'ws';
+import { hostSealOf, ownerNameHash, sealSock, pageSealOf } from './seal-sock';
 
 const ROOT = resolve(__dirname, '..');
 const PORT = 8700 + Math.floor(Math.random() * 90);
@@ -13,6 +14,8 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const SECRET = randomBytes(32).toString('hex');
 const AUTH = { authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' };
 let proc: ChildProcess | null = null;
+/** wrangler dev's --persist-to: the rooms' SQLite files, so a test can look at what the relay stored. */
+let STATE_DIR = '';
 let log = '';
 
 const id = (s: string) => (s + 'aaaaaaaaaaaa').slice(0, 12);
@@ -24,10 +27,16 @@ function pinParts(pin: string) {
   const pinSalt = randomBytes(16).toString('hex');
   return { pinSalt, pinHash: createHash('sha256').update(pinSalt + pin).digest('hex') };
 }
+/** Protocol 2: `v: 2`, no title, and the owner's name only as its salted hash. */
 async function create(shareId: string, over: Record<string, unknown> = {}) {
+  const { ownerName, ...rest } = over;
+  const pin = pinParts(PIN);
   return fetch(`${BASE}/api/shares/${shareId}`, {
     method: 'POST', headers: AUTH,
-    body: JSON.stringify({ id: shareId, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', ...pinParts(PIN), ...over }),
+    body: JSON.stringify({
+      v: 2, id: shareId, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: '', ...pin,
+      ...(typeof ownerName === 'string' ? { ownerNameHash: ownerNameHash(pin.pinSalt, ownerName) } : {}), ...rest,
+    }),
   });
 }
 async function join(shareId: string, pin = PIN, name = 'Ana', ip = freshIp()): Promise<{ status: number; cookie: string | null }> {
@@ -61,11 +70,13 @@ class Sock {
   close() { this.ws.close(); }
 }
 const wsUrl = (shareId: string, op: string) => `ws://127.0.0.1:${PORT}/api/shares/${shareId}/${op}`;
-const host = (shareId: string) => new Sock(wsUrl(shareId, 'host'), { authorization: `Bearer ${SECRET}` });
-const viewer = (shareId: string, cookie: string) => new Sock(wsUrl(shareId, 'ws'), { cookie });
+/** The host plays the daemon (it seals and opens as packages/core/src/share/e2e.ts); a viewer plays the page. */
+const host = (shareId: string) => sealSock(new Sock(`${wsUrl(shareId, 'host')}?v=2`, { authorization: `Bearer ${SECRET}` }), 'host', shareId);
+const viewer = (shareId: string, cookie: string) => sealSock(new Sock(wsUrl(shareId, 'ws'), { cookie }), 'viewer', shareId);
 
 beforeAll(async () => {
   const dir = mkdtempSync(pathJoin(tmpdir(), 'lw-test-'));
+  STATE_DIR = pathJoin(dir, 'state');
   writeFileSync(pathJoin(dir, 'index.html'), '<!doctype html><title>viewer</title>');
   mkdirSync(pathJoin(ROOT, '.wrangler'), { recursive: true });
   const cfg = pathJoin(ROOT, '.wrangler', `test-${PORT}.jsonc`);
@@ -76,7 +87,7 @@ beforeAll(async () => {
     migrations: [{ tag: 'v1', new_sqlite_classes: ['ShareRoom'] }],
   }));
   proc = spawn('npx', ['wrangler', 'dev', '--local', '--config', cfg, '--port', String(PORT), '--ip', '127.0.0.1',
-    '--var', `OWNER_SECRET:${SECRET}`, '--persist-to', pathJoin(dir, 'state')], { cwd: ROOT, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+    '--var', `OWNER_SECRET:${SECRET}`, '--persist-to', STATE_DIR], { cwd: ROOT, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
   proc.stdout?.on('data', (d) => { log += d; });
   proc.stderr?.on('data', (d) => { log += d; });
   const deadline = Date.now() + 60_000;
@@ -92,7 +103,7 @@ afterAll(() => { proc?.kill('SIGTERM'); });
 describe('lookwith relay (live)', () => {
   it('reports health and serves the viewer page with strict headers', async () => {
     const h = await (await fetch(`${BASE}/api/health`)).json();
-    expect(h).toMatchObject({ ok: true, protocol: 1 });
+    expect(h).toMatchObject({ ok: true, protocol: 2 });
     const page = await fetch(`${BASE}/${id('page')}`);
     expect(page.status).toBe(200);
     expect(page.headers.get('x-robots-tag')).toContain('noindex');
@@ -126,13 +137,28 @@ describe('lookwith relay (live)', () => {
     expect(foreign.status).toBe(403);
   });
 
-  it('tells the viewer the owner name in hello', async () => {
+  it('tells the viewer the title and the owner name in the sealed meta frame, never in hello', async () => {
     const s = id('ownername');
     await create(s, { ownerName: 'David' });
+    const h = host(s); await h.open();
+    h.send({ t: 'meta', title: 'Secret plan', ownerName: 'David' });
+    await new Promise((r) => setTimeout(r, 300));
     const { cookie } = await join(s);
     const v = viewer(s, cookie!); await v.open();
-    expect((await v.next('hello')).ownerName).toBe('David');
-    v.close();
+    expect((await v.next('hello')).ownerName).toBeUndefined();
+    expect(await v.next('meta')).toEqual({ t: 'meta', title: 'Secret plan', ownerName: 'David' });
+    expect(v.wire.join('\n')).not.toContain('David');
+    v.close(); h.close();
+  });
+
+  it('refuses an older daemon: a create with no v: 2, and a host socket with no ?v=2 (426 upgrade_required)', async () => {
+    const s = id('oldd');
+    const old = await fetch(`${BASE}/api/shares/${s}`, { method: 'POST', headers: AUTH, body: JSON.stringify({ id: s, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', ...pinParts(PIN) }) });
+    expect(old.status).toBe(426);
+    expect(old.headers.get('x-lw-error')).toBe('upgrade_required');
+    await create(s);
+    const h = new Sock(wsUrl(s, 'host'), { authorization: `Bearer ${SECRET}` });
+    await expect(h.open()).rejects.toThrow(/426/);
   });
 
   it('refuses a viewer socket with no cookie', async () => {
@@ -179,13 +205,15 @@ describe('lookwith relay (live)', () => {
     h.send({ t: 'items', items: [{ id: '1', kind: 'user', edited: true }, { id: '2', kind: 'assistant' }] });
     expect((await v.next('items')).items).toHaveLength(2);
 
-    // A second viewer who joins late gets the merged snapshot.
+    // A second viewer who joins late gets the sealed snapshot, then the sealed items after it (the room's log).
     const late = await join(s, PIN, 'Bo');
     const v2 = viewer(s, late.cookie!); await v2.open();
     await v2.next('hello');
     const snap = await v2.next('snapshot', 6000);
-    expect(snap.items.map((i: any) => i.id)).toEqual(['1', '2']);
-    expect(snap.items[0].edited).toBe(true);
+    expect(snap.items.map((i: any) => i.id)).toEqual(['1']);
+    const after = await v2.next('items', 6000);
+    expect(after.items.map((i: any) => i.id)).toEqual(['1', '2']);
+    expect(after.items[0].edited).toBe(true);
 
     // Presence goes viewer → host and other viewers, tagged with who.
     v.send({ t: 'presence', cursor: { item: '2', fx: 0.5, fy: 0.5 }, sel: null });
@@ -202,7 +230,8 @@ describe('lookwith relay (live)', () => {
     expect(h.frames.some((f) => f.t === 'draft')).toBe(false);
     const patch = await fetch(`${BASE}/api/shares/${s}`, { method: 'PATCH', headers: AUTH, body: JSON.stringify({ mode: 'interact', tools: ['Read'] }) });
     expect(patch.status).toBe(200);
-    expect((await v.next('config')).config).toMatchObject({ mode: 'interact', tools: ['Read'] });
+    // Protocol 2: the tool names stay with the daemon (the room keeps none).
+    expect((await v.next('config')).config).toMatchObject({ mode: 'interact', tools: [] });
     v.send({ t: 'draft', text: 'please re' });
     expect(await h.next('draft')).toMatchObject({ who: { name: 'Ana' }, text: 'please re' });
     expect((await v2.next('draft')).text).toBe('please re');
@@ -259,7 +288,8 @@ describe('lookwith relay (live)', () => {
     const frame = { t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'text', at: 0, text: 'Hello wor', extra: 'x' }] };
     h.send(frame);
     expect(await v.next('live')).toEqual({ t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'text', at: 0, text: 'Hello wor' }] });
-    // Malformed (unknown kind) and oversized (a block past blockMaxChars): dropped, nothing reaches the viewer.
+    // Malformed (unknown kind) and oversized (a block past blockMaxChars): the room cannot read them (sealed), so the
+    // page drops them after it opens them (cleanLive); nothing reaches the reducer.
     h.send({ t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'image', at: 0, text: 'x' }] });
     h.send({ t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'text', at: 0, text: 'y'.repeat(9000) }] });
     h.send({ t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'text', at: 9, text: 'ld' }] });
@@ -287,9 +317,11 @@ describe('lookwith relay (live)', () => {
     const { cookie } = await join(s);
     const v = viewer(s, cookie!); await v.open();
     expect((await v.next('hello')).kind).toBe('cli');
+    // The sealed scrollback, then the sealed bytes after it (the room's log): the room cannot join them.
     const snap = await v.next('snapshot');
-    expect(Buffer.from(snap.data, 'base64').toString()).toBe('hello world');
+    expect(Buffer.from(snap.data, 'base64').toString()).toBe('hello ');
     expect(snap).toMatchObject({ cols: 100, rows: 30 });
+    expect(Buffer.from((await v.next('pty')).data, 'base64').toString()).toBe('world');
     h.close(); v.close();
   });
 
@@ -393,7 +425,8 @@ describe('lookwith relay (live)', () => {
     // Ana edits (after the per-person interval) and cancels: the host gets her vid.
     await new Promise((r) => setTimeout(r, 3100));
     a.send({ t: 'edit-prompt', pid: ack.pid, text: '  better words  ' });
-    expect(await h.next('edit-prompt')).toEqual({ t: 'edit-prompt', pid: ack.pid, vid: ah.vid, text: 'better words' });
+    // Sealed: the room cannot trim the text; the daemon does (service.ts).
+    expect(await h.next('edit-prompt')).toEqual({ t: 'edit-prompt', pid: ack.pid, vid: ah.vid, text: '  better words  ' });
     h.send({ t: 'prompt-state', pid: ack.pid, state: 'checking', text: 'better words' });
     expect(await a.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'checking', text: 'better words' });
     a.send({ t: 'cancel-prompt', pid: ack.pid });
@@ -422,8 +455,10 @@ describe('lookwith relay (live)', () => {
 describe('lookwith relay (live): viewer images', () => {
   const IMG_MAX = 1_572_864; // IMAGE_LIMITS.uploadMaxBytes
   const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+  /** Protocol 2: an upload is sealed (counter, IV, ciphertext); for the refusals, any bytes past the envelope do. */
+  const SEALED = new Uint8Array(randomBytes(64));
   async function upload(shareId: string, cookie: string | null, body: BodyInit, o: { type?: string; origin?: string | null; headers?: Record<string, string> } = {}) {
-    const headers: Record<string, string> = { 'content-type': o.type ?? 'image/png', 'cf-connecting-ip': freshIp(), ...(o.headers ?? {}) };
+    const headers: Record<string, string> = { 'content-type': o.type ?? 'application/octet-stream', 'cf-connecting-ip': freshIp(), ...(o.headers ?? {}) };
     if (cookie) headers.cookie = cookie;
     if (o.origin !== null) headers.origin = o.origin ?? BASE;
     return fetch(`${BASE}/api/shares/${shareId}/images`, { method: 'POST', headers, body, ...(body instanceof ReadableStream ? { duplex: 'half' } : {}) } as RequestInit);
@@ -434,20 +469,20 @@ describe('lookwith relay (live): viewer images', () => {
     const s = id('imgorder');
     await create(s, { mode: 'view' });
     const { cookie } = await join(s);
-    expect((await upload(s, cookie, PNG, { origin: null })).status).toBe(403); // no Origin
-    expect((await upload(s, cookie, PNG, { origin: 'https://evil.example' })).status).toBe(403);
-    const stream = new ReadableStream({ start(c) { c.enqueue(PNG); c.close(); } });
+    expect((await upload(s, cookie, SEALED, { origin: null })).status).toBe(403); // no Origin
+    expect((await upload(s, cookie, SEALED, { origin: 'https://evil.example' })).status).toBe(403);
+    const stream = new ReadableStream({ start(c) { c.enqueue(SEALED); c.close(); } });
     expect((await upload(s, cookie, stream)).status).toBe(411); // no Content-Length
-    expect((await upload(s, null, PNG)).status).toBe(401);
-    const view = await upload(s, cookie, PNG);
+    expect((await upload(s, null, SEALED)).status).toBe(401);
+    const view = await upload(s, cookie, SEALED);
     expect(view.status).toBe(403);
     expect(await view.json()).toEqual({ error: 'view_only' });
     const i = id('imgoff');
     await create(i, { mode: 'interact' });
     const ic = (await join(i)).cookie;
-    expect(await (await upload(i, ic, PNG)).json()).toEqual({ error: 'images_off' });
+    expect(await (await upload(i, ic, SEALED)).json()).toEqual({ error: 'images_off' });
     expect((await imagesOn(i, true)).status).toBe(200);
-    const off = await upload(i, ic, PNG);
+    const off = await upload(i, ic, SEALED);
     expect(off.status).toBe(409);
     expect(await off.json()).toEqual({ error: 'host_offline' });
     // A CLI link never takes images, even when asked.
@@ -455,20 +490,20 @@ describe('lookwith relay (live): viewer images', () => {
     await create(c, { mode: 'interact', kind: 'cli', images: true });
     const cc = (await join(c)).cookie;
     const h = host(c); await h.open();
-    expect(await (await upload(c, cc, PNG)).json()).toEqual({ error: 'images_off' });
+    expect(await (await upload(c, cc, SEALED)).json()).toEqual({ error: 'images_off' });
     h.close();
   }, 20_000);
 
-  it('refuses a big body by its length, a wrong type, and bytes that are not the type they claim', async () => {
+  it('refuses a big body by its length, a plain image (not sealed), and a body no longer than the envelope', async () => {
     const s = id('imgsize');
     await create(s, { mode: 'interact', images: true });
     const { cookie } = await join(s);
     const h = host(s); await h.open();
-    const big = new Uint8Array(IMG_MAX + 1); big.set(PNG);
+    const big = new Uint8Array(IMG_MAX + 1); big.set(SEALED);
     expect((await upload(s, cookie, big)).status).toBe(413);
-    expect((await upload(s, cookie, PNG, { type: 'image/gif' })).status).toBe(415);
-    expect((await upload(s, cookie, new TextEncoder().encode('just text, named png'))).status).toBe(415);
-    expect((await upload(s, cookie, PNG, { type: 'image/jpeg' })).status).toBe(415); // png bytes, jpeg label
+    expect((await upload(s, cookie, PNG, { type: 'image/png' })).status).toBe(415); // the relay never takes a plain image
+    expect((await upload(s, cookie, PNG, { type: 'image/jpeg' })).status).toBe(415);
+    expect((await upload(s, cookie, new Uint8Array(36))).status).toBe(415); // only the envelope: no image in it
     h.close();
   }, 20_000);
 
@@ -478,12 +513,14 @@ describe('lookwith relay (live): viewer images', () => {
     const ana = await join(s, PIN, 'Ana');
     const bo = await join(s, PIN, 'Bo');
     const h = host(s); await h.open();
-    const a = viewer(s, ana.cookie!); await a.open(); await a.next('hello');
+    const a = viewer(s, ana.cookie!); await a.open(); const ah = await a.next('hello');
     expect(await a.next('images')).toEqual({ t: 'images', on: false });
     const b = viewer(s, bo.cookie!); await b.open(); await b.next('hello');
     await imagesOn(s, true);
     expect(await a.next('images')).toEqual({ t: 'images', on: true });
-    const up = await upload(s, ana.cookie, PNG);
+    // The page seals the image with its vid; the relay holds only the sealed bytes.
+    const sealedPng = await (await pageSealOf(s, ah.vid)).sealImage(PNG);
+    const up = await upload(s, ana.cookie, sealedPng);
     expect(up.status).toBe(201);
     const { imageId } = await up.json() as { imageId: string };
     expect(imageId).toMatch(/^[0-9a-f]{32}$/);
@@ -500,8 +537,10 @@ describe('lookwith relay (live): viewer images', () => {
     expect(hp).toMatchObject({ pid: ack.pid, name: 'Ana', text: '', imageId });
     const got = await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: AUTH });
     expect(got.status).toBe(200);
-    expect(got.headers.get('content-type')).toBe('image/png');
-    expect(new Uint8Array(await got.arrayBuffer())).toEqual(PNG);
+    expect(got.headers.get('content-type')).toBe('application/octet-stream');
+    const env = Buffer.from(await got.arrayBuffer());
+    expect(env.equals(Buffer.from(sealedPng))).toBe(true); // as the page sealed it
+    expect(hostSealOf(s).openImage(env, ah.vid)?.equals(Buffer.from(PNG))).toBe(true); // the daemon opens it
     expect((await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: AUTH })).status).toBe(404); // one fetch
     // One use: the same id again is refused.
     await new Promise((r) => setTimeout(r, 3100));
@@ -516,19 +555,101 @@ describe('lookwith relay (live): viewer images', () => {
     const { cookie } = await join(s);
     const h = host(s); await h.open();
     const ids: string[] = [];
-    for (let i = 0; i < 3; i++) { const r = await upload(s, cookie, PNG); expect(r.status).toBe(201); ids.push((await r.json() as { imageId: string }).imageId); }
-    const full = await upload(s, cookie, PNG);
+    for (let i = 0; i < 3; i++) { const r = await upload(s, cookie, SEALED); expect(r.status).toBe(201); ids.push((await r.json() as { imageId: string }).imageId); }
+    const full = await upload(s, cookie, SEALED);
     expect(full.status).toBe(429);
     expect(await full.json()).toEqual({ error: 'too_many_waiting' });
     await imagesOn(s, false); // held images go
     await imagesOn(s, true);
-    for (let i = 0; i < 2; i++) expect((await upload(s, cookie, PNG)).status).toBe(201);
-    const rate = await upload(s, cookie, PNG); // the 7th in 10 minutes (the refused one counted too)
+    for (let i = 0; i < 2; i++) expect((await upload(s, cookie, SEALED)).status).toBe(201);
+    const rate = await upload(s, cookie, SEALED); // the 7th in 10 minutes (the refused one counted too)
     expect(rate.status).toBe(429);
     expect(await rate.json()).toEqual({ error: 'rate_limited' });
     const v = viewer(s, cookie!); await v.open(); await v.next('hello');
     v.send({ t: 'prompt', text: 'old one', imageId: ids[0] });
     expect((await v.next('error')).code).toBe('image');
     h.close();
+  }, 30_000);
+});
+
+// ---- end-to-end encryption (protocol 2, Fable review items 6-10) ----------------------------------------------
+describe('lookwith relay (live): the relay never sees thread content', () => {
+  /** Every file wrangler dev keeps for the rooms (SQLite, its WAL), as one text. */
+  function stored(): string {
+    const out: string[] = [];
+    const walk = (d: string) => {
+      for (const n of readdirSync(d)) {
+        const p = pathJoin(d, n);
+        if (statSync(p).isDirectory()) walk(p); else out.push(readFileSync(p).toString('latin1'));
+      }
+    };
+    walk(STATE_DIR);
+    return out.join('\n');
+  }
+
+  it('content crosses the relay sealed and is stored sealed: no known string in any frame or in the room files', async () => {
+    const S = {
+      title: 'Zanzibar quarterly plan', owner: 'Quillon Marchbanks', item: 'the launch codes are 4417', more: 'second secret paragraph',
+      live: 'streaming secret words', draft: 'half typed secret draft', prompt: 'please read the secret file',
+      edit: 'an edited secret prompt', path: 'src/secret-dir/keys.ts', file: 'const SECRET_FILE_BODY = 1', older: 'an older secret message',
+      reason: 'declined for a secret reason', image: 'SECRET-IMAGE-BYTES-0042',
+    };
+    const s = id('e2egrep');
+    await create(s, { ownerName: S.owner, mode: 'interact', images: true, tabs: ['files'] });
+    const h = host(s); await h.open();
+    h.send({ t: 'meta', title: S.title, ownerName: S.owner });
+    h.send({ t: 'snapshot', kind: 'pretty', title: S.title, busy: false, items: [{ id: '1', kind: 'user', text: S.item }], older: true });
+    h.send({ t: 'items', items: [{ id: '2', kind: 'assistant', text: S.more }] });
+    const { cookie } = await join(s, PIN, 'Ana');
+    const v = viewer(s, cookie!); await v.open();
+    const hello = await v.next('hello');
+    // The page opens it all: the strings are really in the flow.
+    expect(await v.next('meta')).toMatchObject({ title: S.title, ownerName: S.owner });
+    expect(JSON.stringify(await v.next('snapshot'))).toContain(S.item);
+    expect(JSON.stringify(await v.next('items'))).toContain(S.more);
+    h.send({ t: 'live', seq: 1, blocks: [{ key: 'b1', kind: 'text', at: 0, text: S.live }] });
+    expect(JSON.stringify(await v.next('live'))).toContain(S.live);
+    v.send({ t: 'draft', text: S.draft });
+    expect((await h.next('draft')).text).toBe(S.draft);
+    v.send({ t: 'files', rid: 'f1', op: 'read', path: S.path });
+    const fq = await h.next('files');
+    expect(fq).toMatchObject({ rid: 'f1', vid: hello.vid, path: S.path });
+    h.send({ t: 'files-res', vid: hello.vid, rid: 'f1', path: S.path, ok: true, file: { name: 'keys.ts', text: S.file, size: S.file.length } });
+    expect(JSON.stringify(await v.next('files-res'))).toContain(S.file);
+    v.send({ t: 'older', rid: 'o1', before: 1, limit: 10 });
+    await h.next('older');
+    h.send({ t: 'older-res', vid: hello.vid, rid: 'o1', ok: true, items: [{ id: '0', kind: 'user', text: S.older }], hasMore: false, next: 0 });
+    expect(JSON.stringify(await v.next('older-res'))).toContain(S.older);
+    const sealedImg = await (await pageSealOf(s, hello.vid)).sealImage(new TextEncoder().encode(S.image));
+    const up = await fetch(`${BASE}/api/shares/${s}/images`, {
+      method: 'POST', body: sealedImg,
+      headers: { cookie: cookie!, origin: BASE, 'content-type': 'application/octet-stream', 'cf-connecting-ip': freshIp() },
+    });
+    expect(up.status).toBe(201);
+    const { imageId } = await up.json() as { imageId: string };
+    v.send({ t: 'prompt', text: S.prompt, imageId });
+    const ack = await v.next('prompt-ack');
+    expect(ack.text).toBe(S.prompt);
+    const p = await h.next('prompt');
+    expect(p).toMatchObject({ text: S.prompt, imageId });
+    await new Promise((r) => setTimeout(r, 3100));
+    v.send({ t: 'edit-prompt', pid: ack.pid, text: S.edit });
+    expect((await h.next('edit-prompt')).text).toBe(S.edit);
+    const img = Buffer.from(await (await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: AUTH })).arrayBuffer());
+    expect(img.toString('latin1')).not.toContain(S.image);
+    expect(hostSealOf(s).openImage(img, hello.vid)?.toString()).toBe(S.image);
+    h.send({ t: 'prompt-state', pid: ack.pid, state: 'declined', reason: S.reason });
+    expect((await v.next('prompt-state')).reason).toBe(S.reason);
+    await new Promise((r) => setTimeout(r, 2600)); // the room's snapshot flush (2 s)
+
+    // Every frame as it crossed the relay, both ways, and every file the relay keeps: no known string.
+    const wire = [...h.sent, ...h.wire, ...v.sent, ...v.wire].join('\n');
+    const disk = stored();
+    expect(disk).toContain('"ct":"'); // the room files are where the sealed snapshot is: the look below means something
+    for (const [k, text] of Object.entries(S)) {
+      expect(wire.includes(text), `"${k}" in a frame`).toBe(false);
+      expect(disk.includes(text), `"${k}" in the room files`).toBe(false);
+    }
+    v.close(); h.close();
   }, 30_000);
 });

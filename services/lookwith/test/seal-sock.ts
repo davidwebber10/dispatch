@@ -1,6 +1,7 @@
 // Live tests under protocol 2: a test socket plays the daemon (host) or the viewer page with the real seals
 // (packages/core/src/share/e2e.ts and packages/web/src/share/e2e.ts). Frames are sealed on send and opened on
-// receipt, in order; `wire` keeps every frame as it crossed the relay, so a test can look for plaintext there.
+// receipt, in order; `wire` keeps every frame the relay sent and `sent` every frame the relay got, as text on the
+// wire, so a test can look for plaintext there.
 import { createHash } from 'node:crypto';
 import type WebSocket from 'ws';
 import { ShareSeal, newShareKey } from '../../../packages/core/src/share/e2e';
@@ -30,12 +31,13 @@ export async function pageSealOf(shareId: string, vid: string, pin = TEST_PIN): 
 export const ownerNameHash = (pinSalt: string, name: string) => createHash('sha256').update(`${pinSalt}|${nameKey(name)}`).digest('hex');
 
 interface SockLike { ws: WebSocket; frames: any[]; send(f: unknown): void; waiters?: Array<() => void> }
-export type Sealed<T> = T & { wire: string[] };
+export type Sealed<T> = T & { wire: string[]; sent: string[] };
 
 /** Seal and open a test socket's frames as the daemon ('host') or a viewer page ('viewer') would. */
 export function sealSock<T extends SockLike>(sock: T, side: 'host' | 'viewer', shareId: string, pin = TEST_PIN): Sealed<T> {
   const s = sock as Sealed<T>;
   s.wire = [];
+  s.sent = [];
   const host = side === 'host' ? hostSealOf(shareId, pin) : null;
   const page = side === 'viewer' ? PageSeal.create(shareId, keyOf(shareId), pin) : null;
   let inChain: Promise<unknown> = Promise.resolve();
@@ -57,7 +59,7 @@ export function sealSock<T extends SockLike>(sock: T, side: 'host' | 'viewer', s
       if (o) { s.frames.push(o); s.waiters?.splice(0).forEach((w) => w()); }
     });
   });
-  const rawSend = sock.ws.send.bind(sock.ws);
+  const rawSend = (text: string) => { s.sent.push(text); sock.ws.send(text); };
   s.send = (f: unknown) => {
     if (typeof f === 'string') { outChain = outChain.then(() => rawSend(f)); return; }
     outChain = outChain.then(async () => {
