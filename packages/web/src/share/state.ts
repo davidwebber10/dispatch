@@ -76,9 +76,18 @@ export interface ShareState {
 /**
  * `next`: the journal seq to ask before (the oldest item, then each answer's `next`); `rid`: the request that
  * waits (an answer with another rid is ignored); `hasMore`: older items exist (the snapshot's flag, then each answer).
+ * `fails`: refusals in a row for this cursor (OLDER_FAILS_MAX stops paging); `wait`: no request before this time
+ * (a retryable refusal: the owner is busy or the viewer is over a limit).
  */
-export interface OlderState { hasMore: boolean; loading: boolean; rid: string | null; next: number | null }
-const NO_OLDER: OlderState = { hasMore: false, loading: false, rid: null, next: null };
+export interface OlderState { hasMore: boolean; loading: boolean; rid: string | null; next: number | null; fails: number; wait: number }
+const NO_OLDER: OlderState = { hasMore: false, loading: false, rid: null, next: null, fails: 0, wait: 0 };
+
+/** Refusals for the same cursor before the page stops asking (Fable review L2: a page the relay refuses each time). */
+export const OLDER_FAILS_MAX = 3;
+/** After a retryable refusal, the next request waits this long (Fable review M2). */
+export const OLDER_RETRY_MS = 3000;
+/** The items the page keeps (Fable review L7): an older page past it drops the oldest, and paging stops. */
+export const OLDER_ITEMS_MAX = 2000;
 
 /** The smallest journal seq among the items, or null. */
 function oldestSeq(items: unknown[]): number | null {
@@ -172,18 +181,27 @@ export function shareReducer(s: ShareState, a: ShareAction): ShareState {
 }
 
 /** An older page (untrusted, from the room): prepended without duplicates; the cursor only goes back. */
-function onOlder(s: ShareState, f: Record<string, unknown>): ShareState {
+function onOlder(s: ShareState, f: Record<string, unknown>, now: number): ShareState {
   if (typeof f.rid !== 'string' || f.rid !== s.older.rid) return s;
-  if (f.ok !== true) return { ...s, older: { ...s.older, loading: false, rid: null } };
+  if (f.ok !== true) {
+    // Busy or over a limit: ask again later, not counted. Any other refusal counts; OLDER_FAILS_MAX in a row stop.
+    if (f.retry === true) return { ...s, older: { ...s.older, loading: false, rid: null, wait: now + OLDER_RETRY_MS } };
+    const fails = s.older.fails + 1;
+    return { ...s, older: { ...s.older, loading: false, rid: null, fails, ...(fails >= OLDER_FAILS_MAX ? { hasMore: false } : {}) } };
+  }
   const cur = s.older.next;
   const next = typeof f.next === 'number' && Number.isSafeInteger(f.next) ? f.next : null;
   const items = Array.isArray(f.items) ? f.items.filter((it) => isShareItem(it) && (cur === null || Number(it.seq) < cur)) : [];
   // A cursor that does not go back would ask for the same page forever: stop.
   const moved = next !== null && cur !== null && next < cur;
+  let all = items.length ? prependItems(s.items, items) : s.items;
+  // At most OLDER_ITEMS_MAX items: the oldest go, and nothing older is asked for.
+  const capped = all.length > OLDER_ITEMS_MAX;
+  if (capped) all = all.slice(all.length - OLDER_ITEMS_MAX);
   return {
     ...s,
-    items: items.length ? prependItems(s.items, items) : s.items,
-    older: { hasMore: moved && f.hasMore === true && next > 1, loading: false, rid: null, next: moved ? next : cur },
+    items: all,
+    older: { hasMore: !capped && moved && f.hasMore === true && next > 1, loading: false, rid: null, next: capped ? oldestSeq(all) : moved ? next : cur, fails: moved ? 0 : s.older.fails, wait: 0 },
   };
 }
 
@@ -210,7 +228,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
         const items = Array.isArray(f.items) ? f.items : [];
         const next = oldestSeq(items);
         // A new window: a request in flight belongs to the old one. No flag (an older daemon): no paging.
-        return { ...s, kind: 'pretty', title: f.title || s.title, busy: f.busy, items, older: { hasMore: f.older === true && next !== null && next > 1, loading: false, rid: null, next } };
+        return { ...s, kind: 'pretty', title: f.title || s.title, busy: f.busy, items, older: { hasMore: f.older === true && next !== null && next > 1, loading: false, rid: null, next, fails: 0, wait: 0 } };
       }
       return { ...s, kind: 'cli', title: f.title || s.title, busy: f.busy, cliSize: { cols: f.cols, rows: f.rows } };
     case 'items': {
@@ -291,7 +309,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
     case 'files-res':
       return s;
     case 'older-res':
-      return onOlder(s, f as unknown as Record<string, unknown>);
+      return onOlder(s, f as unknown as Record<string, unknown>, now);
     default:
       // A frame this page does not know (a newer room): the state stays as it is.
       return s;

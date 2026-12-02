@@ -4,7 +4,7 @@
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { prependItems } from './items';
-import { initialState, shareReducer, type ShareState } from './state';
+import { OLDER_FAILS_MAX, OLDER_ITEMS_MAX, OLDER_RETRY_MS, initialState, shareReducer, type ShareState } from './state';
 import { OLDER_REQUEST_GAP_MS, OLDER_TIMEOUT_MS, useOlderPages } from './older';
 import { shareChatSource } from './useShareChatSource';
 import { PrettyView } from './PrettyView';
@@ -47,7 +47,7 @@ describe('prependItems', () => {
 describe('the reducer', () => {
   it('a snapshot sets the cursor at the oldest item and takes the older flag; no flag (an older daemon) means no paging', () => {
     const s = frame(initialState, snap([item(50), item(51)], true));
-    expect(s.older).toEqual({ hasMore: true, loading: false, rid: null, next: 50 });
+    expect(s.older).toEqual({ hasMore: true, loading: false, rid: null, next: 50, fails: 0, wait: 0 });
     expect(frame(initialState, snap([item(50)])).older.hasMore).toBe(false);
     expect(frame(initialState, snap([], true)).older.hasMore).toBe(false);
   });
@@ -59,7 +59,7 @@ describe('the reducer', () => {
     expect(frame(s, { t: 'older-res', rid: 'other', ok: true, items: [item(1)], hasMore: false, next: 1 })).toBe(s);
     s = frame(s, { t: 'older-res', rid: 'r1', ok: true, items: [item(48), item(49), item(50)], hasMore: true, next: 48 });
     expect(ids(s.items)).toEqual(['48', '49', '50', '51']);
-    expect(s.older).toEqual({ hasMore: true, loading: false, rid: null, next: 48 });
+    expect(s.older).toEqual({ hasMore: true, loading: false, rid: null, next: 48, fails: 0, wait: 0 });
     // A late copy of the same answer changes nothing (its rid is done).
     expect(frame(s, { t: 'older-res', rid: 'r1', ok: true, items: [item(48)], hasMore: true, next: 48 })).toBe(s);
     // The last page: nothing older.
@@ -95,17 +95,68 @@ describe('the reducer', () => {
     expect(shareReducer(s, { type: 'older-end', rid: 'zz' })).toBe(s);
   });
 
+  it('a page, then a snapshot: the page\'s items are gone (the snapshot is the whole window again; Fable review M3)', () => {
+    let s = frame(initialState, snap([item(50), item(51)], true));
+    s = shareReducer(s, { type: 'older-start', rid: 'r1' });
+    s = frame(s, { t: 'older-res', rid: 'r1', ok: true, items: [item(48), item(49)], hasMore: true, next: 48 });
+    expect(ids(s.items)).toEqual(['48', '49', '50', '51']);
+    s = frame(s, snap([item(52)], false));
+    expect(ids(s.items)).toEqual(['52']);
+    expect(s.older).toMatchObject({ hasMore: false, next: 52 });
+  });
+
+  it('three failures for the same cursor stop paging until the next snapshot (a page the relay refuses is never asked for forever; L2)', () => {
+    let s = frame(initialState, snap([item(50)], true));
+    for (let i = 1; i <= OLDER_FAILS_MAX; i++) {
+      expect(s.older.hasMore).toBe(true);
+      s = shareReducer(s, { type: 'older-start', rid: `f${i}` });
+      s = frame(s, { t: 'older-res', rid: `f${i}`, ok: false, error: 'The older messages could not be shown.' });
+      expect(s.older.fails).toBe(i);
+    }
+    expect(s.older).toMatchObject({ hasMore: false, loading: false });
+    // A page that moves the cursor clears the count.
+    let t = frame(initialState, snap([item(50)], true));
+    t = shareReducer(t, { type: 'older-start', rid: 'a' });
+    t = frame(t, { t: 'older-res', rid: 'a', ok: false, error: 'x' });
+    t = shareReducer(t, { type: 'older-start', rid: 'b' });
+    t = frame(t, { t: 'older-res', rid: 'b', ok: true, items: [item(49)], hasMore: true, next: 49 });
+    expect(t.older).toMatchObject({ fails: 0, hasMore: true, next: 49 });
+    // A new snapshot starts the count again.
+    expect(frame(s, snap([item(60)], true)).older).toMatchObject({ hasMore: true, fails: 0 });
+  });
+
+  it('a retryable refusal (the owner is busy or over a limit; M2) does not count: the next request waits', () => {
+    let s = frame(initialState, snap([item(50)], true));
+    for (let i = 0; i < OLDER_FAILS_MAX + 2; i++) {
+      s = shareReducer(s, { type: 'older-start', rid: `b${i}` });
+      s = shareReducer(s, { type: 'frame', frame: { t: 'older-res', rid: `b${i}`, ok: false, error: 'busy', retry: true } as RoomToViewerFrame, now: 1000 });
+    }
+    expect(s.older).toMatchObject({ hasMore: true, loading: false, fails: 0, wait: 1000 + OLDER_RETRY_MS });
+  });
+
+  it(`keeps at most ${2000} items: an older page past the cap drops the oldest and paging stops (L7)`, () => {
+    expect(OLDER_ITEMS_MAX).toBe(2000);
+    const base = Array.from({ length: 1990 }, (_, i) => item(1000 + i));
+    let s = frame(initialState, snap(base, true));
+    s = shareReducer(s, { type: 'older-start', rid: 'r1' });
+    s = frame(s, { t: 'older-res', rid: 'r1', ok: true, items: Array.from({ length: 30 }, (_, i) => item(970 + i)), hasMore: true, next: 970 });
+    expect(s.items).toHaveLength(OLDER_ITEMS_MAX);
+    expect(ids(s.items)[0]).toBe('990');
+    expect(ids(s.items).at(-1)).toBe('2989');
+    expect(s.older.hasMore).toBe(false);
+  });
+
   it('a new snapshot (a reconnect) drops a request in flight', () => {
     let s = frame(initialState, snap([item(50)], true));
     s = shareReducer(s, { type: 'older-start', rid: 'r1' });
     s = frame(s, snap([item(60)], true));
-    expect(s.older).toEqual({ hasMore: true, loading: false, rid: null, next: 60 });
+    expect(s.older).toEqual({ hasMore: true, loading: false, rid: null, next: 60, fails: 0, wait: 0 });
     expect(frame(s, { t: 'older-res', rid: 'r1', ok: true, items: [item(49)], hasMore: true, next: 49 })).toBe(s);
   });
 });
 
 describe('useOlderPages', () => {
-  const live = (over: Partial<ShareState['older']> = {}): ShareState['older'] => ({ hasMore: true, loading: false, rid: null, next: 50, ...over });
+  const live = (over: Partial<ShareState['older']> = {}): ShareState['older'] => ({ hasMore: true, loading: false, rid: null, next: 50, fails: 0, wait: 0, ...over });
 
   it('asks for the page before the cursor, at most the page size, and marks the wait', () => {
     const send = vi.fn(() => true);
@@ -141,6 +192,17 @@ describe('useOlderPages', () => {
     expect(send).toHaveBeenCalledTimes(1);
     act(() => { vi.advanceTimersByTime(OLDER_REQUEST_GAP_MS); });
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('after a retryable refusal the next request waits until `wait`', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const send = vi.fn(() => true);
+    const { result } = renderHook(() => useOlderPages(live({ wait: 10_000 + OLDER_RETRY_MS }), send, vi.fn()));
+    act(() => { result.current!.loadOlder(); });
+    expect(send).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(OLDER_RETRY_MS); });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('not sent (the socket is down): the wait ends at once; no answer in time: the wait ends and paging stops', () => {

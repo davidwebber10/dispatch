@@ -40,8 +40,10 @@ export function useOlderPages(older: OlderState, send: (f: ViewerFrame) => boole
       if (!send({ t: 'older', rid, before, limit: OLDER_LIMITS.pageMax })) { dispatch({ type: 'older-end', rid }); return; }
       later(OLDER_TIMEOUT_MS, () => dispatch({ type: 'older-end', rid, stop: true }));
     };
-    const wait = last.current + OLDER_REQUEST_GAP_MS - Date.now();
-    if (wait > 0 && last.current > 0) later(wait, go); else go();
+    // The gap since the last request, and after a retryable refusal the time the host asked for (state.ts `wait`).
+    const at = Math.max(last.current > 0 ? last.current + OLDER_REQUEST_GAP_MS : 0, o.wait);
+    const wait = at - Date.now();
+    if (wait > 0) later(wait, go); else go();
   }, [send, dispatch, later]);
 
   const { hasMore, loading } = older;
