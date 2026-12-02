@@ -21,6 +21,12 @@ interface Fake {
   pkce?: string[];
   tokenStatus: number;
   tokenBody: Record<string, unknown>;
+  /** A plain GET of the MCP URL answers 200 (else 405). */
+  getOk?: boolean;
+  issSupported?: boolean;
+  resource?: string;
+  /** The token endpoint sends its headers and never its body. */
+  tokenStall?: boolean;
   close: () => Promise<void>;
 }
 
@@ -30,7 +36,8 @@ async function fakeServer(): Promise<Fake> {
     const url = new URL(req.url ?? '/', 'http://x');
     fake.seen.push(url.pathname);
     const json = (status: number, body: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body)); };
-    const prm = { resource: `${fake.base}/mcp/v1`, authorization_servers: [`${fake.base}/`], scopes_supported: ['https://example.test/auth/all', 'https://example.test/auth/read'] };
+    if (url.pathname === '/mcp/v1' && req.method === 'GET') return json(fake.getOk ? 200 : 405, {});
+    const prm = { resource: fake.resource ?? `${fake.base}/mcp/v1`, authorization_servers: [`${fake.base}/`], scopes_supported: ['https://example.test/auth/all', 'https://example.test/auth/read'] };
     if (url.pathname === '/.well-known/oauth-protected-resource/mcp/v1') return fake.prm === 'path' ? json(200, prm) : json(404, {});
     if (url.pathname === '/.well-known/oauth-protected-resource') return fake.prm === 'root' ? json(200, prm) : json(404, {});
     if (url.pathname === '/.well-known/oauth-authorization-server') {
@@ -40,6 +47,7 @@ async function fakeServer(): Promise<Fake> {
         token_endpoint: `${fake.base}/token`,
         ...(fake.authMethods ? { token_endpoint_auth_methods_supported: fake.authMethods } : {}),
         code_challenge_methods_supported: fake.pkce ?? ['S256'],
+        ...(fake.issSupported ? { authorization_response_iss_parameter_supported: true } : {}),
       });
     }
     if (url.pathname === '/token' && req.method === 'POST') {
@@ -47,6 +55,7 @@ async function fakeServer(): Promise<Fake> {
       req.on('data', (d) => { raw += d; });
       req.on('end', () => {
         fake.tokenRequests.push({ body: new URLSearchParams(raw), ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) });
+        if (fake.tokenStall) { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"access_token":'); return; }
         json(fake.tokenStatus, fake.tokenBody);
       });
       return;
@@ -72,7 +81,7 @@ function browser(opened: string[], answer: (state: string) => string = (state) =
   return async (url: string) => {
     opened.push(url);
     const u = new URL(url);
-    const redirect = u.searchParams.get('redirect_uri')!.replace('//localhost:', '//127.0.0.1:');
+    const redirect = u.searchParams.get('redirect_uri')!.replace(/\/\/[^:/]+:/, '//127.0.0.1:');
     await fetch(`${redirect}?${answer(u.searchParams.get('state')!)}`).then((r) => r.text());
     return true;
   };
@@ -86,7 +95,7 @@ describe('the daemon\'s own OAuth sign-in (a row with a client id)', () => {
   let opened: string[];
   const input = (over: Partial<DirectSignInInput> = {}): DirectSignInInput => ({
     serverUrl: `${fake.base}/mcp/v1`, clientId: 'client-1', clientSecret: 'shh-secret', scopes: SCOPES,
-    callbackPort: port, tokenFile, timeoutMs: 5_000, openBrowser: browser(opened), ...over,
+    callbackPort: port, tokenFile, timeoutMs: 5_000, openBrowser: browser(opened), host: 'localhost', ...over,
   });
 
   beforeEach(async () => {
@@ -111,6 +120,7 @@ describe('the daemon\'s own OAuth sign-in (a row with a client id)', () => {
       scope: SCOPES, resource: `${fake.base}/mcp/v1`,
     });
     expect(auth.searchParams.toString()).not.toContain('shh-secret');
+    expect(auth.searchParams.get('access_type')).toBeNull(); // Google's extra is for Google only
 
     const [tr] = fake.tokenRequests;
     const verifier = tr.body.get('code_verifier')!;
@@ -166,10 +176,116 @@ describe('the daemon\'s own OAuth sign-in (a row with a client id)', () => {
     expect(tr.body.get('client_secret')).toBeNull();
   });
 
-  it('no pinned scopes: asks for the scopes the server lists, and pins no scope request in the file', async () => {
+  it('no pinned scopes: asks for the scopes the server lists, and records that request (so a later pin asks for a new sign-in)', async () => {
     expect(await runDirectSignIn(input({ scopes: undefined }))).toEqual({ ok: true });
-    expect(new URL(opened[0]).searchParams.get('scope')).toBe('https://example.test/auth/all https://example.test/auth/read');
-    expect(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).requested_scope).toBeUndefined();
+    const asked = 'https://example.test/auth/all https://example.test/auth/read';
+    expect(new URL(opened[0]).searchParams.get('scope')).toBe(asked);
+    expect(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).requested_scope).toBe(asked);
+    expect(readSignIn('u', {}, { oauth: true, scopes: SCOPES }, path.dirname(tokenFile))).toMatchObject({ state: 'needs_sign_in' });
+  });
+
+  it('a malformed request to the callback port is refused and the wait goes on', async () => {
+    const r = await runDirectSignIn(input({
+      openBrowser: async (url) => {
+        opened.push(url);
+        const u = new URL(url);
+        const status = await new Promise<number>((resolve) => {
+          const req = http.request({ host: '127.0.0.1', port, path: '//', method: 'GET' }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+          req.on('error', () => resolve(-1));
+          req.end();
+        });
+        expect(status).toBe(400);
+        await fetch(`http://127.0.0.1:${port}/oauth/callback?code=CODE-1&state=${u.searchParams.get('state')}`).then((x) => x.text());
+        return true;
+      },
+    }));
+    expect(r).toEqual({ ok: true });
+  });
+
+  it('a resource in the metadata that is not this server: refused before the browser opens', async () => {
+    fake.resource = 'https://other.example/mcp/v1';
+    expect(await runDirectSignIn(input())).toMatchObject({ ok: false, reason: 'bad_metadata' });
+    expect(opened).toEqual([]);
+  });
+
+  it('a server that answers a plain GET with 200 and signs in on another host is refused (mcp-remote would refresh at the wrong host)', async () => {
+    fake.getOk = true;
+    fake.issuer = undefined;
+    // The issuer is on the same origin in the fake, so it is allowed; then move the server to another origin.
+    expect(await runDirectSignIn(input())).toEqual({ ok: true });
+    const other = await fakeServer();
+    try {
+      other.getOk = true;
+      const f = (async (url: string | URL, init?: RequestInit) => {
+        const s2 = String(url);
+        // The MCP server is "other"; its metadata names fake's issuer.
+        if (s2.startsWith(other.base) && s2.includes('oauth-protected-resource')) {
+          return new Response(JSON.stringify({ resource: `${other.base}/mcp/v1`, authorization_servers: [`${fake.base}/`] }), { status: 200 });
+        }
+        return fetch(url, init);
+      }) as typeof fetch;
+      opened.length = 0;
+      expect(await runDirectSignIn(input({ serverUrl: `${other.base}/mcp/v1`, fetch: f }))).toMatchObject({ ok: false, reason: 'unsafe_refresh' });
+      expect(opened).toEqual([]);
+    } finally { await other.close(); }
+  });
+
+  it('a server that promises iss: a callback without it, or with another issuer, is refused', async () => {
+    fake.issSupported = true;
+    expect(await runDirectSignIn(input())).toMatchObject({ ok: false, reason: 'denied' });
+    expect(fake.tokenRequests).toEqual([]);
+    port = await freePort();
+    expect(await runDirectSignIn(input({ openBrowser: browser(opened, (st) => `code=CODE-1&state=${st}&iss=${encodeURIComponent('https://evil.example')}`) }))).toMatchObject({ ok: false, reason: 'denied' });
+    port = await freePort();
+    expect(await runDirectSignIn(input({ openBrowser: browser(opened, (st) => `code=CODE-1&state=${st}&iss=${encodeURIComponent(fake.base)}`) }))).toEqual({ ok: true });
+  });
+
+  it('a server that takes neither secret method: refused before the browser opens, and the secret is never sent', async () => {
+    fake.authMethods = ['private_key_jwt'];
+    expect(await runDirectSignIn(input())).toMatchObject({ ok: false, reason: 'bad_metadata' });
+    expect(opened).toEqual([]);
+    expect(fake.tokenRequests).toEqual([]);
+  });
+
+  it('a token answer that never finishes ends at the deadline', async () => {
+    fake.tokenStall = true;
+    const r = await runDirectSignIn(input({ fetchTimeoutMs: 400 }));
+    expect(r).toMatchObject({ ok: false, reason: 'token_failed' });
+    expect(fs.existsSync(tokenFile)).toBe(false);
+  });
+
+  it('a stop during the token request ends it as stopped', async () => {
+    fake.tokenStall = true;
+    const ac = new AbortController();
+    const p = runDirectSignIn(input({ signal: ac.signal, openBrowser: async (url) => { await browser(opened)(url); return true; } }));
+    await new Promise((r) => setTimeout(r, 300));
+    ac.abort();
+    expect(await p).toMatchObject({ ok: false, reason: 'aborted' });
+  });
+
+  it('Google: asks for offline access and a new consent, so a refresh token comes back', async () => {
+    const f = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u === 'https://accounts.google.com/.well-known/oauth-authorization-server') {
+        return new Response(JSON.stringify({ issuer: 'https://accounts.google.com', authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth', token_endpoint: `${fake.base}/token` }), { status: 200 });
+      }
+      if (u.endsWith('/.well-known/oauth-protected-resource/mcp/v1')) {
+        return new Response(JSON.stringify({ resource: `${fake.base}/mcp/v1`, authorization_servers: ['https://accounts.google.com/'] }), { status: 200 });
+      }
+      return fetch(url, init);
+    }) as typeof fetch;
+    expect(await runDirectSignIn(input({ fetch: f }))).toEqual({ ok: true });
+    const a = new URL(opened[0]);
+    expect(a.searchParams.get('access_type')).toBe('offline');
+    expect(a.searchParams.get('prompt')).toBe('consent');
+  });
+
+  it('only known OAuth error codes reach the card; any other error text does not', async () => {
+    fake.tokenStatus = 400;
+    fake.tokenBody = { error: 'shh-secret' };
+    const r = await runDirectSignIn(input());
+    expect((r as { message: string }).message).toMatch(/unknown_error/);
+    expect((r as { message: string }).message).not.toContain('shh-secret');
   });
 
   it('a callback with another state is refused and the wait goes on; the right one then signs in', async () => {
@@ -177,7 +293,7 @@ describe('the daemon\'s own OAuth sign-in (a row with a client id)', () => {
       openBrowser: async (url) => {
         opened.push(url);
         const u = new URL(url);
-        const cb = u.searchParams.get('redirect_uri')!.replace('//localhost:', '//127.0.0.1:');
+        const cb = u.searchParams.get('redirect_uri')!.replace(/\/\/[^:/]+:/, '//127.0.0.1:');
         const wrong = await fetch(`${cb}?code=EVIL&state=not-it`);
         expect(wrong.status).toBe(400);
         await fetch(`${cb}?code=CODE-1&state=${u.searchParams.get('state')}`).then((x) => x.text());

@@ -36,9 +36,11 @@ export interface AuthServerMetadata {
   authorizationEndpoint: string;
   tokenEndpoint: string;
   tokenAuthMethods?: string[];
+  /** RFC 9207: the server puts `iss` in its authorization response. */
+  issParameterSupported?: boolean;
 }
 
-export type DirectSignInFailure = 'no_metadata' | 'bad_metadata' | 'port_busy' | 'timeout' | 'aborted' | 'denied' | 'token_failed' | 'save_failed';
+export type DirectSignInFailure = 'no_metadata' | 'bad_metadata' | 'unsafe_refresh' | 'port_busy' | 'timeout' | 'aborted' | 'denied' | 'token_failed' | 'save_failed';
 
 export type DirectSignInResult = { ok: true } | { ok: false; reason: DirectSignInFailure; message: string };
 
@@ -63,6 +65,8 @@ export interface DirectSignInInput {
   fetch?: FetchFn;
   /** The host in the redirect URI. mcp-remote's default: localhost, 127.0.0.1 on Windows. */
   host?: string;
+  /** Tests: the most one metadata or token request may take (ms). */
+  fetchTimeoutMs?: number;
 }
 
 /** mcp-remote's default callback path and its default callback port for a server hash. */
@@ -72,6 +76,15 @@ export function defaultCallbackPort(serverUrlHash: string): number {
 }
 
 const FETCH_TIMEOUT_MS = 15_000;
+
+/** A signal that ends at the deadline or with `outer`, whichever comes first; `done` clears the timer. */
+function deadline(ms: number, outer?: AbortSignal): { signal: AbortSignal; done: () => void } {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms);
+  const onAbort = () => ac.abort();
+  if (outer?.aborted) ac.abort(); else outer?.addEventListener('abort', onAbort, { once: true });
+  return { signal: ac.signal, done: () => { clearTimeout(timer); outer?.removeEventListener('abort', onAbort); } };
+}
 
 /** https, or http on a loopback host (a local test server). */
 function safeUrl(raw: unknown): URL | null {
@@ -84,20 +97,27 @@ function safeUrl(raw: unknown): URL | null {
   return null;
 }
 
-async function getJson(url: string, f: FetchFn, signal?: AbortSignal): Promise<Json | null> {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
-  const onAbort = () => ac.abort();
-  signal?.addEventListener('abort', onAbort, { once: true });
+async function getJson(url: string, f: FetchFn, signal?: AbortSignal, ms = FETCH_TIMEOUT_MS): Promise<Json | null> {
+  const d = deadline(ms, signal);
   try {
-    const res = await f(url, { headers: { accept: 'application/json', 'MCP-Protocol-Version': '2025-06-18' }, signal: ac.signal, redirect: 'error' });
+    const res = await f(url, { headers: { accept: 'application/json', 'MCP-Protocol-Version': '2025-06-18' }, signal: d.signal, redirect: 'error' });
     if (!res.ok) return null;
-    const body = await res.json();
+    const body = await res.json(); // inside the deadline: a stalled body ends with it
     return body && typeof body === 'object' && !Array.isArray(body) ? (body as Json) : null;
-  } catch { return null; } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onAbort);
-  }
+  } catch { return null; } finally { d.done(); }
+}
+
+/**
+ * RFC 8707 as mcp-remote's SDK checks it: the resource the metadata names must be the server's own
+ * origin, and the server URL must sit at or under its path.
+ */
+export function resourceAllowed(serverUrl: string, resource: string): boolean {
+  let s: URL; let r: URL;
+  try { s = new URL(serverUrl); r = new URL(resource); } catch { return false; }
+  if (s.origin !== r.origin) return false;
+  const rp = r.pathname.endsWith('/') ? r.pathname : `${r.pathname}/`;
+  const sp = s.pathname.endsWith('/') ? s.pathname : `${s.pathname}/`;
+  return sp.startsWith(rp);
 }
 
 const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : undefined);
@@ -106,7 +126,7 @@ const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.eve
  * The server's protected-resource metadata: `/.well-known/oauth-protected-resource<path>` first,
  * then `/.well-known/oauth-protected-resource`. Null when neither names an authorization server.
  */
-export async function discoverProtectedResource(serverUrl: string, f: FetchFn = fetch, signal?: AbortSignal): Promise<ResourceMetadata | null> {
+export async function discoverProtectedResource(serverUrl: string, f: FetchFn = fetch, signal?: AbortSignal, ms = FETCH_TIMEOUT_MS): Promise<ResourceMetadata | null> {
   const u = safeUrl(serverUrl);
   if (!u) return null;
   const pathPart = u.pathname.replace(/\/+$/, '');
@@ -115,7 +135,7 @@ export async function discoverProtectedResource(serverUrl: string, f: FetchFn = 
     `${u.origin}/.well-known/oauth-protected-resource`,
   ];
   for (const url of urls) {
-    const body = await getJson(url, f, signal);
+    const body = await getJson(url, f, signal, ms);
     const servers = strings(body?.authorization_servers)?.filter((s) => safeUrl(s));
     if (!body || !servers?.length) continue;
     return {
@@ -136,7 +156,7 @@ function sameIssuer(a: string, b: string): boolean {
  * The authorization server's metadata: RFC 8414 first, then OpenID Connect discovery (both the
  * inserted and the appended form for an issuer with a path). The issuer it names must be the one asked.
  */
-export async function discoverAuthServer(issuer: string, f: FetchFn = fetch, signal?: AbortSignal): Promise<AuthServerMetadata | null> {
+export async function discoverAuthServer(issuer: string, f: FetchFn = fetch, signal?: AbortSignal, ms = FETCH_TIMEOUT_MS): Promise<AuthServerMetadata | null> {
   const u = safeUrl(issuer);
   if (!u) return null;
   const p = u.pathname.replace(/\/+$/, '');
@@ -144,7 +164,7 @@ export async function discoverAuthServer(issuer: string, f: FetchFn = fetch, sig
     ? [`${u.origin}/.well-known/oauth-authorization-server${p}`, `${u.origin}/.well-known/openid-configuration${p}`, `${u.origin}${p}/.well-known/openid-configuration`]
     : [`${u.origin}/.well-known/oauth-authorization-server`, `${u.origin}/.well-known/openid-configuration`];
   for (const url of urls) {
-    const m = await getJson(url, f, signal);
+    const m = await getJson(url, f, signal, ms);
     if (!m) continue;
     if (typeof m.issuer !== 'string' || !sameIssuer(m.issuer, issuer)) continue;
     const authz = safeUrl(m.authorization_endpoint);
@@ -153,9 +173,23 @@ export async function discoverAuthServer(issuer: string, f: FetchFn = fetch, sig
     // PKCE with S256 is always sent; a server that lists its methods without S256 cannot take it.
     const pkce = strings(m.code_challenge_methods_supported);
     if (pkce && !pkce.includes('S256')) continue;
-    return { issuer: m.issuer, authorizationEndpoint: authz.href, tokenEndpoint: token.href, ...(strings(m.token_endpoint_auth_methods_supported) ? { tokenAuthMethods: strings(m.token_endpoint_auth_methods_supported) } : {}) };
+    return {
+      issuer: m.issuer, authorizationEndpoint: authz.href, tokenEndpoint: token.href,
+      ...(strings(m.token_endpoint_auth_methods_supported) ? { tokenAuthMethods: strings(m.token_endpoint_auth_methods_supported) } : {}),
+      ...(m.authorization_response_iss_parameter_supported === true ? { issParameterSupported: true } : {}),
+    };
   }
   return null;
+}
+
+/** Whether a plain GET of the MCP server answers 2xx (mcp-remote's startup probe). */
+async function getAnswersOk(url: string, f: FetchFn, signal: AbortSignal | undefined, ms: number): Promise<boolean> {
+  const d = deadline(ms, signal);
+  try {
+    const res = await f(url, { method: 'GET', headers: { accept: 'application/json, text/event-stream' }, signal: d.signal, redirect: 'manual' });
+    try { await res.body?.cancel(); } catch { /* an SSE stream may stay open: drop it */ }
+    return res.ok;
+  } catch { return false; } finally { d.done(); }
 }
 
 const b64url = (buf: Buffer) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -166,9 +200,12 @@ function page(title: string, text: string): string {
     + `<h2>${title}</h2><p>${text}</p></body></html>`;
 }
 
-/** An OAuth error code is a short token (RFC 6749 appendix A.7); anything else is not shown. */
+/** The OAuth error codes (RFC 6749 4.1.2.1 and 5.2) a card may show; any other text is never shown. */
+const KNOWN_ERRORS = new Set(['invalid_request', 'unauthorized_client', 'access_denied', 'unsupported_response_type', 'invalid_scope',
+  'server_error', 'temporarily_unavailable', 'invalid_client', 'invalid_grant', 'unsupported_grant_type', 'invalid_target', 'consent_required',
+  'login_required', 'interaction_required', 'admin_policy_enforced', 'org_internal']);
 function errorCode(v: unknown): string {
-  return typeof v === 'string' && /^[\x20-\x21\x23-\x5B\x5D-\x7E]{1,64}$/.test(v) ? v : 'unknown_error';
+  return typeof v === 'string' && KNOWN_ERRORS.has(v) ? v : 'unknown_error';
 }
 
 /**
@@ -177,11 +214,12 @@ function errorCode(v: unknown): string {
  * wait goes on.
  */
 function awaitCallback(port: number, state: string, timeoutMs: number, signal: AbortSignal | undefined, ready: () => void):
-  Promise<{ code: string } | { error: string } | { failure: 'port_busy' | 'timeout' | 'aborted' }> {
+  Promise<{ code: string; iss: string | null } | { error: string } | { failure: 'port_busy' | 'timeout' | 'aborted' }> {
   return new Promise((resolve) => {
     let done = false;
     const server = http.createServer((req, res) => {
-      const url = new URL(req.url ?? '/', 'http://localhost');
+      let url: URL;
+      try { url = new URL(req.url ?? '/', 'http://localhost'); } catch { res.writeHead(400).end(); return; }
       if (url.pathname !== CALLBACK_PATH) { res.writeHead(404).end(); return; }
       if (url.searchParams.get('state') !== state) {
         res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' }).end(page('Sign-in link not recognized', 'This link does not belong to the sign-in Dispatch is waiting for. Close this tab.'));
@@ -191,7 +229,7 @@ function awaitCallback(port: number, state: string, timeoutMs: number, signal: A
       const err = url.searchParams.get('error');
       if (code) {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page('Signed in', 'Dispatch has the sign-in. You can close this tab.'));
-        finish({ code });
+        finish({ code, iss: url.searchParams.get('iss') });
       } else {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page('Sign-in not complete', 'The sign-in was not completed. Close this tab and click Sign in again in Dispatch.'));
         finish({ error: errorCode(err) });
@@ -200,7 +238,7 @@ function awaitCallback(port: number, state: string, timeoutMs: number, signal: A
     const timer = setTimeout(() => finish({ failure: 'timeout' }), timeoutMs);
     timer.unref?.();
     const onAbort = () => finish({ failure: 'aborted' });
-    function finish(r: { code: string } | { error: string } | { failure: 'port_busy' | 'timeout' | 'aborted' }) {
+    function finish(r: { code: string; iss: string | null } | { error: string } | { failure: 'port_busy' | 'timeout' | 'aborted' }) {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -235,23 +273,46 @@ const fail = (reason: DirectSignInFailure, message: string): DirectSignInResult 
 /** The whole sign-in. Resolves; never throws. */
 export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectSignInResult> {
   const f = input.fetch ?? fetch;
+  const fetchMs = input.fetchTimeoutMs ?? FETCH_TIMEOUT_MS;
   const log = input.log ?? (() => {});
   const status = input.onStatus ?? (() => {});
 
-  const prm = await discoverProtectedResource(input.serverUrl, f, input.signal);
+  const prm = await discoverProtectedResource(input.serverUrl, f, input.signal, fetchMs);
   if (input.signal?.aborted) return fail('aborted', 'The sign-in was stopped.');
   if (!prm) {
     log('no OAuth protected-resource metadata at the path or the root of the server URL');
     return fail('no_metadata', 'The server publishes no OAuth protected-resource metadata.');
   }
   const issuer = prm.authorizationServers[0];
-  const meta = await discoverAuthServer(issuer, f, input.signal);
+  const meta = await discoverAuthServer(issuer, f, input.signal, fetchMs);
   if (input.signal?.aborted) return fail('aborted', 'The sign-in was stopped.');
   if (!meta) {
     log(`no usable authorization server metadata for ${new URL(issuer).origin}`);
     return fail('bad_metadata', `Could not read the sign-in server's settings at ${new URL(issuer).origin}.`);
   }
   log(`authorization server ${meta.issuer}; callback port ${input.callbackPort}`);
+  if (prm.resource && !resourceAllowed(input.serverUrl, prm.resource)) {
+    log('the protected-resource metadata names a resource that is not this server');
+    return fail('bad_metadata', 'The server\'s sign-in details name a different server. Check the URL.');
+  }
+  // mcp-remote 0.14.3 skips this discovery when a plain GET of the server answers 200, and then sends
+  // refreshes to the server's own host. With the sign-in server on another host that would hand the
+  // refresh token to the wrong host, so such a server is not signed in here.
+  if (new URL(meta.issuer).origin !== new URL(input.serverUrl).origin && await getAnswersOk(input.serverUrl, f, input.signal, fetchMs)) {
+    log('the server answers a plain GET with 200 and its sign-in server is on another host');
+    return fail('unsafe_refresh', 'This server cannot be signed in by Dispatch: mcp-remote would send its token refreshes to the wrong host.');
+  }
+  // How the client proves itself at the token endpoint, settled before the browser opens.
+  let clientAuth: 'post' | 'basic' | 'none' = 'none';
+  if (input.clientSecret) {
+    const methods = meta.tokenAuthMethods;
+    if (methods?.includes('client_secret_post')) clientAuth = 'post';
+    else if (!methods || methods.includes('client_secret_basic')) clientAuth = 'basic'; // RFC 8414: no list means basic
+    else {
+      log('the token endpoint takes neither client_secret_post nor client_secret_basic');
+      return fail('bad_metadata', 'The sign-in server does not take a client secret the way Dispatch sends it.');
+    }
+  }
 
   const host = input.host ?? (process.platform === 'win32' ? '127.0.0.1' : 'localhost');
   const redirectUri = `http://${host}:${input.callbackPort}${CALLBACK_PATH}`;
@@ -270,6 +331,11 @@ export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectS
   authUrl.searchParams.set('state', state);
   if (scope) authUrl.searchParams.set('scope', scope);
   authUrl.searchParams.set('resource', resource);
+  // Google gives a refresh token only when asked for offline access, and again only with a new consent.
+  if (new URL(meta.issuer).hostname === 'accounts.google.com') {
+    authUrl.searchParams.set('access_type', 'offline');
+    authUrl.searchParams.set('prompt', 'consent');
+  }
 
   const back = await awaitCallback(input.callbackPort, state, input.timeoutMs, input.signal, () => {
     void input.openBrowser(authUrl.href).then((opened) => {
@@ -290,48 +356,48 @@ export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectS
     log(`the authorization server answered the callback with error ${back.error}`);
     return fail('denied', `The sign-in was not completed in the browser (${back.error}). Click Sign in to try again.`);
   }
+  // RFC 9207: a callback that names an issuer must name this one, and a server that promises `iss` must send it.
+  if ((back.iss !== null && !sameIssuer(back.iss, meta.issuer)) || (back.iss === null && meta.issParameterSupported)) {
+    log('the callback did not come from the expected authorization server (iss)');
+    return fail('denied', 'The sign-in answer did not come from the expected sign-in server. Click Sign in to try again.');
+  }
 
-  // The code for a token. The secret goes in the body when the server takes that, else in Basic auth.
+  // The code for a token.
   const body = new URLSearchParams({ grant_type: 'authorization_code', code: back.code, redirect_uri: redirectUri, code_verifier: verifier, resource });
   const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' };
-  if (input.clientSecret) {
-    // RFC 8414: no list means client_secret_basic.
-    if (meta.tokenAuthMethods?.includes('client_secret_post')) {
-      body.set('client_id', input.clientId);
-      body.set('client_secret', input.clientSecret);
-    } else {
-      const enc = (s: string) => encodeURIComponent(s);
-      headers.authorization = `Basic ${Buffer.from(`${enc(input.clientId)}:${enc(input.clientSecret)}`).toString('base64')}`;
-    }
+  if (clientAuth === 'basic') {
+    const enc = (v: string) => encodeURIComponent(v);
+    headers.authorization = `Basic ${Buffer.from(`${enc(input.clientId)}:${enc(input.clientSecret!)}`).toString('base64')}`;
   } else {
     body.set('client_id', input.clientId);
+    if (clientAuth === 'post') body.set('client_secret', input.clientSecret!);
   }
   let tokens: Json;
+  const d = deadline(fetchMs, input.signal);
   try {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
-    let res: Response;
-    try { res = await f(meta.tokenEndpoint, { method: 'POST', headers, body: body.toString(), signal: ac.signal, redirect: 'error' }); } finally { clearTimeout(timer); }
-    const json = await res.json().catch(() => null) as Json | null;
+    const res = await f(meta.tokenEndpoint, { method: 'POST', headers, body: body.toString(), signal: d.signal, redirect: 'error' });
+    const json = await res.json().catch(() => null) as Json | null; // the body too, inside the deadline
     if (!res.ok || !json || typeof json.access_token !== 'string' || typeof json.token_type !== 'string') {
+      if (input.signal?.aborted) return fail('aborted', 'The sign-in was stopped.');
       const code = errorCode(json?.error);
       log(`the token endpoint refused the code: HTTP ${res.status}, ${code}`);
       return fail('token_failed', `The sign-in server refused the code (HTTP ${res.status}, ${code}). Click Sign in to try again.`);
     }
     tokens = json;
   } catch {
-    log('the token endpoint did not answer');
+    if (input.signal?.aborted) return fail('aborted', 'The sign-in was stopped.');
+    log('the token endpoint did not answer in time');
     return fail('token_failed', 'The sign-in server did not answer the token request. Click Sign in to try again.');
-  }
+  } finally { d.done(); }
   if (input.signal?.aborted) return fail('aborted', 'The sign-in was stopped.');
 
-  // mcp-remote's format: its expires_at, the scope request it compares (only when the row pins one),
-  // and the issuer stamp it checks.
+  // mcp-remote's format: its expires_at, the scope request it compares (the pinned scopes, or the
+  // server's list as mcp-remote also reads it), and the issuer stamp it checks.
   const expiresIn = typeof tokens.expires_in === 'number' ? tokens.expires_in : Number(tokens.expires_in);
   const record: Json = {
     ...tokens,
     ...(Number.isFinite(expiresIn) && expiresIn > 0 ? { expires_in: expiresIn, expires_at: Date.now() + expiresIn * 1000 } : {}),
-    ...(input.scopes?.trim() ? { requested_scope: input.scopes.trim() } : {}),
+    ...(scope ? { requested_scope: scope } : {}),
     issuer: meta.issuer,
   };
   try { saveTokens(input.tokenFile, record); } catch (e) {

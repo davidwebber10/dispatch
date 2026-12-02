@@ -328,7 +328,7 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
       opened.push(url);
       if (!browserAnswers) return true;
       const a = new URL(url);
-      const cb = a.searchParams.get('redirect_uri')!.replace('//localhost:', '//127.0.0.1:');
+      const cb = a.searchParams.get('redirect_uri')!.replace(/\/\/[^:/]+:/, '//127.0.0.1:');
       await fetch(`${cb}?code=code-xyz&state=${a.searchParams.get('state')}`).then((r) => r.text());
       return true;
     };
