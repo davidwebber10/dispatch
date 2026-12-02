@@ -20,13 +20,15 @@ export interface ShareRow {
   startSeq: number;
   /** The viewer tabs this link shows (share tabs, 2026-12-02): `files`, `<plugin>:<tab>`. Off by default. */
   tabs: string[];
+  /** The owner's "show or hide tool calls" choice for the thread (true: shown), as the owner's page last sent it. */
+  toolCalls: boolean;
   pin: string;
   expiresAt: number | null;
   createdAt: number;
   endedAt: number | null;
 }
 
-interface Raw { id: string; terminal_id: string; kind: string; mode: string; tools: string; approval: string; history: number; mask_secrets?: number; images?: number; tabs?: string; start_seq: number; pin: string; expires_at: number | null; created_at: number; ended_at: number | null }
+interface Raw { id: string; terminal_id: string; kind: string; mode: string; tools: string; approval: string; history: number; mask_secrets?: number; images?: number; tabs?: string; tool_calls?: number; start_seq: number; pin: string; expires_at: number | null; created_at: number; ended_at: number | null }
 
 function toRow(r: Raw): ShareRow {
   let tools: string[] = [];
@@ -35,13 +37,13 @@ function toRow(r: Raw): ShareRow {
   try { const t = JSON.parse(r.tabs ?? '[]'); if (Array.isArray(t)) tabs = t.filter((x): x is string => typeof x === 'string'); } catch { /* none */ }
   return {
     id: r.id, terminalId: r.terminal_id, kind: r.kind === 'cli' ? 'cli' : 'pretty', mode: r.mode === 'interact' ? 'interact' : 'view',
-    tools, approval: (APPROVAL_MODES as readonly string[]).includes(r.approval) ? r.approval as ApprovalMode : 'filter', history: r.history === 1, maskSecrets: r.mask_secrets !== 0, images: r.images === 1, tabs, startSeq: r.start_seq ?? 0, pin: r.pin, expiresAt: r.expires_at, createdAt: r.created_at, endedAt: r.ended_at,
+    tools, approval: (APPROVAL_MODES as readonly string[]).includes(r.approval) ? r.approval as ApprovalMode : 'filter', history: r.history === 1, maskSecrets: r.mask_secrets !== 0, images: r.images === 1, tabs, toolCalls: r.tool_calls === 1, startSeq: r.start_seq ?? 0, pin: r.pin, expiresAt: r.expires_at, createdAt: r.created_at, endedAt: r.ended_at,
   };
 }
 
-export function insertShare(db: Database.Database, s: Omit<ShareRow, 'endedAt' | 'maskSecrets' | 'images' | 'tabs'> & { maskSecrets?: boolean; images?: boolean; tabs?: string[] }): void {
-  db.prepare(`INSERT INTO thread_shares (id, terminal_id, kind, mode, tools, approval, history, mask_secrets, images, tabs, start_seq, pin, expires_at, created_at, ended_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(s.id, s.terminalId, s.kind, s.mode, JSON.stringify(s.tools), s.approval, s.history ? 1 : 0, s.maskSecrets === false ? 0 : 1, s.images ? 1 : 0, JSON.stringify(s.tabs ?? []), s.startSeq, s.pin, s.expiresAt, s.createdAt);
+export function insertShare(db: Database.Database, s: Omit<ShareRow, 'endedAt' | 'maskSecrets' | 'images' | 'tabs' | 'toolCalls'> & { maskSecrets?: boolean; images?: boolean; tabs?: string[]; toolCalls?: boolean }): void {
+  db.prepare(`INSERT INTO thread_shares (id, terminal_id, kind, mode, tools, approval, history, mask_secrets, images, tabs, tool_calls, start_seq, pin, expires_at, created_at, ended_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(s.id, s.terminalId, s.kind, s.mode, JSON.stringify(s.tools), s.approval, s.history ? 1 : 0, s.maskSecrets === false ? 0 : 1, s.images ? 1 : 0, JSON.stringify(s.tabs ?? []), s.toolCalls ? 1 : 0, s.startSeq, s.pin, s.expiresAt, s.createdAt);
 }
 
 export function getShare(db: Database.Database, id: string): ShareRow | null {
@@ -68,6 +70,11 @@ export function listLiveShares(db: Database.Database): ShareRow[] {
 export function updateShare(db: Database.Database, id: string, patch: { tools: string[]; approval: ApprovalMode; expiresAt: number | null; maskSecrets?: boolean; images?: boolean; tabs?: string[]; history?: boolean }): void {
   const bit = (v: boolean | undefined) => (v === undefined ? null : v ? 1 : 0);
   db.prepare('UPDATE thread_shares SET tools = ?, approval = ?, expires_at = ?, mask_secrets = COALESCE(?, mask_secrets), images = COALESCE(?, images), tabs = COALESCE(?, tabs), history = COALESCE(?, history) WHERE id = ?').run(JSON.stringify(patch.tools), patch.approval, patch.expiresAt, bit(patch.maskSecrets), bit(patch.images), patch.tabs === undefined ? null : JSON.stringify(patch.tabs), bit(patch.history), id);
+}
+
+/** Keep the owner's tool-calls choice of a share. */
+export function setShareToolCalls(db: Database.Database, id: string, shown: boolean): void {
+  db.prepare('UPDATE thread_shares SET tool_calls = ? WHERE id = ?').run(shown ? 1 : 0, id);
 }
 
 /** Mark a share ended. False when it was not live. */

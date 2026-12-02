@@ -758,6 +758,11 @@ function initializeSchema(db: Database.Database): void {
     const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
     if (!cols.some((c) => c.name === 'tabs')) db.exec("ALTER TABLE thread_shares ADD COLUMN tabs TEXT NOT NULL DEFAULT '[]'");
   });
+  // The owner's "show or hide tool calls" choice, as the owner's page last sent it (2026-12-02): the viewers follow it.
+  migrate(db, 'thread-shares-tool-calls', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'tool_calls')) db.exec('ALTER TABLE thread_shares ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0');
+  });
   migrate(db, 'share-tab-cards', () => db.exec(`
     CREATE TABLE IF NOT EXISTS share_tab_cards (
       plugin_id   TEXT NOT NULL,

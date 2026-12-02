@@ -20,7 +20,7 @@ import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
 import { PromptEditError, PromptPipeline, PromptStaleError, VIEWER_REASONS, editedPromptText, imagesAllowed, type ApprovalMode, type ImageMeta, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike, type ViewerPrompt } from './pipeline.js';
 import { ImageDecoder, ImageRefused, type CanonicalImage } from './image-decode.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
-import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
+import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, setShareToolCalls, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, viewerShown, type ShareItem } from './content.js';
 import { SHARED_VIEWER_APPROVED_NOTE, SHARED_VIEWER_REMINDER, viewerMessage, viewerMessageBlocks, viewerTagOf, type ViewerBlock, type ViewerImage } from './viewer-prefix.js';
@@ -557,6 +557,8 @@ export class ShareService {
     if (images) this.checkImages(mode, kind, approval);
     const row: Omit<ShareRow, 'endedAt'> = {
       id: newShareId(), terminalId, kind, mode, tools, approval, history: p.history === true, maskSecrets: p.maskSecrets ?? defaults.maskSecrets, images, tabs,
+      // The owner's tool-calls choice: a second link of the thread starts with the one the first link has.
+      toolCalls: this.livesOf(terminalId).some((l) => l.row.toolCalls),
       startSeq: kind === 'pretty' ? (this.d.journal?.page(terminalId, { limit: 1 }).lastSeq ?? 0) : 0,
       pin: newPin(), expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
     };
@@ -1024,14 +1026,14 @@ export class ShareService {
    * turn is not over), a compaction runs, a model call is retried, the agent login is signed out, a question
    * waits. Booleans and numbers only; it goes through the same mask and scrub as every frame.
    */
-  stateFrameOf(tid: string): StateFrame {
+  stateFrameOf(tid: string, toolCalls = false): StateFrame {
     let v: ThreadViewState = { compacting: false, retry: null, signedOut: false };
     try { if (this.d.viewState) v = this.d.viewState.of(tid); } catch { /* the frame goes with busy only */ }
     const question = this.questions.has(tid);
     return {
       t: 'state', busy: this.busy.has(tid) || question, compacting: v.compacting === true,
       retry: v.retry ? { attempt: v.retry.attempt, max: v.retry.max, ...(v.retry.status !== undefined ? { status: v.retry.status } : {}) } : null,
-      signedOut: v.signedOut === true, question,
+      signedOut: v.signedOut === true, question, toolCalls,
     };
   }
 
@@ -1042,7 +1044,7 @@ export class ShareService {
   /** Send the state frame of a Pretty share when it changed (`force`: a connect or a viewer who joined). */
   private sendThreadState(l: Live, force = false): void {
     if (l.row.kind !== 'pretty' || this.live.get(l.row.id) !== l) return;
-    const frame = this.stateFrameOf(l.row.terminalId);
+    const frame = this.stateFrameOf(l.row.terminalId, l.row.toolCalls);
     const key = JSON.stringify(frame);
     if (!force && key === l.lastState) return;
     if (l.conn.send(frame)) l.lastState = key;
@@ -1604,6 +1606,16 @@ export class ShareService {
       const frame = cleanScroll(v);
       if (!frame) return;
       for (const l of lives) if (l.viewers.length > 0 && underRate(l.scrollTimes, this.now(), SCROLL_LIMITS.perSecond)) l.conn.send(frame);
+    } else if (v.t === 'tool-calls') {
+      // The owner's "show or hide tool calls" choice (2026-12-02): a boolean only. Kept per share (a restart and a
+      // viewer who joins get it) and sent in the state frame, which the room keeps for a viewer who joins.
+      if (typeof v.shown !== 'boolean') return;
+      for (const l of lives) {
+        if (l.row.toolCalls === v.shown) continue;
+        setShareToolCalls(this.d.db, l.row.id, v.shown);
+        l.row = { ...l.row, toolCalls: v.shown };
+        this.sendThreadState(l);
+      }
     }
   }
 

@@ -33,8 +33,7 @@ class FakeHost implements HostLike {
 let dirs: string[] = [];
 afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); dirs = []; });
 
-function setup(structured = true, withViewState = true) {
-  const db = new Database(':memory:');
+function setup(structured = true, withViewState = true, db = new Database(':memory:')) {
   initSchema(db);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'share-state-'));
   dirs.push(dir);
@@ -64,13 +63,13 @@ function setup(structured = true, withViewState = true) {
   });
   /** Set the recorder's state of t1 and tell the service, as the recorder does. */
   const set = (s: Partial<ThreadViewState>) => { state.t1 = { compacting: false, retry: null, signedOut: false, ...state.t1, ...s }; changes.emit('c', 't1'); };
-  return { svc, manager, hosts, set };
+  return { svc, manager, hosts, set, db };
 }
 
-const IDLE = { t: 'state', busy: false, compacting: false, retry: null, signedOut: false, question: false };
+const IDLE = { t: 'state', busy: false, compacting: false, retry: null, signedOut: false, question: false, toolCalls: false };
 
 describe('ShareService: the state frame', () => {
-  test('on open: the snapshot, then the state; the frame holds only the five fields', async () => {
+  test('on open: the snapshot, then the state; the frame holds only the six fields', async () => {
     const k = setup();
     await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
     k.hosts[0].open();
@@ -140,5 +139,45 @@ describe('ShareService: the state frame', () => {
     bare.hosts[0].open();
     bare.manager.emit('busy', 't1');
     expect(bare.hosts[0].of('state').at(-1)).toEqual({ ...IDLE, busy: true });
+  });
+
+  // Viewers follow the owner's "show or hide tool calls" choice (owner 2026-12-02). The owner's page sends it on
+  // the owner socket; the daemon keeps it per share (a restart or a new viewer gets it) and sends it in the state.
+  test("the owner's tool-calls choice goes out in the state frame, to every live link of the thread", async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    for (const h of k.hosts) h.open();
+    k.svc.ownerFrame('t1', JSON.stringify({ t: 'tool-calls', shown: true }));
+    for (const h of k.hosts) expect(h.of('state').at(-1)).toEqual({ ...IDLE, toolCalls: true });
+    const n = k.hosts[0].of('state').length;
+    k.svc.ownerFrame('t1', JSON.stringify({ t: 'tool-calls', shown: true })); // no change: nothing sent
+    expect(k.hosts[0].of('state').length).toBe(n);
+    k.svc.ownerFrame('t1', JSON.stringify({ t: 'tool-calls', shown: false }));
+    expect(k.hosts[0].of('state').at(-1)).toEqual(IDLE);
+  });
+
+  test('a malformed choice is ignored; a thread with no live link keeps nothing', async () => {
+    const k = setup();
+    k.svc.ownerFrame('t1', JSON.stringify({ t: 'tool-calls', shown: true })); // no share yet
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    for (const bad of [{ t: 'tool-calls', shown: 'yes' }, { t: 'tool-calls' }, { t: 'tool-calls', shown: 1 }]) k.svc.ownerFrame('t1', JSON.stringify(bad));
+    expect(k.hosts[0].of('state')).toEqual([IDLE]);
+  });
+
+  test('the daemon remembers the choice per share: a viewer who joins and a restart get it', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.svc.ownerFrame('t1', JSON.stringify({ t: 'tool-calls', shown: true }));
+    k.hosts[0].room({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    expect(k.hosts[0].of('state').at(-1)).toEqual({ ...IDLE, toolCalls: true });
+    k.svc.shutdown();
+
+    const again = setup(true, true, k.db);
+    again.svc.restore();
+    again.hosts[0].open();
+    expect(again.hosts[0].of('state')).toEqual([{ ...IDLE, toolCalls: true }]);
   });
 });

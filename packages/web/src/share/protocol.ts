@@ -87,7 +87,11 @@ export interface RetryState { attempt: number; max: number; status?: number }
  * Booleans and whole numbers only (no usage, cost, text or path). The room keeps the latest one in memory for
  * a viewer who joins, and forgets it when the host goes. The `busy` frame stays for older pages.
  */
-export type StateFrame = { t: 'state'; busy: boolean; compacting: boolean; retry: RetryState | null; signedOut: boolean; question: boolean };
+export type StateFrame = {
+  t: 'state'; busy: boolean; compacting: boolean; retry: RetryState | null; signedOut: boolean; question: boolean;
+  /** The owner's "show or hide tool calls" choice for the thread (true: shown). Absent from an older daemon: hidden. */
+  toolCalls?: boolean;
+};
 
 /** Frames the host (owner daemon) sends to the room. */
 export type HostFrame =
@@ -327,7 +331,10 @@ export function cleanState(v: unknown): StateFrame | null {
     if (r.status !== undefined && !wholeIn(r.status, 100, 599)) return null;
     retry = { attempt: r.attempt, max: r.max, ...(r.status !== undefined ? { status: r.status } : {}) };
   }
-  return { t: 'state', busy: v.busy as boolean, compacting: v.compacting as boolean, retry, signedOut: v.signedOut as boolean, question: v.question as boolean };
+  return {
+    t: 'state', busy: v.busy as boolean, compacting: v.compacting as boolean, retry, signedOut: v.signedOut as boolean, question: v.question as boolean,
+    ...(typeof v.toolCalls === 'boolean' ? { toolCalls: v.toolCalls } : {}),
+  };
 }
 
 /** Light shape check of a host frame. The host holds the owner secret, so this guards bugs, not attacks. */
