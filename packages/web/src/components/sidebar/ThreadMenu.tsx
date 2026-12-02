@@ -19,11 +19,12 @@ import { NewThreadModal } from './NewThreadModal';
 import { Modal } from '../common/Modal';
 import { DetailsPane } from '../inspector/DetailsPane';
 import { WhyPanel } from '../inspector/WhyPanel';
+import { ShareThreadModal } from '../share/ShareThreadModal';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { pluginIcon } from '../../plugins/sdk';
 import {
   PencilSimple, GitBranch, ArrowsLeftRight, UserSwitch, Bell, BellSlash, Info, Copy, ArrowClockwise, ArrowCounterClockwise,
-  Timer, Archive, PushPinSlash, Key, Question, DownloadSimple,
+  Timer, Archive, PushPinSlash, Key, Question, DownloadSimple, ShareNetwork,
 } from '@phosphor-icons/react';
 import { can } from '../../lib/profile';
 import type { Icon } from '@phosphor-icons/react';
@@ -42,6 +43,8 @@ export type ThreadMenuPluginRow = { key: string; label: string; icon: Icon; onPi
 const EXPORTABLE = ['claude-code', 'codex', 'grok', 'opencode', 'antigravity'];
 /** The thread types whose history can go to a new thread on another harness ("Hand off to", 2026-11-28). */
 const HANDOFFABLE = EXPORTABLE;
+/** The thread types that can be shared live (Pretty and CLI). Interact needs a Claude thread; the dialog says so. */
+const SHAREABLE = EXPORTABLE;
 
 /**
  * A thread row's options menu (the ⋯ button, right-click, long-press) and the dialogs it
@@ -70,6 +73,8 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
   const [handoffTarget, setHandoffTarget] = useState<Terminal | null>(null);
   // The "Why is this thread in this state?" panel (W2-G).
   const [whyTarget, setWhyTarget] = useState<Terminal | null>(null);
+  // "Share…": a live link to this thread (share a thread live, spec 2026-12-01).
+  const [shareTarget, setShareTarget] = useState<Terminal | null>(null);
   const isMobile = useIsMobile();
   // Items plugins added (docs/superpowers/specs/2026-11-07-plugins-design.md, section 2.3).
   const pluginItems = useContributions('threadMenu');
@@ -214,6 +219,7 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
             {/* No More fold (owner, 2026-11-13: "it should just show the options"). */}
             {rule}
               <div style={{ display: 'flex', flexDirection: 'column' }}>
+                {SHAREABLE.includes(t.type) && can('share') && row('share', ShareNetwork, 'Share…', pick(setShareTarget), 'A live link someone else can watch')}
                 {EXPORTABLE.includes(t.type) && row('download', DownloadSimple, 'Download thread', pick((x) => void downloadThread(x)), 'The whole conversation as a Markdown file')}
                 {row('copy', Copy, 'Copy thread ID', pick((x) => void copyId(x)), 'Lets another thread read or message this one')}
                 {row('reload', ArrowClockwise, 'Reload thread', pick(reload), 'Reconnect to the thread')}
@@ -294,6 +300,7 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
         // The New Thread dialog itself, in handoff mode (owner, 2026-11-28: pick the model, not only the harness).
         <NewThreadModal sessionId={handoffTarget.sessionId} handoff={handoffTarget} onClose={() => setHandoffTarget(null)} onCreated={(id) => void handedOff(id)} />
       )}
+      {shareTarget && <ShareThreadModal tab={shareTarget} onClose={() => setShareTarget(null)} />}
       {accountTarget && (
         <AccountSwitchModal tab={accountTarget} onClose={() => setAccountTarget(null)} />
       )}

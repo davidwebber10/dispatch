@@ -98,7 +98,13 @@ export function imagesFromContent(content: unknown, sessionId?: string, urls?: I
 /** The daemon's mark on the echo of a SENT message (core conversation/task-notification.ts SENT_MARK). */
 export const SENT_MARK = 'dispatch_sent';
 
-export function userOrNotice(text: string, source: ConvItem['source'], uuid?: string, sent = false): ConvItem | null {
+export function userOrNotice(text: string, source: ConvItem['source'], uuid?: string, sent = false, viewerName?: string): ConvItem | null {
+  // A shared viewer's prompt (share a thread live, 2026-12-01): their words, as written, with their name.
+  // The daemon hands the model a wrapped copy; the echo keeps a mark the bubble strips, and shows the name instead.
+  if (source === 'viewer') {
+    const shown = text.replace(/^\[Shared viewer [^\]]*\] /, '').replace(/^<shared-viewer[^>]*>\n?([\s\S]*?)\n?<\/shared-viewer>\s*$/, '$1');
+    return { kind: 'user', text: shown, source, ...(viewerName ? { viewerName } : {}), ...(uuid ? { uuid } : {}) };
+  }
   // A message someone SENT (the daemon marks its echo `dispatch_sent`) is the sender's words, shown as
   // written: no text shape can turn it into a notice or nothing. Only daemon and harness input is classified.
   if (sent) return { kind: 'user', text, ...(source ? { source } : {}), ...(uuid ? { uuid } : {}) };
@@ -106,6 +112,12 @@ export function userOrNotice(text: string, source: ConvItem['source'], uuid?: st
   if (c.kind === 'drop') return null;
   if (c.kind === 'notice') return { kind: 'notice', text: c.text, ...(uuid ? { uuid } : {}) };
   return { kind: 'user', text, ...(source ? { source } : {}), ...(uuid ? { uuid } : {}) };
+}
+
+/** The name of a shared viewer on a user echo (`meta.viewerName`), or undefined. */
+export function viewerNameOf(event: any): string | undefined {
+  const n = event?.meta?.viewerName;
+  return typeof n === 'string' && n ? n : undefined;
 }
 
 /** An error `result`'s reason: its `result` text, else Claude's `errors[]` (a failed resume, for
@@ -175,8 +187,9 @@ export function itemsFromEvent(event: unknown, sessionId: string | undefined, se
     const source = e.meta?.source as ConvItem['source'] | undefined;
     const uuid = typeof e.uuid === 'string' ? e.uuid : undefined;
     const sent = e[SENT_MARK] === true;
+    const viewerName = viewerNameOf(e);
     if (typeof content === 'string') {
-      if (content.trim()) { const it = userOrNotice(content, source, uuid, sent); if (it) out.push(it); }
+      if (content.trim()) { const it = userOrNotice(content, source, uuid, sent, viewerName); if (it) out.push(it); }
     } else if (Array.isArray(content)) {
       for (const b of content) {
         if (!b) continue;
@@ -184,7 +197,7 @@ export function itemsFromEvent(event: unknown, sessionId: string | undefined, se
           out.push({ kind: 'tool-result', toolId: b.tool_use_id, text: flattenContent(b.content), isError: b.is_error === true, ...(uuid ? { uuid } : {}) });
           out.push(...imagesFromContent(b.content, sessionId, urls));
         } else if (b.type === 'text' && b.text) {
-          const it = userOrNotice(b.text, source, uuid, sent);
+          const it = userOrNotice(b.text, source, uuid, sent, viewerName);
           if (it) out.push(it);
         } else if (b.type === 'image') {
           const img = imageItemFromBlock(b, sessionId, urls);

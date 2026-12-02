@@ -35,7 +35,7 @@ test('the nav is grouped YOU / AGENTS / THIS MAC, each holding its sections', ()
   const names = (g: string) => within(screen.getByRole('group', { name: g })).getAllByRole('button').map((b) => b.textContent);
   expect(names('YOU')).toEqual(['Appearance', 'Notifications', 'Dictation', 'Voice']);
   expect(names('AGENTS')).toEqual(['Agents', 'Chat', 'Accounts', 'Usage limits', 'Integrations', 'Secrets', 'Tools']);
-  expect(names('THIS MAC')).toEqual(['Devices & access', 'Servers', 'Plugins', 'Skills', 'About & updates']);
+  expect(names('THIS MAC')).toEqual(['Devices & access', 'Servers', 'Sharing', 'Plugins', 'Skills', 'About & updates']);
 });
 
 const title = () => screen.getByTestId('settings-content-title');

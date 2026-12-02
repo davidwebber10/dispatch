@@ -5,7 +5,7 @@ import * as fold from '../../../lib/convFold';
 // The pure fold lives in lib/convFold.ts (it needs no api client, so the share viewer uses it too).
 // This module binds the daemon's two image routes to it; the app imports from here as before.
 
-export { safeJson, flattenContent, IMAGE_NOT_KEPT, SENT_MARK, userOrNotice, errorText, daemonSystemItems } from '../../../lib/convFold';
+export { safeJson, flattenContent, IMAGE_NOT_KEPT, SENT_MARK, userOrNotice, viewerNameOf, errorText, daemonSystemItems } from '../../../lib/convFold';
 
 /** The image routes, read at call time (a test may mock the api client without them). */
 const URLS: fold.ImageUrls = {
