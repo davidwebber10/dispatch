@@ -695,4 +695,27 @@ function initializeSchema(db: Database.Database): void {
   // finds the tool facts of a turn with no read of a fact row. An index only: no column of
   // `usage_facts` changes. See db/telemetry.ts initToolTurnIndex.
   migrate(db, 'usage-facts-tool-turn-index', () => initToolTurnIndex(db));
+  // Share a thread live (spec 2026-12-01): one row per share. The PIN stays on this computer so the
+  // owner can read it again in Thread details; the relay keeps only its salted hash. A live share has
+  // ended_at NULL. Times are epoch milliseconds; expires_at NULL is "until stopped".
+  migrate(db, 'thread-shares', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS thread_shares (
+      id          TEXT PRIMARY KEY,
+      terminal_id TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      mode        TEXT NOT NULL,
+      tools       TEXT NOT NULL DEFAULT '[]',
+      pin         TEXT NOT NULL,
+      expires_at  INTEGER,
+      created_at  INTEGER NOT NULL,
+      ended_at    INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS thread_shares_live ON thread_shares(terminal_id, ended_at);
+  `));
+  // A shared viewer's message (spec 2026-12-01 "Viewer source on messages"): the viewer's name rides
+  // with the durable `viewer` source, so the history shows who wrote it. NULL for every other source.
+  migrate(db, 'message-source-name', () => {
+    const cols = db.pragma('table_info(message_source)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'name')) db.exec('ALTER TABLE message_source ADD COLUMN name TEXT');
+  });
 }
