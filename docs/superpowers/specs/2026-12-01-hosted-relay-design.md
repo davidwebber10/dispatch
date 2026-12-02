@@ -143,3 +143,51 @@ and bugs (a reconnect loop), not normal use.
    quota, join spam that wakes rooms)? Race and flush-loss in the meter.
 4. Downgrade: can a hosted relay be made to accept a plain host frame, or a viewer page to accept plain
    content?
+
+## Fable review (2026-12-01): required changes
+
+Verdict: "the $20 cap is not credibly enforced; E2E leaks the title and tool names; the relay can replay
+frames." These changes are binding and override the sections above.
+
+**Cost (High)**
+1. Remove the 2 s `scheduleFlush` timer in `room.ts` (a pending timer blocks hibernation, so Cloudflare
+   bills wall-clock time). Write to storage directly. The meter counts **active wall-clock seconds** per
+   room, and each install has a room-seconds quota.
+2. Static assets do not run the Worker (`run_worker_first` off; headers move to `_headers`). A Cloudflare
+   WAF rate rule sits before `/api/*`. Share ids are signed by the relay, so the Worker refuses an unknown
+   id without waking a Durable Object.
+3. Rate limits key on the IPv6 /64 (and the IPv4 address). Registration needs a small proof of work. The
+   budget is **per UTC day** (about $0.50, unused carry-over), so an attack costs at most one day. Installs
+   younger than 7 days share a separate small pool.
+4. Meter mechanics: persist counters every N messages; flush on a count and on close (no flush timer, no
+   alarm that conflicts with the expiry alarm); the reply carries the level; `Budget` unreachable → refuse
+   creates. Ending at the top level reaches hibernated rooms through their next wake and a sweep at create.
+   Use a **dedicated Cloudflare account** (spend policies and included amounts are per account) and start
+   the meter period on its billing day.
+5. Host frames get byte and rate limits, counted before parse; a socket over its rate closes. `HostConnection`
+   stops retrying on `relay_budget` / `install_quota` (final), not forever.
+
+**E2E (High/Medium)**
+6. Per direction subkeys via HKDF from the share key, AES-GCM with AAD = protocol version, share id,
+   direction, frame type, vid and a per-sender counter; a counter that is not new is refused (no replay,
+   no reflecting a host item back as a prompt, the relay cannot pick the author).
+7. The relay keeps only `mode` and `expiresAt` in plain. Title, tools, owner name and the rest go in an
+   encrypted config frame.
+8. Late join: the room keeps a capped log of ciphertext frames; when it is full, the host sends a new
+   encrypted snapshot.
+9. Mix the PIN into the key derivation (the PIN hash alone is a single SHA-256 the operator could brute
+   force). Pad drafts to 64-byte buckets.
+10. Protocol 2 has no plain content frames. The viewer page shows an error when `#k=` is missing, and the
+    splash keeps the fragment when it redirects. The key joins the mask floor; say where the daemon stores
+    it (the share row, mode 0600 database). The bundle hash goes only in the release note (an operator-served
+    hash proves nothing). Write plainly: E2E protects stored data and logs, not against an active operator.
+
+**Installs (Medium)**
+11. Token = installId + HMAC, checked in the Worker before any storage read; the limit runs before the
+    lookup. `create` runs in `blockConcurrencyWhile`. The relay refuses to start with both `HOSTED` and
+    `OWNER_SECRET`; `/api/installs` is 404 when not hosted; legacy rooms end at the cutover. Viewer IPs are
+    not kept in `meta` after the join check.
+
+**Operator stop (Medium)**
+12. An operator command (`wrangler` script, no UI) ends a room and bans an install by id, so one phishing
+    room cannot get the whole domain blocked by browsers. No terms or abuse contact needed.
