@@ -4,12 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Gate, PIN_RULE } from './Gate';
 import { LINK_PIN_GLOBAL, takeLinkPin } from './linkPin';
+import { LINK_KEY_GLOBAL, takeLinkKey } from './linkKey';
 
 // A share link can carry its PIN in the URL fragment (`#pin=`, owner request 2026-12-02). A classic
 // script first in <head> (share-public/pin-boot.js) strips it before the app loads; the app takes the
 // PIN once; the gate offers one click ("Join as <name>"), never an automatic join.
 
 const PIN = 'K7Q2M4XP';
+/** The share's end-to-end key (protocol 2): 43 base64url characters in `#k=`. */
+const KEY = 'Ab3_-'.repeat(8) + 'xyz';
 const BOOT = fs.readFileSync(path.resolve(import.meta.dirname, '../../share-public/pin-boot.js'), 'utf8');
 const runBoot = () => new Function(BOOT)();
 const g = window as unknown as Record<string, unknown>;
@@ -24,7 +27,7 @@ function mockFetch(handler: (url: string, init?: RequestInit) => { status: numbe
   return fn;
 }
 
-beforeEach(() => { go('/'); delete g[LINK_PIN_GLOBAL]; });
+beforeEach(() => { go('/'); delete g[LINK_PIN_GLOBAL]; delete g[LINK_KEY_GLOBAL]; sessionStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); localStorage.clear(); go('/'); delete g[LINK_PIN_GLOBAL]; });
 
 describe('pin-boot.js (the first script in <head>)', () => {
@@ -39,11 +42,31 @@ describe('pin-boot.js (the first script in <head>)', () => {
     expect(takeLinkPin()).toBeNull();
   });
 
-  it('keeps the other fragment parts (the hosted relay key) and removes only the PIN', () => {
-    go(`/abcdefgh2345#k=abc_DEF-123&pin=${PIN}`);
+  it('takes the key (#k=) and the PIN out of the address bar; other fragment parts stay', () => {
+    go(`/abcdefgh2345#x=1&k=${KEY}&pin=${PIN}`);
     runBoot();
-    expect(location.hash).toBe('#k=abc_DEF-123');
+    expect(location.hash).toBe('#x=1');
+    expect(location.href).not.toContain(KEY);
     expect(takeLinkPin()).toBe(PIN);
+    expect(takeLinkKey()).toBe(KEY);
+    expect(takeLinkKey()).toBeNull(); // taken once
+  });
+
+  it('a link with the key and no PIN: the key goes, the PIN step stays', () => {
+    go(`/abcdefgh2345#k=${KEY}`);
+    runBoot();
+    expect(location.hash).toBe('');
+    expect(takeLinkPin()).toBeNull();
+    expect(takeLinkKey()).toBe(KEY);
+  });
+
+  it('takeLinkKey without the boot script strips #k= too; a value that is not a key gives null', () => {
+    go(`/abcdefgh2345#k=${KEY}&pin=${PIN}`);
+    expect(takeLinkKey()).toBe(KEY);
+    expect(location.hash).toBe(`#pin=${PIN}`);
+    go('/abcdefgh2345#k=short');
+    expect(takeLinkKey()).toBeNull();
+    expect(location.hash).toBe('');
   });
 
   it('strips the PIN on every path: the home page and a path that is not a share id', () => {
@@ -71,12 +94,12 @@ describe('pin-boot.js (the first script in <head>)', () => {
     expect(takeLinkPin()).toBe(PIN);
   });
 
-  it('no PIN in the fragment: changes nothing', () => {
-    go('/abcdefgh2345#k=abc');
+  it('no PIN and no key in the fragment: changes nothing', () => {
+    go('/abcdefgh2345#other=abc');
     const spy = vi.spyOn(history, 'replaceState');
     runBoot();
     expect(spy).not.toHaveBeenCalled();
-    expect(location.hash).toBe('#k=abc');
+    expect(location.hash).toBe('#other=abc');
     expect(takeLinkPin()).toBeNull();
   });
 });
@@ -132,18 +155,26 @@ describe('the page with a PIN link', () => {
       if (url.endsWith('/me')) return { status: 404, body: {} };
       return { status: 200, body: { ok: true, name: 'Ana' } };
     });
-    await boot(`/abcdefgh2345#pin=${PIN}`);
+    await boot(`/abcdefgh2345#k=${KEY}&pin=${PIN}`);
     const btn = await screen.findByRole('button', { name: 'Join as Ana' });
     // No automatic join: only the check calls so far.
     expect(fetchFn.mock.calls.some(([u]) => String(u).endsWith('/join'))).toBe(false);
     fireEvent.click(btn);
     await waitFor(() => expect(fetchFn.mock.calls.some(([u]) => String(u).endsWith('/join'))).toBe(true));
     expect(hashes.every((h) => h === '')).toBe(true);
-    for (const [u] of fetchFn.mock.calls) expect(String(u)).not.toContain(PIN);
+    for (const [u, init] of fetchFn.mock.calls) { expect(String(u)).not.toContain(PIN); expect(`${u} ${JSON.stringify(init ?? {})}`).not.toContain(KEY); }
     await waitFor(() => expect(FakeWS.urls.length).toBeGreaterThan(0));
-    for (const u of FakeWS.urls) expect(u).not.toContain(PIN);
+    for (const u of FakeWS.urls) { expect(u).not.toContain(PIN); expect(u).not.toContain(KEY); }
     const join = fetchFn.mock.calls.find(([u]) => String(u).endsWith('/join'))!;
     expect(join[1]).toEqual(expect.objectContaining({ method: 'POST', body: JSON.stringify({ pin: PIN, name: 'Ana' }) }));
+  });
+
+  it('a link with no key: "This link is missing its key", and no request at all', async () => {
+    const fetchFn = mockFetch(() => ({ status: 200, body: { exists: true } }));
+    await boot(`/abcdefgh2345#pin=${PIN}`);
+    expect(await screen.findByText('This link is missing its key')).toBeTruthy();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(FakeWS.urls).toEqual([]);
   });
 
   it('an invalid share id: the home page, and the PIN is gone from the address bar', async () => {
@@ -157,7 +188,7 @@ describe('the page with a PIN link', () => {
     localStorage.setItem('lookwith:name', 'Ana');
     const origin = location.origin;
     mockFetch((url) => (url.endsWith('/info') ? { status: 200, body: { exists: true } } : { status: 404, body: {} }));
-    await boot(`//abcdefgh2345#pin=${PIN}`);
+    await boot(`//abcdefgh2345#k=${KEY}&pin=${PIN}`);
     expect(await screen.findByRole('button', { name: 'Join as Ana' })).toBeTruthy();
     expect(location.origin).toBe(origin);
     expect(location.hash).toBe('');
@@ -170,7 +201,7 @@ describe('the page with a PIN link', () => {
       if (url.endsWith('/me')) return { status: 404, body: {} };
       return { status: 200, body: { ok: true, name: 'Ana' } };
     });
-    await boot(`/abcdefgh2345#pin=${PIN}`);
+    await boot(`/abcdefgh2345#k=${KEY}&pin=${PIN}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Join as Ana' }));
     await waitFor(() => expect(FakeWS.last).not.toBeNull());
     // The cookie stops working: the socket closes, the recheck finds no viewer, the gate comes back.
@@ -199,7 +230,7 @@ describe('the gate with a PIN from the link', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchFn).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Join as Ana' }));
-    await waitFor(() => expect(onJoined).toHaveBeenCalledWith('Ana'));
+    await waitFor(() => expect(onJoined).toHaveBeenCalledWith('Ana', PIN));
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(fetchFn).toHaveBeenCalledWith('/api/shares/abcdefgh2345/join', expect.objectContaining({ body: JSON.stringify({ pin: PIN, name: 'Ana' }) }));
   });
@@ -224,7 +255,7 @@ describe('the gate with a PIN from the link', () => {
     expect(fetchFn).not.toHaveBeenCalled();
     fireEvent.change(name, { target: { value: 'Bo' } });
     fireEvent.click(screen.getByRole('button', { name: 'Join' }));
-    await waitFor(() => expect(onJoined).toHaveBeenCalledWith('Bo'));
+    await waitFor(() => expect(onJoined).toHaveBeenCalledWith('Bo', PIN));
     expect(fetchFn).toHaveBeenCalledWith('/api/shares/abcdefgh2345/join', expect.objectContaining({ body: JSON.stringify({ pin: PIN, name: 'Bo' }) }));
   });
 

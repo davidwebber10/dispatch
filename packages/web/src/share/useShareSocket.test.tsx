@@ -11,6 +11,8 @@ vi.mock('./api', () => ({
 }));
 
 import { BACKOFF_MS, useShareSocket } from './useShareSocket';
+import { PageSeal } from './e2e';
+import { ShareSeal, newShareKey } from '../../../core/src/share/e2e';
 
 class FakeWS {
   static OPEN = 1;
@@ -34,12 +36,15 @@ class FakeWS {
 
 const flush = async () => { await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); }); };
 
-function setup() {
+/** A seal that passes frames as they are (these tests are about the socket, not the crypto). */
+const passSeal = () => ({ vid: null, failedOpens: 0, plainFrame: (f: unknown) => f, openRoom: async (f: unknown) => f, sealViewer: async (f: unknown) => f }) as unknown as PageSeal;
+
+function setup(seal: PageSeal = passSeal(), onKeyMismatch = vi.fn()) {
   const dispatch = vi.fn();
   const feed = { reset: vi.fn(), push: vi.fn() };
   const onSignedOut = vi.fn();
-  const r = renderHook(() => useShareSocket('abcdefghijk2', true, { dispatch, feed: feed as never, onSignedOut }));
-  return { dispatch, onSignedOut, r };
+  const r = renderHook(() => useShareSocket('abcdefghijk2', true, { dispatch, feed: feed as never, onSignedOut, seal, onKeyMismatch }));
+  return { dispatch, onSignedOut, onKeyMismatch, r, feed };
 }
 
 beforeEach(() => {
@@ -136,5 +141,44 @@ describe('useShareSocket reconnect', () => {
     await flush();
     expect(FakeWS.all).toHaveLength(1);
     expect(ws.pings()).toBe(1);
+  });
+});
+
+describe('useShareSocket end-to-end (protocol 2, real seals)', () => {
+  const ID = 'abcdefghijk2';
+  const PIN = 'K7Q2M4XP';
+  const until = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await act(async () => { await new Promise((r) => setTimeout(r, 5)); }); };
+  beforeEach(() => { vi.useRealTimers(); });
+
+  it('opens sealed frames in order and gives them to the reducer; drops a plain content frame; seals my prompt', async () => {
+    const key = newShareKey();
+    const host = new ShareSeal({ shareId: ID, key, pin: PIN });
+    const { dispatch, r, feed } = setup(await PageSeal.create(ID, key, PIN));
+    const ws = FakeWS.all[0];
+    act(() => ws.open());
+    act(() => ws.recv({ t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'cli', config: { mode: 'interact', tools: [], expiresAt: null, title: '' }, hostOnline: true }));
+    act(() => ws.recv(host.sealHost({ t: 'snapshot', kind: 'cli', title: 'T', busy: false, data: btoa('hello '), cols: 80, rows: 24 })));
+    act(() => ws.recv({ t: 'pty', data: btoa('forged') }));
+    act(() => ws.recv(host.sealHost({ t: 'pty', data: btoa('world') })));
+    await until(() => feed.push.mock.calls.length === 1);
+    expect(feed.reset).toHaveBeenCalledWith(btoa('hello '));
+    expect(feed.push.mock.calls).toEqual([[btoa('world')]]);
+    const types = dispatch.mock.calls.filter(([a]) => a.type === 'frame').map(([a]) => a.frame.t);
+    expect(types).toEqual(['hello', 'snapshot', 'pty']);
+    act(() => { r.result.current.send({ t: 'prompt', text: 'secret question' }); });
+    await until(() => ws.sent.some((x) => x.includes('"prompt"')));
+    const wire = JSON.parse(ws.sent.find((x) => x.includes('"prompt"'))!);
+    expect(JSON.stringify(wire)).not.toContain('secret question');
+    expect(host.openRoom({ ...wire, pid: 'p1', vid: 'v1', name: 'Ana' })).toMatchObject({ text: 'secret question' });
+  });
+
+  it('a snapshot that does not open with this key and PIN: the page is told (a wrong or cut link)', async () => {
+    const host = new ShareSeal({ shareId: ID, key: newShareKey(), pin: PIN });
+    const { onKeyMismatch } = setup(await PageSeal.create(ID, newShareKey(), PIN));
+    const ws = FakeWS.all[0];
+    act(() => ws.open());
+    act(() => ws.recv(host.sealHost({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [] })));
+    await until(() => onKeyMismatch.mock.calls.length > 0);
+    expect(onKeyMismatch).toHaveBeenCalled();
   });
 });

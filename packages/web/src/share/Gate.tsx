@@ -33,7 +33,8 @@ export interface GateProps {
   linkPin?: string | null;
   /** Called when the link PIN goes out in a join: it is used once, never again. */
   onLinkPinUsed?: () => void;
-  onJoined: (name: string) => void;
+  /** Joined: the name the room took, and the PIN (it opens the thread with the link's key, e2e.ts). */
+  onJoined: (name: string, pin: string) => void;
   onEnded: () => void;
 }
 
@@ -70,7 +71,7 @@ export function Gate({ id, locked = false, linkPin = null, onLinkPinUsed, onJoin
     if (fromLink) onLinkPinUsed?.();
     const r = await join(id, p, cleaned);
     setBusy(false);
-    if (r.ok) { saveName(cleaned); onJoined(r.name); return; }
+    if (r.ok) { saveName(cleaned); onJoined(r.name, normalizePin(p)); return; }
     // The link PIN is used once: after any failed try it is the normal PIN prompt.
     if (fromLink) { setFromLink(false); setPin(''); }
     switch (r.error) {

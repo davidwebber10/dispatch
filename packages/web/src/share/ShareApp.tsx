@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
-import { Browsers, Clock, Eye, ChatCircleDots, LinkBreak, WifiSlash } from '@phosphor-icons/react';
+import { Browsers, Clock, Eye, ChatCircleDots, Key, LinkBreak, WifiSlash } from '@phosphor-icons/react';
 import { LIMITS, OWNER_COLOR, colorFor, type Who } from './protocol';
 import { getInfo, getMe } from './api';
 import { Gate } from './Gate';
@@ -13,6 +13,8 @@ import { CliFeed } from './cliFeed';
 import { foldItems } from './items';
 import { endedCopy, initialState, shareReducer, timeLeft, type MyPrompt, type ShareState } from './state';
 import { useShareSocket } from './useShareSocket';
+import { PageSeal } from './e2e';
+import { keepPin, keptPin, shareKey } from './linkKey';
 import { useOlderPages } from './older';
 import { useActivitySender } from './activity';
 import { useViewerTheme } from './theme';
@@ -39,7 +41,7 @@ const INBOX_TAB = 'previews:inbox';
 const CliView = lazy(() => import('./CliView').then((m) => ({ default: m.CliView })));
 
 
-type Phase = { t: 'loading' } | { t: 'missing' } | { t: 'gate'; locked: boolean } | { t: 'live' };
+type Phase = { t: 'loading' } | { t: 'missing' } | { t: 'nokey' } | { t: 'nocrypto' } | { t: 'gate'; locked: boolean } | { t: 'live'; seal: PageSeal };
 
 export function EndedScreen({ reason }: { reason?: string }) {
   return (
@@ -48,6 +50,21 @@ export function EndedScreen({ reason }: { reason?: string }) {
         <LinkBreak size={26} className="share-ended__icon" />
         <h1 className="share-gate__title">This share has ended or does not exist</h1>
         <p className="share-gate__lead">{reason ?? 'Ask the owner for a new link.'}</p>
+      </div>
+    </main>
+  );
+}
+
+/** A link with no end-to-end key (`#k=`): the thread cannot be opened here. No request goes to the relay. */
+export function MissingKeyScreen({ crypto = false }: { crypto?: boolean }) {
+  return (
+    <main className="share-center">
+      <div className="share-card share-ended" role="status">
+        <Key size={26} className="share-ended__icon" />
+        <h1 className="share-gate__title">{crypto ? 'This browser cannot open this link' : 'This link is missing its key'}</h1>
+        <p className="share-gate__lead">{crypto
+          ? 'The thread is encrypted, and this browser has no Web Crypto here. Open the link in an up-to-date browser.'
+          : 'The thread is encrypted. Its key is the end of the link (after #k=). Ask the owner for the full link.'}</p>
       </div>
     </main>
   );
@@ -91,7 +108,7 @@ function visiblePrompts(prompts: MyPrompt[], items: unknown[], me: Who | null): 
   return prompts.filter((p) => !(p.state === 'sent' && echoed.has(p.text.trim())));
 }
 
-function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void }) {
+function LiveShare({ id, seal, onSignedOut }: { id: string; seal: PageSeal; onSignedOut: () => void }) {
   const theme = useViewerTheme();
   const [s, dispatchShare] = useReducer(shareReducer, initialState);
   // The tabs keep their own state (tabs/state.ts); every socket action goes to both reducers.
@@ -103,7 +120,10 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const live = useMemo(() => liveItems(s), [s.live, s.liveSeq, s.items]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [epoch, setEpoch] = useState(0);
-  const { send } = useShareSocket(id, true, { dispatch, feed, onSignedOut }, epoch);
+  // The thread's frames do not open with this tab's key and PIN: say so (the page would stay empty).
+  const [badKey, setBadKey] = useState(false);
+  const onKeyMismatch = useCallback(() => setBadKey(true), []);
+  const { send } = useShareSocket(id, true, { dispatch, feed, onSignedOut, seal, onKeyMismatch }, epoch);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [term, setTerm] = useState<Terminal | null>(null);
   const localSeq = useRef(0);
@@ -134,13 +154,13 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   // A message with an image: upload it first (the room answers a one-use id), then the prompt names it.
   const onSendImage = useCallback(async (text: string, image: AttachedImage): Promise<string | null> => {
     if (!s.connected) return 'Not connected. Wait a moment and try again.';
-    const up = await uploadImage(id, image.blob);
+    const up = await uploadImage(id, image.blob, seal);
     if (!up.ok) return up.error;
     const localId = `l${++localSeq.current}`;
     dispatch({ type: 'send', localId, text, now: Date.now(), image: { url: image.url, width: image.width, height: image.height } });
     if (!send({ t: 'prompt', text, imageId: up.imageId })) { dispatch({ type: 'local-error', localId, error: 'Not connected. Try again.' }); }
     return null;
-  }, [id, s.connected, send]);
+  }, [id, s.connected, send, seal]);
 
   // Older pages (Pretty): asked of the owner's computer through the room, as the owner's chat pages its history.
   const paging = useOlderPages(s.older, send, dispatch);
@@ -204,6 +224,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
       )}
       {!s.connected && s.me && s.hostOnline && <div className="share-offline share-offline--quiet" role="status">Reconnecting…</div>}
       {s.notice && <div className="share-offline share-offline--quiet" role="status">{s.notice}</div>}
+      {badKey && <div className="share-offline" role="alert"><Key size={15} />This link’s key does not open the thread. Ask the owner for the full link again.</div>}
       {phone && s.me && shownTabs.length > 0 && <TabBar tabs={shownTabs} counts={counts} active={active} onPick={setActiveTab} />}
       {activeInfo && (
         <div className="share-tab-panel" role="tabpanel" aria-label={activeInfo.label}>
@@ -248,31 +269,47 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   );
 }
 
-/** The share page `/<id>`: the check, the PIN gate, then the live thread. `linkPin` came in the link's `#pin=`. */
-export function ShareApp({ id, linkPin = null }: { id: string; linkPin?: string | null }) {
+/**
+ * The share page `/<id>`: the check, the PIN gate, then the live thread. `linkPin` came in the link's `#pin=`,
+ * `linkKey` in its `#k=` (the end-to-end key; with neither it nor a key this tab kept, nothing opens).
+ */
+export function ShareApp({ id, linkPin = null, linkKey = null }: { id: string; linkPin?: string | null; linkKey?: string | null }) {
   useViewerTheme();
-  const [phase, setPhase] = useState<Phase>({ t: 'loading' });
+  const key = useMemo(() => shareKey(id, linkKey), [id, linkKey]);
+  const [phase, setPhase] = useState<Phase>(key ? { t: 'loading' } : { t: 'nokey' });
   // The link PIN is used once (Fable review M1): the first try drops it, so a later gate (after a sign-out) asks for the PIN.
   const [pinFromLink, setPinFromLink] = useState(linkPin);
   const dropLinkPin = useCallback(() => setPinFromLink(null), []);
 
+  /** The thread opens with the key and the PIN (e2e.ts): a browser with no Web Crypto cannot open it. */
+  const goLive = useCallback(async (pin: string) => {
+    try { setPhase({ t: 'live', seal: await PageSeal.create(id, key!, pin) }); } catch { setPhase({ t: 'nocrypto' }); }
+  }, [id, key]);
+
   const check = useCallback(async () => {
+    if (!key) { setPhase({ t: 'nokey' }); return; }
     try {
       const info = await getInfo(id);
       if (!info.exists) { setPhase({ t: 'missing' }); return; }
       const me = await getMe(id);
-      setPhase(me.ok ? { t: 'live' } : { t: 'gate', locked: info.locked === true });
+      // Signed in, and this tab has the PIN it joined with: straight in. A new tab joins again (the PIN opens the thread).
+      const pin = me.ok ? keptPin(id) : null;
+      if (pin) await goLive(pin);
+      else setPhase({ t: 'gate', locked: info.locked === true });
     } catch {
       setPhase({ t: 'missing' });
     }
-  }, [id]);
+  }, [id, key, goLive]);
 
   useEffect(() => { void check(); }, [check]);
+  const onJoined = useCallback((_name: string, pin: string) => { keepPin(id, pin); void goLive(pin); }, [id, goLive]);
 
   switch (phase.t) {
     case 'loading': return <main className="share-center"><span className="share-shimmer">Loading…</span></main>;
     case 'missing': return <EndedScreen />;
-    case 'gate': return <Gate id={id} locked={phase.locked} linkPin={pinFromLink} onLinkPinUsed={dropLinkPin} onJoined={() => setPhase({ t: 'live' })} onEnded={() => setPhase({ t: 'missing' })} />;
-    case 'live': return <LiveShare id={id} onSignedOut={() => void check()} />;
+    case 'nokey': return <MissingKeyScreen />;
+    case 'nocrypto': return <MissingKeyScreen crypto />;
+    case 'gate': return <Gate id={id} locked={phase.locked} linkPin={pinFromLink} onLinkPinUsed={dropLinkPin} onJoined={onJoined} onEnded={() => setPhase({ t: 'missing' })} />;
+    case 'live': return <LiveShare id={id} seal={phase.seal} onSignedOut={() => void check()} />;
   }
 }

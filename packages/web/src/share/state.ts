@@ -223,6 +223,9 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
         hostOnline: f.hostOnline, title: f.config.title || s.title, notice: null,
         ownerName: typeof f.ownerName === 'string' && f.ownerName ? f.ownerName : s.ownerName,
       };
+    case 'meta':
+      // The title and the owner's name, sealed (protocol 2): the relay keeps neither in plain.
+      return { ...s, title: f.title || s.title, ownerName: f.ownerName ? f.ownerName : s.ownerName };
     case 'snapshot':
       if (f.kind === 'pretty') {
         const items = Array.isArray(f.items) ? f.items : [];

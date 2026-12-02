@@ -1,4 +1,5 @@
-import { IMAGE_LIMITS, fitImage, isImageId, type ImageType } from './protocol';
+import { IMAGE_PLAIN_MAX_BYTES, fitImage, isImageId, type ImageType } from './protocol';
+import type { PageSeal } from './e2e';
 
 // A viewer's image (spec docs/superpowers/specs/2026-12-01-share-viewer-images-design.md). The page ALWAYS draws
 // the image on a canvas and encodes it again (Fable review, Low): no EXIF, no GPS position, no colour profile
@@ -49,7 +50,8 @@ export async function prepareImage(file: Blob, codec: ImageCodec = browserCodec)
   try {
     if (!(img.width > 0 && img.height > 0)) throw new Error('The image could not be read.');
     const { width, height } = fitImage(img.width, img.height);
-    const fits = (b: Blob | null): b is Blob => !!b && b.size > 0 && b.size <= IMAGE_LIMITS.uploadMaxBytes;
+    // Sealed, it grows by its envelope (counter, IV, tag): it must still fit the relay's upload cap.
+    const fits = (b: Blob | null): b is Blob => !!b && b.size > 0 && b.size <= IMAGE_PLAIN_MAX_BYTES;
     if (file.type === 'image/png') {
       const png = await codec.encode(img.source, width, height, 'image/png');
       if (fits(png)) return { blob: png, type: 'image/png', width, height };
@@ -75,14 +77,29 @@ const UPLOAD_ERRORS: Record<string, string> = {
   unauthorized: 'You are signed out. Open the link again.',
 };
 
+/** A blob's bytes (FileReader where a Blob has no arrayBuffer, as in older WebViews). */
+function blobBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') return blob.arrayBuffer().then((b) => new Uint8Array(b));
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(new Uint8Array(r.result as ArrayBuffer));
+    r.onerror = () => reject(r.error);
+    r.readAsArrayBuffer(blob);
+  });
+}
+
 export type UploadResult = { ok: true; imageId: string } | { ok: false; error: string };
 
-/** POST the prepared bytes to the room (the viewer cookie, the share's own origin). Answers a one-use image id. */
-export async function uploadImage(shareId: string, blob: Blob): Promise<UploadResult> {
+/**
+ * POST the prepared bytes to the room (the viewer cookie, the share's own origin), sealed (protocol 2: the relay
+ * never sees the image; the owner's computer opens and checks it). Answers a one-use image id.
+ */
+export async function uploadImage(shareId: string, blob: Blob, seal: Pick<PageSeal, 'sealImage'>): Promise<UploadResult> {
   let r: Response;
   try {
+    const body = await seal.sealImage(await blobBytes(blob));
     r = await fetch(`/api/shares/${shareId}/images`, {
-      method: 'POST', credentials: 'same-origin', headers: { 'content-type': blob.type }, body: blob,
+      method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/octet-stream' }, body: body as BodyInit,
     });
   } catch { return { ok: false, error: 'Not connected. Try again.' }; }
   const body = (await r.json().catch(() => ({}))) as { imageId?: unknown; error?: unknown };

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { KEEPALIVE, type EndReason, type RoomToViewerFrame, type ViewerFrame } from './protocol';
+import { KEEPALIVE, SEALED_VIEWER, type EndReason, type RoomToViewerFrame, type ViewerFrame } from './protocol';
 import { getInfo, getMe, socketUrl } from './api';
 import type { ShareAction } from './state';
 import type { CliFeed } from './cliFeed';
+import type { PageSeal } from './e2e';
 
 /** Reconnect delays after a drop (ms); the last one repeats. */
 export const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
@@ -12,10 +13,15 @@ export interface ShareSocketHandlers {
   feed: CliFeed;
   /** The cookie no longer works: show the gate again. */
   onSignedOut: () => void;
+  /** Protocol 2 (e2e.ts): every frame from the room is opened with it, and mine are sealed with it. */
+  seal: PageSeal;
+  /** The thread's frames do not open with this tab's key and PIN (a wrong or cut link). */
+  onKeyMismatch?: () => void;
 }
 
 /**
- * The viewer socket. Every frame goes to the reducer; CLI bytes go to the feed as well. On a drop it
+ * The viewer socket. Every frame is opened (e2e.ts: a sealed one decrypted and checked, a plain content frame
+ * dropped), in the order it came, then goes to the reducer; CLI bytes go to the feed as well. On a drop it
  * reconnects with backoff, after checking that the share still exists and the cookie still works.
  * It never reconnects after `ended`. A socket that stops answering pings (it died with no close) counts as closed.
  */
@@ -79,6 +85,8 @@ export function useShareSocket(id: string, active: boolean, h: ShareSocketHandle
       const ws = new WebSocket(socketUrl(id));
       wsRef.current = ws;
       answers = false;
+      let inChain: Promise<unknown> = Promise.resolve();
+      let pending = 0;
       ws.onopen = () => {
         attempt = 0;
         hRef.current.dispatch({ type: 'socket', open: true });
@@ -92,13 +100,36 @@ export function useShareSocket(id: string, active: boolean, h: ShareSocketHandle
           if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; }
           return;
         }
-        let f: RoomToViewerFrame;
-        try { f = JSON.parse(ev.data) as RoomToViewerFrame; } catch { return; }
-        if (!f || typeof f !== 'object' || typeof (f as { t?: unknown }).t !== 'string') return;
-        if (f.t === 'snapshot' && f.kind === 'cli') hRef.current.feed.reset(f.data);
-        else if (f.t === 'pty') hRef.current.feed.push(f.data);
-        if (f.t === 'ended') ended = true;
-        hRef.current.dispatch({ type: 'frame', frame: f, now: Date.now() });
+        let raw: unknown;
+        try { raw = JSON.parse(ev.data); } catch { return; }
+        if (!raw || typeof raw !== 'object' || typeof (raw as { t?: unknown }).t !== 'string') return;
+        const seal = hRef.current.seal;
+        const r = raw as { t: string; vid?: unknown };
+        if (r.t === 'hello' && typeof r.vid === 'string') seal.vid = r.vid;
+        const take = (f: RoomToViewerFrame) => {
+          if (f.t === 'snapshot' && f.kind === 'cli') hRef.current.feed.reset(f.data);
+          else if (f.t === 'pty') hRef.current.feed.push(f.data);
+          if (f.t === 'ended') ended = true;
+          hRef.current.dispatch({ type: 'frame', frame: f, now: Date.now() });
+        };
+        // A frame with no sealed part goes at once, when no sealed frame before it is still opening.
+        if (pending === 0) {
+          const now = seal.plainFrame(raw);
+          if (now === null) return;
+          if (now !== undefined) { take(now); return; }
+        }
+        // Opening is async (WebCrypto): a chain keeps the frames in the order they came.
+        pending++;
+        inChain = inChain.then(async () => {
+          const failed = seal.failedOpens;
+          const f = await seal.openRoom(raw);
+          if (wsRef.current !== ws) return;
+          if (!f) {
+            if (seal.failedOpens > failed && (r.t === 'snapshot' || r.t === 'meta')) hRef.current.onKeyMismatch?.();
+            return;
+          }
+          take(f);
+        }).catch(() => { /* a frame that could not be handled is dropped */ }).finally(() => { pending--; });
       };
       ws.onclose = (ev) => {
         if (wsRef.current !== ws) return; // an old socket (dropped as dead, or replaced)
@@ -149,10 +180,20 @@ export function useShareSocket(id: string, active: boolean, h: ShareSocketHandle
     };
   }, [id, active, epoch]);
 
+  // Sealing is async too: a chain keeps my frames in order. A prompt, an edit, a draft and a files request leave
+  // sealed; the others (presence, activity, older, cancel) carry no text and leave as they are.
+  const outChain = useRef<Promise<unknown>>(Promise.resolve());
+  const outPending = useRef(0);
   const send = useCallback((f: OutgoingFrame) => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify(f));
+    // Nothing to seal and nothing before it still sealing: at once.
+    if (!SEALED_VIEWER[f.t] && outPending.current === 0) { ws.send(JSON.stringify(f)); return true; }
+    outPending.current++;
+    outChain.current = outChain.current.then(async () => {
+      const wire = await hRef.current.seal.sealViewer(f as unknown as { t: string } & Record<string, unknown>);
+      if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(wire));
+    }).catch(() => { /* not sent: the socket closed */ }).finally(() => { outPending.current--; });
     return true;
   }, []);
 

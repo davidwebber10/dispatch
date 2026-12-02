@@ -8,6 +8,15 @@ import { HIDE_CURSORS_KEY, HIDE_MY_CURSOR_KEY, loadFlag, saveFlag, useViewerFlag
 import { FOLLOW_KEY } from '../follow/scroll';
 import { useFollowSetting } from '../follow/FollowToggle';
 
+// The page's end-to-end layer is tested in e2e.test.ts and useShareSocket.test.tsx (with the real seals): here the
+// frames pass as they are, so these tests stay about the page. The tab has the link's key and the PIN it joined with.
+vi.mock('../e2e', () => ({
+  PageSeal: { create: async () => ({ vid: null, failedOpens: 0, plainFrame: (f: unknown) => f, openRoom: async (f: unknown) => f, sealViewer: async (f: unknown) => f, sealImage: async (b: Uint8Array) => b }) },
+}));
+const TEST_KEY = 'A'.repeat(43);
+beforeEach(() => { sessionStorage.setItem('lookwith:pin:abcdefgh2345', 'K7Q2M4XP'); });
+
+
 // A still pointer in jsdom has no layout to anchor to: every point is item 1.
 vi.mock('../presence/anchors', async (orig) => ({
   ...(await orig<typeof import('../presence/anchors')>()),
@@ -165,7 +174,7 @@ describe('ShareApp: the settings at work', () => {
 
   async function connect(kind: 'pretty' | 'cli' = 'pretty') {
     const { ShareApp } = await import('../ShareApp');
-    render(<ShareApp id="abcdefgh2345" />);
+    render(<ShareApp id="abcdefgh2345" linkKey={TEST_KEY} />);
     await waitFor(() => expect(FakeWS.last).not.toBeNull());
     const ws = FakeWS.last!;
     act(() => {

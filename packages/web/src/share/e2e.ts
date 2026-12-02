@@ -36,6 +36,8 @@ export type PlainOutgoing = { t: string } & Record<string, unknown>;
 export class PageSeal {
   /** My vid, from the room's hello: my frames bind it, and answers routed to me are bound to it. */
   vid: string | null = null;
+  /** Sealed frames that did not open (a wrong key or PIN, or a forged frame): the page tells the viewer. */
+  failedOpens = 0;
   private n = 0;
   private readonly guard = new ReplayGuard();
   /** My files requests' paths by rid: a refusal the room makes (it cannot read the path) gets its path back. */
@@ -60,7 +62,7 @@ export class PageSeal {
       const plain = await subtle().decrypt({ name: 'AES-GCM', iv: unb64(e.iv) as BufferSource, additionalData: enc.encode(aad) as BufferSource }, key, unb64(e.ct) as BufferSource);
       const v = JSON.parse(dec.decode(plain)) as unknown;
       return isObj(v) ? v : null;
-    } catch { return null; }
+    } catch { this.failedOpens++; return null; }
   }
 
   /** A frame I send: a prompt, an edit, a draft or a files request sealed; any other frame as it is. */
@@ -93,17 +95,14 @@ export class PageSeal {
     return out;
   }
 
-  /** A frame from the room, as the reducer takes it; null when it must be dropped. */
-  async openRoom(raw: unknown): Promise<RoomToViewerFrame | null> {
+  /**
+   * A frame that needs no opening, at once (no WebCrypto, so the socket keeps it in order with no wait): the frame as
+   * the reducer takes it, null when it must be dropped (plain content), undefined when it is sealed (openRoom).
+   */
+  plainFrame(raw: unknown): RoomToViewerFrame | null | undefined {
     if (!isObj(raw) || typeof raw.t !== 'string') return null;
     const t = raw.t;
-    if (t === 'prompt-ack') {
-      // My own prompt, echoed: it opens with my key and my vid (no replay check: it is mine).
-      if (!isSealed(raw.e) || typeof raw.pid !== 'string') return null;
-      const body = await this.open(this.v, aadOf(this.shareId, 'v', 'prompt', raw.e.n, [this.vid ?? '', raw.imageId]), raw.e);
-      if (!isObj(body) || !isStr(body.text, LIMITS.promptMaxBytes * 2)) return null;
-      return { t: 'prompt-ack', pid: raw.pid, text: body.text.trim() };
-    }
+    if (t === 'prompt-ack') return undefined;
     if (t === 'draft' && raw.e === undefined) {
       // The room's own empty draft when someone leaves.
       return raw.clear === true && isObj(raw.who) ? { t: 'draft', who: raw.who as never, text: '' } : null;
@@ -118,7 +117,24 @@ export class PageSeal {
       }
       return null;
     }
-    if (!isSealed(raw.e)) return null;
+    return undefined;
+  }
+
+  /** A frame from the room, as the reducer takes it; null when it must be dropped. */
+  async openRoom(raw: unknown): Promise<RoomToViewerFrame | null> {
+    const now = this.plainFrame(raw);
+    if (now !== undefined) return now;
+    if (!isObj(raw) || typeof raw.t !== 'string') return null;
+    const t = raw.t;
+    if (t === 'prompt-ack') {
+      // My own prompt, echoed: it opens with my key and my vid (no replay check: it is mine).
+      if (!isSealed(raw.e) || typeof raw.pid !== 'string') return null;
+      const body = await this.open(this.v, aadOf(this.shareId, 'v', 'prompt', raw.e.n, [this.vid ?? '', raw.imageId]), raw.e);
+      if (!isObj(body) || !isStr(body.text, LIMITS.promptMaxBytes * 2)) return null;
+      return { t: 'prompt-ack', pid: raw.pid, text: body.text.trim() };
+    }
+    const spec = SEALED_HOST[t];
+    if (!spec || !isSealed(raw.e)) return null;
     const e = raw.e;
     // A draft from another viewer is theirs (direction v, their vid); the owner's is the host's.
     const viewerDraft = t === 'draft' && isObj(raw.who) && raw.who.id !== 'owner';

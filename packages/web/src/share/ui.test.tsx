@@ -12,6 +12,15 @@ import { shareIdFromPath, socketUrl } from './api';
 import { initialState, shareReducer, draftsAfterMessages } from './state';
 import { fitFont } from './CliView';
 
+// The page's end-to-end layer is tested in e2e.test.ts and useShareSocket.test.tsx (with the real seals): here the
+// frames pass as they are, so these tests stay about the page. The tab has the link's key and the PIN it joined with.
+vi.mock('./e2e', () => ({
+  PageSeal: { create: async () => ({ vid: null, failedOpens: 0, plainFrame: (f: unknown) => f, openRoom: async (f: unknown) => f, sealViewer: async (f: unknown) => f, sealImage: async (b: Uint8Array) => b }) },
+}));
+const TEST_KEY = 'A'.repeat(43);
+beforeEach(() => { sessionStorage.setItem('lookwith:pin:abcdefgh2345', 'K7Q2M4XP'); });
+
+
 function mockFetch(handler: (url: string, init?: RequestInit) => { status: number; body: unknown }) {
   const fn = vi.fn(async (url: string, init?: RequestInit) => {
     const r = handler(url, init);
@@ -49,7 +58,7 @@ describe('the PIN gate', () => {
     expect(document.activeElement).toBe(pin);
     fireEvent.change(name, { target: { value: 'Ana' } });
     fireEvent.paste(pin, { clipboardData: { getData: () => ' k7q2-m4xp ' } });
-    await waitFor(() => expect(onJoined).toHaveBeenCalledWith('Ana'));
+    await waitFor(() => expect(onJoined).toHaveBeenCalledWith('Ana', 'K7Q2M4XP'));
     expect(fetchFn).toHaveBeenCalledWith('/api/shares/abcdefgh2345/join', expect.objectContaining({ method: 'POST', body: JSON.stringify({ pin: 'K7Q2M4XP', name: 'Ana' }) }));
     expect(localStorage.getItem('lookwith:name')).toBe('Ana');
   });
@@ -313,7 +322,7 @@ describe('ShareApp', () => {
 
   async function connect(kind: 'pretty' | 'cli', mode: 'view' | 'interact' = 'interact') {
     const { ShareApp } = await import('./ShareApp');
-    const view = render(<ShareApp id="abcdefgh2345" />);
+    const view = render(<ShareApp id="abcdefgh2345" linkKey={TEST_KEY} />);
     await waitFor(() => expect(FakeWS.last).not.toBeNull());
     const ws = FakeWS.last!;
     act(() => {
@@ -344,8 +353,9 @@ describe('ShareApp', () => {
     fireEvent.change(box, { target: { value: 'please check' } });
     await waitFor(() => expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'draft', text: 'please check' }));
     fireEvent.keyDown(box, { key: 'Enter' });
+    // A prompt and a draft are sealed on the way out (async): they leave in order.
+    await waitFor(() => expect(ws.sent.map((s) => JSON.parse(s)).at(-1)).toEqual({ t: 'draft', text: '' }));
     expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'prompt', text: 'please check' });
-    expect(ws.sent.map((s) => JSON.parse(s)).at(-1)).toEqual({ t: 'draft', text: '' });
     act(() => { ws.frame({ t: 'prompt-ack', pid: 'p1', text: 'please check' }); });
     expect(screen.getByText('Checking')).toBeInTheDocument();
     act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'waiting' }); });
@@ -372,7 +382,7 @@ describe('ShareApp', () => {
     fireEvent.change(edit, { target: { value: 'better words' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     const sent = () => ws.sent.map((x) => JSON.parse(x));
-    expect(sent()).toContainEqual({ t: 'edit-prompt', pid: 'p1', text: 'better words' });
+    await waitFor(() => expect(sent()).toContainEqual({ t: 'edit-prompt', pid: 'p1', text: 'better words' }));
     expect(screen.queryByLabelText('Edit your message')).toBeNull();
     act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'checking', text: 'better words' }); });
     expect(screen.getByText('better words')).toBeInTheDocument();
@@ -513,7 +523,7 @@ describe('ShareApp', () => {
       expect(screen.getAllByRole('radio').map((r) => r.textContent)).toEqual(['Inbox1', 'Files']);
       expect(side.querySelector('[data-testid="inbox-row"][data-item="c1"]')).not.toBeNull();
       fireEvent.click(screen.getByRole('radio', { name: /Files/ }));
-      expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'files', rid: expect.any(String), op: 'list', path: '' });
+      await waitFor(() => expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'files', rid: expect.any(String), op: 'list', path: '' }));
     });
 
     it('only Inbox on: the column shows it with no switch', async () => {
@@ -554,7 +564,7 @@ describe('ShareApp', () => {
     // The transcript stays mounted under the tab.
     expect(document.querySelector('[data-share-item="1"]')).not.toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: /Files/ }));
-    expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'files', rid: expect.any(String), op: 'list', path: '' });
+    await waitFor(() => expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'files', rid: expect.any(String), op: 'list', path: '' }));
     act(() => { ws.frame({ t: 'config', config: cfg(['previews:inbox']) }); });
     expect(screen.queryByRole('tab', { name: /Files/ })).toBeNull();
     expect(screen.getByRole('tab', { name: 'Thread' })).toHaveAttribute('aria-selected', 'true');

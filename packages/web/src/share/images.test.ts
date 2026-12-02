@@ -67,31 +67,35 @@ describe('prepareImage', () => {
 describe('uploadImage', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('POSTs the bytes to the share with the cookie and its type; answers the image id', async () => {
+  it('POSTs the SEALED bytes to the share with the cookie (protocol 2: octet-stream); answers the image id', async () => {
     const fetchMock = vi.fn(async () => ({ ok: true, status: 201, json: async () => ({ ok: true, imageId: 'a'.repeat(32) }) }));
     vi.stubGlobal('fetch', fetchMock);
-    const blob = new Blob([new Uint8Array(5)], { type: 'image/png' });
-    expect(await uploadImage('abcdefghjkmn', blob)).toEqual({ ok: true, imageId: 'a'.repeat(32) });
+    const blob = new Blob([new Uint8Array([1, 2, 3, 4, 5])], { type: 'image/png' });
+    const seal = { sealImage: vi.fn(async (b: Uint8Array) => new Uint8Array([9, ...b])) };
+    expect(await uploadImage('abcdefghjkmn', blob, seal)).toEqual({ ok: true, imageId: 'a'.repeat(32) });
+    expect([...seal.sealImage.mock.calls[0][0]]).toEqual([1, 2, 3, 4, 5]);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('/api/shares/abcdefghjkmn/images');
-    expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin', body: blob });
-    expect((init.headers as Record<string, string>)['content-type']).toBe('image/png');
+    expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin' });
+    expect([...(init.body as Uint8Array)]).toEqual([9, 1, 2, 3, 4, 5]);
+    expect((init.headers as Record<string, string>)['content-type']).toBe('application/octet-stream');
   });
 
+  const SEAL = { sealImage: async (b: Uint8Array) => b };
   it('each refusal in plain words; a bad id from the room is refused too', async () => {
     const answer = (status: number, body: unknown) => vi.stubGlobal('fetch', vi.fn(async () => ({ ok: status < 300, status, json: async () => body })));
     const blob = new Blob([new Uint8Array(5)], { type: 'image/png' });
     answer(403, { error: 'images_off' });
-    expect(await uploadImage('abcdefghjkmn', blob)).toEqual({ ok: false, error: 'Images are off for this link.' });
+    expect(await uploadImage('abcdefghjkmn', blob, SEAL)).toEqual({ ok: false, error: 'Images are off for this link.' });
     answer(429, { error: 'rate_limited' });
-    expect(await uploadImage('abcdefghjkmn', blob)).toEqual({ ok: false, error: 'Too many images. Wait a few minutes.' });
+    expect(await uploadImage('abcdefghjkmn', blob, SEAL)).toEqual({ ok: false, error: 'Too many images. Wait a few minutes.' });
     answer(429, { error: 'too_many_waiting' });
-    expect(await uploadImage('abcdefghjkmn', blob)).toEqual({ ok: false, error: 'Too many images wait for the owner. Wait until they answer.' });
+    expect(await uploadImage('abcdefghjkmn', blob, SEAL)).toEqual({ ok: false, error: 'Too many images wait for the owner. Wait until they answer.' });
     answer(413, { error: 'too_large' });
-    expect(await uploadImage('abcdefghjkmn', blob)).toEqual({ ok: false, error: 'The image is too large.' });
+    expect(await uploadImage('abcdefghjkmn', blob, SEAL)).toEqual({ ok: false, error: 'The image is too large.' });
     answer(201, { ok: true, imageId: '../x' });
-    expect(await uploadImage('abcdefghjkmn', blob)).toEqual({ ok: false, error: 'The image could not be sent. Try again.' });
+    expect(await uploadImage('abcdefghjkmn', blob, SEAL)).toEqual({ ok: false, error: 'The image could not be sent. Try again.' });
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
-    expect(await uploadImage('abcdefghjkmn', blob)).toEqual({ ok: false, error: 'Not connected. Try again.' });
+    expect(await uploadImage('abcdefghjkmn', blob, SEAL)).toEqual({ ok: false, error: 'Not connected. Try again.' });
   });
 });

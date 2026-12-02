@@ -286,3 +286,12 @@ describe('the state frame', () => {
     expect(shareReducer(s, { type: 'frame', frame: { t: 'ended', reason: 'revoked' } as RoomToViewerFrame, now: 2 }).thread).toBeNull();
   });
 });
+
+describe('the meta frame (protocol 2: the title and the owner name come sealed)', () => {
+  it('sets the title and the owner name; an empty one keeps what the page had', () => {
+    let s = shareReducer(initialState, { type: 'frame', frame: { t: 'meta', title: 'Plan', ownerName: 'David' }, now: 1 });
+    expect(s).toMatchObject({ title: 'Plan', ownerName: 'David' });
+    s = shareReducer(s, { type: 'frame', frame: { t: 'meta', title: '' }, now: 2 });
+    expect(s).toMatchObject({ title: 'Plan', ownerName: 'David' });
+  });
+});

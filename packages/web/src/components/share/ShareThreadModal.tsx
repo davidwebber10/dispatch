@@ -427,7 +427,7 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
         <Button variant="danger" size="sm" loading={busy === 'stop'} disabled={busy !== null} onClick={() => setConfirmStop(true)}>End link</Button>
       </div>
       <ConfirmModal open={confirmStop} title={`End the ${MODE_TITLE[mode]} link?`} danger confirmLabel="End link"
-        message={`This link stops working at once and its viewers are disconnected.${otherLive ? ` The ${MODE_TITLE[otherMode(mode)]} link stays on.` : ''} A new link gets a new URL and PIN.`}
+        message={`This link stops working at once and its viewers are disconnected.${otherLive ? ` The ${MODE_TITLE[otherMode(mode)]} link stays on.` : ''} A new link gets a new URL, PIN and encryption key.`}
         onConfirm={stop} onCancel={() => setConfirmStop(false)} />
     </div>
   );
