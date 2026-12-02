@@ -45,7 +45,9 @@ export function createShareRouter(share: ShareService): Router {
 
   r.get('/shares', ownerOnlyStrict, handle((_req, res) => res.json({ shares: share.list() })));
   r.post('/shares/:id/prompts/:pid/approve', ownerOnlyStrict, handle((req, res) => {
-    if (!share.approve(String(req.params.id), String(req.params.pid))) return res.status(404).json({ error: 'no_such_prompt' });
+    // Optional `{ text }`: the owner's edit of the prompt (cleaned like a viewer prompt; empty or too long is 400).
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (!share.approve(String(req.params.id), String(req.params.pid), body.text)) return res.status(404).json({ error: 'no_such_prompt' });
     res.json({ ok: true });
   }));
   r.post('/shares/:id/prompts/:pid/decline', ownerOnlyStrict, handle((req, res) => {

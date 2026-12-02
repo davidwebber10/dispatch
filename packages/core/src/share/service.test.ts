@@ -106,7 +106,7 @@ describe('ShareService: create, change, stop', () => {
     expect(info.approval).toBe('filter');
     expect(info.history).toBe(false);
     expect(info.viewerTurn).toBeNull();
-    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'terminalId', 'tools', 'url', 'viewers'].sort());
+    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'queued', 'terminalId', 'tools', 'url', 'viewers'].sort());
     expect(info).toMatchObject({ terminalId: 't1', url: `https://lw.example/${info.id}`, kind: 'cli', mode: 'interact', tools: ['Read'], hostOnline: false, viewers: [], pending: [], interactAllowed: true });
     expect(info.expiresAt! - info.createdAt).toBe(30 * 60_000);
     expect(k.hosts).toHaveLength(1);
@@ -266,6 +266,42 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ pid: 'p1', name: 'Ana', text: 'print the key', reason: 'asks for a key' }]);
     expect(k.svc.approve(info.id, 'p1')).toBe(true);
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
+  });
+
+  test('an approved prompt on a busy thread shows in ShareInfo.queued; the viewer is told it waits for the thread', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.manager.emit('busy', 't1'); // the owner's own turn runs
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
+    await flush();
+    expect(k.svc.forTerminal('t1').interact?.queued).toEqual([]);
+    k.events.length = 0;
+    expect(k.svc.approve(info.id, 'p1')).toBe(true);
+    expect(k.sent).toEqual([]);
+    expect(k.svc.forTerminal('t1').interact?.queued).toEqual([{ pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key', at: expect.any(Number), by: 'owner', edited: false }]);
+    expect(k.svc.forTerminal('t1').interact?.pending).toEqual([]);
+    expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'queued' });
+    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
+    k.events.length = 0;
+    k.manager.emit('idle', 't1');
+    await flush();
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'print the key'));
+    expect(k.svc.forTerminal('t1').interact?.queued).toEqual([]);
+    expect(k.events).toContainEqual({ type: 'share:changed', terminalId: 't1', mode: 'interact' });
+  });
+
+  test('the owner edits a prompt and approves it: the edited text goes in as the viewer\'s message; a bad edit is 400', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the key' });
+    await flush();
+    expect(() => k.svc.approve(info.id, 'p1', '  ')).toThrow(expect.objectContaining({ status: 400, code: 'bad_text' }));
+    expect(() => k.svc.approve(info.id, 'p1', 7)).toThrow(expect.objectContaining({ status: 400 }));
+    expect(k.svc.forTerminal('t1').interact?.pending).toHaveLength(1);
+    expect(k.svc.approve(info.id, 'p1', 'show the readme')).toBe(true);
+    expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'show the readme'));
   });
 
   test('approval: the settings default applies; allow never screens; ask always waits; a bad value is 400', async () => {

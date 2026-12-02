@@ -17,7 +17,7 @@ import {
 import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
 import { HostConnection, hostSocketUrl, type HostConnectionOptions } from './host.js';
 import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
-import { PromptPipeline, type ApprovalMode, type PendingPrompt, type PipelineShare, type TurnsLike } from './pipeline.js';
+import { PromptEditError, PromptPipeline, editedPromptText, type ApprovalMode, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike } from './pipeline.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
@@ -46,6 +46,12 @@ export interface ShareInfo {
    * hidden characters removed (exactly what the thread will get); `length` is its full length in characters.
    */
   pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number }[];
+  /**
+   * The prompts let in that wait for an idle thread (a viewer turn needs its own turn), oldest first. `by`: who let
+   * it in ('owner' approved it, 'filter' the AI check passed it, 'allow' the share lets every prompt in);
+   * `edited`: the owner changed the text before approving it. Always empty on the View only link.
+   */
+  queued: QueuedPrompt[];
   interactAllowed: boolean;
   /**
    * A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's
@@ -300,6 +306,7 @@ export class ShareService {
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
       pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at }) => ({ pid, vid, name, text, length, reason, at })),
+      queued: this.pipeline.queued(row.id),
       interactAllowed: this.interactAllowed(row.terminalId),
       viewerTurn: row.mode === 'interact' ? this.viewerTurnOf(row.terminalId) : null,
     };
@@ -472,7 +479,19 @@ export class ShareService {
     if (err && !(err instanceof ShareError && err.code === 'share_server_not_configured')) console.warn('[share] the relay did not confirm the end:', err instanceof Error ? err.message : err);
   }
 
-  approve(shareId: string, pid: string): boolean { return this.pipeline.approve(shareId, pid); }
+  /**
+   * The owner approves a waiting prompt (POST /api/shares/:id/prompts/:pid/approve). `text` (optional, the JSON
+   * body's): the owner's edit, cleaned like a viewer prompt; a bad one is 400 `bad_text` and the prompt still waits.
+   */
+  approve(shareId: string, pid: string, text?: unknown): boolean {
+    if (text === undefined) return this.pipeline.approve(shareId, pid);
+    const e = editedPromptText(text);
+    if ('error' in e) throw new ShareError(400, 'bad_text', e.error);
+    try { return this.pipeline.approve(shareId, pid, e.text); } catch (err) {
+      if (err instanceof PromptEditError) throw new ShareError(400, 'bad_text', err.message);
+      throw err;
+    }
+  }
 
   /**
    * The owner stops a viewer's turn (POST /api/terminals/:tid/share/stop-turn): the gate denies every

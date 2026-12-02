@@ -8,7 +8,8 @@ function StateIcon({ p }: { p: MyPrompt }) {
   switch (p.state) {
     case 'sending':
     case 'checking': return <CircleNotch size={13} className="share-spin" />;
-    case 'waiting': return <Hourglass size={13} />;
+    case 'waiting':
+    case 'queued': return <Hourglass size={13} />;
     case 'sent': return <CheckCircle size={14} weight="fill" />;
     case 'declined': return <XCircle size={14} weight="fill" />;
     case 'blocked': return <ShieldWarning size={14} weight="fill" />;

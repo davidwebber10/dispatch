@@ -8,7 +8,7 @@ export const PROTOCOL_VERSION = 1;
 
 export type ShareMode = 'view' | 'interact';
 export type ShareKind = 'pretty' | 'cli';
-export type PromptState = 'checking' | 'waiting' | 'sent' | 'declined' | 'blocked';
+export type PromptState = 'checking' | 'waiting' | 'queued' | 'sent' | 'declined' | 'blocked';
 export type EndReason = 'revoked' | 'expired' | 'pin-abuse';
 
 /** Pretty: an item id + fractions of the item's box. CLI: a buffer cell. */

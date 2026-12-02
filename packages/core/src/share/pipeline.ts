@@ -8,7 +8,7 @@
 // synchronous). It closes only at that turn's end: Stop or StopFailure, or the process's exit or
 // restart. While it runs, the owner's own input to the thread is held (service.ts).
 import crypto from 'node:crypto';
-import { cleanName, type PromptState, type ShareMode } from './protocol.js';
+import { LIMITS, cleanName, type PromptState, type ShareMode } from './protocol.js';
 import type { Verdict, ScreenContext } from './screen.js';
 import type { TurnPhase, ViewerTurn } from './tool-gate.js';
 import { cleanViewerText } from './viewer-prefix.js';
@@ -33,6 +33,7 @@ export const VIEWER_REASONS = {
   busyViewer: 'Your last message is still being checked.',
   queueFull: 'Too many messages are waiting. Try again later.',
   waiting: 'The owner will review it.',
+  queued: 'It goes in when the thread finishes its turn.',
   declined: 'The owner declined it.',
   blocked: 'Blocked by the safety check.',
   failed: 'It could not be delivered.',
@@ -59,6 +60,31 @@ export interface PendingPrompt extends ViewerPrompt {
   reason: string; at: number; verdict?: 'flag' | 'none';
   /** The full length of `text` in characters (security review 2, M5): the card says how much it holds. */
   length: number;
+}
+
+/** Who let a queued prompt in: the owner (approved, maybe edited), the AI check (filter), or the allow setting. */
+export type QueuedBy = 'owner' | 'filter' | 'allow';
+/**
+ * A prompt that is let in and waits for an idle thread (owner report 2026-12-01: an approved prompt "didn't go
+ * anywhere" while the thread was busy). `edited`: the owner changed the text before approving it.
+ */
+export interface QueuedPrompt { pid: string; vid: string; name: string; text: string; at: number; by: QueuedBy; edited: boolean }
+
+/** An owner's edit that cannot go in (empty, too long, not text). The route answers 400. */
+export class PromptEditError extends Error {
+  constructor(message: string) { super(message); this.name = 'PromptEditError'; }
+}
+
+/**
+ * The owner's edit of a viewer prompt, cleaned exactly like a viewer's own prompt (cleanViewerText: hidden
+ * characters removed, long blank runs cut) and held to the same size limit. `{ error }` when it cannot go in.
+ */
+export function editedPromptText(raw: unknown): { text: string } | { error: string } {
+  if (typeof raw !== 'string') return { error: 'The text must be a string.' };
+  const text = cleanViewerText(raw);
+  if (!text.trim()) return { error: 'The message is empty.' };
+  if (Buffer.byteLength(text, 'utf8') > LIMITS.promptMaxBytes) return { error: 'The message is too long.' };
+  return { text };
 }
 
 /** The turn store, as the pipeline uses it (turns.ts TurnStore; a test passes a fake). */
@@ -99,7 +125,7 @@ export interface PipelineDeps {
   nonce?(): string;
 }
 
-interface Queued { shareId: string; terminalId: string; pid: string; vid: string; name: string; text: string; path: DeliveryPath }
+interface Queued { shareId: string; terminalId: string; pid: string; vid: string; name: string; text: string; path: DeliveryPath; at: number; edited: boolean; shown?: boolean }
 
 export class PromptPipeline {
   private readonly waiting = new Map<string, PendingPrompt[]>(); // by share id
@@ -116,6 +142,14 @@ export class PromptPipeline {
   /** The prompts of a share that wait for the owner. */
   pending(shareId: string): PendingPrompt[] {
     return (this.waiting.get(shareId) ?? []).map((p) => ({ ...p }));
+  }
+
+  /** The prompts of a share that are let in and wait for an idle thread, oldest first. */
+  queued(shareId: string): QueuedPrompt[] {
+    return this.queue.filter((q) => q.shareId === shareId).map((q) => ({
+      pid: q.pid, vid: q.vid, name: q.name, text: q.text, at: q.at, edited: q.edited,
+      by: q.path.by === 'owner' ? 'owner' : q.path.by === 'allow' ? 'allow' : 'filter',
+    }));
   }
 
   /** True while a viewer turn holds the thread (pending or open): the owner's input waits. */
@@ -197,15 +231,29 @@ export class PromptPipeline {
     return p;
   }
 
-  /** The owner approved a waiting prompt: it goes in. False when no such prompt waits. */
-  approve(shareId: string, pid: string): boolean {
+  /**
+   * The owner approved a waiting prompt: it goes in. False when no such prompt waits. `edit`: the owner's own
+   * text in place of the viewer's (cleaned like a viewer prompt; PromptEditError when it cannot go in, and the
+   * prompt still waits). It still goes in as the viewer's message, with the share's tools and gate.
+   */
+  approve(shareId: string, pid: string, edit?: string): boolean {
+    let text: string | undefined;
+    if (edit !== undefined) {
+      const e = editedPromptText(edit);
+      if ('error' in e) throw new PromptEditError(e.error);
+      text = e.text;
+    }
     const share = this.deps.share(shareId);
     if (!share) return false;
     const p = this.take(shareId, pid);
     if (!p) return false;
+    const edited = text !== undefined && text !== p.text;
+    if (edited) {
+      try { (this.deps.log ?? console.log)(`[share] viewer prompt edited by the owner: share=${shareId} thread=${share.terminalId} pid=${pid}`); } catch { /* a log line never blocks */ }
+    }
     this.deps.changed(share.terminalId);
     // The owner chose this one: the queue cap does not refuse it.
-    this.enqueue(share, p, { approval: share.approval, verdict: p.verdict ?? 'flag', by: 'owner' });
+    this.enqueue(share, edited ? { ...p, text: text! } : p, { approval: share.approval, verdict: p.verdict ?? 'flag', by: 'owner' }, edited);
     return true;
   }
 
@@ -219,9 +267,16 @@ export class PromptPipeline {
     return true;
   }
 
-  private enqueue(share: PipelineShare, p: ViewerPrompt, path: DeliveryPath): void {
-    this.queue.push({ shareId: share.id, terminalId: share.terminalId, pid: p.pid, vid: p.vid, name: p.name, text: p.text, path });
+  private enqueue(share: PipelineShare, p: ViewerPrompt, path: DeliveryPath, edited = false): void {
+    const item: Queued = { shareId: share.id, terminalId: share.terminalId, pid: p.pid, vid: p.vid, name: p.name, text: p.text, path, at: this.now(), edited };
+    this.queue.push(item);
     this.pump(share.terminalId);
+    // Still in the queue: the thread is busy. The viewer and the owner see that it waits for the thread.
+    if (this.queue.includes(item)) {
+      item.shown = true;
+      this.deps.sendState(share.id, p.pid, 'queued', VIEWER_REASONS.queued);
+      this.deps.changed(share.terminalId);
+    }
   }
 
   /** The turn left the thread: drop it, let the owner's held input go, and move the queue on. */
@@ -330,15 +385,24 @@ export class PromptPipeline {
   }
 
   private log(q: Queued, outcome: 'delivered' | 'failed'): void {
-    const line = `[share] viewer prompt ${outcome}: share=${q.shareId} thread=${q.terminalId} pid=${q.pid} approval=${q.path.approval} verdict=${q.path.verdict} by=${q.path.by}`;
+    const line = `[share] viewer prompt ${outcome}: share=${q.shareId} thread=${q.terminalId} pid=${q.pid} approval=${q.path.approval} verdict=${q.path.verdict} by=${q.path.by}${q.edited ? ' edited=yes' : ''}`;
     try { (this.deps.log ?? console.log)(line); } catch { /* a log line never blocks */ }
   }
 
   private pump(terminalId: string): void {
+    let moved = false;
+    try { this.pumpQueue(terminalId, (q) => { if (q.shown) moved = true; }); } finally {
+      // A prompt the owner saw in the queue left it (delivered or failed): the owner's list changes.
+      if (moved) this.deps.changed(terminalId);
+    }
+  }
+
+  private pumpQueue(terminalId: string, moved: (q: Queued) => void): void {
     while (this.free(terminalId) && !this.deps.isBusy(terminalId)) {
       const i = this.queue.findIndex((q) => q.terminalId === terminalId);
       if (i < 0) return;
       const [q] = this.queue.splice(i, 1);
+      moved(q);
       const share = this.deps.share(q.shareId);
       if (!share) continue;
       // The thread lost its gate since the prompt was queued (security review 2, L9: a new process whose hooks

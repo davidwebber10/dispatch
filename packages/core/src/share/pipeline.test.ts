@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { PromptPipeline, QUEUE_MAX_PER_SHARE, VIEWER_REASONS, type PipelineDeps, type PipelineShare, type TurnsLike } from './pipeline.js';
+import { PromptEditError, PromptPipeline, QUEUE_MAX_PER_SHARE, VIEWER_REASONS, editedPromptText, type PipelineDeps, type PipelineShare, type TurnsLike } from './pipeline.js';
 import type { Verdict } from './screen.js';
 import type { TurnPhase, ViewerTurn } from './tool-gate.js';
 
@@ -109,7 +109,8 @@ describe('the viewer prompt pipeline', () => {
     await p.onPrompt('s1', prompt('p1', 'one'));
     await p.onPrompt('s1', prompt('p2', 'two', 'Bo', 'v2'));
     expect(delivered.map((d) => d[2])).toEqual(['one']);
-    expect(states.filter((x) => x[1] === 'p2').map((x) => x[2])).toEqual(['checking']);
+    // The second one waits in the queue: the viewer is told it waits for the thread.
+    expect(states.filter((x) => x[1] === 'p2').map((x) => x[2])).toEqual(['checking', 'queued']);
     endTurn();
     expect(delivered.map((d) => d[2])).toEqual(['one', 'two']);
     expect(p.turns.get('t1')?.name).toBe('Bo');
@@ -156,6 +157,119 @@ describe('the viewer prompt pipeline', () => {
     endTurn();
     await flush();
     expect(delivered.map((d) => d[2])).toEqual(['first']);
+  });
+
+  describe('queued prompts are visible (owner report 2026-12-01: "i approved it and it didn\'t go anywhere")', () => {
+    test('an approved prompt on a busy thread: queued with by=owner, the viewer is told, changed fires; it goes at idle', async () => {
+      const { p, deps, states, delivered, busy, endTurn } = setup({}, { approval: 'ask' });
+      await p.onPrompt('s1', prompt('p1', 'do the thing'));
+      busy.add('t1'); // the owner's own turn runs
+      (deps.changed as ReturnType<typeof vi.fn>).mockClear();
+      expect(p.approve('s1', 'p1')).toBe(true);
+      expect(delivered).toEqual([]);
+      expect(p.queued('s1')).toEqual([{ pid: 'p1', vid: 'v1', name: 'Ana', text: 'do the thing', at: 1000, by: 'owner', edited: false }]);
+      expect(states.at(-1)).toEqual(['s1', 'p1', 'queued', VIEWER_REASONS.queued]);
+      expect(deps.changed).toHaveBeenCalledWith('t1');
+      (deps.changed as ReturnType<typeof vi.fn>).mockClear();
+      endTurn();
+      expect(delivered).toEqual([['t1', 'Ana', 'do the thing']]);
+      expect(p.queued('s1')).toEqual([]);
+      expect(deps.changed).toHaveBeenCalledWith('t1');
+    });
+
+    test('a clean prompt (filter) and an allow prompt queue as by=filter and by=allow', async () => {
+      const a = setup();
+      a.busy.add('t1');
+      await a.p.onPrompt('s1', prompt('p1'));
+      expect(a.p.queued('s1').map((q) => q.by)).toEqual(['filter']);
+      const b = setup({}, { approval: 'allow' });
+      b.busy.add('t1');
+      await b.p.onPrompt('s1', prompt('p1'));
+      expect(b.p.queued('s1').map((q) => q.by)).toEqual(['allow']);
+    });
+
+    test('a prompt delivered at once is never told "queued"', async () => {
+      const { p, states } = setup({}, { approval: 'ask' });
+      await p.onPrompt('s1', prompt('p1'));
+      p.approve('s1', 'p1');
+      expect(states.map((x) => x[2])).toEqual(['checking', 'waiting', 'sent']);
+    });
+
+    test('a queued prompt that fails at delivery leaves the queue and changed fires', async () => {
+      const { p, deps, busy, endTurn } = setup({ deliver: () => { throw new Error('gone'); } });
+      busy.add('t1');
+      await p.onPrompt('s1', prompt('p1'));
+      expect(p.queued('s1')).toHaveLength(1);
+      (deps.changed as ReturnType<typeof vi.fn>).mockClear();
+      endTurn();
+      expect(p.queued('s1')).toEqual([]);
+      expect(deps.changed).toHaveBeenCalledWith('t1');
+    });
+
+    test('queued() is per share and a copy', async () => {
+      const { p, busy } = setup();
+      busy.add('t1');
+      await p.onPrompt('s1', prompt('p1'));
+      p.queued('s1')[0].text = 'changed';
+      expect(p.queued('s1')[0].text).toBe('hello');
+      expect(p.queued('other')).toEqual([]);
+    });
+  });
+
+  describe('the owner edits a prompt before approving it', () => {
+    const askSetup = async () => {
+      const k = setup({}, { approval: 'ask' });
+      await k.p.onPrompt('s1', prompt('p1', 'delete everything'));
+      return k;
+    };
+
+    test('the edited text is what the thread gets, still as the viewer\'s message; the queued item says edited', async () => {
+      const { p, delivered, busy, endTurn, logs } = await askSetup();
+      busy.add('t1');
+      expect(p.approve('s1', 'p1', 'list the files')).toBe(true);
+      expect(p.queued('s1')).toMatchObject([{ pid: 'p1', name: 'Ana', text: 'list the files', by: 'owner', edited: true }]);
+      endTurn();
+      expect(delivered).toEqual([['t1', 'Ana', 'list the files']]);
+      expect(p.turns.get('t1')).toMatchObject({ name: 'Ana', tools: ['Read'] });
+      const all = logs.join('\n');
+      expect(all).toContain('edited=yes');
+      expect(all).toContain('by=owner');
+      expect(all).not.toContain('list the files');
+      expect(all).not.toContain('delete everything');
+    });
+
+    test('the edit is cleaned the same way as a viewer prompt: hidden characters out, long blank runs cut', async () => {
+      const { p, delivered } = await askSetup();
+      p.approve('s1', 'p1', 'a​b‮c\n\n\n\n\n\nd');
+      expect(delivered[0][2]).toBe('abc\n\n\nd');
+    });
+
+    test('an empty edit (or only hidden characters) is refused and the prompt still waits', async () => {
+      const { p, delivered } = await askSetup();
+      expect(() => p.approve('s1', 'p1', '   \n​ ')).toThrow(PromptEditError);
+      expect(() => p.approve('s1', 'p1', 42 as unknown as string)).toThrow(PromptEditError);
+      expect(p.pending('s1').map((x) => x.pid)).toEqual(['p1']);
+      expect(delivered).toEqual([]);
+    });
+
+    test('an edit over the prompt size limit is refused', async () => {
+      const { p } = await askSetup();
+      expect(() => p.approve('s1', 'p1', 'x'.repeat(8 * 1024 + 1))).toThrow(PromptEditError);
+      expect(p.pending('s1')).toHaveLength(1);
+    });
+
+    test('editedPromptText: the same rules as a function', () => {
+      expect(editedPromptText(' ok ')).toEqual({ text: ' ok ' });
+      expect(editedPromptText('')).toHaveProperty('error');
+      expect(editedPromptText(null)).toHaveProperty('error');
+    });
+
+    test('approve with no edit keeps the viewer\'s text and edited=false', async () => {
+      const { p, busy } = await askSetup();
+      busy.add('t1');
+      p.approve('s1', 'p1');
+      expect(p.queued('s1')[0]).toMatchObject({ text: 'delete everything', edited: false });
+    });
   });
 
   describe('approval modes', () => {
