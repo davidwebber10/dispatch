@@ -14,7 +14,7 @@ import type { TurnPhase, ViewerTurn } from './tool-gate.js';
 
 interface Raw { terminal_id: string; share_id: string; nonce: string; name: string; tools: string; phase: string; cwd: string | null; started_at: number }
 
-const PHASES: readonly TurnPhase[] = ['pending', 'open', 'closed'];
+const PHASES: readonly TurnPhase[] = ['pending', 'open', 'done', 'closed'];
 
 function toTurn(r: Raw): ViewerTurn {
   let tools: string[] = [];

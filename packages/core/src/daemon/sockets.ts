@@ -59,7 +59,7 @@ export interface UpgradeInputs {
   /** The fallback manager of the structured socket. */
   claudeManager: IStructuredManager;
   /** Share a thread live: the owner's presence socket. Absent: the socket opens and closes at once. */
-  share?: { ownerSocket(ws: import('ws').WebSocket, terminalId: string): void };
+  share?: { ownerSocket(ws: import('ws').WebSocket, terminalId: string, allowInput?: boolean): void };
 }
 
 /**
@@ -186,7 +186,7 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
       });
     } else if (target.route.id === 'share') {
       sockets.share.handleUpgrade(request, socket, head, (ws) => {
-        if (i.share && id) i.share.ownerSocket(ws, id);
+        if (i.share && id) i.share.ownerSocket(ws, id, allowInput);
         else ws.close(1011, 'sharing is not available');
       });
     } else if (target.route.id === 'terminal' || target.route.id === 'terminal-legacy') {

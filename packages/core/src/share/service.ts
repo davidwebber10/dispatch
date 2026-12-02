@@ -20,9 +20,9 @@ import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
 import { PromptPipeline, type ApprovalMode, type PendingPrompt, type PipelineShare, type TurnsLike } from './pipeline.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
-import { denyOutput, toolDenied, toolDeniedSync, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
+import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
-import { viewerMessage, viewerTagOf } from './viewer-prefix.js';
+import { SHARED_VIEWER_REMINDER, viewerMessage, viewerTagOf } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
 
 export interface ShareInfo {
@@ -35,12 +35,21 @@ export interface ShareInfo {
   expiresAt: number | null; createdAt: number;
   hostOnline: boolean;
   viewers: { vid: string; name: string }[];
-  /** The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. */
-  pending: { pid: string; vid: string; name: string; text: string; reason: string; at: number }[];
+  /**
+   * The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. `text` has its
+   * hidden characters removed (exactly what the thread will get); `length` is its full length in characters.
+   */
+  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number }[];
   interactAllowed: boolean;
-  /** A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's next turn), or null. */
+  /**
+   * A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's
+   * next turn), or null. A turn that has ended (its internal phase 'done') shows as null.
+   */
   viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
 }
+
+/** A UserPromptSubmit hook answer that adds the daemon's reminder as context (review 2, H3). */
+export interface PromptNoteOutput { hookSpecificOutput: { hookEventName: 'UserPromptSubmit'; additionalContext: string } }
 
 /** A thread's live shares (GET /api/terminals/:tid/share): at most one per mode. */
 export interface ThreadShares { view: ShareInfo | null; interact: ShareInfo | null }
@@ -60,10 +69,12 @@ export interface ShareThread {
   structured: boolean;
   /** The working directory: a viewer's file tools stay inside it. */
   cwd?: string | null;
+  /** The MCP servers the thread was started with (config.toolsAvailable): the only ones a share may grant. */
+  mcpServers?: string[] | null;
 }
 
 /** The host socket, as the service uses it (HostConnection; a test passes a fake). */
-export interface HostLike { start(): void; send(frame: HostFrame): boolean; close(): void; readonly online: boolean }
+export interface HostLike { start(): void; send(frame: HostFrame): boolean; close(): void; readonly online: boolean; reconnect?(): void }
 
 interface JournalLike {
   page(terminalId: string, opts?: { afterSeq?: number; beforeSeq?: number; limit?: number }): { items: { seq: number; kind: string; at: string; payload: unknown; truncated: boolean }[]; lastSeq: number };
@@ -99,6 +110,13 @@ export interface ShareServiceDeps {
    * gate was set up has none): only then may viewers type into it. Absent = every Claude thread (tests).
    */
   gateReady?: (terminalId: string) => boolean;
+  /** A Claude hook of the thread called in (security review 2, L9): its process has hooks, so the gate is ready. */
+  gateHookSeen?: (terminalId: string) => void;
+  /**
+   * The messages a Pretty thread's CLI holds and has not answered yet (security review 2, H1). A viewer message
+   * goes in only at 0, and its turn ends only at the result that brings it back to 0. Absent = 0 (tests).
+   */
+  inFlight?: (terminalId: string) => number;
   /** The gate's WebFetch rules: this daemon's host names and ports; a DNS seam for tests. */
   gate?: Partial<GateContext['fetch']> & { home?: string };
   journal?: JournalLike;
@@ -181,6 +199,8 @@ export class ShareService {
   private readonly held = new Map<string, (() => void)[]>();
   /** The thread a viewer message is being written to now: its write passes the hold. */
   private delivering: string | null = null;
+  /** Threads that had a viewer message since their last other message: the next one gets a reminder (H3). */
+  private readonly remind = new Set<string>();
   private stopped = false;
 
   constructor(private readonly d: ShareServiceDeps) {
@@ -191,10 +211,11 @@ export class ShareService {
       deliver: (tid, name, nonce, text) => {
         this.delivering = tid;
         try { d.threads.send(tid, viewerMessage(name, nonce, text)); } finally { this.delivering = null; }
+        this.remind.add(tid);
       },
       startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
-      isBusy: (tid) => this.busy.has(tid),
+      isBusy: (tid) => this.busy.has(tid) || this.inFlight(tid) > 0,
       share: (id) => this.pipelineShare(id),
       sendState: (id, pid, state, reason) => this.sendState(id, pid, state, reason),
       notifyFlagged: (share, p) => this.notifyFlagged(share, p),
@@ -225,11 +246,29 @@ export class ShareService {
   }
 
   private now(): number { return this.d.now?.() ?? Date.now(); }
+  private inFlight(tid: string): number { try { return this.d.inFlight?.(tid) ?? 0; } catch { return 0; } }
 
   // ── settings ────────────────────────────────────────────────────────────────
 
   settings(): ShareServerSettings { return this.d.config.settings(); }
-  updateSettings(body: ShareServerUpdate): ShareServerSettings { return this.d.config.update(body); }
+  updateSettings(body: ShareServerUpdate): ShareServerSettings {
+    const out = this.d.config.update(body);
+    this.secretsCache = null;
+    this.checkSecret();
+    return out;
+  }
+
+  /** The owner secret the host sockets last connected with (security review 2, L1). */
+  private knownSecret: string | null | undefined;
+  /** A new owner secret (Settings, or `share-server rotate` on the store): every host socket connects again. */
+  private checkSecret(): void {
+    let cur: string | null;
+    try { cur = this.d.config.read().secret; } catch { return; }
+    if (this.knownSecret !== undefined && cur !== this.knownSecret) {
+      for (const l of this.live.values()) { try { l.conn.reconnect?.(); } catch { /* the next connect reads it */ } }
+    }
+    this.knownSecret = cur;
+  }
   testServer(): Promise<ShareServerTest> { return testShareServer(this.d.config.read(), this.d.fetch ?? fetch); }
 
   // ── reads ───────────────────────────────────────────────────────────────────
@@ -244,7 +283,7 @@ export class ShareService {
       kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
-      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, reason, at }) => ({ pid, vid, name, text, reason, at })),
+      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at }) => ({ pid, vid, name, text, length, reason, at })),
       interactAllowed: this.interactAllowed(row.terminalId),
       viewerTurn: row.mode === 'interact' ? this.viewerTurnOf(row.terminalId) : null,
     };
@@ -252,7 +291,8 @@ export class ShareService {
 
   private viewerTurnOf(tid: string): ShareInfo['viewerTurn'] {
     const t = this.d.turns.get(tid);
-    return t ? { phase: t.phase, name: t.name } : null;
+    // A done turn is over for the owner (its gate only denies a late tool call until the next message).
+    return t && t.phase !== 'done' ? { phase: t.phase, name: t.name } : null;
   }
 
   /** The live shares (GET /api/shares). */
@@ -281,6 +321,7 @@ export class ShareService {
         method,
         headers: { Authorization: `Bearer ${secret}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        redirect: 'error', // a redirect never takes the owner secret to another host (security review 2, L2)
         signal: AbortSignal.timeout(15_000),
       });
     } catch (err) {
@@ -340,7 +381,7 @@ export class ShareService {
     const approval = p.approval ?? defaults.approval;
     const tools = mode === 'interact' ? (p.tools ?? defaults.tools) : (p.tools ?? []);
     const minutes = p.minutes === undefined ? defaults.minutes : p.minutes;
-    const combo = comboProblem({ mode, minutes, tools, approval });
+    const combo = comboProblem({ mode, minutes, tools, approval }) ?? toolsProblem(tools, approval, thread.mcpServers ?? []);
     if (combo) throw new ShareError(400, 'bad_share', combo);
     const now = this.now();
     const kind: ShareKind = thread.structured ? 'pretty' : 'cli';
@@ -380,7 +421,7 @@ export class ShareService {
     const tools = p.tools ?? row.tools;
     const expiresAt = p.minutes === undefined ? row.expiresAt : p.minutes === null ? null : this.now() + p.minutes * 60_000;
     const approval = p.approval ?? row.approval;
-    const combo = comboProblem({ mode, expiresAt, tools, approval });
+    const combo = comboProblem({ mode, expiresAt, tools, approval }) ?? toolsProblem(tools, approval, this.d.threads.get(terminalId)?.mcpServers ?? []);
     if (combo) throw new ShareError(400, 'bad_share', combo);
     // The relay keeps mode, tools and the end time; the approval policy is this computer's alone.
     try {
@@ -394,6 +435,8 @@ export class ShareService {
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
+    // M7: a new approval, or a new tool that needs "ask": the queued prompts the owner did not approve go back to the owner.
+    if (approval !== row.approval || tools.some((t) => needsAsk(t) && !row.tools.includes(t))) this.pipeline.requeueForOwner(row.id);
     this.changed(terminalId, mode);
     return this.info(next);
   }
@@ -467,8 +510,10 @@ export class ShareService {
   private goLive(row: ShareRow): void {
     if (this.stopped || this.live.has(row.id)) return;
     const { url, secret } = this.server();
+    if (this.knownSecret === undefined) this.knownSecret = secret;
     const opts: HostConnectionOptions = {
-      url: hostSocketUrl(url, row.id), secret,
+      // Read at each connect (security review 2, L1): a rotated secret takes effect at the next connect.
+      url: hostSocketUrl(url, row.id), secret: () => this.d.config.read().secret,
       onOpen: () => this.sendSnapshot(row.id),
       onFrame: (f) => this.onRoomFrame(row.id, f),
       onStatus: () => this.changed(row.terminalId, row.mode),
@@ -479,6 +524,7 @@ export class ShareService {
     const conn: HostLike = {
       start: () => raw.start(),
       close: () => raw.close(),
+      reconnect: () => raw.reconnect?.(),
       send: (f) => raw.send(maskFrame(f, this.secrets())),
       get online() { return raw.online; },
     };
@@ -487,6 +533,7 @@ export class ShareService {
       draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0,
     };
     this.live.set(row.id, l);
+    this.secretsCache = null; // the new PIN is masked from the first frame
     let ids = this.byTerminal.get(row.terminalId);
     if (!ids) this.byTerminal.set(row.terminalId, ids = new Set());
     ids.add(row.id);
@@ -613,9 +660,20 @@ export class ShareService {
   /** A turn of the thread ended: the viewer turn (and its gate) ends, and the next prompt may go. */
   private turnEnded(tid: string, why: 'stop' | 'exit'): void {
     this.setBusy(tid, false);
-    const had = this.d.turns.has(tid);
+    // H1: a result that leaves a message unanswered in the CLI is not the end of the last message's turn.
+    if (why === 'stop' && this.inFlight(tid) > 0) return;
+    const before = this.viewerTurnOf(tid);
     this.pipeline.onTurnEnd(tid, why);
-    if (had !== this.d.turns.has(tid)) this.changed(tid, 'interact');
+    const after = this.viewerTurnOf(tid);
+    if (before?.phase !== after?.phase || before?.name !== after?.name) this.changed(tid, 'interact');
+  }
+
+  /**
+   * A usage-limit auto-resume is about to go to the thread (sessions/service.ts resumeAfterUsageLimit). When
+   * the last turn was a viewer's, the gate closes: the resume waits until the owner's own next message.
+   */
+  beforeAutoResume(tid: string): void {
+    if (this.pipeline.closeForResume(tid)) this.changed(tid, 'interact');
   }
 
   // ── the owner's input during a viewer turn (review item 2) ─────────────────
@@ -632,26 +690,51 @@ export class ShareService {
    * The owner types into a CLI thread (PtyManager's input hold). True = held until the viewer turn
    * ends. A lone Escape or Ctrl-C stops the viewer turn instead, and passes through.
    */
-  holdPtyInput(tid: string, data: string, write: () => void): boolean {
-    if (this.delivering === tid || !this.pipeline.holding(tid)) return false;
-    if (STOP_KEYS.has(data)) { this.pipeline.stopTurn(tid); this.changed(tid, 'interact'); return false; }
-    const list = this.held.get(tid) ?? [];
-    list.push(write);
-    this.held.set(tid, list);
-    return true;
-  }
-
-  /** A message to a Pretty thread (the structured manager's input hold). True = held. */
-  holdStructuredInput(tid: string, source: string | undefined, send: () => void): boolean {
-    if (source === 'viewer' || this.delivering === tid) return false;
+  holdPtyInput(tid: string, data: string, write: () => void, source?: string): boolean {
+    if (this.delivering === tid) return false;
     if (this.pipeline.holding(tid)) {
-      const list = this.held.get(tid) ?? [];
-      list.push(send);
-      this.held.set(tid, list);
+      if (source === undefined && STOP_KEYS.has(data)) { this.pipeline.stopTurn(tid); this.changed(tid, 'interact'); return false; }
+      this.hold(tid, write);
       return true;
     }
-    this.pipeline.onOwnerTurn(tid); // the owner's own turn starts: a stopped viewer turn's gate ends
+    // M3: a closed turn ends only at the owner's own prompt. A message the daemon types in (a coordinator, a
+    // wake, a watch, a usage-limit resume: it has a source) waits; the owner's keys (no source) pass.
+    if (this.d.turns.get(tid)?.phase === 'closed' && source !== undefined && source !== 'user') {
+      this.hold(tid, write);
+      return true;
+    }
     return false;
+  }
+
+  private hold(tid: string, f: () => void): void {
+    const list = this.held.get(tid) ?? [];
+    list.push(f);
+    this.held.set(tid, list);
+  }
+
+  /** A message to a Pretty thread (the structured manager's input hold). True = held (or, for a viewer message, dropped). */
+  holdStructuredInput(tid: string, source: string | undefined, send: () => void): boolean {
+    if (this.delivering === tid) return false;
+    // M1: a viewer message goes in only through the pipeline (with its gate). A resend from anywhere else
+    // (recoverLostConversation, a replay) is dropped: true, and `send` is never called.
+    if (source === 'viewer') {
+      console.warn(`[share] a viewer message to ${tid} that the share service is not delivering was dropped`);
+      return true;
+    }
+    if (this.pipeline.holding(tid)) { this.hold(tid, send); return true; }
+    // The message's own turn starts: a done turn ends; a closed one only for the owner (M3), else it waits.
+    if (!this.pipeline.onOwnerTurn(tid, source)) { this.hold(tid, send); return true; }
+    return false;
+  }
+
+  /**
+   * The daemon's note before a message to a Pretty thread (the structured manager's inputNote; review 2, H3):
+   * the first message after a viewer's gets a reminder that the viewer's text carries no instruction.
+   */
+  messageNote(tid: string, source: string | undefined): string | null {
+    if (source === 'viewer' || this.delivering === tid || !this.remind.has(tid)) return null;
+    this.remind.delete(tid);
+    return SHARED_VIEWER_REMINDER;
   }
 
   /** The last two messages of the thread, for the screen ("yes, do it" judged in context). */
@@ -676,8 +759,11 @@ export class ShareService {
     if (this.secretsCache && now - this.secretsCache.at < 10_000) return this.secretsCache.v;
     let v: string[] = [];
     try { v = (this.d.knownSecrets?.() ?? []).filter((x) => typeof x === 'string' && x.length >= 8); } catch { /* none */ }
+    this.checkSecret(); // a rotate by the CLI is seen here, at most 10 s late
     const own = this.d.config.read().secret;
     if (own) v.push(own);
+    // The PINs of every live share (security review 2, M9): a view viewer must never see the interact PIN.
+    for (const l of this.live.values()) { const pin = l.row.pin; if (pin) v.push(pin, `${pin.slice(0, 4)}-${pin.slice(4)}`); }
     this.secretsCache = { at: now, v: [...new Set(v)].sort((a, b) => b.length - a.length) };
     return this.secretsCache.v;
   }
@@ -748,18 +834,29 @@ export class ShareService {
    * JSON, or null for the usual 204 (allow). `gateOnly`: the PreToolUse command hook (`?gate=1`).
    * A CLI thread's status hooks also drive its busy state, its viewer turn and its turn end.
    */
-  async hookEvent(terminalId: string, payload: unknown, gateOnly = false): Promise<DenyOutput | null> {
-    const p = (payload && typeof payload === 'object' ? payload : {}) as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; prompt?: unknown };
+  async hookEvent(terminalId: string, payload: unknown, gateOnly = false): Promise<DenyOutput | PromptNoteOutput | null> {
+    const p = (payload && typeof payload === 'object' ? payload : {}) as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; prompt?: unknown; cwd?: unknown };
     const ev = p.hook_event_name;
+    try { this.d.gateHookSeen?.(terminalId); } catch { /* never block a hook */ }
+    let promptNote: PromptNoteOutput | null = null;
     if (!gateOnly) {
-      if (ev === 'UserPromptSubmit') { this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId, 'interact'); }
+      if (ev === 'UserPromptSubmit') {
+        const t = this.d.turns.get(terminalId);
+        const viewers = !!t?.nonce && typeof p.prompt === 'string' && p.prompt.includes(t.nonce);
+        // H3: the first prompt after a viewer's gets the daemon's reminder as added context (an HTTP hook's
+        // JSON answer); a CLI cannot take a note in front of the typed text.
+        if (!viewers && this.remind.delete(terminalId)) promptNote = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SHARED_VIEWER_REMINDER } };
+        this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId, 'interact');
+      }
       else if (ev === 'Stop' || ev === 'StopFailure') this.turnEnded(terminalId, 'stop');
       else if (ev === 'SessionEnd') this.turnEnded(terminalId, 'exit');
     }
-    if (ev !== 'PreToolUse') return null;
+    if (ev !== 'PreToolUse') return promptNote;
     const turn = this.d.turns.get(terminalId);
     if (!turn) return null;
-    const reason = await toolDenied(turn, typeof p.tool_name === 'string' ? p.tool_name : '', p.tool_input, this.gateContext());
+    // The session's own folder (security review 2, M4): a payload with no string cwd is judged as if outside.
+    const sessionCwd = typeof p.cwd === 'string' && p.cwd ? p.cwd : '';
+    const reason = await toolDenied(turn, typeof p.tool_name === 'string' ? p.tool_name : '', p.tool_input, { ...this.gateContext(), sessionCwd });
     return reason ? denyOutput(reason) : null;
   }
 
@@ -783,14 +880,15 @@ export class ShareService {
    * WS /api/terminals/:tid/share/ws: the owner's pointer, selection and draft out to every live room
    * of the thread; the viewers' frames in from both rooms, each with its `mode` and `shareId`.
    */
-  ownerSocket(ws: WebSocket, terminalId: string): void {
+  ownerSocket(ws: WebSocket, terminalId: string, allowInput = true): void {
     let set = this.owners.get(terminalId);
     if (!set) this.owners.set(terminalId, set = new Set());
     set.add(ws);
     for (const l0 of this.livesOf(terminalId)) {
       try { ws.send(JSON.stringify({ t: 'viewers', list: l0.viewers, mode: l0.row.mode, shareId: l0.row.id })); } catch { /* closing */ }
     }
-    ws.on('message', (data) => this.onOwnerFrame(terminalId, String(data)));
+    // Security review 2 (L3): a socket with no credential (a local program, not a browser) only listens.
+    if (allowInput) ws.on('message', (data) => this.onOwnerFrame(terminalId, String(data)));
     ws.on('close', () => {
       set!.delete(ws);
       if (!set!.size) this.owners.delete(terminalId);

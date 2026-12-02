@@ -3,11 +3,13 @@
 // before they are base64 again. A secret split across two PTY batches is not caught: the owner
 // still sees their own screen, and a viewer should be told never to print secrets in a shared thread.
 import type { HostFrame } from './protocol.js';
+import { redactKeys } from '../auth/redact-keys.js';
 
 export const MASK = '••••';
 
 export function maskText(text: string, secrets: readonly string[]): string {
-  let out = text;
+  // Every per-thread key by its shape (security review 2, M9): the daemon keeps only their hashes.
+  let out = redactKeys(text);
   for (const s of secrets) if (s && out.includes(s)) out = out.split(s).join(MASK);
   return out;
 }
@@ -31,7 +33,6 @@ const b64 = (data: string, secrets: readonly string[]): string => {
 
 /** The frame with every known secret masked. Returns the same frame when there is nothing to mask. */
 export function maskFrame(frame: HostFrame, secrets: readonly string[]): HostFrame {
-  if (!secrets.length) return frame;
   const f = frame as unknown as Record<string, unknown>;
   if ((f.t === 'pty' || (f.t === 'snapshot' && f.kind === 'cli')) && typeof f.data === 'string') {
     const { data, ...rest } = f;

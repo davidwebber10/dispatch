@@ -21,7 +21,8 @@ export function hostSocketUrl(serverUrl: string, id: string): string {
 
 export interface HostConnectionOptions {
   url: string;
-  secret: string;
+  /** The owner secret, or a function that reads it at each connect (security review 2, L1: a rotate takes effect). */
+  secret: string | (() => string | null);
   onOpen(): void;
   onFrame(frame: RoomToHostFrame): void;
   /** The socket opened (true) or closed (false). */
@@ -45,7 +46,9 @@ export class HostConnection {
 
   start(): void {
     if (this.closed || this.ws) return;
-    const ws = new WebSocket(this.o.url, { headers: { Authorization: `Bearer ${this.o.secret}` }, handshakeTimeout: 15_000 });
+    const secret = typeof this.o.secret === 'function' ? this.o.secret() : this.o.secret;
+    if (!secret) { this.retry(); return; } // no secret now: try again later (the owner may set one)
+    const ws = new WebSocket(this.o.url, { headers: { Authorization: `Bearer ${secret}` }, handshakeTimeout: 15_000 });
     this.ws = ws;
     let gone = false;
     ws.on('open', () => {
@@ -73,10 +76,30 @@ export class HostConnection {
       if (this.isOnline) { this.isOnline = false; this.o.onStatus(false); }
       if (this.closed) return;
       if (gone) { this.closed = true; this.o.onGone(); return; }
-      this.backoff = nextBackoff(this.backoff, this.o.minBackoffMs ?? MIN_BACKOFF_MS, this.o.maxBackoffMs ?? MAX_BACKOFF_MS);
-      this.timer = setTimeout(() => { this.timer = null; this.start(); }, this.backoff);
-      this.timer.unref?.();
+      this.retry();
     });
+  }
+
+  private retry(): void {
+    if (this.closed || this.timer) return;
+    this.backoff = nextBackoff(this.backoff, this.o.minBackoffMs ?? MIN_BACKOFF_MS, this.o.maxBackoffMs ?? MAX_BACKOFF_MS);
+    this.timer = setTimeout(() => { this.timer = null; this.start(); }, this.backoff);
+    this.timer.unref?.();
+  }
+
+  /**
+   * Drop the socket and connect again at once, with the secret as it is now (security review 2, L1: after a
+   * rotate, the relay sees this computer with the new secret, and the old socket is gone).
+   */
+  reconnect(): void {
+    if (this.closed) return;
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    const ws = this.ws;
+    this.ws = null;
+    if (this.isOnline) { this.isOnline = false; this.o.onStatus(false); }
+    if (ws) { try { ws.terminate(); } catch { /* gone */ } }
+    this.backoff = 0;
+    this.start();
   }
 
   send(frame: HostFrame): boolean {

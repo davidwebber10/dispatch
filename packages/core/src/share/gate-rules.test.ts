@@ -40,6 +40,11 @@ describe('pathDenied: inside the working directory only', () => {
     expect(pathDenied('~/.ssh/id_ed25519', ctx)).not.toBeNull();
     expect(pathDenied(path.join(home, '.ssh', 'id_ed25519'), ctx)).not.toBeNull();
   });
+  test('M4: a relative path resolves against the session folder (base) when given', () => {
+    const { home, cwd, ctx } = world();
+    expect(pathDenied('.zsh_history', { ...ctx, base: home })).toMatch(/inside/);
+    expect(pathDenied('a.ts', { ...ctx, base: path.join(cwd, 'src') })).toBeNull();
+  });
   test('a symlink inside that points outside is followed and denied', () => {
     const { cwd, ctx } = world();
     expect(pathDenied(path.join(cwd, 'keys', 'id_ed25519'), ctx)).not.toBeNull();
@@ -77,19 +82,21 @@ describe('fileToolDenied: where each tool keeps its paths', () => {
     expect(fileToolDenied('LS', { path: '/' }, ctx)).not.toBeNull();
     expect(fileToolDenied('LS', {}, ctx)).not.toBeNull();
   });
-  test('Grep and Glob without a path use the working directory; a path or pattern outside is denied', () => {
-    const { ctx } = world();
-    expect(fileToolDenied('Grep', { pattern: 'TODO' }, ctx)).toBeNull();
-    expect(fileToolDenied('Glob', { pattern: 'src/**/*.ts' }, ctx)).toBeNull();
+  test('Grep and Glob: a path or pattern outside is denied', () => {
+    const { cwd, ctx } = world();
+    expect(fileToolDenied('Grep', { pattern: 'TODO', path: path.join(cwd, 'src') }, ctx)).toBeNull();
+    expect(fileToolDenied('Glob', { pattern: '**/*.ts', path: path.join(cwd, 'src') }, ctx)).toBeNull();
     expect(fileToolDenied('Grep', { pattern: 'x', path: '/etc' }, ctx)).not.toBeNull();
-    expect(fileToolDenied('Glob', { pattern: '../../**' }, ctx)).not.toBeNull();
+    expect(fileToolDenied('Glob', { pattern: '../../**', path: cwd }, ctx)).not.toBeNull();
+    expect(fileToolDenied('Grep', { pattern: 'TODO' }, ctx)).toMatch(/path/);
+    expect(fileToolDenied('Glob', { pattern: '**/*.ts' }, ctx)).toMatch(/path/);
     expect(fileToolDenied('Glob', { pattern: '/Users/*/.ssh/*' }, ctx)).not.toBeNull();
     expect(fileToolDenied('Grep', { pattern: 'x', glob: '../**/*' }, ctx)).not.toBeNull();
   });
   test('a pattern that names a denied file is denied', () => {
-    const { ctx } = world();
-    expect(fileToolDenied('Grep', { pattern: 'KEY', glob: '.env*' }, ctx)).toMatch(/secret/);
-    expect(fileToolDenied('Glob', { pattern: '**/*.pem' }, ctx)).toMatch(/secret/);
+    const { cwd, ctx } = world();
+    expect(fileToolDenied('Grep', { pattern: 'KEY', glob: '.env*', path: cwd }, ctx)).not.toBeNull();
+    expect(fileToolDenied('Glob', { pattern: '**/*.pem', path: cwd }, ctx)).toMatch(/secret/);
   });
   test('other tools are not file tools', () => {
     expect(fileToolDenied('WebSearch', { query: 'x' }, { cwd: null })).toBeNull();
@@ -98,6 +105,38 @@ describe('fileToolDenied: where each tool keeps its paths', () => {
     expect(globBase('src/**/*.ts')).toBe('src');
     expect(globBase('*.ts')).toBe('.');
     expect(globBase('/a/b/*')).toBe('/a/b');
+  });
+});
+
+describe('security review 2 (Fable): Grep and Glob, the deny list', () => {
+  test('L6: more secret files are on the deny list', () => {
+    const { cwd, ctx } = world();
+    for (const f of ['.dev.vars', 'prod.tfvars', 'terraform.tfstate', 'terraform.tfstate.backup', 'secrets.json', '.pypirc', 'release.jks', 'cert.p12', 'app.keystore', '.netrc', '.npmrc']) {
+      expect(pathDenied(path.join(cwd, f), ctx), f).toMatch(/secret/);
+    }
+  });
+  test('H2: Grep accepts only a glob of the form *.ext or **/*.ext with an ext that is not on the deny list', () => {
+    const { cwd, ctx } = world();
+    const src = path.join(cwd, 'src');
+    expect(fileToolDenied('Grep', { pattern: 'KEY', path: src, glob: '*.ts' }, ctx)).toBeNull();
+    expect(fileToolDenied('Grep', { pattern: 'KEY', path: cwd, glob: '**/*.ts' }, ctx)).toBeNull();
+    for (const g of ['.en?', '.[e]nv*', '*.{pe}m', 'i[d]_*', '.env', '*.pem', '**/*.key', '*.tfvars', '*.p12', '*.env', 'src/*.ts', '*', '**/*', '*.t?', '*.[t]s', '*.{ts,js}', 'a*.ts', '**/.*']) {
+      expect(fileToolDenied('Grep', { pattern: 'KEY', path: src, glob: g }, ctx), g).not.toBeNull();
+    }
+  });
+  test('H2: Glob accepts only a pattern of the form *.ext or **/*.ext', () => {
+    const { cwd, ctx } = world();
+    expect(fileToolDenied('Glob', { pattern: '**/*.ts', path: cwd }, ctx)).toBeNull();
+    for (const g of ['**/.en?', 'src/**/*.ts', '**/*', '*.pem', '**/id_*']) {
+      expect(fileToolDenied('Glob', { pattern: g, path: cwd }, ctx), g).not.toBeNull();
+    }
+  });
+  test('H2: Grep with no glob is refused when the search root holds a deny-listed file (top level only)', () => {
+    const { cwd, ctx } = world();
+    expect(fileToolDenied('Grep', { pattern: 'KEY', path: cwd }, ctx)).toMatch(/secret/); // cwd holds .env
+    expect(fileToolDenied('Grep', { pattern: 'KEY', path: path.join(cwd, 'src') }, ctx)).toBeNull();
+    expect(fileToolDenied('Grep', { pattern: 'KEY', path: path.join(cwd, 'src', 'a.ts') }, ctx)).toBeNull();
+    expect(fileToolDenied('Grep', { pattern: 'KEY', path: '/etc' }, ctx)).not.toBeNull();
   });
 });
 

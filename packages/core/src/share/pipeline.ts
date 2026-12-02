@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { cleanName, type PromptState, type ShareMode } from './protocol.js';
 import type { Verdict, ScreenContext } from './screen.js';
 import type { TurnPhase, ViewerTurn } from './tool-gate.js';
+import { cleanViewerText } from './viewer-prefix.js';
 
 /**
  * How a viewer prompt gets in (owner request 2026-12-01):
@@ -54,7 +55,11 @@ export interface PipelineShare {
 
 export interface ViewerPrompt { pid: string; vid: string; name: string; text: string }
 /** A prompt that waits for the owner. `reason` is the screen's own words: for the owner only. */
-export interface PendingPrompt extends ViewerPrompt { reason: string; at: number; verdict?: 'flag' | 'none' }
+export interface PendingPrompt extends ViewerPrompt {
+  reason: string; at: number; verdict?: 'flag' | 'none';
+  /** The full length of `text` in characters (security review 2, M5): the card says how much it holds. */
+  length: number;
+}
 
 /** The turn store, as the pipeline uses it (turns.ts TurnStore; a test passes a fake). */
 export interface TurnsLike {
@@ -116,14 +121,22 @@ export class PromptPipeline {
   /** True while a viewer turn holds the thread (pending or open): the owner's input waits. */
   holding(terminalId: string): boolean {
     const t = this.deps.turns.get(terminalId);
-    return !!t && t.phase !== 'closed';
+    return !!t && (t.phase === 'pending' || t.phase === 'open');
+  }
+
+  /** True when a new viewer turn may begin: no turn, or a done one (the queue may replace it). */
+  private free(terminalId: string): boolean {
+    const t = this.deps.turns.get(terminalId);
+    return !t || t.phase === 'done';
   }
 
   private busyViewer(shareId: string, vid: string): boolean {
     return this.checking.has(`${shareId}/${vid}`) || (this.waiting.get(shareId) ?? []).some((p) => p.vid === vid);
   }
 
-  async onPrompt(shareId: string, prompt: ViewerPrompt): Promise<void> {
+  async onPrompt(shareId: string, raw: ViewerPrompt): Promise<void> {
+    // What the owner approves is what the thread gets: hidden characters removed, long blank runs cut (M5).
+    const prompt: ViewerPrompt = { ...raw, text: cleanViewerText(raw.text) };
     const share = this.deps.share(shareId);
     if (!share) return;
     if (share.mode !== 'interact' || !share.interactAllowed) {
@@ -168,7 +181,7 @@ export class PromptPipeline {
       this.enqueue(still, prompt, { approval: share.approval, verdict: 'ok', by: 'screen' });
       return;
     }
-    const pending: PendingPrompt = { ...prompt, reason: verdict.reason, at: this.now(), verdict: share.approval === 'ask' ? 'none' : 'flag' };
+    const pending: PendingPrompt = { ...prompt, reason: verdict.reason, at: this.now(), verdict: share.approval === 'ask' ? 'none' : 'flag', length: prompt.text.length };
     this.waiting.set(shareId, [...(this.waiting.get(shareId) ?? []), pending]);
     this.deps.sendState(shareId, prompt.pid, 'waiting', VIEWER_REASONS.waiting);
     try { this.deps.notifyFlagged(still, pending); } catch { /* a failed push never blocks the prompt */ }
@@ -219,21 +232,29 @@ export class PromptPipeline {
   }
 
   /**
-   * A turn of the thread ended. `stop`: Stop, StopFailure, Pretty idle or failed. `exit`: the process
-   * ended or restarted. A pending CLI turn ignores a stop (it is not its own end); an exit ends it.
-   * A closed turn stays closed until the owner's next turn starts.
+   * A turn of the thread ended. `stop`: Stop, StopFailure, Pretty idle or failed (the service calls it only
+   * at the result of the last message in the CLI: security review 2, H1). `exit`: the process ended or
+   * restarted. An open turn becomes `done` (every tool denied until the next message, M2); a pending CLI turn
+   * ignores a stop (it is not its own end); an exit ends every turn but a closed one, which stays closed
+   * until the owner's next message.
    */
   onTurnEnd(terminalId: string, why: 'stop' | 'exit' = 'stop'): void {
     const t = this.deps.turns.get(terminalId);
     if (!t) { this.pump(terminalId); return; }
-    if (t.phase === 'open' || (t.phase === 'pending' && why === 'exit')) { this.finish(terminalId); return; }
+    if (why === 'exit') {
+      if (t.phase !== 'closed') { this.finish(terminalId); return; }
+    } else if (t.phase === 'open') {
+      this.deps.turns.setPhase(terminalId, 'done');
+      try { this.deps.released?.(terminalId); } catch { /* never block the turn end */ }
+    }
     this.pump(terminalId);
   }
 
   /**
    * A CLI UserPromptSubmit. The prompt that carries the pending turn's nonce opens it. Any other prompt
-   * is the owner's: it ends a closed turn; during a pending or open turn (which should hold the owner's
-   * input) it closes the gate, so nothing unexpected runs with the viewer's tools.
+   * starts a turn that is not the viewer's: it ends a done or a closed turn (only the owner's prompt gets this
+   * far while closed: service.ts holds every other sender); during a pending or open turn (which should hold
+   * the owner's input) it closes the gate, so nothing unexpected runs with the viewer's tools.
    */
   onPromptSubmit(terminalId: string, prompt: unknown): void {
     const t = this.deps.turns.get(terminalId);
@@ -243,24 +264,63 @@ export class PromptPipeline {
       if (t.phase === 'pending') this.deps.turns.setPhase(terminalId, 'open');
       return;
     }
-    if (t.phase === 'closed') { this.finish(terminalId); return; }
+    if (t.phase === 'closed' || t.phase === 'done') { this.finish(terminalId); return; }
     this.deps.turns.setPhase(terminalId, 'closed');
     try { this.deps.released?.(terminalId); } catch { /* best effort */ }
   }
 
-  /** The owner sent a message to a Pretty thread (its own turn starts): a closed turn ends. */
-  onOwnerTurn(terminalId: string): void {
+  /**
+   * A message is about to go to a Pretty thread (its own turn starts). A done turn ends; a closed turn ends
+   * only for the owner's own message (security review 2, M3). False: a closed turn holds this sender.
+   */
+  onOwnerTurn(terminalId: string, source?: string): boolean {
     const t = this.deps.turns.get(terminalId);
-    if (t?.phase === 'closed') this.finish(terminalId);
+    if (t?.phase === 'closed' && source !== 'user') return false;
+    if (t?.phase === 'closed' || t?.phase === 'done') this.finish(terminalId);
+    return true;
   }
 
   /** The owner stops a viewer turn: the gate denies every tool until the owner's next turn. */
   stopTurn(terminalId: string): boolean {
     const t = this.deps.turns.get(terminalId);
+    if (!t || t.phase === 'closed' || t.phase === 'done') return false;
+    this.deps.turns.setPhase(terminalId, 'closed');
+    try { this.deps.released?.(terminalId); } catch { /* best effort */ }
+    return true;
+  }
+
+  /**
+   * A usage-limit auto-resume is about to go to the thread (security review 2, M2). When the last turn was a
+   * viewer's, the gate closes first, so the resume waits for the owner and never goes on with the viewer's work.
+   */
+  closeForResume(terminalId: string): boolean {
+    const t = this.deps.turns.get(terminalId);
     if (!t || t.phase === 'closed') return false;
     this.deps.turns.setPhase(terminalId, 'closed');
     try { this.deps.released?.(terminalId); } catch { /* best effort */ }
     return true;
+  }
+
+  /**
+   * The owner changed the share's policy (security review 2, M7): the queued prompts that the owner did not
+   * approve go back to the owner, so none runs with tools the owner did not see it with.
+   */
+  requeueForOwner(shareId: string): number {
+    const share = this.deps.share(shareId);
+    if (!share) return 0;
+    let n = 0;
+    for (let i = 0; i < this.queue.length; i++) {
+      const q = this.queue[i];
+      if (q.shareId !== shareId || q.path.by === 'owner') continue;
+      this.queue.splice(i--, 1);
+      const pending: PendingPrompt = { pid: q.pid, vid: q.vid, name: q.name, text: q.text, reason: 'The share changed: the owner approves the waiting messages again.', at: this.now(), verdict: q.path.verdict === 'ok' ? 'none' : q.path.verdict, length: q.text.length };
+      this.waiting.set(shareId, [...(this.waiting.get(shareId) ?? []), pending]);
+      this.deps.sendState(shareId, q.pid, 'waiting', VIEWER_REASONS.waiting);
+      try { this.deps.notifyFlagged(share, pending); } catch { /* a failed push never blocks */ }
+      n++;
+    }
+    if (n) this.deps.changed(share.terminalId);
+    return n;
   }
 
   /** The share ended: its waiting and queued prompts are forgotten (a running turn keeps its gate). */
@@ -275,12 +335,19 @@ export class PromptPipeline {
   }
 
   private pump(terminalId: string): void {
-    while (!this.deps.turns.has(terminalId) && !this.deps.isBusy(terminalId)) {
+    while (this.free(terminalId) && !this.deps.isBusy(terminalId)) {
       const i = this.queue.findIndex((q) => q.terminalId === terminalId);
       if (i < 0) return;
       const [q] = this.queue.splice(i, 1);
       const share = this.deps.share(q.shareId);
       if (!share) continue;
+      // The thread lost its gate since the prompt was queued (security review 2, L9: a new process whose hooks
+      // have not called in): refused, never delivered.
+      if (share.mode !== 'interact' || !share.interactAllowed) {
+        this.deps.sendState(q.shareId, q.pid, 'blocked', VIEWER_REASONS.failed);
+        this.log(q, 'failed');
+        continue;
+      }
       const nonce = this.nonce();
       // The gate first (row + marker), then the text: the thread never sees the prompt ungated.
       this.deps.turns.begin(terminalId, { shareId: share.id, nonce, name: q.name, tools: [...share.tools], cwd: this.deps.cwd(terminalId) }, this.deps.startPhase(terminalId));
