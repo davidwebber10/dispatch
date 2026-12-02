@@ -431,77 +431,6 @@ describe('ShareService: owner presence and live drafts', () => {
     expect(later.sent.filter((f) => f.t === 'activity').map((f) => (f.who as { id: string }).id)).toEqual(['v1']);
   });
 
-  test('shared open state: the owner page gets the set at connect; an owner toggle goes to every room and the other owner tabs', async () => {
-    const k = await live();
-    expect(k.ws.sent).toContainEqual({ t: 'opens', state: {} });
-    const view = await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
-    k.hosts[1].open();
-    const tab2 = new FakeWs();
-    k.svc.ownerSocket(tab2 as never, 't1');
-    k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'open', key: 'tool:toolu_1', open: true, who: 'x' })));
-    expect(k.hosts[0].of('open')).toEqual([{ t: 'open', key: 'tool:toolu_1', open: true }]);
-    expect(k.hosts[1].of('open')).toEqual([{ t: 'open', key: 'tool:toolu_1', open: true }]);
-    expect(tab2.sent.filter((f) => f.t === 'open')).toEqual([{ t: 'open', key: 'tool:toolu_1', open: true }]);
-    expect(k.ws.sent.some((f) => f.t === 'open')).toBe(false); // never echoed to the tab that sent it
-    k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'open', key: 'bad key', open: true })));
-    k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'open', key: 'tool:2', open: 'yes' })));
-    expect(k.hosts[0].of('open')).toHaveLength(1);
-    const late = new FakeWs();
-    k.svc.ownerSocket(late as never, 't1');
-    expect(late.sent).toContainEqual({ t: 'opens', state: { 'tool:toolu_1': true } });
-    expect(view.id).toBeTruthy();
-  });
-
-  test("shared open state: a viewer's toggle reaches the owner pages and the thread's other room, not its own", async () => {
-    const k = await live();
-    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
-    k.hosts[1].open();
-    k.hosts[0].room({ t: 'open', key: 'fold:f1', open: false });
-    expect(k.ws.sent).toContainEqual({ t: 'open', key: 'fold:f1', open: false, mode: 'interact', shareId: k.info.id });
-    expect(k.hosts[1].of('open')).toEqual([{ t: 'open', key: 'fold:f1', open: false }]);
-    expect(k.hosts[0].of('open')).toEqual([]);
-    k.hosts[0].room({ t: 'open', key: 'no good', open: true } as never);
-    expect(k.hosts[1].of('open')).toHaveLength(1);
-  });
-
-  test('shared open state: a room set at host connect merges (the daemon keeps what it knows) and goes back to everyone', async () => {
-    const k = await live();
-    k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'open', key: 'tool:a', open: false })));
-    k.hosts[0].room({ t: 'opens', state: { 'tool:a': true, 'tool:b': true } });
-    const merged = { 'tool:b': true, 'tool:a': false };
-    expect(k.hosts[0].of('opens').at(-1)).toEqual({ t: 'opens', state: merged });
-    expect(k.ws.sent.filter((f) => f.t === 'opens').at(-1)).toMatchObject({ t: 'opens', state: merged });
-    // A daemon that restarted knows nothing: it takes the room's set.
-    const k2 = await live();
-    k2.hosts[0].room({ t: 'opens', state: { 'tool:z': true } });
-    expect(k2.ws.sent.filter((f) => f.t === 'opens').at(-1)).toMatchObject({ t: 'opens', state: { 'tool:z': true } });
-  });
-
-  test("shared open state: the owner's seed fills only unknown keys; the set goes to a room at its connect", async () => {
-    const k = await live();
-    k.hosts[0].room({ t: 'open', key: 'tool:a', open: false });
-    k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'opens', state: { 'tool:a': true, 'tool:c': true } })));
-    expect(k.hosts[0].of('opens').at(-1)).toEqual({ t: 'opens', state: { 'tool:c': true, 'tool:a': false } });
-    k.hosts[0].open(); // a reconnect
-    expect(k.hosts[0].of('opens').at(-1)).toEqual({ t: 'opens', state: { 'tool:c': true, 'tool:a': false } });
-  });
-
-  test('shared open state: at most 10 owner toggles a second; the state ends with the last share', async () => {
-    const k = await live();
-    for (let i = 0; i < 15; i++) k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'open', key: `tool:${i}`, open: true })));
-    expect(k.hosts[0].of('open')).toHaveLength(10);
-    k.tick(1000);
-    k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'open', key: 'tool:x', open: true })));
-    expect(k.hosts[0].of('open')).toHaveLength(11);
-    await k.svc.stop('t1', 'interact');
-    const again = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
-    k.hosts.at(-1)!.open();
-    const ws = new FakeWs();
-    k.svc.ownerSocket(ws as never, 't1');
-    expect(ws.sent).toContainEqual({ t: 'opens', state: {} });
-    expect(again.id).toBeTruthy();
-  });
-
   test('activity is never stored or put in the thread', async () => {
     const k = await live();
     k.hosts[0].room({ t: 'activity', who: { id: 'v1', name: 'ACTIVITY-MARKER-77', color: '#000' }, visible: true });
@@ -820,7 +749,6 @@ describe('ShareService: two shares per thread (owner decision 2026-12-01)', () =
     expect(ws.sent).toEqual([
       { t: 'viewers', list: [], mode: 'view', shareId: k.view.id },
       { t: 'viewers', list: [], mode: 'interact', shareId: k.interact.id },
-      { t: 'opens', state: {} },
     ]);
     const who = { id: 'v1', name: 'Bob', color: '#e5484d' };
     k.hv.room({ t: 'draft', who, text: 'hm' });

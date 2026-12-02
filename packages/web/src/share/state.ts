@@ -192,10 +192,6 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
     }
     case 'ended':
       return { ...s, ended: f.reason, connected: false, busy: false };
-    case 'open':
-    case 'opens':
-      // Shared open state is not reducer state: the socket hands it to share/openSync.ts.
-      return s;
   }
 }
 

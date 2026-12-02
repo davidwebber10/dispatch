@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   LIMITS, PROTOCOL_VERSION, cleanName, colorFor, nameKey, isShareConfig, isValidPin, normalizePin, parseHostFrame,
-  parseViewerFrame, pickConfig, setOpen, cleanOpens,
+  parseViewerFrame, pickConfig,
   type CreateShareBody, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
   type ShareConfig, type SnapshotFrame, type Viewer,
 } from './protocol';
@@ -71,10 +71,6 @@ export class ShareRoom extends DurableObject<Env> {
   private presenceBuckets = new Map<string, Bucket>();
   private draftBuckets = new Map<string, Bucket>();
   private activityBuckets = new Map<string, Bucket>();
-  private openBuckets = new Map<string, Bucket>();
-  /** The shared open state (tool calls, groups, folds), oldest first. Stored, so a late joiner matches. */
-  private opens: Record<string, boolean> | undefined;
-  private opensDirty = false;
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -87,30 +83,18 @@ export class ShareRoom extends DurableObject<Env> {
     if (this.snapshot === undefined) this.snapshot = (await this.ctx.storage.get<SnapshotFrame>('snapshot')) ?? null;
     return this.snapshot;
   }
-  private async loadOpens(): Promise<Record<string, boolean>> {
-    if (this.opens === undefined) this.opens = cleanOpens(await this.ctx.storage.get('opens')) ?? {};
-    return this.opens;
-  }
-  private async putOpens(next: Record<string, boolean>) {
-    this.opens = next;
-    this.opensDirty = true;
-    this.armFlush();
-  }
   private scheduleFlush() {
     this.snapshotDirty = true;
-    this.armFlush();
-  }
-  private armFlush() {
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => { this.flushTimer = null; void this.flush(); }, 2000);
   }
   private async flush() {
-    if (!this.meta) return;
+    if (!this.snapshotDirty || !this.snapshot || !this.meta) return;
     try {
-      if (this.snapshotDirty && this.snapshot) { await this.ctx.storage.put('snapshot', this.snapshot); this.snapshotDirty = false; }
-      if (this.opensDirty && this.opens) { await this.ctx.storage.put('opens', this.opens); this.opensDirty = false; }
+      await this.ctx.storage.put('snapshot', this.snapshot);
+      this.snapshotDirty = false;
     } catch {
-      this.armFlush(); // keep it dirty and try again
+      this.scheduleFlush(); // keep it dirty and try again
     }
   }
 
@@ -169,12 +153,10 @@ export class ShareRoom extends DurableObject<Env> {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     this.snapshotDirty = false;
-    this.opensDirty = false;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.meta = null;
     this.snapshot = null;
-    this.opens = {};
   }
 
   // ---- HTTP entry (the Worker routes /api/shares/:id/* here) ------------------------------------
@@ -213,7 +195,6 @@ export class ShareRoom extends DurableObject<Env> {
     // Nothing from an earlier share with this id may survive (late frames, old tokens).
     await this.ctx.storage.deleteAll();
     this.snapshot = null;
-    this.opens = {};
     const m: Meta = {
       id, kind: body.kind, mode: body.mode, tools: body.tools, expiresAt: body.expiresAt,
       title: body.title, pinHash: body.pinHash, pinSalt: body.pinSalt,
@@ -326,9 +307,6 @@ export class ShareRoom extends DurableObject<Env> {
     server.serializeAttachment({ role: 'host' } satisfies HostAttachment);
     this.toViewers({ t: 'host', online: true });
     this.send(server, { t: 'viewers', list: this.viewerList() });
-    // The open state the viewers made while the host was away: the daemon merges it with its own.
-    const opens = await this.loadOpens();
-    if (Object.keys(opens).length) this.send(server, { t: 'opens', state: opens });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -355,8 +333,6 @@ export class ShareRoom extends DurableObject<Env> {
     });
     const snap = await this.loadSnapshot();
     if (snap) this.send(server, snap);
-    const opens = await this.loadOpens();
-    if (Object.keys(opens).length) this.send(server, { t: 'opens', state: opens });
     this.announceViewers();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -391,7 +367,6 @@ export class ShareRoom extends DurableObject<Env> {
       this.presenceBuckets.delete(a.vid);
       this.draftBuckets.delete(a.vid);
       this.activityBuckets.delete(a.vid);
-      this.openBuckets.delete(a.vid);
       this.announceViewers(ws);
     }
   }
@@ -444,23 +419,6 @@ export class ShareRoom extends DurableObject<Env> {
         if (FINAL_STATES.includes(f.state)) await this.ctx.storage.delete(`pid:${f.pid}`);
         return;
       }
-      case 'open': {
-        // The owner (or a viewer of the thread's other link) opened or closed a toggle.
-        const v = f as { key?: unknown; open?: unknown };
-        const clean = parseViewerFrame(JSON.stringify({ t: 'open', key: v.key, open: v.open }));
-        if (clean?.t !== 'open') return;
-        await this.putOpens(setOpen(await this.loadOpens(), clean.key, clean.open));
-        this.toViewers(clean);
-        return;
-      }
-      case 'opens': {
-        // The daemon's merged set replaces the room's.
-        const state = cleanOpens((f as { state?: unknown }).state);
-        if (!state) return;
-        await this.putOpens(state);
-        this.toViewers({ t: 'opens', state });
-        return;
-      }
       case 'end':
         await this.end('revoked');
         return;
@@ -480,16 +438,6 @@ export class ShareRoom extends DurableObject<Env> {
       this.toViewers(frame, ws);
       const h = this.host();
       if (h) this.send(h, frame);
-      return;
-    }
-    if (f.t === 'open') {
-      // Anyone in the room, View only too: opening a tool call changes no thread. Counted before any work.
-      if (!bucket(this.openBuckets, a.vid, LIMITS.openPerSecond).take()) return;
-      if (!(await this.live())) return;
-      await this.putOpens(setOpen(await this.loadOpens(), f.key, f.open));
-      this.toViewers(f, ws);
-      const h = this.host();
-      if (h) this.send(h, f);
       return;
     }
     const m = await this.live();

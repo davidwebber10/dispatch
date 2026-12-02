@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 const { mergeItems, capSnapshot, appendB64, tailB64, recordWrongPin } = await import('../src/room');
-const { parseViewerFrame, cleanName, nameKey, isShareConfig, colorFor, PRESENCE_COLORS, OWNER_COLOR, LIMITS, SHARE_ID_RE, normalizePin, isValidPin, formatPin, pickConfig, setOpen, cleanOpens, mergeOpens, parseHostFrame } = await import('../src/protocol');
+const { parseViewerFrame, cleanName, nameKey, isShareConfig, colorFor, PRESENCE_COLORS, OWNER_COLOR, LIMITS, SHARE_ID_RE, normalizePin, isValidPin, formatPin, pickConfig } = await import('../src/protocol');
 const { hashPin, safeEqual, randomId, sha256Hex } = await import('../src/crypto');
 
 describe('mergeItems', () => {
@@ -95,54 +95,6 @@ describe('parseViewerFrame', () => {
     expect(parseViewerFrame(JSON.stringify({ t: 'presence', cursor: { item: '4', fx: 'a', fy: 0 }, sel: null }))).toBeNull();
     expect(parseViewerFrame(JSON.stringify({ t: 'presence', cursor: null, sel: { item: '4', start: 9, end: 2 } }))).toBeNull();
     expect(parseViewerFrame(JSON.stringify({ t: 'prompt', text: 'x'.repeat(LIMITS.promptMaxBytes * 2) }))).toBeNull();
-  });
-});
-
-describe('shared open state (a tool call or a step fold opened for everyone)', () => {
-  it('accepts an open toggle with a valid key and a boolean; extra keys never travel on', () => {
-    expect(parseViewerFrame(JSON.stringify({ t: 'open', key: 'tool:toolu_01AB', open: true, who: { id: 'x' } }))).toEqual({ t: 'open', key: 'tool:toolu_01AB', open: true });
-    expect(parseViewerFrame(JSON.stringify({ t: 'open', key: 'fold:s-12.3', open: false }))).toEqual({ t: 'open', key: 'fold:s-12.3', open: false });
-  });
-  it('refuses a bad key or a non-boolean', () => {
-    const bad = (f: Record<string, unknown>) => parseViewerFrame(JSON.stringify({ t: 'open', ...f }));
-    expect(bad({ key: 'tool:a b', open: true })).toBeNull();
-    expect(bad({ key: '', open: true })).toBeNull();
-    expect(bad({ key: 'x'.repeat(LIMITS.openKeyMaxChars + 1), open: true })).toBeNull();
-    expect(bad({ key: 'tool:1', open: 'yes' })).toBeNull();
-    expect(bad({ key: 5, open: true })).toBeNull();
-    expect(bad({ open: true })).toBeNull();
-    // A viewer never sends the whole set; only the room and the host do.
-    expect(parseViewerFrame(JSON.stringify({ t: 'opens', state: { 'tool:1': true } }))).toBeNull();
-  });
-  it('limits: 10 toggles a second per sender, 500 keys a room', () => {
-    expect(LIMITS.openPerSecond).toBe(10);
-    expect(LIMITS.openKeysMax).toBe(500);
-    expect(LIMITS.openKeyMaxChars).toBe(160);
-  });
-  it('setOpen keeps the newest key last and drops the oldest past the cap', () => {
-    let s: Record<string, boolean> = {};
-    for (let i = 0; i < LIMITS.openKeysMax + 5; i++) s = setOpen(s, `tool:${i}`, i % 2 === 0);
-    expect(Object.keys(s)).toHaveLength(LIMITS.openKeysMax);
-    expect(s['tool:0']).toBeUndefined();
-    expect(Object.keys(s).at(-1)).toBe(`tool:${LIMITS.openKeysMax + 4}`);
-    s = setOpen(s, 'tool:5', true); // a known key moves to the end (it is the newest now)
-    expect(Object.keys(s).at(-1)).toBe('tool:5');
-  });
-  it('cleanOpens keeps valid keys with boolean values, at most the cap (the newest)', () => {
-    expect(cleanOpens({ 'tool:1': true, 'bad key': true, 'fold:2': 'x', 'group:3': false })).toEqual({ 'tool:1': true, 'group:3': false });
-    expect(cleanOpens(null)).toBeNull();
-    expect(cleanOpens([1])).toBeNull();
-    const many = Object.fromEntries(Array.from({ length: LIMITS.openKeysMax + 3 }, (_, i) => [`tool:${i}`, true]));
-    const out = cleanOpens(many)!;
-    expect(Object.keys(out)).toHaveLength(LIMITS.openKeysMax);
-    expect(out['tool:0']).toBeUndefined();
-  });
-  it('mergeOpens: the base wins for a key both know; the extra fills the rest', () => {
-    expect(mergeOpens({ 'tool:1': false }, { 'tool:1': true, 'tool:2': true })).toEqual({ 'tool:1': false, 'tool:2': true });
-  });
-  it('the host may send open and opens frames', () => {
-    expect(parseHostFrame(JSON.stringify({ t: 'open', key: 'tool:1', open: true }))).not.toBeNull();
-    expect(parseHostFrame(JSON.stringify({ t: 'opens', state: {} }))).not.toBeNull();
   });
 });
 

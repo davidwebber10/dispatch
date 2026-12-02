@@ -11,7 +11,7 @@ import type { WebSocket } from 'ws';
 import type { AssistRunner } from '../assist/run.js';
 import os from 'node:os';
 import {
-  LIMITS, OWNER_COLOR, cleanAnchor, cleanRange, isAnchor, isRange, isOpenKey, setOpen, cleanOpens, mergeOpens,
+  LIMITS, OWNER_COLOR, cleanAnchor, cleanRange, isAnchor, isRange,
   type CreateShareBody, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
 } from './protocol.js';
 import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
@@ -217,13 +217,6 @@ export class ShareService {
   /** Terminal id → its live share ids: at most one per mode (a view link and an interact link). */
   private readonly byTerminal = new Map<string, Set<string>>();
   private readonly owners = new Map<string, Set<WebSocket>>(); // terminal id → owner presence sockets
-  /**
-   * Shared open state by thread (tool calls, groups, step folds; owner 2026-12-01): what the owner's pages and
-   * every room of the thread show open or closed. Memory only, and only while the thread has a live share.
-   */
-  private readonly opens = new Map<string, Record<string, boolean>>();
-  /** Recent owner toggle times by thread (one sender, every tab: LIMITS.openPerSecond). */
-  private readonly ownerOpenTimes = new Map<string, number[]>();
   private readonly busy = new Set<string>();
   private readonly unsubs: (() => void)[] = [];
   /** The owner's input held during a viewer turn, in order, per thread. */
@@ -535,7 +528,6 @@ export class ShareService {
       l.conn.close();
     }
     this.pipeline.dropShare(shareId);
-    if (row && !this.byTerminal.has(row.terminalId)) { this.opens.delete(row.terminalId); this.ownerOpenTimes.delete(row.terminalId); }
     if (row) {
       // A viewer turn of this share that still runs keeps its gate until the turn ends.
       this.sendOwners(row.terminalId, { t: 'viewers', list: [], mode: row.mode, shareId: row.id });
@@ -658,19 +650,6 @@ export class ShareService {
     if (!l) return;
     l.ptyChunks = [];
     l.conn.send(this.snapshotOf(l.row));
-    // What the daemon knows of the open state; the room answers with its own set, and the merge goes back.
-    const state = this.opens.get(l.row.terminalId);
-    if (state && Object.keys(state).length) l.conn.send({ t: 'opens', state });
-  }
-
-  /** Set the thread's open state to `next`; send the whole set to its rooms (but `skip`) and owner pages when it changed. */
-  private replaceOpens(tid: string, next: Record<string, boolean>, skip?: Live): boolean {
-    const before = this.opens.get(tid) ?? {};
-    this.opens.set(tid, next);
-    if (JSON.stringify(before) === JSON.stringify(next)) return false;
-    for (const l of this.livesOf(tid)) if (l !== skip) l.conn.send({ t: 'opens', state: next });
-    this.sendOwners(tid, { t: 'opens', state: next });
-    return true;
   }
 
   private onJournalAppend(tid: string, seq: number): void {
@@ -896,23 +875,6 @@ export class ShareService {
         this.sendOwners(tid, { t: 'activity', who: clean, visible: f.visible, ago: 0, ...from });
         return;
       }
-      case 'open': {
-        // A viewer opened or closed a tool call or a fold: the owner's pages and the thread's other room follow.
-        if (!isOpenKey(f.key) || typeof f.open !== 'boolean') return;
-        this.opens.set(tid, setOpen(this.opens.get(tid) ?? {}, f.key, f.open));
-        this.sendOwners(tid, { t: 'open', key: f.key, open: f.open, ...from });
-        for (const o of this.livesOf(tid)) if (o !== l) o.conn.send({ t: 'open', key: f.key, open: f.open });
-        return;
-      }
-      case 'opens': {
-        // The room's set at the host's connect. The daemon keeps what it knows (a newer toggle); the room fills the rest.
-        const state = cleanOpens(f.state);
-        if (!state) return;
-        const merged = mergeOpens(this.opens.get(tid) ?? {}, state);
-        this.replaceOpens(tid, merged, l);
-        if (JSON.stringify(merged) !== JSON.stringify(state)) l.conn.send({ t: 'opens', state: merged });
-        return;
-      }
       case 'presence':
       case 'draft':
         // Passed to the owner's open pages only: never stored, logged or put in the thread.
@@ -1020,12 +982,8 @@ export class ShareService {
         try { ws.send(JSON.stringify(frame)); } catch { /* closing */ }
       }
     }
-    // The shared open state (an empty set too: the page then sends what its reader opened before the share).
-    if (this.livesOf(terminalId).length) {
-      try { ws.send(JSON.stringify({ t: 'opens', state: this.opens.get(terminalId) ?? {} })); } catch { /* closing */ }
-    }
     // Security review 2 (L3): a socket with no credential (a local program, not a browser) only listens.
-    if (allowInput) ws.on('message', (data) => this.onOwnerFrame(terminalId, String(data), ws));
+    if (allowInput) ws.on('message', (data) => this.onOwnerFrame(terminalId, String(data)));
     ws.on('close', () => {
       set!.delete(ws);
       if (!set!.size) this.owners.delete(terminalId);
@@ -1041,18 +999,12 @@ export class ShareService {
   /** One frame from the owner's browser. Exported for tests through `ownerFrame`. */
   ownerFrame(terminalId: string, raw: string): void { this.onOwnerFrame(terminalId, raw); }
 
-  private onOwnerFrame(terminalId: string, raw: string, from?: WebSocket): void {
+  private onOwnerFrame(terminalId: string, raw: string): void {
     const lives = this.livesOf(terminalId);
     if (!lives.length || raw.length > LIMITS.promptMaxBytes * 2) return;
     let v: Record<string, unknown>;
     try { v = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
     if (!v || typeof v !== 'object') return;
-    if (v.t === 'open' || v.t === 'opens') {
-      // Counted before the key checks and the merge: one sender (the owner, every tab), LIMITS.openPerSecond.
-      let times = this.ownerOpenTimes.get(terminalId);
-      if (!times) this.ownerOpenTimes.set(terminalId, times = []);
-      if (!underRate(times, this.now(), LIMITS.openPerSecond)) return;
-    }
     if (v.t === 'presence') {
       const cursor = v.cursor == null ? null : isAnchor(v.cursor) ? v.cursor : undefined;
       const sel = v.sel == null ? null : isRange(v.sel) ? v.sel : undefined;
@@ -1063,19 +1015,6 @@ export class ShareService {
       if (typeof v.text !== 'string' || Buffer.byteLength(v.text, 'utf8') > LIMITS.promptMaxBytes) return;
       const frame: HostFrame = { t: 'draft', who: this.ownerWho(), text: v.text };
       for (const l of lives) if (underRate(l.draftTimes, this.now(), LIMITS.draftPerSecond)) l.conn.send(frame);
-    } else if (v.t === 'open') {
-      if (!isOpenKey(v.key) || typeof v.open !== 'boolean') return;
-      const frame: HostFrame = { t: 'open', key: v.key, open: v.open };
-      this.opens.set(terminalId, setOpen(this.opens.get(terminalId) ?? {}, v.key, v.open));
-      for (const l of lives) l.conn.send(frame);
-      // The owner's other tabs follow; the tab that sent it already shows it.
-      const text = JSON.stringify(frame);
-      for (const ws of this.owners.get(terminalId) ?? []) if (ws !== from) { try { ws.send(text); } catch { /* closing */ } }
-    } else if (v.t === 'opens') {
-      // The owner page's seed: what its reader opened before the share. It fills only keys nobody set yet.
-      const seed = cleanOpens(v.state);
-      if (!seed) return;
-      this.replaceOpens(terminalId, mergeOpens(this.opens.get(terminalId) ?? {}, seed));
     }
   }
 

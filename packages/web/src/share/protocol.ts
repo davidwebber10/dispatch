@@ -75,15 +75,6 @@ export type ActivityFrame = { t: 'activity'; who: Who; visible: boolean };
  */
 export type PromptStateFrame = { t: 'prompt-state'; pid: string; state: PromptState; reason?: string; text?: string };
 
-/**
- * Shared open state (owner 2026-12-01: "if someone opens a tool call it should open it for everyone"). One
- * person opened or closed a toggle: `tool:<tool id>` (a tool call), `group:<first tool id>` (a run of the
- * same tool), `fold:<fold key>` (a step fold). Everyone applies it. No sender: nobody is named.
- */
-export type OpenFrame = { t: 'open'; key: string; open: boolean };
-/** Every known open state of the thread, oldest first: to a viewer after hello, to and from the host at its connect. */
-export type OpensFrame = { t: 'opens'; state: Record<string, boolean> };
-
 /** Frames the host (owner daemon) sends to the room. */
 export type HostFrame =
   | SnapshotFrame
@@ -94,8 +85,6 @@ export type HostFrame =
   | PromptStateFrame
   | PresenceFrame
   | DraftFrame
-  | OpenFrame
-  | OpensFrame
   | { t: 'config'; config: ShareConfig }
   | { t: 'end' };
 
@@ -109,8 +98,6 @@ export type RoomToHostFrame =
   | PresenceFrame
   | DraftFrame
   | ActivityFrame
-  | OpenFrame
-  | OpensFrame
   | { t: 'ended'; reason: EndReason };
 
 /** Frames a viewer sends to the room. */
@@ -122,8 +109,6 @@ export type ViewerFrame =
   | { t: 'draft'; text: string }
   /** My page is visible and focused (true) or not (false). Sent on a change, at most 2 a second. */
   | { t: 'activity'; visible: boolean }
-  /** I opened or closed a tool call or a fold. Any viewer may (View only too): it changes no thread. */
-  | OpenFrame
   | { t: 'presence'; cursor: Anchor | null; sel: Range | null };
 
 /** Frames the room sends to a viewer. */
@@ -137,8 +122,6 @@ export type RoomToViewerFrame =
   | { t: 'config'; config: ShareConfig }
   | PresenceFrame
   | DraftFrame
-  | OpenFrame
-  | OpensFrame
   | { t: 'viewers'; list: Viewer[] }
   | { t: 'host'; online: boolean }
   | { t: 'prompt-ack'; pid: string; text: string }
@@ -169,11 +152,6 @@ export const LIMITS = {
   draftPerSecond: 10,
   /** Activity frames (visible / not) per viewer per second; the room drops the rest. */
   activityPerSecond: 2,
-  /** Open and close toggles per sender per second; the rest are dropped. */
-  openPerSecond: 10,
-  /** The open states a room keeps (the oldest go first), and the longest key. */
-  openKeysMax: 500,
-  openKeyMaxChars: 160,
   snapshotMaxBytes: 2 * 1024 * 1024,
   ptyScrollbackMaxBytes: 512 * 1024,
   /** Wrong PINs from one IP within the window lock that IP. */
@@ -261,7 +239,6 @@ export function parseViewerFrame(raw: string): ViewerFrame | null {
     return typeof v.text === 'string' && v.text.length <= LIMITS.promptMaxBytes ? { t: 'draft', text: v.text } : null;
   }
   if (v.t === 'activity') return typeof v.visible === 'boolean' ? { t: 'activity', visible: v.visible } : null;
-  if (v.t === 'open') return isOpenKey(v.key) && typeof v.open === 'boolean' ? { t: 'open', key: v.key, open: v.open } : null;
   if (v.t === 'presence') {
     const cursor = v.cursor === null || v.cursor === undefined ? null : isAnchor(v.cursor) ? cleanAnchor(v.cursor) : undefined;
     const sel = v.sel === null || v.sel === undefined ? null : isRange(v.sel) ? cleanRange(v.sel) : undefined;
@@ -285,38 +262,7 @@ export function cleanRange(r: Range): Range {
     : { start: { col: r.start.col, row: r.start.row }, end: { col: r.end.col, row: r.end.row } };
 }
 
-// ---- shared open state ------------------------------------------------------------------------
-
-/** An open-state key: the anchor part alphabet, at most 160 characters. */
-export function isOpenKey(v: unknown): v is string {
-  return typeof v === 'string' && v.length > 0 && v.length <= LIMITS.openKeyMaxChars && PART_RE.test(v);
-}
-
-/** The state with one key set; the key becomes the newest, and the oldest go past the cap. A new object. */
-export function setOpen(state: Record<string, boolean>, key: string, open: boolean): Record<string, boolean> {
-  const out: Record<string, boolean> = {};
-  const keys = Object.keys(state).filter((k) => k !== key);
-  for (const k of keys.slice(Math.max(0, keys.length - (LIMITS.openKeysMax - 1)))) out[k] = state[k];
-  out[key] = open;
-  return out;
-}
-
-/** A state from the wire: valid keys with boolean values only, the newest `openKeysMax`. Null when not an object. */
-export function cleanOpens(v: unknown): Record<string, boolean> | null {
-  if (!isObj(v)) return null;
-  const ok = Object.entries(v).filter(([k, o]) => isOpenKey(k) && typeof o === 'boolean') as [string, boolean][];
-  return Object.fromEntries(ok.slice(Math.max(0, ok.length - LIMITS.openKeysMax)));
-}
-
-/** `extra` fills the keys `base` does not know; a key both know keeps the base's value. */
-export function mergeOpens(base: Record<string, boolean>, extra: Record<string, boolean>): Record<string, boolean> {
-  let out: Record<string, boolean> = {};
-  for (const [k, o] of Object.entries(extra)) if (!(k in base)) out = setOpen(out, k, o);
-  for (const [k, o] of Object.entries(base)) out = setOpen(out, k, o);
-  return out;
-}
-
-const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'open', 'opens', 'config', 'end']);
+const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'end']);
 
 /** Light shape check of a host frame. The host holds the owner secret, so this guards bugs, not attacks. */
 export function parseHostFrame(raw: string): HostFrame | null {

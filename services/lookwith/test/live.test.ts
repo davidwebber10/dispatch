@@ -354,47 +354,6 @@ describe('lookwith relay (live)', () => {
     h.close();
   }, 20_000);
 
-  it('shared open state: a toggle reaches everyone else; a late joiner and a reconnecting host get the set', async () => {
-    const s = id('opens');
-    await create(s); // view only: a View only viewer may still open and close
-    const a = await join(s, PIN, 'Ana');
-    const b = await join(s, PIN, 'Bo');
-    const h = host(s); await h.open();
-    const va = viewer(s, a.cookie!); await va.open(); await va.next('hello');
-    const vb = viewer(s, b.cookie!); await vb.open(); await vb.next('hello');
-
-    va.send({ t: 'open', key: 'tool:toolu_1', open: true, extra: 'x' });
-    expect(await vb.next('open')).toEqual({ t: 'open', key: 'tool:toolu_1', open: true });
-    expect(await h.next('open')).toEqual({ t: 'open', key: 'tool:toolu_1', open: true });
-    await new Promise((r) => setTimeout(r, 150));
-    expect(va.frames.some((f) => f.t === 'open')).toBe(false); // never echoed to the sender
-
-    h.send({ t: 'open', key: 'fold:k1', open: false });
-    expect(await va.next('open')).toEqual({ t: 'open', key: 'fold:k1', open: false });
-    expect(await vb.next('open')).toEqual({ t: 'open', key: 'fold:k1', open: false });
-    va.send({ t: 'open', key: 'bad key', open: true }); // malformed: dropped
-
-    // A late joiner gets the whole set after hello.
-    const c = await join(s, PIN, 'Cy');
-    const vc = viewer(s, c.cookie!); await vc.open(); await vc.next('hello');
-    expect((await vc.next('opens')).state).toEqual({ 'tool:toolu_1': true, 'fold:k1': false });
-
-    // A host that connects again gets the room's set, and a host `opens` replaces it for everyone.
-    h.close();
-    const h2 = host(s); await h2.open();
-    expect((await h2.next('opens')).state).toEqual({ 'tool:toolu_1': true, 'fold:k1': false });
-    h2.send({ t: 'opens', state: { 'tool:toolu_2': true } });
-    expect((await vc.next('opens')).state).toEqual({ 'tool:toolu_2': true });
-
-    // At most 10 toggles a second from one viewer.
-    for (let i = 0; i < 30; i++) vb.send({ t: 'open', key: `tool:r${i}`, open: true });
-    await new Promise((r) => setTimeout(r, 500));
-    const got = h2.frames.filter((f) => f.t === 'open' && f.key.startsWith('tool:r')).length;
-    expect(got).toBeGreaterThanOrEqual(5);
-    expect(got).toBeLessThanOrEqual(16);
-    for (const x of [va, vb, vc, h2]) x.close();
-  });
-
   it('ends the share at its end time', async () => {
     const s = id('expire');
     await create(s, { expiresAt: Date.now() + 2000 });

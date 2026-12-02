@@ -1,5 +1,4 @@
 import { useState, type Dispatch, type SetStateAction } from 'react';
-import { setOpenStoreWriter } from '../share/openSync';
 
 /**
  * A useState() drop-in whose value survives a component remount, keyed by a stable item id
@@ -41,8 +40,6 @@ function createPersistedState<T>() {
     const c = id !== undefined ? store.get(id) : undefined;
     return c && c.e === epoch ? c.v : undefined;
   };
-  /** Store a value for `id` without a component (a shared open toggle for a row that is not drawn now). */
-  usePersistedState.write = (id: string, v: T, epoch = 0): void => { store.set(id, { v, e: epoch }); };
   return usePersistedState;
 }
 
@@ -78,11 +75,3 @@ export const useToolGroupExpanded = createPersistedState<boolean | undefined>();
  * so the strip's own choice never changes a ToolGroup inside it.
  */
 export const useActivityFoldOpen = createPersistedState<boolean | undefined>();
-
-// A shared open toggle (share/openSync.ts) for a call or a group that is not drawn now: stored, so the
-// row reads it at mount and a parent's peek sees it. A fold's store key is not its wire key; a fold
-// takes the shared value at mount instead.
-setOpenStoreWriter((key, open, epoch) => {
-  if (key.startsWith('tool:')) useToolExpanded.write(key.slice(5), open, epoch);
-  else if (key.startsWith('group:')) useToolGroupExpanded.write(key, open, epoch);
-});
