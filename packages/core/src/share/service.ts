@@ -235,7 +235,7 @@ interface Live {
   row: ShareRow;
   conn: HostLike;
   /** The share's end-to-end sealing (e2e.ts): the host socket seals and opens with it; a viewer's image opens with it. */
-  seal: ShareSeal | null;
+  seal: ShareSeal;
   /** The last snapshot sent because the room asked (resync), for the throttle. */
   resyncAt: number;
   viewers: Viewer[];
@@ -864,13 +864,15 @@ export class ShareService {
     if (this.stopped || this.live.has(row.id)) return;
     const { url, secret } = this.server();
     if (this.knownSecret === undefined) this.knownSecret = secret;
-    // Every frame is sealed after the mask (ViewerFrames → maskFrame → HostConnection.send → seal).
-    const seal = row.key ? new ShareSeal({
+    // Every frame is sealed after the mask (ViewerFrames → maskFrame → HostConnection.send → seal). A share with no
+    // key never goes live (Fable L1): its frames would leave plain.
+    if (!row.key) throw new ShareError(409, 'share_no_key', 'This link has no end-to-end key. End it and share again.');
+    const seal = new ShareSeal({
       shareId: row.id, key: row.key, pin: row.pin, seen: row.seen,
       onPromptSeen: (seen) => { try { saveSeen(this.d.db, row.id, seen); } catch { /* kept in memory */ } },
-    }) : null;
+    });
     const opts: HostConnectionOptions = {
-      ...(seal ? { seal } : {}),
+      seal,
       // Read at each connect (security review 2, L1): a rotated secret takes effect at the next connect. Only while
       // the server is still the one this socket goes to: a secret never goes to another host.
       url: hostSocketUrl(url, row.id), secret: () => { try { const c = this.d.config.effective(); return c.url === url ? c.secret : null; } catch { return null; } },
@@ -1445,7 +1447,6 @@ export class ShareService {
    */
   private async fetchImage(l: Live, imageId: string, vid: string): Promise<Buffer> {
     const sealed = await this.fetchImageBytes(l.row.id, imageId);
-    if (!l.seal) return sealed;
     const opened = l.seal.openImage(sealed, vid);
     if (!opened) throw new Error('the image did not open');
     return opened;

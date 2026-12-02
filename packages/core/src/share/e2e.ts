@@ -6,7 +6,7 @@
 // mask floor), and is wiped when the share ends (store.ts endShareRow). A new link always gets a new key.
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import {
-  E2E, ReplayGuard, SEALED_HOST, SEALED_VIEWER, aadOf, isSealed, kdfInfo, kdfSaltText, nextCounter, padPlain, slotOf, splitFrame,
+  E2E, ReplayGuard, aadOf, isPlainType, sealSpec, isSealed, kdfInfo, kdfSaltText, nextCounter, padPlain, slotOf, splitFrame,
   type HostFrame, type RoomToHostFrame, type Sealed, type SealSpec,
 } from './protocol.js';
 
@@ -76,13 +76,14 @@ export class ShareSeal {
   }
 
   /**
-   * A host frame as it goes on the wire: a content frame sealed (its routing fields plain), any other frame as it is.
+   * A host frame as it goes on the wire: a content frame sealed (its routing fields plain), a frame of the plain list
+   * (PLAIN_TYPES.host) as it is. Any other type is refused (null): closed by default (Fable L1).
    * A snapshot over the relay's cap loses its oldest items (Pretty) or the head of its bytes (CLI) until it fits.
    */
   sealHost(frame: HostFrame): Record<string, unknown> | null {
     const f = frame as unknown as Record<string, unknown>;
-    const spec = SEALED_HOST[frame.t];
-    if (!spec) return f;
+    const spec = sealSpec('h', frame.t);
+    if (!spec) return isPlainType('host', frame.t) ? f : null;
     let out = this.seal(frame.t, spec, f);
     if (frame.t === 'snapshot') {
       let cur = f;
@@ -105,15 +106,16 @@ export class ShareSeal {
 
   /**
    * A frame from the room as the service takes it: a viewer's sealed frame opened (its counter new, its vid the one
-   * the room gave), any frame with no sealed part as it is. Null: refused (wrong key, AAD, a replay, plain content).
+   * the room gave), a frame of the plain list (PLAIN_TYPES.roomToHost) as it is. Null: refused (wrong key, AAD, a
+   * replay, plain content, a type no list names).
    */
   openRoom(frame: unknown): RoomToHostFrame | null {
     if (!isObj(frame) || typeof frame.t !== 'string') return null;
     const t = frame.t;
     // The room's own empty draft when a viewer leaves (it cannot seal one).
     if (t === 'draft' && frame.clear === true && frame.e === undefined) return { t: 'draft', who: frame.who, text: '' } as RoomToHostFrame;
-    const spec = SEALED_VIEWER[t];
-    if (!spec) return frame as unknown as RoomToHostFrame;
+    const spec = sealSpec('v', t);
+    if (!spec) return isPlainType('roomToHost', t) ? frame as unknown as RoomToHostFrame : null;
     if (!isSealed(frame.e)) return null;
     const vid = t === 'draft' ? (isObj(frame.who) ? frame.who.id : undefined) : frame.vid;
     if (typeof vid !== 'string' || !vid) return null;

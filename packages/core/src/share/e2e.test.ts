@@ -150,3 +150,25 @@ describe('ShareSeal.openRoom', () => {
     expect(s.openImage(env, 'v2')).toBeNull();
   });
 });
+
+describe('Fable L2: a frame type that names an Object.prototype key', () => {
+  test('openRoom refuses it (no throw)', () => {
+    const s = new ShareSeal({ shareId: ID, key: newShareKey(), pin: PIN });
+    const e = { n: 1, iv: 'AAAAAAAAAAAAAAAA', ct: 'A'.repeat(24) };
+    for (const t of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      expect(() => s.openRoom({ t, vid: 'x', e })).not.toThrow();
+      expect(s.openRoom({ t, vid: 'x', e })).toBeNull();
+    }
+  });
+});
+
+describe('Fable L1: sealing is closed by default', () => {
+  test('sealHost refuses a type that is neither sealed nor on the plain list; openRoom drops one that comes plain', () => {
+    const s = new ShareSeal({ shareId: ID, key: newShareKey(), pin: PIN });
+    expect(s.sealHost({ t: 'secret-notes', text: 'leak' } as never)).toBeNull();
+    expect(s.sealHost({ t: 'constructor' } as never)).toBeNull();
+    expect(s.sealHost({ t: 'busy', busy: true })).toEqual({ t: 'busy', busy: true });
+    expect(s.openRoom({ t: 'whatever', text: 'from the relay' })).toBeNull();
+    expect(s.openRoom({ t: 'resync' })).toEqual({ t: 'resync' });
+  });
+});

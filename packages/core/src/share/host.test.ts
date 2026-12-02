@@ -56,11 +56,29 @@ describe('hostSocketUrl and backoff', () => {
 });
 
 describe('HostConnection', () => {
+  test('Fable L1: with no seal (and not a test), nothing goes and nothing comes', async () => {
+    const r = await relay();
+    const frames: unknown[] = [];
+    let opened = false;
+    const c = new HostConnection({
+      url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET,
+      onOpen: () => { opened = true; }, onFrame: (f) => frames.push(f), onStatus: () => {}, onGone: () => {},
+    });
+    cleanups.push(() => c.close());
+    c.start();
+    await until(() => opened);
+    expect(c.send({ t: 'busy', busy: true })).toBe(false);
+    r.sockets[0].send(JSON.stringify({ t: 'viewers', list: [] }));
+    await new Promise((res) => setTimeout(res, 50));
+    expect(frames).toEqual([]);
+    expect(r.got).toEqual([]);
+  });
+
   test('connects with the Bearer secret, calls onOpen, sends and receives frames', async () => {
     const r = await relay();
     const frames: unknown[] = [];
     let opens = 0;
-    const c = new HostConnection({
+    const c = new HostConnection({ plainForTests: true,
       url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET,
       onOpen: () => { opens++; c.send({ t: 'busy', busy: true }); },
       onFrame: (f) => frames.push(f),
@@ -82,7 +100,7 @@ describe('HostConnection', () => {
     const r = await relay();
     let opens = 0;
     const statuses: boolean[] = [];
-    const c = new HostConnection({
+    const c = new HostConnection({ plainForTests: true,
       url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20,
       onOpen: () => { opens++; }, onFrame: () => {}, onStatus: (s) => statuses.push(s), onGone: () => {},
     });
@@ -97,7 +115,7 @@ describe('HostConnection', () => {
   test('a 404 from the relay means the share is gone: onGone, no retry', async () => {
     const r = await relay({ status: 404 });
     let gone = 0;
-    const c = new HostConnection({
+    const c = new HostConnection({ plainForTests: true,
       url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20,
       onOpen: () => {}, onFrame: () => {}, onStatus: () => {}, onGone: () => { gone++; },
     });
@@ -111,7 +129,7 @@ describe('HostConnection', () => {
   test('close stops it for good; send while closed is false', async () => {
     const r = await relay();
     let opens = 0;
-    const c = new HostConnection({ url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20, onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {} });
+    const c = new HostConnection({ plainForTests: true, url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20, onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {} });
     c.start();
     await until(() => opens === 1);
     c.close();
@@ -124,7 +142,7 @@ describe('HostConnection', () => {
     const r = await relay();
     let secret = SECRET;
     let opens = 0;
-    const c = new HostConnection({ url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: () => secret, minBackoffMs: 20, onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {} });
+    const c = new HostConnection({ plainForTests: true, url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: () => secret, minBackoffMs: 20, onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {} });
     cleanups.push(() => c.close());
     c.start();
     await until(() => opens === 1);
@@ -138,7 +156,7 @@ describe('HostConnection', () => {
   test('keepalive: a ping at open; the pong never reaches onFrame', async () => {
     const r = await relay({ pong: () => true });
     const frames: unknown[] = [];
-    const c = new HostConnection({
+    const c = new HostConnection({ plainForTests: true,
       url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, onOpen: () => {}, onFrame: (f) => frames.push(f), onStatus: () => {}, onGone: () => {},
     });
     cleanups.push(() => c.close());
@@ -153,7 +171,7 @@ describe('HostConnection', () => {
     let answer = true;
     const r = await relay({ pong: () => answer });
     let opens = 0;
-    const c = new HostConnection({
+    const c = new HostConnection({ plainForTests: true,
       url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20, keepaliveMs: 60, keepaliveTimeoutMs: 60,
       onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {},
     });
@@ -170,7 +188,7 @@ describe('HostConnection', () => {
   test('keepalive: an older relay that never answers pings is not dropped for that', async () => {
     const r = await relay({ pong: () => false });
     let opens = 0;
-    const c = new HostConnection({
+    const c = new HostConnection({ plainForTests: true,
       url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20, keepaliveMs: 30, keepaliveTimeoutMs: 30,
       onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {},
     });
@@ -185,7 +203,7 @@ describe('HostConnection', () => {
   test('426 upgrade_required (the room speaks another protocol): final, no retry', async () => {
     const r = await relay({ status: 426, error: 'upgrade_required' });
     const finals: string[] = [];
-    const c = new HostConnection({
+    const c = new HostConnection({ plainForTests: true,
       url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20,
       onOpen: () => {}, onFrame: () => {}, onStatus: () => {}, onGone: () => {}, onFinal: (code) => finals.push(code),
     });

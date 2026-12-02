@@ -34,3 +34,20 @@ describe('the frame kinds after the older-pages merge (Fable review M3)', () => 
     expect(cleanOlderAnswer({ rid: 'r1', ok: false, error: 'no', retry: 'yes' })).toEqual({ rid: 'r1', ok: false, error: 'no' });
   });
 });
+
+describe('Fable L2: a frame type that names an Object.prototype key', () => {
+  test('parseHostWire and parseViewerWire refuse it (no throw)', async () => {
+    const { parseHostWire, parseViewerWire, sealSpec } = await import('./protocol.js');
+    const e = { n: 1, iv: 'AAAAAAAAAAAAAAAA', ct: 'A'.repeat(24) };
+    for (const t of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      expect(() => parseHostWire(JSON.stringify({ t, e }))).not.toThrow();
+      expect(parseHostWire(JSON.stringify({ t, e }))).toBeNull();
+      expect(() => parseViewerWire(JSON.stringify({ t, e }))).not.toThrow();
+      expect(parseViewerWire(JSON.stringify({ t, e }))).toBeNull();
+      expect(sealSpec('h', t)).toBeUndefined();
+      expect(sealSpec('v', t)).toBeUndefined();
+    }
+    expect(sealSpec('h', 'items')).toBeDefined();
+    expect(sealSpec('v', 'prompt')).toBeDefined();
+  });
+});

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { KEEPALIVE, SEALED_VIEWER, type EndReason, type RoomToViewerFrame, type ViewerFrame } from './protocol';
+import { KEEPALIVE, isPlainType, type EndReason, type RoomToViewerFrame, type ViewerFrame } from './protocol';
 import { getInfo, getMe, socketUrl } from './api';
 import type { ShareAction } from './state';
 import type { CliFeed } from './cliFeed';
@@ -188,7 +188,7 @@ export function useShareSocket(id: string, active: boolean, h: ShareSocketHandle
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     // Nothing to seal and nothing before it still sealing: at once.
-    if (!SEALED_VIEWER[f.t] && outPending.current === 0) { ws.send(JSON.stringify(f)); return true; }
+    if (isPlainType('viewer', f.t) && outPending.current === 0) { ws.send(JSON.stringify(f)); return true; }
     outPending.current++;
     outChain.current = outChain.current.then(async () => {
       const wire = await hRef.current.seal.sealViewer(f as unknown as { t: string } & Record<string, unknown>);

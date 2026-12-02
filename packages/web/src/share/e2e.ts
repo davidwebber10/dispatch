@@ -6,7 +6,7 @@
 // (the room can no longer check what it cannot read), and only then given to the reducer. A content frame that
 // comes plain, or does not open, is dropped. The page's own prompts, edits, drafts and files requests leave sealed.
 import {
-  E2E, LIMITS, ReplayGuard, SEALED_HOST, SEALED_VIEWER, aadOf, cleanCards, cleanFilesAnswer, cleanLive, cleanOlderAnswer,
+  E2E, LIMITS, ReplayGuard, SEALED_VIEWER, aadOf, isPlainType, sealSpec, cleanCards, cleanFilesAnswer, cleanLive, cleanOlderAnswer,
   isSealed, kdfInfo, kdfSaltText, nextCounter, padPlain, slotOf, splitFrame, type RoomToViewerFrame, type Sealed, type SealSpec,
 } from './protocol';
 
@@ -65,10 +65,16 @@ export class PageSeal {
     } catch { this.failedOpens++; return null; }
   }
 
-  /** A frame I send: a prompt, an edit, a draft or a files request sealed; any other frame as it is. */
+  /**
+   * A frame I send: a prompt, an edit, a draft or a files request sealed; a frame of the plain list
+   * (PLAIN_TYPES.viewer) as it is. Any other type throws: it never leaves (Fable L1).
+   */
   async sealViewer(f: PlainOutgoing): Promise<Record<string, unknown> & { e?: Sealed }> {
-    const spec: SealSpec | undefined = SEALED_VIEWER[f.t];
-    if (!spec) return f;
+    const spec: SealSpec | undefined = sealSpec('v', f.t);
+    if (!spec) {
+      if (isPlainType('viewer', f.t)) return f;
+      throw new Error(`refused: no plain frame type ${f.t}`);
+    }
     if (f.t === 'files' && typeof f.rid === 'string' && typeof f.path === 'string') {
       this.filesPaths.set(f.rid, f.path);
       if (this.filesPaths.size > 200) this.filesPaths.delete(this.filesPaths.keys().next().value as string);
@@ -107,8 +113,8 @@ export class PageSeal {
       // The room's own empty draft when someone leaves.
       return raw.clear === true && isObj(raw.who) ? { t: 'draft', who: raw.who as never, text: '' } : null;
     }
-    const spec = SEALED_HOST[t];
-    if (!spec) return raw as unknown as RoomToViewerFrame;
+    const spec = sealSpec('h', t);
+    if (!spec) return isPlainType('roomToViewer', t) ? raw as unknown as RoomToViewerFrame : null;
     if (raw.e === undefined) {
       // Only a refusal the room makes itself may come plain (it has no content).
       if ((t === 'older-res' || t === 'files-res') && raw.ok === false && typeof raw.rid === 'string' && isStr(raw.error, 500)) {
@@ -133,7 +139,7 @@ export class PageSeal {
       if (!isObj(body) || !isStr(body.text, LIMITS.promptMaxBytes * 2)) return null;
       return { t: 'prompt-ack', pid: raw.pid, text: body.text.trim() };
     }
-    const spec = SEALED_HOST[t];
+    const spec = sealSpec('h', t);
     if (!spec || !isSealed(raw.e)) return null;
     const e = raw.e;
     // A draft from another viewer is theirs (direction v, their vid); the owner's is the host's.

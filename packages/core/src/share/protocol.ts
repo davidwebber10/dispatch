@@ -994,9 +994,38 @@ export const SEALED_VIEWER: Record<string, SealSpec> = {
   files: { plain: ['rid'], aad: ['vid', 'rid'], slot: 'files', max: sealedChars(TAB_LIMITS.filesPathMaxChars * 3 + 256) },
 };
 
+/**
+ * The frame types that go plain, per direction (Fable L1: closed by default). A sender seals a type of SEALED_HOST or
+ * SEALED_VIEWER, sends a type of this list as it is, and refuses any other type. A receiver drops any other type
+ * that comes with no sealed part. (The room's empty `draft` clear and its own refusals of a files or older request
+ * carry no content: e2e.ts takes them by their shape.)
+ */
+export const PLAIN_TYPES = {
+  /** host → room */
+  host: ['busy', 'state', 'resize', 'scroll', 'end', 'config', 'tabs', 'presence'],
+  /** room → host */
+  roomToHost: ['viewers', 'presence', 'activity', 'cancel-prompt', 'older', 'resync', 'ended'],
+  /** viewer → room */
+  viewer: ['presence', 'activity', 'older', 'cancel-prompt'],
+  /** room → viewer */
+  roomToViewer: ['hello', 'viewers', 'presence', 'host', 'images', 'config', 'tabs', 'state', 'busy', 'resize', 'scroll', 'error', 'ended'],
+} as const satisfies Record<string, readonly string[]>;
+export type PlainDir = keyof typeof PLAIN_TYPES;
+/** The type goes plain in this direction. */
+export function isPlainType(dir: PlainDir, t: string): boolean { return (PLAIN_TYPES[dir] as readonly string[]).includes(t); }
+
+/**
+ * The seal spec of a frame type, or undefined. Own keys only (Fable L2): a type such as `constructor` or `__proto__`
+ * names a key of Object.prototype, and a plain index would return that instead of undefined.
+ */
+export function sealSpec(dir: SealDir, t: string): SealSpec | undefined {
+  const table = dir === 'h' ? SEALED_HOST : SEALED_VIEWER;
+  return Object.hasOwn(table, t) ? table[t] : undefined;
+}
+
 /** The replay slot of a frame (a tab's cards have one slot per tab). */
 export function slotOf(dir: SealDir, f: { t: string; tab?: unknown }): string {
-  const spec = (dir === 'h' ? SEALED_HOST : SEALED_VIEWER)[f.t];
+  const spec = sealSpec(dir, f.t);
   if (!spec) return f.t;
   return spec.slot === 'tab' ? `tab:${String(f.tab)}` : spec.slot;
 }
@@ -1078,7 +1107,7 @@ export function parseHostWire(raw: string): HostWire | null {
   let v: unknown;
   try { v = JSON.parse(raw); } catch { return null; }
   if (!isObj(v) || typeof v.t !== 'string') return null;
-  const spec = SEALED_HOST[v.t];
+  const spec = sealSpec('h', v.t);
   if (spec) return cleanSealedFrame(v, spec) as HostWire | null;
   switch (v.t) {
     case 'busy': return typeof v.busy === 'boolean' ? { t: 'busy', busy: v.busy } : null;
@@ -1109,7 +1138,7 @@ export function parseViewerWire(raw: string): ViewerWire | null {
   let v: unknown;
   try { v = JSON.parse(raw); } catch { return null; }
   if (!isObj(v) || typeof v.t !== 'string') return null;
-  const spec = SEALED_VIEWER[v.t];
+  const spec = sealSpec('v', v.t);
   if (spec) return cleanSealedFrame(v, spec) as ViewerWire | null;
   if (v.t === 'cancel-prompt') return isPid(v.pid) ? { t: 'cancel-prompt', pid: v.pid } : null;
   if (v.t === 'activity' || v.t === 'presence' || v.t === 'older') return parseViewerFrame(raw) as ViewerWire | null;

@@ -104,3 +104,24 @@ describe('PageSeal', () => {
     expect(await wrong.openRoom(host.sealHost({ t: 'items', items: [] }))).toBeNull();
   });
 });
+
+describe('Fable L2: a frame type that names an Object.prototype key', () => {
+  it('the page refuses it both ways (no throw)', async () => {
+    const { page } = await pair();
+    const e = { n: 1, iv: 'AAAAAAAAAAAAAAAA', ct: 'A'.repeat(24) };
+    for (const t of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      expect(await page.openRoom({ t, e })).toBeNull();
+    }
+  });
+});
+
+describe('Fable L1: sealing is closed by default', () => {
+  it('the page drops an unknown plain type and never sends one', async () => {
+    const { page } = await pair();
+    expect(page.plainFrame({ t: 'whatever', text: 'from the relay' })).toBeNull();
+    expect(await page.openRoom({ t: 'whatever', text: 'from the relay' })).toBeNull();
+    expect(page.plainFrame({ t: 'constructor' })).toBeNull();
+    await expect(page.sealViewer({ t: 'secret-notes', text: 'leak' })).rejects.toThrow();
+    expect(await page.sealViewer({ t: 'presence', cursor: null, sel: null })).toEqual({ t: 'presence', cursor: null, sel: null });
+  });
+});

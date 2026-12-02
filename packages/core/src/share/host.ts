@@ -50,8 +50,13 @@ export interface HostConnectionOptions {
    * The connection stops (Fable review 5). Absent: the share is gone (onGone).
    */
   onFinal?(code: string): void;
-  /** Protocol 2: seal what goes, open what comes (e2e.ts). Absent: frames go and come as they are (tests). */
+  /**
+   * Protocol 2: seal what goes, open what comes (e2e.ts). Absent: nothing goes and nothing comes (Fable L1: closed by
+   * default), unless `plainForTests` says so.
+   */
   seal?: HostSeal;
+  /** Tests only: with no seal, frames go and come as they are. */
+  plainForTests?: true;
   minBackoffMs?: number;
   maxBackoffMs?: number;
   /** Tests: the keepalive interval and timeout (default KEEPALIVE.everyMs / timeoutMs). */
@@ -99,7 +104,7 @@ export class HostConnection {
       let f: unknown;
       try { f = JSON.parse(String(data)); } catch { return; }
       if (!f || typeof f !== 'object' || typeof (f as { t?: unknown }).t !== 'string') return;
-      const opened = this.o.seal ? this.o.seal.openRoom(f) : (f as RoomToHostFrame);
+      const opened = this.o.seal ? this.o.seal.openRoom(f) : this.o.plainForTests ? (f as RoomToHostFrame) : null;
       if (opened) this.o.onFrame(opened); // a frame that does not open (wrong key, replay, plain content) is dropped
     });
     ws.on('unexpected-response', (_req, res) => {
@@ -178,7 +183,7 @@ export class HostConnection {
   send(frame: HostFrame): boolean {
     const ws = this.ws;
     if (!ws || !this.isOnline || ws.readyState !== WebSocket.OPEN) return false;
-    const wire = this.o.seal ? this.o.seal.sealHost(frame) : frame;
+    const wire = this.o.seal ? this.o.seal.sealHost(frame) : this.o.plainForTests ? frame : null;
     if (!wire) return false; // too big to seal within the room's cap: never sent
     try { ws.send(JSON.stringify(wire)); return true; } catch { return false; }
   }

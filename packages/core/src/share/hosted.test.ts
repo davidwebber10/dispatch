@@ -214,7 +214,7 @@ describe('HostConnection stops on a final refusal', () => {
     test(`${code}: onFinal once, no retry`, async () => {
       const r = await refusing(code, status);
       const finals: string[] = [];
-      const c = new HostConnection({
+      const c = new HostConnection({ plainForTests: true,
         url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: TOKEN, minBackoffMs: 10, maxBackoffMs: 20,
         onOpen: () => {}, onFrame: () => {}, onStatus: () => {}, onGone: () => {}, onFinal: (x) => finals.push(x),
       });
@@ -234,7 +234,7 @@ describe('HostConnection stops on a final refusal', () => {
     cleanups.push(() => wss.close());
     let conns = 0;
     wss.on('connection', (ws) => { conns++; ws.close(1008, 'rate'); });
-    const c = new HostConnection({
+    const c = new HostConnection({ plainForTests: true,
       url: hostSocketUrl(`http://127.0.0.1:${(wss.address() as { port: number }).port}`, 'abcdefghijk2'), secret: TOKEN, minBackoffMs: 10, maxBackoffMs: 400,
       onOpen: () => {}, onFrame: () => {}, onStatus: () => {}, onGone: () => {},
     });
@@ -252,7 +252,7 @@ describe('HostConnection stops on a final refusal', () => {
     server.on('upgrade', (_req, socket) => { upgrades++; socket.end('HTTP/1.1 503 No\r\nContent-Length: 0\r\n\r\n'); });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
     cleanups.push(() => server.close());
-    const c = new HostConnection({
+    const c = new HostConnection({ plainForTests: true,
       url: hostSocketUrl(`http://127.0.0.1:${(server.address() as { port: number }).port}`, 'abcdefghijk2'), secret: TOKEN, minBackoffMs: 10, maxBackoffMs: 20,
       onOpen: () => {}, onFrame: () => {}, onStatus: () => {}, onGone: () => {},
     });
