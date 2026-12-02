@@ -1,0 +1,151 @@
+import { describe, it, expect } from 'vitest';
+import { foldItems, upsertItems, viewerOf } from './items';
+import { initialState, promptLabel, shareReducer, timeLeft, type ShareAction, type ShareState } from './state';
+import { itemsFromEvent } from '../lib/convFold';
+import type { RoomToViewerFrame } from './protocol';
+
+const item = (seq: number, payload: unknown) => ({ id: String(seq), seq, kind: 'x', at: '2026-12-01T00:00:00Z', payload });
+const userText = (text: string, extra: Record<string, unknown> = {}) => ({ type: 'user', message: { role: 'user', content: text }, ...extra });
+const assistant = (content: unknown[]) => ({ type: 'assistant', uuid: 'u1', message: { role: 'assistant', content } });
+
+describe('journal items → ConvItems', () => {
+  it('uses the same fold as the journal frame of the app', () => {
+    const payload = assistant([{ type: 'text', text: 'Hi **there**' }, { type: 'tool_use', id: 't1', name: 'Read', input: { file_path: '/a.ts' } }]);
+    const { groups } = foldItems([item(3, payload)]);
+    expect(groups).toEqual([{ id: '3', rows: itemsFromEvent(payload, undefined, 3) }]);
+    expect(groups[0].rows.map((r) => r.kind)).toEqual(['assistant', 'tool']);
+  });
+
+  it('pairs a tool result with its tool by id, and hides thinking and a clean turn end', () => {
+    const { groups, results } = foldItems([
+      item(1, assistant([{ type: 'thinking', thinking: 'hmm' }, { type: 'tool_use', id: 't9', name: 'Bash', input: { command: 'ls' } }])),
+      item(2, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't9', content: [{ type: 'text', text: 'a\nb' }] }] } }),
+      item(3, { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1 }),
+      item(4, { type: 'result', subtype: 'error', is_error: true, result: 'boom' }),
+    ]);
+    expect(groups.map((g) => g.id)).toEqual(['1', '4']);
+    expect(groups[0].rows).toHaveLength(1);
+    expect(results.get('t9')?.text).toBe('a\nb');
+    expect(groups[1].rows[0]).toMatchObject({ kind: 'result', isError: true, text: 'boom' });
+  });
+
+  it('a viewer message names its sender (meta, or the model prefix) and drops the prefix', () => {
+    const a = foldItems([item(1, userText('[Shared viewer Ana] can you check?', { meta: { source: 'viewer', viewerName: 'Ana' } }))]);
+    expect(a.groups[0].rows[0]).toMatchObject({ kind: 'user', text: 'can you check?', viewerName: 'Ana' });
+    const b = foldItems([item(1, userText('[Shared viewer Bo] hi'))]);
+    expect(b.groups[0].rows[0]).toMatchObject({ text: 'hi', viewerName: 'Bo' });
+    expect(viewerOf(null, 'plain')).toBeNull();
+    const own = foldItems([item(2, userText('my own words'))]);
+    expect(own.groups[0].rows[0].viewerName).toBeUndefined();
+  });
+
+  it('skips malformed items', () => {
+    expect(foldItems([null, 5, { id: 1 }, { nope: true }]).groups).toEqual([]);
+  });
+});
+
+describe('items upsert', () => {
+  it('replaces by id in place and appends new ids', () => {
+    const a = item(1, userText('one'));
+    const b = item(2, userText('two'));
+    const b2 = item(2, userText('two, edited'));
+    const c = item(3, userText('three'));
+    expect(upsertItems([a, b], [b2, c])).toEqual([a, b2, c]);
+  });
+
+  it('the reducer folds snapshot then items frames', () => {
+    let s = reduce(initialState, { t: 'snapshot', kind: 'pretty', title: 'T', busy: true, items: [item(1, userText('one'))] });
+    s = reduce(s, { t: 'items', items: [item(1, userText('uno')), item(2, userText('two'))] });
+    expect(s.items).toHaveLength(2);
+    expect((s.items[0] as { payload: { message: { content: string } } }).payload.message.content).toBe('uno');
+    expect(s.busy).toBe(true);
+    s = reduce(s, { t: 'busy', busy: false });
+    expect(s.busy).toBe(false);
+  });
+});
+
+function reduce(s: ShareState, frame: RoomToViewerFrame, now = 1000): ShareState {
+  return shareReducer(s, { type: 'frame', frame, now });
+}
+function act(s: ShareState, a: ShareAction): ShareState { return shareReducer(s, a); }
+
+const config = { mode: 'interact' as const, tools: ['Read'], expiresAt: 5_000_000, title: 'Fix the build' };
+
+describe('frames', () => {
+  it('hello, host, config, viewers, ended', () => {
+    let s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: false });
+    expect(s).toMatchObject({ connected: true, kind: 'pretty', hostOnline: false, title: 'Fix the build', me: { id: 'v1', name: 'Ana' } });
+    s = reduce(s, { t: 'host', online: true });
+    expect(s.hostOnline).toBe(true);
+    s = reduce(s, { t: 'config', config: { ...config, mode: 'view' } });
+    expect(s.config?.mode).toBe('view');
+    s = reduce(s, { t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }, { vid: 'v2', name: 'Bo' }] });
+    expect(s.viewers).toHaveLength(2);
+    s = reduce(s, { t: 'ended', reason: 'revoked' });
+    expect(s.ended).toBe('revoked');
+  });
+
+  it('presence: keeps others (not me), learns the owner name, drops a cleared or departed peer', () => {
+    let s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: true });
+    s = reduce(s, { t: 'presence', who: { id: 'v1', name: 'Ana', color: '#e5484d' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null });
+    expect(s.peers).toEqual({});
+    s = reduce(s, { t: 'presence', who: { id: 'owner', name: 'David', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null }, 42);
+    s = reduce(s, { t: 'presence', who: { id: 'v2', name: 'Bo', color: '#46a758' }, cursor: null, sel: { item: '1', start: 0, end: 3 } });
+    expect(Object.keys(s.peers)).toEqual(['owner', 'v2']);
+    expect(s.peers.owner.at).toBe(42);
+    expect(s.ownerName).toBe('David');
+    s = reduce(s, { t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
+    expect(Object.keys(s.peers)).toEqual(['owner']);
+    s = reduce(s, { t: 'presence', who: { id: 'owner', name: 'David', color: '#0090ff' }, cursor: null, sel: null });
+    expect(s.peers).toEqual({});
+  });
+});
+
+describe('prompt state transitions', () => {
+  it('Sending → Checking → Waiting for the owner → Sent', () => {
+    let s = act(initialState, { type: 'send', localId: 'l1', text: 'hello', now: 1 });
+    expect(promptLabel(s.prompts[0])).toBe('Sending');
+    s = reduce(s, { t: 'prompt-ack', pid: 'p1', text: 'hello' });
+    expect(s.prompts[0]).toMatchObject({ pid: 'p1', state: 'checking' });
+    expect(promptLabel(s.prompts[0])).toBe('Checking');
+    s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'waiting' });
+    expect(promptLabel(s.prompts[0])).toBe('Waiting for the owner');
+    s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'sent' });
+    expect(promptLabel(s.prompts[0])).toBe('Sent');
+  });
+
+  it('Declined and Blocked carry the reason', () => {
+    let s = act(initialState, { type: 'send', localId: 'l1', text: 'a', now: 1 });
+    s = act(s, { type: 'send', localId: 'l2', text: 'b', now: 2 });
+    s = reduce(s, { t: 'prompt-ack', pid: 'p2', text: 'b' }); // acks match by text
+    s = reduce(s, { t: 'prompt-ack', pid: 'p1', text: 'a' });
+    s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'declined' });
+    s = reduce(s, { t: 'prompt-state', pid: 'p2', state: 'blocked', reason: 'asks for secrets' });
+    expect(s.prompts.map(promptLabel)).toEqual(['Declined', 'Blocked: asks for secrets']);
+  });
+
+  it('a room error fails the unacknowledged send; an error with no send is a notice', () => {
+    let s = act(initialState, { type: 'send', localId: 'l1', text: 'a', now: 1 });
+    s = reduce(s, { t: 'error', code: 'rate-limited', message: 'Wait a few seconds before the next message.' });
+    expect(s.prompts[0]).toMatchObject({ state: 'failed', error: 'Wait a few seconds before the next message.' });
+    expect(s.notice).toBeNull();
+    s = reduce(s, { t: 'error', code: 'host-offline', message: 'The owner is offline. Try again later.' });
+    expect(s.notice).toBe('The owner is offline. Try again later.');
+    s = act(s, { type: 'dismiss', localId: 'l1' });
+    expect(s.prompts).toEqual([]);
+  });
+});
+
+describe('timeLeft', () => {
+  it('formats the time to the end', () => {
+    expect(timeLeft(null, 0)).toBeNull();
+    expect(timeLeft(30_000, 0)).toBe('Less than a minute left');
+    expect(timeLeft(12 * 60_000 + 5, 0)).toBe('12 min left');
+    expect(timeLeft(112 * 60_000, 0)).toBe('1 h 52 min left');
+    expect(timeLeft(3 * 1440 * 60_000 + 2 * 3600_000, 0)).toBe('3 d 2 h left');
+  });
+  it('the owner name comes from the owner\'s draft frames too (an empty one included)', () => {
+    const s = shareReducer(initialState, { type: 'frame', now: 1, frame: { t: 'draft', who: { id: 'owner', name: 'David', color: '#0090ff' }, text: '' } as never });
+    expect(s.ownerName).toBe('David');
+  });
+});
