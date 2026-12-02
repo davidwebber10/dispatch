@@ -13,7 +13,9 @@
 //     'viewer'), so the model and the transcript know who wrote it. The one exception: while a GATED
 //     viewer turn holds the thread (pending or open), it never goes into that turn (it would get the
 //     share's tools and break the gate's accounting). It waits at the head of the queue and goes the
-//     moment that turn ends, busy or not, ahead of every screened or allowed prompt.
+//     moment that turn ends, busy or not, ahead of every screened or allowed prompt. It also waits while a CLI
+//     thread shows a dialog (Fable M1: its Enter would answer the dialog). The owner approves only the text they
+//     saw: each waiting prompt has a revision, bumped at every viewer edit, and approve must name it (Fable H1).
 //
 // Turn boundary (review item 2) for way 1: a viewer prompt goes in ONLY when the thread is idle. Its
 // turn is written (turns.ts: SQLite + the marker file) BEFORE the text reaches the thread. A CLI turn
