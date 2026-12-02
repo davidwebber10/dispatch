@@ -7,4 +7,9 @@ while [ -L "$SOURCE" ]; do
   case "$SOURCE" in /*) ;; *) SOURCE="$dir/$SOURCE" ;; esac
 done
 DIR="$(cd "$(dirname "$SOURCE")/.." && pwd)"
+# A fresh clone has no built CLI yet: say what to run instead of a Node module error.
+if [ ! -f "$DIR/packages/cli/dist/index.js" ]; then
+  echo "Dispatch is not built yet. Run ./scripts/install.sh from $DIR first (see docs/setup.md)." >&2
+  exit 1
+fi
 exec node "$DIR/packages/cli/dist/index.js" "$@"

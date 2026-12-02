@@ -11,6 +11,8 @@ import { useTabs } from '../../stores/tabs';
 import { TransportToggle } from '../layout/TransportToggle';
 import { AlertBell } from '../layout/AlertBell';
 import { ApprovalsControl } from './chat/ApprovalsControl';
+import { ShareBar } from '../share/ShareBar';
+import { ShareApprovalCards } from '../share/ShareApprovalCards';
 import { usesOsLook } from '../../lib/hostContext';
 import { Slot } from '../../plugins/PluginView';
 import { useIsMobile } from '../../hooks/useIsMobile';
@@ -68,7 +70,11 @@ function AiThread({ tab }: { tab: Terminal }) {
       {structured ? <ChatView terminalId={tab.id} /> : (
         <>
           <CliPrettyHint tab={tab} reserveRight={hintReserve} />
+          {/* A shared viewer's flagged prompt, in the thread frame above the terminal (2026-12-01). */}
+          <ShareApprovalCards terminalId={tab.id} />
           <TerminalTab terminalId={tab.id} footer={<CliStatusCard key={tab.id} tab={tab} />} />
+          {/* The share bar: under the terminal on the desktop, under the phone's composer (2026-12-01). */}
+          <ShareBar terminalId={tab.id} />
         </>
       )}
       {/* Desktop: the CLI⇄Pretty transport switch floats over the top-right (the only render

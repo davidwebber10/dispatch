@@ -208,7 +208,7 @@ export class CoordinatorNotifier {
       return 'delivered';
     }
     if (!this.ptyManager.isAlive(targetId)) return 'not-alive';
-    this.ptyManager.write(targetId, ptyMessagePayload(body));
+    this.ptyManager.write(targetId, ptyMessagePayload(body), 'coordinator');
     return 'delivered';
   }
 

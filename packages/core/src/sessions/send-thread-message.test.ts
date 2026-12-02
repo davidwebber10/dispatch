@@ -7,6 +7,7 @@ import type Database from 'better-sqlite3';
 import { createDatabase } from '../db/connection.js';
 import * as sessionsDb from '../db/sessions.js';
 import * as terminalsDb from '../db/terminals.js';
+import { CLEAR_INPUT } from './pty-message.js';
 import { SessionService } from './service.js';
 import type { IStructuredManager } from '../structured/manager.js';
 
@@ -87,6 +88,16 @@ describe('sendThreadMessage — transport dispatch', () => {
     expect(out).toMatchObject({ transport: 'pty', droppedNonText: false });
     expect(pty.writes).toEqual([{ id: 't1', data: '\x1b[200~ping from a peer\x1b[201~\r' }]);
     expect(structured.sent).toHaveLength(0); // never went near the structured channel
+  });
+
+  it('share review 2 (L5): a shared viewer\'s message clears the input box before its paste; others do not', () => {
+    seed('t1', { config: {} });
+    pty.alive.add('t1');
+    svc.sendThreadMessage('t1', 'hello', 'viewer');
+    expect(pty.writes[0].data).toBe(`${CLEAR_INPUT}\x1b[200~hello\x1b[201~\r`);
+    expect(CLEAR_INPUT).toContain('\x01\x0b'); // Ctrl-A, Ctrl-K: the start of the line, then cut to its end
+    svc.sendThreadMessage('t1', 'hi', 'coordinator');
+    expect(pty.writes[1].data).toBe('\x1b[200~hi\x1b[201~\r');
   });
 
   it('multi-line text reaches a PTY thread as ONE submitted message (bracketed paste)', () => {

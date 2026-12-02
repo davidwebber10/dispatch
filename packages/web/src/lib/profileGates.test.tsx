@@ -12,7 +12,7 @@ describe('settings follow the profile', () => {
   it('a local developer sees every section, under THIS MAC', () => {
     expect(visibleSettingsSections().map((s) => s.key)).toEqual([
       'appearance', 'notifications', 'dictation', 'voice', 'agents', 'chat', 'accounts', 'usage', 'integrations', 'secrets', 'tools',
-      'devices', 'servers', 'plugins', 'skills', 'about',
+      'devices', 'servers', 'sharing', 'plugins', 'skills', 'about',
     ]);
     expect(settingsGroupLabel('THIS MAC')).toBe('THIS MAC');
   });

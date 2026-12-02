@@ -1,0 +1,319 @@
+// Drives the real Worker + Durable Object under `wrangler dev --local` (Miniflare).
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as pathJoin, resolve } from 'node:path';
+import WebSocket from 'ws';
+
+const ROOT = resolve(__dirname, '..');
+const PORT = 8700 + Math.floor(Math.random() * 90);
+const BASE = `http://127.0.0.1:${PORT}`;
+const SECRET = randomBytes(32).toString('hex');
+const AUTH = { authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' };
+let proc: ChildProcess | null = null;
+let log = '';
+
+const id = (s: string) => (s + 'aaaaaaaaaaaa').slice(0, 12);
+const PIN = 'K7Q2M4XP';
+let ipSeq = 0;
+/** Each test gets its own client IP (wrangler dev passes cf-connecting-ip through), so per-IP locks never collide. */
+const freshIp = () => `10.0.${Math.floor(++ipSeq / 250)}.${ipSeq % 250}`;
+function pinParts(pin: string) {
+  const pinSalt = randomBytes(16).toString('hex');
+  return { pinSalt, pinHash: createHash('sha256').update(pinSalt + pin).digest('hex') };
+}
+async function create(shareId: string, over: Record<string, unknown> = {}) {
+  return fetch(`${BASE}/api/shares/${shareId}`, {
+    method: 'POST', headers: AUTH,
+    body: JSON.stringify({ id: shareId, kind: 'pretty', mode: 'view', tools: [], expiresAt: null, title: 'T', ...pinParts(PIN), ...over }),
+  });
+}
+async function join(shareId: string, pin = PIN, name = 'Ana', ip = freshIp()): Promise<{ status: number; cookie: string | null }> {
+  const r = await fetch(`${BASE}/api/shares/${shareId}/join`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip }, body: JSON.stringify({ pin, name }) });
+  const sc = r.headers.get('set-cookie');
+  return { status: r.status, cookie: sc ? sc.split(';')[0] : null };
+}
+
+/** A socket that queues frames so tests can await the next one of a given type. */
+class Sock {
+  ws: WebSocket;
+  frames: any[] = [];
+  waiters: Array<() => void> = [];
+  closed = false;
+  constructor(url: string, headers: Record<string, string>) {
+    this.ws = new WebSocket(url, { headers });
+    this.ws.on('message', (d) => { this.frames.push(JSON.parse(String(d))); this.waiters.splice(0).forEach((w) => w()); });
+    this.ws.on('close', () => { this.closed = true; this.waiters.splice(0).forEach((w) => w()); });
+  }
+  open() { return new Promise<void>((res, rej) => { this.ws.once('open', () => res()); this.ws.once('error', rej); this.ws.once('unexpected-response', (_q, r) => rej(new Error(`status ${r.statusCode}`))); }); }
+  send(f: unknown) { this.ws.send(JSON.stringify(f)); }
+  async next(t: string, timeout = 5000, where: (f: any) => boolean = () => true): Promise<any> {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      const i = this.frames.findIndex((f) => f.t === t && where(f));
+      if (i >= 0) return this.frames.splice(i, 1)[0];
+      if (Date.now() > deadline) throw new Error(`no ${t} frame; got ${JSON.stringify(this.frames.map((f) => f.t))}`);
+      await new Promise<void>((res) => { this.waiters.push(res); setTimeout(res, 100); });
+    }
+  }
+  close() { this.ws.close(); }
+}
+const wsUrl = (shareId: string, op: string) => `ws://127.0.0.1:${PORT}/api/shares/${shareId}/${op}`;
+const host = (shareId: string) => new Sock(wsUrl(shareId, 'host'), { authorization: `Bearer ${SECRET}` });
+const viewer = (shareId: string, cookie: string) => new Sock(wsUrl(shareId, 'ws'), { cookie });
+
+beforeAll(async () => {
+  const dir = mkdtempSync(pathJoin(tmpdir(), 'lw-test-'));
+  writeFileSync(pathJoin(dir, 'index.html'), '<!doctype html><title>viewer</title>');
+  mkdirSync(pathJoin(ROOT, '.wrangler'), { recursive: true });
+  const cfg = pathJoin(ROOT, '.wrangler', `test-${PORT}.jsonc`);
+  writeFileSync(cfg, JSON.stringify({
+    name: 'lookwith-test', main: '../src/index.ts', compatibility_date: '2026-10-01',
+    assets: { directory: dir, binding: 'ASSETS', not_found_handling: 'single-page-application', run_worker_first: true },
+    durable_objects: { bindings: [{ name: 'ROOM', class_name: 'ShareRoom' }] },
+    migrations: [{ tag: 'v1', new_sqlite_classes: ['ShareRoom'] }],
+  }));
+  proc = spawn('npx', ['wrangler', 'dev', '--local', '--config', cfg, '--port', String(PORT), '--ip', '127.0.0.1',
+    '--var', `OWNER_SECRET:${SECRET}`, '--persist-to', pathJoin(dir, 'state')], { cwd: ROOT, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+  proc.stdout?.on('data', (d) => { log += d; });
+  proc.stderr?.on('data', (d) => { log += d; });
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    try { if ((await fetch(`${BASE}/api/health`)).ok) break; } catch { /* not up yet */ }
+    if (Date.now() > deadline) throw new Error(`wrangler dev did not start:\n${log}`);
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}, 70_000);
+
+afterAll(() => { proc?.kill('SIGTERM'); });
+
+describe('lookwith relay (live)', () => {
+  it('reports health and serves the viewer page with strict headers', async () => {
+    const h = await (await fetch(`${BASE}/api/health`)).json();
+    expect(h).toMatchObject({ ok: true, protocol: 1 });
+    const page = await fetch(`${BASE}/${id('page')}`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('x-robots-tag')).toContain('noindex');
+    expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const missing = await fetch(`${BASE}/assets/nope-123.js`);
+    expect(missing.status).toBe(404); // never the HTML fallback for a build file
+    expect(missing.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('checks the owner secret', async () => {
+    expect((await fetch(`${BASE}/api/owner`, { headers: AUTH })).status).toBe(200);
+    expect((await fetch(`${BASE}/api/owner`, { headers: { authorization: 'Bearer nope' } })).status).toBe(401);
+    expect((await create(id('noauth'), {}).then(() => fetch(`${BASE}/api/shares/${id('zz')}`, { method: 'POST', body: '{}' }))).status).toBe(401);
+  });
+
+  it('creates once, joins with the PIN, rejects a wrong PIN and a foreign origin', async () => {
+    const s = id('join');
+    expect((await create(s)).status).toBe(201);
+    expect((await create(s)).status).toBe(409);
+    const info = await (await fetch(`${BASE}/api/shares/${s}/info`)).json();
+    expect(info).toEqual({ exists: true, locked: false }); // no title for a person with only the link
+    expect((await join(s, 'AAAA-AAAA')).status).toBe(401);
+    expect((await join(s, '123456')).status).toBe(400); // wrong format
+    expect((await join(s, 'k7q2-m4xp')).status).toBe(200); // case and dash do not matter
+    const ok = await join(s);
+    expect(ok.status).toBe(200);
+    expect(ok.cookie).toMatch(new RegExp(`^lw_${s}=`));
+    const me = await fetch(`${BASE}/api/shares/${s}/me`, { headers: { cookie: ok.cookie! } });
+    expect(await me.json()).toMatchObject({ ok: true, name: 'Ana' });
+    const foreign = await fetch(`${BASE}/api/shares/${s}/join`, { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ pin: PIN, name: 'x' }) });
+    expect(foreign.status).toBe(403);
+  });
+
+  it('tells the viewer the owner name in hello', async () => {
+    const s = id('ownername');
+    await create(s, { ownerName: 'David' });
+    const { cookie } = await join(s);
+    const v = viewer(s, cookie!); await v.open();
+    expect((await v.next('hello')).ownerName).toBe('David');
+    v.close();
+  });
+
+  it('refuses a viewer socket with no cookie', async () => {
+    const s = id('nocookie');
+    await create(s);
+    const v = new Sock(wsUrl(s, 'ws'), {});
+    await expect(v.open()).rejects.toThrow(/401/);
+  });
+
+  it('relays snapshot, items, presence, prompts and host state', async () => {
+    const s = id('relay');
+    await create(s);
+    const { cookie } = await join(s);
+    const h = host(s); await h.open();
+    const v = viewer(s, cookie!); await v.open();
+    const hello = await v.next('hello');
+    expect(hello).toMatchObject({ name: 'Ana', kind: 'pretty', hostOnline: true, config: { mode: 'view' } });
+    await h.next('viewers', 5000, (f) => f.list.some((x: any) => x.name === 'Ana'));
+
+    h.send({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', kind: 'user' }] });
+    expect((await v.next('snapshot')).items).toHaveLength(1);
+    h.send({ t: 'items', items: [{ id: '1', kind: 'user', edited: true }, { id: '2', kind: 'assistant' }] });
+    expect((await v.next('items')).items).toHaveLength(2);
+
+    // A second viewer who joins late gets the merged snapshot.
+    const late = await join(s, PIN, 'Bo');
+    const v2 = viewer(s, late.cookie!); await v2.open();
+    await v2.next('hello');
+    const snap = await v2.next('snapshot', 6000);
+    expect(snap.items.map((i: any) => i.id)).toEqual(['1', '2']);
+    expect(snap.items[0].edited).toBe(true);
+
+    // Presence goes viewer → host and other viewers, tagged with who.
+    v.send({ t: 'presence', cursor: { item: '2', fx: 0.5, fy: 0.5 }, sel: null });
+    const hp = await h.next('presence');
+    expect(hp.who.name).toBe('Ana');
+    expect((await v2.next('presence')).cursor).toEqual({ item: '2', fx: 0.5, fy: 0.5 });
+    h.send({ t: 'presence', who: { id: 'owner', name: 'David', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null });
+    expect((await v.next('presence')).who.id).toBe('owner');
+
+    // View only refuses prompts; switching to interact allows one, then rate-limits.
+    v.send({ t: 'draft', text: 'secret plan' }); // view only: dropped, nobody sees it
+    v.send({ t: 'prompt', text: 'hi' });
+    expect((await v.next('error')).code).toBe('view-only');
+    expect(h.frames.some((f) => f.t === 'draft')).toBe(false);
+    const patch = await fetch(`${BASE}/api/shares/${s}`, { method: 'PATCH', headers: AUTH, body: JSON.stringify({ mode: 'interact', tools: ['Read'] }) });
+    expect(patch.status).toBe(200);
+    expect((await v.next('config')).config).toMatchObject({ mode: 'interact', tools: ['Read'] });
+    v.send({ t: 'draft', text: 'please re' });
+    expect(await h.next('draft')).toMatchObject({ who: { name: 'Ana' }, text: 'please re' });
+    expect((await v2.next('draft')).text).toBe('please re');
+    h.send({ t: 'draft', who: { id: 'owner', name: 'David', color: '#0090ff' }, text: 'sure, one sec' });
+    expect((await v.next('draft')).who.id).toBe('owner');
+    v.send({ t: 'prompt', text: 'please read README' });
+    const ack = await v.next('prompt-ack');
+    const hpr = await h.next('prompt');
+    expect(hpr).toMatchObject({ pid: ack.pid, name: 'Ana', text: 'please read README' });
+    v.send({ t: 'prompt', text: 'again' });
+    expect((await v.next('error')).code).toBe('rate-limited');
+    h.send({ t: 'prompt-state', pid: ack.pid, state: 'sent' });
+    expect(await v.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'sent' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(v2.frames.some((f) => f.t === 'prompt-state')).toBe(false); // only the writer learns the state
+
+    // Host drops → viewers see offline; a prompt now says the host is offline.
+    h.close();
+    expect(await v.next('host')).toMatchObject({ online: false });
+    await new Promise((r) => setTimeout(r, 3100));
+    v.send({ t: 'prompt', text: 'anyone?' });
+    expect((await v.next('error')).code).toBe('host-offline');
+
+    // Owner ends the share.
+    const del = await fetch(`${BASE}/api/shares/${s}`, { method: 'DELETE', headers: AUTH });
+    expect(del.status).toBe(200);
+    expect(await v.next('ended')).toMatchObject({ reason: 'revoked' });
+    expect(await (await fetch(`${BASE}/api/shares/${s}/info`)).json()).toMatchObject({ exists: false });
+    v2.close();
+  }, 30_000);
+
+  it('relays CLI bytes and keeps the scrollback for late viewers', async () => {
+    const s = id('cli');
+    await create(s, { kind: 'cli' });
+    const h = host(s); await h.open();
+    h.send({ t: 'snapshot', kind: 'cli', title: 'T', busy: true, data: Buffer.from('hello ').toString('base64'), cols: 100, rows: 30 });
+    h.send({ t: 'pty', data: Buffer.from('world').toString('base64') });
+    await new Promise((r) => setTimeout(r, 300));
+    const { cookie } = await join(s);
+    const v = viewer(s, cookie!); await v.open();
+    expect((await v.next('hello')).kind).toBe('cli');
+    const snap = await v.next('snapshot');
+    expect(Buffer.from(snap.data, 'base64').toString()).toBe('hello world');
+    expect(snap).toMatchObject({ cols: 100, rows: 30 });
+    h.close(); v.close();
+  });
+
+  it('locks one IP after 5 wrong PINs, without locking out everyone else', async () => {
+    const s = id('lock');
+    await create(s);
+    const bad = freshIp();
+    for (let i = 0; i < 5; i++) expect((await join(s, 'AAAAAAAA', 'Ana', bad)).status).toBe(401);
+    expect((await join(s, PIN, 'Ana', bad)).status).toBe(429);
+    expect((await join(s, PIN, 'Bo')).status).toBe(200); // another IP still gets in
+  });
+
+  it('counts concurrent guesses exactly (no race past the lock)', async () => {
+    const s = id('race');
+    await create(s);
+    const ip = freshIp();
+    const results = await Promise.all(Array.from({ length: 30 }, () => join(s, 'BBBBBBBB', 'Ana', ip)));
+    expect(results.filter((r) => r.status === 401).length).toBe(5);
+    expect(results.filter((r) => r.status === 429).length).toBe(25);
+    expect((await join(s, PIN, 'Ana', ip)).status).toBe(429); // even the right PIN, for this IP
+  });
+
+  it('refuses unsafe and reserved names', async () => {
+    const s = id('names');
+    await create(s, { ownerName: 'David' });
+    for (const bad of ['Owner', 'david', 'a] [Owner David', 'x\u202ey', '<b>', '']) expect((await join(s, PIN, bad)).status).toBe(400);
+    expect((await join(s, PIN, 'Ana-María O.')).status).toBe(200);
+  });
+
+  it('refuses a name that a person in the room already uses (409 name_taken)', async () => {
+    const s = id('taken');
+    await create(s, { ownerName: 'David' });
+    const first = await join(s, PIN, 'Ana');
+    expect(first.status).toBe(200);
+    const v = viewer(s, first.cookie!);
+    await v.open();
+    await v.next('hello');
+    const r = await fetch(`${BASE}/api/shares/${s}/join`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': freshIp() }, body: JSON.stringify({ pin: PIN, name: 'the ana.' }) });
+    expect(r.status).toBe(409);
+    expect(await r.json()).toEqual({ error: 'name_taken' });
+    expect((await join(s, 'AAAAAAAA', 'Ana')).status).toBe(401); // a wrong PIN learns nothing about names
+    expect((await join(s, PIN, 'Bo')).status).toBe(200);
+    for (const bad of ['Owner.', 'The owner', 'D\u0430vid']) expect((await join(s, PIN, bad)).status).toBe(400);
+    v.close();
+  });
+
+  it('PATCH cannot replace the PIN; an expired share refuses joins', async () => {
+    const s = id('patch');
+    await create(s);
+    const other = pinParts('ZZZZZZZZ');
+    await fetch(`${BASE}/api/shares/${s}`, { method: 'PATCH', headers: AUTH, body: JSON.stringify({ mode: 'interact', pinHash: other.pinHash, pinSalt: other.pinSalt }) });
+    expect((await join(s, 'ZZZZZZZZ')).status).toBe(401);
+    expect((await join(s)).status).toBe(200);
+    const e = id('zero');
+    await create(e, { expiresAt: 0 });
+    expect((await join(e)).status).toBe(404);
+  });
+
+  it('limits prompts per person across sockets, strips presence extras, closes on oversize frames', async () => {
+    const s = id('flood');
+    await create(s, { mode: 'interact' });
+    const { cookie } = await join(s);
+    const h = host(s); await h.open();
+    const a = viewer(s, cookie!); await a.open(); await a.next('hello');
+    const b = viewer(s, cookie!); await b.open(); await b.next('hello'); // replaces a
+    // The server closes the replaced socket (CLOSING or CLOSED: local workerd finishes the handshake late).
+    for (let i = 0; i < 40 && a.ws.readyState < 2; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(a.ws.readyState).toBeGreaterThanOrEqual(2);
+    b.send({ t: 'prompt', text: 'one' });
+    await b.next('prompt-ack');
+    const c = viewer(s, cookie!); await c.open(); await c.next('hello'); // a reconnect does not reset the limit
+    c.send({ t: 'prompt', text: 'two' });
+    expect((await c.next('error')).code).toBe('rate-limited');
+    c.send({ t: 'presence', cursor: { item: '1', fx: 0.5, fy: 0.5, html: '<img>' }, sel: null, pad: 'x' });
+    const p = await h.next('presence', 5000, (f) => f.cursor);
+    expect(p.cursor).toEqual({ item: '1', fx: 0.5, fy: 0.5 });
+    c.ws.send('x'.repeat(20_000));
+    for (let i = 0; i < 40 && c.ws.readyState < 2; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(c.ws.readyState).toBeGreaterThanOrEqual(2);
+    h.close();
+  });
+
+  it('ends the share at its end time', async () => {
+    const s = id('expire');
+    await create(s, { expiresAt: Date.now() + 2000 });
+    const { cookie } = await join(s);
+    const v = viewer(s, cookie!); await v.open();
+    await v.next('hello');
+    expect(await v.next('ended', 8000)).toMatchObject({ reason: 'expired' });
+    expect(await (await fetch(`${BASE}/api/shares/${s}/info`)).json()).toMatchObject({ exists: false });
+  }, 15_000);
+});

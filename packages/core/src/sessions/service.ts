@@ -93,6 +93,9 @@ export class SessionService {
   setUsageLimitService(svc: UsageLimitService): void { this.wiring.usageLimits = svc; }
   /** Send the usage-limit auto-resume text. Unlike every other send it keeps the park's attempt count. */
   resumeAfterUsageLimit(terminalId: string, text: string): 'pty' | 'structured' {
+    // Share a thread live (review 2, M2): when the last turn was a shared viewer's, the gate closes first, so
+    // the resume waits for the owner and never goes on with the viewer's work with every tool.
+    try { this.autoResumeGuard?.(terminalId); } catch (err) { console.warn('[share] the auto-resume guard failed:', err instanceof Error ? err.message : err); }
     this.resuming = terminalId;
     try {
       const sent = this.sendThreadMessage(terminalId, text, undefined, 'daemon');
@@ -104,6 +107,9 @@ export class SessionService {
       return sent.transport;
     } finally { this.resuming = null; }
   }
+  private autoResumeGuard?: (terminalId: string) => void;
+  /** Runs before each usage-limit auto-resume (share/service.ts beforeAutoResume); set by the server wiring. */
+  setAutoResumeGuard(fn: (terminalId: string) => void): void { this.autoResumeGuard = fn; }
   private wakeWorkingMarker?: (terminalId: string) => void;
   /** How a daemon wake into a CLI (PTY) thread marks it working; set by the server wiring. */
   setWakeWorkingMarker(fn: (terminalId: string) => void): void { this.wakeWorkingMarker = fn; }
@@ -168,7 +174,9 @@ export class SessionService {
             if (!this.ensureStructuredAlive(id)) throw new Error(this.spawner.lastSpawnError.get(id) ?? 'the thread did not start');
           } finally { this.spawner.recoveringMessages.delete(id); }
           const manager = this.structuredManagerForTerminal(id);
-          for (const m of messages) manager?.sendMessage(id, m.content, m.source);
+          // A shared viewer's message is never sent again: only the share pipeline puts one in, under its gate
+          // (share review 2, M1). The owner can ask the viewer to send it again.
+          for (const m of messages) if (m.source !== 'viewer') manager?.sendMessage(id, m.content, m.source);
         },
       },
     });
@@ -1164,8 +1172,9 @@ export class SessionService {
     );
   }
 
-  writeToTerminal(terminalId: string, data: string): void {
-    this.ptyManager.write(terminalId, data);
+  /** `source`: who sent a message the daemon types in (share gate input hold); absent for the owner's own input. */
+  writeToTerminal(terminalId: string, data: string, source?: string): void {
+    this.ptyManager.write(terminalId, data, source);
   }
 
   resolveTerminalFilePath(terminalId: string, requestedPath: string): string | null { return this.files.resolveTerminalFilePath(terminalId, requestedPath); }

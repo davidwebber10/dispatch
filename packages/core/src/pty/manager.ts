@@ -75,9 +75,17 @@ export class PTYManager extends EventEmitter {
     return proc.pid;
   }
 
-  write(sessionId: string, data: string): void {
+  /**
+   * Share a thread live: the owner's typing waits while a shared viewer's turn runs (share/service.ts
+   * holdPtyInput). True = held; `write` types it later. `source`: who sent a message the daemon types in
+   * (a coordinator, a wake, a watch, the usage-limit resume); absent for the owner's own keys.
+   */
+  inputHold?: (sessionId: string, data: string, write: () => void, source?: string) => boolean;
+
+  write(sessionId: string, data: string, source?: string): void {
     const managed = this.ptys.get(sessionId);
     if (!managed) return;
+    if (this.inputHold?.(sessionId, data, () => this.ptys.get(sessionId)?.process.write(data), source)) return;
     managed.process.write(data);
   }
 
@@ -98,6 +106,7 @@ export class PTYManager extends EventEmitter {
     if (cols !== managed.process.cols) managed.buffer.trimToNow();
     managed.resizeGen++;
     managed.process.resize(cols, rows);
+    this.emit('resize', sessionId, cols, rows); // a shared CLI thread's viewers follow the size (share/service.ts)
     managed.owner = owner;
     this.emit('size', sessionId, { cols, rows, owner } satisfies PtySizeState);
   }

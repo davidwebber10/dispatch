@@ -17,6 +17,9 @@ import { ConfirmModal } from '../../common/ConfirmModal';
 import { textToSend } from '../../../lib/slashEscape';
 import { MODEL_IMAGE_MIME, fileToBase64 } from '../../../lib/image-attach';
 import { fontVar } from '../../../lib/fontSize';
+import { ShareBar } from '../../share/ShareBar';
+import { useHasLiveShare } from '../../../stores/shares';
+import { useFeature } from '../../../lib/profile';
 import { askLook } from './askLook';
 
 export interface ComposerProps {
@@ -45,6 +48,8 @@ export interface ComposerProps {
  */
 export const Composer = memo(function Composer({ terminalId, sessionId, tab, busy, turnRuns, onSend, footer }: ComposerProps) {
   const [draft, setDraft, clearDraft] = useDraft(terminalId);
+  // A live share puts the share bar under the composer: the bar then takes the safe-area inset.
+  const shareOn = useHasLiveShare(useFeature('share') ? terminalId : null);
   // The open tab's composer takes the focus and pulses on the desktop (2026-11-16).
   const focusSignal = useActivationSignal(terminalId);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -195,7 +200,7 @@ export const Composer = memo(function Composer({ terminalId, sessionId, tab, bus
         onDragEnter={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
-        style={{ flexShrink: 0, borderTop: '1px solid var(--color-border)', background: 'var(--color-pane)', padding: '10px 14px max(10px, var(--composer-safe-bottom, env(safe-area-inset-bottom)))' }}
+        style={{ flexShrink: 0, borderTop: '1px solid var(--color-border)', background: 'var(--color-pane)', padding: shareOn ? '10px 14px' : '10px 14px max(10px, var(--composer-safe-bottom, env(safe-area-inset-bottom)))' }}
       >
         {dragActive && (
           <div style={{ maxWidth: 768, margin: '0 auto 6px', fontSize: fontVar(12), color: 'var(--color-accent)' }}>Drop image to attach</div>
@@ -247,6 +252,8 @@ export const Composer = memo(function Composer({ terminalId, sessionId, tab, bus
 
         {footer}
       </div>
+      {/* The share bar, under the composer, while the thread is shared live (2026-12-01). */}
+      <ShareBar terminalId={terminalId} ownerDraft={draft} safeBottom />
       {transport.confirmUi}
       {restartError && (
         <div role="alert" style={{ flexShrink: 0, display: 'flex', alignItems: 'flex-start', gap: 8, padding: '4px 14px', font: `400 ${fontVar(12.5)} var(--font-sans)`, color: 'var(--color-status-red)' }}>

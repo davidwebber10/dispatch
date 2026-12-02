@@ -268,7 +268,7 @@ describe('WebSockets: the same table, the same spellings', () => {
   const urlOf = (re: RegExp): string => re.source.replace(/^\^|\$$/g, '').replace(/\\\//g, '/').replace(/\(\[\^\/\]\+\)/g, 'p1');
 
   test('the socket table is the whole list, and every row is anchored at both ends', () => {
-    expect(SOCKET_ROUTES.map((s) => s.id).sort()).toEqual(['events', 'structured', 'terminal', 'terminal-legacy']);
+    expect(SOCKET_ROUTES.map((s) => s.id).sort()).toEqual(['events', 'share', 'structured', 'terminal', 'terminal-legacy']);
     for (const s of SOCKET_ROUTES) { expect(s.path.source.startsWith('^')).toBe(true); expect(s.path.source.endsWith('$')).toBe(true); expect(s.path.flags).toBe(''); }
   });
 

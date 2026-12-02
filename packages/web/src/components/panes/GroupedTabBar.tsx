@@ -50,6 +50,7 @@ import { TabActivityIndicator, GroupActivityIndicator } from './TabActivityIndic
 import { StallBadge } from '../common/StallBadge';
 import { revealIn, tabChipSelector } from '../../lib/reveal';
 import { fontVar } from '../../lib/fontSize';
+import { ShareRowMark } from '../share/ShareRowMark';
 import { usesOsLook } from '../../lib/hostContext';
 
 /* ── Constants ───────────────────────────────────────────────────────── */
@@ -187,6 +188,7 @@ function ClassicTabBar({ onSelect }: { onSelect?: () => void }) {
             {dispatch && <Network size={14} weight="fill" style={{ flexShrink: 0, color: 'var(--color-accent)' }} />}
             {!dispatch && <TabActivityIndicator tabId={id} />}
             {!dispatch && <StallBadge terminalId={id} size={12} />}
+            {!dispatch && <ShareRowMark terminalId={id} />}
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1, lineHeight: 1.2 }}>
               <span style={{ fontSize: fontVar(12.5), fontWeight: act ? 500 : 400, color: act ? 'var(--color-text-emphasis)' : 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {dispatch ? dispatchName : (labels[i] ?? 'tab')}
@@ -362,6 +364,7 @@ function SingleChip({ slot, index, onSelect }: { slot: SingleSlot; index: number
 
       <TabActivityIndicator tabId={slot.tabId} />
       <StallBadge terminalId={slot.tabId} size={12} />
+      <ShareRowMark terminalId={slot.tabId} />
       <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1, lineHeight: 1.2 }}>
         <span style={{ fontSize: fontVar(12.5), fontWeight: act ? 500 : 400, color: act ? 'var(--color-text-emphasis)' : 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {label ?? 'tab'}

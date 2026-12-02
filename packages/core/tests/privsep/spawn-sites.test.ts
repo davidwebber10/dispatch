@@ -77,6 +77,8 @@ const SPAWN_SITES = [
   'routes/files.ts',
   'routes/git.ts',
   'sessions/cli-namer.ts',
+  'share/config.ts', // `security` for the owner secret in the macOS Keychain (child_process.spawnSync, the secret on stdin)
+  'share/owner-name.ts', // `id -F` for the owner's display name (child_process.spawnSync)
   'setup/agy-install.ts', // tar, codesign, the new binary's --version (child_process.execFile)
   'setup/detect.ts',
   'setup/install.ts',

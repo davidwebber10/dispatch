@@ -1,0 +1,574 @@
+import { DurableObject } from 'cloudflare:workers';
+import {
+  LIMITS, PROTOCOL_VERSION, cleanName, colorFor, nameKey, isShareConfig, isValidPin, normalizePin, parseHostFrame,
+  parseViewerFrame, pickConfig,
+  type CreateShareBody, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
+  type ShareConfig, type SnapshotFrame, type Viewer,
+} from './protocol';
+import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
+import type { Env } from './env';
+
+export interface Meta extends CreateShareBody {
+  createdAt: number;
+  wrongTotal: number;
+  /** Wrong PIN times per client IP (within the window). */
+  ipWrong: Record<string, number[]>;
+  ipLockedUntil: Record<string, number>;
+  /** Wrong PIN times from every IP (within the window) — the global backstop. */
+  globalWrong: number[];
+  globalLockedUntil: number;
+  /** IPs that were locked at least once: their wrong PINs no longer count toward the share-wide lock. Missing in older records. */
+  lockedIps?: string[];
+  tokens: number;
+}
+
+/** At most this many IPs are kept in `lockedIps` (the oldest go first). */
+const LOCKED_IPS_MAX = 500;
+
+interface ViewerAttachment { role: 'viewer'; vid: string; name: string; color: string }
+interface HostAttachment { role: 'host' }
+type Attachment = ViewerAttachment | HostAttachment;
+
+const FINAL_STATES: PromptState[] = ['sent', 'declined', 'blocked'];
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+
+function cookieValue(req: Request, name: string): string | null {
+  const raw = req.headers.get('cookie') ?? '';
+  for (const part of raw.split(';')) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === name) return rest.join('=');
+  }
+  return null;
+}
+
+/** A token bucket kept in memory per viewer (resets on hibernation, which only makes it stricter-free briefly). */
+class Bucket {
+  private tokens: number;
+  private at = Date.now();
+  constructor(private readonly perSecond: number) { this.tokens = perSecond; }
+  take(): boolean {
+    const now = Date.now();
+    this.tokens = Math.min(this.perSecond, this.tokens + ((now - this.at) / 1000) * this.perSecond);
+    this.at = now;
+    if (this.tokens < 1) return false;
+    this.tokens -= 1;
+    return true;
+  }
+}
+
+/**
+ * One share = one room. The owner's Mac is the only "host" socket; viewers join with the PIN.
+ * The room keeps the latest thread state (snapshot + merged deltas) so a viewer who joins late
+ * sees the thread at once, even while the host is reconnecting.
+ */
+export class ShareRoom extends DurableObject<Env> {
+  private meta: Meta | null | undefined; // undefined = not loaded yet
+  private snapshot: SnapshotFrame | null | undefined;
+  private snapshotDirty = false;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private presenceBuckets = new Map<string, Bucket>();
+  private draftBuckets = new Map<string, Bucket>();
+
+  // ---- storage ----------------------------------------------------------------------------------
+
+  private async loadMeta(): Promise<Meta | null> {
+    if (this.meta === undefined) this.meta = (await this.ctx.storage.get<Meta>('meta')) ?? null;
+    return this.meta;
+  }
+  private async saveMeta(m: Meta) { this.meta = m; await this.ctx.storage.put('meta', m); }
+  private async loadSnapshot(): Promise<SnapshotFrame | null> {
+    if (this.snapshot === undefined) this.snapshot = (await this.ctx.storage.get<SnapshotFrame>('snapshot')) ?? null;
+    return this.snapshot;
+  }
+  private scheduleFlush() {
+    this.snapshotDirty = true;
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => { this.flushTimer = null; void this.flush(); }, 2000);
+  }
+  private async flush() {
+    if (!this.snapshotDirty || !this.snapshot || !this.meta) return;
+    try {
+      await this.ctx.storage.put('snapshot', this.snapshot);
+      this.snapshotDirty = false;
+    } catch {
+      this.scheduleFlush(); // keep it dirty and try again
+    }
+  }
+
+  private config(m: Meta): ShareConfig {
+    return { mode: m.mode, tools: m.tools, expiresAt: m.expiresAt, title: m.title };
+  }
+  private expired(m: Meta): boolean { return m.expiresAt !== null && m.expiresAt <= Date.now(); }
+
+  /** Load the share, ending it first if its time has passed (the alarm is only a backstop). */
+  private async live(): Promise<Meta | null> {
+    const m = await this.loadMeta();
+    if (m && this.expired(m)) { await this.end('expired'); return null; }
+    return m;
+  }
+
+  // ---- sockets ----------------------------------------------------------------------------------
+
+  private host(): WebSocket | null { return this.ctx.getWebSockets('host')[0] ?? null; }
+  private viewers(): WebSocket[] { return this.ctx.getWebSockets('viewer'); }
+  private att(ws: WebSocket): Attachment | null { return (ws.deserializeAttachment() as Attachment | null) ?? null; }
+
+  private send(ws: WebSocket, frame: RoomToViewerFrame | RoomToHostFrame) {
+    try { ws.send(JSON.stringify(frame)); } catch { /* socket closing */ }
+  }
+  private toViewers(frame: RoomToViewerFrame, except?: WebSocket) {
+    const text = JSON.stringify(frame);
+    for (const ws of this.viewers()) if (ws !== except) { try { ws.send(text); } catch { /* closing */ } }
+  }
+  private toVid(vid: string, frame: RoomToViewerFrame) {
+    for (const ws of this.viewers()) {
+      const a = this.att(ws);
+      if (a?.role === 'viewer' && a.vid === vid) this.send(ws, frame);
+    }
+  }
+  private viewerList(except?: WebSocket): Viewer[] {
+    const out: Viewer[] = [];
+    for (const ws of this.viewers()) {
+      if (ws === except) continue;
+      const a = this.att(ws);
+      if (a?.role === 'viewer' && !out.some((v) => v.vid === a.vid)) out.push({ vid: a.vid, name: a.name });
+    }
+    return out;
+  }
+  private announceViewers(except?: WebSocket) {
+    const list = this.viewerList(except);
+    this.toViewers({ t: 'viewers', list }, except);
+    const h = this.host();
+    if (h) this.send(h, { t: 'viewers', list });
+  }
+
+  private async end(reason: EndReason) {
+    const h = this.host();
+    if (h) this.send(h, { t: 'ended', reason });
+    this.toViewers({ t: 'ended', reason });
+    for (const ws of this.ctx.getWebSockets()) { try { ws.close(4001, reason); } catch { /* closed */ } }
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    this.snapshotDirty = false;
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.meta = null;
+    this.snapshot = null;
+  }
+
+  // ---- HTTP entry (the Worker routes /api/shares/:id/* here) ------------------------------------
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const parts = url.pathname.split('/').filter(Boolean);
+    const id = req.headers.get('x-lw-id') ?? ''; // set only by the Worker, after its id check
+    const op = parts[3] ?? ''; // api/shares/:id/<op>
+    if (!/^[a-z2-7]{12}$/.test(id)) return json({ error: 'not_found' }, 404);
+    const owner = req.headers.get('x-lw-owner') === '1'; // set only by the Worker after the secret check
+    const ip = req.headers.get('x-lw-ip') ?? 'unknown'; // set only by the Worker
+
+    if (op === '' && req.method === 'POST' && owner) return this.create(req, id);
+    if (op === '' && req.method === 'PATCH' && owner) return this.patch(req);
+    if (op === '' && req.method === 'DELETE' && owner) {
+      if (await this.loadMeta()) await this.end('revoked');
+      return json({ ok: true });
+    }
+    if (op === 'host' && owner) return this.acceptHost(req);
+    if (op === 'info' && req.method === 'GET') return this.info(ip);
+    if (op === 'join' && req.method === 'POST') return this.join(req, ip);
+    if (op === 'me' && req.method === 'GET') return this.me(req);
+    if (op === 'ws') return this.acceptViewer(req);
+    return json({ error: 'not_found' }, 404);
+  }
+
+  private async create(req: Request, id: string): Promise<Response> {
+    const body = (await req.json().catch(() => null)) as CreateShareBody | null;
+    if (!body || !isShareConfig(body) || (body.kind !== 'pretty' && body.kind !== 'cli')
+      || !/^[0-9a-f]{64}$/.test(body.pinHash ?? '') || !/^[0-9a-f]{32}$/.test(body.pinSalt ?? '')
+      || (body.ownerName !== undefined && typeof body.ownerName !== 'string')) {
+      return json({ error: 'bad_request' }, 400);
+    }
+    if (await this.loadMeta()) return json({ error: 'exists' }, 409);
+    // Nothing from an earlier share with this id may survive (late frames, old tokens).
+    await this.ctx.storage.deleteAll();
+    this.snapshot = null;
+    const m: Meta = {
+      id, kind: body.kind, mode: body.mode, tools: body.tools, expiresAt: body.expiresAt,
+      title: body.title, pinHash: body.pinHash, pinSalt: body.pinSalt,
+      ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, LIMITS.nameMaxChars) : undefined,
+      createdAt: Date.now(), wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, lockedIps: [], tokens: 0,
+    };
+    await this.saveMeta(m);
+    if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
+    return json({ ok: true }, 201);
+  }
+
+  private async applyConfig(m: Meta, patch: Partial<ShareConfig>): Promise<ShareConfig | null> {
+    const next = pickConfig(patch, this.config(m));
+    if (!isShareConfig(next)) return null;
+    m.mode = next.mode; m.tools = next.tools; m.expiresAt = next.expiresAt; m.title = next.title;
+    await this.saveMeta(m);
+    if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
+    else await this.ctx.storage.deleteAlarm();
+    this.toViewers({ t: 'config', config: next });
+    return next;
+  }
+
+  private async patch(req: Request): Promise<Response> {
+    const m = await this.live();
+    if (!m) return json({ error: 'not_found' }, 404);
+    const body = (await req.json().catch(() => null)) as Partial<ShareConfig> | null;
+    return (await this.applyConfig(m, body ?? {})) ? json({ ok: true }) : json({ error: 'bad_request' }, 400);
+  }
+
+  private locked(m: Meta, ip: string, now = Date.now()): number {
+    return Math.max(m.globalLockedUntil, m.ipLockedUntil[ip] ?? 0) - now;
+  }
+
+  /** No title here: a person with only the link learns nothing about the thread. */
+  private async info(ip: string): Promise<Response> {
+    const m = await this.live();
+    if (!m) return json({ exists: false });
+    return json({ exists: true, locked: this.locked(m, ip) > 0 });
+  }
+
+  private async viewerFromCookie(req: Request, m: Meta): Promise<{ vid: string; name: string } | null> {
+    const tok = cookieValue(req, `lw_${m.id}`);
+    if (!tok || tok.length > 100) return null;
+    return (await this.ctx.storage.get<{ vid: string; name: string }>(`tok:${await sha256Hex(tok)}`)) ?? null;
+  }
+
+  private async me(req: Request): Promise<Response> {
+    const m = await this.live();
+    if (!m) return json({ error: 'not_found' }, 404);
+    const v = await this.viewerFromCookie(req, m);
+    return v ? json({ ok: true, name: v.name }) : json({ ok: false }, 401);
+  }
+
+  private async join(req: Request, ip: string): Promise<Response> {
+    const body = (await req.json().catch(() => null)) as { pin?: unknown; name?: unknown } | null;
+    // Every PIN check runs alone: concurrent guesses can never slip past the lock or the counters.
+    return this.ctx.blockConcurrencyWhile(() => this.joinLocked(body, ip));
+  }
+
+  private async joinLocked(body: { pin?: unknown; name?: unknown } | null, ip: string): Promise<Response> {
+    const m = await this.live();
+    if (!m) return json({ error: 'not_found' }, 404);
+    const now = Date.now();
+    const wait = this.locked(m, ip, now);
+    if (wait > 0) return json({ error: 'locked', retryAfterMs: wait }, 429);
+    const pin = typeof body?.pin === 'string' ? normalizePin(body.pin) : '';
+    if (!isValidPin(pin)) return json({ error: 'bad_pin_format' }, 400);
+    const name = cleanName(body?.name, m.ownerName ? [m.ownerName] : []);
+    if (!name) return json({ error: 'bad_name' }, 400);
+
+    if (!(await safeEqual(await hashPin(m.pinSalt, pin), m.pinHash))) {
+      if (recordWrongPin(m, ip, now) === 'ended') {
+        await this.end('pin-abuse');
+        return json({ error: 'ended' }, 410);
+      }
+      await this.saveMeta(m);
+      return json({ error: 'wrong_pin' }, 401);
+    }
+
+    // Two people in the room with one name would read as one person (after the PIN, so a guesser learns no names).
+    const key = nameKey(name);
+    if (this.viewerList().some((v) => nameKey(v.name) === key)) return json({ error: 'name_taken' }, 409);
+
+    if (m.tokens >= LIMITS.maxTokens) return json({ error: 'full' }, 429);
+    m.tokens += 1;
+    delete m.ipWrong[ip];
+    await this.saveMeta(m);
+    const token = randomToken();
+    const vid = randomId(8);
+    await this.ctx.storage.put(`tok:${await sha256Hex(token)}`, { vid, name });
+    const maxAge = m.expiresAt ? Math.max(60, Math.floor((m.expiresAt - now) / 1000)) : 60 * 60 * 24 * 365;
+    const cookie = `lw_${m.id}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/api/shares/${m.id}; Max-Age=${maxAge}`;
+    return json({ ok: true, name }, 200, { 'set-cookie': cookie });
+  }
+
+  private upgrade(req: Request): [WebSocket, WebSocket] | null {
+    if (req.headers.get('upgrade')?.toLowerCase() !== 'websocket') return null;
+    const pair = new WebSocketPair();
+    return [pair[0], pair[1]];
+  }
+
+  private async acceptHost(req: Request): Promise<Response> {
+    const m = await this.live();
+    if (!m) return json({ error: 'not_found' }, 404);
+    const pair = this.upgrade(req);
+    if (!pair) return json({ error: 'upgrade_required' }, 426);
+    const [client, server] = pair;
+    for (const old of this.ctx.getWebSockets('host')) { try { old.close(4000, 'replaced'); } catch { /* closed */ } }
+    this.ctx.acceptWebSocket(server, ['host']);
+    server.serializeAttachment({ role: 'host' } satisfies HostAttachment);
+    this.toViewers({ t: 'host', online: true });
+    this.send(server, { t: 'viewers', list: this.viewerList() });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async acceptViewer(req: Request): Promise<Response> {
+    const m = await this.live();
+    if (!m) return json({ error: 'not_found' }, 404);
+    const v = await this.viewerFromCookie(req, m);
+    if (!v) return json({ error: 'unauthorized' }, 401);
+    const pair = this.upgrade(req);
+    if (!pair) return json({ error: 'upgrade_required' }, 426);
+    // One socket per viewer: a new one replaces the old (no fan-out of one token into many sockets).
+    for (const ws of this.viewers()) {
+      const a = this.att(ws);
+      if (a?.role === 'viewer' && a.vid === v.vid) { try { ws.close(4002, 'replaced'); } catch { /* closed */ } }
+    }
+    const others = this.viewerList().filter((x) => x.vid !== v.vid);
+    if (others.length >= LIMITS.maxViewers) return json({ error: 'full' }, 429);
+    const [client, server] = pair;
+    const color = colorFor(v.vid);
+    this.ctx.acceptWebSocket(server, ['viewer']);
+    server.serializeAttachment({ role: 'viewer', vid: v.vid, name: v.name, color } satisfies ViewerAttachment);
+    this.send(server, {
+      t: 'hello', vid: v.vid, name: v.name, color, kind: m.kind, config: this.config(m), hostOnline: this.host() !== null, ...(m.ownerName ? { ownerName: m.ownerName } : {}),
+    });
+    const snap = await this.loadSnapshot();
+    if (snap) this.send(server, snap);
+    this.announceViewers();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // ---- hibernation handlers ---------------------------------------------------------------------
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    const a = this.att(ws);
+    if (!a) return;
+    if (typeof message !== 'string') {
+      if (a.role === 'viewer') { try { ws.close(1003, 'text only'); } catch { /* closed */ } }
+      return;
+    }
+    if (a.role === 'host') await this.onHost(message);
+    else await this.onViewer(ws, a, message);
+  }
+
+  async webSocketClose(ws: WebSocket) {
+    const a = this.att(ws);
+    if (a?.role === 'host') {
+      const h = this.host();
+      if (!h || h === ws) this.toViewers({ t: 'host', online: false });
+    } else if (a?.role === 'viewer') {
+      // A replaced socket of the same viewer leaves the person in the room.
+      const stillHere = this.viewers().some((o) => o !== ws && (this.att(o) as ViewerAttachment | null)?.vid === a.vid);
+      if (stillHere) return;
+      const who = { id: a.vid, name: a.name, color: a.color };
+      this.toViewers({ t: 'presence', who, cursor: null, sel: null }, ws);
+      this.toViewers({ t: 'draft', who, text: '' }, ws);
+      const h = this.host();
+      if (h) { this.send(h, { t: 'presence', who, cursor: null, sel: null }); this.send(h, { t: 'draft', who, text: '' }); }
+      this.presenceBuckets.delete(a.vid);
+      this.draftBuckets.delete(a.vid);
+      this.announceViewers(ws);
+    }
+  }
+
+  async webSocketError(ws: WebSocket) { await this.webSocketClose(ws); }
+
+  private async onHost(raw: string) {
+    const m = await this.live();
+    if (!m) return; // an ended share ignores late frames
+    const f = parseHostFrame(raw);
+    if (!f) return;
+    switch (f.t) {
+      case 'snapshot':
+        this.snapshot = capSnapshot(f);
+        this.scheduleFlush();
+        this.toViewers(this.snapshot);
+        return;
+      case 'items': {
+        const snap = await this.loadSnapshot();
+        if (snap?.kind === 'pretty') { this.snapshot = capSnapshot({ ...snap, items: mergeItems(snap.items, f.items) }); this.scheduleFlush(); }
+        this.toViewers(f);
+        return;
+      }
+      case 'pty': {
+        const snap = await this.loadSnapshot();
+        if (snap?.kind === 'cli') { this.snapshot = { ...snap, data: appendB64(snap.data, f.data) }; this.scheduleFlush(); }
+        this.toViewers(f);
+        return;
+      }
+      case 'resize': {
+        const snap = await this.loadSnapshot();
+        if (snap?.kind === 'cli') { this.snapshot = { ...snap, cols: f.cols, rows: f.rows }; this.scheduleFlush(); }
+        this.toViewers(f);
+        return;
+      }
+      case 'busy': {
+        const snap = await this.loadSnapshot();
+        if (snap) { this.snapshot = { ...snap, busy: f.busy }; this.scheduleFlush(); }
+        this.toViewers(f);
+        return;
+      }
+      case 'config':
+        if (f.config && typeof f.config === 'object') await this.applyConfig(m, f.config);
+        return;
+      case 'prompt-state': {
+        // Only the person who wrote the prompt learns its state (and the reason).
+        const vid = await this.ctx.storage.get<string>(`pid:${f.pid}`);
+        if (!vid) return;
+        this.toVid(vid, { t: 'prompt-state', pid: f.pid, state: f.state, reason: f.reason });
+        if (FINAL_STATES.includes(f.state)) await this.ctx.storage.delete(`pid:${f.pid}`);
+        return;
+      }
+      case 'end':
+        await this.end('revoked');
+        return;
+      default:
+        this.toViewers(f as RoomToViewerFrame); // presence, draft (the owner's)
+    }
+  }
+
+  private async onViewer(ws: WebSocket, a: ViewerAttachment, raw: string) {
+    if (raw.length > LIMITS.frameMaxBytes) { try { ws.close(1009, 'too big'); } catch { /* closed */ } return; }
+    const f = parseViewerFrame(raw);
+    if (!f) return;
+    const who = { id: a.vid, name: a.name, color: a.color };
+    if (f.t === 'presence') {
+      if (!bucket(this.presenceBuckets, a.vid, LIMITS.presencePerSecond).take()) return;
+      const frame = { t: 'presence' as const, who, cursor: f.cursor, sel: f.sel };
+      this.toViewers(frame, ws);
+      const h = this.host();
+      if (h) this.send(h, frame);
+      return;
+    }
+    const m = await this.live();
+    if (!m) return;
+    if (f.t === 'draft') {
+      // Drafts only from people who can send prompts; relayed live, never stored.
+      if (m.mode !== 'interact') return;
+      if (!bucket(this.draftBuckets, a.vid, LIMITS.draftPerSecond).take()) return;
+      const frame = { t: 'draft' as const, who, text: f.text };
+      this.toViewers(frame, ws);
+      const h = this.host();
+      if (h) this.send(h, frame);
+      return;
+    }
+    if (m.mode !== 'interact') return this.send(ws, { t: 'error', code: 'view-only', message: 'This share is view only.' });
+    const text = f.text.trim();
+    if (!text) return;
+    if (new TextEncoder().encode(text).length > LIMITS.promptMaxBytes) {
+      return this.send(ws, { t: 'error', code: 'too-long', message: 'The message is too long (8 KB at most).' });
+    }
+    const h = this.host();
+    if (!h) return this.send(ws, { t: 'error', code: 'host-offline', message: 'The owner is offline. Try again later.' });
+    // Rate limits live in storage, keyed by the person (not the socket), plus a budget for the whole room.
+    const now = Date.now();
+    const last = (await this.ctx.storage.get<number>(`rate:${a.vid}`)) ?? 0;
+    const room = ((await this.ctx.storage.get<number[]>('roomPrompts')) ?? []).filter((t) => now - t < 60_000);
+    if (now - last < LIMITS.promptMinIntervalMs || room.length >= LIMITS.roomPromptsPerMinute) {
+      return this.send(ws, { t: 'error', code: 'rate-limited', message: 'Wait a few seconds before the next message.' });
+    }
+    await this.ctx.storage.put({ [`rate:${a.vid}`]: now, roomPrompts: [...room, now] });
+    const pid = randomId(10);
+    await this.ctx.storage.put(`pid:${pid}`, a.vid);
+    this.send(ws, { t: 'prompt-ack', pid, text });
+    this.send(h, { t: 'prompt', pid, vid: a.vid, name: a.name, text });
+  }
+
+  async alarm() {
+    const m = await this.loadMeta();
+    if (!m) return;
+    if (m.expiresAt && m.expiresAt <= Date.now() + 1000) await this.end('expired');
+    else if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
+  }
+}
+
+export { PROTOCOL_VERSION };
+
+function bucket(map: Map<string, Bucket>, key: string, perSecond: number): Bucket {
+  let b = map.get(key);
+  if (!b) { b = new Bucket(perSecond); map.set(key, b); }
+  return b;
+}
+
+// ---- pure helpers (exported for tests) -----------------------------------------------------------
+
+/**
+ * Count one wrong PIN from `ip` (changes `m`). Five in the window lock that IP. Thirty in the window,
+ * from IPs that were never locked, lock the share for everyone; an IP that was locked once no longer
+ * counts there, so one IP cannot burn the share-wide lock alone. The total (100) ends the share.
+ */
+export function recordWrongPin(
+  m: Pick<Meta, 'wrongTotal' | 'ipWrong' | 'ipLockedUntil' | 'globalWrong' | 'globalLockedUntil' | 'lockedIps'>,
+  ip: string, now: number,
+): 'wrong' | 'ended' {
+  m.wrongTotal += 1;
+  if (m.wrongTotal >= LIMITS.pinWrongTotal) return 'ended';
+  const lockedIps = m.lockedIps ?? [];
+  const mine = [...(m.ipWrong[ip] ?? []).filter((t) => now - t < LIMITS.pinWindowMs), now];
+  m.ipWrong[ip] = mine;
+  m.globalWrong = m.globalWrong.filter((t) => now - t < LIMITS.pinWindowMs);
+  if (!lockedIps.includes(ip)) m.globalWrong.push(now);
+  // Forget stale IPs so the record stays small.
+  for (const [k, v] of Object.entries(m.ipWrong)) if (!v.some((t) => now - t < LIMITS.pinWindowMs)) delete m.ipWrong[k];
+  for (const [k, v] of Object.entries(m.ipLockedUntil)) if (v <= now) delete m.ipLockedUntil[k];
+  if (mine.length >= LIMITS.pinWrongPerWindow) {
+    m.ipLockedUntil[ip] = now + LIMITS.pinLockMs;
+    delete m.ipWrong[ip];
+    if (!lockedIps.includes(ip)) lockedIps.push(ip);
+  }
+  m.lockedIps = lockedIps.slice(-LOCKED_IPS_MAX);
+  if (m.globalWrong.length >= LIMITS.pinWrongGlobalPerWindow) { m.globalLockedUntil = now + LIMITS.pinLockMs; m.globalWrong = []; }
+  return 'wrong';
+}
+
+/** Upsert items by their `id` field, keeping first-seen order; items without an id are appended. */
+export function mergeItems(base: unknown[], incoming: unknown[]): unknown[] {
+  const out = base.slice();
+  const index = new Map<string, number>();
+  out.forEach((it, i) => { const id = idOf(it); if (id) index.set(id, i); });
+  for (const it of incoming) {
+    const id = idOf(it);
+    if (id && index.has(id)) out[index.get(id)!] = it;
+    else { if (id) index.set(id, out.length); out.push(it); }
+  }
+  return out;
+}
+
+function idOf(it: unknown): string | null {
+  return typeof it === 'object' && it !== null && typeof (it as { id?: unknown }).id === 'string' ? (it as { id: string }).id : null;
+}
+
+const byteLen = (s: string) => new TextEncoder().encode(s).length;
+
+/** Keep a Pretty snapshot under the storage cap (counted in UTF-8 bytes) by dropping the oldest items. */
+export function capSnapshot(s: SnapshotFrame): SnapshotFrame {
+  if (s.kind === 'cli') return { ...s, data: tailB64(s.data, LIMITS.ptyScrollbackMaxBytes) };
+  const max = LIMITS.snapshotMaxBytes - 64 * 1024; // room for the frame's other fields
+  const sizes = s.items.map((it) => byteLen(JSON.stringify(it)) + 1);
+  let total = sizes.reduce((a, b) => a + b, 2);
+  if (total <= max) return s;
+  let drop = 0;
+  while (total > max && drop < s.items.length) { total -= sizes[drop]; drop += 1; }
+  return { ...s, items: s.items.slice(drop) };
+}
+
+function b64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function bytesToB64(b: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+export function tailB64(b64: string, max: number): string {
+  const bytes = b64ToBytes(b64);
+  return bytes.length <= max ? b64 : bytesToB64(bytes.subarray(bytes.length - max));
+}
+export function appendB64(a: string, b: string): string {
+  const x = b64ToBytes(a);
+  const y = b64ToBytes(b);
+  const out = new Uint8Array(x.length + y.length);
+  out.set(x); out.set(y, x.length);
+  return bytesToB64(out.length > LIMITS.ptyScrollbackMaxBytes ? out.subarray(out.length - LIMITS.ptyScrollbackMaxBytes) : out);
+}

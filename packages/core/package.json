@@ -29,6 +29,10 @@
     "./plugins": {
       "types": "./dist/plugins/public.d.ts",
       "default": "./dist/plugins/public.js"
+    },
+    "./share-config": {
+      "types": "./dist/share/config.d.ts",
+      "default": "./dist/share/config.js"
     }
   },
   "scripts": {

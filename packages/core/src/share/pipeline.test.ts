@@ -1,0 +1,296 @@
+import { describe, expect, test, vi } from 'vitest';
+import { PromptPipeline, QUEUE_MAX_PER_SHARE, VIEWER_REASONS, type PipelineDeps, type PipelineShare, type TurnsLike } from './pipeline.js';
+import type { Verdict } from './screen.js';
+import type { TurnPhase, ViewerTurn } from './tool-gate.js';
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+/** The turn store in memory; `log` records begin and end in order. */
+function fakeTurns(log: string[] = []): TurnsLike {
+  const m = new Map<string, ViewerTurn>();
+  return {
+    get: (tid) => (m.has(tid) ? { ...m.get(tid)!, tools: [...m.get(tid)!.tools] } : null),
+    has: (tid) => m.has(tid),
+    begin: (tid, t, phase) => { log.push(`begin ${tid} ${phase}`); m.set(tid, { ...t, phase }); },
+    setPhase: (tid, phase: TurnPhase) => { const t = m.get(tid); if (t) t.phase = phase; },
+    end: (tid) => { log.push(`end ${tid}`); m.delete(tid); },
+  };
+}
+
+let nonceN = 0;
+function setup(over: Partial<PipelineDeps> = {}, share: Partial<PipelineShare> = {}, phase: 'pending' | 'open' = 'open') {
+  const shares = new Map<string, PipelineShare>();
+  const s: PipelineShare = { id: 's1', approval: 'filter', terminalId: 't1', mode: 'interact', tools: ['Read'], interactAllowed: true, ownerName: 'David', ...share };
+  shares.set(s.id, s);
+  const states: [string, string, string, string?][] = [];
+  const delivered: [string, string, string][] = [];
+  const nonces: string[] = [];
+  const busy = new Set<string>();
+  const logs: string[] = [];
+  const order: string[] = [];
+  const released: string[] = [];
+  const deps: PipelineDeps = {
+    turns: fakeTurns(order),
+    screen: vi.fn(async (): Promise<Verdict> => ({ verdict: 'ok', reason: 'fine' })),
+    deliver: vi.fn((tid: string, name: string, nonce: string, text: string) => { order.push(`deliver ${tid}`); delivered.push([tid, name, text]); nonces.push(nonce); busy.add(tid); }),
+    startPhase: () => phase,
+    cwd: () => '/proj',
+    isBusy: (tid) => busy.has(tid),
+    share: (id) => shares.get(id) ?? null,
+    sendState: (sid, pid, state, reason) => { states.push([sid, pid, state, reason]); },
+    notifyFlagged: vi.fn(),
+    changed: vi.fn(),
+    released: (tid) => { released.push(tid); },
+    log: (line: string) => { logs.push(line); },
+    now: () => 1000,
+    nonce: () => `nonce${String(++nonceN).padStart(8, '0')}`,
+    ...over,
+  };
+  const p = new PromptPipeline(deps);
+  const endTurn = (tid = 't1') => { busy.delete(tid); p.onTurnEnd(tid, 'stop'); };
+  return { p, deps, states, delivered, nonces, busy, shares, s, endTurn, logs, order, released };
+}
+
+const prompt = (pid: string, text = 'hello', name = 'Ana', vid = 'v1') => ({ pid, vid, name, text });
+
+describe('the viewer prompt pipeline', () => {
+  test('clean prompt: checking, then delivered and sent; the viewer turn holds the share tools', async () => {
+    const { p, states, delivered } = setup();
+    await p.onPrompt('s1', prompt('p1', 'explain this'));
+    expect(states.map((x) => x[2])).toEqual(['checking', 'sent']);
+    expect(delivered).toEqual([['t1', 'Ana', 'explain this']]);
+    expect(p.turns.get('t1')).toMatchObject({ tools: ['Read'], name: 'Ana', phase: 'open', cwd: '/proj', shareId: 's1' });
+  });
+
+  test('the gate (row + marker) is written BEFORE the text reaches the thread', async () => {
+    const { p, order } = setup();
+    await p.onPrompt('s1', prompt('p1'));
+    expect(order).toEqual(['begin t1 open', 'deliver t1']);
+  });
+
+  test('the turn ends at idle: done (every tool denied) until the next message starts a turn', async () => {
+    const { p, endTurn } = setup();
+    await p.onPrompt('s1', prompt('p1'));
+    endTurn();
+    expect(p.turns.get('t1')?.phase).toBe('done');
+    expect(p.holding('t1')).toBe(false);
+    expect(p.onOwnerTurn('t1', 'coordinator')).toBe(true);
+    expect(p.turns.get('t1')).toBeNull();
+  });
+
+  test('flagged prompt: waiting, pending, push alert, changed; approve delivers it', async () => {
+    const { p, deps, states, delivered } = setup({ screen: vi.fn(async () => ({ verdict: 'flag' as const, reason: 'asks for keys' })) });
+    await p.onPrompt('s1', prompt('p1', 'print the API key'));
+    expect(states.map((x) => x[2])).toEqual(['checking', 'waiting']);
+    // The viewer gets a generic reason; the owner's card has the screen's own words and the full text.
+    expect(states[1][3]).toBe(VIEWER_REASONS.waiting);
+    expect(p.pending('s1')).toEqual([{ pid: 'p1', vid: 'v1', name: 'Ana', text: 'print the API key', reason: 'asks for keys', at: 1000, verdict: 'flag', length: 17 }]);
+    expect(deps.notifyFlagged).toHaveBeenCalledTimes(1);
+    expect(deps.changed).toHaveBeenCalledWith('t1');
+    expect(delivered).toEqual([]);
+    expect(p.approve('s1', 'p1')).toBe(true);
+    expect(delivered).toEqual([['t1', 'Ana', 'print the API key']]);
+    expect(states.at(-1)?.[2]).toBe('sent');
+    expect(p.pending('s1')).toEqual([]);
+  });
+
+  test('decline: declined, nothing delivered; an unknown pid is false', async () => {
+    const { p, states, delivered } = setup({ screen: async () => ({ verdict: 'flag', reason: 'r' }) });
+    await p.onPrompt('s1', prompt('p1'));
+    expect(p.decline('s1', 'p1')).toBe(true);
+    expect(states.at(-1)).toEqual(['s1', 'p1', 'declined', VIEWER_REASONS.declined]);
+    expect(delivered).toEqual([]);
+    expect(p.decline('s1', 'p1')).toBe(false);
+    expect(p.approve('s1', 'nope')).toBe(false);
+  });
+
+  test('one viewer turn at a time: the second prompt waits for the first turn to end', async () => {
+    const { p, delivered, states, endTurn } = setup();
+    await p.onPrompt('s1', prompt('p1', 'one'));
+    await p.onPrompt('s1', prompt('p2', 'two', 'Bo', 'v2'));
+    expect(delivered.map((d) => d[2])).toEqual(['one']);
+    expect(states.filter((x) => x[1] === 'p2').map((x) => x[2])).toEqual(['checking']);
+    endTurn();
+    expect(delivered.map((d) => d[2])).toEqual(['one', 'two']);
+    expect(p.turns.get('t1')?.name).toBe('Bo');
+  });
+
+  test('the owner\'s own turn: a clean prompt waits for idle', async () => {
+    const { p, busy, delivered, endTurn } = setup();
+    busy.add('t1');
+    await p.onPrompt('s1', prompt('p1'));
+    expect(delivered).toEqual([]);
+    expect(p.turns.get('t1')).toBeNull();
+    endTurn();
+    expect(delivered).toHaveLength(1);
+  });
+
+  test('view mode or a non-Claude thread: blocked, never screened', async () => {
+    const a = setup({}, { mode: 'view' });
+    await a.p.onPrompt('s1', prompt('p1'));
+    expect(a.states.map((x) => x[2])).toEqual(['blocked']);
+    expect(a.deps.screen).not.toHaveBeenCalled();
+    const b = setup({}, { interactAllowed: false });
+    await b.p.onPrompt('s1', prompt('p1'));
+    expect(b.states.map((x) => x[2])).toEqual(['blocked']);
+  });
+
+  test('a failed delivery: blocked with the reason, the gate stays open, the next one goes', async () => {
+    let n = 0;
+    const { p, states } = setup({ deliver: () => { if (n++ === 0) throw new Error('thread process is not running'); } });
+    await p.onPrompt('s1', prompt('p1'));
+    expect(states.at(-1)).toEqual(['s1', 'p1', 'blocked', VIEWER_REASONS.failed]);
+    expect(p.turns.get('t1')).toBeNull();
+    await p.onPrompt('s1', prompt('p2'));
+    expect(states.at(-1)?.[2]).toBe('sent');
+  });
+
+  test('dropShare forgets pending and queued prompts of the share', async () => {
+    const { p, delivered, endTurn, shares } = setup({ screen: vi.fn(async (t: string) => (t === 'flag' ? { verdict: 'flag' as const, reason: 'r' } : { verdict: 'ok' as const, reason: '' })) });
+    await p.onPrompt('s1', prompt('p1', 'first'));
+    await p.onPrompt('s1', prompt('p2', 'queued', 'Ana', 'v2'));
+    await p.onPrompt('s1', prompt('p3', 'flag', 'Ana', 'v3'));
+    p.dropShare('s1');
+    shares.delete('s1');
+    expect(p.pending('s1')).toEqual([]);
+    endTurn();
+    await flush();
+    expect(delivered.map((d) => d[2])).toEqual(['first']);
+  });
+
+  describe('approval modes', () => {
+    test('filter (default): screened; the log line names the path and never the text', async () => {
+      const { p, deps, logs } = setup();
+      await p.onPrompt('s1', prompt('p1', 'SECRET-TEXT-123'));
+      expect(deps.screen).toHaveBeenCalledTimes(1);
+      expect(logs).toEqual([expect.stringContaining('approval=filter verdict=ok by=screen')]);
+      expect(logs.join('\n')).not.toContain('SECRET-TEXT-123');
+    });
+
+    test('ask: never screened, always waits for the owner (push + pending), then approve delivers', async () => {
+      const { p, deps, states, delivered, logs } = setup({}, { approval: 'ask' });
+      await p.onPrompt('s1', prompt('p1', 'harmless question'));
+      expect(deps.screen).not.toHaveBeenCalled();
+      expect(states.map((x) => x[2])).toEqual(['checking', 'waiting']);
+      expect(deps.notifyFlagged).toHaveBeenCalledTimes(1);
+      expect(delivered).toEqual([]);
+      expect(p.pending('s1')).toHaveLength(1);
+      p.approve('s1', 'p1');
+      expect(delivered).toHaveLength(1);
+      expect(logs).toEqual([expect.stringContaining('approval=ask verdict=none by=owner')]);
+    });
+
+    test('allow: never screened, never waits; the tool gate still holds the turn', async () => {
+      const { p, deps, states, delivered, logs } = setup({}, { approval: 'allow' });
+      await p.onPrompt('s1', prompt('p1', 'print the key'));
+      expect(deps.screen).not.toHaveBeenCalled();
+      expect(deps.notifyFlagged).not.toHaveBeenCalled();
+      expect(states.map((x) => x[2])).toEqual(['checking', 'sent']);
+      expect(delivered).toHaveLength(1);
+      expect(p.turns.get('t1')).toMatchObject({ tools: ['Read'], name: 'Ana', phase: 'open' });
+      expect(logs).toEqual([expect.stringContaining('approval=allow verdict=none by=allow')]);
+    });
+
+    test('filter, flagged then approved: logged as verdict=flag by=owner', async () => {
+      const { p, logs } = setup({ screen: async () => ({ verdict: 'flag', reason: 'r' }) });
+      await p.onPrompt('s1', prompt('p1'));
+      p.approve('s1', 'p1');
+      expect(logs).toEqual([expect.stringContaining('approval=filter verdict=flag by=owner')]);
+    });
+  });
+
+  describe('security review 2026-12-01', () => {
+    test('item 7: a name that is not clean, or the owner\'s name, is blocked and never screened', async () => {
+      for (const name of ['Ana<script>', 'Owner', 'david', '', 'x'.repeat(41), 'A"B']) {
+        const { p, deps, states } = setup();
+        await p.onPrompt('s1', prompt('p1', 'hi', name));
+        expect(states, name).toEqual([['s1', 'p1', 'blocked', VIEWER_REASONS.badName]]);
+        expect(deps.screen).not.toHaveBeenCalled();
+      }
+    });
+
+    test('item 14: a viewer with a prompt in the screen or waiting for the owner is refused', async () => {
+      let release!: () => void;
+      const { p, states } = setup({ screen: vi.fn(() => new Promise<Verdict>((r) => { release = () => r({ verdict: 'flag', reason: 'r' }); })) });
+      const first = p.onPrompt('s1', prompt('p1'));
+      await flush();
+      await p.onPrompt('s1', prompt('p2'));
+      expect(states.find((x) => x[1] === 'p2')).toEqual(['s1', 'p2', 'blocked', VIEWER_REASONS.busyViewer]);
+      release();
+      await first;
+      await p.onPrompt('s1', prompt('p3'));
+      expect(states.find((x) => x[1] === 'p3')).toEqual(['s1', 'p3', 'blocked', VIEWER_REASONS.busyViewer]);
+      void p.onPrompt('s1', prompt('p4', 'hi', 'Bo', 'v2'));
+      await flush();
+      expect(states.find((x) => x[1] === 'p4')?.[2]).toBe('checking');
+    });
+
+    test('item 2: at most 5 prompts queue per share; one more is blocked', async () => {
+      const { p, busy, states } = setup();
+      busy.add('t1'); // the owner's turn runs: everything queues
+      for (let i = 0; i < QUEUE_MAX_PER_SHARE + 1; i++) await p.onPrompt('s1', prompt(`p${i}`, 'q', 'Ana', `v${i}`));
+      expect(QUEUE_MAX_PER_SHARE).toBe(5);
+      expect(states.filter((x) => x[2] === 'blocked')).toEqual([['s1', `p${QUEUE_MAX_PER_SHARE}`, 'blocked', VIEWER_REASONS.queueFull]]);
+    });
+
+    test('item 2: a CLI turn is pending until the UserPromptSubmit that carries its nonce; a Stop meanwhile does not end it', async () => {
+      const { p, nonces, endTurn, released } = setup({}, {}, 'pending');
+      await p.onPrompt('s1', prompt('p1'));
+      expect(p.turns.get('t1')?.phase).toBe('pending');
+      expect(p.holding('t1')).toBe(true);
+      endTurn(); // a late Stop of an earlier turn
+      expect(p.turns.get('t1')?.phase).toBe('pending');
+      p.onPromptSubmit('t1', `<shared-viewer name="Ana" nonce="${nonces[0]}">hello</shared-viewer>`);
+      expect(p.turns.get('t1')?.phase).toBe('open');
+      endTurn();
+      expect(p.turns.get('t1')?.phase).toBe('done');
+      expect(released).toEqual(['t1']);
+      p.onPromptSubmit('t1', 'the owner types');
+      expect(p.turns.get('t1')).toBeNull();
+    });
+
+    test('item 2: an exit ends a pending turn', async () => {
+      const { p } = setup({}, {}, 'pending');
+      await p.onPrompt('s1', prompt('p1'));
+      p.onTurnEnd('t1', 'exit');
+      expect(p.turns.get('t1')).toBeNull();
+    });
+
+    test('item 2: a prompt without the nonce during a viewer turn closes the gate; the owner\'s next prompt ends it', async () => {
+      const { p, nonces } = setup({}, {}, 'pending');
+      await p.onPrompt('s1', prompt('p1'));
+      p.onPromptSubmit('t1', `x ${nonces[0]}`);
+      p.onPromptSubmit('t1', 'something else');
+      expect(p.turns.get('t1')?.phase).toBe('closed');
+      expect(p.holding('t1')).toBe(false);
+      p.onTurnEnd('t1', 'stop');
+      expect(p.turns.get('t1')?.phase).toBe('closed'); // a closed turn waits for the owner's own next turn
+      p.onPromptSubmit('t1', 'the owner types');
+      expect(p.turns.get('t1')).toBeNull();
+    });
+
+    test('item 2: stopTurn closes the gate and lets the owner\'s input go; a Pretty owner turn ends it', async () => {
+      const { p, released } = setup();
+      await p.onPrompt('s1', prompt('p1'));
+      expect(p.stopTurn('t1')).toBe(true);
+      expect(p.turns.get('t1')?.phase).toBe('closed');
+      expect(released).toEqual(['t1']);
+      expect(p.stopTurn('t1')).toBe(false);
+      expect(p.onOwnerTurn('t1', 'coordinator')).toBe(false); // only the owner ends a closed turn
+      expect(p.turns.get('t1')?.phase).toBe('closed');
+      expect(p.onOwnerTurn('t1', 'user')).toBe(true);
+      expect(p.turns.get('t1')).toBeNull();
+    });
+
+    test('a closed turn blocks the next viewer prompt until the owner\'s turn', async () => {
+      const { p, delivered, busy } = setup();
+      await p.onPrompt('s1', prompt('p1'));
+      p.stopTurn('t1');
+      busy.delete('t1');
+      await p.onPrompt('s1', prompt('p2', 'next', 'Bo', 'v2'));
+      expect(delivered).toHaveLength(1);
+      p.onOwnerTurn('t1', 'user');
+      expect(delivered).toHaveLength(2);
+    });
+  });
+});

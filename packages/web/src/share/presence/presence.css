@@ -1,0 +1,16 @@
+/* Presence layer (share a thread): pointers and highlights of the other people on a share.
+   Colours: each person's own colour comes inline (who.color); the rest are tokens. */
+.presence-layer { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; z-index: var(--z-sticky); }
+.presence-sel { position: absolute; top: 0; left: 0; border-radius: 3px; transition: opacity .3s ease; }
+.presence-sel--idle { opacity: .4; }
+.presence-pointer { position: absolute; top: 0; left: 0; width: 0; height: 0; will-change: transform; transition: opacity .3s ease; }
+.presence-pointer--idle { opacity: .4; }
+/* The arrow's tip is the anchor point: the SVG path starts at (1.7, 2); shift it so the tip sits on (0, 0). */
+.presence-arrow { position: absolute; left: -2px; top: -2px; overflow: visible; filter: drop-shadow(0 1px 2px var(--color-shadow)) drop-shadow(0 2px 6px var(--color-shadow)); }
+.presence-arrow path { stroke: var(--color-on-media); stroke-width: 1.5; stroke-linejoin: round; paint-order: stroke; }
+/* The name: a small pill under the pointer, a little down and right of the tip. */
+.presence-tag { position: absolute; left: 0; top: 0; padding: 2px 7px; border-radius: var(--radius-pill); color: var(--color-on-media); font: 600 var(--fs-11)/15px var(--font-sans); letter-spacing: .1px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 0 0 1.5px var(--color-on-media), 0 2px 6px var(--color-shadow); }
+@media not (prefers-reduced-motion: reduce) { .presence-tag { transition: transform .15s ease; } }
+
+/* No presence on a phone or a touch screen (spec, Non-goals): the layer is not drawn there. */
+@media (max-width: 600px), (pointer: coarse) { .presence-layer { display: none; } }

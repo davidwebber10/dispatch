@@ -1,0 +1,245 @@
+import {
+  LIMITS, colorFor, isAnchor, isRange,
+  type Anchor, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
+} from './protocol';
+import { foldItems, upsertItems } from './items';
+
+// The viewer's state, folded from the room's frames (a pure reducer, so every frame is testable).
+// CLI bytes (snapshot data, pty) are not state: the socket hands them to the terminal (cliFeed.ts).
+
+/** One message this viewer sent, from Send to the owner's answer. */
+export interface MyPrompt {
+  localId: string;
+  text: string;
+  pid?: string;
+  /** `sending`: not acknowledged by the room yet. `failed`: the room refused it (see `error`). */
+  state: 'sending' | PromptState | 'failed';
+  reason?: string;
+  error?: string;
+  at: number;
+}
+
+export interface PeerState extends PresenceFrame { at: number }
+
+/** Someone's live draft (text typed, not sent yet). */
+export interface DraftState { who: Who; text: string; at: number }
+
+export interface ShareState {
+  connected: boolean;
+  ended: EndReason | null;
+  me: Who | null;
+  kind: ShareKind | null;
+  config: ShareConfig | null;
+  hostOnline: boolean;
+  busy: boolean;
+  title: string;
+  items: unknown[];
+  cliSize: { cols: number; rows: number } | null;
+  viewers: Viewer[];
+  peers: Record<string, PeerState>;
+  /** The owner's name, learned from their presence frames (the room does not send it otherwise). */
+  ownerName: string | null;
+  prompts: MyPrompt[];
+  /** Other people's live drafts by person id (the owner's and other viewers'). */
+  drafts: Record<string, DraftState>;
+  /** This viewer opened the share in another tab (close code 4002): this tab waits for "Use here". */
+  replaced: boolean;
+  /** A room error that is not about a prompt this viewer is sending. */
+  notice: string | null;
+}
+
+export const initialState: ShareState = {
+  connected: false, ended: null, me: null, kind: null, config: null, hostOnline: false, busy: false, title: '',
+  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null,
+};
+
+export type ShareAction =
+  | { type: 'frame'; frame: RoomToViewerFrame; now: number }
+  | { type: 'socket'; open: boolean }
+  | { type: 'send'; localId: string; text: string; now: number }
+  | { type: 'local-error'; localId: string; error: string }
+  | { type: 'dismiss'; localId: string }
+  | { type: 'ended'; reason: EndReason }
+  | { type: 'replaced'; on: boolean };
+
+// ---- untrusted input: every frame field is checked and copied, unknown keys are dropped -----------
+
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const ROW_LIMIT = 1_000_000;
+
+/** A person from a frame: a plain-text name (40 characters), a hex colour (else the id's own colour). */
+export function cleanWho(w: unknown): Who | null {
+  if (!w || typeof w !== 'object') return null;
+  const o = w as Record<string, unknown>;
+  if (typeof o.id !== 'string' || !o.id || o.id.length > 64) return null;
+  // eslint-disable-next-line no-control-regex
+  const name = typeof o.name === 'string' ? o.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, LIMITS.nameMaxChars) : '';
+  const color = typeof o.color === 'string' && HEX_COLOR.test(o.color) ? o.color : colorFor(o.id);
+  return { id: o.id, name: name || 'Someone', color };
+}
+
+/** An anchor from a frame, clamped (fractions to -0.5..1.5, cells to the buffer range), or null. */
+export function cleanAnchor(a: unknown): Anchor | null {
+  if (!isAnchor(a)) return null;
+  if ('item' in a) return { item: a.item, fx: clamp(a.fx, -0.5, 1.5), fy: clamp(a.fy, -0.5, 1.5) };
+  return { col: clamp(a.col, 0, 9999), row: clamp(a.row, -ROW_LIMIT, ROW_LIMIT) };
+}
+
+export function cleanRange(r: unknown): Range | null {
+  if (!isRange(r)) return null;
+  if ('item' in r) return { item: r.item, start: r.start, end: r.end };
+  const cell = (c: { col: number; row: number }) => ({ col: clamp(c.col, 0, 9999), row: clamp(c.row, -ROW_LIMIT, ROW_LIMIT) });
+  return { start: cell(r.start), end: cell(r.end) };
+}
+
+const PROMPT_ERRORS = new Set(['rate-limited', 'view-only', 'too-long', 'host-offline']);
+
+function patchPrompt(list: MyPrompt[], match: (p: MyPrompt) => boolean, patch: Partial<MyPrompt>): MyPrompt[] {
+  const i = list.findIndex(match);
+  if (i < 0) return list;
+  const out = list.slice();
+  out[i] = { ...out[i], ...patch };
+  return out;
+}
+
+export function shareReducer(s: ShareState, a: ShareAction): ShareState {
+  switch (a.type) {
+    case 'socket': return { ...s, connected: a.open };
+    case 'ended': return { ...s, ended: a.reason, connected: false };
+    case 'replaced': return { ...s, replaced: a.on, connected: a.on ? false : s.connected };
+    case 'send': return { ...s, prompts: [...s.prompts, { localId: a.localId, text: a.text, state: 'sending', at: a.now }] };
+    case 'local-error': return { ...s, prompts: patchPrompt(s.prompts, (p) => p.localId === a.localId, { state: 'failed', error: a.error }) };
+    case 'dismiss': return { ...s, prompts: s.prompts.filter((p) => p.localId !== a.localId) };
+    case 'frame': return onFrame(s, a.frame, a.now);
+  }
+}
+
+function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
+  switch (f.t) {
+    case 'hello':
+      return {
+        ...s, connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
+        hostOnline: f.hostOnline, title: f.config.title || s.title, notice: null,
+        ownerName: typeof f.ownerName === 'string' && f.ownerName ? f.ownerName : s.ownerName,
+      };
+    case 'snapshot':
+      if (f.kind === 'pretty') return { ...s, kind: 'pretty', title: f.title || s.title, busy: f.busy, items: Array.isArray(f.items) ? f.items : [] };
+      return { ...s, kind: 'cli', title: f.title || s.title, busy: f.busy, cliSize: { cols: f.cols, rows: f.rows } };
+    case 'items': {
+      const incoming = Array.isArray(f.items) ? f.items : [];
+      return { ...s, items: upsertItems(s.items, incoming), drafts: draftsAfterMessages(s.drafts, incoming) };
+    }
+    case 'draft': {
+      const who = cleanWho(f.who);
+      if (!who || (s.me && who.id === s.me.id)) return s;
+      const text = typeof f.text === 'string' ? f.text.slice(0, LIMITS.promptMaxBytes) : '';
+      const drafts = { ...s.drafts };
+      if (!text) delete drafts[who.id];
+      else drafts[who.id] = { who, text, at: now };
+      return { ...s, drafts, ownerName: who.id === 'owner' ? who.name : s.ownerName };
+    }
+    case 'busy':
+      return { ...s, busy: f.busy };
+    case 'pty':
+      return s;
+    case 'resize':
+      return { ...s, cliSize: { cols: f.cols, rows: f.rows } };
+    case 'config':
+      return { ...s, config: f.config, title: f.config.title || s.title };
+    case 'presence': {
+      const who = cleanWho(f.who);
+      if (!who || (s.me && who.id === s.me.id)) return s;
+      const cursor = cleanAnchor(f.cursor);
+      const sel = cleanRange(f.sel);
+      const peers = { ...s.peers };
+      if (cursor === null && sel === null) delete peers[who.id];
+      else peers[who.id] = { t: 'presence', who, cursor, sel, at: now };
+      return { ...s, peers, ownerName: who.id === 'owner' ? who.name : s.ownerName };
+    }
+    case 'viewers': {
+      const ids = new Set(f.list.map((v) => v.vid));
+      const peers: Record<string, PeerState> = {};
+      for (const [id, p] of Object.entries(s.peers)) if (id === 'owner' || ids.has(id)) peers[id] = p;
+      const drafts: Record<string, DraftState> = {};
+      for (const [id, d] of Object.entries(s.drafts)) if (id === 'owner' || ids.has(id)) drafts[id] = d;
+      return { ...s, viewers: f.list, peers, drafts };
+    }
+    case 'host':
+      return { ...s, hostOnline: f.online, ...(f.online ? {} : { busy: false }) };
+    case 'prompt-ack': {
+      // The room acknowledges sends in order; match the same text first, then the oldest unacknowledged.
+      const waiting = (p: MyPrompt) => p.state === 'sending' && !p.pid;
+      let prompts = patchPrompt(s.prompts, (p) => waiting(p) && p.text.trim() === f.text, { pid: f.pid, state: 'checking' });
+      if (prompts === s.prompts) prompts = patchPrompt(s.prompts, waiting, { pid: f.pid, state: 'checking', text: f.text });
+      return { ...s, prompts };
+    }
+    case 'prompt-state':
+      return { ...s, prompts: patchPrompt(s.prompts, (p) => p.pid === f.pid, { state: f.state, reason: f.reason }) };
+    case 'error': {
+      if (PROMPT_ERRORS.has(f.code)) {
+        const prompts = patchPrompt(s.prompts, (p) => p.state === 'sending' && !p.pid, { state: 'failed', error: f.message });
+        if (prompts !== s.prompts) return { ...s, prompts };
+      }
+      return { ...s, notice: f.message };
+    }
+    case 'ended':
+      return { ...s, ended: f.reason, connected: false, busy: false };
+  }
+}
+
+/**
+ * A real message ends its sender's draft: a viewer's message (it names the viewer) clears the drafts
+ * of viewers with that name; any other user message clears the owner's draft.
+ */
+export function draftsAfterMessages(drafts: Record<string, DraftState>, incoming: unknown[]): Record<string, DraftState> {
+  if (Object.keys(drafts).length === 0) return drafts;
+  let out = drafts;
+  for (const g of foldItems(incoming).groups) {
+    for (const r of g.rows) {
+      if (r.kind !== 'user') continue;
+      for (const [id, d] of Object.entries(out)) {
+        const hit = r.viewerName ? id !== 'owner' && d.who.name === r.viewerName : id === 'owner';
+        if (hit) { if (out === drafts) out = { ...drafts }; delete out[id]; }
+      }
+    }
+  }
+  return out;
+}
+
+/** Drafts to show: updated in the last 5 s, oldest first (the newest is at the bottom). */
+export const DRAFT_TTL_MS = 5000;
+export function liveDrafts(drafts: Record<string, DraftState>, now: number): DraftState[] {
+  return Object.values(drafts).filter((d) => d.text && now - d.at <= DRAFT_TTL_MS).sort((a, b) => a.at - b.at);
+}
+
+/** The words for a prompt state (Checking → Waiting for the owner → Sent / Declined / Blocked). */
+export function promptLabel(p: MyPrompt): string {
+  switch (p.state) {
+    case 'sending': return 'Sending';
+    case 'checking': return 'Checking';
+    case 'waiting': return 'Waiting for the owner';
+    case 'sent': return 'Sent';
+    case 'declined': return p.reason ? `Declined: ${p.reason}` : 'Declined';
+    case 'blocked': return p.reason ? `Blocked: ${p.reason}` : 'Blocked';
+    case 'failed': return p.error ?? 'Not sent';
+  }
+}
+
+/** "1 h 52 min left", "12 min left", "Less than a minute left"; null for a share with no end. */
+export function timeLeft(expiresAt: number | null | undefined, now: number): string | null {
+  if (expiresAt === null || expiresAt === undefined) return null;
+  const ms = expiresAt - now;
+  if (ms <= 60_000) return 'Less than a minute left';
+  const min = Math.floor(ms / 60_000);
+  const d = Math.floor(min / 1440);
+  if (d >= 1) return `${d} d ${Math.floor((min % 1440) / 60)} h left`;
+  const h = Math.floor(min / 60);
+  return h >= 1 ? `${h} h ${min % 60} min left` : `${min} min left`;
+}
+
+export const ENDED_COPY: Record<EndReason, string> = {
+  revoked: 'The owner stopped sharing this thread.',
+  expired: 'This share has expired.',
+  'pin-abuse': 'This share ended after too many wrong PINs.',
+};

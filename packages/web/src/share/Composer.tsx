@@ -1,0 +1,94 @@
+import { useRef, useState, type KeyboardEvent } from 'react';
+import { CheckCircle, CircleNotch, Hourglass, PaperPlaneRight, ShieldWarning, WarningCircle, X, XCircle } from '@phosphor-icons/react';
+import { LIMITS } from './protocol';
+import { promptLabel, type MyPrompt } from './state';
+import { useDraftSender } from './drafts';
+
+function StateIcon({ p }: { p: MyPrompt }) {
+  switch (p.state) {
+    case 'sending':
+    case 'checking': return <CircleNotch size={13} className="share-spin" />;
+    case 'waiting': return <Hourglass size={13} />;
+    case 'sent': return <CheckCircle size={14} weight="fill" />;
+    case 'declined': return <XCircle size={14} weight="fill" />;
+    case 'blocked': return <ShieldWarning size={14} weight="fill" />;
+    case 'failed': return <WarningCircle size={14} weight="fill" />;
+  }
+}
+
+const DONE = new Set(['declined', 'blocked', 'failed', 'sent']);
+
+/** My messages on their way: the text and the state the room reports. */
+export function PromptTray({ prompts, onDismiss, max = 3 }: { prompts: MyPrompt[]; onDismiss: (localId: string) => void; max?: number }) {
+  if (!prompts.length) return null;
+  return (
+    <ul className="share-prompts" aria-label="Your messages">
+      {prompts.slice(-max).map((p) => (
+        <li key={p.localId} className={`share-prompt share-prompt--${p.state}`}>
+          <div className="share-prompt__text">{p.text}</div>
+          <div className="share-prompt__state" role="status">
+            <StateIcon p={p} />
+            <span>{promptLabel(p)}</span>
+            {DONE.has(p.state) && (
+              <button type="button" className="share-icon-btn" aria-label="Dismiss" onClick={() => onDismiss(p.localId)}><X size={12} weight="bold" /></button>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export interface ComposerProps {
+  hostOnline: boolean;
+  ownerName: string;
+  onSend: (text: string) => string | null; // returns an error to show, or null when sent
+  onDraft: (text: string) => void;
+}
+
+const bytes = (s: string) => new TextEncoder().encode(s).length;
+
+/** The viewer's composer (Interact mode). Enter sends, Shift+Enter is a new line. The text goes out as a live draft. */
+export function Composer({ hostOnline, ownerName, onSend, onDraft }: ComposerProps) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const flushDraft = useDraftSender(text, onDraft, true);
+
+  const submit = () => {
+    const t = text.trim();
+    if (!t) return;
+    if (bytes(t) > LIMITS.promptMaxBytes) { setError('The message is too long (8 KB at most).'); return; }
+    const err = onSend(t);
+    if (err) { setError(err); return; }
+    setError(null);
+    setText('');
+    flushDraft('');
+    ref.current?.focus();
+  };
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
+  };
+
+  return (
+    <div className="share-composer">
+      <form className="share-composer__box" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <label htmlFor="share-composer-input" className="sr-only">Message to {ownerName}'s thread</label>
+        <textarea
+          id="share-composer-input"
+          ref={ref}
+          className="share-composer__input"
+          rows={1}
+          value={text}
+          placeholder={hostOnline ? `Message the thread. ${ownerName} sees it first.` : `${ownerName} is offline.`}
+          onChange={(e) => { setText(e.target.value); setError(null); if (!e.target.value) flushDraft(''); }}
+          onKeyDown={onKey}
+        />
+        <button type="submit" className="share-send" aria-label="Send" disabled={!text.trim()}>
+          <PaperPlaneRight size={16} weight="fill" />
+        </button>
+      </form>
+      {error && <div className="share-composer__error" role="alert"><WarningCircle size={14} weight="fill" />{error}</div>}
+    </div>
+  );
+}

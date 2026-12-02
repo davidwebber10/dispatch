@@ -24,6 +24,15 @@ const PASTE_END = '\x1b[201~';
 const SUBMIT = '\r';
 
 /**
+ * Clear what the owner left in a CLI's input box before a shared viewer's paste (share review 2, L5): the
+ * paste would be added to it, and a leading `!` (Claude's shell mode) would run the whole line as a shell
+ * command. Per line: Ctrl-A (line start), Ctrl-K (cut to the end), then Backspace, which joins the line
+ * above or leaves shell or memory mode when the box is empty. Three rounds clear three lines. Not checked
+ * against every Claude Code version: a key the TUI does not know does nothing.
+ */
+export const CLEAR_INPUT = '\x01\x0b\x7f'.repeat(3);
+
+/**
  * Remove ESC, the other C0 controls, DEL and the C1 controls. Text typed into a PTY is read as
  * keystrokes: an embedded ESC[201~ ends the bracketed paste early and the rest is typed as
  * commands (a slash command, or `!` for Claude's shell mode). Tab and newline are kept
@@ -46,10 +55,10 @@ export function hasControlChars(text: string): boolean {
  * Normalizes CRLF/CR line endings to \n first: a stray \r *inside* the payload would submit
  * mid-message even when bracketed, which is the very failure this exists to prevent.
  */
-export function ptyMessagePayload(text: string): string {
+export function ptyMessagePayload(text: string, opts: { clearFirst?: boolean } = {}): string {
   const normalized = stripControlChars(text.replace(/\r\n/g, '\n').replace(/\r/g, '\n'));
   // Always one paste block (a tab inside it is text, not a completion keystroke), then one submit.
-  return PASTE_START + normalized + PASTE_END + SUBMIT;
+  return (opts.clearFirst ? CLEAR_INPUT : '') + PASTE_START + normalized + PASTE_END + SUBMIT;
 }
 
 /** A content block as the structured transport models it — only `text` survives a PTY. */

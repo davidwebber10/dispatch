@@ -10,6 +10,12 @@ export interface StatusContext {
   codexHelperPath: string;
   /** Absolute path to the Grok hook helper script. */
   grokHelperPath?: string;
+  /**
+   * The share tool gate's PreToolUse command hook (share/gate-hook.ts): its script, the marker folder,
+   * and the threads whose running process has the hook (a share lets viewers type only into those).
+   */
+  /** `ready.mark`: a Pretty process with the gate (ready now); `ready.expect`: a CLI one (ready at its first hook call). */
+  shareGate?: { script: string; dir: string; ready: { mark(terminalId: string): void; expect?(terminalId: string): void } };
 }
 
 /**

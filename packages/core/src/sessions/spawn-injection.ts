@@ -1,3 +1,4 @@
+import { gateHookCommand } from '../share/gate-hook.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -134,14 +135,23 @@ export class SpawnInjection {
    * artifact — Grok, whose plugin directory carries both. Claude writes a settings file and
    * Codex passes argv, so for them the specs are already handled by composeInjection.
    */
+  /** The share tool gate's command hook line for a Claude thread (share/gate-hook.ts), or undefined. */
+  gateCommand(terminalId: string): string | undefined {
+    const ctx = this.wiring.statusContext;
+    if (!ctx?.shareGate) return undefined;
+    return gateHookCommand(ctx.shareGate.script, ctx.shareGate.dir, terminalId, `${ctx.serverUrl}/api/events/claude/${terminalId}?gate=1`);
+  }
+
   buildStatusHooks(terminalId: string, type: string, mcpSpecs: McpServerSpec[] = [], keyed = false): StatusHooksInjection | undefined {
     const ctx = this.wiring.statusContext;
     if (!ctx) return undefined;
     const provider = getProvider(type);
+    const gateCommand = type === 'claude-code' ? this.gateCommand(terminalId) : undefined;
     const plan = provider.buildStatusHooks?.({
       serverUrl: ctx.serverUrl,
       terminalId,
       keyed,
+      ...(gateCommand ? { gateCommand } : {}),
       codexHelperPath: ctx.codexHelperPath,
       grokHelperPath: ctx.grokHelperPath,
     });
@@ -176,7 +186,9 @@ export class SpawnInjection {
         fs.writeFileSync(file, JSON.stringify(settings, null, 2), { mode: 0o600 });
         try { fs.chmodSync(file, 0o600); } catch { /* best effort on FS that lacks chmod */ }
         publishToAgent(file);
-        return { claudeSettingsPath: file };
+        // A CLI process is gated only once one of its hooks calls in (share review 2, L9: hooks may be off).
+        if (gateCommand) { const r = ctx.shareGate?.ready; if (r?.expect) r.expect(terminalId); else r?.mark(terminalId); }
+        return { claudeSettingsPath: file, ...(gateCommand ? { shareGate: true } : {}) };
       } catch {
         return undefined; // hooks are best-effort; never block a spawn
       }

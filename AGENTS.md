@@ -4,6 +4,8 @@ You are an AI coding agent setting up **Dispatch** on the user's macOS machine. 
 steps in order. They are **idempotent** — safe to re-run. Stop and ask the user only when a
 step needs a credential or a decision you can't make safely.
 
+The human-readable setup guide (with expected output and troubleshooting) is [`docs/setup.md`](docs/setup.md).
+
 ## Goal
 
 A running Dispatch daemon on `http://localhost:3456`, optionally exposed publicly via
@@ -40,11 +42,11 @@ command -v codex  && codex --version     # Codex
 
 ## 2. Build and install the daemon
 
-From the repo root:
+From the repo root (on a fresh clone `packages/cli/dist` does not exist yet, so run the installer
+first; later rebuilds can use `./bin/dispatch build`). The full human guide is [`docs/setup.md`](docs/setup.md).
 
 ```bash
-./bin/dispatch build      # pnpm install + build server and web client
-./bin/dispatch install    # write the launchd plist, load and start it
+./scripts/install.sh      # check prerequisites, pnpm install + build, write the launchd plist, start it
 ./bin/dispatch status     # confirm it is loaded and HTTP-reachable
 ```
 
@@ -83,7 +85,7 @@ those to the user rather than guessing.
 
 ```bash
 dispatch restart      # after pulling changes or editing config
-dispatch update       # git pull + rebuild + restart
+dispatch update       # move to the newest published release on main, rebuild + restart
 dispatch uninstall    # remove the daemon (keeps ~/.dispatch)
 PORT=4000 dispatch install   # use a non-default port
 ```
