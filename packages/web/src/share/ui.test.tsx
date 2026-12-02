@@ -485,8 +485,59 @@ describe('ShareApp', () => {
     });
   });
 
+  // The page width: a phone (600 px and less) keeps the three tabs; wider shows a right column.
+  const widthIs = (width: number) => {
+    vi.stubGlobal('innerWidth', width);
+    vi.stubGlobal('matchMedia', (q: string) => {
+      const max = /max-width:\s*(\d+)px/.exec(q); const min = /min-width:\s*(\d+)px/.exec(q);
+      return { matches: (!max || width <= Number(max[1])) && (!min || width >= Number(min[1])) && !q.includes('pointer: fine'), media: q, addEventListener() {}, removeEventListener() {} };
+    });
+  };
+  const tabsCfg = (tabs: string[]) => ({ mode: 'view', tools: [], expiresAt: null, title: 'T', tabs });
+  const withTabs = (ws: FakeWS, on: string[]) => act(() => {
+    ws.frame({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', seq: 1, payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }] } } }] });
+    ws.frame({ t: 'config', config: tabsCfg(on) });
+    ws.frame({ t: 'tabs', tabs: [{ id: 'previews:inbox', label: 'Inbox', icon: 'tray' }, { id: 'files', label: 'Files', icon: 'folder' }] });
+    if (on.includes('previews:inbox')) ws.frame({ t: 'tab', tab: 'previews:inbox', cards: [{ id: 'c1', title: 'Run the tests', kind: 'command', at: '2026-12-02T10:00:00.000Z', body: ['npm test'] }] });
+  });
+
+  describe('desktop: the thread in the middle, Inbox and Files in a right column (owner, 2026-12-02)', () => {
+    it('both on: no tabs; the thread shows; the column has a switch; Inbox rows are the compact Inbox', async () => {
+      widthIs(1280);
+      const { ws } = await connect('pretty', 'view');
+      withTabs(ws, ['previews:inbox', 'files']);
+      expect(screen.queryByRole('tablist')).toBeNull();
+      const side = screen.getByRole('complementary');
+      expect(document.querySelector('.share-main--hidden')).toBeNull();
+      expect(document.querySelector('[data-share-item="1"]')).not.toBeNull();
+      expect(screen.getAllByRole('radio').map((r) => r.textContent)).toEqual(['Inbox1', 'Files']);
+      expect(side.querySelector('[data-testid="inbox-row"][data-item="c1"]')).not.toBeNull();
+      fireEvent.click(screen.getByRole('radio', { name: /Files/ }));
+      expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'files', rid: expect.any(String), op: 'list', path: '' });
+    });
+
+    it('only Inbox on: the column shows it with no switch', async () => {
+      widthIs(1280);
+      const { ws } = await connect('pretty', 'view');
+      withTabs(ws, ['previews:inbox']);
+      expect(screen.getByRole('complementary')).toBeInTheDocument();
+      expect(screen.queryByRole('radio')).toBeNull();
+      expect(screen.getByText('Run the tests')).toBeInTheDocument();
+    });
+
+    it('neither on: no column; the thread takes the width', async () => {
+      widthIs(1280);
+      const { ws } = await connect('pretty', 'view');
+      withTabs(ws, []);
+      expect(screen.queryByRole('complementary')).toBeNull();
+      expect(screen.queryByRole('tablist')).toBeNull();
+    });
+  });
+
   it('share tabs: the owner turns Inbox on, a viewer opens it; off sends the viewer back to the thread at once', async () => {
+    widthIs(390);
     const { ws } = await connect('pretty', 'view');
+    expect(screen.queryByRole('complementary')).toBeNull();
     expect(screen.queryByRole('tablist')).toBeNull();
     const cfg = (tabs: string[]) => ({ mode: 'view', tools: [], expiresAt: null, title: 'T', tabs });
     act(() => {
@@ -496,8 +547,10 @@ describe('ShareApp', () => {
       ws.frame({ t: 'tab', tab: 'previews:inbox', cards: [{ id: 'c1', title: 'Run the tests', kind: 'command', at: '2026-12-02T10:00:00.000Z', body: ['npm test'] }] });
     });
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Thread', 'Inbox1', 'Files']);
+    expect(screen.queryByRole('complementary')).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: /Inbox/ }));
     expect(screen.getByText('Run the tests')).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="inbox-row"][data-item="c1"]')).not.toBeNull();
     // The transcript stays mounted under the tab.
     expect(document.querySelector('[data-share-item="1"]')).not.toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: /Files/ }));
