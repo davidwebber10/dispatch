@@ -6,7 +6,7 @@
 // (the room can no longer check what it cannot read), and only then given to the reducer. A content frame that
 // comes plain, or does not open, is dropped. The page's own prompts, edits, drafts and files requests leave sealed.
 import {
-  E2E, LIMITS, ReplayGuard, SEALED_VIEWER, aadOf, isPlainType, sealSpec, cleanCards, cleanFilesAnswer, cleanLive, cleanOlderAnswer,
+  E2E, LIMITS, ReplayGuard, SEALED_VIEWER, aadOf, isPlainType, onlyKeys, routingKeys, sealSpec, cleanCards, cleanFilesAnswer, cleanLive, cleanOlderAnswer,
   isSealed, kdfInfo, kdfSaltText, nextCounter, padPlain, slotOf, splitFrame, type RoomToViewerFrame, type Sealed, type SealSpec,
 } from './protocol';
 
@@ -134,13 +134,16 @@ export class PageSeal {
     const t = raw.t;
     if (t === 'prompt-ack') {
       // My own prompt, echoed: it opens with my key and my vid (no replay check: it is mine).
-      if (!isSealed(raw.e) || typeof raw.pid !== 'string') return null;
+      if (!isSealed(raw.e) || typeof raw.pid !== 'string' || !onlyKeys(raw, ['pid', 'imageId'])) return null;
       const body = await this.open(this.v, aadOf(this.shareId, 'v', 'prompt', raw.e.n, [this.vid ?? '', raw.imageId]), raw.e);
       if (!isObj(body) || !isStr(body.text, LIMITS.promptMaxBytes * 2)) return null;
       return { t: 'prompt-ack', pid: raw.pid, text: body.text.trim() };
     }
     const spec = sealSpec('h', t);
     if (!spec || !isSealed(raw.e)) return null;
+    // Only the plain routing keys of the type (Fable H1): the relay cannot add a field that the body lacks or replace
+    // one it has. (An answer to me comes without its vid: the room takes it off; I bind my own.)
+    if (!onlyKeys(raw, routingKeys('h', spec).filter((k) => k !== 'vid'))) return null;
     const e = raw.e;
     // A draft from another viewer is theirs (direction v, their vid); the owner's is the host's.
     const viewerDraft = t === 'draft' && isObj(raw.who) && raw.who.id !== 'owner';
@@ -152,7 +155,8 @@ export class PageSeal {
     const aad = aadOf(this.shareId, viewerDraft ? 'v' : 'h', t, e.n, useSpec.aad.map((k) => route[k]));
     const body = await this.open(viewerDraft ? this.v : this.h, aad, e);
     if (!isObj(body)) return null;
-    const { e: _e, vid: _vid, ...plain } = raw;
+    const plain: Record<string, unknown> = {};
+    for (const k of spec.plain) if (k !== 'vid' && raw[k] !== undefined) plain[k] = raw[k];
     let out = checkBody(t, { ...body, ...plain, t });
     // A malformed answer to my request: I learn that it failed (else my request waits for ever).
     if (!out && t === 'older-res' && typeof raw.rid === 'string') out = { t, rid: raw.rid, ok: false, error: 'The older messages could not be shown.' };

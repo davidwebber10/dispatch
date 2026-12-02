@@ -970,7 +970,11 @@ export function nextCounter(prev: number, nowMs: number): number {
  * frame, and a viewer fills in its own for an answer the room routed to it). `slot`: the receiver's replay slot
  * (`ge`: a replace frame, which a reconnect may bring again with the same counter). `max`: the largest sealed part.
  */
-export interface SealSpec { plain: readonly string[]; aad: readonly string[]; slot: string; ge?: true; max: number }
+export interface SealSpec {
+  plain: readonly string[]; aad: readonly string[]; slot: string; ge?: true; max: number;
+  /** A viewer's frame: the routing fields the room adds on the way to the host (Fable H1: nothing else may come). */
+  added?: readonly string[];
+}
 
 /** Host → viewers (direction 'h'). */
 export const SEALED_HOST: Record<string, SealSpec> = {
@@ -988,11 +992,26 @@ export const SEALED_HOST: Record<string, SealSpec> = {
 
 /** Viewer → host (direction 'v'). The room adds `vid` (and `pid`, `name`, `who`) on the way. */
 export const SEALED_VIEWER: Record<string, SealSpec> = {
-  prompt: { plain: ['imageId'], aad: ['vid', 'imageId'], slot: 'prompt', max: sealedChars(LIMITS.promptMaxBytes + 256) },
-  'edit-prompt': { plain: ['pid'], aad: ['vid', 'pid'], slot: 'prompt', max: sealedChars(LIMITS.promptMaxBytes + 256) },
-  draft: { plain: [], aad: ['vid'], slot: 'draft', max: sealedChars(LIMITS.promptMaxBytes + 256) },
-  files: { plain: ['rid'], aad: ['vid', 'rid'], slot: 'files', max: sealedChars(TAB_LIMITS.filesPathMaxChars * 3 + 256) },
+  prompt: { plain: ['imageId'], aad: ['vid', 'imageId'], slot: 'prompt', added: ['pid', 'vid', 'name'], max: sealedChars(LIMITS.promptMaxBytes + 256) },
+  'edit-prompt': { plain: ['pid'], aad: ['vid', 'pid'], slot: 'prompt', added: ['vid'], max: sealedChars(LIMITS.promptMaxBytes + 256) },
+  draft: { plain: [], aad: ['vid'], slot: 'draft', added: ['who'], max: sealedChars(LIMITS.promptMaxBytes + 256) },
+  files: { plain: ['rid'], aad: ['vid', 'rid'], slot: 'files', added: ['vid'], max: sealedChars(TAB_LIMITS.filesPathMaxChars * 3 + 256) },
 };
+
+/**
+ * The keys a sealed frame may carry beside `t` and `e` as it reaches its receiver (Fable H1): its plain routing fields,
+ * and for a viewer's frame the ones the room adds. A receiver refuses a frame with any other key, and builds what it
+ * takes from the opened body and these keys only, so the relay can never add or replace content.
+ */
+export function routingKeys(dir: SealDir, spec: SealSpec): readonly string[] {
+  return dir === 'v' ? [...new Set([...spec.plain, ...(spec.added ?? [])])] : spec.plain;
+}
+
+/** The frame has only `t`, `e` and the allowed routing keys. */
+export function onlyKeys(f: Record<string, unknown>, allowed: readonly string[]): boolean {
+  for (const k of Object.keys(f)) if (k !== 't' && k !== 'e' && !allowed.includes(k)) return false;
+  return true;
+}
 
 /**
  * The frame types that go plain, per direction (Fable L1: closed by default). A sender seals a type of SEALED_HOST or

@@ -6,7 +6,7 @@
 // mask floor), and is wiped when the share ends (store.ts endShareRow). A new link always gets a new key.
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import {
-  E2E, ReplayGuard, aadOf, isPlainType, sealSpec, isSealed, kdfInfo, kdfSaltText, nextCounter, padPlain, slotOf, splitFrame,
+  E2E, ReplayGuard, aadOf, isPlainType, onlyKeys, routingKeys, sealSpec, isSealed, kdfInfo, kdfSaltText, nextCounter, padPlain, slotOf, splitFrame,
   type HostFrame, type RoomToHostFrame, type Sealed, type SealSpec,
 } from './protocol.js';
 
@@ -117,6 +117,9 @@ export class ShareSeal {
     const spec = sealSpec('v', t);
     if (!spec) return isPlainType('roomToHost', t) ? frame as unknown as RoomToHostFrame : null;
     if (!isSealed(frame.e)) return null;
+    // Only the routing keys the room may add (Fable H1): a frame with any other plain key is refused whole.
+    const allowed = routingKeys('v', spec);
+    if (!onlyKeys(frame, allowed)) return null;
     const vid = t === 'draft' ? (isObj(frame.who) ? frame.who.id : undefined) : frame.vid;
     if (typeof vid !== 'string' || !vid) return null;
     const e = frame.e;
@@ -130,9 +133,10 @@ export class ShareSeal {
     if (!isObj(body)) return null;
     this.guard.commit(vid, slot, e.n);
     if (slot === 'prompt') { try { this.o.onPromptSeen?.(this.guard.dump('prompt')); } catch { /* kept in memory */ } }
-    const { e: _e, clear: _c, ...rest } = frame;
+    const routing: Record<string, unknown> = { t };
+    for (const k of allowed) if (frame[k] !== undefined) routing[k] = frame[k];
     // The sealed fields first, then the routing fields: the plaintext can never change who sent it or what it answers.
-    return { ...body, ...rest, ...(t === 'draft' ? {} : { vid }) } as unknown as RoomToHostFrame;
+    return { ...body, ...routing, ...(t === 'draft' ? {} : { vid }) } as unknown as RoomToHostFrame;
   }
 
   /** A viewer's image upload (counter, IV, ciphertext), opened with that viewer's vid; null when it does not open. */
