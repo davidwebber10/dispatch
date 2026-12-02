@@ -1680,12 +1680,33 @@ describe('ShareService: live text (2026-12-02)', () => {
   const SECRET_VALUE = 'SUPERSECRETVALUE123';
   /** The page's live blocks after every live frame the host sent. */
   const foldLive = (frames: any[]): LiveText[] => { let st: LiveText[] = []; for (const f of frames) st = applyLive(st, cleanLive(f)!); return st; };
+  const ANA = { t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] };
+
+  test('no viewer in the room: no live frame leaves; the first viewer gets the whole text (Fable review L4)', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'Hello there ' }]);
+    await flush(150);
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'Hello there world ' }]);
+    await flush(150);
+    expect(k.hosts[0].of('live')).toEqual([]);
+    k.hosts[0].room(ANA);
+    await flush(150);
+    expect(k.hosts[0].of('live')).toHaveLength(1);
+    expect(foldLive(k.hosts[0].of('live'))).toEqual([{ key: 'b1', kind: 'text', base: 0, text: 'Hello there world ' }]);
+    // The last viewer leaves: no more live frames.
+    k.hosts[0].room({ t: 'viewers', list: [] });
+    k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'Hello there world again ' }]);
+    await flush(150);
+    expect(k.hosts[0].of('live')).toHaveLength(1);
+  });
 
   test('deltas reach View only and Interact viewers as throttled live frames (about 10 a second), word by word', async () => {
     const k = setup({ threads: { t1: { structured: true } } });
     await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
     await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
-    for (const h of k.hosts) h.open();
+    for (const h of k.hosts) { h.open(); h.room(ANA); }
     let text = '';
     for (let i = 0; i < 30; i++) {
       text += `word${i} `;
@@ -1708,6 +1729,7 @@ describe('ShareService: live text (2026-12-02)', () => {
     const k = setup({ threads: { t1: { structured: true } }, secrets: [SECRET_VALUE] });
     await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
     k.hosts[0].open();
+    k.hosts[0].room(ANA);
     k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'my key is SUPERSEC' }]);
     await flush(150);
     k.setLive('t1', [{ key: 'b1', kind: 'text', text: `my key is ${SECRET_VALUE} ok ` }]);
@@ -1722,6 +1744,7 @@ describe('ShareService: live text (2026-12-02)', () => {
     const k = setup({ threads: { t1: { structured: true } } });
     await k.svc.create('t1', { mode: 'view', tools: [], minutes: 30 });
     k.hosts[0].open();
+    k.hosts[0].room(ANA);
     k.setLive('t1', [{ key: 'b1', kind: 'text', text: 'Hello world ' }]);
     await flush(150);
     expect(k.hosts[0].of('live').at(-1)).toMatchObject({ seq: 0, blocks: [{ key: 'b1', text: 'Hello world ' }] });
@@ -1752,6 +1775,7 @@ describe('ShareService: live text (2026-12-02)', () => {
     expect(last.blocks[0]).toMatchObject({ at: 0, full: true, text: '{"command": "ls -la ', name: 'Bash', id: 'tu1' });
     await k.svc.create('t2', { mode: 'view', tools: [], minutes: 30 });
     k.hosts[1].open();
+    k.hosts[1].room(ANA);
     k.setLive('t2', [{ key: 'b9', kind: 'text', text: 'cli text ' }]);
     await flush(150);
     expect(k.hosts[1].of('live')).toEqual([]);

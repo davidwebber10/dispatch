@@ -857,6 +857,9 @@ export class ShareService {
 
   private sendLive(l: Live): void {
     if (!this.d.live || this.live.get(l.row.id) !== l || !l.conn.online) return;
+    // No viewer in the room (Fable review L4): nothing leaves. The `viewers` frame of the first one resets the
+    // stream and schedules a full frame.
+    if (!l.viewers.length) return;
     // An item written since the last items frame goes first: the block it ended leaves the live list only after it.
     if (l.itemsTimer) { clearTimeout(l.itemsTimer); l.itemsTimer = null; this.flushItems(l); }
     const tid = l.row.terminalId;
