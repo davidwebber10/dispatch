@@ -422,7 +422,7 @@ describe('ShareService: viewer prompts and the gate', () => {
     await flush();
     expect(k.svc.approve(info.id, 'p2', { rev: 1 })).toBe(true);
     expect(k.sent).toHaveLength(1);
-    expect(k.hosts[0].of('prompt-state').at(-1)).toEqual({ t: 'prompt-state', pid: 'p2', state: 'queued', reason: 'It goes in when the current viewer message finishes.' });
+    expect(k.hosts[0].of('prompt-state').at(-1)).toEqual({ t: 'prompt-state', pid: 'p2', vid: 'v2', state: 'queued', reason: 'It goes in when the current viewer message finishes.' });
     expect(k.svc.forTerminal('t1').interact?.queued).toMatchObject([{ pid: 'p2', by: 'owner' }]);
     k.manager.emit('idle', 't1', {});
     expect(k.sent).toHaveLength(2);
@@ -1945,6 +1945,42 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     // The stored high-water mark is ahead of every counter sealed (the fake host does not seal: seal one here).
     const w = k.hosts[0].o.seal!.sealHost({ t: 'items', items: [] }) as { e: { n: number } };
     expect(getShare(k.db, info.id)!.hwm).toBeGreaterThan(w.e.n);
+  });
+
+  test('Fable L5: the room\'s viewers list is cleaned and capped before the owner sees it', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    const junk = [
+      { vid: 'v1', name: 'Ana' }, { vid: 'v1', name: 'Ana again' }, { vid: 'bad vid!', name: 'Bo' }, { vid: 'v3', name: '<img src=x>' },
+      { vid: 'v4', name: 'x'.repeat(500) }, { vid: 'v5', name: '  Cy  ' }, 'nope', null,
+      ...Array.from({ length: 40 }, (_, i) => ({ vid: `w${i}`, name: `Person ${i}` })),
+    ];
+    k.hosts[0].room({ t: 'viewers', list: junk });
+    const v = k.svc.forTerminal('t1').view!.viewers;
+    expect(v[0]).toEqual({ vid: 'v1', name: 'Ana' });
+    expect(v[1]).toEqual({ vid: 'v5', name: 'Cy' });
+    expect(v.map((x) => x.vid)).not.toContain('bad vid!');
+    expect(v.map((x) => x.vid)).not.toContain('v3');
+    expect(v.map((x) => x.vid)).not.toContain('v4');
+    expect(v.length).toBeLessThanOrEqual(12);
+  });
+
+  test('Fable L5: a prompt state is bound to the vid of the message\'s writer (another viewer\'s page cannot open it)', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'hello' });
+    await flush(10);
+    const st = k.hosts[0].of('prompt-state').at(-1);
+    expect(st).toMatchObject({ pid: 'p1', vid: 'v1' });
+    const row = getShare(k.db, info.id)!;
+    const wire = k.hosts[0].o.seal!.sealHost(st)!;
+    expect(wire).not.toHaveProperty('vid');
+    const mine = await PageSeal.create(info.id, row.key!, row.pin); mine.vid = 'v1';
+    const other = await PageSeal.create(info.id, row.key!, row.pin); other.vid = 'v2';
+    expect(await other.openRoom(wire)).toBeNull();
+    expect(await mine.openRoom(wire)).toMatchObject({ t: 'prompt-state', pid: 'p1' });
   });
 
   test('a viewer draft is checked here (the room cannot read it): a string within the cap, else dropped', async () => {

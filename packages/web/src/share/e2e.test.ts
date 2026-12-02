@@ -264,10 +264,19 @@ describe('Fable L9: the page counts from the room clock, and above the daemon fl
     } finally { Date.now = real; }
   });
 
+  it('Fable L5: a prompt state sealed for another viewer does not open on my page', async () => {
+    const { host, page } = await pair();
+    const theirs = host.sealHost({ t: 'prompt-state', pid: 'p9', vid: 'v2', state: 'declined' } as never)!;
+    expect(theirs).not.toHaveProperty('vid');
+    expect(await page.openRoom(theirs)).toBeNull();
+    const mine = host.sealHost({ t: 'prompt-state', pid: 'p1', vid: 'v1', state: 'sent' } as never)!;
+    expect(await page.openRoom(mine)).toMatchObject({ t: 'prompt-state', pid: 'p1', state: 'sent' });
+  });
+
   it('a prompt-state with a floor raises my counter above it (the daemon refused my counter)', async () => {
     const { host, page } = await pair();
     const floor = (Date.now() + 60_000) * 1000;
-    const st = host.sealHost({ t: 'prompt-state', pid: 'p1', state: 'blocked', reason: 'This message arrived too late. Send it again.', floor } as never)!;
+    const st = host.sealHost({ t: 'prompt-state', pid: 'p1', vid: 'v1', state: 'blocked', reason: 'This message arrived too late. Send it again.', floor } as never)!;
     expect(await page.openRoom(st)).toMatchObject({ t: 'prompt-state', pid: 'p1', state: 'blocked' });
     const p = await page.sealViewer({ t: 'prompt', text: 'again' });
     expect((p.e as { n: number }).n).toBeGreaterThan(floor);

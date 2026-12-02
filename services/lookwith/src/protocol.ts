@@ -1009,7 +1009,7 @@ export const SEALED_HOST: Record<string, SealSpec> = {
   tab: { plain: ['tab'], aad: ['tab'], slot: 'tab', ge: true, max: sealedChars(TAB_LIMITS.tabMaxBytes + 4096) },
   'files-res': { plain: ['vid', 'rid'], aad: ['vid', 'rid'], slot: 'reply', max: sealedChars(TAB_LIMITS.filesTextMaxBytes * 2) },
   'older-res': { plain: ['vid', 'rid'], aad: ['vid', 'rid'], slot: 'reply', max: sealedChars(OLDER_LIMITS.answerMaxBytes + 4096) },
-  'prompt-state': { plain: ['pid', 'state'], aad: ['pid', 'state'], slot: 'reply', max: sealedChars(LIMITS.promptMaxBytes + 1024) },
+  'prompt-state': { plain: ['pid', 'state'], aad: ['vid', 'pid', 'state'], slot: 'reply', max: sealedChars(LIMITS.promptMaxBytes + 1024) },
   draft: { plain: ['who'], aad: [], slot: 'draft', max: sealedChars(LIMITS.promptMaxBytes + 256) },
 };
 

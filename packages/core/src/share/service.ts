@@ -12,7 +12,7 @@ import type { AssistRunner } from '../assist/run.js';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import {
-  IMAGE_LIMITS, KEY_FRAGMENT, LIMITS, OWNER_COLOR, PROTOCOL_VERSION, SCROLL_LIMITS, cleanAnchor, nameKey, cleanRange, cleanScroll, isAnchor, isImageId, isRange,
+  IMAGE_LIMITS, KEY_FRAGMENT, LIMITS, OWNER_COLOR, PROTOCOL_VERSION, SCROLL_LIMITS, cleanAnchor, cleanName, nameKey, cleanRange, cleanScroll, isAnchor, isImageId, isRange,
   type CreateShareBody, type HostPromptFrame, type ShareImagesSetting, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
 } from './protocol.js';
 import { ShareInputError, ShareServerConfigStore, comboProblem, testHostedRelay, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
@@ -231,11 +231,42 @@ function textOf(payload: unknown): string {
   return '';
 }
 
+/** The most prompts whose writer a live share remembers (the oldest goes first). */
+const PID_VID_MAX = 500;
+const VID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+function rememberVid(l: { pidVid: Map<string, string> }, pid: string, vid: string): void {
+  if (!VID_RE.test(vid)) return;
+  l.pidVid.delete(pid);
+  l.pidVid.set(pid, vid);
+  while (l.pidVid.size > PID_VID_MAX) l.pidVid.delete(l.pidVid.keys().next().value as string);
+}
+
+/**
+ * The room's viewers list (Fable L5): the room asserts it, so the owner's screen takes only a well-formed vid and
+ * a name that cleanName accepts, once per vid, at most LIMITS.maxViewers.
+ */
+export function cleanViewers(list: unknown): { vid: string; name: string }[] {
+  if (!Array.isArray(list)) return [];
+  const out: { vid: string; name: string }[] = [];
+  for (const v of list) {
+    if (out.length >= LIMITS.maxViewers) break;
+    if (!v || typeof v !== 'object') continue;
+    const { vid, name } = v as { vid?: unknown; name?: unknown };
+    if (typeof vid !== 'string' || !VID_RE.test(vid) || out.some((x) => x.vid === vid)) continue;
+    const n = cleanName(name);
+    if (n) out.push({ vid, name: n });
+  }
+  return out;
+}
+
 interface Live {
   row: ShareRow;
   conn: HostLike;
   /** The share's end-to-end sealing (e2e.ts): the host socket seals and opens with it; a viewer's image opens with it. */
   seal: ShareSeal;
+  /** Which viewer wrote each prompt (pid → vid), so its states are bound to that viewer (Fable L5). Capped. */
+  pidVid: Map<string, string>;
   /** The last snapshot sent because the room asked (resync), for the throttle. */
   resyncAt: number;
   viewers: Viewer[];
@@ -909,7 +940,7 @@ export class ShareService {
       get bufferedAmount() { return raw.bufferedAmount ?? 0; },
     };
     const l: Live = {
-      row, conn, seal, resyncAt: 0, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
+      row, conn, seal, pidVid: new Map(), resyncAt: 0, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
       liveStream: new LiveStream(), liveTimer: null, liveAt: 0, liveSkip: row.history ? new Set() : this.openBlockKeys(row),
       draftTimes: [], presenceTimes: [], scrollTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
       lastState: null, olderTimes: new Map(), olderRoom: [], olderBytes: new Map(), olderRoomBytes: [],
@@ -1363,7 +1394,7 @@ export class ShareService {
     const from = { mode: l.row.mode, shareId: l.row.id };
     switch (f.t) {
       case 'viewers':
-        l.viewers = Array.isArray(f.list) ? f.list.filter((v) => v && typeof v.vid === 'string' && typeof v.name === 'string') : [];
+        l.viewers = cleanViewers(f.list);
         for (const vid of [...l.activity.keys()]) if (!l.viewers.some((v) => v.vid === vid)) l.activity.delete(vid);
         this.sendOwners(tid, { t: 'viewers', list: l.viewers, ...from });
         this.changed(tid, l.row.mode);
@@ -1375,6 +1406,7 @@ export class ShareService {
         return;
       case 'prompt':
         if (typeof f.pid !== 'string' || typeof f.text !== 'string' || typeof f.name !== 'string') return;
+        rememberVid(l, f.pid, String(f.vid ?? ''));
         if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) { this.sendState(shareId, f.pid, 'blocked', 'The message is too long.'); return; }
         if ((f as HostPromptFrame).imageId !== undefined) {
           // The image's SHA-256 is in the sealed prompt (Fable L6): only that image opens for this message.
@@ -1641,7 +1673,9 @@ export class ShareService {
   }
 
   private sendState(shareId: string, pid: string, state: PromptState, reason?: string, text?: string, floor?: number): void {
-    this.live.get(shareId)?.conn.send({ t: 'prompt-state', pid, state, ...(reason ? { reason } : {}), ...(text !== undefined ? { text } : {}), ...(floor !== undefined ? { floor } : {}) });
+    const l = this.live.get(shareId);
+    // Bound to the writer's vid (Fable L5): the room routes by pid, and only that viewer's page opens it.
+    l?.conn.send({ t: 'prompt-state', pid, vid: l.pidVid.get(pid) ?? '', state, ...(reason ? { reason } : {}), ...(text !== undefined ? { text } : {}), ...(floor !== undefined ? { floor } : {}) });
   }
 
   /**

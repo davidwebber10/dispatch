@@ -255,7 +255,7 @@ describe('lookwith relay (live)', () => {
     expect(hpr).toMatchObject({ pid: ack.pid, name: 'Ana', text: 'please read README' });
     v.send({ t: 'prompt', text: 'again' });
     expect((await v.next('error')).code).toBe('rate-limited');
-    h.send({ t: 'prompt-state', pid: ack.pid, state: 'sent' });
+    h.send({ t: 'prompt-state', pid: ack.pid, vid: hpr.vid, state: 'sent' });
     expect(await v.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'sent' });
     await new Promise((r) => setTimeout(r, 300));
     expect(v2.frames.some((f) => f.t === 'prompt-state')).toBe(false); // only the writer learns the state
@@ -427,11 +427,11 @@ describe('lookwith relay (live)', () => {
     a.send({ t: 'edit-prompt', pid: ack.pid, text: '  better words  ' });
     // Sealed: the room cannot trim the text; the daemon does (service.ts).
     expect(await h.next('edit-prompt')).toEqual({ t: 'edit-prompt', pid: ack.pid, vid: ah.vid, text: '  better words  ' });
-    h.send({ t: 'prompt-state', pid: ack.pid, state: 'checking', text: 'better words' });
+    h.send({ t: 'prompt-state', pid: ack.pid, vid: ah.vid, state: 'checking', text: 'better words' });
     expect(await a.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'checking', text: 'better words' });
     a.send({ t: 'cancel-prompt', pid: ack.pid });
     expect(await h.next('cancel-prompt')).toEqual({ t: 'cancel-prompt', pid: ack.pid, vid: ah.vid });
-    h.send({ t: 'prompt-state', pid: ack.pid, state: 'cancelled' });
+    h.send({ t: 'prompt-state', pid: ack.pid, vid: ah.vid, state: 'cancelled' });
     expect(await a.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'cancelled' });
     // Final: the room forgets the pid, so a later edit is refused.
     await new Promise((r) => setTimeout(r, 200));
@@ -638,7 +638,7 @@ describe('lookwith relay (live): the relay never sees thread content', () => {
     const img = Buffer.from(await (await fetch(`${BASE}/api/shares/${s}/images/${imageId}`, { headers: AUTH })).arrayBuffer());
     expect(img.toString('latin1')).not.toContain(S.image);
     expect(hostSealOf(s).openImage(img, hello.vid, createHash('sha256').update(S.image).digest('hex'))?.toString()).toBe(S.image);
-    h.send({ t: 'prompt-state', pid: ack.pid, state: 'declined', reason: S.reason });
+    h.send({ t: 'prompt-state', pid: ack.pid, vid: hello.vid, state: 'declined', reason: S.reason });
     expect((await v.next('prompt-state')).reason).toBe(S.reason);
     await new Promise((r) => setTimeout(r, 2600)); // the room's snapshot flush (2 s)
 
