@@ -13,6 +13,14 @@ describe('account ids', () => {
     fs.writeFileSync(f, JSON.stringify({ oauthAccount: { accountUuid: 'u-2', pad: 'x' } }));
     expect(claudeAccountId({}, home)).toBe('u-2');
   });
+  it('a switch of organization by the same person is a new account (personal Ultra to Team)', () => {
+    const h = fs.mkdtempSync(path.join(os.tmpdir(), 'acct-org-'));
+    const f = path.join(h, '.claude.json');
+    fs.writeFileSync(f, JSON.stringify({ oauthAccount: { accountUuid: 'u-1', organizationUuid: 'org-personal' } }));
+    expect(claudeAccountId({}, h)).toBe('u-1:org-personal');
+    fs.writeFileSync(f, JSON.stringify({ oauthAccount: { accountUuid: 'u-1', organizationUuid: 'org-team', pad: 'xx' } }));
+    expect(claudeAccountId({}, h)).toBe('u-1:org-team');
+  });
   it('honors CLAUDE_CONFIG_DIR and CODEX_HOME, and returns "" when unreadable', () => {
     const cfg = path.join(home, 'cfg'); fs.mkdirSync(cfg);
     fs.writeFileSync(path.join(cfg, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'a@b.c' } }));
