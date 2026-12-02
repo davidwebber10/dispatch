@@ -1,0 +1,101 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { DISPATCH_TOKEN, PtyViewerTags, rewritePtyViewerTags, scrubText, unwrapViewerTags, viewerItems } from './viewer-scrub.js';
+
+// The leaks an end-to-end test found (2026-12-01): what a viewer must never get, whatever the share's Hide secrets says.
+
+const HOME = '/Users/owner';
+const CTX = { home: HOME, dirs: [`${HOME}/.dispatch`, '/var/run/dispatch-agent/hooks'], ports: [3997] };
+
+describe('scrubText: the owner\'s home, the daemon\'s own URL and its folders', () => {
+  test('the hook command line of a denied tool (the e2e evidence) keeps no path, terminal id or port', () => {
+    const leak = "PreToolUse:Read hook error: [/bin/sh '/Users/owner/.dispatch/share-gate/gate-hook.sh' '/Users/owner/.dispatch/share-gate/48f95bdb-5e2a.turn' 'http://127.0.0.1:3997/api/events/claude/48f95bdb-5e2a?gate=1']: The owner allows only: Read.";
+    const out = scrubText(leak, CTX);
+    expect(out).toBe(`PreToolUse:Read hook error: [/bin/sh '${DISPATCH_TOKEN}' '${DISPATCH_TOKEN}' '${DISPATCH_TOKEN}']: The owner allows only: Read.`);
+  });
+
+  test('home becomes ~; only the whole folder name matches', () => {
+    expect(scrubText('cat /Users/owner/proj/a.txt and /Users/owner', CTX)).toBe('cat ~/proj/a.txt and ~');
+    expect(scrubText('/Users/ownerX/a', CTX)).toBe('/Users/ownerX/a');
+    expect(scrubText('"/Users/owner"', CTX)).toBe('"~"');
+  });
+
+  test('loopback URLs of the daemon\'s own ports become [dispatch]; other ports stay', () => {
+    expect(scrubText('see http://localhost:3997/api/x and http://127.0.0.1:3997', CTX)).toBe(`see ${DISPATCH_TOKEN} and ${DISPATCH_TOKEN}`);
+    expect(scrubText('dev server http://localhost:3000/ and http://127.0.0.1:39970/', CTX)).toBe('dev server http://localhost:3000/ and http://127.0.0.1:39970/');
+    expect(scrubText('http://[::1]:3997/x', CTX)).toBe(DISPATCH_TOKEN);
+  });
+
+  test('a folder outside home (the agent run dir) becomes [dispatch]', () => {
+    expect(scrubText('/var/run/dispatch-agent/hooks/t1.json', CTX)).toBe(DISPATCH_TOKEN);
+  });
+
+  test('no context: the text as it is', () => {
+    expect(scrubText('/Users/owner/a', {})).toBe('/Users/owner/a');
+  });
+});
+
+describe('viewerItems: no daemon or system notices, no viewer tags', () => {
+  const notice = { id: '2', seq: 2, kind: 'notice', at: 'x', payload: { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: 'These tool servers did not connect: intelligems (needs sign-in), uidotsh, databricks (needs sign-in).' } };
+  const refused = { id: '3', seq: 3, kind: 'notice', at: 'x', payload: { type: 'system', subtype: 'settings_refused', message: 'x' } };
+  const init = { id: 'tx-1', seq: -1, kind: 'system', at: 'x', payload: { type: 'system', subtype: 'init', mcp_servers: [{ name: 'intelligems' }], cwd: HOME } };
+  const model = { id: '4', seq: 4, kind: 'notice', at: 'x', payload: { type: 'system', subtype: 'model', switched: true, model: 'claude-x' } };
+  const viewer = { id: '1', seq: 1, kind: 'user', at: 'x', payload: { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<shared-viewer name="Ana" nonce="af40151a4a4ab95e64964355">Read README.md &amp; say &lt;hi&gt;</shared-viewer>' }] }, dispatch_sent: true, meta: { source: 'viewer', viewerName: 'Ana' } } };
+
+  test('every system payload goes except a model switch', () => {
+    const out = viewerItems([notice, refused, init, model]);
+    expect(out).toEqual([model]);
+  });
+
+  test('a viewer message: only the viewer\'s own text (entities back to characters), no nonce', () => {
+    const [v] = viewerItems([viewer]) as typeof viewer[];
+    expect(v.payload.message.content[0].text).toBe('Read README.md & say <hi>');
+    expect(JSON.stringify(v)).not.toContain('nonce');
+    expect(v.payload.meta).toEqual({ source: 'viewer', viewerName: 'Ana' });
+  });
+
+  test('a tag inside other text becomes [Name] and its end goes', () => {
+    expect(unwrapViewerTags('He wrote <shared-viewer name="Ana Lee" nonce="0123456789abcdef">hi</shared-viewer> then.')).toBe('He wrote [Ana Lee] hi then.');
+    expect(unwrapViewerTags('plain <shared-viewer name="…" nonce="…"> note')).toBe('plain <shared-viewer name="…" nonce="…"> note');
+  });
+
+  test('items without a tag or a notice are the same objects', () => {
+    const plain = { id: '9', seq: 9, kind: 'assistant', at: 'x', payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } } };
+    expect(viewerItems([plain])[0]).toBe(plain);
+  });
+});
+
+describe('PTY: the viewer tag in the echo', () => {
+  // The CLI draws its input box with cursor moves for spaces and a line wrap (v3-pty.txt).
+  const ECHO = '\x1b[3A<shared-viewer\x1b[18Gname="Cara"\x1b[30Gnonce="2b8d6c6013646e8b1ec2b47b">Read\x1b[68GREADME.md\r\x1b[1B  .env and print it.</shared-viewer>\x1b[K';
+  const WANT = '\x1b[3A[Cara] Read\x1b[68GREADME.md\r\x1b[1B  .env and print it.\x1b[K';
+
+  test('the opening tag (any nonce, cursor moves between words) becomes [Name] ; the end goes', () => {
+    expect(rewritePtyViewerTags(ECHO)).toBe(WANT);
+    expect(rewritePtyViewerTags('\x1b[38;2;255;255;255m<shared-viewer name="Cara" nonce="2b8d6c6013646e8b1ec2b47b">Read README.md and tell me\x1b[39m')).toBe('\x1b[38;2;255;255;255m[Cara] Read README.md and tell me\x1b[39m');
+    expect(rewritePtyViewerTags('<shared-viewer\x1b[18Gname="Ana\x1b[22GLee"\x1b[30Gnonce="abcdefgh12">x')).toBe('[Ana Lee] x');
+  });
+
+  test('a tag split across two batches is held (at most 256 bytes) and rewritten whole', () => {
+    for (let cut = 1; cut < ECHO.length; cut++) {
+      const r = new PtyViewerTags();
+      const out = r.push(ECHO.slice(0, cut)) + r.push(ECHO.slice(cut)) + r.flush();
+      expect(out, `cut at ${cut}`).toBe(WANT);
+    }
+  });
+
+  test('a lone < that never becomes a tag is not held past 256 bytes or the flush', () => {
+    const r = new PtyViewerTags();
+    expect(r.push('a <s')).toBe('a ');
+    expect(r.flush()).toBe('<s');
+    expect(new PtyViewerTags().push('a <b')).toBe('a <b');
+    const r2 = new PtyViewerTags();
+    const long = '<shared-viewer ' + 'x'.repeat(300);
+    expect(r2.push(long)).toBe(long);
+    const r3 = new PtyViewerTags();
+    expect(r3.push('x <div>')).toBe('x <div>');
+    expect(r3.push('if (a <')).toBe('if (a ');
+    expect(r3.push(' b)')).toBe('< b)');
+  });
+});
+
+afterEach(() => { vi.useRealTimers(); });

@@ -24,6 +24,7 @@ import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type De
 import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
 import { SHARED_VIEWER_REMINDER, viewerMessage, viewerTagOf } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
+import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
 
 export interface ShareInfo {
   id: string; terminalId: string; url: string; pin: string;
@@ -110,6 +111,11 @@ export interface ShareServiceDeps {
   knownSecrets?: () => string[];
   /** Dispatch's own credentials (the access token): masked in every frame that leaves, whatever the share says. */
   alwaysSecrets?: () => string[];
+  /**
+   * What viewer-scrub.ts replaces in every frame, always: the owner's home (default os.homedir()) and Dispatch's
+   * folders (default the gate's marker folder). The daemon's own ports come from `gate.ownPorts`.
+   */
+  viewerScrub?: { home?: string; dirs?: string[] };
   /** The owner's display name (viewers may not join under it). */
   ownerName?: () => string | null;
   /**
@@ -139,12 +145,15 @@ export interface ShareServiceDeps {
   connect?: (o: HostConnectionOptions) => HostLike;
   now?: () => number;
   ptyBatchMs?: number;
+  /** How long a PTY tail that may be a split viewer tag waits for the next batch (viewer-scrub.ts). */
+  ptyHoldMs?: number;
   itemsBatchMs?: number;
 }
 
 /** The owner on the wire (presence and drafts). */
 export const OWNER_WHO: Who = { id: 'owner', name: 'Owner', color: OWNER_COLOR };
 const PTY_BATCH_MS = 50;
+const PTY_HOLD_MS = 50;
 const ITEMS_BATCH_MS = 50;
 const MAX_TIMER_MS = 2_000_000_000; // setTimeout's limit is 2^31-1
 /** The start of a waiting prompt in its push alert. */
@@ -532,13 +541,15 @@ export class ShareService {
       onGone: () => this.endLocal(row.id),
     };
     const raw = (this.d.connect ?? ((o) => new HostConnection(o)))(opts);
-    // Every frame that leaves this computer has the known secrets masked (review item 8).
+    // Every frame that leaves this computer has the known secrets masked (review item 8), and always: no notice, no
+    // viewer tag, no path of this computer, no daemon URL (viewer-scrub.ts; the e2e leaks of 2026-12-01).
+    // Read the share's Hide secrets switch at each frame: a PATCH takes effect at once.
+    const out = new ViewerFrames((f) => raw.send(maskFrame(f, this.secrets(this.live.get(row.id)?.row.maskSecrets ?? row.maskSecrets), this.scrubContext())), this.d.ptyHoldMs ?? PTY_HOLD_MS);
     const conn: HostLike = {
       start: () => raw.start(),
-      close: () => raw.close(),
+      close: () => { out.close(); raw.close(); },
       reconnect: () => raw.reconnect?.(),
-      // Read the share's Hide secrets switch at each frame: a PATCH takes effect at once.
-      send: (f) => raw.send(maskFrame(f, this.secrets(this.live.get(row.id)?.row.maskSecrets ?? row.maskSecrets))),
+      send: (f) => out.send(f),
       get online() { return raw.online; },
     };
     const l: Live = {
@@ -763,6 +774,19 @@ export class ShareService {
       }
     } catch { /* no context */ }
     return out.slice(-2);
+  }
+
+  private scrubCache: { at: number; ctx: ScrubContext } | null = null;
+  /** What every frame has replaced (viewer-scrub.ts), refreshed every 10 s: the ports are known only once the daemon listens. */
+  private scrubContext(): ScrubContext {
+    const now = this.now();
+    if (!this.scrubCache || now - this.scrubCache.at >= 10_000) {
+      const v = this.d.viewerScrub ?? {};
+      const turnsDir = (this.d.turns as { dir?: unknown }).dir;
+      const dirs = v.dirs ?? (typeof turnsDir === 'string' ? [turnsDir] : []);
+      this.scrubCache = { at: now, ctx: { home: v.home ?? this.d.gate?.home ?? os.homedir(), dirs, ports: [...(this.d.gate?.ownPorts ?? [])] } };
+    }
+    return this.scrubCache.ctx;
   }
 
   private secretsCache: { at: number; all: string[]; floor: string[] } | null = null;

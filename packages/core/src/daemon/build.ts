@@ -879,6 +879,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     gateHookSeen: (tid) => shareGateReady.seen(tid),
     inFlight: (tid) => (harnesses.claude instanceof ClaudeStructuredSessionManager ? harnesses.claude.inFlight(tid) : 0),
     gate: shareGateCtx,
+    // Never shown to a viewer, whatever Hide secrets says (viewer-scrub.ts): Dispatch's folders become [dispatch].
+    viewerScrub: { dirs: [dataDir, shareGateDir, runDirFor(dataDir, 'hooks')] },
     ownerName: ownerDisplayName,
     knownSecrets: () => {
       const out = secretsService.knownValues();

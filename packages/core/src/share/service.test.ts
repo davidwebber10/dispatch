@@ -935,3 +935,66 @@ describe('ShareService: security review 2 (Fable)', () => {
     expect(ws.sent.some((f) => f.t === 'draft')).toBe(true); // it still sees the viewers
   });
 });
+
+describe('ShareService: what a viewer never gets (e2e leaks 2026-12-01), Hide secrets off too', () => {
+  const ptyText = (h: { of(t: string): any[] }) => h.of('pty').map((f) => Buffer.from(f.data, 'base64').toString()).join('');
+
+  test('CLI: the home path becomes ~, the daemon URL and the gate folder become [dispatch]', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', minutes: 30, maskSecrets: false });
+    k.hosts[0].open();
+    const home = os.homedir();
+    k.pty.emit('data', 't1', `hook error: [/bin/sh '${path.join(k.dir, 'share-gate', 't1.turn')}' 'http://127.0.0.1:3456/api/events/claude/t1?gate=1'] in ${home}/proj`);
+    await flush(20);
+    expect(ptyText(k.hosts[0])).toBe("hook error: [/bin/sh '[dispatch]' '[dispatch]'] in ~/proj");
+  });
+
+  test('CLI: the viewer tag in the echo becomes [Name] , also split across two batches; a held tail goes out after 50 ms', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    k.pty.emit('data', 't1', 'x <shared-viewer\x1b[18Gname="Cara"\x1b[30Gnon');
+    await flush(20);
+    k.pty.emit('data', 't1', 'ce="2b8d6c6013646e8b1ec2b47b">hi</shared-viewer> y');
+    await flush(20);
+    expect(ptyText(k.hosts[0])).toBe('x [Cara] hi y');
+    k.pty.emit('data', 't1', ' a <');
+    await flush(20);
+    expect(ptyText(k.hosts[0])).toBe('x [Cara] hi y a ');
+    await flush(80);
+    expect(ptyText(k.hosts[0])).toBe('x [Cara] hi y a <');
+  });
+
+  test('CLI snapshot: no viewer tag, no home path', async () => {
+    const k = setup();
+    k.pty.getBuffer.mockReturnValue(`<shared-viewer name="Ana" nonce="abcdef0123456789">hi</shared-viewer> ${os.homedir()}/x`);
+    await k.svc.create('t1', { mode: 'view', minutes: 30, history: true, maskSecrets: false });
+    k.hosts[0].open();
+    expect(Buffer.from(k.hosts[0].of('snapshot')[0].data, 'base64').toString()).toBe('[Ana] hi ~/x');
+  });
+
+  test('Pretty: no dispatch notice (the owner\'s tool servers) and the viewer\'s own text without the tag, in the snapshot and in new items', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    const viewerMsg = { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<shared-viewer name="Ana" nonce="af40151a4a4ab95e64964355">Read README.md</shared-viewer>' }] }, dispatch_sent: true, meta: { source: 'viewer', viewerName: 'Ana' } };
+    const notice = { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: 'These tool servers did not connect: intelligems (needs sign-in), uidotsh.' };
+    k.journal.append('t1', { kind: 'user', payload: viewerMsg });
+    k.journal.append('t1', { kind: 'notice', payload: notice });
+    await k.svc.create('t1', { mode: 'view', minutes: 30, history: true, maskSecrets: false });
+    k.hosts[0].open();
+    k.journal.append('t1', { kind: 'user', payload: viewerMsg });
+    k.journal.append('t1', { kind: 'notice', payload: notice });
+    k.journal.append('t1', { kind: 'assistant', payload: { type: 'assistant', message: { content: [{ type: 'text', text: `In ${os.homedir()}/proj` }] } } });
+    await flush(20);
+    const all = JSON.stringify(k.hosts[0].sent);
+    expect(all).not.toContain('intelligems');
+    expect(all).not.toContain('shared-viewer');
+    expect(all).not.toContain('nonce');
+    expect(all).not.toContain(os.homedir());
+    const snap = k.hosts[0].of('snapshot')[0];
+    expect(snap.items.map((i: any) => i.kind)).toEqual(['user']);
+    expect(snap.items[0].payload.message.content[0].text).toBe('Read README.md');
+    const items = k.hosts[0].of('items').flatMap((f) => f.items);
+    expect(items.map((i: any) => i.kind)).toEqual(['user', 'assistant']);
+    expect(items[1].payload.message.content[0].text).toBe('In ~/proj');
+  });
+});
