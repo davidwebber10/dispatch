@@ -135,7 +135,7 @@ export function SharingSection() {
         <SettingsRow label="Status" control={ownConfigured
           ? <StatusMark tone="accent">Set up</StatusMark>
           : <StatusMark tone="muted">Not set up</StatusMark>} />
-        <SettingsRow label="Server address" hint="The address of your share server, for example https://lookwith.me.">
+        <SettingsRow label="Server address" hint="The address of your share server, for example https://lookwith.me. A new address ends the live links on the old server.">
           <input aria-label="Server address" type="url" inputMode="url" autoComplete="off" spellCheck={false} placeholder="https://"
             value={url} onChange={(e) => setUrl(e.target.value)} style={{ ...field, width: '100%', boxSizing: 'border-box' }} />
         </SettingsRow>

@@ -48,6 +48,12 @@ describe('Settings > Sharing', () => {
     expect((await screen.findByTestId('share-test-result')).textContent).toBe('Connected, version 1.2.0');
   });
 
+  it('the server address says that a new address ends the live links', async () => {
+    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(unconfigured);
+    render(<SharingSection />);
+    expect(await screen.findByText(/A new address ends the live links on the old server\./)).toBeInTheDocument();
+  });
+
   it('a failed test shows the error', async () => {
     vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture());
     vi.spyOn(shareApi, 'testShareServer').mockResolvedValue({ ok: false, error: 'Unauthorized: wrong owner secret' });

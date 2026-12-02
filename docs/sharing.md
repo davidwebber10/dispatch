@@ -94,7 +94,10 @@ share that has no key.
 **Order, gaps and age.** The counters come from the clock (microseconds). The daemon keeps a
 high-water mark in the share row, so a restart with the clock behind still counts higher. The page
 counts from your computer's clock: every sealed frame from your computer carries its time (`now`,
-sealed), and the page keeps the latest one. The `now` in the relay's plain `hello` is not used. The
+sealed). The page keeps the largest offset between that time and its own clock that it has seen (a
+frame that the relay delayed gives a smaller one). The `now` in the relay's plain `hello` is not
+used. When a viewer joins, your computer sends one new sealed `meta` frame, so a viewer of a quiet
+share does not count from the time of the stored frames. The
 daemon tells a page that counts too low (`floor` in the message state).
 
 - **Your frames to a page.** Each item, CLI and snapshot frame names the counter of the stream frame
@@ -175,7 +178,11 @@ relay's stored or recorded ciphertext can read all of it, after the end too.
 go to that server. When you change the server in Settings, each live share on the earlier server
 ends: the daemon sends its DELETE there, with that server's secret, and ends it here. (A server
 changed outside Settings, in the file, does not end the shares: their links still name the earlier
-server.) Your owner secret goes only to the server it belongs to. The page takes the title only
+server.) The DELETE on the earlier server is sent again after 5 s, 30 s, 2 min, 10 min and 30 min
+while that server does not answer. `./bin/dispatch share-server deploy` writes the new address to the
+file directly: it does not end the live shares, and their rooms on the earlier server stay until
+their end time. End those links first, or change the server in Settings. Your owner secret goes
+only to the server it belongs to. The page takes the title only
 from sealed frames, never from the relay's plain `hello` or `config`.
 
 **Limits.** The person who runs the relay (you, or the operator of the free relay) can change the
