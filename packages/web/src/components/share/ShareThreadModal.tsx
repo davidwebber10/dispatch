@@ -248,7 +248,7 @@ function NewShare({ tab, settings }: { tab: Terminal; settings: ShareServerSetti
   return (
     <div data-testid="share-new" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <p style={{ ...body, margin: 0 }}>
-        Anyone with the link and the 6-digit PIN can watch this thread live. Stop sharing at any time.
+        Anyone with the link and the PIN can watch this thread live. Stop sharing at any time.
       </p>
       <Field title="Mode">
         <Segmented ariaLabel="Share mode" value={mode} onChange={(v) => setMode(v as ShareMode)} options={MODE_OPTIONS(interactAllowed)} />
