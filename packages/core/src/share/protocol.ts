@@ -77,11 +77,23 @@ export type ActivityFrame = { t: 'activity'; who: Who; visible: boolean };
  */
 export type PromptStateFrame = { t: 'prompt-state'; pid: string; state: PromptState; reason?: string; text?: string };
 
+/** A model call that the agent retries now: the attempt, the most it tries, the HTTP status of the last error. */
+export interface RetryState { attempt: number; max: number; status?: number }
+
+/**
+ * The thread's state that no journal item holds (one renderer, 2026-12-02): a turn runs, a context compaction
+ * runs, a model call is being retried, the owner's agent login is signed out, a question waits for the owner.
+ * Booleans and whole numbers only (no usage, cost, text or path). The room keeps the latest one in memory for
+ * a viewer who joins, and forgets it when the host goes. The `busy` frame stays for older pages.
+ */
+export type StateFrame = { t: 'state'; busy: boolean; compacting: boolean; retry: RetryState | null; signedOut: boolean; question: boolean };
+
 /** Frames the host (owner daemon) sends to the room. */
 export type HostFrame =
   | SnapshotFrame
   | { t: 'items'; items: unknown[] }
   | { t: 'busy'; busy: boolean }
+  | StateFrame
   | { t: 'pty'; data: string }
   | { t: 'resize'; cols: number; rows: number }
   | PromptStateFrame
@@ -124,6 +136,7 @@ export type RoomToViewerFrame =
   | SnapshotFrame
   | { t: 'items'; items: unknown[] }
   | { t: 'busy'; busy: boolean }
+  | StateFrame
   | { t: 'pty'; data: string }
   | { t: 'resize'; cols: number; rows: number }
   | { t: 'config'; config: ShareConfig }
@@ -273,7 +286,25 @@ export function cleanRange(r: Range): Range {
     : { start: { col: r.start.col, row: r.start.row }, end: { col: r.end.col, row: r.end.row } };
 }
 
-const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'scroll', 'end']);
+const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'state', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'scroll', 'end']);
+
+const RETRY_MAX = 1000;
+const wholeIn = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+
+/** A state frame checked and copied (only the known fields), or null when a field has the wrong type or range. */
+export function cleanState(v: unknown): StateFrame | null {
+  if (!isObj(v) || v.t !== 'state') return null;
+  const flags = [v.busy, v.compacting, v.signedOut, v.question];
+  if (!flags.every((f) => typeof f === 'boolean')) return null;
+  let retry: RetryState | null = null;
+  if (v.retry !== null) {
+    const r = v.retry;
+    if (!isObj(r) || !wholeIn(r.attempt, 0, RETRY_MAX) || !wholeIn(r.max, 0, RETRY_MAX)) return null;
+    if (r.status !== undefined && !wholeIn(r.status, 100, 599)) return null;
+    retry = { attempt: r.attempt, max: r.max, ...(r.status !== undefined ? { status: r.status } : {}) };
+  }
+  return { t: 'state', busy: v.busy as boolean, compacting: v.compacting as boolean, retry, signedOut: v.signedOut as boolean, question: v.question as boolean };
+}
 
 /** Light shape check of a host frame. The host holds the owner secret, so this guards bugs, not attacks. */
 export function parseHostFrame(raw: string): HostFrame | null {

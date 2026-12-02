@@ -241,3 +241,27 @@ describe('viewer images (spec 2026-12-01-share-viewer-images-design.md)', () => 
     expect(s.notice).toBeNull();
   });
 });
+
+// The state frame (one renderer, 2026-12-02): the thread's busy, compaction, API retry, sign-in and question state.
+describe('the state frame', () => {
+  const live: ShareState = { ...initialState, connected: true, hostOnline: true };
+  const frame = (f: Record<string, unknown>) => shareReducer(live, { type: 'frame', frame: f as unknown as RoomToViewerFrame, now: 1 });
+  const ok = { t: 'state', busy: true, compacting: true, retry: { attempt: 2, max: 10, status: 529 }, signedOut: false, question: false };
+
+  it('sets busy and the thread state, copied (an unknown key is dropped)', () => {
+    const s = frame({ ...ok, usage: { input_tokens: 1 } });
+    expect(s.busy).toBe(true);
+    expect(s.thread).toEqual({ compacting: true, retry: { attempt: 2, max: 10, status: 529 }, signedOut: false, question: false });
+  });
+
+  it('a malformed frame changes nothing', () => {
+    expect(frame({ ...ok, busy: 'yes' })).toBe(live);
+    expect(frame({ ...ok, retry: { attempt: -3, max: 1 } })).toBe(live);
+  });
+
+  it('the host going offline, or the share ending, clears it', () => {
+    const s = frame(ok);
+    expect(shareReducer(s, { type: 'frame', frame: { t: 'host', online: false }, now: 2 }).thread).toBeNull();
+    expect(shareReducer(s, { type: 'frame', frame: { t: 'ended', reason: 'revoked' } as RoomToViewerFrame, now: 2 }).thread).toBeNull();
+  });
+});

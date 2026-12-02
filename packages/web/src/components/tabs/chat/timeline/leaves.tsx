@@ -210,11 +210,12 @@ export function ReconnectingState() {
   );
 }
 
-export function EmptyState({ model }: { model?: string }) {
+/** `text`: the line under the icon (the share viewer cannot send, so it says "No messages yet."). */
+export function EmptyState({ model, text = 'Send a message to start the conversation.' }: { model?: string; text?: string }) {
   return (
     <div style={{ color: 'var(--color-text-tertiary)', fontSize: fontVar(13.5), textAlign: 'center', padding: '48px 0' }}>
       <Sparkle size={28} weight="duotone" color="var(--color-accent)" style={{ marginBottom: 10 }} />
-      <div style={{ color: 'var(--color-text-secondary)' }}>Send a message to start the conversation.</div>
+      <div style={{ color: 'var(--color-text-secondary)' }}>{text}</div>
       {model && <div style={{ marginTop: 6, fontSize: fontVar(11.5), fontFamily: 'var(--font-mono)', color: 'var(--color-text-tertiary)' }}>{friendlyModelName(model) ?? model}</div>}
     </div>
   );

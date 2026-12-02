@@ -7,6 +7,7 @@ import {
   FILES_TAB, TAB_LIMITS, cleanCards, cleanFilesAnswer, cleanTabs, isTabId, type TabInfo, type ViewerFilesFrame,
   LIVE_LIMITS, cleanLive,
   cleanScroll, type ScrollFrame,
+  cleanState, type StateFrame,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
@@ -87,6 +88,8 @@ export class ShareRoom extends DurableObject<Env> {
   private filesRoom: number[] = [];
   /** The owner's last scroll frame, in memory only (never stored), for a viewer who joins late. */
   private lastScroll: ScrollFrame | null = null;
+  /** The host's last state frame (busy, compaction, retry, sign-in, question): memory only, for a viewer who joins. */
+  private lastState: StateFrame | null = null;
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -365,6 +368,7 @@ export class ShareRoom extends DurableObject<Env> {
     const snap = await this.loadSnapshot();
     if (snap) this.send(server, snap);
     if (this.lastScroll) this.send(server, this.lastScroll);
+    if (this.lastState && this.host()) this.send(server, this.lastState);
     await this.sendTabsTo(server, m);
     this.announceViewers();
     return new Response(null, { status: 101, webSocket: client });
@@ -429,7 +433,7 @@ export class ShareRoom extends DurableObject<Env> {
     const a = this.att(ws);
     if (a?.role === 'host') {
       const h = this.host();
-      if (!h || h === ws) this.toViewers({ t: 'host', online: false });
+      if (!h || h === ws) { this.lastState = null; this.toViewers({ t: 'host', online: false }); }
     } else if (a?.role === 'viewer') {
       // A replaced socket of the same viewer leaves the person in the room.
       const stillHere = this.viewers().some((o) => o !== ws && (this.att(o) as ViewerAttachment | null)?.vid === a.vid);
@@ -482,6 +486,15 @@ export class ShareRoom extends DurableObject<Env> {
         const snap = await this.loadSnapshot();
         if (snap) { this.snapshot = { ...snap, busy: f.busy }; this.scheduleFlush(); }
         this.toViewers(f);
+        return;
+      }
+      case 'state': {
+        // The thread's state: checked and copied, kept in memory (the latest only), never stored.
+        if (m.kind !== 'pretty') return;
+        const st = cleanState(f);
+        if (!st) return;
+        this.lastState = st;
+        this.toViewers(st);
         return;
       }
       case 'config':

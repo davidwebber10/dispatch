@@ -31,7 +31,8 @@ import { FILES_TAB, TAB_LIMITS, isTabIds, type Card, type TabInfo } from './prot
 import { fetchDeniedStatic } from './gate-rules.js';
 import type { AvailableTab, ShareTabSource } from './tabs.js';
 import { LiveStream, liveText, type LiveSource } from './live.js';
-import { LIVE_LIMITS } from './protocol.js';
+import { LIVE_LIMITS, type StateFrame } from './protocol.js';
+import type { ThreadViewState } from '../journal/recorder.js';
 
 export interface ShareInfo {
   id: string; terminalId: string; url: string; pin: string;
@@ -164,6 +165,11 @@ export interface ShareServiceDeps {
    * them to its viewers as live text (share/live.ts). Absent = items only.
    */
   live?: { blocks(terminalId: string): LiveSource[]; onChange(listener: (terminalId: string) => void): () => void };
+  /**
+   * The thread's view state (journal/recorder.ts viewState, onState): a Pretty share sends it to its viewers in
+   * the state frame (compaction, API retry, sign-in). Absent = the frame carries busy and the question only.
+   */
+  viewState?: { of(terminalId: string): ThreadViewState; onChange(listener: (terminalId: string) => void): () => void };
   pty?: PtyLike;
   /** The structured managers: `busy` and the turn ends. */
   managers?: Iterable<EventEmitter>;
@@ -233,6 +239,8 @@ interface Live {
   liveStream: LiveStream;
   liveTimer: ReturnType<typeof setTimeout> | null;
   liveAt: number;
+  /** The last state frame sent (JSON), so the same state is not sent twice. Null: send at the next chance. */
+  lastState: string | null;
 }
 
 /** The least time between two live frames of a share (LIVE_LIMITS.perSecond). */
@@ -264,6 +272,8 @@ export class ShareService {
   private readonly byTerminal = new Map<string, Set<string>>();
   private readonly owners = new Map<string, Set<WebSocket>>(); // terminal id → owner presence sockets
   private readonly busy = new Set<string>();
+  /** Threads with an AskUserQuestion waiting for the owner (the manager's `permission` event): the state frame's `question`. */
+  private readonly questions = new Set<string>();
   private readonly unsubs: (() => void)[] = [];
   /** The owner's input held during a viewer turn, in order, per thread. */
   private readonly held = new Map<string, (() => void)[]>();
@@ -321,6 +331,7 @@ export class ShareService {
     // The thread's live stream. One listener each, for every thread; a thread with no live share is skipped at once.
     if (d.journal?.onAppend) this.unsubs.push(d.journal.onAppend((tid, seq) => this.onJournalAppend(tid, seq)));
     if (d.live) this.unsubs.push(d.live.onChange((tid) => this.onLiveChange(tid)));
+    if (d.viewState) this.unsubs.push(d.viewState.onChange((tid) => this.threadStateChanged(tid)));
     if (d.pty) {
       const onData = (tid: string, data: string) => this.onPtyData(tid, data);
       const onResize = (tid: string, cols: number, rows: number) => this.withLive(tid, (l) => { if (l.row.kind === 'cli') l.conn.send({ t: 'resize', cols, rows }); });
@@ -332,10 +343,23 @@ export class ShareService {
       const onBusy = (tid: string) => this.setBusy(tid, true);
       const onStop = (tid: string) => this.turnEnded(tid, 'stop');
       const onExitM = (tid: string) => this.turnEnded(tid, 'exit');
+      // A question for the owner (AskUserQuestion) waits: the viewer page shows a read-only notice. A gated tool
+      // that waits for the owner's approval is the owner's control, not shown.
+      const onPermission = (tid: string, p?: { toolName?: unknown; questions?: unknown }) => {
+        const ask = p?.toolName === 'AskUserQuestion' || (Array.isArray(p?.questions) && p.questions.length > 0);
+        if (ask) this.questions.add(tid); else this.questions.delete(tid);
+        this.threadStateChanged(tid);
+      };
+      const onCleared = (tid: string) => { if (this.questions.delete(tid)) this.threadStateChanged(tid); };
       m.on('busy', onBusy);
+      m.on('permission', onPermission);
+      m.on('permission-cleared', onCleared);
       for (const e of TURN_STOPS) m.on(e, onStop);
       for (const e of TURN_EXITS) m.on(e, onExitM);
-      this.unsubs.push(() => { m.off('busy', onBusy); for (const e of TURN_STOPS) m.off(e, onStop); for (const e of TURN_EXITS) m.off(e, onExitM); });
+      this.unsubs.push(() => {
+        m.off('busy', onBusy); m.off('permission', onPermission); m.off('permission-cleared', onCleared);
+        for (const e of TURN_STOPS) m.off(e, onStop); for (const e of TURN_EXITS) m.off(e, onExitM);
+      });
     }
   }
 
@@ -692,7 +716,7 @@ export class ShareService {
       onOpen: () => {
         this.sendSnapshot(row.id);
         const l0 = this.live.get(row.id);
-        if (l0) { this.sendTabs(l0); l0.liveStream.reset(); this.scheduleLive(l0); }
+        if (l0) { this.sendThreadState(l0, true); this.sendTabs(l0); l0.liveStream.reset(); this.scheduleLive(l0); }
       },
       onFrame: (f) => this.onRoomFrame(row.id, f),
       onStatus: () => this.changed(row.terminalId, row.mode),
@@ -714,6 +738,7 @@ export class ShareService {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
       liveStream: new LiveStream(), liveTimer: null, liveAt: 0,
       draftTimes: [], presenceTimes: [], scrollTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
+      lastState: null,
     };
     this.live.set(row.id, l);
     this.secretsCache = null; // the new PIN is masked from the first frame
@@ -871,10 +896,43 @@ export class ShareService {
     const was = this.busy.has(tid);
     if (busy) this.busy.add(tid); else this.busy.delete(tid);
     if (was !== busy) this.withLive(tid, (l) => { l.conn.send({ t: 'busy', busy }); });
+    this.threadStateChanged(tid);
+  }
+
+  // ── the state frame (one renderer, 2026-12-02) ─────────────────────────────
+
+  /**
+   * The thread's state for the viewer page: a turn runs (also while a question waits: the CLI is parked, the
+   * turn is not over), a compaction runs, a model call is retried, the agent login is signed out, a question
+   * waits. Booleans and numbers only; it goes through the same mask and scrub as every frame.
+   */
+  stateFrameOf(tid: string): StateFrame {
+    let v: ThreadViewState = { compacting: false, retry: null, signedOut: false };
+    try { if (this.d.viewState) v = this.d.viewState.of(tid); } catch { /* the frame goes with busy only */ }
+    const question = this.questions.has(tid);
+    return {
+      t: 'state', busy: this.busy.has(tid) || question, compacting: v.compacting === true,
+      retry: v.retry ? { attempt: v.retry.attempt, max: v.retry.max, ...(v.retry.status !== undefined ? { status: v.retry.status } : {}) } : null,
+      signedOut: v.signedOut === true, question,
+    };
+  }
+
+  private threadStateChanged(tid: string): void {
+    this.withLive(tid, (l) => this.sendThreadState(l));
+  }
+
+  /** Send the state frame of a Pretty share when it changed (`force`: a connect or a viewer who joined). */
+  private sendThreadState(l: Live, force = false): void {
+    if (l.row.kind !== 'pretty' || this.live.get(l.row.id) !== l) return;
+    const frame = this.stateFrameOf(l.row.terminalId);
+    const key = JSON.stringify(frame);
+    if (!force && key === l.lastState) return;
+    if (l.conn.send(frame)) l.lastState = key;
   }
 
   /** A turn of the thread ended: the viewer turn (and its gate) ends, and the next prompt may go. */
   private turnEnded(tid: string, why: 'stop' | 'exit'): void {
+    this.questions.delete(tid); // the turn is over: no question waits
     this.setBusy(tid, false);
     // H1: a result that leaves a message unanswered in the CLI is not the end of the last message's turn.
     if (why === 'stop' && this.inFlight(tid) > 0) return;
@@ -1033,6 +1091,8 @@ export class ShareService {
         // A viewer who just came gets the live text whole (the room keeps none of it).
         l.liveStream.reset();
         this.scheduleLive(l);
+        // A viewer who just came gets the state at once (the room keeps it in memory only, and may have lost it).
+        this.sendThreadState(l, true);
         return;
       case 'prompt':
         if (typeof f.pid !== 'string' || typeof f.text !== 'string' || typeof f.name !== 'string') return;

@@ -1,6 +1,6 @@
 import {
-  LIMITS, OWNER_COLOR, isAnchor, isRange, cleanAnchor as cleanWireAnchor, applyLive, cleanLive, type LiveText, cleanScroll,
-  type Anchor, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type RoomToViewerImageFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
+  LIMITS, OWNER_COLOR, isAnchor, isRange, cleanAnchor as cleanWireAnchor, applyLive, cleanLive, type LiveText, cleanScroll, cleanState,
+  type Anchor, type RetryState, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type RoomToViewerImageFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
 } from './protocol';
 import { foldItems, upsertItems } from './items';
 import { viewerColorOf } from './colors';
@@ -28,6 +28,12 @@ export interface PeerState extends PresenceFrame { at: number }
 
 /** Someone's live draft (text typed, not sent yet). */
 export interface DraftState { who: Who; text: string; at: number }
+
+/**
+ * The thread's state that no journal item holds (the room's `state` frame, one renderer 2026-12-02): a running
+ * compaction, a model call the agent retries, the owner's agent login signed out, a question for the owner.
+ */
+export interface ThreadState { compacting: boolean; retry: RetryState | null; signedOut: boolean; question: boolean }
 
 export interface ShareState {
   connected: boolean;
@@ -61,12 +67,14 @@ export interface ShareState {
   liveSeq: number;
   /** Where the owner's chat is scrolled to (follow the owner's scroll), the room's last `scroll` frame. */
   ownerScroll: { item: string | null; fy: number; bottom: boolean } | null;
+  /** The last state frame; null until one comes (an older daemon or relay sends none) and after the host goes. */
+  thread: ThreadState | null;
 }
 
 export const initialState: ShareState = {
   connected: false, ended: null, me: null, kind: null, config: null, hostOnline: false, busy: false, title: '',
   live: [], liveSeq: 0,
-  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null, images: false, ownerScroll: null,
+  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null, images: false, ownerScroll: null, thread: null,
 };
 
 export type ShareAction =
@@ -170,6 +178,12 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
     }
     case 'busy':
       return { ...s, busy: f.busy };
+    case 'state': {
+      // Untrusted: checked and copied (booleans and whole numbers only), else ignored.
+      const st = cleanState(f);
+      if (!st) return s;
+      return { ...s, busy: st.busy, thread: { compacting: st.compacting, retry: st.retry, signedOut: st.signedOut, question: st.question } };
+    }
     case 'pty':
       return s;
     case 'resize':
@@ -195,7 +209,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
       return { ...s, viewers: f.list, peers, drafts };
     }
     case 'host':
-      return { ...s, hostOnline: f.online, ...(f.online ? {} : { busy: false, live: [] }) };
+      return { ...s, hostOnline: f.online, ...(f.online ? {} : { busy: false, live: [], thread: null }) };
     case 'prompt-ack': {
       // The room acknowledges sends in order; match the same text first, then the oldest unacknowledged.
       const waiting = (p: MyPrompt) => p.state === 'sending' && !p.pid;
@@ -216,7 +230,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
       return { ...s, notice: f.message };
     }
     case 'ended':
-      return { ...s, ended: f.reason, connected: false, busy: false, live: [] };
+      return { ...s, ended: f.reason, connected: false, busy: false, live: [], thread: null };
     // Share tabs: their own reducer (tabs/state.ts) keeps them.
     case 'tabs':
     case 'tab':

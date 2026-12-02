@@ -929,6 +929,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     journal: journalWiring.journal,
     // Live text (2026-12-02): the main agent's blocks that still stream reach the viewers word by word.
     live: { blocks: (tid) => journalWiring.recorder.liveBlocks(tid), onChange: (f) => journalWiring.recorder.onLive(f) },
+    // One renderer (2026-12-02): the viewer page draws the owner's compaction bar, retry row and sign-in notice.
+    viewState: { of: (tid) => journalWiring.recorder.viewState(tid), onChange: (f) => journalWiring.recorder.onState(f) },
     pty: ptyManager, managers: [...harnesses.managers.values()], push: pushService,
     broadcast: (e) => broadcaster.broadcast(e), assist: assistRunner,
   });
