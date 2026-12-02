@@ -20,11 +20,11 @@ export interface ShareToolGroup {
  * time" policy (400 otherwise).
  */
 export const SHARE_TOOL_GROUPS: readonly ShareToolGroup[] = [
-  { key: 'read', label: 'Read project files', tools: ['Read', 'Grep', 'Glob', 'LS'], hint: "Only inside the thread's folder. Secrets files are always blocked." },
-  { key: 'websearch', label: 'Web search', tools: ['WebSearch'] },
-  { key: 'webfetch', label: 'Fetch web pages', tools: ['WebFetch'], hint: 'Local network and this Mac are blocked.', danger: true },
-  { key: 'edit', label: 'Edit project files', tools: ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'], danger: true },
-  { key: 'run', label: 'Run commands', tools: ['Bash', 'BashOutput', 'KillShell'], danger: true },
+  { key: 'read', label: 'Read project files', tools: ['Read', 'Grep', 'Glob', 'LS'], hint: "Look at files in this thread's folder. Secrets files stay blocked." },
+  { key: 'websearch', label: 'Web search', tools: ['WebSearch'], hint: 'Search the web and read the results.' },
+  { key: 'webfetch', label: 'Fetch web pages', tools: ['WebFetch'], hint: 'Open a web page by its address. It cannot reach this Mac or your network.', danger: true },
+  { key: 'edit', label: 'Edit project files', tools: ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'], hint: "Change or add files in this thread's folder.", danger: true },
+  { key: 'run', label: 'Run commands', tools: ['Bash', 'BashOutput', 'KillShell'], hint: 'Run terminal commands on this Mac.', danger: true },
 ];
 
 export const DANGER_LABEL = 'Full control of this Mac';

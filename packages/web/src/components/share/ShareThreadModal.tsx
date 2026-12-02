@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Copy, Eye, LinkSimple, Password, Users, Timer, Warning, ChatCircleText, Plus } from '@phosphor-icons/react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, Eye, LinkSimple, Password, Users, Timer, Warning, ChatCircleText, Plus } from '@phosphor-icons/react';
 import type { Terminal } from '../../api/types';
 import { shareApi, shareErrorCode, shareErrorText, turnRuns, type ShareApproval, type ShareInfo, type ShareMode, type ShareServerSettings, type ThreadShares } from '../../api/share';
 import { NO_SHARES, useShares } from '../../stores/shares';
@@ -135,16 +135,36 @@ function HideSecretsField({ on, onToggle, disabled }: { on: boolean; onToggle: (
   );
 }
 
-function CopyRow({ icon, title, value, copyLabel, copied }: { icon: React.ReactNode; title: string; value: string; copyLabel: string; copied: string }) {
-  const copy = async () => {
-    try { await copyText(value); useHint.getState().show(copied); } catch { useHint.getState().show('Could not copy'); }
+/** Copies a text, and shows a check mark on the button for a moment after it worked. */
+function useCopied(): [boolean, (text: string, hint: string) => Promise<void>] {
+  const [done, setDone] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const copy = async (text: string, hint: string) => {
+    try {
+      await copyText(text);
+      useHint.getState().show(hint);
+      setDone(true);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setDone(false), 1500);
+    } catch { useHint.getState().show('Could not copy'); }
   };
+  return [done, copy];
+}
+
+const copyIcon = (done: boolean) => (done
+  ? <Check size={14} weight="bold" data-testid="share-copied-check" style={{ color: 'var(--color-status-green)' }} />
+  : <Copy size={14} />);
+
+function CopyRow({ icon, title, value, copyLabel, copied }: { icon: React.ReactNode; title: string; value: string; copyLabel: string; copied: string }) {
+  const [done, doCopy] = useCopied();
+  const copy = () => doCopy(value, copied);
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
       <span aria-hidden style={{ color: 'var(--color-text-tertiary)', display: 'flex', flexShrink: 0 }}>{icon}</span>
       <span style={{ ...label, width: 36, flexShrink: 0 }}>{title}</span>
       <span data-testid={`share-${title.toLowerCase()}`} style={mono} title={value}>{value}</span>
-      <IconButton size="sm" label={copyLabel} icon={<Copy size={14} />} onClick={() => void copy()} />
+      <IconButton size="sm" label={copyLabel} icon={copyIcon(done)} onClick={() => void copy()} />
     </div>
   );
 }
@@ -188,9 +208,8 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
   const toggleMask = () => run('mask', () => shareApi.changeThreadShare(tab.id, mode, { maskSecrets: !maskSecrets }));
   const extend = () => run('extend', () => shareApi.changeThreadShare(tab.id, mode, { minutes }));
   const stop = () => { setConfirmStop(false); void run('stop', async () => { await shareApi.stopThreadShare(tab.id, mode); return null; }); };
-  const copyBoth = async () => {
-    try { await copyText(shareLinkAndPin(share.url, share.pin)); useHint.getState().show('Link and PIN copied'); } catch { useHint.getState().show('Could not copy'); }
-  };
+  const [bothDone, doCopyBoth] = useCopied();
+  const copyBoth = () => doCopyBoth(shareLinkAndPin(share.url, share.pin), 'Link and PIN copied');
   const brake = async () => {
     setBusy('brake'); setError(null);
     try { await shareApi.stopViewerTurn(tab.id); void useShares.getState().loadThread(tab.id); }
@@ -206,7 +225,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
         <CopyRow icon={<Password size={15} />} title="PIN" value={formatSharePin(share.pin)} copyLabel="Copy PIN" copied="PIN copied" />
         <span data-testid="share-pin-hint" style={{ ...hintLine, paddingLeft: 67 }}>{PIN_HINT}</span>
         <div>
-          <Button variant="ghost" size="sm" icon={<Copy size={14} />} onClick={() => void copyBoth()}>Copy link and PIN</Button>
+          <Button variant="ghost" size="sm" icon={copyIcon(bothDone)} onClick={() => void copyBoth()}>Copy link and PIN</Button>
         </div>
       </div>
 
