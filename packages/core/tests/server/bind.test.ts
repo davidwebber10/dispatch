@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { LISTEN_FILE, listenOn, parseBindHost, readListenInfo, writeListenInfo } from '../../src/platform/bind.js';
+import { listenOnAllAddresses } from '../harness/loopback-listen.js';
 
 describe('parseBindHost', () => {
   test('unset or empty means "no host": the old listen call', () => {
@@ -43,7 +44,8 @@ describe('listenOn', () => {
   const servers: http.Server[] = [];
   afterEach(() => { for (const s of servers.splice(0)) s.close(); });
   const listening = (host: string | undefined) => new Promise<http.Server>((resolve, reject) => {
-    const s = http.createServer((_q, r) => r.end('ok'));
+    // This test is about the no-host bind itself: keep Node's wildcard bind (tests/harness/loopback-listen.ts).
+    const s = listenOnAllAddresses(http.createServer((_q, r) => r.end('ok')));
     servers.push(s);
     s.once('error', reject);
     listenOn(s, 0, host, () => resolve(s));
