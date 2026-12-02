@@ -15,8 +15,8 @@ const THREAD_VIEW = '/src/components/tabs/TabHost.tsx';
 const BACKGROUND = ['/src/lib/recordings.ts', '/src/lib/push.ts'];
 const slashes = (id: string) => id.split(path.sep).join('/');
 
-/** Build only: each icon module keeps the weights the app draws (scripts/build-plugins.mjs). */
-function iconWeights(): Plugin {
+/** Build only: each icon module keeps the weights the app draws (scripts/build-plugins.mjs). The share build uses it too. */
+export function iconWeights(): Plugin {
   let duotone: Set<string> | null = null;
   return {
     name: 'dispatch:icon-weights',

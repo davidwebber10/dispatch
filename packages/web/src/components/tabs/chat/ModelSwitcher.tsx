@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ArrowsLeftRight, CaretDown, Check, Cpu } from '@phosphor-icons/react';
+import { CaretDown, Check, Cpu } from '@phosphor-icons/react';
 import type { Terminal } from '../../../api/types';
 import { useIsMobile } from '../../../hooks/useIsMobile';
-import { friendlyModelName, isSameModel, type ModelOption, type NamedModel } from '../../../lib/modelName';
+import { isSameModel, type ModelOption, type NamedModel } from '../../../lib/modelName';
 import { usePickerRequest } from '../../../stores/pickerRequest';
 import { useThreadModelControls, type EffortInfo } from './modelControls';
 import { Spinner } from '../../common/Spinner';
@@ -193,17 +193,5 @@ export function ModelSwitcher({ tab, busy }: { tab: Terminal; busy: boolean }) {
   );
 }
 
-/** The chat line a switch leaves (a `system` item with systemKind 'model'). */
-export function ModelNotice({ model }: { model: string }) {
-  const name = friendlyModelName(model) ?? model;
-  return (
-    <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0', color: 'var(--color-text-tertiary)' }}>
-      <span aria-hidden="true" style={{ flex: 1, height: 1, background: 'var(--color-border)' }} />
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: fontVar(11.5) }} title={model}>
-        <ArrowsLeftRight size={12} weight="bold" />
-        {`Model switched to ${name}`}
-      </span>
-      <span aria-hidden="true" style={{ flex: 1, height: 1, background: 'var(--color-border)' }} />
-    </div>
-  );
-}
+/** The chat line a switch leaves: its own module (ModelNotice.tsx), so a read-only transcript can draw it. */
+export { ModelNotice } from './ModelNotice';

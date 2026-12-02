@@ -1,11 +1,24 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CaretRight, CheckCircle, CircleNotch, Wrench, XCircle } from '@phosphor-icons/react';
+import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
+import { MessageScroller } from '@shadcn/react/message-scroller';
 import type { ConvItem } from '../api/types';
 import { renderMarkdown } from '../lib/markdown';
 import { sanitize } from '../lib/sanitizeMarkdown';
-import { loadLanguage } from '../lib/highlight';
-import { foldItems, type ViewItem } from './items';
-import { PersonBubble } from './PersonBubble';
+import { DataImagesOnly, dropNonDataImages, isDataImage as isDataImageSrc } from '../lib/imagePolicy';
+import { renderTimeline, JumpButton, type TimelineExtensions } from '../components/tabs/chat/timeline';
+import { WorkingIndicator } from '../components/WorkingIndicator';
+import { ImageViewerHost } from '../components/ChatImage';
+import { ITEM_ATTR } from './presence/anchors';
+import { timelineOf, type ViewItem } from './items';
+import { ViewerColors } from './viewerColors';
+
+// The viewer's Pretty transcript is the OWNER'S OWN timeline (viewer parity, owner 2026-12-01: "it
+// should use the exact same view"): renderTimeline, the same walk ChatView draws, with the same tool
+// rows (name, summary, status, the Input/Output shelf), the same activity fold and same-tool groups,
+// the same Markdown with insight callouts and code blocks that scroll sideways. Read-only here:
+//   - no `onViewFile` (no "View file"), no login card, no report-status dismiss store of the owner;
+//   - the owner's store modules are swapped for src/share/viewerShims in the share build, so the
+//     page holds no daemon client (scripts/check-share-bundle.mjs);
+//   - images: data: URLs only (lib/imagePolicy.ts DataImagesOnly), never a remote or a relay request.
 
 /**
  * Who wrote a human message: `viewerName` is set for a viewer's message, null for the owner's own.
@@ -14,107 +27,53 @@ import { PersonBubble } from './PersonBubble';
 export type SenderOf = (viewerName: string | null) => { name: string; color: string } | null;
 const READER_WROTE_ALL: SenderOf = () => null;
 
-/** One line that says what a tool call does ("npm test", "src/app.ts", "fix the build"). */
-export function toolSummary(name: string | undefined, input: string | undefined): string {
-  let o: Record<string, unknown> | null = null;
-  try { const v = JSON.parse(input ?? ''); o = v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { o = null; }
-  if (!o) return '';
-  const str = (k: string) => (typeof o![k] === 'string' ? (o![k] as string) : '');
-  const pick = ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt', 'notebook_path', 'skill']
-    .map(str).find(Boolean) ?? Object.values(o).find((v): v is string => typeof v === 'string') ?? '';
-  const line = pick.split('\n')[0].trim();
-  return name === 'Grep' && str('path') ? `${line} in ${str('path')}` : line;
-}
-
 /** A `data:image/…` URL; the only image source the viewer shows (item content is untrusted). */
-export const isDataImage = (src: string | undefined): src is string => typeof src === 'string' && /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src);
+export const isDataImage = (src: string | undefined): src is string => isDataImageSrc(src);
 
 /**
  * Sanitized Markdown (the app's chokepoint, lib/sanitizeMarkdown.ts), then every <img> whose source is
  * not a data: image is replaced by its alt text, on inert markup: a remote image is never requested.
+ * The transcript itself renders through the owner's <Markdown> under DataImagesOnly, the same rule.
  */
 export function safeMarkdownHtml(text: string, missing?: (lang: string) => void): string {
-  const html = sanitize(renderMarkdown(text, missing));
-  if (!html.includes('<img')) return html;
-  const box = document.createElement('template');
-  box.innerHTML = html;
-  for (const img of box.content.querySelectorAll('img')) {
-    if (isDataImage(img.getAttribute('src') ?? undefined)) continue;
-    img.replaceWith(document.createTextNode(img.getAttribute('alt') || '[image]'));
-  }
-  return box.innerHTML;
+  return dropNonDataImages(sanitize(renderMarkdown(text, missing)));
 }
 
-const Markdown = memo(function Markdown({ text }: { text: string }) {
-  const [, setTick] = useState(0);
-  const missing: string[] = [];
-  const html = safeMarkdownHtml(text, (lang) => { missing.push(lang); });
-  useEffect(() => {
-    if (!missing.length) return;
-    let live = true;
-    void Promise.all(missing.map((l) => loadLanguage(l))).then(() => { if (live) setTick((n) => n + 1); });
-    return () => { live = false; };
+/** No page boundaries: the viewer gets the whole journal window at once. */
+const NO_BOUNDARIES = new Set<ConvItem>();
+
+/**
+ * Human messages as the owner's UserBubble draws them: the reader's own message is the plain user
+ * bubble (source 'user'); the owner's and other viewers' messages are a person's bubble (source
+ * 'viewer') under the sender's name, in the colour the room gives them (ViewerColors).
+ */
+type Senders = Map<string | null, ReturnType<SenderOf>>;
+
+/** senderOf's answer for each sender in the items. ShareApp makes a new senderOf on every render (each
+ *  pointer frame); the answers, not the function, decide when the timeline is walked again. */
+function sendersOf(items: ViewItem[], senderOf: SenderOf): { senders: Senders; key: string } {
+  const senders: Senders = new Map();
+  for (const it of items) {
+    if (it.kind !== 'user') continue;
+    const n = it.viewerName ?? null;
+    if (!senders.has(n)) senders.set(n, senderOf(n));
+  }
+  return { senders, key: JSON.stringify([...senders]) };
+}
+
+function people(items: ViewItem[], senders: Senders): { shown: ConvItem[]; itemOfShown: (c: ConvItem) => ConvItem; colors: Map<string, string> } {
+  const colors = new Map<string, string>();
+  const back = new Map<ConvItem, ConvItem>();
+  const shown = items.map((it) => {
+    if (it.kind !== 'user') return it;
+    const from = senders.get(it.viewerName ?? null) ?? null;
+    const { viewerName: _v, ...rest } = it;
+    const next: ConvItem = from ? { ...rest, source: 'viewer', viewerName: from.name } : { ...rest, source: 'user' };
+    if (from && !colors.has(from.name)) colors.set(from.name, from.color);
+    back.set(next, it);
+    return next;
   });
-  return <div className="md-view share-md" dangerouslySetInnerHTML={{ __html: html }} />;
-});
-
-function clip(text: string | undefined, max = 6000): string {
-  if (!text) return '';
-  return text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} more characters)` : text;
-}
-
-function ToolRow({ item, result }: { item: ConvItem; result?: ConvItem }) {
-  const [open, setOpen] = useState(false);
-  const summary = toolSummary(item.toolName, item.toolInput);
-  const state = !result ? 'running' : result.isError ? 'error' : 'ok';
-  return (
-    <div className="share-tool">
-      <button type="button" className="share-tool__head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <CaretRight size={12} weight="bold" className="share-tool__caret" />
-        <Wrench size={14} className="share-tool__icon" />
-        <span className="share-tool__name">{item.toolName ?? 'Tool'}</span>
-        {summary && <span className="share-tool__summary">{summary}</span>}
-        <span className="share-tool__state" aria-label={state === 'running' ? 'Running' : state === 'error' ? 'Failed' : 'Done'}>
-          {state === 'running' ? <CircleNotch size={13} className="share-spin" /> : state === 'error' ? <XCircle size={14} weight="fill" className="share-tool__err" /> : <CheckCircle size={14} weight="fill" className="share-tool__ok" />}
-        </span>
-      </button>
-      {open && (
-        <div className="share-tool__body">
-          <div className="share-tool__label">Input</div>
-          <pre className="share-pre">{clip(item.toolInput)}</pre>
-          {result && (<>
-            <div className="share-tool__label">{result.isError ? 'Error' : 'Result'}</div>
-            <pre className="share-pre">{clip(result.text) || '(no output)'}</pre>
-          </>)}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Row({ it, results, senderOf }: { it: ViewItem; results: Map<string, ConvItem>; senderOf: SenderOf }): ReactNode {
-  switch (it.kind) {
-    case 'user': {
-      const from = senderOf(it.viewerName ?? null);
-      return <PersonBubble text={it.text ?? ''} from={from} own={!from} />;
-    }
-    case 'assistant':
-      return <div className="share-assistant"><Markdown text={it.text ?? ''} /></div>;
-    case 'tool':
-      return <ToolRow item={it} result={it.toolId ? results.get(it.toolId) : undefined} />;
-    case 'image':
-      return isDataImage(it.imageUrl)
-        ? <div className={it.imageFromUser ? 'share-user' : 'share-assistant'}><img className="share-image" src={it.imageUrl} alt={it.imageAlt ?? 'Image'} /></div>
-        : <div className="share-assistant"><span className="chat-image-note">{it.imageNote ?? 'Image not shown'}</span></div>;
-    case 'notice':
-      return <div className="share-notice">{it.text}</div>;
-    case 'system':
-      return it.systemKind === 'model' ? <div className="share-notice">Model changed to {it.text}</div> : null;
-    case 'result':
-      return <div className="share-notice share-notice--error">{it.text ?? 'The turn ended with an error.'}</div>;
-    default:
-      return null;
-  }
+  return { shown, itemOfShown: (c) => back.get(c) ?? c, colors };
 }
 
 export interface PrettyViewProps {
@@ -129,36 +88,64 @@ export interface PrettyViewProps {
   senderOf?: SenderOf;
 }
 
-/** The read-only conversation. Each journal item is one `data-share-item` block (the presence anchor). */
+/** The read-only conversation. Each drawn unit is one `data-share-item` block (the presence anchor). */
 export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf = READER_WROTE_ALL }: PrettyViewProps) {
-  const { groups, results } = useMemo(() => foldItems(items), [items]);
-  const scroller = useRef<HTMLDivElement | null>(null);
-  const stick = useRef(true);
+  const timeline = useMemo(() => timelineOf(items), [items]);
+  const { senders, key } = sendersOf(timeline.items, senderOf);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `senders` (same answers, same walk)
+  const { shown, itemOfShown, colors } = useMemo(() => people(timeline.items, senders), [timeline, key]);
+  const colorOf = useCallback((name: string) => colors.get(name), [colors]);
 
+  const ext = useMemo<TimelineExtensions>(() => ({
+    // The presence anchor: the journal item of the first ConvItem a unit draws. A flex column, so a
+    // bubble inside keeps its own alignment (alignSelf), as in the owner's Chat frame.
+    frame: (covered, node) => {
+      const id = covered.length ? timeline.itemOf.get(itemOfShown(covered[0])) : undefined;
+      if (id === undefined) return node;
+      return <div {...{ [ITEM_ATTR]: id }} style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>{node}</div>;
+    },
+    turnRunning: busy,
+  }), [timeline, itemOfShown, busy]);
+  const rows = useMemo(() => renderTimeline(shown, undefined, NO_BOUNDARIES, undefined, null, undefined, ext), [shown, ext]);
+  // The scrolling element (the presence container) is MessageScroller's Viewport, which takes no ref
+  // on React 18: found in the frame after mount.
+  const wrap = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  });
+    onContainer?.(wrap.current?.querySelector<HTMLDivElement>('.share-scroll') ?? null);
+    return () => onContainer?.(null);
+  }, [onContainer]);
 
   return (
-    <div
-      className="share-scroll"
-      ref={(el) => { scroller.current = el; onContainer?.(el); }}
-      onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}
-      role="log"
-      aria-label="Shared thread"
-    >
-      <div className="share-column">
-        {groups.length === 0 && !busy && <div className="share-empty">No messages yet.</div>}
-        {groups.map((g) => (
-          <div key={g.id} className="share-item" data-share-item={g.id}>
-            {g.rows.map((r, i) => <Row key={i} it={r} results={results} senderOf={senderOf} />)}
-          </div>
-        ))}
-        {busy && <div className="share-working"><span className="share-shimmer">Working…</span></div>}
-        {footer}
-      </div>
-      {overlay}
+    <DataImagesOnly.Provider value>
+    <ViewerColors.Provider value={colorOf}>
+    <ImageViewerHost>
+    <div ref={wrap} className="chat-scope share-pretty">
+      <MessageScroller.Provider autoScroll defaultScrollPosition="end" scrollEdgeThreshold={48}>
+        <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
+          <MessageScroller.Viewport
+            className="share-scroll"
+            aria-label="Shared thread"
+            style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}
+          >
+            {/* The owner's column (ChatView): 768 wide, 20px sides. Tool rows bleed into the side padding. */}
+            <MessageScroller.Content style={{ maxWidth: 768, margin: '0 auto', padding: '24px 20px 24px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {shown.length === 0 && !busy && <div className="share-empty">No messages yet.</div>}
+              {rows}
+              {busy && (
+                <MessageScroller.Item messageId="__working" style={{ display: 'flex' }}>
+                  <WorkingIndicator />
+                </MessageScroller.Item>
+              )}
+              {footer}
+            </MessageScroller.Content>
+            {overlay}
+          </MessageScroller.Viewport>
+          <JumpButton />
+        </MessageScroller.Root>
+      </MessageScroller.Provider>
     </div>
+    </ImageViewerHost>
+    </ViewerColors.Provider>
+    </DataImagesOnly.Provider>
   );
 }

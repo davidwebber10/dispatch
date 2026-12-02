@@ -5,7 +5,7 @@ import { AnsweredQuestionCard } from '../AskQuestionCard';
 import { DismissableStatusNotice } from '../StatusNotice';
 import { noticeHidden, type NoticeFilter } from '../../../../stores/dismissedNotices';
 import { isReportStatusTool, parseReportStatus, reportStatusKey } from '../reportStatus';
-import { ModelNotice } from '../ModelSwitcher';
+import { ModelNotice } from '../ModelNotice';
 import { ChatImage } from '../../../ChatImage';
 import { ToolResult } from '../../ToolCall';
 import { uiKeyOf } from '../../../../hooks/useToolUIState';
@@ -65,8 +65,9 @@ export interface TimelineExtensions {
  * and renders its own right-aligned bubble. `pageBoundaries` (see usePageBoundaries)
  * also forces a break — otherwise a loadOlder() prepend
  * could silently merge into a group that already existed, defeating scroll preservation.
+ * `onViewFile` undefined: a tool call offers no "View file" (the read-only share viewer page).
  */
-export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => void, pageBoundaries: Set<ConvItem>, relayName?: string, loginItem?: ConvItem | null, notices?: NoticeFilter, ext?: TimelineExtensions) {
+export function renderTimeline(items: ConvItem[], onViewFile: ((p: string) => void) | undefined, pageBoundaries: Set<ConvItem>, relayName?: string, loginItem?: ConvItem | null, notices?: NoticeFilter, ext?: TimelineExtensions) {
   // Map tool_use id -> its result item, so paired results aren't rendered standalone.
   const resultById = new Map<string, ConvItem>();
   // Set of tool ids that actually have a tool card, so an ORPHAN result (whose tool

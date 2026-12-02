@@ -49,34 +49,11 @@ button { font-family: inherit; }
 .share-main { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .share-bottom { flex: none; background: var(--color-base); }
 
-/* Pretty: the conversation */
-.share-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.share-column { max-width: 780px; margin: 0 auto; padding: var(--space-5) var(--space-4) var(--space-6); display: flex; flex-direction: column; gap: 6px; }
-.share-item { display: flex; flex-direction: column; gap: 8px; padding: 4px 0; }
+/* Pretty: the conversation. PrettyView draws the owner's own timeline (renderTimeline and its leaves,
+   inline-styled with theme.css tokens), so only the frame around it lives here. */
+.share-pretty { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--color-base); }
+.share-scroll { overscroll-behavior: contain; }
 .share-empty { padding: var(--space-8) 0; text-align: center; color: var(--color-text-tertiary); font: 400 var(--fs-13) var(--font-sans); }
-.share-user { align-self: flex-end; max-width: 82%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-.share-assistant { max-width: 100%; color: var(--color-text-primary); }
-.share-md { font-size: var(--fs-14-5); line-height: 1.65; overflow-wrap: anywhere; }
-.share-md > :first-child { margin-top: 0; }
-.share-md > :last-child { margin-bottom: 0; }
-.share-image { max-width: min(100%, 520px); border-radius: var(--radius-md); border: 1px solid var(--color-border); }
-.share-notice { align-self: center; font: 400 var(--fs-12) var(--font-sans); color: var(--color-text-tertiary); text-align: center; }
-.share-notice--error { color: var(--color-status-red); }
-.share-working { padding: 6px 0; }
-.share-tool { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-pane); overflow: hidden; }
-.share-tool__head { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 34px; padding: 6px 10px; border: none; background: transparent; color: var(--color-text-secondary); font: 400 var(--fs-12-5) var(--font-sans); text-align: left; cursor: pointer; }
-.share-tool__head:hover { background: var(--color-hover); }
-.share-tool__caret { flex: none; transition: transform .15s ease; color: var(--color-text-tertiary); }
-.share-tool__head[aria-expanded="true"] .share-tool__caret { transform: rotate(90deg); }
-.share-tool__icon { flex: none; color: var(--color-text-tertiary); }
-.share-tool__name { flex: none; font-weight: 600; color: var(--color-text-primary); }
-.share-tool__summary { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.share-tool__state { flex: none; display: inline-flex; margin-left: auto; color: var(--color-text-tertiary); }
-.share-tool__ok { color: var(--color-status-green); }
-.share-tool__err { color: var(--color-status-red); }
-.share-tool__body { padding: 4px 12px 12px; border-top: 1px solid var(--color-border); }
-.share-tool__label { margin: 10px 0 4px; font: 600 var(--fs-10-5) var(--font-sans); letter-spacing: .6px; text-transform: uppercase; color: var(--color-text-tertiary); }
-.share-pre { margin: 0; max-height: 320px; overflow: auto; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--color-code-bg); color: var(--color-text-body); font: 400 var(--fs-12)/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* CLI: the terminal, at the host's size, scaled by font to the width */
 .share-cli { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-3); background: var(--color-canvas); display: flex; justify-content: safe center; align-items: flex-start; }
@@ -105,8 +82,7 @@ button { font-family: inherit; }
 @media (max-width: 600px) {
   .share-header { flex-wrap: wrap; gap: 4px 10px; }
   .share-header__title { flex-basis: 100%; }
-  .share-column { padding: var(--space-4) var(--space-3) var(--space-5); }
-  .share-user, .share-prompt { max-width: 92%; }
+  .share-prompt { max-width: 92%; }
   .share-composer { padding: 8px var(--space-3); }
   .share-composer__input { font-size: var(--fs-16); }
   .share-cli { padding: var(--space-2); }

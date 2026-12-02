@@ -232,3 +232,19 @@ code.hljs { padding: 3px 5px; }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: bold; }
 .hljs-link { text-decoration: underline; }
+
+/* shadcn "shimmer" — a moving sheen for live status text ("Working…", "Thinking…").
+   (The shadcn registry ships this in shadcn/tailwind.css; kept here, not in tailwind.css,
+   so the share viewer page, which loads theme.css only, draws the same timeline.) */
+@keyframes chat-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.chat-shimmer {
+  background: linear-gradient(90deg, var(--color-text-tertiary) 0%, var(--color-text-tertiary) 35%, var(--color-text-primary) 50%, var(--color-text-tertiary) 65%, var(--color-text-tertiary) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: chat-shimmer 2s linear infinite;
+}
