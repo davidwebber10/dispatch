@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Stop, Warning } from '@phosphor-icons/react';
 import { approvePrompt, shareApi, shareErrorText, turnRuns, type SharePendingPrompt, type ShareQueuedPrompt, type ThreadShares } from '../../api/share';
 import { queuedPrompts, useLiveShares, useShares } from '../../stores/shares';
@@ -79,15 +79,22 @@ const linkBtn = (strong = false): React.CSSProperties => ({
 const metaText: React.CSSProperties = { fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)' };
 
 /** The text with its markers, 3 lines until "More"; and the quiet line under it. */
-function PromptText({ text, length, name, notes }: { text: string; length?: number; name: string; notes: (string | null)[] }) {
+function PromptText({ text, length, name, notes, onOver, onOpened }: {
+  text: string; length?: number; name: string; notes: (string | null)[];
+  /** Fable M2: whether the text is clamped (part of it hidden), and that the owner opened all of it. */
+  onOver?: (over: boolean) => void; onOpened?: () => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [over, setOver] = useState(false);
   const shown = revealText(text);
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && !open) setOver(el.scrollHeight - el.clientHeight > 1);
-  }, [text, open]);
+    if (!el || open) return;
+    const o = el.scrollHeight - el.clientHeight > 1;
+    setOver(o);
+    onOver?.(o);
+  }, [text, open, onOver]);
   const n = length ?? text.length;
   const long = n > LONG_CHARS || shown.lines > CLAMP_LINES;
   const quiet = notes.filter((x): x is string => !!x);
@@ -104,7 +111,7 @@ function PromptText({ text, length, name, notes }: { text: string; length?: numb
             : <span key={i} data-testid="share-blank-run" style={marker}>⟨{plural(part.count, 'empty line')}⟩</span>)}
       </div>
       {over && (
-        <button type="button" onClick={() => setOpen((o) => !o)} style={{ ...linkBtn(), alignSelf: 'flex-start', margin: '0 -6px' }}>
+        <button type="button" onClick={() => { if (!open) onOpened?.(); setOpen((o) => !o); }} style={{ ...linkBtn(), alignSelf: 'flex-start', margin: '0 -6px' }}>
           {open ? 'Less' : 'More'}
         </button>
       )}
@@ -134,6 +141,11 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ pid: string; text: string } | null>(null);
+  // Fable M2: by `${pid}:${rev}`, a text that is clamped, and one the owner opened in full. Approve and Edit wait for
+  // a clamped text to be opened: the owner approves only text they could read. A new revision must be opened again.
+  const [clamped, setClamped] = useState<Record<string, boolean>>({});
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const onOver = useCallback((key: string, over: boolean) => setClamped((m) => (m[key] === over ? m : { ...m, [key]: over })), []);
   const share = shares.interact;
   const list = allowed ? cardsOf(shares) : [];
   if (!share || list.length === 0) return null;
@@ -177,6 +189,9 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
         }
         const p = c.p;
         const isEditing = c.kind === 'waiting' && editing?.pid === p.pid;
+        const revKey = c.kind === 'waiting' ? `${p.pid}:${c.p.rev}` : p.pid;
+        const unread = c.kind === 'waiting' && !!clamped[revKey] && !opened[revKey];
+        const unreadTitle = unread ? 'Open the full message to approve' : undefined;
         const state = c.kind === 'queued'
           ? (c.p.by !== 'owner' ? 'next, after this turn' : c.p.after === 'question' ? 'next, after the open question' : 'next, after the viewer\'s turn')
           : 'waits for you';
@@ -191,8 +206,10 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
                   onChange={(e) => setEditing({ pid: p.pid, text: e.target.value })}
                   style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: '6px 8px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', background: 'var(--color-base)', color: 'var(--color-text-primary)', font: `400 ${fontVar(13.5)}/1.5 var(--font-sans)`, outline: 'none' }} />
               ) : (
-                <PromptText text={p.text} length={'length' in p ? p.length : undefined} name={p.name}
-                  notes={c.kind === 'waiting' ? [reasonOf(c.p.reason), APPROVE_NOTE] : []} />
+                <PromptText key={revKey} text={p.text} length={'length' in p ? p.length : undefined} name={p.name}
+                  notes={c.kind === 'waiting' ? [reasonOf(c.p.reason), APPROVE_NOTE] : []}
+                  onOver={c.kind === 'waiting' ? (o) => onOver(revKey, o) : undefined}
+                  onOpened={() => setOpened((m) => ({ ...m, [revKey]: true }))} />
               )}
               <div style={metaRow}>
                 <span data-testid="share-prompt-meta" style={metaText}>
@@ -201,13 +218,13 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
                 </span>
                 {c.kind === 'waiting' && (isEditing ? (
                   <>
-                    <button type="button" style={linkBtn(true)} disabled={busy !== null || !editing.text.trim()} onClick={() => void approve(c.p, editing.text)}>Approve</button>
+                    <button type="button" style={linkBtn(true)} disabled={busy !== null || unread || !editing.text.trim()} title={unreadTitle} onClick={() => void approve(c.p, editing.text)}>Approve</button>
                     <button type="button" style={linkBtn()} disabled={busy !== null} onClick={() => setEditing(null)}>Cancel</button>
                   </>
                 ) : (
                   <>
-                    <button type="button" style={linkBtn(true)} disabled={busy !== null} onClick={() => void approve(c.p)}>Approve</button>
-                    <button type="button" style={linkBtn()} disabled={busy !== null} onClick={() => setEditing({ pid: p.pid, text: p.text })}>Edit</button>
+                    <button type="button" style={linkBtn(true)} disabled={busy !== null || unread} title={unreadTitle} onClick={() => void approve(c.p)}>Approve</button>
+                    <button type="button" style={linkBtn()} disabled={busy !== null || unread} title={unreadTitle} onClick={() => setEditing({ pid: p.pid, text: p.text })}>Edit</button>
                     <button type="button" style={linkBtn()} disabled={busy !== null} onClick={() => void decline(c.p)}>Decline</button>
                   </>
                 ))}

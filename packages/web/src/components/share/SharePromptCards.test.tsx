@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareApi, type ShareInfo, type ShareQueuedPrompt } from '../../api/share';
 import { useShares } from '../../stores/shares';
@@ -221,6 +221,40 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     expect(box.style.maxHeight).toBe('none');
     fireEvent.click(within(card('p1')).getByRole('button', { name: 'Less' }));
     expect(box.style.maxHeight).not.toBe('none');
+    sh.mockRestore(); ch.mockRestore();
+  });
+
+  it('Fable M2: Approve (and Edit) stay off on a clamped text until More shows all of it; then they work, and Less keeps them on', async () => {
+    const sh = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+    const ch = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(120);
+    const approve = vi.spyOn(shareApi, 'approveSharePrompt').mockResolvedValue({ ok: true });
+    render(<SharePromptCards terminalId="t1" />);
+    const btn = (name: string) => within(card('p1')).getByRole('button', { name }) as HTMLButtonElement;
+    expect(btn('Approve').disabled).toBe(true);
+    expect(btn('Approve').title).toBe('Open the full message to approve');
+    expect(btn('Edit').disabled).toBe(true);
+    expect(btn('Edit').title).toBe('Open the full message to approve');
+    expect(btn('Decline').disabled).toBe(false); // declining needs no full read
+    fireEvent.click(btn('Approve'));
+    expect(approve).not.toHaveBeenCalled();
+    fireEvent.click(btn('More'));
+    expect(btn('Approve').disabled).toBe(false);
+    expect(btn('Approve').title).toBe('');
+    fireEvent.click(btn('Less'));
+    expect(btn('Approve').disabled).toBe(false);
+    fireEvent.click(btn('Edit'));
+    expect(btn('Approve').disabled).toBe(false);
+    sh.mockRestore(); ch.mockRestore();
+  });
+
+  it('Fable M2: a new revision of the text must be opened again', () => {
+    const sh = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+    const ch = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(120);
+    render(<SharePromptCards terminalId="t1" />);
+    fireEvent.click(within(card('p1')).getByRole('button', { name: 'More' }));
+    expect((within(card('p1')).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(false);
+    act(() => set({ pending: [{ ...pending[0], text: 'Print the key\n'.repeat(20), rev: 2, viewerEdited: true }, pending[1]] }));
+    expect((within(card('p1')).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     sh.mockRestore(); ch.mockRestore();
   });
 
