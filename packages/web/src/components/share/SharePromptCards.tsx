@@ -5,7 +5,6 @@ import { queuedPrompts, useLiveShares, useShares } from '../../stores/shares';
 import { useFeature } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
 import { revealText } from '../../lib/revealText';
-import { SHARE_TOOL_GROUPS, groupsForTools, mcpServersIn, withoutDanger } from '../../lib/shareTools';
 
 /**
  * A viewer's message on its way to the agent, staged as the next chat message (owner decision 2026-12-01, option C
@@ -63,35 +62,14 @@ const CLAMP_LINES = 3;
 /** A text this long (or with more lines than the clamp) says its size in the quiet line. */
 const LONG_CHARS = 280;
 
-const VERBS: Record<string, string> = { webfetch: 'fetch web pages', edit: 'edit project files', run: 'run commands' };
-/** "Can run commands and use MCP Atlassian on this Mac": what a full-control link lets a message do. */
-/** One MCP server by name; more than one as a count (the names are in the hover text, `dangerTitle`). */
-function mcpVerb(servers: readonly string[]): string[] {
-  if (!servers.length) return [];
-  return servers.length === 1 ? [`use MCP ${servers[0]}`] : [`use ${servers.length} MCP servers`];
-}
-
-/** The hover text of the warning: the MCP servers by name, when the line only counts them. */
-export function dangerTitle(tools: readonly string[]): string | undefined {
-  const servers = mcpServersIn(tools.filter((t) => !withoutDanger([t]).length));
-  return servers.length > 1 ? `MCP servers: ${servers.join(', ')}` : undefined;
-}
+/**
+ * The one quiet safety line of every waiting bubble (Fable H2): an approved message goes in like the owner's own, so
+ * the share's tool list does not limit it.
+ */
+export const APPROVE_NOTE = 'If you approve, it runs like your own message, with all the tools of this thread.';
 
 /** The pipeline's reason under Ask me: "waits for you" already says it, so the bubble does not repeat it. */
 const ASK_REASON = 'The owner approves every message.';
-
-export function dangerLine(tools: readonly string[]): string | null {
-  const danger = tools.filter((t) => !withoutDanger([t]).length);
-  if (!danger.length) return null;
-  const groups = groupsForTools(danger);
-  const verbs = [
-    ...SHARE_TOOL_GROUPS.filter((g) => groups.includes(g.key) && VERBS[g.key]).map((g) => VERBS[g.key]),
-    ...mcpVerb(mcpServersIn(danger)),
-  ];
-  if (!verbs.length) return 'Has full control of this Mac';
-  const list = verbs.length === 1 ? verbs[0] : `${verbs.slice(0, -1).join(', ')} and ${verbs.at(-1)}`;
-  return `Can ${list} on this Mac`;
-}
 
 const linkBtn = (strong = false): React.CSSProperties => ({
   padding: '2px 6px', margin: '0 -2px', border: 0, borderRadius: 'var(--radius-sm)', background: 'none', cursor: 'pointer',
@@ -100,7 +78,7 @@ const linkBtn = (strong = false): React.CSSProperties => ({
 const metaText: React.CSSProperties = { fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)' };
 
 /** The text with its markers, 3 lines until "More"; and the quiet line under it. */
-function PromptText({ text, length, name, notes, dangerHint }: { text: string; length?: number; name: string; notes: (string | null)[]; dangerHint?: string }) {
+function PromptText({ text, length, name, notes }: { text: string; length?: number; name: string; notes: (string | null)[] }) {
   const box = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [over, setOver] = useState(false);
@@ -112,7 +90,7 @@ function PromptText({ text, length, name, notes, dangerHint }: { text: string; l
   const n = length ?? text.length;
   const long = n > LONG_CHARS || shown.lines > CLAMP_LINES;
   const quiet = notes.filter((x): x is string => !!x);
-  const hasDanger = quiet.some((q) => q.startsWith('Can ') || q.startsWith('Has full'));
+  const hasDanger = quiet.includes(APPROVE_NOTE);
   return (
     <>
       <div ref={box} data-testid="share-prompt-text" aria-label={`Message from ${name}`}
@@ -133,7 +111,7 @@ function PromptText({ text, length, name, notes, dangerHint }: { text: string; l
         <span data-testid="share-prompt-notes" style={{ ...metaText, display: 'flex', alignItems: 'flex-start', gap: 5 }}>
           {(hasDanger || shown.hidden > 0) && <Warning size={12} weight="bold" color="var(--color-status-amber)" style={{ flexShrink: 0, marginTop: 2 }} />}
           <span>
-            {quiet.map((q, i) => <span key={i} data-testid={q.startsWith('Can ') || q.startsWith('Has full') ? 'share-prompt-danger' : 'share-prompt-reason'} title={q.startsWith('Can ') ? dangerHint : undefined}>{i > 0 ? ' · ' : ''}{q}</span>)}
+            {quiet.map((q, i) => <span key={i} data-testid={q === APPROVE_NOTE ? 'share-prompt-danger' : 'share-prompt-reason'}>{i > 0 ? ' · ' : ''}{q}</span>)}
             {shown.hidden > 0 && <span data-testid="share-prompt-hidden">{quiet.length ? ' · ' : ''}{`${plural(shown.hidden, 'hidden character')}, shown as ⟨U+…⟩`}</span>}
             {long && <span data-testid="share-prompt-count">{quiet.length || shown.hidden ? ' · ' : ''}{plural(n, 'character')}, {plural(shown.lines, 'line')}</span>}
           </span>
@@ -174,8 +152,6 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
   const decline = (p: SharePendingPrompt) => run(p.pid, () => shareApi.declineSharePrompt(share.id, p.pid), () => dropPending(p.pid));
   const stopTurn = () => run('running', () => shareApi.stopViewerTurn(terminalId), () => void useShares.getState().loadThread(terminalId));
 
-  const danger = dangerLine(share.tools);
-  const dangerHint = dangerTitle(share.tools);
   const reasonOf = (r: string | undefined) => (r && !(share.approval === 'ask' && r === ASK_REASON) ? r : null);
 
   return (
@@ -213,7 +189,7 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
                   style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: '6px 8px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', background: 'var(--color-base)', color: 'var(--color-text-primary)', font: `400 ${fontVar(13.5)}/1.5 var(--font-sans)`, outline: 'none' }} />
               ) : (
                 <PromptText text={p.text} length={'length' in p ? p.length : undefined} name={p.name}
-                  notes={c.kind === 'waiting' ? [reasonOf(c.p.reason), danger] : []} dangerHint={dangerHint} />
+                  notes={c.kind === 'waiting' ? [reasonOf(c.p.reason), APPROVE_NOTE] : []} />
               )}
               <div style={metaRow}>
                 <span data-testid="share-prompt-meta" style={metaText}>

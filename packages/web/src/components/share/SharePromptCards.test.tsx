@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareApi, type ShareInfo, type ShareQueuedPrompt } from '../../api/share';
 import { useShares } from '../../stores/shares';
 import { sharesFixture } from '../../test/shareFixture';
-import { SharePromptCards, dangerLine, useHasSharePrompts } from './SharePromptCards';
+import { APPROVE_NOTE, SharePromptCards, useHasSharePrompts } from './SharePromptCards';
 import { ShareRowMark } from './ShareRowMark';
 
 const pending = [
@@ -263,28 +263,24 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     expect(screen.getByTestId('share-prompt-count').textContent).toContain('42 lines');
   });
 
-  it('a link with a full-control tool says so on each waiting bubble in one short line, and names the tools', () => {
+  it('Fable H2: every waiting bubble says in one quiet line that an approved message runs with all the thread\'s tools', () => {
     set({ pending: [pending[0]], approval: 'ask', tools: ['Read', 'Grep', 'Glob', 'LS', 'Bash', 'BashOutput', 'KillShell', 'mcp__Atlassian__*'] });
     render(<SharePromptCards terminalId="t1" />);
-    const warn = within(card('p1')).getByTestId('share-prompt-danger');
-    expect(warn.textContent).toContain('Can run commands and use MCP Atlassian on this Mac');
-    expect(warn.textContent).not.toContain('Read project files');
     const notes = within(card('p1')).getByTestId('share-prompt-notes');
-    expect(notes.textContent).toBe('Asks for secrets · Can run commands and use MCP Atlassian on this Mac');
+    expect(notes.textContent).toBe(`Asks for secrets · ${APPROVE_NOTE}`);
+    expect(APPROVE_NOTE).toBe('If you approve, it runs like your own message, with all the tools of this thread.');
+    expect(within(card('p1')).getByTestId('share-prompt-danger').textContent).toContain(APPROVE_NOTE);
+    // The share's tool list does not limit an approved message, so the bubble no longer names it.
+    expect(notes.textContent).not.toContain('Can run commands');
     expect(notes.querySelectorAll('svg')).toHaveLength(1); // one small Warning icon, no warning colors on the text
     expect(notes.style.color).toBe('var(--color-text-tertiary)');
-    expect(dangerLine(['Bash', 'BashOutput', 'KillShell'])).toBe('Can run commands on this Mac');
-    expect(dangerLine(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'WebFetch'])).toBe('Can fetch web pages and edit project files on this Mac');
-    expect(dangerLine(['Read'])).toBeNull();
   });
 
-  it('many MCP servers fold into a count; the full list is in the hover text', () => {
-    const tools = ['Bash', 'BashOutput', 'KillShell', 'WebFetch', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', ...['A', 'B', 'C', 'D', 'E'].map((x) => `mcp__${x}__*`)];
-    expect(dangerLine(tools)).toBe('Can fetch web pages, edit project files, run commands and use 5 MCP servers on this Mac');
-    set({ pending: [pending[0]], approval: 'ask', tools });
+  it('Fable H2: the line shows also on a link with no tools, and never on a queued bubble', () => {
+    set({ pending: [pending[0]], queued: [{ pid: 'q1', vid: 'v2', name: 'Bo', text: 'x', at: 2, by: 'filter', edited: false }], tools: [] });
     render(<SharePromptCards terminalId="t1" />);
-    const warn = within(card('p1')).getByTestId('share-prompt-danger');
-    expect(warn.title).toContain('MCP servers: A, B, C, D, E');
+    expect(within(card('p1')).getByTestId('share-prompt-danger').textContent).toContain(APPROVE_NOTE);
+    expect(within(card('q1')).queryByTestId('share-prompt-danger')).toBeNull();
   });
 
   it('under Ask me, the obvious "The owner approves every message." reason is not shown', () => {
@@ -292,13 +288,9 @@ describe('SharePromptCards: the text and its safety content (security review M5)
     render(<SharePromptCards terminalId="t1" />);
     expect(screen.queryByTestId('share-prompt-reason')).toBeNull();
     expect(card('p1').textContent).not.toContain('approves every message');
+    expect(within(card('p1')).getByTestId('share-prompt-notes').textContent).toBe(APPROVE_NOTE);
   });
 
-  it('a link with no full-control tool has no warning', () => {
-    set({ pending: [pending[0]], tools: ['Read', 'Grep', 'Glob', 'LS'] });
-    render(<SharePromptCards terminalId="t1" />);
-    expect(screen.queryByTestId('share-prompt-danger')).toBeNull();
-  });
 });
 
 describe('SharePromptCards: only the Interact link', () => {

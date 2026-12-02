@@ -39,6 +39,18 @@ const isDisabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled;
 const openTools = () => fireEvent.click(inInteract().getByRole('button', { name: /^Tools/ }));
 
 describe('ShareThreadModal', () => {
+  it('Fable H2: the words are true: Ask me says an approved message has all the thread\'s tools; the tool list is for messages that do not wait', async () => {
+    setup();
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-interact');
+    openInteract();
+    fireEvent.click(radio(inInteract(), /^Ask me/));
+    expect(inInteract().getByTestId('share-messages-hint').textContent).toBe('Every message waits for you. An approved message runs with all the tools of this thread, not only the tools below.');
+    openTools();
+    expect(inInteract().getByRole('group', { name: 'Tools for messages that do not wait for you' })).toBeTruthy();
+    expect(inInteract().getByTestId('share-tools-scope').textContent).toBe('For messages that do not wait for you. A message you approve runs with all the tools of this thread.');
+  });
+
   it('not configured: explains and opens Settings > Sharing', async () => {
     setup({ settings: shareSettingsFixture({ configured: false, url: null }) });
     const navigate = vi.fn();
@@ -122,14 +134,14 @@ describe('ShareThreadModal', () => {
     expect(inInteract().getByTestId('share-tools-page')).toBeTruthy();
     // The main rows are gone while the sub-page shows.
     expect(inInteract().queryByRole('radiogroup', { name: 'Viewer messages' })).toBeNull();
-    const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
+    const checks = inInteract().getByRole('group', { name: 'Tools for messages that do not wait for you' });
     for (const box of within(checks).getAllByRole('checkbox')) expect((box as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(checks).getByRole('checkbox', { name: /Read project files/ }));
     fireEvent.click(inInteract().getByRole('button', { name: 'Back' }));
     expect(inInteract().queryByTestId('share-tools-page')).toBeNull();
     expect(inInteract().getByRole('button', { name: /^Tools/ }).textContent).toContain('No tools');
     openTools();
-    const again = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
+    const again = inInteract().getByRole('group', { name: 'Tools for messages that do not wait for you' });
     expect((within(again).getByRole('checkbox', { name: /Read project files/ }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(again).getByRole('checkbox', { name: /Read project files/ }));
     fireEvent.click(within(again).getByRole('checkbox', { name: /Web search/ }));
@@ -153,7 +165,7 @@ describe('ShareThreadModal', () => {
     expect(checked(r(/AI filter/))).toBe(true);
     for (const name of [/Run commands/, /Edit project files/, /Fetch web pages/, /MCP: Atlassian/]) {
       openTools();
-      const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
+      const checks = inInteract().getByRole('group', { name: 'Tools for messages that do not wait for you' });
       if (name.source.startsWith('MCP')) fireEvent.click(within(checks).getByRole('button', { name: /MCP servers/ }));
       const box = within(checks).getByRole('checkbox', { name }) as HTMLInputElement;
       expect(box.disabled).toBe(false);
@@ -166,7 +178,7 @@ describe('ShareThreadModal', () => {
       expect(inInteract().getByTestId('share-tools-danger')).toBeTruthy();
       // Off again: the other choices open again.
       openTools();
-      const again = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
+      const again = inInteract().getByRole('group', { name: 'Tools for messages that do not wait for you' });
       if (name.source.startsWith('MCP')) fireEvent.click(within(again).getByRole('button', { name: /MCP servers/ }));
       fireEvent.click(within(again).getByRole('checkbox', { name }));
       fireEvent.click(inInteract().getByRole('button', { name: 'Save' }));
@@ -175,7 +187,7 @@ describe('ShareThreadModal', () => {
       fireEvent.click(r(/AI filter/));
     }
     openTools();
-    const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
+    const checks = inInteract().getByRole('group', { name: 'Tools for messages that do not wait for you' });
     expect(within(checks).getByTestId('share-danger-run').textContent).toContain('Full control of this Mac');
     fireEvent.click(within(checks).getByRole('button', { name: /MCP servers/ }));
     expect(within(checks).getByTestId('share-danger-mcp-Atlassian').textContent).toContain('Full control of this Mac');
@@ -192,7 +204,7 @@ describe('ShareThreadModal', () => {
     await screen.findByTestId('share-section-interact');
     openInteract();
     openTools();
-    const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
+    const checks = inInteract().getByRole('group', { name: 'Tools for messages that do not wait for you' });
     fireEvent.click(within(checks).getByRole('button', { name: /MCP servers/ }));
     expect(within(checks).getByTestId('share-full-control-note').textContent).toContain('Full control of this Mac');
     expect((checks.textContent ?? '').split('A tick sets Ask me every time').length - 1).toBeLessThanOrEqual(1);
@@ -259,7 +271,7 @@ describe('ShareThreadModal', () => {
     await screen.findByTestId('share-section-interact');
     openInteract();
     openTools();
-    const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
+    const checks = inInteract().getByRole('group', { name: 'Tools for messages that do not wait for you' });
     // Collapsed in ONE row with a count (a thread can have 17 servers: one row each made a wall).
     const toggle = within(checks).getByRole('button', { name: /MCP servers/ });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
