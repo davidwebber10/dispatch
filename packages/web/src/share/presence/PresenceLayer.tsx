@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowUp } from '@phosphor-icons/react';
 import type { Anchor, Range, Who } from '../protocol';
 import type { CellGrid } from './cli';
-import type { Dock, Point } from './anchors';
+import type { Dock, Point, PresenceRect } from './anchors';
 import { centeredScrollTop, edgeOf, initials, rowSlots, type Edge } from './offscreen';
 import { resolverFor, scrollContainer, type PresenceKind } from './resolve';
 
@@ -35,6 +35,19 @@ export interface PresenceLayerProps {
 
 const keyOf = (p: PresencePeer) => JSON.stringify([p.cursor, p.sel]);
 
+/**
+ * How long a pointer holds its place on screen when the content under it moves with no new frame from its
+ * person (owner 2026-12-02: "it slides up and then moves down"). Their page resends the anchor within a
+ * frame interval when the content under their still mouse changes; until then, or for this long, the
+ * pointer stays where it was on screen, and then it goes to its anchor at once (no glide).
+ */
+export const HOLD_MS = 300;
+/** Input from this reader within this long means a scroll is theirs: pointers then move with the content. */
+const OWN_SCROLL_MS = 800;
+const OWN_SCROLL_EVENTS = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const;
+
+interface Held { key: string; vx: number; vy: number; since: number | null }
+
 /** Height of a name pill plus a gap: two labels closer than this are stacked so both stay readable. */
 const LABEL_STEP = 20;
 const LABEL_NEAR_X = 90;
@@ -65,7 +78,7 @@ function reducedMotion(): boolean {
  * One pointer that glides to its target: a critically damped follow in requestAnimationFrame that
  * settles in about 150 ms. With prefers-reduced-motion (or no rAF), it snaps.
  */
-function GlidePointer({ who, x, y, labelDy, idle }: { who: Who; x: number; y: number; labelDy: number; idle: boolean }) {
+function GlidePointer({ who, x, y, labelDy, idle, snap = false }: { who: Who; x: number; y: number; labelDy: number; idle: boolean; snap?: boolean }) {
   const el = useRef<HTMLDivElement>(null);
   const pos = useRef<{ x: number; y: number } | null>(null);
   const target = useRef({ x, y });
@@ -76,7 +89,8 @@ function GlidePointer({ who, x, y, labelDy, idle }: { who: Who; x: number; y: nu
     const node = el.current;
     if (!node) return;
     const place = (p: { x: number; y: number }) => { node.style.transform = `translate(${p.x}px, ${p.y}px)`; };
-    if (!pos.current || reducedMotion() || typeof requestAnimationFrame !== 'function') {
+    if (!pos.current || snap || reducedMotion() || typeof requestAnimationFrame !== 'function') {
+      if (raf.current) { cancelAnimationFrame(raf.current); raf.current = 0; }
       pos.current = { ...target.current };
       place(pos.current);
       return;
@@ -97,7 +111,7 @@ function GlidePointer({ who, x, y, labelDy, idle }: { who: Who; x: number; y: nu
       raf.current = p.x === to.x && p.y === to.y ? 0 : requestAnimationFrame(step);
     };
     raf.current = requestAnimationFrame(step);
-  }, [x, y]);
+  }, [x, y, snap]);
 
   useEffect(() => () => { if (raf.current) cancelAnimationFrame(raf.current); }, []);
 
@@ -124,6 +138,18 @@ function GlidePointer({ who, x, y, labelDy, idle }: { who: Who; x: number; y: nu
 export function PresenceLayer({ peers, container, kind = 'pretty', term = null, staleMs = STALE_MS, idleMs = IDLE_MS }: PresenceLayerProps) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const seen = useRef(new Map<string, { key: string; at: number }>());
+  /** Each pointer's last place on screen (view coordinates) and since when it holds there. */
+  const held = useRef(new Map<string, Held>());
+  const ownInputAt = useRef(0);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const mark = () => { ownInputAt.current = Date.now(); };
+    for (const t of OWN_SCROLL_EVENTS) window.addEventListener(t, mark, true);
+    return () => {
+      for (const t of OWN_SCROLL_EVENTS) window.removeEventListener(t, mark, true);
+      if (holdTimer.current) clearTimeout(holdTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!container) return;
@@ -180,11 +206,37 @@ export function PresenceLayer({ peers, container, kind = 'pretty', term = null, 
     }
     const rects = p.sel ? resolver.rects(p.sel) : [];
     if (!point && !edge && rects.length === 0) return [];
-    return [{ p, point, dock, edge, reveal, rects, idle: age > idleMs }];
+    return [{ p, point, dock, edge, reveal, rects, idle: age > idleMs, snap: false }];
   });
   for (const id of [...seen.current.keys()]) if (!live.has(id)) seen.current.delete(id);
-  const withPoint = drawn.filter((d) => d.point);
+  // A person inside a part that is closed here (owner 2026-12-02): no pointer glyph; the closed row shows them.
+  const holdPoint = (id: string, key: string, point: Point): { point: Point; snap: boolean } => {
+    const sx = container.scrollLeft, sy = container.scrollTop;
+    const vx = point.x - sx, vy = point.y - sy;
+    const h = held.current.get(id);
+    if (!h || h.key !== key) { held.current.set(id, { key, vx, vy, since: null }); return { point, snap: false } }
+    if (Math.abs(vx - h.vx) < 0.5 && Math.abs(vy - h.vy) < 0.5) { h.since = null; return { point, snap: false }; }
+    // The reader scrolled: the pointer stays on its content, as always.
+    if (now - ownInputAt.current < OWN_SCROLL_MS) { h.vx = vx; h.vy = vy; h.since = null; return { point, snap: true }; }
+    if (h.since === null) {
+      h.since = now;
+      if (holdTimer.current) clearTimeout(holdTimer.current);
+      holdTimer.current = setTimeout(() => { holdTimer.current = null; redraw(); }, HOLD_MS + 10);
+    }
+    if (now - h.since < HOLD_MS) return { point: { x: h.vx + sx, y: h.vy + sy }, snap: true };
+    h.vx = vx; h.vy = vy; h.since = null;
+    return { point, snap: true };
+  };
+  for (const d of drawn) {
+    if (!d.point || d.dock) continue;
+    const r = holdPoint(d.p.who.id, keyOf(d.p), d.point);
+    d.point = r.point;
+    d.snap = r.snap;
+  }
+  for (const id of [...held.current.keys()]) if (!live.has(id)) held.current.delete(id);
+  const withPoint = drawn.filter((d) => d.point && !d.dock);
   const dys = stackLabels(withPoint.map((d) => d.point!));
+  const inside = insideRows(drawn.filter((d) => d.dock && d.p.cursor).map((d) => ({ who: d.p.who, box: d.dock!.box, idle: d.idle, open: () => { resolver.open(d.p.cursor!); redraw(); } })));
   const edges = drawn.filter((d) => d.edge && d.reveal);
 
   return (
@@ -197,43 +249,78 @@ export function PresenceLayer({ peers, container, kind = 'pretty', term = null, 
           style={{ transform: `translate(${r.x}px, ${r.y}px)`, width: r.width, height: r.height, background: `color-mix(in srgb, ${p.who.color} 26%, transparent)` }}
         />
       )))}
-      {withPoint.map(({ p, point, idle }, i) => (
-        <GlidePointer key={p.who.id} who={p.who} x={point!.x} y={point!.y} labelDy={dys[i]} idle={idle} />
+      {withPoint.map(({ p, point, idle, snap }, i) => (
+        <GlidePointer key={p.who.id} who={p.who} x={point!.x} y={point!.y} labelDy={dys[i]} idle={idle} snap={snap} />
       ))}
-      {withPoint.map(({ p, point, dock }, i) => dock && p.cursor && (
-        <DockMarker
-          key={`${p.who.id}-dock`}
-          who={p.who}
-          label={dock.label}
-          x={point!.x}
-          y={point!.y + dys[i]}
-          onOpen={() => { resolver.open(p.cursor!); redraw(); }}
-        />
-      ))}
+      {inside.map((row) => <InsideRow key={row.key} row={row} />)}
       {edges.length > 0 && <EdgeMarkers container={container} edges={edges.map((d) => ({ who: d.p.who, edge: d.edge!, reveal: d.reveal!, idle: d.idle }))} />}
     </div>
   );
 }
 
+interface InsidePerson { who: Who; idle: boolean; open: () => void }
+interface InsideRowModel { key: string; box: PresenceRect; people: InsidePerson[] }
+
+/** Group the people inside closed parts by the row that hides them (one ring per row, their circles stacked). */
+function insideRows(list: (InsidePerson & { box: PresenceRect })[]): InsideRowModel[] {
+  const rows = new Map<string, InsideRowModel>();
+  for (const { box, ...person } of list) {
+    const key = [box.x, box.y, box.width, box.height].map((n) => Math.round(n)).join(',');
+    const row = rows.get(key);
+    if (row) row.people.push(person);
+    else rows.set(key, { key, box, people: [person] });
+  }
+  return [...rows.values()];
+}
+
+/** The size of an inside circle, how much each one overlaps the next, and its gap from the row's right end. */
+export const INSIDE_DOT = 20;
+const INSIDE_OVERLAP = 6;
+const INSIDE_INSET = 8;
+
 /**
- * A pointer docked on a closed part (a tool call or a step fold this reader has not opened): their
- * colour dot and where they are ("in output"). A click opens it on this page only; nothing is synced.
+ * Someone's pointer is inside a tool call or a step fold that is closed on this page (owner 2026-12-02:
+ * "just an indication that their cursor is inside that tool section expanded"): a thin ring of the row in
+ * each person's colour, and their initials circles at the row's right end, stacked. The ring lets clicks
+ * through, so a click on the row opens it for this reader as always; a click on a circle opens it too.
+ * Once it is open here, their real pointer shows inside and this goes. Nothing is synced.
  */
-function DockMarker({ who, label, x, y, onOpen }: { who: Who; label: string; x: number; y: number; onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      className="presence-dock"
-      data-presence-dock={who.id}
-      aria-label={`Open it: ${who.name} is ${label}`}
-      title={`${who.name} is ${label}. Click to open it.`}
-      style={{ transform: `translate(${x + 14}px, ${y + 40}px)` }}
-      onClick={onOpen}
-    >
-      <span className="presence-dock__dot" style={{ background: who.color }} />
-      {label}
-    </button>
-  );
+function InsideRow({ row }: { row: InsideRowModel }) {
+  const { box, people } = row;
+  const ring = people.map((p, i) => `0 0 0 ${1.5 * (i + 1)}px ${p.who.color}`).join(', ');
+  const step = INSIDE_DOT - INSIDE_OVERLAP;
+  // A small opener (a shelf tab) gets the circles just after it; a row, inside its right end.
+  const wide = box.width >= 160;
+  const right = wide ? box.x + box.width - INSIDE_INSET : box.x + box.width + INSIDE_INSET + step * (people.length - 1) + INSIDE_DOT;
+  const y = box.y + box.height / 2 - INSIDE_DOT / 2;
+  const idle = people.every((p) => p.idle);
+  return (<>
+    <div
+      aria-hidden="true"
+      className={`presence-inside${idle ? ' presence-inside--idle' : ''}`}
+      data-presence-inside={people.map((p) => p.who.id).join(' ')}
+      style={{ transform: `translate(${box.x}px, ${box.y}px)`, width: `${box.width}px`, height: `${box.height}px`, boxShadow: ring }}
+    />
+    {people.map((p, i) => {
+      // The first person is rightmost; each next one sits a little to the left, under the one before.
+      const x = right - INSIDE_DOT - step * i;
+      return (
+        <button
+          key={p.who.id}
+          type="button"
+          className={`presence-inside__dot${p.idle ? ' presence-inside__dot--idle' : ''}`}
+          data-presence-inside-peer={p.who.id}
+          data-x={x}
+          title={`${p.who.name} is looking inside`}
+          aria-label={`${p.who.name} is looking inside. Open it.`}
+          style={{ transform: `translate(${x}px, ${y}px)`, background: p.who.color, zIndex: people.length - i }}
+          onClick={p.open}
+        >
+          {initials(p.who.name)}
+        </button>
+      );
+    })}
+  </>);
 }
 
 const EDGE_SIZE = 34;

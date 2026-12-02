@@ -170,11 +170,13 @@ describe('read-only and no daemon', () => {
     render(<PrettyView items={[u('from the owner'), u('from me', 'Ana'), u('from Bo', 'Bo')]} busy={false} senderOf={senderOf} />);
     expect(screen.getByTestId('user-bubble').textContent).toBe('from me');
     const senders = screen.getAllByTestId('viewer-sender');
-    expect(senders).toHaveLength(2);
+    // A name row on every message (owner 2026-12-02): "You" above my own.
+    expect(senders).toHaveLength(3);
     expect(senders[0].textContent).toMatch(/David$/);
-    expect(senders[1].textContent).toMatch(/Bo$/);
+    expect(senders[1].textContent).toMatch(/You$/);
+    expect(senders[2].textContent).toMatch(/Bo$/);
     expect(senders[0].style.color).toBe('rgb(0, 144, 255)');
-    expect(senders[1].style.color).toBe('rgb(255, 136, 0)');
+    expect(senders[2].style.color).toBe('rgb(255, 136, 0)');
     expect(screen.getAllByTestId('viewer-bubble').map((b) => b.textContent)).toEqual(['from the owner', 'from Bo']);
   });
 });

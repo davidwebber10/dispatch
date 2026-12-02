@@ -393,6 +393,38 @@ describe('ShareApp', () => {
     await waitFor(() => expect(FakeWS.last).not.toBe(ws));
   });
 
+  describe('pointers: desktop only (owner 2026-12-02: "phone never shows pointer")', () => {
+    const screenIs = (fine: boolean, width: number) => vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: (!q.includes('pointer: fine') || fine) && (!q.includes('min-width: 601px') || width >= 601),
+      media: q, addEventListener() {}, removeEventListener() {},
+    }));
+    const snap = { t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', seq: 1, payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }] } } }] };
+    const owner = { t: 'presence', who: { id: 'owner', name: 'David', color: '#0090ff' }, cursor: { item: '99999', fx: 0, fy: 0 }, sel: null };
+
+    it('a desktop with a mouse draws the other people', async () => {
+      screenIs(true, 1280);
+      const { ws } = await connect('pretty', 'view');
+      act(() => { ws.frame(snap); ws.frame(owner); });
+      expect(document.querySelector('.presence-layer')).not.toBeNull();
+    });
+
+    it('a touch screen draws no pointer, no highlight and no edge marker', async () => {
+      screenIs(false, 1280);
+      const { ws } = await connect('pretty', 'view');
+      act(() => { ws.frame(snap); ws.frame(owner); });
+      expect(document.querySelector('.presence-layer')).toBeNull();
+      expect(document.querySelector('[data-presence-edge]')).toBeNull();
+    });
+
+    it('a phone width draws none either, even with a fine pointer', async () => {
+      screenIs(true, 390);
+      const { ws } = await connect('pretty', 'view');
+      act(() => { ws.frame(snap); ws.frame(owner); });
+      expect(document.querySelector('.presence-layer')).toBeNull();
+      expect(document.querySelector('[data-presence-edge]')).toBeNull();
+    });
+  });
+
   it('view only: no composer, no drafts; offline banner; ended screen', async () => {
     const { ws } = await connect('pretty', 'view');
     expect(screen.queryByLabelText(/Message to/)).toBeNull();
@@ -433,8 +465,8 @@ describe('human messages (PersonBubble)', () => {
     render(<PrettyView items={[u(1, 'from the owner'), u(2, 'from me', 'Ana'), u(3, 'from Bo', 'Bo')]} busy={false} senderOf={senderOf} />);
     expect(screen.getAllByTestId('user-bubble').map((b) => b.textContent)).toEqual(['from me']);
     const senders = screen.getAllByTestId('viewer-sender');
-    expect(senders[0].textContent).toContain('David');
-    expect(senders[1].textContent).toContain('Bo');
+    // A name row on every message (owner 2026-12-02): "You" above my own.
+    expect(senders.map((s) => s.textContent)).toEqual(['DDavid', 'YYou', 'BBo']);
     expect(screen.getAllByTestId('viewer-bubble').map((b) => b.textContent)).toEqual(['from the owner', 'from Bo']); // the prefix is gone
   });
 

@@ -218,6 +218,96 @@ describe('usePresenceSender', () => {
   });
 });
 
+// Owner 2026-12-02: "when i have my cursor stationary over the text, and new lines get added, it just sits
+// there, but on the lookwith.me it slides up and then moves down." The cause: the receiver draws the pointer
+// on the content it is anchored to, so when content shifts under a still mouse (the thread scrolls to new
+// lines) the pointer rides up with that content; the sender's next anchor then brings it back down.
+describe('a still mouse while content moves', () => {
+  function Probe({ c, send }: { c: HTMLElement; send: (u: PresenceUpdate) => void }) {
+    usePresenceSender(c, send, { kind: 'pretty' });
+    return null;
+  }
+  const media = (q: string) => ({ matches: q.includes('fine') || q.includes('reduce'), media: q, addEventListener() {}, removeEventListener() {} });
+
+  it('the sender sends a new anchor when the content under a still mouse changes (no mouse move, no scroll event)', async () => {
+    window.matchMedia = vi.fn(media) as never;
+    const { c, a, b } = prettyDom();
+    const send = vi.fn();
+    render(<Probe c={c} send={send} />);
+    c.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 75 }));
+    expect(send).toHaveBeenLastCalledWith({ cursor: { item: 'a', fx: 0.25, fy: 0.25 }, sel: null });
+    // New lines: everything moves up 100 px, the mouse is now over item b.
+    box(a, rect(100, -50, 400, 100));
+    box(b, rect(100, 70, 400, 100));
+    await act(async () => { b.appendChild(document.createTextNode(' more')); await new Promise((r) => setTimeout(r, 80)); });
+    expect(send).toHaveBeenLastCalledWith({ cursor: { item: 'b', fx: 0.25, fy: 0.05 }, sel: null });
+  });
+
+  describe('the receiver', () => {
+    const who = { id: 'v1', name: 'Ana', color: '#e5484d' };
+    const at = (cursor: { item: string; fx: number; fy: number }) => [{ who, cursor, sel: null }];
+    const ptr = (root: HTMLElement) => (root.querySelector('[data-presence-peer="v1"]') as HTMLElement).style.transform;
+
+    it('content scrolls under the pointer with no new frame: it holds still on screen, then goes to its anchor without a glide', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      window.matchMedia = vi.fn(media) as never;
+      const { c, a, b } = prettyDom();
+      const { container, rerender } = render(<PresenceLayer container={c} peers={at({ item: 'a', fx: 0.5, fy: 0.5 })} />);
+      expect(ptr(container)).toBe('translate(200px, 50px)');
+      // The thread follows new lines: the view scrolls 100 px; the anchored text goes up on screen.
+      c.scrollTop = 100;
+      box(a, rect(100, -50, 400, 100));
+      box(b, rect(100, 70, 400, 100));
+      rerender(<PresenceLayer container={c} peers={at({ item: 'a', fx: 0.5, fy: 0.5 })} />);
+      expect(ptr(container)).toBe('translate(200px, 150px)'); // the same place on screen
+      act(() => { vi.advanceTimersByTime(320); });
+      rerender(<PresenceLayer container={c} peers={at({ item: 'a', fx: 0.5, fy: 0.5 })} />);
+      expect(ptr(container)).toBe('translate(200px, 50px)'); // no new frame came: on its text now
+    });
+
+    it('the next frame during the hold places it at once (at the new anchor, the same spot on screen)', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      window.matchMedia = vi.fn(media) as never;
+      const { c, a, b } = prettyDom();
+      const { container, rerender } = render(<PresenceLayer container={c} peers={at({ item: 'a', fx: 0.5, fy: 0.5 })} />);
+      c.scrollTop = 100;
+      box(a, rect(100, -50, 400, 100));
+      box(b, rect(100, 70, 400, 100));
+      rerender(<PresenceLayer container={c} peers={at({ item: 'a', fx: 0.5, fy: 0.5 })} />);
+      act(() => { vi.advanceTimersByTime(40); });
+      rerender(<PresenceLayer container={c} peers={at({ item: 'b', fx: 0.5, fy: 0.3 })} />);
+      expect(ptr(container)).toBe('translate(200px, 150px)');
+    });
+
+    it('content above grows (no scroll): it holds still too', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      window.matchMedia = vi.fn(media) as never;
+      const { c, a } = prettyDom();
+      const { container, rerender } = render(<PresenceLayer container={c} peers={at({ item: 'a', fx: 0.5, fy: 0.5 })} />);
+      box(a, rect(100, 90, 400, 100));
+      rerender(<PresenceLayer container={c} peers={at({ item: 'a', fx: 0.5, fy: 0.5 })} />);
+      expect(ptr(container)).toBe('translate(200px, 50px)');
+    });
+
+    it('the reader scrolls (wheel): the pointer stays on its content, as before', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      window.matchMedia = vi.fn(media) as never;
+      const { c, a, b } = prettyDom();
+      const { container, rerender } = render(<PresenceLayer container={c} peers={at({ item: 'a', fx: 0.5, fy: 0.5 })} />);
+      window.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }));
+      c.scrollTop = 100;
+      box(a, rect(100, -50, 400, 100));
+      box(b, rect(100, 70, 400, 100));
+      rerender(<PresenceLayer container={c} peers={at({ item: 'a', fx: 0.5, fy: 0.5 })} />);
+      expect(ptr(container)).toBe('translate(200px, 50px)');
+    });
+  });
+});
+
 describe('many people', () => {
   it('stackLabels pushes a label down when another one is near', () => {
     expect(stackLabels([{ x: 0, y: 0 }, { x: 30, y: 5 }, { x: 500, y: 0 }, { x: 10, y: 10 }])).toEqual([0, 20, 0, 40]);

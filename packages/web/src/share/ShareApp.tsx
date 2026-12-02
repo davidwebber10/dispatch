@@ -14,7 +14,7 @@ import { useShareSocket } from './useShareSocket';
 import { useActivitySender } from './activity';
 import { useViewerTheme } from './theme';
 import { viewerColorOf } from './colors';
-import { PresenceLayer, usePresenceSender, type PresencePeer } from './presence';
+import { PresenceLayer, usePointerScreen, usePresenceSender, type PresencePeer } from './presence';
 
 /** xterm only for a CLI share: a Pretty share never downloads it. */
 const CliView = lazy(() => import('./CliView').then((m) => ({ default: m.CliView })));
@@ -81,6 +81,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [term, setTerm] = useState<Terminal | null>(null);
   const localSeq = useRef(0);
+  const pointerScreen = usePointerScreen();
 
   const interact = s.config?.mode === 'interact' && !s.ended;
   useEffect(() => { document.title = s.title ? `${s.title} — shared thread` : 'Shared thread'; }, [s.title]);
@@ -127,7 +128,8 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   if (s.me && !people.some((p) => p.id === s.me!.id)) people.push(s.me);
   const drafts = Object.values(s.drafts);
   const prompts = visiblePrompts(s.prompts, s.items, s.me);
-  const overlay = <PresenceLayer peers={peers} container={container} kind={s.kind ?? 'pretty'} term={term} />;
+  // A phone or a touch screen draws no one's pointer, highlight or edge marker (it never sends one either).
+  const overlay = pointerScreen ? <PresenceLayer peers={peers} container={container} kind={s.kind ?? 'pretty'} term={term} /> : null;
 
   return (
     <div className={`share-app share-app--${s.kind ?? 'pretty'}`}>
@@ -145,7 +147,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
             <CliView feed={feed} size={s.cliSize} theme={theme} onReady={(c, t) => { setContainer(c); setTerm(t); }} overlay={overlay} />
           </Suspense>
         ) : (
-          <PrettyView items={s.items} busy={s.busy} onContainer={setContainer} overlay={overlay} senderOf={senderOf} />
+          <PrettyView items={s.items} busy={s.busy} onContainer={setContainer} overlay={overlay} senderOf={senderOf} youColor={s.me?.color} />
         )}
       </div>
       <div className="share-bottom">

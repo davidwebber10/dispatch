@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { createContext, type CSSProperties, type ReactNode } from 'react';
 import { fontVar } from '../lib/fontSize';
 import { viewerInitials } from '../lib/shareViewers';
 
@@ -11,6 +11,19 @@ import { viewerInitials } from '../lib/shareViewers';
  * owner's thread view and the viewer page draw the same bubble.
  */
 export const VIEWER_BUBBLE_BG = 'var(--color-elevated)';
+
+/**
+ * A name row on every human message while the thread is shared (owner 2026-12-02: "yes i want a name row on
+ * every message to match"): set on the owner's chat while the thread has a live share, and always on the
+ * viewer page. The reader's own messages then read "You" (in `youColor`) above their usual bubble, so both
+ * pages draw the same rows and the boxes below line up. Null (the default): no row above one's own message.
+ */
+export const ShareNameRows = createContext<{ youColor: string } | null>(null);
+
+/** The box of a human message (the name row, then the bubble): one style for every sender, so heights match. */
+export function humanMessageBox(grouped: boolean): CSSProperties {
+  return { alignSelf: 'flex-end', maxWidth: '82%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, padding: grouped ? '4px 0 4px' : '8px 0 4px' };
+}
 export const VIEWER_BUBBLE_BORDER = 'none';
 
 export function ViewerSender({ name, color = 'var(--color-accent)' }: { name: string; color?: string }) {
