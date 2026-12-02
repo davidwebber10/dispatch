@@ -1,8 +1,15 @@
 # lookwith: the share relay
 
 A Cloudflare Worker with one Durable Object per share (`ShareRoom`). It joins a Dispatch daemon (the
-host) and the viewers of one shared thread. It stores only the share's config and a salted PIN hash.
-It never stores the thread.
+host) and the viewers of one shared thread. It stores the share's config, a salted PIN hash, a salted
+hash of the owner's name, and the last sealed snapshot with the sealed frames after it (for a viewer who
+joins late).
+
+Protocol 2 is end-to-end encrypted: the daemon and the viewer page seal the thread content with
+AES-256-GCM under a per-share key that only the link's `#k=` carries. The relay cannot read the thread.
+It routes by the plain routing fields, and applies its size and rate limits to the ciphertext. A plain
+content frame is dropped. See [End-to-end encryption](../../docs/sharing.md#end-to-end-encryption) for
+what is encrypted and what the relay still sees.
 
 Each Dispatch owner deploys their own copy on their own domain:
 
@@ -33,10 +40,10 @@ See [docs/sharing.md](../../docs/sharing.md) for the steps, the security model a
 
 | Route | Who | What |
 |-------|-----|------|
-| `GET /api/health` | anyone | `{ ok, version, protocol }` |
+| `GET /api/health` | anyone | `{ ok, version, protocol }` (`protocol` is 2) |
 | `GET /api/owner` | owner | checks the owner secret |
-| `POST/PATCH/DELETE /api/shares/:id` | owner | create, change (mode, tools, end time, title), end |
-| `GET /api/shares/:id/host` (WebSocket) | owner | the daemon's outbound host socket |
+| `POST/PATCH/DELETE /api/shares/:id` | owner | create (`v: 2`, else `426 upgrade_required`; answers `protocol`), change (mode, end time, images, tabs), end |
+| `GET /api/shares/:id/host?v=2` (WebSocket) | owner | the daemon's outbound host socket (no `v=2`: `426 upgrade_required`) |
 | `POST /api/shares/:id/join` | viewer | `{ pin, name }`, sets the `lw_<id>` cookie |
 | `GET /api/shares/:id/ws` (WebSocket) | viewer | the viewer socket (same-origin only) |
 

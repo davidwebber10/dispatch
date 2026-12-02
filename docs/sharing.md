@@ -47,15 +47,68 @@ Open the thread and select Share. Choose:
 - **Show Inbox** and **Show Files**. Off by default. Each one adds a tab next to the transcript on
   the viewer page. See [Tabs for viewers](#tabs-for-viewers).
 
-You get a link and an 8-character PIN (shown as `XXXX-XXXX`). **Copy link with PIN** copies one URL,
-`https://<relay>/<id>#pin=<PIN>`. The viewer opens it, gives a name (or clicks **Join as <name>**), and
+You get a link and an 8-character PIN (shown as `XXXX-XXXX`). The link ends with the share's
+encryption key: `https://<relay>/<id>#k=<key>`. **Copy link with PIN** copies one URL,
+`https://<relay>/<id>#k=<key>&pin=<PIN>`. The viewer opens it, gives a name (or clicks **Join as <name>**), and
 does not type the PIN. Anyone with this URL can open the thread. To send the link and the PIN on two
 channels, use **Copy without PIN** and **Copy PIN**.
-Each new share has a new link and a new PIN. A share that ended never comes back.
+Each new share has a new link, a new PIN and a new key. A share that ended never comes back.
 
-The PIN is in the fragment (after `#`). A browser does not send the fragment to a server, so the
-relay, its logs and the Referer header do not get it. The viewer page removes `pin=` from the address
-bar before it loads anything else (`share-public/pin-boot.js`) and uses the PIN for one join only.
+The key and the PIN are in the fragment (after `#`). A browser does not send the fragment to a
+server, so the relay, its logs and the Referer header do not get them. The viewer page removes `k=`
+and `pin=` from the address bar before it loads anything else (`share-public/pin-boot.js`). It uses
+the link PIN for one join only.
+
+### End-to-end encryption
+
+The relay cannot read the thread (protocol 2, `PROTOCOL_VERSION` in `protocol.ts`). Your computer and
+the viewer's page encrypt the thread content. The relay passes and stores ciphertext only. This is
+the same for the free relay and for your own relay.
+
+**The key.** Each share gets a new random 256-bit key. The daemon keeps it in the share row (the
+SQLite file in `~/.dispatch`, mode 0600, the same place as the PIN). It goes only into the link's
+`#k=`. The daemon masks it in every frame that leaves, like the PIN. **End link** wipes the key. A
+new link always has a new key. To change the key of a live share, end the link and share again.
+
+**The cipher.** AES-256-GCM with a new random 12-byte IV for each frame (node crypto on your
+computer, Web Crypto on the page). Two subkeys come from the key and the PIN with HKDF-SHA256:
+one for your frames, one for the viewers' frames. Thus a person with the link but no PIN cannot
+read the thread, even when they have the relay's data. The additional data binds each frame to its
+share, its direction, its type, its counter and its routing fields. A frame that the relay changes,
+moves to another viewer or sends again does not open. The page and your computer check the
+counters, and your computer keeps the last prompt counter of each viewer across a restart.
+
+**What is encrypted.** The thread items, the CLI bytes, the live text, the snapshot, the title, your
+name, the plugin tab cards, the Files paths and file text, the older pages, viewer messages and
+their edits, drafts, the reasons of the message states, and viewer images. Masking and scrubbing
+run before the encryption. Each plaintext is padded to a multiple of 64 bytes.
+
+**What the relay still sees.** The share id, the mode, the end time, the tab ids and labels, the
+images switch, the viewer names and colours, cursor and selection positions (item ids and
+fractions), the busy and thread-state flags, the terminal size, the follow-scroll position, the
+older-page request numbers, the message ids and states, the image ids, the sizes and the timing of
+the frames, and the IP addresses. It gets your name only as a salted hash, so that a viewer cannot
+join under your name. The relay applies its size and rate limits to the ciphertext.
+
+**A viewer who joins late.** The relay keeps the last sealed snapshot and the sealed frames after it
+(its log). A late viewer gets both, in order. When the log is long (512 KB or 300 frames), the relay
+asks your computer for a new snapshot (`resync`), at most once in 10 seconds.
+
+**The page.** The page keeps the key and the PIN in `sessionStorage`, for a reload of the same
+tab. A new tab asks for the PIN again. A link without `#k=` shows "This link is missing its key"
+and sends no request. A key or a PIN that does not open the thread shows a line that says so.
+
+**Limits.** The person who runs the relay (you, or the operator of the free relay) can change the
+viewer page that the relay serves. A changed page can read the key from the address bar. End-to-end
+encryption protects the thread from the relay's storage, its logs and a person who reads them. It
+does not protect it from an active operator who changes the page. The routing data in the list
+above is not encrypted.
+
+**Versions.** The daemon and the relay must both speak protocol 2. An older relay does not answer
+`protocol: 2` to a create: the daemon ends the room there and says "The share server runs an older
+version". Deploy the relay again (`./bin/dispatch share-server deploy`). An older daemon gets
+`426 upgrade_required` from a new relay. A live share from before protocol 2 ends when the daemon
+starts, with a notice: make a new link.
 
 A thread can have two live shares at the same time: one **view** link and one **interact** link.
 Each has its own link, PIN, end time and viewers. The mode is fixed when you start the share. To
@@ -344,7 +397,8 @@ card text, 500 entries in one Files folder, 256 KB of text in one file. Icons co
 (`TAB_ICONS`); an unknown icon becomes `squares-four`.
 
 **Deploy order.** Deploy the relay (`services/lookwith`) before the daemon. An older relay drops
-the new frames, and an older relay's `PATCH` does not know `tabs`.
+the new frames, and an older relay's `PATCH` does not know `tabs`. Protocol 2 needs both: see
+[End-to-end encryption](#end-to-end-encryption).
 
 ## Limits
 
@@ -364,6 +418,9 @@ the new frames, and an older relay's `PATCH` does not know `tabs`.
   global history or synced to other devices. A link wrapper (a mail scanner, Microsoft SafeLinks, a
   chat preview) can see the full URL with the fragment. **End link** is the only revoke: it stops the
   link and the PIN at once.
+- The same applies to the key in `#k=`. End link stops the link and wipes the key.
+- End-to-end encryption does not protect against an operator who changes the viewer page. See
+  [End-to-end encryption](#end-to-end-encryption).
 
 - Grep with no `glob` looks only at the names in the top level of its folder. A secret file deeper
   in that folder, that is neither hidden nor git-ignored, can match.
