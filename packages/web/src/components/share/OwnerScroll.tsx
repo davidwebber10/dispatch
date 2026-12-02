@@ -21,7 +21,7 @@ export function OwnerScrollInParent({ terminalId }: { terminalId: string }) {
   const shares = useLiveShares(allowed ? terminalId : null);
   const rooms = useRoomViewers(socket);
   const viewers = roomHasViewers(rooms, liveLinks(shares).map((l) => ({ mode: l.mode, viewers: l.viewers })));
-  const send = useCallback((f: ScrollFrame) => { socket?.send(f); }, [socket]);
+  const send = useCallback((f: ScrollFrame) => socket?.send(f) ?? false, [socket]);
   useOwnerScrollSender(container, send, !!socket?.active && viewers);
   return <span hidden data-scroll-marker="" ref={(el) => setContainer(el?.parentElement ?? null)} />;
 }
