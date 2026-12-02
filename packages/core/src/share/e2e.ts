@@ -117,8 +117,8 @@ export class ShareSeal {
     const stream = STREAM_TYPES.includes(frame.t);
     // Every sealed frame carries this computer's clock (ms, sealed): the page counts from it, not from the relay's
     // plain hello (Fable re-review L-2).
-    const base = { ...(frame as unknown as Record<string, unknown>), now: this.clock() };
-    const f = stream || frame.t === 'snapshot' ? { ...base, prev: this.streamPrev } : base;
+    const base: Record<string, unknown> = { ...(frame as unknown as Record<string, unknown>), now: this.clock() };
+    const f: Record<string, unknown> = stream || frame.t === 'snapshot' ? { ...base, prev: this.streamPrev } : base;
     let out = this.seal(frame.t, spec, f);
     if (frame.t === 'snapshot') {
       let cur = f;
