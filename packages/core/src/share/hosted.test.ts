@@ -35,14 +35,26 @@ function memVault(): SecretVault & { v: string | null } {
 }
 
 describe('the default share server', () => {
-  test('lookwith.me, or DISPATCH_SHARE_HOSTED_URL (staging); off with DISPATCH_SHARE_HOSTED=0 and in tests', () => {
+  test('OFF by default until the owner switches it (Fable M6): DISPATCH_SHARE_HOSTED=1 or a URL turns it on', () => {
     expect(HOSTED_SHARE_URL).toBe('https://lookwith.me');
-    expect(hostedShareUrl({})).toBe('https://lookwith.me');
+    expect(hostedShareUrl({})).toBeNull();
+    expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED: '1' })).toBe('https://lookwith.me');
     expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED_URL: 'https://staging.lookwith.me/' })).toBe('https://staging.lookwith.me');
-    expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED: '0' })).toBeNull();
-    expect(hostedShareUrl({ VITEST: 'true' })).toBeNull();
+    expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED: '0', DISPATCH_SHARE_HOSTED_URL: 'https://staging.lookwith.me' })).toBeNull();
+    expect(hostedShareUrl({ VITEST: 'true', DISPATCH_SHARE_HOSTED: '1' })).toBeNull();
     expect(hostedShareUrl({ VITEST: 'true', DISPATCH_SHARE_HOSTED_URL: 'http://127.0.0.1:9' })).toBe('http://127.0.0.1:9');
-    expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED_URL: 'ftp://x' })).toBe('https://lookwith.me');
+    expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED_URL: 'ftp://x' })).toBeNull();
+  });
+
+  test('a share-server.json that cannot be read is an error, never "no server of my own" (Fable M6)', () => {
+    const dir = tmp();
+    const s = new ShareServerConfigStore(dir, null, { hostedUrl: HOSTED });
+    s.update({ url: 'https://mine.example', secret: OWN_SECRET });
+    fs.writeFileSync(path.join(dir, 'share-server.json'), '{"url": "https://mine.exa'); // a torn write
+    expect(() => s.effective()).toThrow(/share-server\.json/);
+    expect(() => s.settings()).toThrow(/share-server\.json/);
+    // No file at all: no server of my own.
+    expect(new ShareServerConfigStore(tmp(), null, { hostedUrl: HOSTED }).effective()).toMatchObject({ hosted: true });
   });
 
   test('with no server of my own: the free relay is set up (configured), url stays mine (null)', () => {

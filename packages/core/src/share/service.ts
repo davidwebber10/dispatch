@@ -351,7 +351,8 @@ export class ShareService {
 
   private info(row: ShareRow): ShareInfo {
     const l = this.live.get(row.id);
-    const url = this.d.config.effective().url ?? '';
+    let url = '';
+    try { url = this.d.config.effective().url ?? ''; } catch { /* an unreadable share-server.json: no link */ }
     return {
       id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}` : '', pin: row.pin,
       kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, expiresAt: row.expiresAt, createdAt: row.createdAt,
@@ -631,7 +632,7 @@ export class ShareService {
     const opts: HostConnectionOptions = {
       // Read at each connect (security review 2, L1): a rotated secret takes effect at the next connect. Only while
       // the server is still the one this socket goes to: a secret never goes to another host.
-      url: hostSocketUrl(url, row.id), secret: () => { const c = this.d.config.effective(); return c.url === url ? c.secret : null; },
+      url: hostSocketUrl(url, row.id), secret: () => { try { const c = this.d.config.effective(); return c.url === url ? c.secret : null; } catch { return null; } },
       onOpen: () => this.sendSnapshot(row.id),
       onFrame: (f) => this.onRoomFrame(row.id, f),
       onStatus: () => this.changed(row.terminalId, row.mode),

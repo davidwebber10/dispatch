@@ -49,16 +49,20 @@ export const KEYCHAIN_INSTALL_ACCOUNT = 'install-token';
 export const HOSTED_SHARE_URL = 'https://lookwith.me';
 
 /**
- * The free relay's URL: DISPATCH_SHARE_HOSTED_URL (a staging relay) or lookwith.me. DISPATCH_SHARE_HOSTED=0 turns
- * it off. A test run has it off unless it names a URL.
+ * The free relay is OFF until the owner switches it on in a release (Fable M6): set this to true then.
+ * Until then DISPATCH_SHARE_HOSTED=1 (lookwith.me) or DISPATCH_SHARE_HOSTED_URL (a staging relay) turns it on.
+ */
+export const HOSTED_DEFAULT_ON = false;
+
+/**
+ * The free relay's URL, or null (off). DISPATCH_SHARE_HOSTED=0 always turns it off. A test run has it off unless
+ * it names a URL. A bad DISPATCH_SHARE_HOSTED_URL is off, not lookwith.me.
  */
 export function hostedShareUrl(env: NodeJS.ProcessEnv = process.env): string | null {
   if (env.DISPATCH_SHARE_HOSTED === '0') return null;
-  let custom: string | null = null;
-  if (env.DISPATCH_SHARE_HOSTED_URL) { try { custom = normalizeServerUrl(env.DISPATCH_SHARE_HOSTED_URL); } catch { custom = null; } }
-  if (custom) return custom;
+  if (env.DISPATCH_SHARE_HOSTED_URL) { try { return normalizeServerUrl(env.DISPATCH_SHARE_HOSTED_URL); } catch { return null; } }
   if (env.VITEST || env.NODE_ENV === 'test') return null;
-  return HOSTED_SHARE_URL;
+  return HOSTED_DEFAULT_ON || env.DISPATCH_SHARE_HOSTED === '1' ? HOSTED_SHARE_URL : null;
 }
 
 type Exec = (cmd: string, args: string[], input?: string) => { status: number | null; stdout: string };
@@ -197,8 +201,21 @@ export class ShareServerConfigStore {
     this.writeRaw({ url: typeof raw?.url === 'string' && raw.url ? raw.url : null, secret: typeof raw?.secret === 'string' && raw.secret ? raw.secret : null, defaults: cleanDefaults(raw?.defaults), ...p });
   }
 
+  /**
+   * Only a missing file is "no settings" (Fable M6). A file that cannot be read or parsed throws: on the free
+   * relay "no server of my own" would send the next share there.
+   */
   private readFile(): ShareServerFile | null {
-    try { return JSON.parse(fs.readFileSync(this.file, 'utf8')) as ShareServerFile; } catch { return null; }
+    let text: string;
+    try { text = fs.readFileSync(this.file, 'utf8'); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error(`Cannot read ${SHARE_SERVER_FILE}: ${(err as Error).message}`);
+    }
+    try {
+      const v = JSON.parse(text) as unknown;
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v as ShareServerFile;
+    } catch { /* below */ }
+    throw new Error(`Cannot read ${SHARE_SERVER_FILE}: it is not valid JSON. Fix or remove it, then set up sharing again.`);
   }
 
   read(): { url: string | null; secret: string | null; defaults: ShareDefaults } {
