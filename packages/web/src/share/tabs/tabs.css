@@ -62,3 +62,4 @@
 .share-files__file { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .share-files__meta { font: 400 var(--fs-12) var(--font-sans); color: var(--color-text-tertiary); }
 .share-files__text { margin: 0; padding: 12px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-pane); font: 400 var(--fs-12-5)/1.55 var(--font-mono); color: var(--color-text-primary); white-space: pre; overflow-x: auto; max-width: 100%; }
+.share-main--hidden { display: none; }
