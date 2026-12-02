@@ -5,6 +5,7 @@ import {
   type CreateShareBody, type HostPromptFrame, type ImageType, type ImageUploadError, type RoomToViewerImageFrame, type ShareImagesSetting, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
   type ShareConfig, type SnapshotFrame, type Viewer,
   FILES_TAB, TAB_LIMITS, cleanCards, cleanFilesAnswer, cleanTabs, isTabId, type TabInfo, type ViewerFilesFrame,
+  cleanScroll, type ScrollFrame,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
@@ -81,6 +82,8 @@ export class ShareRoom extends DurableObject<Env> {
   private heldImages = new Map<string, HeldImage>();
   private filesBuckets = new Map<string, Bucket>();
   private filesRoom: number[] = [];
+  /** The owner's last scroll frame, in memory only (never stored), for a viewer who joins late. */
+  private lastScroll: ScrollFrame | null = null;
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -167,6 +170,7 @@ export class ShareRoom extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
     this.meta = null;
     this.snapshot = null;
+    this.lastScroll = null;
     this.heldImages.clear();
   }
 
@@ -357,6 +361,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.send(server, { t: 'images', on: this.imagesOn(m) });
     const snap = await this.loadSnapshot();
     if (snap) this.send(server, snap);
+    if (this.lastScroll) this.send(server, this.lastScroll);
     await this.sendTabsTo(server, m);
     this.announceViewers();
     return new Response(null, { status: 101, webSocket: client });
@@ -513,6 +518,14 @@ export class ShareRoom extends DurableObject<Env> {
         if (!(m.tabs ?? []).includes(FILES_TAB) || typeof f.vid !== 'string') return;
         const ans = cleanFilesAnswer(f);
         if (ans) this.toVid(f.vid, { t: 'files-res', ...ans });
+        return;
+      }
+      case 'scroll': {
+        // Follow the owner's scroll: to every viewer, never stored (the latest stays in memory for a late joiner).
+        const sc = cleanScroll(f);
+        if (!sc) return;
+        this.lastScroll = sc;
+        this.toViewers(sc);
         return;
       }
       case 'end':

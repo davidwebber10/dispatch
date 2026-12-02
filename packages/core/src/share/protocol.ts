@@ -89,6 +89,7 @@ export type HostFrame =
   | DraftFrame
   | { t: 'config'; config: ShareConfig }
   | TabsFrame | TabFrame | FilesAnswerHostFrame
+  | ScrollFrame
   | { t: 'end' };
 
 /** Frames the room sends to the host. */
@@ -133,6 +134,7 @@ export type RoomToViewerFrame =
   | PromptStateFrame
   | { t: 'error'; code: 'rate-limited' | 'view-only' | 'too-long' | 'host-offline' | 'not-editable'; message: string }
   | TabsFrame | TabFrame | FilesAnswerFrame
+  | ScrollFrame
   | { t: 'ended'; reason: EndReason };
 
 // ---- limits -----------------------------------------------------------------------------------
@@ -269,7 +271,7 @@ export function cleanRange(r: Range): Range {
     : { start: { col: r.start.col, row: r.start.row }, end: { col: r.end.col, row: r.end.row } };
 }
 
-const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'end']);
+const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'scroll', 'end']);
 
 /** Light shape check of a host frame. The host holds the owner secret, so this guards bugs, not attacks. */
 export function parseHostFrame(raw: string): HostFrame | null {
@@ -629,4 +631,31 @@ export function cleanFilesAnswer(v: unknown): FilesAnswer | null {
   if (!isObj(f) || !isStr(f.name, TAB_LIMITS.filesNameMaxChars) || typeof f.text !== 'string' || !isNum(f.size)) return null;
   if (new TextEncoder().encode(f.text).length > TAB_LIMITS.filesTextMaxBytes) return null;
   return { ...head, ok: true, file: { name: f.name, text: f.text, size: f.size } };
+}
+
+// ---- follow the owner's scroll (2026-12-02) ------------------------------------------------------
+//
+// A viewer can tick "Follow David's scroll": their Pretty transcript then goes where the owner's goes. The
+// owner's page sends where its chat is scrolled, by CONTENT, not pixels (the two pages have other widths):
+// the journal seq of the top item in view (the same item ids as presence) and how far down that item the
+// view's top edge is, as a fraction of the item's height. `bottom`: the owner is at the end (following new
+// output), and the viewer pins to the end too. Seqs and numbers only, no text. Owner → daemon → room → every
+// viewer, at most 10 a second, only while a viewer is in the room. The room never stores it (memory only:
+// the latest one goes to a viewer who joins late).
+
+export type ScrollFrame = { t: 'scroll'; item: string | null; fy: number; bottom: boolean };
+
+export const SCROLL_LIMITS = {
+  /** Scroll frames per second from the owner (the owner page, the daemon and the room each hold to it). */
+  perSecond: 10,
+} as const;
+
+/** A journal seq as an item id: digits only (so the frame can carry no text). */
+const SEQ_ID_RE = /^[0-9]{1,15}$/;
+
+/** A scroll frame with only its known fields, `fy` clamped to -0.5..1.5, or null when it is malformed. */
+export function cleanScroll(v: unknown): ScrollFrame | null {
+  if (!isObj(v) || typeof v.bottom !== 'boolean' || !isNum(v.fy)) return null;
+  if (v.item !== null && !(typeof v.item === 'string' && SEQ_ID_RE.test(v.item))) return null;
+  return { t: 'scroll', item: v.item, fy: Math.min(1.5, Math.max(-0.5, v.fy)), bottom: v.bottom };
 }
