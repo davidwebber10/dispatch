@@ -102,7 +102,10 @@ export function userOrNotice(text: string, source: ConvItem['source'], uuid?: st
   // A shared viewer's prompt (share a thread live, 2026-12-01): their words, as written, with their name.
   // The daemon hands the model a wrapped copy; the echo keeps a mark the bubble strips, and shows the name instead.
   if (source === 'viewer') {
-    const shown = text.replace(/^\[Shared viewer [^\]]*\] /, '').replace(/^<shared-viewer[^>]*>\n?([\s\S]*?)\n?<\/shared-viewer>\s*$/, '$1');
+    // Inside the tag the daemon escaped & < > (viewer-prefix.ts): give them back. Text without the tag (the share
+    // stream sends the viewer's own words, viewer-scrub.ts) stays as written.
+    const shown = text.replace(/^\[Shared viewer [^\]]*\] /, '').replace(/^<shared-viewer[^>]*>\n?([\s\S]*?)\n?<\/shared-viewer>\s*$/,
+      (_m, inner: string) => inner.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
     return { kind: 'user', text: shown, source, ...(viewerName ? { viewerName } : {}), ...(uuid ? { uuid } : {}) };
   }
   // A message someone SENT (the daemon marks its echo `dispatch_sent`) is the sender's words, shown as

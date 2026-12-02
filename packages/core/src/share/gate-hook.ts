@@ -5,8 +5,15 @@
 // a shared viewer and this computer. The command hook below:
 //  - allows at once, asking nobody, when the thread has no marker file (no viewer turn: turns.ts);
 //  - with a marker, asks the daemon (curl, short timeout) and allows ONLY on an explicit 204;
-//  - denies (exit 2, the reason on stderr) on a deny answer, any other status, a timeout, no daemon,
-//    or no curl.
+//  - denies on a deny answer, any other status, a timeout, no daemon, or no curl.
+//
+// How it denies (leak fix 2026-12-01): exit 0 with a PreToolUse deny on stdout,
+//   {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"…"}}
+// not exit 2. On exit 2 Claude Code writes "PreToolUse:Read hook error: [<the hook command>]: <stderr>" into the
+// tool result, and a shared viewer reads the owner's home path, the terminal id and the daemon's URL. With the
+// JSON deny the tool result is only "PreToolUse:Read hook error: <reason>" (checked with Claude Code 2.1.334, both
+// forms side by side). A broken JSON on exit 0 would ALLOW, so the reason loses every byte that can break a JSON
+// string (control characters, \ and "); and if stdout cannot be written, the hook falls back to exit 2.
 // The thread key goes to curl through its config on stdin (`-K -`), never in argv, where ps shows it.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,13 +24,19 @@ export const GATE_HOOK_TIMEOUT_S = 5;
 
 export const GATE_HOOK_SCRIPT = `#!/bin/sh
 # Dispatch share tool gate (packages/core/src/share/gate-hook.ts). Written by the daemon; do not edit.
-# Args: <marker file> <gate url>. Stdin: the PreToolUse payload. Exit 0 = allow; exit 2 = deny.
+# Args: <marker file> <gate url>. Stdin: the PreToolUse payload.
+# Allow: exit 0, no output. Deny: exit 0 with a PreToolUse deny (JSON) on stdout; exit 2 when stdout fails.
 marker="$1"
 url="$2"
 [ -e "$marker" ] || exit 0
 deny() {
-  printf '%s\\n' "$1" >&2
-  exit 2
+  r=$(printf '%s' "$1" | LC_ALL=C tr -d '\\000-\\037\\042\\134\\177')
+  [ -n "$r" ] || r="A shared viewer's turn is active, so this tool is denied."
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\\n' "$r" 2>/dev/null || {
+    printf '%s\\n' "$1" >&2
+    exit 2
+  }
+  exit 0
 }
 command -v curl >/dev/null 2>&1 || deny "A shared viewer's turn is active and the share gate cannot reach Dispatch (no curl), so this tool is denied."
 tmp=$(mktemp "\${TMPDIR:-/tmp}/dispatch-gate.XXXXXX") || deny "A shared viewer's turn is active and the share gate failed, so this tool is denied."

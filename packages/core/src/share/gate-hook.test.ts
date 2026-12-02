@@ -31,6 +31,20 @@ function runHook(command: string, env: Record<string, string> = {}): Promise<{ c
   });
 }
 
+/**
+ * A deny as Claude Code reads it without the command line (leak fix 2026-12-01): exit 0 and a PreToolUse deny on
+ * stdout. With exit 2 Claude Code puts "[<the hook command>]: <stderr>" into the tool result, which a shared viewer
+ * sees: the owner's home path, the terminal id and the daemon's port. With the JSON deny it puts only the reason.
+ */
+function denied(r: { code: number | null; stderr: string; stdout: string }): string {
+  expect(r.code).toBe(0);
+  expect(r.stderr).toBe('');
+  const out = JSON.parse(r.stdout) as { hookSpecificOutput: { hookEventName: string; permissionDecision: string; permissionDecisionReason: string } };
+  expect(out.hookSpecificOutput.hookEventName).toBe('PreToolUse');
+  expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+  return out.hookSpecificOutput.permissionDecisionReason;
+}
+
 async function server(handler: http.RequestListener): Promise<string> {
   const s = http.createServer(handler);
   servers.push(s);
@@ -49,13 +63,12 @@ describe('the PreToolUse command hook (review item 1: fail closed)', () => {
     expect(hits).toBe(0);
   });
 
-  test('marker + the daemon is down: exit 2 (deny)', async () => {
+  test('marker + the daemon is down: a JSON deny', async () => {
     const dir = tmp();
     const script = installGateHook(dir);
     fs.writeFileSync(markerPath(dir, 't1'), '{}');
     const r = await runHook(gateHookCommand(script, dir, 't1', 'http://127.0.0.1:9/api/events/claude/t1?gate=1'));
-    expect(r.code).toBe(2);
-    expect(r.stderr).toMatch(/denied/);
+    expect(denied(r)).toMatch(/denied/);
   });
 
   test('marker + 204: allow; the key goes as a header, the payload as the body', async () => {
@@ -70,33 +83,50 @@ describe('the PreToolUse command hook (review item 1: fail closed)', () => {
     expect(JSON.parse(body).tool_name).toBe('Bash');
   });
 
-  test('marker + a deny answer: exit 2 with the reason on stderr', async () => {
+  test('marker + a deny answer: a JSON deny with the reason, no command line anywhere', async () => {
     const dir = tmp();
     const script = installGateHook(dir);
     fs.writeFileSync(markerPath(dir, 't1'), '{}');
     const url = await server((_q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'The owner allows only: Read.' } })); });
     const r = await runHook(gateHookCommand(script, dir, 't1', url));
-    expect(r.code).toBe(2);
-    expect(r.stderr.trim()).toBe('The owner allows only: Read.');
+    expect(denied(r)).toBe('The owner allows only: Read.');
+    expect(r.stdout).not.toContain(dir);
+    expect(r.stdout).not.toContain('127.0.0.1');
   });
 
-  test('marker + a 500 or a 401: exit 2', async () => {
+  test('a reason with a backslash or a control character still gives valid JSON (a broken JSON would allow)', async () => {
+    const dir = tmp();
+    const script = installGateHook(dir);
+    fs.writeFileSync(markerPath(dir, 't1'), '{}');
+    const url = await server((_q, r) => { r.end('{"hookSpecificOutput":{"permissionDecisionReason":"No \\ way \\u0041 \t here."}}'); });
+    expect(denied(await runHook(gateHookCommand(script, dir, 't1', url)))).toMatch(/^No/);
+  });
+
+  test('marker + a 500 or a 401: a JSON deny', async () => {
     for (const status of [500, 401]) {
       const dir = tmp();
       const script = installGateHook(dir);
       fs.writeFileSync(markerPath(dir, 't1'), '{}');
       const url = await server((_q, r) => { r.statusCode = status; r.end('{}'); });
-      expect((await runHook(gateHookCommand(script, dir, 't1', url))).code).toBe(2);
+      expect(denied(await runHook(gateHookCommand(script, dir, 't1', url)))).toMatch(/denied/);
     }
   });
 
-  test('marker + a daemon that never answers: exit 2 after the timeout', async () => {
+  test('marker + a daemon that never answers: a JSON deny after the timeout', async () => {
     const dir = tmp();
     const script = installGateHook(dir);
     fs.writeFileSync(markerPath(dir, 't1'), '{}');
     const url = await server(() => { /* never answers */ });
-    expect((await runHook(gateHookCommand(script, dir, 't1', url))).code).toBe(2);
+    expect(denied(await runHook(gateHookCommand(script, dir, 't1', url)))).toMatch(/denied/);
   }, 15_000);
+
+  test('stdout cannot be written: still a deny (exit 2), never a silent allow', async () => {
+    const dir = tmp();
+    const script = installGateHook(dir);
+    fs.writeFileSync(markerPath(dir, 't1'), '{}');
+    const r = await runHook(`${gateHookCommand(script, dir, 't1', 'http://127.0.0.1:9/x?gate=1')} >&-`);
+    expect(r.code).toBe(2);
+  });
 
   test('the key never reaches argv: only printf (a shell builtin) sees it; curl reads its config on stdin', () => {
     const uses = GATE_HOOK_SCRIPT.split('\n').filter((l) => l.includes('DISPATCH_AUTH'));
