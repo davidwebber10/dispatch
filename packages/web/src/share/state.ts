@@ -224,7 +224,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
       return {
         ...s, live: [], liveSeq: 0, peers: {}, drafts: {}, ownerScroll: null,
         connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
-        hostOnline: f.hostOnline, title: f.config.title || s.title, notice: null,
+        hostOnline: f.hostOnline, notice: null, // the title comes sealed only (meta, snapshot: Fable re-review L-3)
       };
     case 'meta':
       // The title and the owner's name, sealed (protocol 2): the relay keeps neither in plain.
@@ -267,7 +267,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
     case 'resize':
       return { ...s, cliSize: { cols: f.cols, rows: f.rows } };
     case 'config':
-      return { ...s, config: f.config, title: f.config.title || s.title };
+      return { ...s, config: f.config }; // a plain config's title is the relay's: not taken (Fable re-review L-3)
     case 'presence': {
       const who = cleanWho(f.who);
       if (!who || (s.me && who.id === s.me.id)) return s;

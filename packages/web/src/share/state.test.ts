@@ -90,7 +90,7 @@ const config = { mode: 'interact' as const, tools: ['Read'], expiresAt: 5_000_00
 describe('frames', () => {
   it('hello, host, config, viewers, ended', () => {
     let s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: false });
-    expect(s).toMatchObject({ connected: true, kind: 'pretty', hostOnline: false, title: 'Fix the build', me: { id: 'v1', name: 'Ana' } });
+    expect(s).toMatchObject({ connected: true, kind: 'pretty', hostOnline: false, title: '', me: { id: 'v1', name: 'Ana' } });
     s = reduce(s, { t: 'host', online: true });
     expect(s.hostOnline).toBe(true);
     s = reduce(s, { t: 'config', config: { ...config, mode: 'view' } });
@@ -133,6 +133,14 @@ describe('frames', () => {
     expect(s.ownerName).toBe('David');
     s = reduce(s, { t: 'presence', who: { id: 'owner', name: 'Owner', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null });
     expect(s.ownerName).toBe('David');
+  });
+
+  it('Fable re-review L-3: the title comes only from sealed frames, never from the plain hello or config', () => {
+    let s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config: { ...config, title: 'Forged by the relay' }, hostOnline: true });
+    expect(s.title).toBe('');
+    s = reduce(s, { t: 'meta', title: 'Real title' });
+    s = reduce(s, { t: 'config', config: { ...config, title: 'Forged again' } });
+    expect(s.title).toBe('Real title');
   });
 
   it('presence: keeps others (not me), drops a cleared or departed peer', () => {
