@@ -659,7 +659,7 @@ describe('ShareService: owner presence and live drafts', () => {
   test('owner presence goes to the room as the owner', async () => {
     const k = await live();
     k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'presence', cursor: { col: 1, row: 2 }, sel: null })));
-    expect(k.hosts[0].of('presence')).toEqual([{ t: 'presence', who: { ...OWNER_WHO, name: "David" }, cursor: { col: 1, row: 2 }, sel: null }]);
+    expect(k.hosts[0].of('presence')).toEqual([{ t: 'presence', who: OWNER_WHO, cursor: { col: 1, row: 2 }, sel: null }]);
     k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'presence', cursor: { bad: 1 }, sel: null })));
     expect(k.hosts[0].of('presence')).toHaveLength(1);
   });
@@ -667,7 +667,7 @@ describe('ShareService: owner presence and live drafts', () => {
   test('owner draft goes to the room as a DraftFrame with the owner who', async () => {
     const k = await live();
     k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'draft', text: 'typing…' })));
-    expect(k.hosts[0].of('draft')).toEqual([{ t: 'draft', who: { ...OWNER_WHO, name: "David" }, text: 'typing…' }]);
+    expect(k.hosts[0].of('draft')).toEqual([{ t: 'draft', who: OWNER_WHO, text: 'typing…' }]);
   });
 
   test("follow the owner's scroll: the owner's scroll frame goes to a room with viewers, cleaned, at most 10 a second", async () => {
@@ -1118,11 +1118,11 @@ describe('ShareService: two shares per thread (owner decision 2026-12-01)', () =
     ws.emit('message', Buffer.from(JSON.stringify({ t: 'draft', text: 'typing' })));
     ws.emit('message', Buffer.from(JSON.stringify({ t: 'presence', cursor: { col: 1, row: 1 }, sel: null })));
     for (const h of [k.hv, k.hi]) {
-      expect(h.of('draft')).toEqual([{ t: 'draft', who: { ...OWNER_WHO, name: "David" }, text: 'typing' }]);
-      expect(h.of('presence')).toEqual([{ t: 'presence', who: { ...OWNER_WHO, name: "David" }, cursor: { col: 1, row: 1 }, sel: null }]);
+      expect(h.of('draft')).toEqual([{ t: 'draft', who: OWNER_WHO, text: 'typing' }]);
+      expect(h.of('presence')).toEqual([{ t: 'presence', who: OWNER_WHO, cursor: { col: 1, row: 1 }, sel: null }]);
     }
     ws.emit('close');
-    for (const h of [k.hv, k.hi]) expect(h.of('draft').at(-1)).toEqual({ t: 'draft', who: { ...OWNER_WHO, name: "David" }, text: '' });
+    for (const h of [k.hv, k.hi]) expect(h.of('draft').at(-1)).toEqual({ t: 'draft', who: OWNER_WHO, text: '' });
   });
 
   test('ending one share leaves the other alone (stop, room ended, expiry)', async () => {
@@ -1859,6 +1859,24 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     expect(k.hosts[0].sent[1].t).toBe('snapshot');
     await k.svc.patch('t1', 'view', { minutes: 60 });
     expect(k.hosts[0].of('meta')).toHaveLength(2);
+  });
+
+  test('Fable M1: the owner name never goes on the wire in plain (presence, draft, owner leaving); only in the sealed meta', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30 });
+    k.hosts[0].open();
+    const ws = new FakeWs();
+    k.svc.ownerSocket(ws as never, 't1');
+    k.svc.ownerFrame('t1', JSON.stringify({ t: 'presence', cursor: { col: 1, row: 2 }, sel: null }));
+    k.svc.ownerFrame('t1', JSON.stringify({ t: 'draft', text: 'typing' }));
+    ws.emit('close');
+    const seal = k.hosts[0].o.seal!;
+    const wire = k.hosts[0].sent.map((f) => JSON.stringify(seal.sealHost(f)));
+    expect(k.hosts[0].of('presence').length).toBeGreaterThan(0);
+    expect(k.hosts[0].of('draft').length).toBeGreaterThan(0);
+    for (const w of wire) expect(w).not.toContain('David');
+    for (const f of [...k.hosts[0].of('presence'), ...k.hosts[0].of('draft')]) expect(f.who).toEqual(OWNER_WHO);
+    expect(k.hosts[0].of('meta')[0].ownerName).toBe('David');
   });
 
   test('the key is masked in every frame (a view viewer never gets the interact key)', async () => {

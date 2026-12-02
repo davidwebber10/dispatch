@@ -188,8 +188,10 @@ function LiveShare({ id, seal, onSignedOut }: { id: string; seal: PageSeal; onSi
     );
   }
 
-  const peers: PresencePeer[] = Object.values(s.peers).map((p) => ({ who: p.who, cursor: p.cursor, sel: p.sel, at: p.at }));
-  const owner: Who = s.peers.owner?.who ?? s.drafts.owner?.who ?? { id: 'owner', name: s.ownerName ?? 'Owner', color: OWNER_COLOR };
+  // The owner's name comes from the sealed meta only (Fable M1): the plain `who` of a presence or draft frame says 'Owner'.
+  const owner: Who = { id: 'owner', name: s.ownerName ?? 'Owner', color: OWNER_COLOR };
+  const named = (w: Who): Who => (w.id === 'owner' ? { ...w, name: owner.name } : w);
+  const peers: PresencePeer[] = Object.values(s.peers).map((p) => ({ who: named(p.who), cursor: p.cursor, sel: p.sel, at: p.at }));
   const people: Who[] = [owner, ...s.viewers.map((v) => (s.me && v.vid === s.me.id ? s.me : { id: v.vid, name: v.name, color: viewerColorOf(v.vid) }))];
   // The owner's messages and other viewers' messages are other people's; my own echo is mine.
   const senderOf: SenderOf = (viewerName) => {
@@ -199,7 +201,7 @@ function LiveShare({ id, seal, onSignedOut }: { id: string; seal: PageSeal; onSi
     return { name: viewerName, color: p?.color ?? colorFor(viewerName) };
   };
   if (s.me && !people.some((p) => p.id === s.me!.id)) people.push(s.me);
-  const drafts = Object.values(s.drafts);
+  const drafts = Object.values(s.drafts).map((d) => ({ ...d, who: named(d.who) }));
   const prompts = visiblePrompts(s.prompts, s.items, s.me);
   const shownTabs = visibleTabs(tabs);
   // The owner turned the open tab off: back to the thread at once. A desktop has no tabs: the thread is always shown.

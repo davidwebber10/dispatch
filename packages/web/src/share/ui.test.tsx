@@ -577,8 +577,11 @@ describe('ShareApp', () => {
     const { ws } = await connect('pretty', 'view');
     expect(screen.queryByLabelText(/Message to/)).toBeNull();
     expect(screen.getAllByText('View only').length).toBeGreaterThan(0);
-    act(() => { ws.frame({ t: 'presence', who: { id: 'owner', name: 'David', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null }); });
+    act(() => { ws.frame({ t: 'presence', who: { id: 'owner', name: 'Owner', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null }); });
     act(() => { ws.frame({ t: 'host', online: false }); });
+    // The owner's name comes from the sealed meta only (Fable M1).
+    expect(screen.getByText('The owner is offline. The thread resumes when their Mac is back.')).toBeInTheDocument();
+    act(() => { ws.frame({ t: 'meta', title: 'T', ownerName: 'David' }); });
     expect(screen.getByText('David is offline. The thread resumes when their Mac is back.')).toBeInTheDocument();
     act(() => { ws.frame({ t: 'ended', reason: 'expired' }); });
     expect(screen.getByText('This share has ended or does not exist')).toBeInTheDocument();

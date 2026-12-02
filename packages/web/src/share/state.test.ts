@@ -104,6 +104,7 @@ describe('frames', () => {
   it('hello on a reconnect: the page is as after a refresh (no stale live text, cursors or drafts), my prompts stay', () => {
     const hello = { t: 'hello' as const, vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty' as const, config, hostOnline: true };
     let s = reduce(initialState, hello);
+    s = reduce(s, { t: 'meta', title: '', ownerName: 'David' });
     s = reduce(s, { t: 'live', seq: 4, blocks: [{ key: 'b1', kind: 'tool', at: 0, text: '{"command":"npm test"}', full: true, name: 'Bash', id: 't1' }] });
     s = reduce(s, { t: 'presence', who: { id: 'owner', name: 'David', color: '#000' }, cursor: { col: 1, row: 1 }, sel: null });
     s = reduce(s, { t: 'draft', who: { id: 'owner', name: 'David', color: '#000' }, text: 'typing' });
@@ -122,13 +123,19 @@ describe('frames', () => {
     expect(s.ownerName).toBe('David');
   });
 
-  it('hello: learns the owner name before the owner moves', () => {
-    const s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: true, ownerName: 'David' });
+  it('Fable M1: the owner name comes only from the sealed meta, never from a plain hello, presence or draft', () => {
+    let s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: true, ownerName: 'Forged' });
+    expect(s.ownerName).toBeNull();
+    s = reduce(s, { t: 'presence', who: { id: 'owner', name: 'Forged', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null });
+    s = reduce(s, { t: 'draft', who: { id: 'owner', name: 'Forged', color: '#0090ff' }, text: 'x' });
+    expect(s.ownerName).toBeNull();
+    s = reduce(s, { t: 'meta', title: 'T', ownerName: 'David' });
     expect(s.ownerName).toBe('David');
-    expect(reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: true }).ownerName).toBeNull();
+    s = reduce(s, { t: 'presence', who: { id: 'owner', name: 'Owner', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null });
+    expect(s.ownerName).toBe('David');
   });
 
-  it('presence: keeps others (not me), learns the owner name, drops a cleared or departed peer', () => {
+  it('presence: keeps others (not me), drops a cleared or departed peer', () => {
     let s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: true });
     s = reduce(s, { t: 'presence', who: { id: 'v1', name: 'Ana', color: '#e5484d' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null });
     expect(s.peers).toEqual({});
@@ -136,7 +143,6 @@ describe('frames', () => {
     s = reduce(s, { t: 'presence', who: { id: 'v2', name: 'Bo', color: '#46a758' }, cursor: null, sel: { item: '1', start: 0, end: 3 } });
     expect(Object.keys(s.peers)).toEqual(['owner', 'v2']);
     expect(s.peers.owner.at).toBe(42);
-    expect(s.ownerName).toBe('David');
     s = reduce(s, { t: 'viewers', list: [{ vid: 'v1', name: 'Ana' }] });
     expect(Object.keys(s.peers)).toEqual(['owner']);
     s = reduce(s, { t: 'presence', who: { id: 'owner', name: 'David', color: '#0090ff' }, cursor: null, sel: null });
@@ -215,9 +221,9 @@ describe('timeLeft', () => {
     expect(timeLeft(112 * 60_000, 0)).toBe('1 h 52 min left');
     expect(timeLeft(3 * 1440 * 60_000 + 2 * 3600_000, 0)).toBe('3 d 2 h left');
   });
-  it('the owner name comes from the owner\'s draft frames too (an empty one included)', () => {
+  it('Fable M1: the owner name never comes from a draft frame (an empty one included)', () => {
     const s = shareReducer(initialState, { type: 'frame', now: 1, frame: { t: 'draft', who: { id: 'owner', name: 'David', color: '#0090ff' }, text: '' } as never });
-    expect(s.ownerName).toBe('David');
+    expect(s.ownerName).toBeNull();
   });
 });
 

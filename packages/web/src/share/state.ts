@@ -52,7 +52,7 @@ export interface ShareState {
   cliSize: { cols: number; rows: number } | null;
   viewers: Viewer[];
   peers: Record<string, PeerState>;
-  /** The owner's name, learned from their presence frames (the room does not send it otherwise). */
+  /** The owner's name, from the sealed meta frame only (Fable M1: a plain hello, presence or draft never sets it). */
   ownerName: string | null;
   prompts: MyPrompt[];
   /** Other people's live drafts by person id (the owner's and other viewers'). */
@@ -225,7 +225,6 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
         ...s, live: [], liveSeq: 0, peers: {}, drafts: {}, ownerScroll: null,
         connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
         hostOnline: f.hostOnline, title: f.config.title || s.title, notice: null,
-        ownerName: typeof f.ownerName === 'string' && f.ownerName ? f.ownerName : s.ownerName,
       };
     case 'meta':
       // The title and the owner's name, sealed (protocol 2): the relay keeps neither in plain.
@@ -253,7 +252,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
       const drafts = { ...s.drafts };
       if (!text) delete drafts[who.id];
       else drafts[who.id] = { who, text, at: now };
-      return { ...s, drafts, ownerName: who.id === 'owner' ? who.name : s.ownerName };
+      return { ...s, drafts };
     }
     case 'busy':
       return { ...s, busy: f.busy };
@@ -277,7 +276,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame | RoomToViewerImageFrame, n
       const peers = { ...s.peers };
       if (cursor === null && sel === null) delete peers[who.id];
       else peers[who.id] = { t: 'presence', who, cursor, sel, at: now };
-      return { ...s, peers, ownerName: who.id === 'owner' ? who.name : s.ownerName };
+      return { ...s, peers };
     }
     case 'viewers': {
       const ids = new Set(f.list.map((v) => v.vid));

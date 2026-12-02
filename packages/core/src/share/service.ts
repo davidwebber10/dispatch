@@ -210,7 +210,7 @@ export interface ShareServiceDeps {
   itemsBatchMs?: number;
 }
 
-/** The owner on the wire (presence and drafts). */
+/** The owner on the wire (presence and drafts): no name in plain (Fable M1); the name goes in the sealed meta. */
 export const OWNER_WHO: Who = { id: 'owner', name: 'Owner', color: OWNER_COLOR };
 const PTY_BATCH_MS = 50;
 const PTY_HOLD_MS = 50;
@@ -806,8 +806,11 @@ export class ShareService {
     return true;
   }
 
-  /** The owner in presence and draft frames: their display name, so viewers see "David Webber", not "Owner". */
-  private ownerWho(): Who { const name = this.ownerName(); return name ? { ...OWNER_WHO, name } : OWNER_WHO; }
+  /**
+   * The owner in presence and draft frames: always OWNER_WHO, never the name (Fable M1: `who` is a plain routing
+   * field, so the relay would read it). The viewers' pages take the name from the sealed meta frame only.
+   */
+  private ownerWho(): Who { return OWNER_WHO; }
 
   private ownerName(): string | null {
     try { const n = this.d.ownerName?.(); return n && n.trim() ? n.trim().slice(0, LIMITS.nameMaxChars) : null; } catch { return null; }
