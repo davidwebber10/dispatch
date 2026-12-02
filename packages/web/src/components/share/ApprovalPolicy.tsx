@@ -7,7 +7,7 @@ export const DEFAULT_APPROVAL: ShareApproval = 'filter';
 export const ALLOW_WARNING = 'Messages go straight to the agent with no check. Use only with people you trust.';
 
 export const APPROVAL_OPTIONS: { value: ShareApproval; label: string; hint: string; recommended?: boolean }[] = [
-  { value: 'ask', label: 'Ask me every time', hint: 'Every message waits for your approval.' },
+  { value: 'ask', label: 'Ask me every time', hint: 'Every message waits for you. An approved message runs with all the tools of this thread, not only the tools below.' },
   { value: 'filter', label: 'AI filter', hint: 'An AI check lets safe messages through. Anything suspicious waits for your approval.', recommended: true },
   { value: 'allow', label: 'Always allow', hint: 'No check and no approval.' },
 ];

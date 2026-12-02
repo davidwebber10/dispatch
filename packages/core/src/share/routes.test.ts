@@ -40,11 +40,11 @@ describe('share routes: viewer images', () => {
     expect((await request(app).get('/api/shares/s1/prompts/p1/image').set('Authorization', `Bearer ${key}`)).status).toBe(403);
   });
 
-  test('approve passes `image: false` on (the owner removes the image)', async () => {
+  test('approve passes the body on: `rev`, the edit and `image: false` (the owner removes the image)', async () => {
     const calls: unknown[][] = [];
     const { app } = build({ approve: (...a: unknown[]) => { calls.push(a); return true; } } as Partial<ShareService>);
-    const res = await request(app).post('/api/shares/s1/prompts/p1/approve').send({ text: 'hi', image: false });
+    const res = await request(app).post('/api/shares/s1/prompts/p1/approve').send({ rev: 2, text: 'hi', image: false });
     expect(res.status).toBe(200);
-    expect(calls).toEqual([['s1', 'p1', 'hi', false]]);
+    expect(calls).toEqual([['s1', 'p1', { rev: 2, text: 'hi', image: false }]]);
   });
 });

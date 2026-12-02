@@ -22,18 +22,29 @@ export type ShareServerSettings = {
 
 /** `length`: the characters of `text`, from the daemon (security review M5); older daemons do not send it.
  *  `viewerEdited`: the viewer changed the text after sending it. */
-export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number; viewerEdited?: boolean; image?: SharePromptImage };
+/**
+ * `rev`: the text's revision (Fable H1). Approve sends it back; the daemon refuses another one with 409 `prompt_changed`.
+ * `image`: the viewer's image, when they attached one (the bytes load from `sharePromptImageUrl`).
+ */
+export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number; viewerEdited?: boolean; rev: number; image?: SharePromptImage };
 /**
  * A viewer's image (spec 2026-12-01-share-viewer-images-design.md): the size of the ONE canonical copy the daemon
  * made. The bytes are never in this list; the card loads them from `sharePromptImageUrl` with the owner's cookie.
  */
 export type SharePromptImage = { mediaType: string; width: number; height: number; bytes: number };
 /**
- * A prompt let in that waits for an idle thread (a viewer's message needs its own turn). `by`: who let it in
- * ('owner' approved it, 'filter' the AI check passed it, 'allow' the link lets every message in); `edited`: the
- * owner changed the text before approving it.
+ * A prompt let in that has not gone in yet. `by`: who let it in ('filter' the AI check passed it, 'allow' the link
+ * lets every message in: both wait for an idle thread, as a gated viewer turn needs its own turn; 'owner' approved
+ * it: it goes in at once like the owner's own message, and waits only while another viewer's gated turn runs);
+ * `edited`: the owner changed the text before approving it.
  */
-export type ShareQueuedPrompt = { pid: string; vid: string; name: string; text: string; at: number; by: 'owner' | 'filter' | 'allow'; edited: boolean; image?: SharePromptImage };
+export type ShareQueuedPrompt = {
+  pid: string; vid: string; name: string; text: string; at: number; by: 'owner' | 'filter' | 'allow'; edited: boolean;
+  /** An approved message waits for: another viewer's gated turn, or a CLI dialog (Fable M1). */
+  after?: 'viewer-turn' | 'question';
+  /** Only on a message the owner approved: an image never goes in without the owner. */
+  image?: SharePromptImage;
+};
 export type ShareViewer = { vid: string; name: string };
 
 export type ShareInfo = {
@@ -43,7 +54,7 @@ export type ShareInfo = {
   hostOnline: boolean;            // the daemon's socket to the room is open
   viewers: ShareViewer[];
   pending: SharePendingPrompt[];
-  /** Let in, waiting for the thread to finish its turn, oldest first. An older daemon does not send it. */
+  /** Let in, not gone in yet, in the order they will go. An older daemon does not send it. */
   queued?: ShareQueuedPrompt[];
   interactAllowed: boolean;       // false for non-Claude harnesses
   history: boolean;               // viewers also see the messages from before the share started
@@ -74,6 +85,8 @@ const SHARE_ERRORS: Record<string, string> = {
   no_such_prompt: 'That message is no longer waiting.',
   bad_text: 'The edited message is empty or too long.',
   bad_images: 'Images need an Interact link on a Pretty thread, with Ask me or AI filter.',
+  prompt_changed: 'The message changed. Read it again before you approve.',
+  bad_rev: 'Reload the page, then approve again.',
 };
 /** The machine code of a share error: the `error` field of the answer, which the client puts after " — ". */
 export function shareErrorCode(e: unknown): string | null {
@@ -154,23 +167,24 @@ export const shareApi = {
   /** End one link. The other mode's link stays on. */
   stopThreadShare: (terminalId: string, mode: ShareMode) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/${mode}`, { method: 'DELETE' }),
   /**
-   * `text`: the owner's edit; the daemon cleans it like a viewer's message and answers 400 `bad_text` for an empty one
-   * (empty text is fine while the image stays). `dropImage`: the owner removes the viewer's image (`image: false`).
+   * `rev`: the revision of the text the owner saw (Fable H1; always sent). `text`: the owner's edit; the daemon cleans
+   * it like a viewer's message and answers 400 `bad_text` for an empty one (empty text is fine while the image stays).
+   * `dropImage`: the owner removes the viewer's image (`image: false`).
    */
-  approveSharePrompt: (shareId: string, pid: string, text?: string, opts?: { dropImage?: boolean }) => {
-    const body: { text?: string; image?: false } = {};
+  approveSharePrompt: (shareId: string, pid: string, rev: number, text?: string, opts?: { dropImage?: boolean }) => {
+    const body: { rev: number; text?: string; image?: false } = { rev };
     if (text !== undefined) body.text = text;
     if (opts?.dropImage) body.image = false;
     return apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/approve`,
-      Object.keys(body).length ? { method: 'POST', body: json(body) } : { method: 'POST' });
+      { method: 'POST', body: json(body) });
   },
   declineSharePrompt: (shareId: string, pid: string) =>
     apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/decline`, { method: 'POST' }),
 };
 
 /** Approve a waiting viewer message, with the owner's edit of its text when `text` is given. */
-export const approvePrompt = (shareId: string, pid: string, text?: string, opts?: { dropImage?: boolean }) =>
-  opts ? shareApi.approveSharePrompt(shareId, pid, text, opts) : shareApi.approveSharePrompt(shareId, pid, text);
+export const approvePrompt = (shareId: string, pid: string, rev: number, text?: string, opts?: { dropImage?: boolean }) =>
+  opts ? shareApi.approveSharePrompt(shareId, pid, rev, text, opts) : shareApi.approveSharePrompt(shareId, pid, rev, text);
 
 /** The owner-only URL of a waiting viewer image: the canonical bytes, exactly what the thread will get. */
 export const sharePromptImageUrl = (shareId: string, pid: string) =>

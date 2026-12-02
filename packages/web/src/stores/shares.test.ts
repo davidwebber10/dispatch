@@ -59,7 +59,7 @@ test('put for one mode keeps the other link', () => {
 test('shareTotals sums the viewers of both links; only Interact prompts wait; any offline link dims', () => {
   const t = sharesFixture({
     view: { viewers: [{ vid: 'a', name: 'Ann' }, { vid: 'b', name: 'Bo' }] },
-    interact: { viewers: [{ vid: 'c', name: 'Cy' }], hostOnline: false, pending: [{ pid: 'p', vid: 'c', name: 'Cy', text: 'x', reason: '', at: 0 }] },
+    interact: { viewers: [{ vid: 'c', name: 'Cy' }], hostOnline: false, pending: [{ pid: 'p', vid: 'c', name: 'Cy', text: 'x', reason: '', at: 0, rev: 1 }] },
   });
   expect(shareTotals(t)).toEqual({ viewers: 3, live: false, waiting: true });
   expect(shareTotals({ view: null, interact: null })).toBeNull();

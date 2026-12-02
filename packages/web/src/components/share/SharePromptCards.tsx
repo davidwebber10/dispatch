@@ -1,11 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Stop, Warning } from '@phosphor-icons/react';
 import { approvePrompt, shareApi, shareErrorText, sharePromptImageUrl, turnRuns, type SharePendingPrompt, type SharePromptImage, type ShareQueuedPrompt, type ThreadShares } from '../../api/share';
 import { queuedPrompts, useLiveShares, useShares } from '../../stores/shares';
 import { useFeature } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
 import { revealText } from '../../lib/revealText';
-import { SHARE_TOOL_GROUPS, groupsForTools, mcpServersIn, withoutDanger } from '../../lib/shareTools';
 
 /**
  * A viewer's message on its way to the agent, staged as the next chat message (owner decision 2026-12-01, option C
@@ -15,7 +14,10 @@ import { SHARE_TOOL_GROUPS, groupsForTools, mcpServersIn, withoutDanger } from '
  * meta line, "Jo · waits for you", with plain text actions.
  *
  * The states, oldest first: running ("Jo · running" and a small stop square; the viewer's message is in the chat
- * now), waiting ("waits for you"; Approve / Edit / Decline), queued ("next, after this turn"; dimmed, no actions).
+ * now), waiting ("waits for you"; Approve / Edit / Decline), queued (dimmed, no actions). A message you approve goes in
+ * at once, like your own, so it shows as queued only while another viewer's gated turn runs ("next, after the viewer's
+ * turn"), or while a CLI thread shows a dialog ("next, after the open question": Enter would answer it); a message the
+ * AI check passed or the share allows waits for the thread ("next, after this turn").
  * When the message goes in, its bubble goes and the normal message takes its place. A draft never shows here.
  *
  * The safety content stays, quietly (security review M5): each hidden character as a ⟨U+…⟩ marker in the text,
@@ -66,36 +68,15 @@ const CLAMP_LINES = 3;
 /** A text this long (or with more lines than the clamp) says its size in the quiet line. */
 const LONG_CHARS = 280;
 
-const VERBS: Record<string, string> = { webfetch: 'fetch web pages', edit: 'edit project files', run: 'run commands' };
-/** "Can run commands and use MCP Atlassian on this Mac": what a full-control link lets a message do. */
-/** One MCP server by name; more than one as a count (the names are in the hover text, `dangerTitle`). */
-function mcpVerb(servers: readonly string[]): string[] {
-  if (!servers.length) return [];
-  return servers.length === 1 ? [`use MCP ${servers[0]}`] : [`use ${servers.length} MCP servers`];
-}
-
-/** The hover text of the warning: the MCP servers by name, when the line only counts them. */
-export function dangerTitle(tools: readonly string[]): string | undefined {
-  const servers = mcpServersIn(tools.filter((t) => !withoutDanger([t]).length));
-  return servers.length > 1 ? `MCP servers: ${servers.join(', ')}` : undefined;
-}
+/**
+ * The one quiet safety line of every waiting bubble (Fable H2): an approved message goes in like the owner's own, so
+ * the share's tool list does not limit it.
+ */
+export const APPROVE_NOTE = 'If you approve, it runs like your own message, with all the tools of this thread.';
 
 /** The pipeline's reasons under Ask me: "waits for you" already says them, so the bubble does not repeat them. */
 const ASK_REASON = 'The owner approves every message.';
 const IMAGE_REASON = 'Images always wait for you.';
-
-export function dangerLine(tools: readonly string[]): string | null {
-  const danger = tools.filter((t) => !withoutDanger([t]).length);
-  if (!danger.length) return null;
-  const groups = groupsForTools(danger);
-  const verbs = [
-    ...SHARE_TOOL_GROUPS.filter((g) => groups.includes(g.key) && VERBS[g.key]).map((g) => VERBS[g.key]),
-    ...mcpVerb(mcpServersIn(danger)),
-  ];
-  if (!verbs.length) return 'Has full control of this Mac';
-  const list = verbs.length === 1 ? verbs[0] : `${verbs.slice(0, -1).join(', ')} and ${verbs.at(-1)}`;
-  return `Can ${list} on this Mac`;
-}
 
 const linkBtn = (strong = false): React.CSSProperties => ({
   padding: '2px 6px', margin: '0 -2px', border: 0, borderRadius: 'var(--radius-sm)', background: 'none', cursor: 'pointer',
@@ -104,7 +85,11 @@ const linkBtn = (strong = false): React.CSSProperties => ({
 const metaText: React.CSSProperties = { fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)' };
 
 /** The text with its markers, 3 lines until "More"; and the quiet line under it. */
-function PromptText({ text, length, name, notes, dangerHint }: { text: string; length?: number; name: string; notes: (string | null)[]; dangerHint?: string }) {
+function PromptText({ text, length, name, notes, onOver, onOpened }: {
+  text: string; length?: number; name: string; notes: (string | null)[];
+  /** Fable M2: whether the text is clamped (part of it hidden), and that the owner opened all of it. */
+  onOver?: (over: boolean) => void; onOpened?: () => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [over, setOver] = useState(false);
@@ -112,12 +97,15 @@ function PromptText({ text, length, name, notes, dangerHint }: { text: string; l
   const empty = text === '';
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && !open) setOver(el.scrollHeight - el.clientHeight > 1);
-  }, [text, open]);
+    if (!el || open) return;
+    const o = el.scrollHeight - el.clientHeight > 1;
+    setOver(o);
+    onOver?.(o);
+  }, [text, open, onOver]);
   const n = length ?? text.length;
   const long = n > LONG_CHARS || shown.lines > CLAMP_LINES;
   const quiet = notes.filter((x): x is string => !!x);
-  const hasDanger = quiet.some((q) => q.startsWith('Can ') || q.startsWith('Has full'));
+  const hasDanger = quiet.includes(APPROVE_NOTE);
   return (
     <>
       {!empty && <div ref={box} data-testid="share-prompt-text" aria-label={`Message from ${name}`}
@@ -130,7 +118,7 @@ function PromptText({ text, length, name, notes, dangerHint }: { text: string; l
             : <span key={i} data-testid="share-blank-run" style={marker}>⟨{plural(part.count, 'empty line')}⟩</span>)}
       </div>}
       {!empty && over && (
-        <button type="button" onClick={() => setOpen((o) => !o)} style={{ ...linkBtn(), alignSelf: 'flex-start', margin: '0 -6px' }}>
+        <button type="button" onClick={() => { if (!open) onOpened?.(); setOpen((o) => !o); }} style={{ ...linkBtn(), alignSelf: 'flex-start', margin: '0 -6px' }}>
           {open ? 'Less' : 'More'}
         </button>
       )}
@@ -138,7 +126,7 @@ function PromptText({ text, length, name, notes, dangerHint }: { text: string; l
         <span data-testid="share-prompt-notes" style={{ ...metaText, display: 'flex', alignItems: 'flex-start', gap: 5 }}>
           {(hasDanger || shown.hidden > 0) && <Warning size={12} weight="bold" color="var(--color-status-amber)" style={{ flexShrink: 0, marginTop: 2 }} />}
           <span>
-            {quiet.map((q, i) => <span key={i} data-testid={q.startsWith('Can ') || q.startsWith('Has full') ? 'share-prompt-danger' : 'share-prompt-reason'} title={q.startsWith('Can ') ? dangerHint : undefined}>{i > 0 ? ' · ' : ''}{q}</span>)}
+            {quiet.map((q, i) => <span key={i} data-testid={q === APPROVE_NOTE ? 'share-prompt-danger' : 'share-prompt-reason'}>{i > 0 ? ' · ' : ''}{q}</span>)}
             {shown.hidden > 0 && <span data-testid="share-prompt-hidden">{quiet.length ? ' · ' : ''}{`${plural(shown.hidden, 'hidden character')}, shown as ⟨U+…⟩`}</span>}
             {long && !empty && <span data-testid="share-prompt-count">{quiet.length || shown.hidden ? ' · ' : ''}{plural(n, 'character')}, {plural(shown.lines, 'line')}</span>}
           </span>
@@ -183,6 +171,12 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ pid: string; text: string; dropImage?: boolean } | null>(null);
+  // Fable M2: by `${pid}:${rev}`, a text that is clamped, and one the owner opened in full. Approve and Edit wait for
+  // a clamped text to be opened: the owner approves only text they could read. A new revision must be opened again.
+  // An image hides no text: it shows in full above the words (a message with only an image is never clamped).
+  const [clamped, setClamped] = useState<Record<string, boolean>>({});
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const onOver = useCallback((key: string, over: boolean) => setClamped((m) => (m[key] === over ? m : { ...m, [key]: over })), []);
   const share = shares.interact;
   const list = allowed ? cardsOf(shares) : [];
   if (!share || list.length === 0) return null;
@@ -197,13 +191,13 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
     const now = useShares.getState().live[terminalId]?.interact;
     if (now) useShares.getState().put(terminalId, 'interact', { ...now, pending: now.pending.filter((x) => x.pid !== pid) });
   };
+  // The revision of the text on this card (Fable H1): a viewer edit since then is 409, and run() reads the share again.
+  // `dropImage`: the owner removes the viewer's image (never swaps it); the revision goes with it too.
   const approve = (p: SharePendingPrompt, text?: string, dropImage = false) =>
-    run(p.pid, () => (dropImage ? approvePrompt(share.id, p.pid, text, { dropImage }) : approvePrompt(share.id, p.pid, text)), () => { dropPending(p.pid); setEditing(null); });
+    run(p.pid, () => (dropImage ? approvePrompt(share.id, p.pid, p.rev, text, { dropImage }) : approvePrompt(share.id, p.pid, p.rev, text)), () => { dropPending(p.pid); setEditing(null); });
   const decline = (p: SharePendingPrompt) => run(p.pid, () => shareApi.declineSharePrompt(share.id, p.pid), () => dropPending(p.pid));
   const stopTurn = () => run('running', () => shareApi.stopViewerTurn(terminalId), () => void useShares.getState().loadThread(terminalId));
 
-  const danger = dangerLine(share.tools);
-  const dangerHint = dangerTitle(share.tools);
   const reasonOf = (r: string | undefined) => (r && !(share.approval === 'ask' && (r === ASK_REASON || r === IMAGE_REASON)) ? r : null);
 
   return (
@@ -228,7 +222,12 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
         }
         const p = c.p;
         const isEditing = c.kind === 'waiting' && editing?.pid === p.pid;
-        const state = c.kind === 'queued' ? 'next, after this turn' : 'waits for you';
+        const revKey = c.kind === 'waiting' ? `${p.pid}:${c.p.rev}` : p.pid;
+        const unread = c.kind === 'waiting' && !!clamped[revKey] && !opened[revKey];
+        const unreadTitle = unread ? 'Open the full message to approve' : undefined;
+        const state = c.kind === 'queued'
+          ? (c.p.by !== 'owner' ? 'next, after this turn' : c.p.after === 'question' ? 'next, after the open question' : 'next, after the viewer\'s turn')
+          : 'waits for you';
         const edited = c.kind === 'queued' ? (c.p.edited ? 'you edited' : null) : (c.p.viewerEdited ? 'edited' : null);
         const image = p.image && !(isEditing && editing.dropImage) ? p.image : null;
         const canApproveEdit = isEditing && (!!editing.text.trim() || !!image);
@@ -242,8 +241,10 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
                   onChange={(e) => setEditing({ ...editing, pid: p.pid, text: e.target.value })}
                   style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: '6px 8px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', background: 'var(--color-base)', color: 'var(--color-text-primary)', font: `400 ${fontVar(13.5)}/1.5 var(--font-sans)`, outline: 'none' }} />
               ) : (
-                <PromptText text={p.text} length={'length' in p ? p.length : undefined} name={p.name}
-                  notes={c.kind === 'waiting' ? [reasonOf(c.p.reason), danger] : []} dangerHint={dangerHint} />
+                <PromptText key={revKey} text={p.text} length={'length' in p ? p.length : undefined} name={p.name}
+                  notes={c.kind === 'waiting' ? [reasonOf(c.p.reason), APPROVE_NOTE] : []}
+                  onOver={c.kind === 'waiting' ? (o) => onOver(revKey, o) : undefined}
+                  onOpened={() => setOpened((m) => ({ ...m, [revKey]: true }))} />
               )}
               <div style={metaRow}>
                 <span data-testid="share-prompt-meta" style={metaText}>
@@ -252,7 +253,7 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
                 </span>
                 {c.kind === 'waiting' && (isEditing ? (
                   <>
-                    <button type="button" style={linkBtn(true)} disabled={busy !== null || !canApproveEdit} onClick={() => void approve(c.p, editing.text, !!editing.dropImage)}>Approve</button>
+                    <button type="button" style={linkBtn(true)} disabled={busy !== null || unread || !canApproveEdit} title={unreadTitle} onClick={() => void approve(c.p, editing.text, !!editing.dropImage)}>Approve</button>
                     {p.image && (
                       <button type="button" style={linkBtn()} disabled={busy !== null} onClick={() => setEditing({ ...editing, dropImage: !editing.dropImage })}>
                         {editing.dropImage ? 'Keep image' : 'Remove image'}
@@ -262,8 +263,8 @@ export function SharePromptCards({ terminalId, stack = false }: { terminalId: st
                   </>
                 ) : (
                   <>
-                    <button type="button" style={linkBtn(true)} disabled={busy !== null} onClick={() => void approve(c.p)}>Approve</button>
-                    <button type="button" style={linkBtn()} disabled={busy !== null} onClick={() => setEditing({ pid: p.pid, text: p.text })}>Edit</button>
+                    <button type="button" style={linkBtn(true)} disabled={busy !== null || unread} title={unreadTitle} onClick={() => void approve(c.p)}>Approve</button>
+                    <button type="button" style={linkBtn()} disabled={busy !== null || unread} title={unreadTitle} onClick={() => setEditing({ pid: p.pid, text: p.text })}>Edit</button>
                     <button type="button" style={linkBtn()} disabled={busy !== null} onClick={() => void decline(c.p)}>Decline</button>
                   </>
                 ))}

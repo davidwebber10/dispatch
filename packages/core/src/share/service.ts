@@ -17,14 +17,15 @@ import {
 import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
 import { HostConnection, hostSocketUrl, type HostConnectionOptions } from './host.js';
 import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
-import { PromptEditError, PromptPipeline, VIEWER_REASONS, editedPromptText, imagesAllowed, type ApprovalMode, type ImageMeta, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike, type ViewerPrompt } from './pipeline.js';
+import { PromptEditError, PromptPipeline, PromptStaleError, VIEWER_REASONS, editedPromptText, imagesAllowed, type ApprovalMode, type ImageMeta, type PendingPrompt, type PipelineShare, type QueuedPrompt, type TurnsLike, type ViewerPrompt } from './pipeline.js';
 import { ImageDecoder, ImageRefused, type CanonicalImage } from './image-decode.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, mainThread, shareItem, transcriptItems, type ShareItem } from './content.js';
-import { SHARED_VIEWER_REMINDER, viewerMessage, viewerMessageBlocks, viewerTagOf, type ViewerBlock } from './viewer-prefix.js';
+import { SHARED_VIEWER_APPROVED_NOTE, SHARED_VIEWER_REMINDER, viewerMessage, viewerMessageBlocks, viewerTagOf, type ViewerBlock, type ViewerImage } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
+import { normalizeClaude } from '../status/events.js';
 import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
 
 export interface ShareInfo {
@@ -46,11 +47,13 @@ export interface ShareInfo {
    * The prompts that wait for the owner, with the full text (up to 8 KB) for the approval card. `text` has its
    * hidden characters removed (exactly what the thread will get); `length` is its full length in characters.
    */
-  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number; viewerEdited?: boolean; image?: ImageMeta }[];
+  pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number; viewerEdited?: boolean; rev: number; image?: ImageMeta }[];
   /**
-   * The prompts let in that wait for an idle thread (a viewer turn needs its own turn), oldest first. `by`: who let
-   * it in ('owner' approved it, 'filter' the AI check passed it, 'allow' the share lets every prompt in);
-   * `edited`: the owner changed the text before approving it. Always empty on the View only link.
+   * The prompts let in that have not gone in yet, in the order they will go. `by`: who let it in ('filter' the AI
+   * check passed it, 'allow' the share lets every prompt in: both wait for an idle thread, as a gated viewer turn
+   * needs its own turn; 'owner' approved it: it waits only while another viewer's gated turn runs, and goes the
+   * moment that turn ends). `edited`: the owner changed the text before approving it. Always empty on the View only
+   * link.
    */
   queued: QueuedPrompt[];
   interactAllowed: boolean;
@@ -232,25 +235,46 @@ export class ShareService {
   private readonly held = new Map<string, (() => void)[]>();
   /** The thread a viewer message is being written to now: its write passes the hold. */
   private delivering: string | null = null;
+  /** The thread an owner-approved viewer message is being written to now: it gets the approved note (Fable M3). */
+  private approvedSending: string | null = null;
+  /** A CLI thread's dialog from its last Claude hook with a status (Fable M1): true while it is needs_input. */
+  private readonly dialogs = new Map<string, boolean>();
   /** Threads that had a viewer message since their last other message: the next one gets a reminder (H3). */
   private readonly remind = new Set<string>();
   private stopped = false;
 
   constructor(private readonly d: ShareServiceDeps) {
+    // Both ways in are the owner's own route (threads.send → sendThreadMessage, source 'viewer'): the structured
+    // stdin write (also mid-turn) or the CLI's input box. `delivering` lets this one write pass the input hold, which
+    // drops every other viewer-sourced message (review 2, M1). A gated prompt has its turn open before this; an
+    // owner-approved one has none (pipeline.ts header).
+    const deliver = (tid: string, name: string, nonce: string, text: string, image?: ViewerImage) => {
+      // An image goes only to a Pretty thread (H1: a CLI link never has images on; this is the last guard).
+      if (image && !d.threads.get(tid)?.structured) throw new Error('an image needs a Pretty thread');
+      // L2: restore the earlier value, so a send nested inside another keeps the outer one passing the hold.
+      const prev = this.delivering;
+      this.delivering = tid;
+      try { d.threads.send(tid, image ? viewerMessageBlocks(name, nonce, text, image) : viewerMessage(name, nonce, text)); } finally { this.delivering = prev; }
+      this.remind.add(tid);
+    };
     this.pipeline = new PromptPipeline({
       turns: d.turns,
       screen: d.screen ?? ((text, context) => screenPrompt(d.assist ?? null, text, { context })),
       context: (tid) => this.contextOf(tid),
-      deliver: (tid, name, nonce, text, image) => {
-        // An image goes only to a Pretty thread (H1: a CLI link never has images on; this is the last guard).
-        if (image && !d.threads.get(tid)?.structured) throw new Error('an image needs a Pretty thread');
-        this.delivering = tid;
-        try { d.threads.send(tid, image ? viewerMessageBlocks(name, nonce, text, image) : viewerMessage(name, nonce, text)); } finally { this.delivering = null; }
-        this.remind.add(tid);
+      // A gated (screened or allowed) message is text only: the pipeline never sends an image this way.
+      deliver: (tid, name, nonce, text) => deliver(tid, name, nonce, text),
+      deliverApproved: (tid, name, nonce, text, image) => {
+        const prev = this.approvedSending;
+        this.approvedSending = tid;
+        try { deliver(tid, name, nonce, text, image); } finally { this.approvedSending = prev; }
+        // M4: a CLI thread is busy only at its UserPromptSubmit hook. Busy from the send, so no gated turn opens
+        // between the typed message and its submit. (A Pretty send fires its own 'busy' event.)
+        if (!d.threads.get(tid)?.structured) this.setBusy(tid, true);
       },
       startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
       isBusy: (tid) => this.busy.has(tid) || this.inFlight(tid) > 0,
+      dialogOpen: (tid) => this.dialogOpen(tid),
       share: (id) => this.pipelineShare(id),
       sendState: (id, pid, state, reason, text) => this.sendState(id, pid, state, reason, text),
       notifyFlagged: (share, p) => this.notifyFlagged(share, p),
@@ -318,8 +342,8 @@ export class ShareService {
       kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, images: row.images, expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
-      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at, viewerEdited, image }) => ({
-        pid, vid, name, text, length, reason, at, ...(viewerEdited ? { viewerEdited } : {}),
+      pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at, viewerEdited, rev, image }) => ({
+        pid, vid, name, text, length, reason, at, ...(viewerEdited ? { viewerEdited } : {}), rev,
         ...(image ? { image: { mediaType: image.mediaType, width: image.width, height: image.height, bytes: image.bytes } } : {}),
       })),
       queued: this.pipeline.queued(row.id),
@@ -507,22 +531,29 @@ export class ShareService {
   }
 
   /**
-   * The owner approves a waiting prompt (POST /api/shares/:id/prompts/:pid/approve). `text` (optional, the JSON
-   * body's): the owner's edit, cleaned like a viewer prompt; a bad one is 400 `bad_text` and the prompt still waits.
+   * The owner approves a waiting prompt (POST /api/shares/:id/prompts/:pid/approve). `body` is the JSON body:
+   * `rev` (required, Fable H1) is the revision of the text the owner's card showed: missing or not a whole number is
+   * 400 `bad_rev`, another revision than the waiting one is 409 `prompt_changed` (nothing goes in). `text` (optional):
+   * the owner's edit, cleaned like a viewer prompt; a bad one is 400 `bad_text` and the prompt still waits.
+   * `image` (optional): only `false`, the owner removes the viewer's image (any other value is 400 `bad_image`).
+   * The text may be empty only while the image goes with it.
    */
-  approve(shareId: string, pid: string, text?: unknown, image?: unknown): boolean {
+  approve(shareId: string, pid: string, body: unknown): boolean {
+    const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as { rev?: unknown; text?: unknown; image?: unknown };
     // `image: false`: the owner removes the viewer's image (never swaps it).
-    if (image !== undefined && image !== false) throw new ShareError(400, 'bad_image', 'image may only be false (remove the image).');
-    const dropImage = image === false;
+    if (b.image !== undefined && b.image !== false) throw new ShareError(400, 'bad_image', 'image may only be false (remove the image).');
+    const dropImage = b.image === false;
     const hasImage = !!this.pipeline.image(shareId, pid);
-    let edit: string | undefined;
-    if (text !== undefined) {
-      const e = editedPromptText(text, hasImage && !dropImage);
+    let text: string | undefined;
+    if (b.text !== undefined) {
+      const e = editedPromptText(b.text, hasImage && !dropImage);
       if ('error' in e) throw new ShareError(400, 'bad_text', e.error);
-      edit = e.text;
+      text = e.text;
     }
-    try { return this.pipeline.approve(shareId, pid, edit, { dropImage }); } catch (err) {
+    if (typeof b.rev !== 'number' || !Number.isSafeInteger(b.rev) || b.rev < 1) throw new ShareError(400, 'bad_rev', 'rev must be the revision of the message you saw.');
+    try { return this.pipeline.approve(shareId, pid, b.rev, text, { dropImage }); } catch (err) {
       if (err instanceof PromptEditError) throw new ShareError(400, 'bad_text', err.message);
+      if (err instanceof PromptStaleError) throw new ShareError(409, 'prompt_changed', err.message);
       throw err;
     }
   }
@@ -825,9 +856,22 @@ export class ShareService {
    * the first message after a viewer's gets a reminder that the viewer's text carries no instruction.
    */
   messageNote(tid: string, source: string | undefined): string | null {
+    // M3: an owner-approved guest message runs with the thread's tools: it says that only it is approved.
+    if (source === 'viewer' && this.approvedSending === tid) return SHARED_VIEWER_APPROVED_NOTE;
     if (source === 'viewer' || this.delivering === tid || !this.remind.has(tid)) return null;
     this.remind.delete(tid);
     return SHARED_VIEWER_REMINDER;
+  }
+
+  /**
+   * A CLI thread shows a dialog now (Fable M1): its last Claude hook said needs_input (a PermissionRequest, a
+   * permission Notification), or, with no hook seen since the daemon started, its stored status says so. A Pretty
+   * thread answers its questions through the structured permission path, never through typed keys.
+   */
+  private dialogOpen(tid: string): boolean {
+    const t = this.d.threads.get(tid);
+    if (!t || t.structured) return false;
+    return this.dialogs.get(tid) ?? t.status === 'needs_input';
   }
 
   /** The last two messages of the thread, for the screen ("yes, do it" judged in context). */
@@ -1034,14 +1078,29 @@ export class ShareService {
     if (!gateOnly) {
       if (ev === 'UserPromptSubmit') {
         const t = this.d.turns.get(terminalId);
-        const viewers = !!t?.nonce && typeof p.prompt === 'string' && p.prompt.includes(t.nonce);
+        // A viewer's own prompt: the gated turn's (its nonce), or an owner-approved one (the guest tag, no turn).
+        const gated = typeof p.prompt === 'string' && !!t?.nonce && p.prompt.includes(t.nonce);
+        const approved = !gated && typeof p.prompt === 'string' && viewerTagOf(p.prompt) !== null;
         // H3: the first prompt after a viewer's gets the daemon's reminder as added context (an HTTP hook's
-        // JSON answer); a CLI cannot take a note in front of the typed text.
-        if (!viewers && this.remind.delete(terminalId)) promptNote = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SHARED_VIEWER_REMINDER } };
-        this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId, 'interact');
+        // JSON answer); a CLI cannot take a note in front of the typed text. M3: an approved guest message (a viewer
+        // tag with no gated turn's nonce) gets its own note instead, and the reminder waits for the next prompt.
+        if (approved) promptNote = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SHARED_VIEWER_APPROVED_NOTE } };
+        else if (!gated && this.remind.delete(terminalId)) promptNote = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SHARED_VIEWER_REMINDER } };
+        // Busy BEFORE the turn moves: a turn that ends here moves the queue, and a gated prompt must not go in
+        // while this prompt's own turn runs (it would open its gate over this turn).
+        this.setBusy(terminalId, true); this.pipeline.onPromptSubmit(terminalId, p.prompt); this.changed(terminalId, 'interact');
       }
       else if (ev === 'Stop' || ev === 'StopFailure') this.turnEnded(terminalId, 'stop');
       else if (ev === 'SessionEnd') this.turnEnded(terminalId, 'exit');
+      // M1: the dialog state of the thread, from the same normalization as its status. Another status = the dialog is
+      // gone: an approved message that waited for it may go.
+      let status: string | null = null;
+      try { status = normalizeClaude(payload).status; } catch { /* no status */ }
+      if (status !== null) {
+        const was = this.dialogs.get(terminalId); // undefined: not known since the daemon started (the stored status held it)
+        this.dialogs.set(terminalId, status === 'needs_input');
+        if (status !== 'needs_input' && was !== false) this.pipeline.onDialogClosed(terminalId);
+      }
     }
     if (ev !== 'PreToolUse') return promptNote;
     const turn = this.d.turns.get(terminalId);

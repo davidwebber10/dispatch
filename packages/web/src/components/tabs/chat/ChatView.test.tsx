@@ -1244,7 +1244,7 @@ describe('ChatView — share cards at the bottom of the timeline', () => {
     useTabs.setState({ byProject: { s1: [{ id: 't1', sessionId: 's1', type: 'claude-code', label: 'T', status: 'working', config: { transport: 'structured' } } as any] } } as never);
     const { useShares } = await import('../../../stores/shares');
     const { sharesFixture } = await import('../../../test/shareFixture');
-    useShares.setState({ live: { t1: sharesFixture({ interact: { viewers: [{ vid: 'v1', name: 'Ann' }], pending: [{ pid: 'p1', vid: 'v1', name: 'Ann', text: 'Run the share tests', reason: '', at: 1 }] } }) }, started: true });
+    useShares.setState({ live: { t1: sharesFixture({ interact: { viewers: [{ vid: 'v1', name: 'Ann' }], pending: [{ pid: 'p1', vid: 'v1', name: 'Ann', text: 'Run the share tests', reason: '', at: 1, rev: 1 }] } }) }, started: true });
   });
   afterEach(async () => {
     const { useShares } = await import('../../../stores/shares');
