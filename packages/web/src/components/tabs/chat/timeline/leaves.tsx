@@ -244,6 +244,8 @@ export const UserBubble = memo(function UserBubble({ text, source, grouped = fal
       )}
       <div
         data-testid="user-bubble"
+        // An accent-filled bubble needs its own selection colour (theme.css): the global one is accent-tinted.
+        className={viaCoordinator ? undefined : 'on-accent-select'}
         data-send-state={sendState}
         aria-busy={sendState === 'sending' || undefined}
         style={ask ? {
