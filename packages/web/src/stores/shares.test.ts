@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 import { shareApi } from '../api/share';
 import { shareFixture, sharesFixture } from '../test/shareFixture';
-import { shareTotals, useShares } from './shares';
+import { queuedPrompts, shareTotals, useShares } from './shares';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -63,6 +63,13 @@ test('shareTotals sums the viewers of both links; only Interact prompts wait; an
   });
   expect(shareTotals(t)).toEqual({ viewers: 3, live: false, waiting: true });
   expect(shareTotals({ view: null, interact: null })).toBeNull();
+});
+
+test('queuedPrompts: the Interact link\'s queue, oldest first; an older daemon without `queued` is empty', () => {
+  const q = { pid: 'p', vid: 'c', name: 'Cy', text: 'x', at: 1, by: 'owner' as const, edited: true };
+  expect(queuedPrompts(sharesFixture({ interact: { queued: [q] } }))).toEqual([q]);
+  expect(queuedPrompts(sharesFixture({ interact: {} }))).toEqual([]);
+  expect(queuedPrompts({ view: null, interact: null })).toEqual([]);
 });
 
 test('other events do nothing', () => {

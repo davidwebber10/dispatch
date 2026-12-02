@@ -21,6 +21,12 @@ export type ShareServerSettings = {
 
 /** `length`: the characters of `text`, from the daemon (security review M5); older daemons do not send it. */
 export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number };
+/**
+ * A prompt let in that waits for an idle thread (a viewer's message needs its own turn). `by`: who let it in
+ * ('owner' approved it, 'filter' the AI check passed it, 'allow' the link lets every message in); `edited`: the
+ * owner changed the text before approving it.
+ */
+export type ShareQueuedPrompt = { pid: string; vid: string; name: string; text: string; at: number; by: 'owner' | 'filter' | 'allow'; edited: boolean };
 export type ShareViewer = { vid: string; name: string };
 
 export type ShareInfo = {
@@ -30,6 +36,8 @@ export type ShareInfo = {
   hostOnline: boolean;            // the daemon's socket to the room is open
   viewers: ShareViewer[];
   pending: SharePendingPrompt[];
+  /** Let in, waiting for the thread to finish its turn, oldest first. An older daemon does not send it. */
+  queued?: ShareQueuedPrompt[];
   interactAllowed: boolean;       // false for non-Claude harnesses
   history: boolean;               // viewers also see the messages from before the share started
   /** Hide secrets: the secret values Dispatch knows are masked for the viewers. Dispatch keys and PINs always are.
@@ -54,6 +62,7 @@ const SHARE_ERRORS: Record<string, string> = {
   share_server_busy: 'The share server is busy. Try again in a moment.',
   no_viewer_turn: "No viewer's message is running now.",
   no_such_prompt: 'That message is no longer waiting.',
+  bad_text: 'The edited message is empty or too long.',
 };
 /** The machine code of a share error: the `error` field of the answer, which the client puts after " — ". */
 export function shareErrorCode(e: unknown): string | null {
@@ -132,8 +141,13 @@ export const shareApi = {
   stopViewerTurn: (terminalId: string) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/stop-turn`, { method: 'POST' }),
   /** End one link. The other mode's link stays on. */
   stopThreadShare: (terminalId: string, mode: ShareMode) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/${mode}`, { method: 'DELETE' }),
-  approveSharePrompt: (shareId: string, pid: string) =>
-    apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/approve`, { method: 'POST' }),
+  /** `text`: the owner's edit; the daemon cleans it like a viewer's message and answers 400 `bad_text` for an empty one. */
+  approveSharePrompt: (shareId: string, pid: string, text?: string) =>
+    apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/approve`,
+      text === undefined ? { method: 'POST' } : { method: 'POST', body: json({ text }) }),
   declineSharePrompt: (shareId: string, pid: string) =>
     apiRequest<{ ok: true }>(`/api/shares/${encodeURIComponent(shareId)}/prompts/${encodeURIComponent(pid)}/decline`, { method: 'POST' }),
 };
+
+/** Approve a waiting viewer message, with the owner's edit of its text when `text` is given. */
+export const approvePrompt = (shareId: string, pid: string, text?: string) => shareApi.approveSharePrompt(shareId, pid, text);
