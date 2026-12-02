@@ -191,3 +191,12 @@ frames." These changes are binding and override the sections above.
 **Operator stop (Medium)**
 12. An operator command (`wrangler` script, no UI) ends a room and bans an install by id, so one phishing
     room cannot get the whole domain blocked by browsers. No terms or abuse contact needed.
+
+## Owner decision (2026-12-01): Cloudflare account
+
+Use the **current** Cloudflare account (not a dedicated one). Consequences for the build:
+- Spend policies and included allocations are per account. The Workers `usage_block` policy covers the
+  owner's other Workers too, so set it above their normal use (check the account's last 3 months of Workers
+  usage before choosing the number) and rely on the relay's own meter to stop first.
+- The meter's daily budget counts only the relay; the $20 total is checked against the account's billable
+  usage dashboard after one week, and the levels are tuned then.
