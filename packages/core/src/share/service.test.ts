@@ -1978,7 +1978,7 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     k2.svc.restore();
     const h = k2.hosts.at(-1)!;
     expect(String(h.o.url)).toContain('lw.example');
-    expect(h.o.secret()).toBeNull();
+    expect((h.o.secret as () => string | null)()).toBeNull();
     expect(k2.svc.forTerminal('t1').view!.url).toBe(info.url);
   });
 

@@ -696,7 +696,7 @@ export class ShareService {
       // The owner's tool-calls choice: a second link of the thread starts with the one the first link has.
       toolCalls: this.livesOf(terminalId).some((l) => l.row.toolCalls),
       startSeq: kind === 'pretty' ? (this.d.journal?.page(terminalId, { limit: 1 }).lastSeq ?? 0) : 0,
-      pin: newPin(), key: newShareKey(), seen: {}, hwm: 0, expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
+      pin: newPin(), key: newShareKey(), seen: {}, hwm: 0, server: null, expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
     };
     const pinSalt = newPinSalt();
     const ownerName = this.ownerName();
@@ -1475,7 +1475,8 @@ export class ShareService {
         if (Buffer.byteLength(f.text, 'utf8') > LIMITS.promptMaxBytes) { this.sendState(shareId, f.pid, 'blocked', 'The message is too long.'); return; }
         if ((f as HostPromptFrame).imageId !== undefined) {
           // The image's SHA-256 is in the sealed prompt (Fable L6): only that image opens for this message.
-          const hash = typeof (f as { imageHash?: unknown }).imageHash === 'string' ? (f as { imageHash: string }).imageHash : undefined;
+          const h = (f as unknown as { imageHash?: unknown }).imageHash;
+          const hash = typeof h === 'string' ? h : undefined;
           void this.promptWithImage(l, { pid: f.pid, vid: String(f.vid ?? ''), name: f.name, text: f.text }, (f as HostPromptFrame).imageId, hash);
           return;
         }

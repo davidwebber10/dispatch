@@ -93,7 +93,8 @@ export type ActivityFrame = { t: 'activity'; who: Who; visible: boolean };
  * `floor` (sealed, Fable L9): the daemon refused a frame of this viewer for its counter (too old, or seen); the page's
  * next counter goes above it, so the message can be sent again.
  */
-export type PromptStateFrame = { t: 'prompt-state'; pid: string; state: PromptState; reason?: string; text?: string; floor?: number };
+/** `vid`: the writer's (Fable L5). It binds the sealed frame and is never on the wire; the room routes by `pid`. */
+export type PromptStateFrame = { t: 'prompt-state'; pid: string; vid?: string; state: PromptState; reason?: string; text?: string; floor?: number };
 
 /** A model call that the agent retries now: the attempt, the most it tries, the HTTP status of the last error. */
 export interface RetryState { attempt: number; max: number; status?: number }
