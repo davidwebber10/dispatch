@@ -39,8 +39,12 @@ export function usePresenceSender(container: HTMLElement | null, send: (u: Prese
     let timer: ReturnType<typeof setTimeout> | null = null;
     let mouse: { x: number; y: number } | null = null;
 
+    // The anchor is worked out when a frame goes out (at most 20 a second), not on every mouse move:
+    // the precise anchor reads the caret and the part path under the pointer.
+    let cursorDirty = false;
     const flush = () => {
       timer = null;
+      if (cursorDirty) { cursorDirty = false; state.cursor = mouse ? cursorAt(mouse.x, mouse.y) : null; }
       const key = JSON.stringify(state);
       if (key === lastKey) return;
       lastKey = key;
@@ -66,9 +70,9 @@ export function usePresenceSender(container: HTMLElement | null, send: (u: Prese
       return rangeFromSelection(container, document.getSelection());
     };
 
-    const onMove = (e: MouseEvent) => { mouse = { x: e.clientX, y: e.clientY }; state.cursor = cursorAt(e.clientX, e.clientY); schedule(); };
-    const onLeave = () => { mouse = null; state.cursor = null; schedule(); };
-    const onScroll = () => { if (mouse) { state.cursor = cursorAt(mouse.x, mouse.y); schedule(); } };
+    const onMove = (e: MouseEvent) => { mouse = { x: e.clientX, y: e.clientY }; cursorDirty = true; schedule(); };
+    const onLeave = () => { mouse = null; cursorDirty = true; schedule(); };
+    const onScroll = () => { if (mouse) { cursorDirty = true; schedule(); } };
     const onSel = () => { state.sel = readSel(); schedule(); };
 
     container.addEventListener('mousemove', onMove);

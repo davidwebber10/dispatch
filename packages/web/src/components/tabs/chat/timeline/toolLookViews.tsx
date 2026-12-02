@@ -238,7 +238,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
 
   if (look === 'labeled') {
     return (
-      <button type="button" data-testid="tool-row" data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '8px 20px', gap: 10, alignItems: 'flex-start' }}>
+      <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '8px 20px', gap: 10, alignItems: 'flex-start' }}>
         <span style={{ paddingTop: 1 }}><KindIcon v={v} size={16} /></span>
         <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -261,7 +261,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
         ? <WarningCircle size={14} weight="fill" color={C_WARN} />
         : <span style={{ width: 8, height: 8, borderRadius: 'var(--radius-pill)', background: 'var(--color-pane)', border: '1.5px solid var(--color-text-tertiary)' }} />;
     return (
-      <button type="button" data-testid="tool-row" data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '6px 20px', gap: 12, alignItems: 'flex-start' }}>
+      <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '6px 20px', gap: 12, alignItems: 'flex-start' }}>
         {/* The dot sits on the rail MachineryBlock draws at x = 26px. */}
         <span style={{ width: 14, height: 18, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', zIndex: 1 }}>{dot}</span>
         <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -281,7 +281,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
   if (look === 'cards') {
     const tint = v.state === 'error' ? C_WARN : v.kind === 'mcp' ? 'var(--color-status-blue)' : v.kind === 'edit' ? 'var(--color-status-green)' : v.kind === 'run' ? 'var(--color-status-amber)' : 'var(--color-text-tertiary)';
     return (
-      <button type="button" data-testid="tool-row" data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 11, alignItems: 'flex-start' }}>
+      <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 11, alignItems: 'flex-start' }}>
         <span style={{ width: 30, height: 30, borderRadius: 'var(--radius-md)', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: `color-mix(in srgb, ${tint} 16%, transparent)` }}>
           <KindIcon v={v} size={16} color={`color-mix(in srgb, ${tint} 80%, var(--color-text-primary))`} />
         </span>
@@ -304,7 +304,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
     // The running call and a failed call are lit: a card with the whole command or args.
     const lit = v.state === 'running' ? ACCENT : C_WARN;
     return (
-      <button type="button" data-testid="tool-row" data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 10, alignItems: 'flex-start' }}>
+      <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 10, alignItems: 'flex-start' }}>
         <span style={{ paddingTop: 1 }}><KindIcon v={v} size={16} color={lit} /></span>
         <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -325,7 +325,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
 
   // compact (and a settled spotlight row): one dense line.
   return (
-    <button type="button" data-testid="tool-row" data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '0 20px', height: 28, gap: 8 }}>
+    <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '0 20px', height: 28, gap: 8 }}>
       <RailIcon on={look === 'G'}><KindIcon v={v} size={13} color="var(--color-text-tertiary)" /></RailIcon>
       <span style={{ ...ellipsis, flexShrink: 0, maxWidth: '60%', font: SANS(12.5, 500), color: 'var(--color-text-secondary)' }}>
         {v.server && <span style={{ fontWeight: 400, color: 'var(--color-text-tertiary)' }}>{v.server} · </span>}{v.title}
@@ -520,7 +520,7 @@ export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, 
       </>;
   const caret = <CaretRight size={11} weight="bold" style={{ flexShrink: 0, color: 'var(--color-text-tertiary)', transition: 'transform .12s ease', transform: open ? 'rotate(90deg)' : 'none' }} />;
   const row = (style: CSSProperties, extra?: ReactNode) => (
-    <button type="button" aria-expanded={open} aria-label={label} onClick={onToggle} data-testid="activity-fold-row" data-look={look} {...hover(look !== 'cards')} style={{ ...rowBtn, cursor: 'pointer', gap: 10, color: 'var(--color-text-secondary)', ...style }}>
+    <button type="button" aria-expanded={open} aria-label={label} onClick={onToggle} data-share-toggle="" data-testid="activity-fold-row" data-look={look} {...hover(look !== 'cards')} style={{ ...rowBtn, cursor: 'pointer', gap: 10, color: 'var(--color-text-secondary)', ...style }}>
       {icon}{text}{extra}{caret}
     </button>
   );

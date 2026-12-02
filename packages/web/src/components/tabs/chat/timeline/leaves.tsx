@@ -1,4 +1,5 @@
 import { memo, useEffect, useState, type ReactNode } from 'react';
+import { TOGGLE_ATTR } from '../../../../share/presence/parts';
 import { Sparkle, Brain, CaretRight, CheckCircle, WarningCircle, ArrowBendDownRight, ArrowClockwise } from '@phosphor-icons/react';
 import type { ConvItem } from '../../../../api/types';
 import { friendlyModelName } from '../../../../lib/modelName';
@@ -179,6 +180,7 @@ function GroupHeader({ toolName, count, lines, diff, running, open, onClick }: {
       type="button"
       aria-expanded={open}
       onClick={onClick}
+      {...{ [TOGGLE_ATTR]: '' }}
       style={{ width: '100%', textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', padding: '0 20px', height: 30, display: 'flex', gap: 10, alignItems: 'center' }}
       onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--color-hover)'; }}
       onMouseLeave={(e) => { e.currentTarget.style.background = 'none'; }}

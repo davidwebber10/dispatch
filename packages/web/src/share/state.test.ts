@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { foldItems, upsertItems, viewerOf } from './items';
-import { canChange, initialState, promptLabel, shareReducer, timeLeft, type MyPrompt, type ShareAction, type ShareState } from './state';
+import { canChange, cleanAnchor, initialState, promptLabel, shareReducer, timeLeft, type MyPrompt, type ShareAction, type ShareState } from './state';
 import { itemsFromEvent } from '../lib/convFold';
 import type { RoomToViewerFrame } from './protocol';
 
@@ -181,5 +181,18 @@ describe('timeLeft', () => {
   it('the owner name comes from the owner\'s draft frames too (an empty one included)', () => {
     const s = shareReducer(initialState, { type: 'frame', now: 1, frame: { t: 'draft', who: { id: 'owner', name: 'David', color: '#0090ff' }, text: '' } as never });
     expect(s.ownerName).toBe('David');
+  });
+});
+
+describe('cleanAnchor keeps a precise anchor', () => {
+  it('keeps path, part fractions, character and pixel offset; clamps the item fractions; drops unknown keys', () => {
+    expect(cleanAnchor({ item: '7', fx: 1.5, fy: 0.2, path: ['tool:t1', 'tool:t1:output'], px: 0.5, py: 0.1, ch: 12, dx: 2, dy: 3, junk: 1 }))
+      .toEqual({ item: '7', fx: 1.5, fy: 0.2, path: ['tool:t1', 'tool:t1:output'], px: 0.5, py: 0.1, ch: 12, dx: 2, dy: 3 });
+  });
+  it('an old anchor stays as it was', () => {
+    expect(cleanAnchor({ item: '7', fx: 0.1, fy: 0.2 })).toEqual({ item: '7', fx: 0.1, fy: 0.2 });
+  });
+  it('refuses a bad detail', () => {
+    expect(cleanAnchor({ item: '7', fx: 0.1, fy: 0.2, path: ['bad part'] })).toBeNull();
   });
 });

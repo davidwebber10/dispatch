@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { TOGGLE_ATTR } from '../../../../share/presence/parts';
 import { CaretRight, CheckCircle, WarningCircle } from '@phosphor-icons/react';
 import type { ConvItem } from '../../../../api/types';
 import { Marquee } from '../../../common/Marquee';
@@ -252,6 +253,7 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
         aria-expanded={open}
         aria-label={s.running ? `Working: ${live}, ${meta}` : summary}
         onClick={toggle}
+        {...{ [TOGGLE_ATTR]: '' }}
         data-testid="activity-fold-row"
         style={{ width: '100%', minHeight: 44, textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', padding: '0 20px', display: 'flex', gap: 10, alignItems: 'center', color: 'var(--color-text-secondary)' }}
         onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--color-hover)'; }}
