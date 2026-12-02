@@ -36,7 +36,10 @@ export interface ShareInfo {
   kind: ShareKind; mode: ShareMode; tools: string[];
   /** How viewer prompts get in: ask (owner approves each) | filter (Haiku, then the owner for a flag) | allow. */
   approval: ApprovalMode;
-  /** True: viewers see the thread from its start. False (default): only what happens after the share began. */
+  /**
+   * True: viewers see the thread from its start. False (default): only what happens after the share began.
+   * Changeable while live: the room gets a new snapshot at once (with the earlier items, or without them).
+   */
   history: boolean;
   /**
    * Hide secrets (default true): the secret values Dispatch knows (Doppler, the secrets service, Inbox secrets) are
@@ -211,7 +214,7 @@ interface Live {
   presenceTimes: number[];
   /** Each viewer's latest activity report (visible and focused, or not): live state only, never stored. */
   activity: Map<string, { who: Who; visible: boolean; at: number }>;
-  /** CLI, history off: the bytes since the share began (capped), the snapshot after a reconnect. */
+  /** CLI: the bytes since the share began (capped): the snapshot with history off (also after a live switch). */
   ptySince: string[];
   ptySinceBytes: number;
   /** Files requests: recent times per viewer and for the whole share (rate limits). */
@@ -427,7 +430,6 @@ export class ShareService {
       out.maskSecrets = b.maskSecrets;
     }
     if (b.history !== undefined) {
-      if (partial) throw new ShareError(400, 'bad_history', 'history is set when the share starts; stop and share again to change it.');
       if (typeof b.history !== 'boolean') throw new ShareError(400, 'bad_history', 'history must be true or false.');
       out.history = b.history;
     }
@@ -534,10 +536,18 @@ export class ShareService {
       if (err instanceof ShareError && err.code === 'share_gone') this.endLocal(row.id);
       throw err;
     }
-    updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets, images, tabs });
+    const history = p.history ?? row.history;
+    updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets, images, tabs, history });
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
+    // Show earlier messages changed: the room gets a new snapshot (masked like every frame). The viewers' pages and
+    // the relay's stored snapshot (for a late joiner) take it whole: ON fills in the earlier items above, OFF drops
+    // them. The tabs go again too, as their floor (tabSince) follows the switch.
+    if (l && history !== row.history) {
+      this.sendSnapshot(row.id);
+      this.sendTabs(l);
+    }
     // Images went off: every waiting or queued message with an image is blocked now (the pump checks again anyway).
     if (!imagesAllowed(next)) this.pipeline.dropImages(row.id);
     if (l && p.tabs !== undefined && (tabs.length !== row.tabs.length || tabs.some((t) => !row.tabs.includes(t)))) this.sendTabs(l, true);
@@ -785,11 +795,10 @@ export class ShareService {
   private onPtyData(tid: string, data: string): void {
     this.withLive(tid, (l) => {
       if (l.row.kind !== 'cli') return;
-      if (!l.row.history) {
-        l.ptySince.push(data);
-        l.ptySinceBytes += data.length;
-        while (l.ptySinceBytes > LIMITS.ptyScrollbackMaxBytes && l.ptySince.length > 1) l.ptySinceBytes -= l.ptySince.shift()!.length;
-      }
+      // Kept also with history on: the owner may turn it off while live, and the snapshot then needs these bytes.
+      l.ptySince.push(data);
+      l.ptySinceBytes += data.length;
+      while (l.ptySinceBytes > LIMITS.ptyScrollbackMaxBytes && l.ptySince.length > 1) l.ptySinceBytes -= l.ptySince.shift()!.length;
       if (!l.conn.online) return;
       l.ptyChunks.push(data);
       l.ptyTimer ??= setTimeout(() => {

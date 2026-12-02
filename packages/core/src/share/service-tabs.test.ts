@@ -113,6 +113,19 @@ describe('the switch per link', () => {
     expect(k.source.cards).toHaveBeenCalledWith('previews:inbox', 't1', null);
   });
 
+  test('history changed on a live link: the Inbox tab goes again with the new floor', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'view', minutes: 30, tabs: ['previews:inbox'] });
+    k.hosts[0].open();
+    const before = k.hosts[0].of('tab').length;
+    await k.svc.patch('t1', 'view', { history: true });
+    expect(k.source.cards).toHaveBeenLastCalledWith('previews:inbox', 't1', null);
+    expect(k.hosts[0].of('tab').length).toBe(before + 1);
+    await k.svc.patch('t1', 'view', { history: false });
+    expect(k.source.cards).toHaveBeenLastCalledWith('previews:inbox', 't1', info.createdAt);
+    expect(k.hosts[0].of('tab').length).toBe(before + 2);
+  });
+
   test('a tab that does not exist, or Files on a folder that may not have it, is refused with the reason', async () => {
     const k = setup({ source: fakeSource({ filesOff: 'The thread’s folder is your home folder or holds it, so Files stays off.' }) });
     await expect(k.svc.create('t1', { mode: 'view', minutes: 30, tabs: ['nope:tab'] })).rejects.toMatchObject({ status: 400, code: 'bad_tabs' });

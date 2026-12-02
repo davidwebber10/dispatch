@@ -675,13 +675,35 @@ describe('ShareThreadModal', () => {
     expect((shareApi.getThreadShares as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBeGreaterThan(reads);
   });
 
-  it('a live link: the history line with an info icon, and no Stop the viewer\'s turn while no viewer turn runs', async () => {
+  it('a live link: the Interact warning stays, and no Stop the viewer\'s turn while no viewer turn runs', async () => {
     setup({ shares: sharesFixture({ interact: {} }) });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
     await waitFor(() => expect(inInteract().getByTestId('share-active')).toBeTruthy());
     expect(screen.queryByTestId('share-viewer-turn')).toBeNull();
-    expect(inInteract().getByTestId('share-history').textContent).toBe('Viewers see only what happens after sharing started.');
     expect(inInteract().getByTestId('share-interact-warning').textContent).toBe(INTERACT_WARNING);
+  });
+
+  it('Show earlier messages: a live switch on both links (no fixed line); a click PATCHes { history } at once', async () => {
+    setup({ shares: sharesFixture({ view: {}, interact: { history: true } }) });
+    const change = vi.spyOn(shareApi, 'changeThreadShare')
+      .mockResolvedValueOnce(shareFixture({ mode: 'view', history: true }))
+      .mockResolvedValueOnce(shareFixture({ mode: 'interact', history: false }));
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
+    expect(screen.queryByTestId('share-history')).toBeNull();
+    const viewSwitch = inView().getByRole('switch', { name: 'Show earlier messages' });
+    expect(checked(viewSwitch)).toBe(false);
+    fireEvent.click(viewSwitch);
+    await waitFor(() => expect(change).toHaveBeenCalledWith('t1', 'view', { history: true }));
+    await waitFor(() => expect(checked(inView().getByRole('switch', { name: 'Show earlier messages' }))).toBe(true));
+
+    openInteract();
+    const interactSwitch = inInteract().getByRole('switch', { name: 'Show earlier messages' });
+    expect(checked(interactSwitch)).toBe(true);
+    expect(inInteract().getByTestId('share-interact-warning').textContent).toBe(INTERACT_WARNING);
+    fireEvent.click(interactSwitch);
+    await waitFor(() => expect(change).toHaveBeenCalledWith('t1', 'interact', { history: false }));
+    await waitFor(() => expect(checked(inInteract().getByRole('switch', { name: 'Show earlier messages' }))).toBe(false));
   });
 
   it('reads the links again every 5 s while open', async () => {

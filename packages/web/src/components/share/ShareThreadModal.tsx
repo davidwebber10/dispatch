@@ -274,7 +274,7 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
   const mode = share.mode;
   const [now, setNow] = useState(() => Date.now());
   const approval = share.approval ?? DEFAULT_APPROVAL;
-  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | 'mask' | 'images' | 'tabs' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | 'mask' | 'images' | 'tabs' | 'history' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -290,7 +290,7 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
   }, [share.expiresAt]);
 
   /** One PATCH or DELETE; true when it worked. */
-  const run = async (kind: 'save' | 'extend' | 'stop' | 'mask' | 'images' | 'tabs', fn: () => Promise<ShareInfo | null>): Promise<boolean> => {
+  const run = async (kind: 'save' | 'extend' | 'stop' | 'mask' | 'images' | 'tabs' | 'history', fn: () => Promise<ShareInfo | null>): Promise<boolean> => {
     setBusy(kind); setError(null);
     try { useShares.getState().put(tab.id, mode, await fn()); return true; }
     catch (e) {
@@ -303,7 +303,7 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
     finally { setBusy(null); }
   };
   // The mode never goes in a PATCH: a link keeps the mode it was made with.
-  const change = (kind: 'save' | 'extend' | 'mask' | 'images' | 'tabs', input: Parameters<typeof shareApi.changeThreadShare>[2]) => run(kind, () => shareApi.changeThreadShare(tab.id, mode, input));
+  const change = (kind: 'save' | 'extend' | 'mask' | 'images' | 'tabs' | 'history', input: Parameters<typeof shareApi.changeThreadShare>[2]) => run(kind, () => shareApi.changeThreadShare(tab.id, mode, input));
   const pickApproval = (a: ShareApproval) => {
     setAllowConfirmed(false);
     if (a === 'allow') { setPendingAllow(true); return; }
@@ -391,6 +391,9 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
             )} />
         )}
         {mode === 'interact' && <ToolsRow tools={share.tools} onOpen={() => { setError(null); setToolsOpen(true); }} />}
+        {/* Live in both modes: the daemon sends the room a new snapshot with the earlier messages, or without them. */}
+        <SwitchRow title="Show earlier messages" hint={share.history ? HISTORY_HINT : HISTORY_OFF_HINT} on={share.history} disabled={busy !== null}
+          onToggle={() => void change('history', { history: !share.history })} />
         <SwitchRow title="Hide secrets" hint={HIDE_SECRETS_HINT} on={maskSecrets} disabled={busy !== null} onToggle={() => void change('mask', { maskSecrets: !maskSecrets })} />
         {imagesRow && (
           <SwitchRow title="Allow images" hint={imagesBlocked ? IMAGES_NEED_REVIEW : IMAGES_HINT} on={images} disabled={busy !== null || imagesBlocked}
@@ -400,10 +403,7 @@ function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; shar
           onToggle: (id) => void change('tabs', { tabs: toggled(tabOptions ?? [], share.tabs ?? [], id) }) })}
       </Rows>
 
-      <InfoLine>
-        <span data-testid="share-history">{share.history ? 'Viewers also see the earlier messages.' : 'Viewers see only what happens after sharing started.'}</span>
-        {mode === 'interact' && <> {interactWarning}</>}
-      </InfoLine>
+      {mode === 'interact' && <InfoLine>{interactWarning}</InfoLine>}
 
       {error && <span role="alert" style={errorLine}>{error}</span>}
 

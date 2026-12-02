@@ -142,6 +142,28 @@ describe('lookwith relay (live)', () => {
     await expect(v.open()).rejects.toThrow(/401/);
   });
 
+  it('a new snapshot replaces the stored one: viewers in the room and a late joiner lose the dropped items', async () => {
+    const s = id('histoff');
+    await create(s);
+    const { cookie } = await join(s);
+    const h = host(s); await h.open();
+    const v = viewer(s, cookie!); await v.open();
+    await v.next('hello');
+    // Show earlier messages on: the earlier item 1 and the new item 2.
+    h.send({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', kind: 'user', text: 'OLD' }, { id: '2', kind: 'assistant' }] });
+    expect((await v.next('snapshot')).items).toHaveLength(2);
+    // Turned off while live: the daemon sends a snapshot with only the new items.
+    h.send({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '2', kind: 'assistant' }] });
+    expect((await v.next('snapshot')).items.map((i: any) => i.id)).toEqual(['2']);
+    const late = await join(s, PIN, 'Bo');
+    const v2 = viewer(s, late.cookie!); await v2.open();
+    await v2.next('hello');
+    const snap = await v2.next('snapshot', 6000);
+    expect(snap.items.map((i: any) => i.id)).toEqual(['2']);
+    expect(JSON.stringify(snap)).not.toContain('OLD');
+    v.close(); v2.close(); h.close();
+  });
+
   it('relays snapshot, items, presence, prompts and host state', async () => {
     const s = id('relay');
     await create(s);

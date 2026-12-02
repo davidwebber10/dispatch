@@ -120,7 +120,7 @@ export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: numbe
  * PATCH /api/terminals/:tid/share/:mode. `minutes` sets the end time again from now; null is Forever
  * (the View only link only). No `mode`: a link keeps the mode it was made with (the daemon answers 400).
  */
-export type ShareChangeInput = { tools?: string[]; minutes?: number | null; approval?: ShareApproval; maskSecrets?: boolean; images?: boolean; tabs?: string[] };
+export type ShareChangeInput = { tools?: string[]; minutes?: number | null; approval?: ShareApproval; maskSecrets?: boolean; images?: boolean; tabs?: string[]; history?: boolean };
 /**
  * The live links of one thread (owner decision 2026-12-01): at most one per mode, each with its own
  * id, URL, PIN, end time, viewers and approvals. "Otherwise I can't give one person interact access
@@ -162,8 +162,9 @@ export const shareApi = {
     oneShare(await apiRequest<unknown>(`/api/terminals/${tid(terminalId)}/share`, { method: 'POST', body: json(input) })),
   /** Never sends `mode`, even when a caller slips one in: the link's mode is fixed. */
   changeThreadShare: async (terminalId: string, mode: ShareMode, input: ShareChangeInput): Promise<ShareInfo> => {
-    const { tools, minutes, approval, maskSecrets, images, tabs } = input;
+    const { tools, minutes, approval, maskSecrets, images, tabs, history } = input;
     const body: ShareChangeInput = {};
+    if (history !== undefined) body.history = history;
     if (tabs !== undefined) body.tabs = tabs;
     if (maskSecrets !== undefined) body.maskSecrets = maskSecrets;
     if (images !== undefined) body.images = images;

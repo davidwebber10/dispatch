@@ -796,7 +796,68 @@ describe('ShareService: security review 2026-12-01', () => {
     expect(JSON.stringify(k.hosts[1].of('items'))).toContain('NEW');
     k.hosts[1].open();
     expect(JSON.stringify(k.hosts[1].of('snapshot')[1])).not.toContain('OLD');
-    await expect(k.svc.patch('t2', 'view', { history: true })).rejects.toMatchObject({ status: 400 });
+    await expect(k.svc.patch('t2', 'view', { history: 'yes' })).rejects.toMatchObject({ status: 400, code: 'bad_history' });
+  });
+
+  test('history live, Pretty (both modes): ON sends the earlier items to the room in a new snapshot; OFF sends one without them', async () => {
+    const SECRETV = 'sk-live-ABCDEF123456';
+    const k = setup({ threads: { t1: { structured: true } }, secrets: [SECRETV] });
+    k.journal.append('t1', { kind: 'user', payload: { type: 'user', message: { content: [{ type: 'text', text: `OLD ${SECRETV}` }] } } });
+    for (const mode of ['view', 'interact'] as const) await k.svc.create('t1', { mode, minutes: 30, tools: [] });
+    for (const h of k.hosts) h.open();
+    k.journal.append('t1', { kind: 'assistant', payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'NEW' }] } } });
+    await flush(20);
+    for (const [i, mode] of (['view', 'interact'] as const).entries()) {
+      const h = k.hosts[i];
+      expect(JSON.stringify(h.of('snapshot'))).not.toContain('OLD');
+      const relayCalls = k.calls.length;
+      const on = await k.svc.patch('t1', mode, { history: true });
+      expect(on.history).toBe(true);
+      expect(getShare(k.db, on.id)?.history).toBe(true);
+      expect(k.calls.length).toBe(relayCalls + 1); // the relay PATCH still goes first
+      const snapOn = h.of('snapshot').at(-1);
+      const idsOn = snapOn.items.map((x: any) => x.id);
+      expect(idsOn.slice(0, 2)).toEqual(['1', '2']); // the earlier item above the new ones
+      expect(new Set(idsOn).size).toBe(idsOn.length); // each once
+      expect(JSON.stringify(snapOn)).toContain('OLD');
+      expect(JSON.stringify(snapOn)).not.toContain(SECRETV); // masked like every frame
+      const off = await k.svc.patch('t1', mode, { history: false });
+      expect(off.history).toBe(false);
+      const snapOff = h.of('snapshot').at(-1);
+      expect(snapOff.items.map((x: any) => x.id)[0]).toBe('2');
+      expect(snapOff.items.map((x: any) => x.id)).not.toContain('1');
+      expect(JSON.stringify(snapOff)).not.toContain('OLD');
+      // Live items after OFF: only the new ones, never the earlier ones.
+      k.journal.append('t1', { kind: 'assistant', payload: { type: 'assistant', message: { content: [{ type: 'text', text: `MORE${i}` }] } } });
+      await flush(20);
+      expect(JSON.stringify(h.of('items').at(-1))).not.toContain('OLD');
+    }
+    // A reconnect after OFF: the room's snapshot has no earlier items.
+    k.hosts[0].open();
+    expect(JSON.stringify(k.hosts[0].of('snapshot').at(-1))).not.toContain('OLD');
+  });
+
+  test('history live: the same value again sends no new snapshot', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    await k.svc.patch('t1', 'view', { history: false });
+    expect(k.hosts[0].of('snapshot')).toHaveLength(1);
+  });
+
+  test('history live, CLI: ON sends the scrollback in a new snapshot; OFF sends only the bytes since the share began (also for a link that started with history on)', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'view', minutes: 30, history: true });
+    k.hosts[0].open();
+    expect(Buffer.from(k.hosts[0].of('snapshot')[0].data, 'base64').toString()).toBe('hello');
+    k.pty.emit('data', 't1', 'new');
+    await flush(20);
+    const off = await k.svc.patch('t1', 'view', { history: false });
+    expect(off.history).toBe(false);
+    expect(Buffer.from(k.hosts[0].of('snapshot').at(-1).data, 'base64').toString()).toBe('new');
+    k.pty.getBuffer.mockReturnValue('hello new');
+    await k.svc.patch('t1', 'view', { history: true });
+    expect(Buffer.from(k.hosts[0].of('snapshot').at(-1).data, 'base64').toString()).toBe('hello new');
   });
 
   test('item 8: the secrets the daemon knows are masked in every frame that leaves', async () => {
