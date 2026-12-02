@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { fakeCtx, fakeSocket, fakeStorage, type FakeStorage } from './fakes';
+import { ShareSeal, newShareKey } from '../../../packages/core/src/share/e2e';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class { ctx: unknown; env: unknown; constructor(ctx: unknown, env: unknown) { this.ctx = ctx; this.env = env; } },
@@ -33,13 +34,15 @@ function room(storage: FakeStorage = fakeStorage(), env: Record<string, unknown>
 
 async function create(r: { fetch(req: Request): Promise<Response> }, over: Record<string, unknown> = {}, install: string | null = null) {
   const pinSalt = 'b'.repeat(32);
-  const body = { id: ID, kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + HOUR, title: 'T', pinSalt, pinHash: createHash('sha256').update(pinSalt + PIN).digest('hex'), ...over };
+  const body = { v: 2, id: ID, kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + HOUR, title: 'T', pinSalt, pinHash: createHash('sha256').update(pinSalt + PIN).digest('hex'), ...over };
   const headers: Record<string, string> = { 'x-lw-id': ID, 'x-lw-owner': '1', 'content-type': 'application/json' };
   if (install) headers['x-lw-install'] = install;
   return r.fetch(new Request(`https://relay.test/api/shares/${ID}`, { method: 'POST', headers, body: JSON.stringify(body) }));
 }
-const snapshot = { t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: 'a', text: 'first' }] };
-const items = (i: number) => ({ t: 'items', items: [{ id: `i${i}`, text: `item ${i}` }] });
+// Protocol 2: the host's frames are sealed (the room never reads them).
+const seal = new ShareSeal({ shareId: ID, key: newShareKey(), pin: PIN });
+const snapshot = seal.sealHost({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: 'a', text: 'first' }], older: false });
+const items = (i: number) => seal.sealHost({ t: 'items', items: [{ id: `i${i}`, text: `item ${i}` }] });
 
 describe('H4: the snapshot is written by one alarm, not on every host frame', () => {
   it('a snapshot and 20 item frames in 2 s: no write at once, one alarm at now + 2 s, one write when it fires', async () => {
@@ -57,10 +60,11 @@ describe('H4: the snapshot is written by one alarm, not on every host frame', ()
     await r.alarm();
     expect(storage.puts.filter((k) => k === 'snapshot').length).toBe(before + 1);
     expect(storage.alarm).toBe(meta.expiresAt); // the expiry alarm again
-    // A late join after a hibernation reads the written snapshot: every item is there.
+    // A late join after a hibernation reads the written snapshot and its log: every frame is there.
     const later = room(storage).r;
-    const snap = await later.loadSnapshot();
-    expect(snap.items.map((x: { id: string }) => x.id)).toEqual(['a', ...Array.from({ length: 20 }, (_, i) => `i${i}`)]);
+    expect(await later.loadSnapshot()).toBe(JSON.stringify(snapshot));
+    expect(later.log).toHaveLength(20);
+    expect(later.log.every((x: string) => JSON.parse(x).t === 'items' && !x.includes('item '))).toBe(true);
   });
 
   it('the flush alarm never goes past the end time, and the alarm at the end time ends the room', async () => {

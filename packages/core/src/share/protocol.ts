@@ -1022,6 +1022,13 @@ export class ReplayGuard {
   }
 }
 
+/**
+ * The room's log of sealed stream frames after the snapshot (Fable 8). Past the soft cap the room asks the host for a
+ * new snapshot (`resync`, at most once per resyncEveryMs); past the hard cap it drops the snapshot and the log (a
+ * viewer who joins then waits for the new snapshot). The log is stored with the snapshot by the flush alarm.
+ */
+export const ROOM_LOG = { softBytes: 512 * 1024, softFrames: 300, hardBytes: 1536 * 1024, hardFrames: 2000, resyncEveryMs: 10_000 } as const;
+
 /** The binary envelope of a viewer's image upload: the counter (8 bytes, big-endian), the IV, the ciphertext. */
 export const IMAGE_ENVELOPE_BYTES = 8 + E2E.ivBytes + E2E.tagBytes;
 /** The largest image a page may seal (the sealed upload stays within IMAGE_LIMITS.uploadMaxBytes). */

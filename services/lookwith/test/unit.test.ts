@@ -3,51 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 // room.ts imports `cloudflare:workers`; give the pure helpers a stand-in base class.
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
-const { mergeItems, capSnapshot, appendB64, tailB64, recordWrongPin } = await import('../src/room');
+const { recordWrongPin } = await import('../src/room');
 const { parseViewerFrame, cleanName, nameKey, isShareConfig, colorFor, PRESENCE_COLORS, OWNER_COLOR, LIMITS, SHARE_ID_RE, normalizePin, isValidPin, formatPin, pickConfig } = await import('../src/protocol');
 const { hashPin, safeEqual, randomId, sha256Hex } = await import('../src/crypto');
-
-describe('mergeItems', () => {
-  it('upserts by id and keeps first-seen order', () => {
-    const out = mergeItems([{ id: '1', v: 'a' }, { id: '2', v: 'b' }], [{ id: '2', v: 'B' }, { id: '3', v: 'c' }]);
-    expect(out).toEqual([{ id: '1', v: 'a' }, { id: '2', v: 'B' }, { id: '3', v: 'c' }]);
-  });
-  it('appends items with no id', () => {
-    expect(mergeItems([{ id: '1' }], [{ x: 1 }, { x: 2 }])).toEqual([{ id: '1' }, { x: 1 }, { x: 2 }]);
-  });
-});
-
-describe('capSnapshot', () => {
-  it('drops the oldest Pretty items past the cap', () => {
-    const big = 'x'.repeat(300_000);
-    const items = Array.from({ length: 10 }, (_, i) => ({ id: String(i), big }));
-    const out = capSnapshot({ t: 'snapshot', kind: 'pretty', title: 't', busy: false, items });
-    if (out.kind !== 'pretty') throw new Error('kind');
-    expect(new TextEncoder().encode(JSON.stringify(out.items)).length).toBeLessThanOrEqual(LIMITS.snapshotMaxBytes);
-    expect((out.items.at(-1) as { id: string }).id).toBe('9');
-    expect((out.items[0] as { id: string }).id).not.toBe('0');
-  });
-  it('counts bytes, not characters', () => {
-    const wide = '\u00e9'.repeat(200_000); // 2 bytes each in UTF-8
-    const items = Array.from({ length: 10 }, (_, i) => ({ id: String(i), wide }));
-    const out = capSnapshot({ t: 'snapshot', kind: 'pretty', title: 't', busy: false, items });
-    if (out.kind !== 'pretty') throw new Error('kind');
-    expect(new TextEncoder().encode(JSON.stringify(out)).length).toBeLessThanOrEqual(LIMITS.snapshotMaxBytes);
-  });
-  it('keeps the CLI scrollback tail', () => {
-    const data = btoa('a'.repeat(LIMITS.ptyScrollbackMaxBytes) + 'END');
-    const out = capSnapshot({ t: 'snapshot', kind: 'cli', title: 't', busy: false, data, cols: 80, rows: 24 });
-    if (out.kind !== 'cli') throw new Error('kind');
-    const text = atob(out.data);
-    expect(text.length).toBe(LIMITS.ptyScrollbackMaxBytes);
-    expect(text.endsWith('END')).toBe(true);
-  });
-});
-
-describe('base64 helpers', () => {
-  it('appends bytes', () => expect(atob(appendB64(btoa('ab'), btoa('cd')))).toBe('abcd'));
-  it('tails bytes', () => expect(atob(tailB64(btoa('abcdef'), 2))).toBe('ef'));
-});
 
 describe('parseViewerFrame', () => {
   it('accepts a prompt', () => expect(parseViewerFrame('{"t":"prompt","text":"hi"}')).toEqual({ t: 'prompt', text: 'hi' }));

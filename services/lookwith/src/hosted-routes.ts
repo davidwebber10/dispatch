@@ -99,6 +99,8 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
     if (await limited(env.API_LIMIT, rateKey)) return json({ error: 'rate_limited' }, 429);
     const body = await smallJson<CreateShareBody>(req);
     if (!body || typeof body !== 'object') return json({ error: 'bad_request' }, 400);
+    // Protocol 2 only (end-to-end encryption): refused before a live slot is taken.
+    if (body.v !== PROTOCOL_VERSION) return new Response(JSON.stringify({ error: 'upgrade_required' }), { status: 426, headers: { 'content-type': 'application/json', 'x-lw-error': 'upgrade_required' } });
     const now = Date.now();
     const max = body.mode === 'interact' ? HOSTED_CAPS.interactMaxMs : HOSTED_CAPS.viewMaxMs;
     if (typeof body.expiresAt !== 'number' || body.expiresAt <= now || body.expiresAt > now + max + 60_000) {

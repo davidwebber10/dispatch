@@ -1,11 +1,10 @@
 // Older pages of a Pretty share (2026-12-02, "load previous doesn't exist on the relay"): the protocol's checks of
-// the new frames, and the room's snapshot flag.
+// the new frames (protocol 2: the room cannot read a snapshot, so the flag is the daemon's alone).
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 const P = await import('../src/protocol');
-const { capSnapshot } = await import('../src/room');
 
 const item = (seq: number, text = 'x') => ({ id: String(seq), seq, kind: 'user', at: '2026-12-02T10:00:00.000Z', payload: { type: 'user', text } });
 
@@ -44,21 +43,5 @@ describe('the older answer (host → room → the asking viewer)', () => {
   });
   it('the host may send it (parseHostFrame lets it through to the room)', () => {
     expect(P.parseHostFrame(JSON.stringify({ t: 'older-res', vid: 'v', rid: 'r', ok: true, items: [], hasMore: false, next: 0 }))).not.toBeNull();
-  });
-});
-
-describe('the snapshot says whether older items exist', () => {
-  it('the room keeps the flag, and sets it when its own cap drops items', () => {
-    const small = { t: 'snapshot' as const, kind: 'pretty' as const, title: 't', busy: false, items: [item(5)], older: false };
-    expect(capSnapshot(small)).toEqual(small);
-    const huge = Array.from({ length: 40 }, (_, i) => item(i + 1, 'y'.repeat(80 * 1024)));
-    const capped = capSnapshot({ ...small, items: huge }) as { items: unknown[]; older?: boolean };
-    expect(capped.items.length).toBeLessThan(40);
-    expect(capped.older).toBe(true);
-  });
-  it('a snapshot from an older host (no flag) stays without one: that host cannot answer older requests', () => {
-    const huge = Array.from({ length: 40 }, (_, i) => item(i + 1, 'y'.repeat(80 * 1024)));
-    const capped = capSnapshot({ t: 'snapshot', kind: 'pretty', title: 't', busy: false, items: huge }) as { older?: boolean };
-    expect('older' in capped).toBe(false);
   });
 });

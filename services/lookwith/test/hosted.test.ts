@@ -784,7 +784,7 @@ describe('hosted Worker routes', () => {
     const { env, calls, roomFetch } = await hostedEnv();
     const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
     const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
-    const body = { id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 3_600_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) };
+    const body = { v: 2, id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 3_600_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) };
     const r = await call(env, '/api/shares', { method: 'POST', headers: auth, body: JSON.stringify(body) });
     expect(r.status).toBe(201);
     const { id } = await r.json() as { id: string };
@@ -815,7 +815,7 @@ describe('hosted Worker routes', () => {
     const { env } = await hostedEnv();
     const { token } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string };
     const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
-    const base = { id: '', kind: 'pretty', tools: [], title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) };
+    const base = { v: 2, id: '', kind: 'pretty', tools: [], title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) };
     const post = (o: Record<string, unknown>) => call(env, '/api/shares', { method: 'POST', headers: auth, body: JSON.stringify({ ...base, ...o }) });
     expect((await post({ mode: 'view', expiresAt: null })).status).toBe(400);
     expect((await post({ mode: 'view', expiresAt: Date.now() + 25 * 3_600_000 })).status).toBe(400);
@@ -827,7 +827,7 @@ describe('hosted Worker routes', () => {
     const { env } = await hostedEnv();
     const { token } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string };
     const broken = { ...(env as object), BUDGET: { idFromName: () => 'g', get: () => ({ admit: async () => { throw new Error('down'); } }) } } as never;
-    const r = await call(broken, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
+    const r = await call(broken, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ v: 2, id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
     expect(r.status).toBe(503);
     expect(r.headers.get('x-lw-error')).toBe('relay_budget');
     expect(await r.json()).toMatchObject({ error: 'relay_budget' });
@@ -871,7 +871,7 @@ describe('hosted Worker routes', () => {
     const { token } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string };
     const stuck = { ...(env as object), BUDGET: { idFromName: () => 'g', get: () => ({ admit: () => new Promise(() => {}) }) } } as never;
     const t0 = Date.now();
-    const r = await call(stuck, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
+    const r = await call(stuck, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ v: 2, id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
     expect(r.status).toBe(503);
     expect(Date.now() - t0).toBeLessThan(3500);
   }, 6000);
@@ -886,7 +886,7 @@ describe('hosted Worker routes', () => {
     const { env } = await hostedEnv();
     const { token } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string };
     expect((await call(env, '/api/installs/me', { method: 'DELETE', headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
-    const r = await call(env, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
+    const r = await call(env, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ v: 2, id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
     expect(r.status).toBe(403);
   });
 

@@ -1,15 +1,16 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  LIMITS, PROTOCOL_VERSION, cleanName, colorFor, nameKey, isShareConfig, isValidPin, normalizePin, parseHostFrame,
-  parseViewerFrame, pickConfig, IMAGE_LIMITS, IMAGE_TYPES, promptImageId, sniffImageType,
-  type CreateShareBody, type HostPromptFrame, type ImageType, type ImageUploadError, type RoomToViewerImageFrame, type ShareImagesSetting, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
-  type ShareConfig, type SnapshotFrame, type Viewer,
-  FILES_TAB, TAB_LIMITS, cleanCards, cleanFilesAnswer, cleanTabs, isTabId, type TabInfo, type ViewerFilesFrame,
-  LIVE_LIMITS, cleanLive,
-  cleanScroll, type ScrollFrame,
-  cleanState, type StateFrame,
-  OLDER_LIMITS, cleanOlderAnswer, type ViewerOlderFrame,
+  LIMITS, PROTOCOL_VERSION, cleanName, colorFor, nameKey, isShareConfig, isValidPin, normalizePin,
+  pickConfig, IMAGE_LIMITS, IMAGE_ENVELOPE_BYTES,
+  type CreateShareBody, type HostPromptFrame, type ImageUploadError, type RoomToViewerImageFrame, type ShareImagesSetting, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
+  type ShareConfig, type Viewer,
+  FILES_TAB, TAB_LIMITS, cleanTabs, isTabId, type TabInfo,
+  LIVE_LIMITS,
+  type ScrollFrame,
+  type StateFrame,
+  OLDER_LIMITS, type ViewerOlderFrame,
   KEEPALIVE,
+  ROOM_LOG, SEALED_VIEWER, parseHostWire, parseViewerWire, type ViewerWire,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
@@ -34,15 +35,17 @@ export interface Meta extends CreateShareBody {
   tokens: number;
   /** Hosted relay: the install that made the room. PATCH, DELETE and the host socket need the same one. */
   installId?: string;
+  /** hex SHA-256(pinSalt + '|' + nameKey(owner's name)) (protocol 2): the relay never gets the name itself. */
+  ownerNameHash?: string;
   /** "Allow images" (an Interact Pretty link only). Missing in older records: off. */
   images?: boolean;
 }
 
-/** The snapshot is written at most this often (one alarm; Fable review H4). */
+/** The snapshot (and its log) is written at most this often (one alarm; Fable review H4). */
 const SNAPSHOT_FLUSH_MS = 2000;
 
 /** An uploaded image, held in memory only (Fable review M4) until the host takes it, it expires, or the share ends. */
-interface HeldImage { vid: string; type: ImageType; bytes: Uint8Array; at: number; pid?: string }
+interface HeldImage { vid: string; bytes: Uint8Array; at: number; pid?: string }
 
 /** At most this many IPs are kept in `lockedIps` (the oldest go first). */
 const LOCKED_IPS_MAX = 500;
@@ -82,12 +85,17 @@ class Bucket {
 
 /**
  * One share = one room. The owner's Mac is the only "host" socket; viewers join with the PIN.
- * The room keeps the latest thread state (snapshot + merged deltas) so a viewer who joins late
- * sees the thread at once, even while the host is reconnecting.
+ * Protocol 2: the room cannot read the thread. It keeps the last sealed snapshot and the sealed stream frames after
+ * it (the log, protocol.ts ROOM_LOG), so a viewer who joins late gets both, even while the host is reconnecting.
  */
 export class ShareRoom extends DurableObject<Env> {
   private meta: Meta | null | undefined; // undefined = not loaded yet
-  private snapshot: SnapshotFrame | null | undefined;
+  /** The last sealed snapshot as JSON text, and the sealed stream frames after it (undefined = not loaded yet). */
+  private snapshot: string | null | undefined;
+  private log: string[] = [];
+  private logBytes = 0;
+  /** When the room last asked the host for a new snapshot (memory only). */
+  private resyncAt = 0;
   private snapshotDirty = false;
   /** When the armed snapshot flush runs (memory only: a wake arms a new one on the next frame). */
   private flushAt: number | null = null;
@@ -128,8 +136,14 @@ export class ShareRoom extends DurableObject<Env> {
     return this.meta;
   }
   private async saveMeta(m: Meta) { this.meta = m; await this.ctx.storage.put('meta', m); }
-  private async loadSnapshot(): Promise<SnapshotFrame | null> {
-    if (this.snapshot === undefined) this.snapshot = (await this.ctx.storage.get<SnapshotFrame>('snapshot')) ?? null;
+  private async loadSnapshot(): Promise<string | null> {
+    if (this.snapshot === undefined) {
+      const s = await this.ctx.storage.get<unknown>('snapshot');
+      this.snapshot = typeof s === 'string' ? s : null; // a protocol 1 record (an object) is never served
+      const log = this.snapshot ? await this.ctx.storage.get<unknown>('log') : null;
+      this.log = Array.isArray(log) ? log.filter((x): x is string => typeof x === 'string') : [];
+      this.logBytes = this.log.reduce((n, x) => n + x.length, 0);
+    }
     return this.snapshot;
   }
   /**
@@ -150,9 +164,10 @@ export class ShareRoom extends DurableObject<Env> {
     else await this.ctx.storage.setAlarm(at);
   }
   private async flush() {
-    if (!this.snapshotDirty || !this.snapshot || !this.meta) return;
+    if (!this.snapshotDirty || this.snapshot === undefined || !this.meta) return;
     try {
-      await this.ctx.storage.put('snapshot', this.snapshot);
+      if (this.snapshot === null) await this.ctx.storage.delete(['snapshot', 'log']);
+      else await this.ctx.storage.put({ snapshot: this.snapshot, log: this.log });
       this.snapshotDirty = false;
       this.meterOf()?.write();
     } catch { /* still dirty */ }
@@ -176,14 +191,16 @@ export class ShareRoom extends DurableObject<Env> {
   private viewers(): WebSocket[] { return this.ctx.getWebSockets('viewer'); }
   private att(ws: WebSocket): Attachment | null { return (ws.deserializeAttachment() as Attachment | null) ?? null; }
 
-  private send(ws: WebSocket, frame: RoomToViewerImageFrame | RoomToHostFrame | HostPromptFrame) {
+  private send(ws: WebSocket, frame: RoomToViewerImageFrame | RoomToHostFrame | HostPromptFrame | Record<string, unknown>) {
     try { ws.send(JSON.stringify(frame)); } catch { /* socket closing */ }
   }
-  private toViewers(frame: RoomToViewerImageFrame, except?: WebSocket) {
-    const text = JSON.stringify(frame);
+  private toViewers(frame: RoomToViewerImageFrame | Record<string, unknown>, except?: WebSocket) {
+    this.toViewersRaw(JSON.stringify(frame), except);
+  }
+  private toViewersRaw(text: string, except?: WebSocket) {
     for (const ws of this.viewers()) if (ws !== except) { try { ws.send(text); } catch { /* closing */ } }
   }
-  private toVid(vid: string, frame: RoomToViewerFrame) {
+  private toVid(vid: string, frame: RoomToViewerFrame | Record<string, unknown>) {
     for (const ws of this.viewers()) {
       const a = this.att(ws);
       if (a?.role === 'viewer' && a.vid === vid) this.send(ws, frame);
@@ -221,6 +238,8 @@ export class ShareRoom extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
     this.meta = null;
     this.snapshot = null;
+    this.log = [];
+    this.logBytes = 0;
     this.lastScroll = null;
     this.heldImages.clear();
   }
@@ -261,9 +280,11 @@ export class ShareRoom extends DurableObject<Env> {
 
   private async create(req: Request, id: string, install: string | null = null): Promise<Response> {
     const body = (await req.json().catch(() => null)) as CreateShareBody | null;
+    // Protocol 2 only: an older daemon would send its thread in plain (Fable 10).
+    if (body && body.v !== PROTOCOL_VERSION) return json({ error: 'upgrade_required' }, 426, { 'x-lw-error': 'upgrade_required' });
     if (!body || !isShareConfig(body) || (body.kind !== 'pretty' && body.kind !== 'cli')
       || !/^[0-9a-f]{64}$/.test(body.pinHash ?? '') || !/^[0-9a-f]{32}$/.test(body.pinSalt ?? '')
-      || (body.ownerName !== undefined && typeof body.ownerName !== 'string')
+      || (body.ownerNameHash !== undefined && !/^[0-9a-f]{64}$/.test(String(body.ownerNameHash)))
       || ((body as ShareImagesSetting).images !== undefined && typeof (body as ShareImagesSetting).images !== 'boolean')) {
       return json({ error: 'bad_request' }, 400);
     }
@@ -272,9 +293,10 @@ export class ShareRoom extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
     this.snapshot = null;
     const m: Meta = {
-      id, kind: body.kind, mode: body.mode, tools: body.tools, expiresAt: body.expiresAt,
-      title: body.title, tabs: body.tabs ?? [], pinHash: body.pinHash, pinSalt: body.pinSalt,
-      ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, LIMITS.nameMaxChars) : undefined,
+      // The title and the tools stay with the owner (Fable 7): the viewers get the title in the sealed meta frame.
+      id, kind: body.kind, mode: body.mode, tools: [], expiresAt: body.expiresAt,
+      title: '', tabs: body.tabs ?? [], pinHash: body.pinHash, pinSalt: body.pinSalt,
+      ...(body.ownerNameHash ? { ownerNameHash: body.ownerNameHash } : {}),
       createdAt: Date.now(), wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, lockedIps: [], tokens: 0,
       ...(install ? { installId: install } : {}),
       images: (body as ShareImagesSetting).images === true,
@@ -288,6 +310,7 @@ export class ShareRoom extends DurableObject<Env> {
   private async applyConfig(m: Meta, patch: Partial<ShareConfig>): Promise<ShareConfig | null> {
     const next = pickConfig(patch, this.config(m));
     if (!isShareConfig(next)) return null;
+    next.title = ''; next.tools = []; // never kept in plain (Fable 7)
     const hosted = this.hostedCap(m, next);
     if (hosted) next.expiresAt = hosted;
     const moved = next.expiresAt !== m.expiresAt;
@@ -351,8 +374,9 @@ export class ShareRoom extends DurableObject<Env> {
     if (wait > 0) return json({ error: 'locked', retryAfterMs: wait }, 429);
     const pin = typeof body?.pin === 'string' ? normalizePin(body.pin) : '';
     if (!isValidPin(pin)) return json({ error: 'bad_pin_format' }, 400);
-    const name = cleanName(body?.name, m.ownerName ? [m.ownerName] : []);
+    const name = cleanName(body?.name);
     if (!name) return json({ error: 'bad_name' }, 400);
+    if (m.ownerNameHash && (await sha256Hex(`${m.pinSalt}|${nameKey(name)}`)) === m.ownerNameHash) return json({ error: 'bad_name' }, 400);
 
     if (!(await safeEqual(await hashPin(m.pinSalt, pin), m.pinHash))) {
       if (recordWrongPin(m, ip, now) === 'ended') {
@@ -388,6 +412,8 @@ export class ShareRoom extends DurableObject<Env> {
   private async acceptHost(req: Request): Promise<Response> {
     const m = await this.live();
     if (!m) return json({ error: 'not_found' }, 404);
+    // Protocol 2 only (Fable 10): an older daemon would send its thread in plain.
+    if (new URL(req.url).searchParams.get('v') !== String(PROTOCOL_VERSION)) return json({ error: 'upgrade_required' }, 426, { 'x-lw-error': 'upgrade_required' });
     const pair = this.upgrade(req);
     if (!pair) return json({ error: 'upgrade_required' }, 426);
     const [client, server] = pair;
@@ -418,16 +444,50 @@ export class ShareRoom extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, ['viewer']);
     server.serializeAttachment({ role: 'viewer', vid: v.vid, name: v.name, color } satisfies ViewerAttachment);
     this.send(server, {
-      t: 'hello', vid: v.vid, name: v.name, color, kind: m.kind, config: this.config(m), hostOnline: this.host() !== null, ...(m.ownerName ? { ownerName: m.ownerName } : {}),
+      t: 'hello', vid: v.vid, name: v.name, color, kind: m.kind, config: this.config(m), hostOnline: this.host() !== null,
     });
-    this.send(server, { t: 'images', on: this.imagesOn(m) });
-    const snap = await this.loadSnapshot();
-    if (snap) this.send(server, snap);
-    if (this.lastScroll) this.send(server, this.lastScroll);
-    if (this.lastState && this.host()) this.send(server, this.lastState);
-    await this.sendTabsTo(server, m);
+    await this.sendJoinState(server, m);
     this.announceViewers();
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** A viewer who joins: images on or off, the sealed meta, the sealed snapshot and the log after it, the tabs. */
+  async sendJoinState(ws: WebSocket, m: Meta): Promise<void> {
+    this.send(ws, { t: 'images', on: this.imagesOn(m) });
+    const meta = await this.ctx.storage.get<string>('metaFrame');
+    if (typeof meta === 'string') this.sendRaw(ws, meta);
+    const snap = await this.loadSnapshot();
+    if (snap) { this.sendRaw(ws, snap); for (const f of this.log) this.sendRaw(ws, f); }
+    if (this.lastScroll) this.send(ws, this.lastScroll);
+    if (this.lastState && this.host()) this.send(ws, this.lastState);
+    await this.sendTabsTo(ws, m);
+  }
+
+  private sendRaw(ws: WebSocket, text: string) { try { ws.send(text); } catch { /* closing */ } }
+
+  /** A sealed stream frame after the snapshot: kept in the log for a late viewer, within ROOM_LOG. */
+  private async appendLog(text: string): Promise<void> {
+    const snap = await this.loadSnapshot();
+    if (snap === null) { this.askResync(); return; } // nothing to add to: a new snapshot is needed
+    this.log.push(text);
+    this.logBytes += text.length;
+    if (this.logBytes > ROOM_LOG.hardBytes || this.log.length > ROOM_LOG.hardFrames) {
+      this.snapshot = null; this.log = []; this.logBytes = 0;
+      this.scheduleFlush();
+      this.askResync(true);
+      return;
+    }
+    if (this.logBytes > ROOM_LOG.softBytes || this.log.length > ROOM_LOG.softFrames) this.askResync();
+    this.scheduleFlush();
+  }
+
+  private askResync(force = false) {
+    const now = Date.now();
+    if (!force && now - this.resyncAt < ROOM_LOG.resyncEveryMs) return;
+    const h = this.host();
+    if (!h) return;
+    this.resyncAt = now;
+    this.send(h, { t: 'resync' });
   }
 
   // ---- share tabs -------------------------------------------------------------------------------
@@ -452,14 +512,15 @@ export class ShareRoom extends DurableObject<Env> {
     if (infos.length) this.send(ws, { t: 'tabs', tabs: infos });
     for (const id of on) {
       if (id === FILES_TAB) continue;
-      const cards = await this.ctx.storage.get<unknown[]>(`tab:${id}`);
-      if (cards) this.send(ws, { t: 'tab', tab: id, cards: cleanCards(cards) });
+      const sealed = await this.ctx.storage.get<unknown>(`tab:${id}`);
+      if (typeof sealed === 'string') this.sendRaw(ws, sealed);
     }
   }
 
   /** A viewer asks for a folder level or a file of the thread (Files on only). The answer comes back to that viewer alone. */
-  private onFilesRequest(ws: WebSocket, a: ViewerAttachment, m: Meta, f: ViewerFilesFrame) {
-    const refuse = (error: string) => this.send(ws, { t: 'files-res', rid: f.rid, path: f.path, ok: false, error });
+  private onFilesRequest(ws: WebSocket, a: ViewerAttachment, m: Meta, f: ViewerWire) {
+    // The path is sealed: a refusal names the rid only (the page puts its own path back).
+    const refuse = (error: string) => this.send(ws, { t: 'files-res', rid: f.rid, ok: false, error } as never);
     if (!(m.tabs ?? []).includes(FILES_TAB)) return refuse('The owner turned Files off.');
     const now = Date.now();
     this.filesRoom = this.filesRoom.filter((t) => now - t < 60_000);
@@ -469,7 +530,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.filesRoom.push(now);
     const h = this.host();
     if (!h) return refuse('The owner is offline. Try again later.');
-    this.send(h, { t: 'files', rid: f.rid, vid: a.vid, op: f.op, path: f.path });
+    this.send(h, { t: 'files', rid: f.rid, vid: a.vid, e: f.e } as never);
   }
 
   /**
@@ -516,9 +577,10 @@ export class ShareRoom extends DurableObject<Env> {
       if (stillHere) return;
       const who = { id: a.vid, name: a.name, color: a.color };
       this.toViewers({ t: 'presence', who, cursor: null, sel: null }, ws);
-      this.toViewers({ t: 'draft', who, text: '' }, ws);
+      // The room cannot seal: an empty draft goes as `clear` (no text, so nothing to hide).
+      this.toViewers({ t: "draft", who, clear: true } as never, ws);
       const h = this.host();
-      if (h) { this.send(h, { t: 'presence', who, cursor: null, sel: null }); this.send(h, { t: 'draft', who, text: '' }); }
+      if (h) { this.send(h, { t: 'presence', who, cursor: null, sel: null }); this.send(h, { t: 'draft', who, clear: true } as never); }
       this.presenceBuckets.delete(a.vid);
       this.draftBuckets.delete(a.vid);
       this.activityBuckets.delete(a.vid);
@@ -533,58 +595,57 @@ export class ShareRoom extends DurableObject<Env> {
   private async onHost(raw: string) {
     const m = await this.live();
     if (!m) return; // an ended share ignores late frames
-    const f = parseHostFrame(raw);
+    // Protocol 2: a content frame comes sealed; the room checks its routing fields and size and passes the sealed
+    // part on as it came. A plain content frame is dropped here (parseHostWire), so it never reaches a viewer.
+    const f = parseHostWire(raw);
     if (!f) return;
+    const pretty = m.kind === 'pretty';
     switch (f.t) {
-      case 'snapshot':
-        this.snapshot = capSnapshot(f);
+      case 'snapshot': {
+        if (f.kind !== m.kind || raw.length > LIMITS.snapshotMaxBytes) return;
+        const text = JSON.stringify(f);
+        this.snapshot = text; this.log = []; this.logBytes = 0; this.resyncAt = 0;
         this.scheduleFlush();
-        this.toViewers(this.snapshot);
-        return;
-      case 'items': {
-        const snap = await this.loadSnapshot();
-        if (snap?.kind === 'pretty') { this.snapshot = capSnapshot({ ...snap, items: mergeItems(snap.items, f.items) }); this.scheduleFlush(); }
-        this.toViewers(f);
+        this.toViewersRaw(text);
         return;
       }
-      case 'pty': {
-        const snap = await this.loadSnapshot();
-        if (snap?.kind === 'cli') { this.snapshot = { ...snap, data: appendB64(snap.data, f.data) }; this.scheduleFlush(); }
-        this.toViewers(f);
+      case 'items': case 'pty': case 'resize': case 'busy': {
+        if ((f.t === 'items' && !pretty) || ((f.t === 'pty' || f.t === 'resize') && pretty)) return;
+        const text = JSON.stringify(f);
+        await this.appendLog(text);
+        this.toViewersRaw(text);
         return;
       }
-      case 'resize': {
-        const snap = await this.loadSnapshot();
-        if (snap?.kind === 'cli') { this.snapshot = { ...snap, cols: f.cols, rows: f.rows }; this.scheduleFlush(); }
+      case 'state':
+        // The thread's state (booleans): kept in memory (the latest only), never stored.
+        if (!pretty) return;
+        this.lastState = f as unknown as StateFrame;
         this.toViewers(f);
         return;
-      }
-      case 'busy': {
-        const snap = await this.loadSnapshot();
-        if (snap) { this.snapshot = { ...snap, busy: f.busy }; this.scheduleFlush(); }
+      case 'live':
+        // The text that still streams: to the viewers only, never stored (no snapshot, no late copy).
+        if (!pretty || !this.liveBucket.take()) return;
         this.toViewers(f);
         return;
-      }
-      case 'state': {
-        // The thread's state: checked and copied, kept in memory (the latest only), never stored.
-        if (m.kind !== 'pretty') return;
-        const st = cleanState(f);
-        if (!st) return;
-        this.lastState = st;
-        this.toViewers(st);
+      case 'meta': {
+        // The sealed title and owner name: one slot, for a viewer who joins.
+        const text = JSON.stringify(f);
+        await this.ctx.storage.put('metaFrame', text);
+        this.toViewersRaw(text);
         return;
       }
       case 'config':
-        if (f.config && typeof f.config === 'object') await this.applyConfig(m, f.config);
+        await this.applyConfig(m, f.config as Partial<ShareConfig>);
         return;
       case 'prompt-state': {
-        // Only the person who wrote the prompt learns its state (and the reason).
-        const vid = await this.ctx.storage.get<string>(`pid:${f.pid}`);
+        // Only the person who wrote the prompt learns its state (the reason and text are sealed).
+        const pid = f.pid as string;
+        const vid = await this.ctx.storage.get<string>(`pid:${pid}`);
         if (!vid) return;
-        this.toVid(vid, { t: 'prompt-state', pid: f.pid, state: f.state, reason: f.reason, ...(typeof f.text === 'string' ? { text: f.text } : {}) });
-        if (FINAL_STATES.includes(f.state)) {
-          await this.ctx.storage.delete(`pid:${f.pid}`);
-          for (const [k, im] of this.heldImages) if (im.pid === f.pid) this.heldImages.delete(k);
+        this.toVid(vid, f);
+        if (FINAL_STATES.includes(f.state as PromptState)) {
+          await this.ctx.storage.delete(`pid:${pid}`);
+          for (const [k, im] of this.heldImages) if (im.pid === pid) this.heldImages.delete(k);
         }
         return;
       }
@@ -599,60 +660,48 @@ export class ShareRoom extends DurableObject<Env> {
         return;
       }
       case 'tab': {
-        // A tab that is off is dropped here: the room never keeps or passes its cards.
-        if (!isTabId(f.tab) || f.tab === FILES_TAB || !(m.tabs ?? []).includes(f.tab)) return;
-        const cards = cleanCards(f.cards);
-        await this.ctx.storage.put(`tab:${f.tab}`, cards);
-        this.toViewers({ t: 'tab', tab: f.tab, cards });
+        // A tab that is off is dropped here: the room never keeps or passes its (sealed) cards.
+        const tab = f.tab as string;
+        if (!isTabId(tab) || tab === FILES_TAB || !(m.tabs ?? []).includes(tab)) return;
+        const text = JSON.stringify(f);
+        await this.ctx.storage.put(`tab:${tab}`, text);
+        this.toViewersRaw(text);
         return;
       }
-      case 'files-res': {
-        // To the asking viewer only, and never stored.
-        if (!(m.tabs ?? []).includes(FILES_TAB) || typeof f.vid !== 'string') return;
-        const ans = cleanFilesAnswer(f);
-        if (ans) this.toVid(f.vid, { t: 'files-res', ...ans });
+      case 'files-res': case 'older-res': {
+        // To the asking viewer only (the vid is the routing; the viewer binds its own), never stored.
+        if (f.t === 'files-res' ? !(m.tabs ?? []).includes(FILES_TAB) : !pretty) return;
+        const { vid, ...toViewer } = f;
+        this.toVid(vid as string, toViewer);
         return;
       }
-      case 'older-res': {
-        // To the asking viewer only, and never stored. A page that fails the checks: the asker learns it failed.
-        if (m.kind !== 'pretty' || typeof f.vid !== 'string') return;
-        const ans = cleanOlderAnswer(f);
-        const rid = (f as { rid?: unknown }).rid;
-        if (ans) this.toVid(f.vid, { t: 'older-res', ...ans });
-        else if (typeof rid === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rid)) this.toVid(f.vid, { t: 'older-res', rid, ok: false, error: 'The older messages could not be shown.' });
-        return;
-      }
-      case 'live': {
-        // The text that still streams: to the viewers only, checked and copied, never stored (no snapshot, no late copy).
-        if (m.kind !== 'pretty' || new TextEncoder().encode(raw).length > LIVE_LIMITS.frameMaxBytes || !this.liveBucket.take()) return;
-        const live = cleanLive(f);
-        if (live) this.toViewers(live);
-        return;
-      }
-      case 'scroll': {
+      case 'scroll':
         // Follow the owner's scroll: to every viewer, never stored (the latest stays in memory for a late joiner).
-        const sc = cleanScroll(f);
-        if (!sc) return;
-        this.lastScroll = sc;
-        this.toViewers(sc);
+        this.lastScroll = f as unknown as ScrollFrame;
+        this.toViewers(f);
         return;
-      }
       case 'end':
         await this.end('revoked');
         return;
       default:
-        this.toViewers(f as RoomToViewerFrame); // presence, draft (the owner's)
+        this.toViewers(f); // presence (plain anchors), the owner's sealed draft
     }
   }
 
   private async onViewer(ws: WebSocket, a: ViewerAttachment, raw: string) {
     if (raw.length > LIMITS.frameMaxBytes) { try { ws.close(1009, 'too big'); } catch { /* closed */ } return; }
-    const f = parseViewerFrame(raw);
-    if (!f) return;
+    const f = parseViewerWire(raw);
+    if (!f) {
+      // A sealed message over its cap: say so (the room cannot measure the text, only the sealed size).
+      if (/^\{"t":"(prompt|edit-prompt)"/.test(raw) && raw.length > SEALED_VIEWER.prompt.max) {
+        this.send(ws, { t: 'error', code: 'too-long', message: 'The message is too long (8 KB at most).' });
+      }
+      return;
+    }
     const who = { id: a.vid, name: a.name, color: a.color };
     if (f.t === 'presence') {
       if (!bucket(this.presenceBuckets, a.vid, this.rate(LIMITS.presencePerSecond, 5)).take()) return;
-      const frame = { t: 'presence' as const, who, cursor: f.cursor, sel: f.sel };
+      const frame = { t: 'presence' as const, who, cursor: f.cursor as never, sel: f.sel as never };
       this.toViewers(frame, ws);
       const h = this.host();
       if (h) this.send(h, frame);
@@ -661,33 +710,28 @@ export class ShareRoom extends DurableObject<Env> {
     const m = await this.live();
     if (!m) return;
     if (f.t === 'files') return this.onFilesRequest(ws, a, m, f);
-    if (f.t === 'older') return this.onOlderRequest(ws, a, m, f);
+    if (f.t === 'older') return this.onOlderRequest(ws, a, m, f as unknown as ViewerOlderFrame);
     if (f.t === 'activity') {
       // Visible or not, to the host only (the owner's "Viewing now"); never to other viewers, never stored.
       if (!bucket(this.activityBuckets, a.vid, LIMITS.activityPerSecond).take()) return;
       const h = this.host();
-      if (h) this.send(h, { t: 'activity', who, visible: f.visible });
+      if (h) this.send(h, { t: 'activity', who, visible: f.visible as boolean });
       return;
     }
     if (f.t === 'draft') {
-      // Drafts only from people who can send prompts; relayed live, never stored.
+      // Drafts only from people who can send prompts; sealed, relayed live, never stored.
       if (m.mode !== 'interact') return;
       if (!bucket(this.draftBuckets, a.vid, this.rate(LIMITS.draftPerSecond, 2)).take()) return;
-      const frame = { t: 'draft' as const, who, text: f.text };
+      const frame = { t: 'draft', who, e: f.e };
       this.toViewers(frame, ws);
       const h = this.host();
-      if (h) this.send(h, frame);
+      if (h) this.send(h, frame as never);
       return;
     }
     if (m.mode !== 'interact') return this.send(ws, { t: 'error', code: 'view-only', message: 'This share is view only.' });
     if (f.t === 'cancel-prompt' || f.t === 'edit-prompt') return this.onChangePrompt(ws, a, f);
-    const text = f.text.trim();
-    const imageId = promptImageId(raw);
-    if (imageId === null) return;
-    if (!text && !imageId) return;
-    if (new TextEncoder().encode(text).length > LIMITS.promptMaxBytes) {
-      return this.send(ws, { t: 'error', code: 'too-long', message: 'The message is too long (8 KB at most).' });
-    }
+    if (f.t !== 'prompt') return;
+    const imageId = typeof f.imageId === 'string' ? f.imageId : undefined;
     const h = this.host();
     if (!h) return this.send(ws, { t: 'error', code: 'host-offline', message: 'The owner is offline. Try again later.' });
     // Rate limits live in storage, keyed by the person (not the socket), plus a budget for the whole room.
@@ -700,8 +744,9 @@ export class ShareRoom extends DurableObject<Env> {
     const pid = randomId(10);
     await this.ctx.storage.put(`pid:${pid}`, a.vid);
     if (held) { held.pid = pid; held.at = Date.now(); }
-    this.send(ws, { t: 'prompt-ack', pid, text });
-    this.send(h, { t: 'prompt', pid, vid: a.vid, name: a.name, text, ...(imageId ? { imageId } : {}) });
+    // The ack echoes the sealed text: the page opens its own message (the room never reads it).
+    this.send(ws, { t: 'prompt-ack', pid, e: f.e, ...(imageId ? { imageId } : {}) } as never);
+    this.send(h, { t: 'prompt', pid, vid: a.vid, name: a.name, ...(imageId ? { imageId } : {}), e: f.e } as never);
   }
 
   // ---- viewer images (spec 2026-12-01-share-viewer-images-design.md, Fable review M1, M2, M4) ---------------
@@ -747,13 +792,14 @@ export class ShareRoom extends DurableObject<Env> {
       return no('too_many_waiting', 429);
     }
     if (!(await this.countImageRate(v.vid, now))) return no('rate_limited', 429);
+    // Protocol 2: the image is sealed (counter, IV, ciphertext); the daemon checks its type after it opens it.
     const type = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-    if (!(IMAGE_TYPES as readonly string[]).includes(type)) return no('bad_type', 415);
+    if (type !== 'application/octet-stream') return no('bad_type', 415);
     const bytes = await readCapped(req, IMAGE_LIMITS.uploadMaxBytes);
     if (!bytes) return no('too_large', 413);
-    if (sniffImageType(bytes) !== type) return no('bad_type', 415);
+    if (bytes.length <= IMAGE_ENVELOPE_BYTES) return no('bad_type', 415);
     const imageId = randomHex(16);
-    this.heldImages.set(imageId, { vid: v.vid, type: type as ImageType, bytes, at: now });
+    this.heldImages.set(imageId, { vid: v.vid, bytes, at: now });
     return json({ ok: true, imageId }, 201);
   }
 
@@ -773,7 +819,7 @@ export class ShareRoom extends DurableObject<Env> {
     const held = this.heldImage(imageId);
     if (!held || !held.pid) return json({ error: 'not_found' }, 404);
     this.heldImages.delete(imageId);
-    return new Response(held.bytes, { status: 200, headers: { 'content-type': held.type, 'cache-control': 'no-store' } });
+    return new Response(held.bytes, { status: 200, headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' } });
   }
 
   /** The per-person interval and the room budget for prompts (and edits). False: refused, the viewer is told. */
@@ -794,20 +840,15 @@ export class ShareRoom extends DurableObject<Env> {
    * socket's vid (a final state deletes the map, so a sent prompt is never changed). The host gets the room's vid,
    * never one from the frame; the daemon checks the prompt's state and its owner again.
    */
-  private async onChangePrompt(ws: WebSocket, a: ViewerAttachment, f: { t: 'cancel-prompt'; pid: string } | { t: 'edit-prompt'; pid: string; text: string }) {
-    const owner = await this.ctx.storage.get<string>(`pid:${f.pid}`);
+  private async onChangePrompt(ws: WebSocket, a: ViewerAttachment, f: ViewerWire) {
+    const owner = await this.ctx.storage.get<string>(`pid:${f.pid as string}`);
     if (owner !== a.vid) return this.send(ws, { t: 'error', code: 'not-editable', message: 'That message can no longer change.' });
     const h = this.host();
     if (!h) return this.send(ws, { t: 'error', code: 'host-offline', message: 'The owner is offline. Try again later.' });
-    if (f.t === 'cancel-prompt') return this.send(h, { t: 'cancel-prompt', pid: f.pid, vid: a.vid });
-    const text = f.text.trim();
-    if (!text) return;
-    if (new TextEncoder().encode(text).length > LIMITS.promptMaxBytes) {
-      return this.send(ws, { t: 'error', code: 'too-long', message: 'The message is too long (8 KB at most).' });
-    }
-    // An edit is checked again like a new prompt: the same per-person and room limits.
+    if (f.t === 'cancel-prompt') return this.send(h, { t: 'cancel-prompt', pid: f.pid as string, vid: a.vid });
+    // An edit is checked again like a new prompt: the same per-person and room limits. Its text is sealed.
     if (!(await this.takePromptRate(ws, a))) return;
-    this.send(h, { t: 'edit-prompt', pid: f.pid, vid: a.vid, text });
+    this.send(h, { t: 'edit-prompt', pid: f.pid, vid: a.vid, e: f.e } as never);
   }
 
   // ---- the hosted relay (budget meter, installs) -------------------------------------------------
@@ -932,61 +973,6 @@ export function recordWrongPin(
   m.lockedIps = lockedIps.slice(-LOCKED_IPS_MAX);
   if (m.globalWrong.length >= LIMITS.pinWrongGlobalPerWindow) { m.globalLockedUntil = now + LIMITS.pinLockMs; m.globalWrong = []; }
   return 'wrong';
-}
-
-/** Upsert items by their `id` field, keeping first-seen order; items without an id are appended. */
-export function mergeItems(base: unknown[], incoming: unknown[]): unknown[] {
-  const out = base.slice();
-  const index = new Map<string, number>();
-  out.forEach((it, i) => { const id = idOf(it); if (id) index.set(id, i); });
-  for (const it of incoming) {
-    const id = idOf(it);
-    if (id && index.has(id)) out[index.get(id)!] = it;
-    else { if (id) index.set(id, out.length); out.push(it); }
-  }
-  return out;
-}
-
-function idOf(it: unknown): string | null {
-  return typeof it === 'object' && it !== null && typeof (it as { id?: unknown }).id === 'string' ? (it as { id: string }).id : null;
-}
-
-const byteLen = (s: string) => new TextEncoder().encode(s).length;
-
-/** Keep a Pretty snapshot under the storage cap (counted in UTF-8 bytes) by dropping the oldest items. */
-export function capSnapshot(s: SnapshotFrame): SnapshotFrame {
-  if (s.kind === 'cli') return { ...s, data: tailB64(s.data, LIMITS.ptyScrollbackMaxBytes) };
-  const max = LIMITS.snapshotMaxBytes - 64 * 1024; // room for the frame's other fields
-  const sizes = s.items.map((it) => byteLen(JSON.stringify(it)) + 1);
-  let total = sizes.reduce((a, b) => a + b, 2);
-  if (total <= max) return s;
-  let drop = 0;
-  while (total > max && drop < s.items.length) { total -= sizes[drop]; drop += 1; }
-  // The dropped items can still be asked for, from a host that pages (it sent the flag).
-  return { ...s, items: s.items.slice(drop), ...(s.older !== undefined ? { older: true } : {}) };
-}
-
-function b64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-function bytesToB64(b: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-export function tailB64(b64: string, max: number): string {
-  const bytes = b64ToBytes(b64);
-  return bytes.length <= max ? b64 : bytesToB64(bytes.subarray(bytes.length - max));
-}
-export function appendB64(a: string, b: string): string {
-  const x = b64ToBytes(a);
-  const y = b64ToBytes(b);
-  const out = new Uint8Array(x.length + y.length);
-  out.set(x); out.set(y, x.length);
-  return bytesToB64(out.length > LIMITS.ptyScrollbackMaxBytes ? out.subarray(out.length - LIMITS.ptyScrollbackMaxBytes) : out);
 }
 
 /** 16 random bytes as hex (an image id: 128 bits, never guessed). */
