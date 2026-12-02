@@ -11,6 +11,7 @@ import { CliFeed } from './cliFeed';
 import { foldItems } from './items';
 import { ENDED_COPY, initialState, shareReducer, timeLeft, type MyPrompt, type ShareState } from './state';
 import { useShareSocket } from './useShareSocket';
+import { useActivitySender } from './activity';
 import { useViewerTheme } from './theme';
 import { PresenceLayer, usePresenceSender, type PresencePeer } from './presence';
 
@@ -85,6 +86,8 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const ownerName = s.ownerName ?? 'The owner';
 
   usePresenceSender(container, (u) => { send({ t: 'presence', cursor: u.cursor, sel: u.sel }); }, { kind: s.kind ?? 'pretty', term, enabled: !s.ended && s.connected });
+  // The owner sees "Viewing now" while this page is visible and focused, else when I was last active.
+  useActivitySender((visible) => { send({ t: 'activity', visible }); }, !s.ended && s.connected);
 
   const onSend = useCallback((text: string): string | null => {
     if (!s.connected) return 'Not connected. Wait a moment and try again.';
