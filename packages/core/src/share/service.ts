@@ -245,7 +245,7 @@ const PRESENCE_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 const idOk = (a: object): boolean => !('item' in a) || PRESENCE_ID_RE.test(String((a as { item: unknown }).item));
 
 /** The most prompts whose writer a live share remembers (the oldest goes first). */
-const PID_VID_MAX = 500;
+const PID_VID_MAX = 2000;
 const VID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function rememberVid(l: { pidVid: Map<string, string> }, pid: string, vid: string): void {
@@ -1771,6 +1771,8 @@ export class ShareService {
       // notice. A new pid gets the notice, bound to its writer's vid, so that page opens it and takes the floor.
       const l = this.live.get(shareId);
       if (!l || l.pidVid.has(f.pid)) return;
+      // The map has a cap: a prompt that still waits is known to the pipeline whatever the map forgot.
+      if (this.pipeline.pending(shareId).some((p) => p.pid === f.pid) || this.pipeline.queued(shareId).some((p) => p.pid === f.pid)) return;
       rememberVid(l, f.pid, f.vid);
       this.sendState(shareId, f.pid, 'blocked', VIEWER_REASONS.stale, undefined, f.floor);
       return;

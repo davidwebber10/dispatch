@@ -2065,6 +2065,25 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     expect(k.svc.forTerminal('t1').notice).toMatchObject({ mode: 'view', code: 'e2e_upgrade' });
   });
 
+  test('Fable re-review 2: many old frames with new pids do not let the relay block a waiting prompt', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask' });
+    k.hosts[0].open();
+    k.hosts[0].room({ t: 'prompt', pid: 'live1', vid: 'v1', name: 'Ana', text: 'wait for me' });
+    await flush(10);
+    expect(k.svc.forTerminal('t1').interact!.pending.map((p) => p.pid)).toEqual(['live1']);
+    const row = getShare(k.db, info.id)!;
+    const page = await PageSeal.create(info.id, row.key!, row.pin); page.vid = 'v1';
+    const real = Date.now;
+    let old: Record<string, unknown>;
+    try { Date.now = () => real() - 180_000; old = await page.sealViewer({ t: 'prompt', text: 'old' }); } finally { Date.now = real; }
+    const seal = k.hosts[0].o.seal!;
+    for (let i = 0; i < 600; i++) seal.openRoom({ ...old, pid: `x${i}`, vid: 'v1', name: 'Ana' } as never);
+    const before = k.hosts[0].of('prompt-state').length;
+    expect(seal.openRoom({ ...old, pid: 'live1', vid: 'v1', name: 'Ana' } as never)).toBeNull();
+    expect(k.hosts[0].of('prompt-state').slice(before).filter((f) => f.pid === 'live1')).toEqual([]);
+  });
+
   for (const structured of [true, false]) {
     test(`Fable re-review 2 (L-2 regression): a viewer who joins a quiet ${structured ? 'Pretty' : 'CLI'} share counts from a fresh clock`, async () => {
       const real = Date.now();
