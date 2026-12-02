@@ -93,7 +93,10 @@ export class ShareRoom extends DurableObject<Env> {
     super(ctx, env);
     // Keepalive (protocol.ts KEEPALIVE): the runtime answers a ping at once, without waking the room. A page or a
     // daemon whose ping gets no answer knows its socket died with no close (a deploy), and reconnects.
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE.ping, KEEPALIVE.pong));
+    // (Guarded: the unit tests build a room on a stub state, outside the Workers runtime.)
+    if (typeof WebSocketRequestResponsePair === 'function' && typeof ctx.setWebSocketAutoResponse === 'function') {
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE.ping, KEEPALIVE.pong));
+    }
   }
 
   // ---- storage ----------------------------------------------------------------------------------
