@@ -53,6 +53,11 @@ export function viewerOf(payload: unknown, text: string): { name: string; text: 
   return null;
 }
 
+/** A helper agent's own frames (`parent_tool_use_id`) stay in its card, as on the owner's page; an older daemon still sends them. */
+function mainThread(payload: unknown): boolean {
+  return !payload || typeof payload !== 'object' || (payload as { parent_tool_use_id?: unknown }).parent_tool_use_id == null;
+}
+
 /** What the viewer does not show: a clean turn-end footer (cost and tokens are the owner's). Thinking shows, as on the owner's page. */
 function shown(it: ConvItem): boolean {
   if (it.kind === 'result') return it.isError === true;
@@ -85,7 +90,7 @@ export function foldItems(raw: unknown[]): Folded {
   const groups: ItemGroup[] = [];
   const results = new Map<string, ConvItem>();
   for (const it of raw) {
-    if (!isShareItem(it)) continue;
+    if (!isShareItem(it) || !mainThread(it.payload)) continue;
     const rows: ViewItem[] = [];
     for (const c of rowsOf(it)) {
       if (c.kind === 'tool-result') { if (c.toolId) results.set(c.toolId, c); continue; }
@@ -107,7 +112,7 @@ export function timelineOf(raw: unknown[]): Timeline {
   const items: ViewItem[] = [];
   const itemOf = new Map<ConvItem, string>();
   for (const it of raw) {
-    if (!isShareItem(it)) continue;
+    if (!isShareItem(it) || !mainThread(it.payload)) continue;
     for (const c of rowsOf(it)) { items.push(c); itemOf.set(c, it.id); }
   }
   return { items, itemOf };

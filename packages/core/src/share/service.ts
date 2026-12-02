@@ -21,7 +21,7 @@ import { PromptEditError, PromptPipeline, editedPromptText, type ApprovalMode, t
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
 import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
-import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
+import { capItems, mainThread, shareItem, transcriptItems, type ShareItem } from './content.js';
 import { SHARED_VIEWER_REMINDER, viewerMessage, viewerTagOf } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
 import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
@@ -633,7 +633,7 @@ export class ShareService {
     let items: ShareItem[] = [];
     const page = row.history ? this.d.journal?.page(tid, { limit: 400 }) : this.d.journal?.page(tid, { afterSeq: row.startSeq, limit: 400 });
     if (page && (page.items.some((i) => ['user', 'assistant', 'tool', 'result'].includes(i.kind)) || (!row.history && page.lastSeq > 0))) {
-      items = page.items.map((i) => shareItem({ seq: i.seq, kind: i.kind, at: i.at, payload: i.payload, ...(i.truncated ? { truncated: true as const } : {}) }, images));
+      items = page.items.filter((i) => mainThread(i.payload)).map((i) => shareItem({ seq: i.seq, kind: i.kind, at: i.at, payload: i.payload, ...(i.truncated ? { truncated: true as const } : {}) }, images));
     } else if (row.history) {
       items = transcriptItems(this.d.threads.transcript?.(tid) ?? [], images);
     } else {
@@ -670,11 +670,11 @@ export class ShareService {
     const floor = l.row.history ? 0 : l.row.startSeq;
     for (const seq of [...l.dirtySeqs].filter((s) => s <= l.lastSeq && s > floor).sort((a, b) => a - b)) {
       const it = j.page(tid, { afterSeq: seq - 1, limit: 1 }).items[0];
-      if (it && it.seq === seq) out.push(shareItem({ seq: it.seq, kind: it.kind, at: it.at, payload: it.payload, ...(it.truncated ? { truncated: true as const } : {}) }, images));
+      if (it && it.seq === seq && mainThread(it.payload)) out.push(shareItem({ seq: it.seq, kind: it.kind, at: it.at, payload: it.payload, ...(it.truncated ? { truncated: true as const } : {}) }, images));
     }
     l.dirtySeqs.clear();
     const fresh = j.page(tid, { afterSeq: l.lastSeq, limit: 500 });
-    for (const it of fresh.items) out.push(shareItem({ seq: it.seq, kind: it.kind, at: it.at, payload: it.payload, ...(it.truncated ? { truncated: true as const } : {}) }, images));
+    for (const it of fresh.items) if (mainThread(it.payload)) out.push(shareItem({ seq: it.seq, kind: it.kind, at: it.at, payload: it.payload, ...(it.truncated ? { truncated: true as const } : {}) }, images));
     if (fresh.items.length) l.lastSeq = fresh.items[fresh.items.length - 1].seq;
     if (out.length) l.conn.send({ t: 'items', items: capItems(out) });
   }

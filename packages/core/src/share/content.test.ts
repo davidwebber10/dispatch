@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { IMAGE_INLINE_MAX_BYTES, SNAPSHOT_MAX_ITEMS, capItems, shareItem, transcriptItems } from './content.js';
+import { IMAGE_INLINE_MAX_BYTES, SNAPSHOT_MAX_ITEMS, capItems, mainThread, shareItem, transcriptItems } from './content.js';
 
 const b64 = (bytes: number) => Buffer.alloc(bytes, 7).toString('base64');
 const userWith = (source: unknown) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'see' }, { type: 'image', source }] } });
@@ -70,5 +70,16 @@ describe('transcriptItems', () => {
     expect(out.map((i) => (i as { id: string }).id)).toEqual(['tx-u1', 'tx-a1']);
     expect((out[0] as { kind: string }).kind).toBe('user');
     expect((out[0] as { at: string }).at).toBe('2026-01-01T00:00:00Z');
+  });
+});
+
+describe('a helper agent stays in its card (owner parity 2026-12-02)', () => {
+  test("a frame of a subagent (parent_tool_use_id) is not the thread's; its lifecycle frame and the main agent's are", () => {
+    expect(mainThread({ type: 'assistant', parent_tool_use_id: 'toolu_1', message: { content: [] } })).toBe(false);
+    expect(mainThread({ type: 'user', parent_tool_use_id: 'toolu_1', message: { content: [] } })).toBe(false);
+    expect(mainThread({ type: 'assistant', parent_tool_use_id: null, message: { content: [] } })).toBe(true);
+    expect(mainThread({ type: 'assistant', message: { content: [] } })).toBe(true);
+    expect(mainThread({ type: 'system', subtype: 'subagent', id: 'toolu_1', state: 'running' })).toBe(true);
+    expect(mainThread(null)).toBe(true);
   });
 });

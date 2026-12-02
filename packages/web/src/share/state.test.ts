@@ -39,6 +39,14 @@ describe('journal items → ConvItems', () => {
     expect(own.groups[0].rows[0].viewerName).toBeUndefined();
   });
 
+  it("a helper agent's own frames stay in its card: the viewer shows the thread as the owner sees it", () => {
+    const { groups } = foldItems([
+      item(1, assistant([{ type: 'text', text: 'main words' }])),
+      item(2, { ...assistant([{ type: 'text', text: 'Now the service changes.' }]), parent_tool_use_id: 'toolu_9' }),
+    ]);
+    expect(groups.map((g) => g.id)).toEqual(['1']);
+  });
+
   it('skips malformed items', () => {
     expect(foldItems([null, 5, { id: 1 }, { nope: true }]).groups).toEqual([]);
   });

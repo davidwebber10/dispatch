@@ -53,6 +53,16 @@ function walk(v: unknown, images: ImageReader): unknown {
   return out ?? o;
 }
 
+/**
+ * A frame of the thread itself, not of a helper agent (owner parity, 2026-12-02): a subagent's own frames
+ * (`parent_tool_use_id`) stay inside its card on the owner's page, so viewers never get them. Its lifecycle
+ * frame (`system/subagent`, no parent) draws the card and goes out.
+ */
+export function mainThread(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return true;
+  return (payload as { parent_tool_use_id?: unknown }).parent_tool_use_id == null;
+}
+
 /** One journal item as the viewer gets it. */
 export function shareItem(item: ItemIn, images: ImageReader): ShareItem {
   return { id: String(item.seq), ...item, payload: walk(item.payload, images) };
