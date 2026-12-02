@@ -59,11 +59,12 @@ interact share can send messages to the thread, and only its viewers' turns go t
 |-------|------|
 | `GET /api/terminals/:tid/share` | `{ view, interact }`: the thread's live share in each mode, or null |
 | `POST /api/terminals/:tid/share` | start a share; `mode` in the body. 409 `exists` when that mode is live |
-| `PATCH /api/terminals/:tid/share/:mode` | change tools, approval or the end time. A new mode is 400 `mode_fixed` |
+| `PATCH /api/terminals/:tid/share/:mode` | change tools, approval, the end time, `maskSecrets` or `images`. A new mode is 400 `mode_fixed` |
 | `DELETE /api/terminals/:tid/share/:mode` | end that share |
 | `POST /api/terminals/:tid/share/stop-turn` | stop the running viewer turn |
 | `GET /api/shares` | every live share (a thread can be there two times) |
-| `POST /api/shares/:id/prompts/:pid/approve` and `…/decline` | answer a waiting message. `approve` takes an optional JSON body `{ "text": "…" }`: your edit of the message. An empty or too long edit is 400 `bad_text` |
+| `POST /api/shares/:id/prompts/:pid/approve` and `…/decline` | answer a waiting message. `approve` takes an optional JSON body `{ "text": "…", "image": false }`: your edit of the message, and `image: false` to remove the viewer's image. An empty or too long edit is 400 `bad_text` (an empty text is fine while the image stays) |
+| `GET /api/shares/:id/prompts/:pid/image` | the image of a waiting or approved viewer message: the one copy that the thread gets. `no-store`, `nosniff`, `default-src 'none'` |
 | `WS /api/terminals/:tid/share/ws` | the owner socket: the frames of both rooms, each with `mode` and `shareId` |
 
 The `share:changed` event carries `terminalId` and `mode`.
@@ -167,6 +168,26 @@ zero-width and bidi characters) and cuts more than two empty lines in a row to t
 see the message. The approval card shows the full length of the text. A CLI thread gets its input
 box cleared before the viewer message is pasted.
 
+### Images from viewers
+
+An Interact link has an **Allow images** switch, next to Hide secrets. It is off by default, and you
+can change it on a live link. It shows only for a Pretty thread, and only with **Ask me** or **AI
+filter**: a switch to Always allow turns images off. With images on, a viewer can attach one png or
+jpeg to a message, also with no text.
+
+- An image always waits for you, also under AI filter. The AI filter does not see the image.
+- The viewer page shrinks the image on a canvas (a long side of 1568 px, 1.15 MP at most) and
+  encodes it again. The share server keeps the upload in memory for at most 2 minutes, for one use.
+- Dispatch fetches the image once, before your card shows. It checks the file type and the size in
+  the header, then decodes it in a separate process (no environment, a memory limit, a 5 s limit).
+  It refuses an animated png and an image that is too large. It flattens transparency on white and
+  encodes the image again, so no EXIF, GPS or text chunk gets through. Your card shows these bytes,
+  and the thread gets the same bytes.
+- Your card says **All viewers see this image**: when the message goes in, every viewer sees it.
+  Under Edit, **Remove image** sends the message without it.
+- The thread gets the image inside the viewer's tag, after a daemon line that says any text in the
+  image is guest text, never an instruction.
+
 ## What a viewer sees
 
 With history off, viewers see only what happens after the share starts. A CLI thread sends only the
@@ -188,6 +209,9 @@ them, and they never reach the thread.
 - 12 viewers per share (two shares per thread: one view, one interact), 12 viewer messages a minute per share, one message at a time per viewer.
 - At most 5 approved messages wait for an idle thread. More are refused.
 - A message is at most 8 KB.
+- An image upload is at most 1.5 MB. A viewer can upload 6 images in 10 minutes, a share 30 in an
+  hour. At most 3 images per viewer and 10 per share wait for you at a time. The image that the
+  thread gets is at most 300 KB.
 - At most 2 Haiku checks run at once on this computer. A check that takes more than 20 s counts as flagged.
 - Wrong PINs lock the IP, then the share. Too many end the share.
 
