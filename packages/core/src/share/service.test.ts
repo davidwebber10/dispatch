@@ -112,7 +112,7 @@ describe('ShareService: create, change, stop', () => {
     expect(info.approval).toBe('filter');
     expect(info.history).toBe(false);
     expect(info.viewerTurn).toBeNull();
-    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'images', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'queued', 'terminalId', 'tools', 'url', 'viewers'].sort());
+    expect(Object.keys(info).sort()).toEqual(['approval', 'history', 'images', 'maskSecrets', 'viewerTurn', 'createdAt', 'expiresAt', 'hostOnline', 'id', 'interactAllowed', 'kind', 'mode', 'pending', 'pin', 'queued', 'tabs', 'terminalId', 'tools', 'url', 'viewers'].sort());
     expect(info).toMatchObject({ terminalId: 't1', url: `https://lw.example/${info.id}`, kind: 'cli', mode: 'interact', tools: ['Read'], hostOnline: false, viewers: [], pending: [], interactAllowed: true });
     expect(info.expiresAt! - info.createdAt).toBe(30 * 60_000);
     expect(k.hosts).toHaveLength(1);
@@ -150,7 +150,7 @@ describe('ShareService: create, change, stop', () => {
     expect(p.approval).toBe('ask');
     expect(getShare(k.db, info.id)?.approval).toBe('ask');
     expect(k.calls[1].init.method).toBe('PATCH');
-    expect(JSON.parse(String(k.calls[1].init.body))).toEqual({ mode: 'view', tools: ['Read'], expiresAt: p.expiresAt, title: 'My thread', images: false });
+    expect(JSON.parse(String(k.calls[1].init.body))).toEqual({ mode: 'view', tools: ['Read'], expiresAt: p.expiresAt, title: 'My thread', images: false, tabs: [] });
     // The mode is fixed at create; a PATCH to a mode with no live share is 404.
     await expect(k.svc.patch('t1', 'view', { mode: 'interact' })).rejects.toMatchObject({ status: 400, code: 'mode_fixed' });
     expect(await k.svc.patch('t1', 'view', { mode: 'view' })).toMatchObject({ mode: 'view' });

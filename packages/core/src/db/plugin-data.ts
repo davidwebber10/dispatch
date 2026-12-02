@@ -35,7 +35,11 @@ export function getDoc(db: Database.Database, pluginId: string, key: string): Pl
   return r ? toDoc(r) : null;
 }
 
-/** Throws 'bad key' | 'too large' | 'too many'. */
+/**
+ * Throws 'bad key' | 'too large' | 'too many'. A write with no writer (the owner, a plugin key) keeps the
+ * writer stamped before it: the owner marking an Inbox item seen does not unlink it from the thread that
+ * made it (share tabs select an item by its stamped writer).
+ */
 export function setDoc(db: Database.Database, pluginId: string, key: string, value: unknown, writer: Writer | null): PluginDoc {
   checkKey(key);
   const text = serialize(value);
@@ -46,7 +50,7 @@ export function setDoc(db: Database.Database, pluginId: string, key: string, val
   }
   const updatedAt = new Date().toISOString();
   db.prepare(`INSERT INTO plugin_data (plugin_id, key, value, writer, updated_at) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(plugin_id, key) DO UPDATE SET value = excluded.value, writer = excluded.writer, updated_at = excluded.updated_at`)
+    ON CONFLICT(plugin_id, key) DO UPDATE SET value = excluded.value, writer = COALESCE(excluded.writer, plugin_data.writer), updated_at = excluded.updated_at`)
     .run(pluginId, key, text, writer ? JSON.stringify(writer) : null, updatedAt);
   return getDoc(db, pluginId, key)!;
 }

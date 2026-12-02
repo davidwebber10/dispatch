@@ -224,6 +224,9 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`PATCH ${T}/share/:mode`]: refuse('share.update', NO_SHARING),
   [`DELETE ${T}/share/:mode`]: refuse('share.stop', NO_SHARING),
   [`POST ${T}/share/stop-turn`]: refuse('share.stop-turn', NO_SHARING),
+  // Share tabs (2026-12-02): what a link can show next to the transcript, and a plugin tab's cards.
+  [`GET ${T}/share/tabs`]: refuse('share.tabs', NO_SHARING),
+  'PUT /api/plugins/:id/share/:tab/:terminalId': refuse('share.publish-tab', NO_SHARING),
 
   // ── the decision ledger (Control Plane: hidden) ─────────────────────────────────────────────────
   [`GET ${L}/card`]: allow(),

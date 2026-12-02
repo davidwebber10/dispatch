@@ -134,6 +134,9 @@ import { installGateHook } from '../share/gate-hook.js';
 import { GateReadiness } from '../share/gate-ready.js';
 import { readAccessToken } from '../auth/access-token.js';
 import { ownerDisplayName } from '../share/owner-name.js';
+import { INBOX_PLUGIN_ID, INBOX_TAB, ShareFiles, ShareTabsSource, inboxImageReader } from '../share/tabs.js';
+import { pathPolicyFor as shareTabsPathPolicy } from '../files/path-policy-default.js';
+import { defaultSecretRoots as shareTabsSecretRoots } from '../files/secret-paths.js';
 import { InboxSecretStore } from '../inbox/secret-store.js';
 import { readSessionBackfill } from '../sessions/cc-sessions.js';
 import { agentDirFor, runDirFor } from '../privsep/paths.js';
@@ -578,7 +581,10 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
   onEndlessStatus = (terminalId, status) => endless.onThreadStatus(terminalId, status);
   // Chat voice mode (2026-11-28): a voice model in front of Chat. It holds the voice key and the open session.
-  const voice = new VoiceService({ db, secrets: secretsService, broadcaster, chat: () => opts.endless ?? endless, env });
+  // Through the plugin registry: a voice send's plugin:data then reaches the registry's taps too (a shared
+  // thread's Inbox tab follows it); every other event goes to the same broadcaster as before.
+  const voiceEvents: EventBroadcaster = { broadcast: (e) => plugins.broadcast(e) };
+  const voice = new VoiceService({ db, secrets: secretsService, broadcaster: voiceEvents, chat: () => opts.endless ?? endless, env });
   // Chat's sign-in pill (endless/signed-out.ts): a thread Chat started that stops on its login is recorded.
   const stopChatSignedOut = wireChatThreadSignedOut({ db, managers: harnesses.managers.values(), record: endless.signedOut });
 
@@ -872,7 +878,13 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const shareGateReady = new GateReadiness();
   const shareGateCtx = { ownHosts: [os.hostname()], ownPorts: [] as number[] };
   const shareInbox = new InboxSecretStore(db, dataDir);
+  // Share tabs (2026-12-02): plugin tabs (the Inbox first) and the read-only Files tab on the viewer page.
+  const shareTabs = new ShareTabsSource({
+    db, plugins, home: os.homedir(), image: inboxImageReader(db, dataDir),
+    files: new ShareFiles({ policy: shareTabsPathPolicy(db), secretRoots: shareTabsSecretRoots(dataDir) }),
+  });
   const share = new ShareService({
+    tabs: shareTabs,
     db, config: new ShareServerConfigStore(dataDir, defaultVault()),
     turns: new TurnStore(db, shareGateDir),
     gateReady: (tid) => shareGateReady.has(tid),
@@ -925,6 +937,15 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     harnesses.claude.inputNote = (tid, source) => share.messageNote(tid, source);
   }
   ptyManager.inputHold = (tid, data, write, source) => share.holdPtyInput(tid, data, write, source);
+  // A shared thread's Inbox tab follows the Inbox (a new item, a delete, a prune); a plugin change resends every tab.
+  // A burst (a prune deletes many) is built once, 150 ms after its first event.
+  let shareInboxTimer: ReturnType<typeof setTimeout> | null = null;
+  plugins.tapBroadcast((e) => {
+    if (e.type === 'plugin:data' && e.id === INBOX_PLUGIN_ID) {
+      shareInboxTimer ??= setTimeout(() => { shareInboxTimer = null; share.refreshTab(INBOX_TAB); }, 150);
+      shareInboxTimer.unref?.();
+    } else if (e.type === 'plugin:changed') share.refreshAllTabs();
+  });
   sessionService.setAutoResumeGuard((tid) => share.beforeAutoResume(tid));
   let sharesRestored = false;
   // The one list of /api routes.

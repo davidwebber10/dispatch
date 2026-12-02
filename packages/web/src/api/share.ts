@@ -67,7 +67,16 @@ export type ShareInfo = {
   /** A viewer's turn holds the thread: 'pending' | 'open' (it runs now) | 'closed' (stopped; its tools
    *  are denied until the owner's next turn), or null. Always null on the View only link. */
   viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
+  /** The tabs the viewers see next to the transcript ('files', '<plugin>:<tab>'). An older daemon does not send it. */
+  tabs?: string[];
 };
+
+/**
+ * A tab the Share dialog can turn on for a thread (GET /api/terminals/:tid/share/tabs). `count`: the Inbox items of
+ * this thread (all of them; the dialog says how history changes what shows). `unavailable`: why the switch cannot go
+ * on (Files outside a git work tree, or in the home folder).
+ */
+export type ShareTabOption = { id: string; label: string; icon: string; hint?: string; count?: number; unavailable?: string };
 
 /** A viewer's turn that still holds the thread (pending or open; a closed one is over). */
 export const turnRuns = (s: ShareInfo | null | undefined): boolean => !!s?.viewerTurn && s.viewerTurn.phase !== 'closed';
@@ -106,12 +115,12 @@ export function shareErrorText(e: unknown): string {
 export type ShareServerSettingsPatch = { url?: string; secret?: string; defaults?: Partial<ShareServerSettings['defaults']> };
 export type ShareServerTest = { ok: boolean; version?: string; error?: string };
 /** POST /api/terminals/:tid/share → `{ share }`. `minutes: null` is Forever (View only only). */
-export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean; maskSecrets?: boolean; images?: boolean };
+export type ShareStartInput = { mode: ShareMode; tools: string[]; minutes: number | null; approval: ShareApproval; history: boolean; maskSecrets?: boolean; images?: boolean; tabs?: string[] };
 /**
  * PATCH /api/terminals/:tid/share/:mode. `minutes` sets the end time again from now; null is Forever
  * (the View only link only). No `mode`: a link keeps the mode it was made with (the daemon answers 400).
  */
-export type ShareChangeInput = { tools?: string[]; minutes?: number | null; approval?: ShareApproval; maskSecrets?: boolean; images?: boolean };
+export type ShareChangeInput = { tools?: string[]; minutes?: number | null; approval?: ShareApproval; maskSecrets?: boolean; images?: boolean; tabs?: string[] };
 /**
  * The live links of one thread (owner decision 2026-12-01): at most one per mode, each with its own
  * id, URL, PIN, end time, viewers and approvals. "Otherwise I can't give one person interact access
@@ -153,8 +162,9 @@ export const shareApi = {
     oneShare(await apiRequest<unknown>(`/api/terminals/${tid(terminalId)}/share`, { method: 'POST', body: json(input) })),
   /** Never sends `mode`, even when a caller slips one in: the link's mode is fixed. */
   changeThreadShare: async (terminalId: string, mode: ShareMode, input: ShareChangeInput): Promise<ShareInfo> => {
-    const { tools, minutes, approval, maskSecrets, images } = input;
+    const { tools, minutes, approval, maskSecrets, images, tabs } = input;
     const body: ShareChangeInput = {};
+    if (tabs !== undefined) body.tabs = tabs;
     if (maskSecrets !== undefined) body.maskSecrets = maskSecrets;
     if (images !== undefined) body.images = images;
     if (tools !== undefined) body.tools = tools;
@@ -162,6 +172,9 @@ export const shareApi = {
     if (approval !== undefined) body.approval = approval;
     return oneShare(await apiRequest<unknown>(`/api/terminals/${tid(terminalId)}/share/${mode}`, { method: 'PATCH', body: json(body) }));
   },
+  /** The tabs this thread can show viewers (Inbox with its count, Files with its reason when it cannot). */
+  getShareTabs: async (terminalId: string): Promise<ShareTabOption[]> =>
+    (await apiRequest<{ tabs: ShareTabOption[] }>(`/api/terminals/${tid(terminalId)}/share/tabs`)).tabs ?? [],
   /** Stop the viewer's turn that runs now (the owner's brake). */
   stopViewerTurn: (terminalId: string) => apiRequest<{ ok: true }>(`/api/terminals/${tid(terminalId)}/share/stop-turn`, { method: 'POST' }),
   /** End one link. The other mode's link stays on. */

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, CaretRight, Check, Copy, Info, Plus, Warning } from '@phosphor-icons/react';
 import type { Terminal } from '../../api/types';
-import { shareApi, shareErrorCode, shareErrorText, turnRuns, type ShareApproval, type ShareInfo, type ShareMode, type ShareServerSettings, type ThreadShares } from '../../api/share';
+import { shareApi, shareErrorCode, shareErrorText, turnRuns, type ShareApproval, type ShareInfo, type ShareMode, type ShareServerSettings, type ShareTabOption, type ThreadShares } from '../../api/share';
 import { NO_SHARES, useShares } from '../../stores/shares';
 import { useHint } from '../../stores/hint';
 import { useNavigation } from '../../stores/navigation';
@@ -90,9 +90,45 @@ function Row({ title, hint, children }: { title: string; hint?: React.ReactNode;
   );
 }
 
-function SwitchRow({ title, hint, on, onToggle, disabled }: { title: string; hint: string; on: boolean; onToggle: () => void; disabled?: boolean }) {
+function SwitchRow({ title, hint, on, onToggle, disabled }: { title: string; hint: React.ReactNode; on: boolean; onToggle: () => void; disabled?: boolean }) {
   return <Row title={title} hint={hint}><Toggle on={on} label={title} disabled={disabled} onClick={onToggle} /></Row>;
 }
+
+// ---- share tabs (2026-12-02): Show Inbox, Show Files -------------------------------------------------
+
+const FILES_HINT = 'Viewers can open the files git tracks in this thread’s folder. Read only. Secret files never show.';
+/** The help line of a tab's switch. Inbox follows "Include earlier messages": off, only new items show. */
+function tabHint(t: ShareTabOption, history: boolean): string {
+  if (t.unavailable) return t.unavailable;
+  if (t.id === 'files') return FILES_HINT;
+  if (t.id === 'previews:inbox') {
+    if (!history) return 'Only new Inbox items from this thread show. Secrets never show.';
+    const n = t.count ?? 0;
+    return `${n} ${n === 1 ? 'item' : 'items'} from this thread’s Inbox show, and new ones. Secrets never show.`;
+  }
+  return t.hint ?? `What ${t.label} shows for this thread.`;
+}
+
+/**
+ * One switch per tab, off by default. A tab that cannot show is disabled unless it is on (so it can go off).
+ * An array, not a fragment: `Rows` draws its hairline between its direct children.
+ */
+function tabRows({ options, on, history, onToggle, disabled }: { options: ShareTabOption[] | null; on: string[]; history: boolean; onToggle: (id: string) => void; disabled?: boolean }): React.ReactNode[] {
+  return (options ?? []).map((t) => {
+    const isOn = on.includes(t.id);
+    return (
+      <SwitchRow key={t.id} title={`Show ${t.label}`} on={isOn} disabled={disabled || (!!t.unavailable && !isOn)} onToggle={() => onToggle(t.id)}
+        hint={<span data-testid={`share-tab-hint-${t.id}`}>{tabHint(t, history)}</span>} />
+    );
+  });
+}
+
+/** The tabs on, in the order the daemon lists them. */
+const toggled = (options: ShareTabOption[], on: string[], id: string): string[] => {
+  const next = on.includes(id) ? on.filter((x) => x !== id) : [...on, id];
+  const order = options.map((t) => t.id);
+  return [...next].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+};
 
 /**
  * Messages (owner, 2026-12-01): the 3-way switch in place. A full-control tool locks it to Ask me.
@@ -234,11 +270,11 @@ function Avatars({ share }: { share: ShareInfo }) {
 
 // ---- a live link --------------------------------------------------------------------------------
 
-function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo; otherLive: boolean }) {
+function ActiveLink({ tab, share, otherLive, tabOptions }: { tab: Terminal; share: ShareInfo; otherLive: boolean; tabOptions: ShareTabOption[] | null }) {
   const mode = share.mode;
   const [now, setNow] = useState(() => Date.now());
   const approval = share.approval ?? DEFAULT_APPROVAL;
-  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | 'mask' | 'images' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'extend' | 'stop' | 'brake' | 'mask' | 'images' | 'tabs' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -254,7 +290,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
   }, [share.expiresAt]);
 
   /** One PATCH or DELETE; true when it worked. */
-  const run = async (kind: 'save' | 'extend' | 'stop' | 'mask' | 'images', fn: () => Promise<ShareInfo | null>): Promise<boolean> => {
+  const run = async (kind: 'save' | 'extend' | 'stop' | 'mask' | 'images' | 'tabs', fn: () => Promise<ShareInfo | null>): Promise<boolean> => {
     setBusy(kind); setError(null);
     try { useShares.getState().put(tab.id, mode, await fn()); return true; }
     catch (e) {
@@ -267,7 +303,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
     finally { setBusy(null); }
   };
   // The mode never goes in a PATCH: a link keeps the mode it was made with.
-  const change = (kind: 'save' | 'extend' | 'mask' | 'images', input: Parameters<typeof shareApi.changeThreadShare>[2]) => run(kind, () => shareApi.changeThreadShare(tab.id, mode, input));
+  const change = (kind: 'save' | 'extend' | 'mask' | 'images' | 'tabs', input: Parameters<typeof shareApi.changeThreadShare>[2]) => run(kind, () => shareApi.changeThreadShare(tab.id, mode, input));
   const pickApproval = (a: ShareApproval) => {
     setAllowConfirmed(false);
     if (a === 'allow') { setPendingAllow(true); return; }
@@ -360,6 +396,8 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
           <SwitchRow title="Allow images" hint={imagesBlocked ? IMAGES_NEED_REVIEW : IMAGES_HINT} on={images} disabled={busy !== null || imagesBlocked}
             onToggle={() => void change('images', { images: !images })} />
         )}
+        {tabRows({ options: tabOptions, on: share.tabs ?? [], history: share.history, disabled: busy !== null,
+          onToggle: (id) => void change('tabs', { tabs: toggled(tabOptions ?? [], share.tabs ?? [], id) }) })}
       </Rows>
 
       <InfoLine>
@@ -383,7 +421,7 @@ function ActiveLink({ tab, share, otherLive }: { tab: Terminal; share: ShareInfo
 
 // ---- no link yet --------------------------------------------------------------------------------
 
-function NewLink({ tab, mode, settings }: { tab: Terminal; mode: ShareMode; settings: ShareServerSettings }) {
+function NewLink({ tab, mode, settings, tabOptions }: { tab: Terminal; mode: ShareMode; settings: ShareServerSettings; tabOptions: ShareTabOption[] | null }) {
   const d = settings.defaults;
   const p = useApprovalAndTools(d.approval ?? DEFAULT_APPROVAL, d.tools ?? DEFAULT_SHARE_TOOLS);
   const defaultMinutes = d.minutes === undefined ? DEFAULT_SHARE_MINUTES : d.minutes;
@@ -396,6 +434,8 @@ function NewLink({ tab, mode, settings }: { tab: Terminal; mode: ShareMode; sett
   const imagesRow = mode === 'interact' && imagesAllowedFor(tab);
   const imagesBlocked = p.approval === 'allow';
   const images = imagesPick && !imagesBlocked;
+  // Every tab is off until the owner turns it on.
+  const [tabsOn, setTabsOn] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -404,9 +444,11 @@ function NewLink({ tab, mode, settings }: { tab: Terminal; mode: ShareMode; sett
   const start = async () => {
     setBusy(true); setError(null);
     try {
+      // An older daemon has no tabs route (tabOptions null): the POST stays as it was.
+      const tabs = tabOptions ? { tabs: tabsOn.filter((id) => tabOptions.some((t) => t.id === id && !t.unavailable)) } : {};
       const share = await shareApi.startThreadShare(tab.id, mode === 'interact'
-        ? { mode, tools: p.tools, minutes, approval: p.approval, history, maskSecrets, ...(imagesRow ? { images } : {}) }
-        : { mode, tools: [], minutes, approval: p.approval, history, maskSecrets });
+        ? { mode, tools: p.tools, minutes, approval: p.approval, history, maskSecrets, ...(imagesRow ? { images } : {}), ...tabs }
+        : { mode, tools: [], minutes, approval: p.approval, history, maskSecrets, ...tabs });
       useShares.getState().put(tab.id, mode, share);
     } catch (e) {
       // 409 exists: this mode already has a live link (made in another tab): show it.
@@ -443,6 +485,7 @@ function NewLink({ tab, mode, settings }: { tab: Terminal; mode: ShareMode; sett
         {imagesRow && (
           <SwitchRow title="Allow images" hint={imagesBlocked ? IMAGES_NEED_REVIEW : IMAGES_HINT} on={images} disabled={imagesBlocked} onToggle={() => setImages((x) => !x)} />
         )}
+        {tabRows({ options: tabOptions, on: tabsOn, history, onToggle: (id) => setTabsOn((on) => toggled(tabOptions ?? [], on, id)) })}
       </Rows>
       {mode === 'interact' && <InfoLine>{interactWarning}</InfoLine>}
       {error && <span role="alert" style={errorLine}>{error}</span>}
@@ -458,11 +501,11 @@ function NewLink({ tab, mode, settings }: { tab: Terminal; mode: ShareMode; sett
 // ---- the dialog ---------------------------------------------------------------------------------
 
 /** One link's panel: its live link, the form to make it, or why there is none. */
-function LinkPanel({ tab, mode, shares, settings }: { tab: Terminal; mode: ShareMode; shares: ThreadShares; settings: ShareServerSettings | null }) {
+function LinkPanel({ tab, mode, shares, settings, tabOptions }: { tab: Terminal; mode: ShareMode; shares: ThreadShares; settings: ShareServerSettings | null; tabOptions: ShareTabOption[] | null }) {
   const share = shares[mode];
-  if (share) return <ActiveLink key={share.id} tab={tab} share={share} otherLive={!!shares[otherMode(mode)]} />;
+  if (share) return <ActiveLink key={share.id} tab={tab} share={share} otherLive={!!shares[otherMode(mode)]} tabOptions={tabOptions} />;
   if (mode === 'interact' && !interactAllowedFor(tab)) return <span data-testid="share-interact-hint" style={hintLine}>{INTERACT_NEEDS_CLAUDE}</span>;
-  if (settings?.configured) return <NewLink tab={tab} mode={mode} settings={settings} />;
+  if (settings?.configured) return <NewLink tab={tab} mode={mode} settings={settings} tabOptions={tabOptions} />;
   return <span style={hintLine}>Set up the share server in Settings › Sharing to make this link.</span>;
 }
 
@@ -537,9 +580,12 @@ export function ShareThreadModal({ tab, onClose }: { tab: Terminal; onClose: () 
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [picked, setPicked] = useState<ShareMode | null>(null);
+  // The tabs this thread can show viewers; null: an older daemon with no tabs route (no rows).
+  const [tabOptions, setTabOptions] = useState<ShareTabOption[] | null>(null);
 
   useEffect(() => {
     let alive = true;
+    shareApi.getShareTabs(tab.id).then((t) => { if (alive) setTabOptions(t); }).catch(() => { if (alive) setTabOptions(null); });
     void Promise.all([
       shareApi.getShareServerSettings().then((s) => { if (alive) setSettings(s); }).catch((e) => { if (alive) setLoadError(e instanceof Error ? e.message : String(e)); }),
       useShares.getState().loadThread(tab.id),
@@ -566,7 +612,7 @@ export function ShareThreadModal({ tab, onClose }: { tab: Terminal; onClose: () 
             <LinkTabs mode={mode} shares={shares} onPick={setPicked} gutter={isMobile ? 16 : 20} />
             {MODES.map((m) => (
               <div key={m} role="tabpanel" id={`share-panel-${m}`} aria-labelledby={`share-tab-${m}`} data-testid={`share-section-${m}`} hidden={m !== mode}>
-                <LinkPanel tab={tab} mode={m} shares={shares} settings={settings} />
+                <LinkPanel tab={tab} mode={m} shares={shares} settings={settings} tabOptions={tabOptions} />
               </div>
             ))}
           </>

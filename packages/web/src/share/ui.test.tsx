@@ -485,6 +485,31 @@ describe('ShareApp', () => {
     });
   });
 
+  it('share tabs: the owner turns Inbox on, a viewer opens it; off sends the viewer back to the thread at once', async () => {
+    const { ws } = await connect('pretty', 'view');
+    expect(screen.queryByRole('tablist')).toBeNull();
+    const cfg = (tabs: string[]) => ({ mode: 'view', tools: [], expiresAt: null, title: 'T', tabs });
+    act(() => {
+      ws.frame({ t: 'snapshot', kind: 'pretty', title: 'T', busy: false, items: [{ id: '1', seq: 1, payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }] } } }] });
+      ws.frame({ t: 'config', config: cfg(['previews:inbox', 'files']) });
+      ws.frame({ t: 'tabs', tabs: [{ id: 'previews:inbox', label: 'Inbox', icon: 'tray' }, { id: 'files', label: 'Files', icon: 'folder' }] });
+      ws.frame({ t: 'tab', tab: 'previews:inbox', cards: [{ id: 'c1', title: 'Run the tests', kind: 'command', at: '2026-12-02T10:00:00.000Z', body: ['npm test'] }] });
+    });
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Thread', 'Inbox1', 'Files']);
+    fireEvent.click(screen.getByRole('tab', { name: /Inbox/ }));
+    expect(screen.getByText('Run the tests')).toBeInTheDocument();
+    // The transcript stays mounted under the tab.
+    expect(document.querySelector('[data-share-item="1"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /Files/ }));
+    expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ t: 'files', rid: expect.any(String), op: 'list', path: '' });
+    act(() => { ws.frame({ t: 'config', config: cfg(['previews:inbox']) }); });
+    expect(screen.queryByRole('tab', { name: /Files/ })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Thread' })).toHaveAttribute('aria-selected', 'true');
+    act(() => { ws.frame({ t: 'config', config: cfg([]) }); });
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByText('Run the tests')).toBeNull();
+  });
+
   it('view only: no composer, no drafts; offline banner; ended screen', async () => {
     const { ws } = await connect('pretty', 'view');
     expect(screen.queryByLabelText(/Message to/)).toBeNull();

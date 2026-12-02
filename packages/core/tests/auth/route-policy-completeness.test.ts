@@ -56,6 +56,8 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/plugins/:id/files/text',
   // Inbox → Send a secret (2026-11-12): a thread uses a secret the owner sent it, by its ID (the daemon writes it).
   'POST /api/plugins/previews/secrets/use',
+  // Share tabs (2026-12-02): a thread sends the cards of a plugin's share tab for its own thread (threads:publish-share).
+  'PUT /api/plugins/:id/share/:tab/:terminalId',
   'GET /api/skills',
   // One route with two patterns (the bare /worker and /worker/*): Express lists the array as one path.
   '_ALL /api/plugins/:id/worker,/plugins/:id/worker/*',

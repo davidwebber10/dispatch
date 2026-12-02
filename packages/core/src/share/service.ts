@@ -27,6 +27,9 @@ import { SHARED_VIEWER_APPROVED_NOTE, SHARED_VIEWER_REMINDER, viewerMessage, vie
 import { maskFrame } from './mask.js';
 import { normalizeClaude } from '../status/events.js';
 import { ViewerFrames, type ScrubContext } from './viewer-scrub.js';
+import { FILES_TAB, TAB_LIMITS, isTabIds, type Card, type TabInfo } from './protocol.js';
+import { fetchDeniedStatic } from './gate-rules.js';
+import type { AvailableTab, ShareTabSource } from './tabs.js';
 
 export interface ShareInfo {
   id: string; terminalId: string; url: string; pin: string;
@@ -40,6 +43,8 @@ export interface ShareInfo {
    * masked for the viewers. Thread keys, the access token, the owner secret and the PINs are masked always.
    */
   maskSecrets: boolean;
+  /** The viewer tabs this link shows (`files`, `<plugin>:<tab>`): off by default, changeable while live. */
+  tabs: string[];
   expiresAt: number | null; createdAt: number;
   hostOnline: boolean;
   viewers: { vid: string; name: string }[];
@@ -157,6 +162,8 @@ export interface ShareServiceDeps {
   assist?: AssistRunner | null;
   /** The viewer image decoder (image-decode.ts; a test passes a fake). */
   images?: { decode(bytes: Buffer): Promise<CanonicalImage> };
+  /** Share tabs (share/tabs.ts): the Inbox and other plugin tabs, and Files. Absent = no tab can be turned on. */
+  tabs?: ShareTabSource;
   /** Test seams. */
   screen?: (text: string) => Promise<Verdict>;
   fetch?: typeof fetch;
@@ -207,7 +214,15 @@ interface Live {
   /** CLI, history off: the bytes since the share began (capped), the snapshot after a reconnect. */
   ptySince: string[];
   ptySinceBytes: number;
+  /** Files requests: recent times per viewer and for the whole share (rate limits). */
+  filesTimes: Map<string, number[]>;
+  filesRoom: number[];
 }
+
+/** Files requests a viewer may make per second, and the whole share per minute (Fable review, item 1). */
+const FILES_PER_SECOND = 4;
+const FILES_PER_MINUTE = 120;
+const RID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Keep the times of the last second; true when one more fits under `perSecond`. */
 function underRate(times: number[], now: number, perSecond: number): boolean {
@@ -339,7 +354,7 @@ export class ShareService {
     const url = this.d.config.read().url ?? '';
     return {
       id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}` : '', pin: row.pin,
-      kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, images: row.images, expiresAt: row.expiresAt, createdAt: row.createdAt,
+      kind: row.kind, mode: row.mode, tools: [...row.tools], approval: row.approval, history: row.history, maskSecrets: row.maskSecrets, images: row.images, tabs: [...row.tabs], expiresAt: row.expiresAt, createdAt: row.createdAt,
       hostOnline: !!l?.conn.online,
       viewers: (l?.viewers ?? []).map((v) => ({ vid: v.vid, name: v.name })),
       pending: this.pipeline.pending(row.id).map(({ pid, vid, name, text, length, reason, at, viewerEdited, rev, image }) => ({
@@ -396,12 +411,16 @@ export class ShareService {
     if (!res.ok) throw new ShareError(502, 'share_server_error', `The share server answered ${res.status}.`);
   }
 
-  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean; images?: boolean } {
+  private parseBody(body: unknown, partial: boolean): { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean; images?: boolean; tabs?: string[] } {
     const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
-    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean; images?: boolean } = {};
+    const out: { mode?: ShareMode; tools?: string[]; minutes?: number | null; approval?: ApprovalMode; history?: boolean; maskSecrets?: boolean; images?: boolean; tabs?: string[] } = {};
     if (b.images !== undefined) {
       if (typeof b.images !== 'boolean') throw new ShareError(400, 'bad_images', 'images must be true or false.');
       out.images = b.images;
+    }
+    if (b.tabs !== undefined) {
+      if (!isTabIds(b.tabs)) throw new ShareError(400, 'bad_tabs', `tabs must be a list of at most ${TAB_LIMITS.tabsMax} tab ids ("files", "<plugin>:<tab>").`);
+      out.tabs = [...b.tabs];
     }
     if (b.maskSecrets !== undefined) {
       if (typeof b.maskSecrets !== 'boolean') throw new ShareError(400, 'bad_mask_secrets', 'maskSecrets must be true or false.');
@@ -454,19 +473,21 @@ export class ShareService {
     const minutes = p.minutes === undefined ? defaults.minutes : p.minutes;
     const combo = comboProblem({ mode, minutes, tools, approval }) ?? toolsProblem(tools, approval, thread.mcpServers ?? []);
     if (combo) throw new ShareError(400, 'bad_share', combo);
+    const tabs = p.tabs ?? [];
+    this.checkTabs(thread, tabs, []);
     const now = this.now();
     const kind: ShareKind = thread.structured ? 'pretty' : 'cli';
     const images = p.images === true;
     if (images) this.checkImages(mode, kind, approval);
     const row: Omit<ShareRow, 'endedAt'> = {
-      id: newShareId(), terminalId, kind, mode, tools, approval, history: p.history === true, maskSecrets: p.maskSecrets ?? defaults.maskSecrets, images,
+      id: newShareId(), terminalId, kind, mode, tools, approval, history: p.history === true, maskSecrets: p.maskSecrets ?? defaults.maskSecrets, images, tabs,
       startSeq: kind === 'pretty' ? (this.d.journal?.page(terminalId, { limit: 1 }).lastSeq ?? 0) : 0,
       pin: newPin(), expiresAt: minutes === null ? null : now + minutes * 60_000, createdAt: now,
     };
     const pinSalt = newPinSalt();
     const ownerName = this.ownerName();
     const create: CreateShareBody & ShareImagesSetting = {
-      id: row.id, kind: row.kind, mode: row.mode, tools: row.tools, expiresAt: row.expiresAt, title: this.title(terminalId),
+      id: row.id, kind: row.kind, mode: row.mode, tools: row.tools, expiresAt: row.expiresAt, title: this.title(terminalId), tabs,
       pinSalt, pinHash: hashPin(pinSalt, row.pin), ...(ownerName ? { ownerName } : {}), images,
     };
     await this.relay('POST', row.id, create);
@@ -500,20 +521,26 @@ export class ShareService {
     // Allow images: asked for, it must fit the link; a switch to Always allow turns it off (Fable review H1).
     if (p.images === true) this.checkImages(mode, row.kind, approval);
     const images = p.images ?? (row.images && approval !== 'allow');
-    // The relay keeps mode, tools, the end time and the images switch; the approval policy is this computer's alone.
+    const tabs = p.tabs ?? row.tabs;
+    const thread = this.d.threads.get(terminalId);
+    if (p.tabs !== undefined && thread) this.checkTabs(thread, tabs, row.tabs);
+    // The relay keeps mode, tools, the end time, the images switch and the tabs; the approval policy is this
+    // computer's alone. A tab turned off goes from the room (and its cache) in this same PATCH: a failure is the
+    // owner's to see (Fable, item 4).
     try {
-      await this.relay('PATCH', row.id, { mode, tools, expiresAt, title: this.title(terminalId), images });
+      await this.relay('PATCH', row.id, { mode, tools, expiresAt, title: this.title(terminalId), images, tabs });
     } catch (err) {
       // The relay no longer has it: the share is over for good (never re-created under the same id or PIN).
       if (err instanceof ShareError && err.code === 'share_gone') this.endLocal(row.id);
       throw err;
     }
-    updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets, images });
+    updateShare(this.d.db, row.id, { tools, approval, expiresAt, maskSecrets, images, tabs });
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
     // Images went off: every waiting or queued message with an image is blocked now (the pump checks again anyway).
     if (!imagesAllowed(next)) this.pipeline.dropImages(row.id);
+    if (l && p.tabs !== undefined && (tabs.length !== row.tabs.length || tabs.some((t) => !row.tabs.includes(t)))) this.sendTabs(l, true);
     // M7: a new approval, or a new tool that needs "ask": the queued prompts the owner did not approve go back to the owner.
     if (approval !== row.approval || tools.some((t) => needsAsk(t) && !row.tools.includes(t))) this.pipeline.requeueForOwner(row.id);
     this.changed(terminalId, mode);
@@ -635,7 +662,7 @@ export class ShareService {
     const opts: HostConnectionOptions = {
       // Read at each connect (security review 2, L1): a rotated secret takes effect at the next connect.
       url: hostSocketUrl(url, row.id), secret: () => this.d.config.read().secret,
-      onOpen: () => this.sendSnapshot(row.id),
+      onOpen: () => { this.sendSnapshot(row.id); const l0 = this.live.get(row.id); if (l0) this.sendTabs(l0); },
       onFrame: (f) => this.onRoomFrame(row.id, f),
       onStatus: () => this.changed(row.terminalId, row.mode),
       onGone: () => this.endLocal(row.id),
@@ -654,7 +681,7 @@ export class ShareService {
     };
     const l: Live = {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
-      draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(),
+      draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
     };
     this.live.set(row.id, l);
     this.secretsCache = null; // the new PIN is masked from the first frame
@@ -914,13 +941,15 @@ export class ShareService {
         try { return (f?.() ?? []).filter((x) => typeof x === 'string' && x.length >= 8); } catch { return []; }
       };
       const floor = long(this.d.alwaysSecrets);
+      // The texts of live `kind: secret` Inbox items (Fable review, item 2): masked like every known secret.
+      const inboxSecrets = long(() => this.d.tabs?.secretTexts?.() ?? []);
       this.checkSecret(); // a rotate by the CLI is seen here, at most 10 s late
       const own = this.d.config.read().secret;
       if (own) floor.push(own);
       // The PINs of every live share (security review 2, M9): a view viewer must never see the interact PIN.
       for (const l of this.live.values()) { const pin = l.row.pin; if (pin) floor.push(pin, `${pin.slice(0, 4)}-${pin.slice(4)}`); }
       const order = (v: string[]) => [...new Set(v)].sort((a, b) => b.length - a.length);
-      this.secretsCache = { at: now, all: order([...long(this.d.knownSecrets), ...floor]), floor: order(floor) };
+      this.secretsCache = { at: now, all: order([...long(this.d.knownSecrets), ...inboxSecrets, ...floor]), floor: order(floor) };
     }
     return known ? this.secretsCache.all : this.secretsCache.floor;
   }
@@ -969,6 +998,9 @@ export class ShareService {
       case 'draft':
         // Passed to the owner's open pages only: never stored, logged or put in the thread.
         this.sendOwners(tid, { ...f, ...from });
+        return;
+      case 'files':
+        void this.onFilesRequest(l, f);
         return;
       case 'ended':
         // Ended for good, whatever the reason: a new share gets a new id and a new PIN.
@@ -1028,6 +1060,115 @@ export class ShareService {
       chunks.push(value);
     }
     return Buffer.concat(chunks);
+  }
+
+  // ── share tabs ──────────────────────────────────────────────────────────────
+
+  /** The tabs the Share dialog can offer for a thread (GET /api/terminals/:tid/share/tabs). */
+  availableTabs(terminalId: string): AvailableTab[] {
+    const thread = this.d.threads.get(terminalId);
+    if (!thread) throw new ShareError(404, 'not_found', 'Thread not found.');
+    return this.d.tabs?.available(thread, null) ?? [];
+  }
+
+  /** Every tab in `tabs` that is not in `before` must exist for this thread, and be allowed (Files: a git work tree). */
+  private checkTabs(thread: ShareThread, tabs: string[], before: string[]): void {
+    const added = tabs.filter((t) => !before.includes(t));
+    if (!added.length) return;
+    const avail = this.d.tabs?.available(thread, null) ?? [];
+    for (const id of added) {
+      const t = avail.find((x) => x.id === id);
+      if (!t) throw new ShareError(400, 'bad_tabs', `There is no "${id}" tab for this thread.`);
+      if (t.unavailable) throw new ShareError(400, 'tab_unavailable', t.unavailable);
+    }
+  }
+
+  /** History off: a tab shows only what was made after the share began. */
+  private tabSince(row: ShareRow): number | null { return row.history ? null : row.createdAt; }
+
+  /** A plugin tab's cards as they leave: a link to this computer, a local or a tailnet host is hidden (Fable, item 5). */
+  private cardsFor(row: ShareRow, tabId: string): Card[] {
+    let cards: Card[] = [];
+    try { cards = this.d.tabs?.cards(tabId, row.terminalId, this.tabSince(row)) ?? []; } catch (err) { console.warn('[share] a tab could not be read:', err instanceof Error ? err.message : err); }
+    const fetchCtx = this.gateContext().fetch;
+    return cards.map((c) => (c.kind === 'link' && 'deny' in fetchDeniedStatic(c.body, fetchCtx)
+      ? { id: c.id, title: c.title, at: c.at, ...(c.note ? { note: c.note } : {}), kind: 'text', body: 'A link on the owner’s computer or network (hidden here).' } as Card
+      : c));
+  }
+
+  /**
+   * The tabs of one share to its room: the labels of the tabs that are on, then each plugin tab's cards (Files has
+   * no cards: a viewer asks for each folder). At every (re)connect when a tab is on (Fable, item 4); `force` sends
+   * the list even when it is empty (a PATCH turned the last tab off).
+   */
+  private sendTabs(l: Live, force = false): void {
+    if (!l.conn.online || (!l.row.tabs.length && !force)) return;
+    const thread = this.d.threads.get(l.row.terminalId);
+    const avail = thread ? this.d.tabs?.available(thread, this.tabSince(l.row)) ?? [] : [];
+    const infos: TabInfo[] = [];
+    for (const id of l.row.tabs) {
+      const t = avail.find((x) => x.id === id);
+      if (t) infos.push({ id: t.id, label: t.label, icon: t.icon, ...(t.hint ? { hint: t.hint } : {}) });
+    }
+    l.conn.send({ t: 'tabs', tabs: infos });
+    for (const id of l.row.tabs) if (id !== FILES_TAB && infos.some((t) => t.id === id)) l.conn.send({ t: 'tab', tab: id, cards: this.cardsFor(l.row, id) });
+  }
+
+  /**
+   * A tab's content changed (an Inbox document, a plugin's publish): send it again to every live share that has it
+   * on, of one thread or (no `terminalId`) of every thread.
+   */
+  refreshTab(tabId: string, terminalId?: string): void {
+    this.secretsCache = null; // an Inbox secret just added is masked from the next frame
+    for (const l of this.live.values()) {
+      if (!l.conn.online || !l.row.tabs.includes(tabId) || (terminalId !== undefined && l.row.terminalId !== terminalId)) continue;
+      l.conn.send({ t: 'tab', tab: tabId, cards: this.cardsFor(l.row, tabId) });
+    }
+  }
+
+  /**
+   * PUT /api/plugins/:id/share/:tab/:terminalId: the owner, or the thread itself (`byThread`, its own key; the route
+   * checks the terminal), replaces the thread's cards of a plugin tab. The Inbox tab is built here, never published.
+   */
+  publishTab(pluginId: string, tab: string, terminalId: string, cards: unknown, byThread: boolean): { ok: true } {
+    if (!this.d.threads.get(terminalId)) throw new ShareError(404, 'not_found', 'Thread not found.');
+    const r = this.d.tabs?.publish?.(pluginId, tab, terminalId, cards, byThread) ?? 'unknown';
+    if (r === 'built-in') throw new ShareError(409, 'built_in', 'Dispatch builds this tab from the plugin\'s own data; it takes no published cards.');
+    if (r === 'no-grant') throw new ShareError(403, 'out_of_scope', `The plugin "${pluginId}" does not let threads publish to its share tab (threads:publish-share).`);
+    if (r !== 'ok') throw new ShareError(404, 'unknown_tab', `No enabled plugin has the share tab "${pluginId}:${tab}".`);
+    this.refreshTab(`${pluginId}:${tab}`, terminalId);
+    return { ok: true };
+  }
+
+  /** The plugins changed (enabled, disabled, a new version): every share with a tab on sends its tabs again. */
+  refreshAllTabs(): void {
+    for (const l of this.live.values()) if (l.row.tabs.length) this.sendTabs(l);
+  }
+
+  /** A viewer asks for a folder level or a file (Files on only). Rate limited per viewer and per share. */
+  private async onFilesRequest(l: Live, f: { rid?: unknown; vid?: unknown; op?: unknown; path?: unknown }): Promise<void> {
+    if (typeof f.rid !== 'string' || !RID_RE.test(f.rid) || typeof f.vid !== 'string' || !f.vid || (f.op !== 'list' && f.op !== 'read')
+      || typeof f.path !== 'string' || f.path.length > TAB_LIMITS.filesPathMaxChars) return;
+    const rid = f.rid; const vid = f.vid; const op: 'list' | 'read' = f.op; const rel = f.path;
+    const answer = (body: { ok: false; error: string } | Record<string, unknown>) => {
+      if (this.live.get(l.row.id) !== l) return;
+      l.conn.send({ t: 'files-res', vid, rid, path: rel, ...body } as HostFrame);
+    };
+    if (!l.row.tabs.includes(FILES_TAB) || !this.d.tabs) return answer({ ok: false, error: 'The owner turned Files off.' });
+    const now = this.now();
+    const mine = l.filesTimes.get(vid) ?? [];
+    l.filesTimes.set(vid, mine);
+    while (l.filesRoom.length && now - l.filesRoom[0] >= 60_000) l.filesRoom.shift();
+    if (l.filesRoom.length >= FILES_PER_MINUTE || !underRate(mine, now, FILES_PER_SECOND)) return answer({ ok: false, error: 'Too many requests. Wait a moment.' });
+    l.filesRoom.push(now);
+    if (l.filesTimes.size > 100) for (const k of l.filesTimes.keys()) if (k !== vid) l.filesTimes.delete(k);
+    const thread = this.d.threads.get(l.row.terminalId);
+    if (!thread) return answer({ ok: false, error: 'The thread is gone.' });
+    let body: Record<string, unknown>;
+    try { body = await this.d.tabs.files(thread, op, rel); } catch { body = { ok: false, error: 'The owner’s computer could not answer.' }; }
+    // The switch may have gone off while the answer was read.
+    if (!l.row.tabs.includes(FILES_TAB)) return;
+    answer(body);
   }
 
   private sendState(shareId: string, pid: string, state: PromptState, reason?: string, text?: string): void {

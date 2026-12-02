@@ -4,6 +4,7 @@ import {
   parseViewerFrame, pickConfig, IMAGE_LIMITS, IMAGE_TYPES, promptImageId, sniffImageType,
   type CreateShareBody, type HostPromptFrame, type ImageType, type ImageUploadError, type RoomToViewerImageFrame, type ShareImagesSetting, type EndReason, type PromptState, type RoomToHostFrame, type RoomToViewerFrame,
   type ShareConfig, type SnapshotFrame, type Viewer,
+  FILES_TAB, TAB_LIMITS, cleanCards, cleanFilesAnswer, cleanTabs, isTabId, type TabInfo, type ViewerFilesFrame,
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
@@ -78,6 +79,8 @@ export class ShareRoom extends DurableObject<Env> {
   private activityBuckets = new Map<string, Bucket>();
   /** Waiting images by imageId (memory only: a restart of the room drops them, and the viewer attaches again). */
   private heldImages = new Map<string, HeldImage>();
+  private filesBuckets = new Map<string, Bucket>();
+  private filesRoom: number[] = [];
 
   // ---- storage ----------------------------------------------------------------------------------
 
@@ -106,7 +109,7 @@ export class ShareRoom extends DurableObject<Env> {
   }
 
   private config(m: Meta): ShareConfig {
-    return { mode: m.mode, tools: m.tools, expiresAt: m.expiresAt, title: m.title };
+    return { mode: m.mode, tools: m.tools, expiresAt: m.expiresAt, title: m.title, tabs: m.tabs ?? [] };
   }
   private expired(m: Meta): boolean { return m.expiresAt !== null && m.expiresAt <= Date.now(); }
 
@@ -208,7 +211,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.snapshot = null;
     const m: Meta = {
       id, kind: body.kind, mode: body.mode, tools: body.tools, expiresAt: body.expiresAt,
-      title: body.title, pinHash: body.pinHash, pinSalt: body.pinSalt,
+      title: body.title, tabs: body.tabs ?? [], pinHash: body.pinHash, pinSalt: body.pinSalt,
       ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, LIMITS.nameMaxChars) : undefined,
       createdAt: Date.now(), wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, lockedIps: [], tokens: 0,
       images: (body as ShareImagesSetting).images === true,
@@ -222,11 +225,15 @@ export class ShareRoom extends DurableObject<Env> {
   private async applyConfig(m: Meta, patch: Partial<ShareConfig>): Promise<ShareConfig | null> {
     const next = pickConfig(patch, this.config(m));
     if (!isShareConfig(next)) return null;
-    m.mode = next.mode; m.tools = next.tools; m.expiresAt = next.expiresAt; m.title = next.title;
+    const { removed } = tabsAfterConfig(m.tabs, next.tabs);
+    m.mode = next.mode; m.tools = next.tools; m.expiresAt = next.expiresAt; m.title = next.title; m.tabs = next.tabs ?? [];
+    // A tab turned off: its cached cards go in this same change, before the answer (Fable review, item 4).
+    if (removed.length) await this.dropTabs(removed, m);
     await this.saveMeta(m);
     if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
     else await this.ctx.storage.deleteAlarm();
     this.toViewers({ t: 'config', config: next });
+    if (removed.length) this.toViewers({ t: 'tabs', tabs: await this.tabInfos(m) });
     return next;
   }
 
@@ -350,8 +357,51 @@ export class ShareRoom extends DurableObject<Env> {
     this.send(server, { t: 'images', on: this.imagesOn(m) });
     const snap = await this.loadSnapshot();
     if (snap) this.send(server, snap);
+    await this.sendTabsTo(server, m);
     this.announceViewers();
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // ---- share tabs -------------------------------------------------------------------------------
+
+  /** The labels of the tabs that are on, as the owner last sent them. */
+  private async tabInfos(m: Meta): Promise<TabInfo[]> {
+    return cleanTabs((await this.ctx.storage.get<TabInfo[]>('tabs')) ?? [], m.tabs ?? []);
+  }
+
+  /** Forget the cached cards of tabs that went off. */
+  private async dropTabs(ids: string[], m: Meta): Promise<void> {
+    await this.ctx.storage.delete(ids.map((id) => `tab:${id}`));
+    const infos = cleanTabs((await this.ctx.storage.get<TabInfo[]>('tabs')) ?? [], (m.tabs ?? []).filter((t) => !ids.includes(t)));
+    await this.ctx.storage.put('tabs', infos);
+  }
+
+  /** A late viewer: the tabs that are on, and the last cards of each. */
+  private async sendTabsTo(ws: WebSocket, m: Meta): Promise<void> {
+    const on = m.tabs ?? [];
+    if (!on.length) return;
+    const infos = await this.tabInfos(m);
+    if (infos.length) this.send(ws, { t: 'tabs', tabs: infos });
+    for (const id of on) {
+      if (id === FILES_TAB) continue;
+      const cards = await this.ctx.storage.get<unknown[]>(`tab:${id}`);
+      if (cards) this.send(ws, { t: 'tab', tab: id, cards: cleanCards(cards) });
+    }
+  }
+
+  /** A viewer asks for a folder level or a file of the thread (Files on only). The answer comes back to that viewer alone. */
+  private onFilesRequest(ws: WebSocket, a: ViewerAttachment, m: Meta, f: ViewerFilesFrame) {
+    const refuse = (error: string) => this.send(ws, { t: 'files-res', rid: f.rid, path: f.path, ok: false, error });
+    if (!(m.tabs ?? []).includes(FILES_TAB)) return refuse('The owner turned Files off.');
+    const now = Date.now();
+    this.filesRoom = this.filesRoom.filter((t) => now - t < 60_000);
+    if (!bucket(this.filesBuckets, a.vid, TAB_LIMITS.filesPerSecond).take() || this.filesRoom.length >= TAB_LIMITS.filesRoomPerMinute) {
+      return refuse('Too many requests. Wait a moment.');
+    }
+    this.filesRoom.push(now);
+    const h = this.host();
+    if (!h) return refuse('The owner is offline. Try again later.');
+    this.send(h, { t: 'files', rid: f.rid, vid: a.vid, op: f.op, path: f.path });
   }
 
   // ---- hibernation handlers ---------------------------------------------------------------------
@@ -384,6 +434,7 @@ export class ShareRoom extends DurableObject<Env> {
       this.presenceBuckets.delete(a.vid);
       this.draftBuckets.delete(a.vid);
       this.activityBuckets.delete(a.vid);
+      this.filesBuckets.delete(a.vid);
       this.announceViewers(ws);
     }
   }
@@ -439,6 +490,31 @@ export class ShareRoom extends DurableObject<Env> {
         }
         return;
       }
+      case 'tabs': {
+        // Only tabs that are on; the cards of a tab no longer listed go.
+        const list = cleanTabs(f.tabs, m.tabs ?? []);
+        const before = (await this.ctx.storage.get<TabInfo[]>('tabs')) ?? [];
+        const gone = before.map((t) => t.id).filter((id) => !list.some((t) => t.id === id));
+        if (gone.length) await this.ctx.storage.delete(gone.map((id) => `tab:${id}`));
+        await this.ctx.storage.put('tabs', list);
+        this.toViewers({ t: 'tabs', tabs: list });
+        return;
+      }
+      case 'tab': {
+        // A tab that is off is dropped here: the room never keeps or passes its cards.
+        if (!isTabId(f.tab) || f.tab === FILES_TAB || !(m.tabs ?? []).includes(f.tab)) return;
+        const cards = cleanCards(f.cards);
+        await this.ctx.storage.put(`tab:${f.tab}`, cards);
+        this.toViewers({ t: 'tab', tab: f.tab, cards });
+        return;
+      }
+      case 'files-res': {
+        // To the asking viewer only, and never stored.
+        if (!(m.tabs ?? []).includes(FILES_TAB) || typeof f.vid !== 'string') return;
+        const ans = cleanFilesAnswer(f);
+        if (ans) this.toVid(f.vid, { t: 'files-res', ...ans });
+        return;
+      }
       case 'end':
         await this.end('revoked');
         return;
@@ -462,6 +538,7 @@ export class ShareRoom extends DurableObject<Env> {
     }
     const m = await this.live();
     if (!m) return;
+    if (f.t === 'files') return this.onFilesRequest(ws, a, m, f);
     if (f.t === 'activity') {
       // Visible or not, to the host only (the owner's "Viewing now"); never to other viewers, never stored.
       if (!bucket(this.activityBuckets, a.vid, LIMITS.activityPerSecond).take()) return;
@@ -736,4 +813,9 @@ async function readCapped(req: Request, max: number): Promise<Uint8Array | null>
   let at = 0;
   for (const c of chunks) { out.set(c, at); at += c.byteLength; }
   return out;
+}
+
+/** What a config change does to the tabs: the ones it turned off (their cached cards must go at once). */
+export function tabsAfterConfig(before: readonly string[] | undefined, after: readonly string[] | undefined): { removed: string[] } {
+  return { removed: (before ?? []).filter((t) => !(after ?? []).includes(t)) };
 }

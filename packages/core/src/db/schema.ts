@@ -752,4 +752,20 @@ function initializeSchema(db: Database.Database): void {
     const cols = db.pragma('table_info(message_source)') as { name: string }[];
     if (!cols.some((c) => c.name === 'name')) db.exec('ALTER TABLE message_source ADD COLUMN name TEXT');
   });
+  // Share tabs (2026-12-02): the tabs a link shows (a JSON list, `files` and `<plugin>:<tab>`), and the cards a
+  // plugin published for one thread's tab (share/tabs.ts). The Inbox tab is built from its documents, not stored here.
+  migrate(db, 'thread-shares-tabs', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'tabs')) db.exec("ALTER TABLE thread_shares ADD COLUMN tabs TEXT NOT NULL DEFAULT '[]'");
+  });
+  migrate(db, 'share-tab-cards', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS share_tab_cards (
+      plugin_id   TEXT NOT NULL,
+      tab         TEXT NOT NULL,
+      terminal_id TEXT NOT NULL,
+      cards       TEXT NOT NULL,
+      updated_at  INTEGER NOT NULL,
+      PRIMARY KEY (plugin_id, tab, terminal_id)
+    );
+  `));
 }

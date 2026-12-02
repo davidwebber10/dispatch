@@ -558,6 +558,69 @@ describe('ShareThreadModal', () => {
     expect(inInteract().queryByRole('switch', { name: 'Allow images' })).toBeNull();
   });
 
+  describe('share tabs (Show Inbox, Show Files)', () => {
+    const INBOX = { id: 'previews:inbox', label: 'Inbox', icon: 'tray' as const, count: 3 };
+    const FILES = { id: 'files', label: 'Files', icon: 'folder' as const };
+    const tabsWith = (files: typeof FILES & { unavailable?: string } = FILES) => vi.spyOn(shareApi, 'getShareTabs').mockResolvedValue([INBOX, files]);
+
+    it('no link yet: both rows are off by default in each tab, with the Inbox count; on goes in the POST body', async () => {
+      setup();
+      tabsWith();
+      const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue(shareFixture());
+      render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+      const inbox = await waitFor(() => inView().getByRole('switch', { name: 'Show Inbox' }));
+      expect(checked(inbox)).toBe(false);
+      expect(checked(inView().getByRole('switch', { name: 'Show Files' }))).toBe(false);
+      expect(inView().getByTestId('share-tab-hint-previews:inbox').textContent).toMatch(/Only new Inbox items/);
+      // With earlier messages on, the hint gives the count of the earlier items.
+      fireEvent.click(inView().getByRole('switch', { name: 'Include earlier messages' }));
+      expect(inView().getByTestId('share-tab-hint-previews:inbox').textContent).toMatch(/3 items/);
+      fireEvent.click(inbox);
+      fireEvent.click(inView().getByRole('switch', { name: 'Show Files' }));
+      openInteract();
+      expect(checked(inInteract().getByRole('switch', { name: 'Show Inbox' }))).toBe(false);
+      openViewOnly();
+      fireEvent.click(inView().getByRole('button', { name: 'Create View only link' }));
+      await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ mode: 'view', history: true, tabs: ['previews:inbox', 'files'] })));
+    });
+
+    it('Files that cannot show: the switch is off and disabled, with the reason', async () => {
+      setup();
+      tabsWith({ ...FILES, unavailable: 'Files needs a git work tree.' } as never);
+      render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+      const files = await waitFor(() => inView().getByRole('switch', { name: 'Show Files' }));
+      expect(isDisabled(files)).toBe(true);
+      expect(inView().getByText('Files needs a git work tree.')).toBeTruthy();
+    });
+
+    it('a live link shows its tabs and PATCHes a change at once; off takes the tab away', async () => {
+      setup({ shares: sharesFixture({ view: { tabs: ['previews:inbox'] } }) });
+      tabsWith();
+      const change = vi.spyOn(shareApi, 'changeThreadShare').mockResolvedValue(shareFixture({ tabs: ['previews:inbox', 'files'] }));
+      render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+      const inbox = await waitFor(() => inView().getByRole('switch', { name: 'Show Inbox' }));
+      expect(checked(inbox)).toBe(true);
+      fireEvent.click(inView().getByRole('switch', { name: 'Show Files' }));
+      await waitFor(() => expect(change).toHaveBeenCalledWith('t1', 'view', { tabs: ['previews:inbox', 'files'] }));
+      await waitFor(() => expect(checked(inView().getByRole('switch', { name: 'Show Files' }))).toBe(true));
+      change.mockResolvedValue(shareFixture({ tabs: ['files'] }));
+      fireEvent.click(inView().getByRole('switch', { name: 'Show Inbox' }));
+      await waitFor(() => expect(change).toHaveBeenLastCalledWith('t1', 'view', { tabs: ['files'] }));
+    });
+
+    it('an older daemon with no tabs route: no rows, and the POST has no tabs', async () => {
+      setup();
+      vi.spyOn(shareApi, 'getShareTabs').mockRejectedValue(new Error('GET failed: 404'));
+      const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue(shareFixture());
+      render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+      await screen.findByTestId('share-section-view');
+      expect(inView().queryByRole('switch', { name: 'Show Inbox' })).toBeNull();
+      fireEvent.click(inView().getByRole('button', { name: 'Create View only link' }));
+      await waitFor(() => expect(start).toHaveBeenCalled());
+      expect(start.mock.calls[0][1]).not.toHaveProperty('tabs');
+    });
+  });
+
   it('Extend: the time left opens a menu; a pick PATCHes minutes on that mode; the PATCH never has a mode', async () => {
     setup({ shares: sharesFixture({ view: {} }) });
     const change = vi.spyOn(shareApi, 'changeThreadShare').mockResolvedValue(shareFixture());

@@ -16,6 +16,11 @@ import { useActivitySender } from './activity';
 import { useViewerTheme } from './theme';
 import { viewerColorOf } from './colors';
 import { PresenceLayer, usePointerScreen, usePresenceSender, type PresencePeer } from './presence';
+import type { ShareAction } from './state';
+import { initialTabs, tabsReducer, visibleTabs } from './tabs/state';
+import { THREAD_TAB, TabBar } from './tabs/TabBar';
+import { CardList } from './tabs/CardList';
+import { FilesPanel } from './tabs/FilesPanel';
 
 /** xterm only for a CLI share: a Pretty share never downloads it. */
 const CliView = lazy(() => import('./CliView').then((m) => ({ default: m.CliView })));
@@ -75,7 +80,11 @@ function visiblePrompts(prompts: MyPrompt[], items: unknown[], me: Who | null): 
 
 function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void }) {
   const theme = useViewerTheme();
-  const [s, dispatch] = useReducer(shareReducer, initialState);
+  const [s, dispatchShare] = useReducer(shareReducer, initialState);
+  // The tabs keep their own state (tabs/state.ts); every socket action goes to both reducers.
+  const [tabs, dispatchTabs] = useReducer(tabsReducer, initialTabs);
+  const dispatch = useCallback((a: ShareAction) => { dispatchShare(a); dispatchTabs(a); }, []);
+  const [activeTab, setActiveTab] = useState<string>(THREAD_TAB);
   const feed = useMemo(() => new CliFeed(), []);
   const [epoch, setEpoch] = useState(0);
   const { send } = useShareSocket(id, true, { dispatch, feed, onSignedOut }, epoch);
@@ -140,6 +149,12 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   if (s.me && !people.some((p) => p.id === s.me!.id)) people.push(s.me);
   const drafts = Object.values(s.drafts);
   const prompts = visiblePrompts(s.prompts, s.items, s.me);
+  const shownTabs = visibleTabs(tabs);
+  // The owner turned the open tab off: back to the thread at once.
+  const active = activeTab === THREAD_TAB || shownTabs.some((t) => t.id === activeTab) ? activeTab : THREAD_TAB;
+  const activeInfo = shownTabs.find((t) => t.id === active);
+  const counts: Record<string, number> = {};
+  for (const t of shownTabs) if (t.id !== 'files') counts[t.id] = tabs.cards[t.id]?.length ?? 0;
   // A phone or a touch screen draws no one's pointer, highlight or edge marker (it never sends one either).
   const overlay = pointerScreen ? <PresenceLayer peers={peers} container={container} kind={s.kind ?? 'pretty'} term={term} /> : null;
 
@@ -151,7 +166,19 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
       )}
       {!s.connected && s.me && s.hostOnline && <div className="share-offline share-offline--quiet" role="status">Reconnecting…</div>}
       {s.notice && <div className="share-offline share-offline--quiet" role="status">{s.notice}</div>}
-      <div className="share-main">
+      {s.me && shownTabs.length > 0 && <TabBar tabs={shownTabs} counts={counts} active={active} onPick={setActiveTab} />}
+      {activeInfo && (
+        <div className="share-tab-panel" role="tabpanel" aria-label={activeInfo.label}>
+          <div className="share-tab-panel__inner">
+            {activeInfo.hint && <p className="share-tab-panel__hint">{activeInfo.hint}</p>}
+            {activeInfo.id === 'files'
+              ? <FilesPanel answers={tabs.files} send={send} online={s.connected && s.hostOnline} />
+              : <CardList cards={tabs.cards[activeInfo.id] ?? []} empty="Nothing here yet." />}
+          </div>
+        </div>
+      )}
+      {/* The transcript stays mounted under a tab, so its scroll place and the terminal survive. */}
+      <div className={`share-main${activeInfo ? ' share-main--hidden' : ''}`}>
         {!s.me ? (
           <div className="share-center"><span className="share-shimmer">Connecting…</span></div>
         ) : s.kind === 'cli' ? (
