@@ -1,22 +1,14 @@
 import type { ShareViewer } from '../api/share';
+import { viewerColorOf } from '../share/colors';
 
 /**
- * A viewer's color and initials, for the avatars of the Sharing chip (share a thread live,
- * 2026-12-01). The contract's `viewers` rows carry no color, so one is picked from the vid: the
- * same viewer gets the same color on every render and on every page that uses this function. A row
- * that does carry a `color` (a newer daemon) keeps it. The colors are theme tokens (colorLiterals).
+ * A viewer's color, for the avatars of the Sharing chip and the share bar (share a thread live,
+ * 2026-12-01): the one viewer colour of share/colors.ts, so the circle, the name, the pointer and the
+ * sender label of a viewer are the same colour. The protocol palette is the one place colours are
+ * literal (share/protocol.ts, allowed by colorLiterals).
  */
-const PALETTE = [
-  'var(--term-magenta)', 'var(--color-status-green)', 'var(--color-status-amber)', 'var(--term-cyan)',
-  'var(--color-status-coral)', 'var(--color-status-blue)', 'var(--term-bright-magenta)', 'var(--color-status-yellow)',
-];
-
 export function viewerColor(v: ShareViewer): string {
-  const own = (v as { color?: unknown }).color;
-  if (typeof own === 'string' && own) return own;
-  let h = 0;
-  for (const ch of v.vid) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return PALETTE[h % PALETTE.length];
+  return viewerColorOf(v.vid, (v as { color?: unknown }).color);
 }
 
 /** One or two letters: "Ann Lee" -> "AL", "bo" -> "B". */

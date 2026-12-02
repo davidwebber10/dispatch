@@ -8,6 +8,9 @@
  * and an MCP server ticked, so only "Ask me every time" can be picked).
  * Hide secrets (owner decision 2026-12-01): every modal scene and the settings scene show the switch;
  * mask=0 turns it off on the live links, dmask=0 turns the Settings default off.
+ * Owner presence (2026-12-01): owner-presence-pretty (the owner's chat with two viewers' pointers, one
+ * from each link, and a highlight) and owner-presence-cli (the owner's terminal with a viewer's pointer
+ * and highlight on the cells).
  * It renders the real components with sample data. `fetch` and `WebSocket` are stand-ins in this
  * page, so nothing reaches a daemon: no thread and no share is made. The CLI scenes draw a stand-in
  * terminal (xterm needs a live PTY socket).
@@ -38,6 +41,12 @@ import { Composer } from '../src/components/tabs/chat/Composer';
 import { SharingSection } from '../src/components/settings/SharingSection';
 import { UserBubble, AssistantText } from '../src/components/tabs/chat/timeline/leaves';
 import { applyTheme } from '../src/themes/apply';
+import { MessageScroller } from '@shadcn/react/message-scroller';
+import { Terminal as XTerm } from '@xterm/xterm';
+import '@xterm/xterm/css/xterm.css';
+import type { ConvItem } from '../src/api/types';
+import { renderTimeline } from '../src/components/tabs/chat/timeline';
+import { OwnerPresence, OwnerPresenceInParent } from '../src/components/share/OwnerPresence';
 import { dispatchLight } from '../src/themes/dispatchLight';
 
 const q = new URLSearchParams(location.search);
@@ -114,6 +123,21 @@ setShareSocketFactory(() => {
 class NoSocket { onopen = null; onclose = null; onmessage = null; onerror = null; readyState = 0; send() {} close() {} addEventListener() {} removeEventListener() {} }
 (window as unknown as { WebSocket: unknown }).WebSocket = NoSocket;
 
+/** A viewer's presence frame from one link, as the daemon forwards it to the owner. */
+function presence(id: string, name: string, mode: 'view' | 'interact', cursor: unknown, sel: unknown) {
+  for (const ws of shareSockets) ws.onmessage?.({ data: JSON.stringify({ t: 'presence', who: { id, name, color: '#000000' }, cursor, sel, mode, shareId: mode === 'view' ? 'abcdefghjkmn' : 'pqrstvwxyz23' }) });
+}
+
+// The owner presence scenes are for a desktop with a mouse; a headless browser may say otherwise.
+if (scene.startsWith('owner-presence')) {
+  const mm = window.matchMedia.bind(window);
+  window.matchMedia = (query: string) => {
+    const real = mm(query);
+    if (!query.includes('pointer: fine')) return real;
+    return { matches: true, media: query, onchange: null, addEventListener: real.addEventListener.bind(real), removeEventListener: real.removeEventListener.bind(real), addListener() {}, removeListener() {}, dispatchEvent: () => false } as MediaQueryList;
+  };
+}
+
 function draft(id: string, name: string, color: string, text: string) {
   for (const ws of shareSockets) ws.onmessage?.({ data: JSON.stringify({ t: 'draft', who: { id, name, color }, text }) });
 }
@@ -134,10 +158,12 @@ function liveShares(): Record<string, ThreadShares> {
   if (scene.startsWith('pretty')) return { t1: interactOnly(share({ viewers: [...viewers, { vid: 'v3', name: 'Mara Chen' }], pending: scene.includes('approval') ? pending : [] })) };
   if (scene.startsWith('cli')) return { t3: interactOnly(share({ terminalId: 't3', kind: 'cli', viewers, pending: scene.includes('approval') ? pending : [] })) };
   if (scene === 'chat-viewer-label') return {};
+  if (scene === 'owner-presence-pretty') return { t1: { view: viewShare({ viewers: [viewers[0]] }), interact: share({ viewers: [viewers[1]] }) } };
+  if (scene === 'owner-presence-cli') return { t3: { view: viewShare({ terminalId: 't3', kind: 'cli', viewers: [viewers[0]] }), interact: share({ terminalId: 't3', kind: 'cli', viewers: [viewers[1]] }) } };
   return {};
 }
 useShares.setState({ live: liveShares(), started: true });
-useViewing.setState({ id: scene.startsWith('cli') ? 't3' : 't1' });
+useViewing.setState({ id: scene.startsWith('cli') || scene === 'owner-presence-cli' ? 't3' : 't1' });
 if (q.get('typing') === 'on') localStorage.setItem('dispatch:share:ownerDrafts:k3m9q2wz7hxa', '1');
 else localStorage.removeItem('dispatch:share:ownerDrafts:k3m9q2wz7hxa');
 
@@ -223,6 +249,84 @@ function CliThread() {
   );
 }
 
+// ---- owner presence ------------------------------------------------------------------------------
+// The owner's chat: the real timeline (renderTimeline) of journal items with seqs, so each drawn unit
+// carries data-share-item; the viewers' anchors name those seqs, as on the share page.
+const ownerItems: ConvItem[] = [
+  { kind: 'user', text: 'The Canadian orders round tax per line. Find where that happens.', seq: 1, uuid: 'op-u1' },
+  { kind: 'assistant', text: 'It happens in `src/tax/round.ts`: `roundLine()` rounds each line to 2 places before the sum. Canada wants the rounding on the order total, so a 3-line order can be off by a cent.', seq: 2, uuid: 'op-a2' },
+  { kind: 'tool', toolId: 'op-t3', toolName: 'Bash', toolInput: JSON.stringify({ command: 'npm test -- tax' }), seq: 3 },
+  { kind: 'tool-result', toolId: 'op-t3', text: 'Tests  12 passed (12)', seq: 4 },
+  { kind: 'user', text: 'Can you also check the Quebec QST case? It has two taxes on one line.', source: 'viewer', viewerName: 'Jason Detamore', seq: 5, uuid: 'op-u5' } as ConvItem,
+  { kind: 'assistant', text: 'Yes. QST stacks on GST, so both must round on the total too. I will add a test for a Quebec order with three lines.', seq: 6, uuid: 'op-a6' },
+];
+
+function OwnerPrettyScene() {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      // Jeff (View only link) points at the prose and highlights a phrase in it; Jason (Interact) at his own message.
+      presence('v1', 'Jeff Hill', 'view', { item: '2', fx: 0.58, fy: 0.62 }, { item: '2', start: 15, end: 31 });
+      presence('v2', 'Jason Detamore', 'interact', { item: '5', fx: 0.42, fy: 0.7 }, null);
+    }, 400);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div style={page}>
+      <Sidebar />
+      <main style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        <GroupedTabBar />
+        <MessageScroller.Provider>
+          <MessageScroller.Root style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+            <MessageScroller.Viewport style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+              <MessageScroller.Content style={{ maxWidth: 768, margin: '0 auto', padding: '24px 20px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+                {renderTimeline(ownerItems, () => {}, new Set())}
+              </MessageScroller.Content>
+              <OwnerPresenceInParent terminalId="t1" kind="pretty" />
+            </MessageScroller.Viewport>
+          </MessageScroller.Root>
+        </MessageScroller.Provider>
+        <Composer terminalId="t1" sessionId="s1" tab={claude} busy={false} turnRuns={0 as never} onSend={async () => {}} footer={null} />
+      </main>
+    </div>
+  );
+}
+
+function OwnerCliScene() {
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null);
+  const [term, setTerm] = useState<XTerm | null>(null);
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!host) return;
+    const t = new XTerm({ fontFamily: 'JetBrains Mono, monospace', fontSize: 13, cols: 110, rows: 30, cursorBlink: false, theme: { background: getComputedStyle(document.documentElement).getPropertyValue('--color-terminal').trim() || undefined } });
+    t.open(host);
+    t.write([
+      '$ claude', '', '> Refactor the order importer to stream the CSV', '',
+      '\x1b[32m●\x1b[0m Reading src/import/orders.ts',
+      '\x1b[32m●\x1b[0m The importer loads the whole file in memory. I will switch it to a stream parser.', '',
+      '  Edit src/import/orders.ts (+42 -31)', '  Edit src/import/orders.test.ts (+18 -2)', '',
+      '\x1b[32m●\x1b[0m Bad rows now go to import-report.csv with the line number and the reason.', '', '> ',
+    ].join('\r\n'));
+    setTerm(t);
+    const p = setTimeout(() => {
+      presence('v2', 'Jason Detamore', 'interact', { col: 44, row: 10 }, { start: { col: 2, row: 10 }, end: { col: 46, row: 10 } });
+    }, 500);
+    return () => { clearTimeout(p); t.dispose(); setTerm(null); };
+  }, [host]);
+  return (
+    <div style={page}>
+      <Sidebar active="t3" />
+      <main style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        <GroupedTabBar />
+        <div ref={setFrame} style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden', background: 'var(--color-terminal)' }}>
+          <div ref={setHost} style={{ position: 'absolute', inset: 15 }} />
+          <OwnerPresence terminalId="t3" kind="cli" container={frame} term={term} />
+        </div>
+        <ShareBar terminalId="t3" />
+      </main>
+    </div>
+  );
+}
+
 function MenuScene() {
   const inline = scene === 'menu-details';
   return (
@@ -281,6 +385,8 @@ function IndicatorScene() {
 }
 
 function App() {
+  if (scene === 'owner-presence-pretty') return <OwnerPrettyScene />;
+  if (scene === 'owner-presence-cli') return <OwnerCliScene />;
   if (scene.startsWith('menu')) return <MenuScene />;
   if (scene.startsWith('modal')) return <ModalScene />;
   if (scene.startsWith('settings')) return <SettingsScene />;

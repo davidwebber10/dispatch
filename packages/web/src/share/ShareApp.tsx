@@ -12,6 +12,7 @@ import { foldItems } from './items';
 import { ENDED_COPY, initialState, shareReducer, timeLeft, type MyPrompt, type ShareState } from './state';
 import { useShareSocket } from './useShareSocket';
 import { useViewerTheme } from './theme';
+import { viewerColorOf } from './colors';
 import { PresenceLayer, usePresenceSender, type PresencePeer } from './presence';
 
 /** xterm only for a CLI share: a Pretty share never downloads it. */
@@ -112,7 +113,7 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
 
   const peers: PresencePeer[] = Object.values(s.peers).map((p) => ({ who: p.who, cursor: p.cursor, sel: p.sel, at: p.at }));
   const owner: Who = s.peers.owner?.who ?? s.drafts.owner?.who ?? { id: 'owner', name: s.ownerName ?? 'Owner', color: OWNER_COLOR };
-  const people: Who[] = [owner, ...s.viewers.map((v) => (s.me && v.vid === s.me.id ? s.me : { id: v.vid, name: v.name, color: colorFor(v.vid) }))];
+  const people: Who[] = [owner, ...s.viewers.map((v) => (s.me && v.vid === s.me.id ? s.me : { id: v.vid, name: v.name, color: viewerColorOf(v.vid) }))];
   // The owner's messages and other viewers' messages are other people's; my own echo is mine.
   const senderOf: SenderOf = (viewerName) => {
     if (viewerName === null) return { name: owner.name, color: owner.color };

@@ -7,6 +7,7 @@ import { turnRuns, type ShareMode } from '../../api/share';
 import { useFeature } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
 import { viewerColor, viewerInitials } from '../../lib/shareViewers';
+import { viewerColorOf } from '../../share/colors';
 import type { ShareFrame } from '../../api/share-socket';
 import { IconButton } from '../ui';
 import { ShareThreadModal } from './ShareThreadModal';
@@ -18,7 +19,10 @@ export const VIEWER_TURN_NOTICE = "A viewer's message is running. Your message w
 /** The owner's color in the bar. The daemon sends the owner's pointer as #0090ff (spec); this is the theme's blue. */
 const OWNER_COLOR = 'var(--color-status-blue)';
 
-/** The colors the room gave each viewer, learned from their presence and draft frames (the viewers list has none). */
+/**
+ * The colors the room gave each viewer, learned from their presence and draft frames (the viewers
+ * list has none), through viewerColorOf: a frame's colour counts only when it is a room colour.
+ */
 function useViewerColors(subscribe: ((fn: (f: ShareFrame) => void) => () => void) | undefined): Record<string, string> {
   const [colors, setColors] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -26,7 +30,7 @@ function useViewerColors(subscribe: ((fn: (f: ShareFrame) => void) => () => void
     return subscribe((f) => {
       const who = f.who as { id?: unknown; color?: unknown } | undefined;
       if ((f.t !== 'presence' && f.t !== 'draft') || !who || typeof who.id !== 'string' || typeof who.color !== 'string') return;
-      const id = who.id, color = who.color;
+      const id = who.id, color = viewerColorOf(who.id, who.color);
       setColors((c) => (c[id] === color ? c : { ...c, [id]: color }));
     });
   }, [subscribe]);
@@ -131,8 +135,8 @@ export function ShareBar({ terminalId, ownerDraft, safeBottom = false }: { termi
   const viewers = links.flatMap((l) => (rooms[l.mode] ?? l.viewers).map((v) => ({ ...v, mode: l.mode })));
   // A viewer who types but is not in the list yet (the list event is late) still shows.
   const people = [
-    ...viewers.map((v) => ({ id: v.vid, name: v.name, mode: v.mode as ShareMode | null, color: byId.get(v.vid)?.who.color ?? colors[v.vid] ?? viewerColor(v) })),
-    ...drafts.filter((d) => !viewers.some((v) => v.vid === d.who.id)).map((d) => ({ id: d.who.id, name: d.who.name, mode: d.mode, color: d.who.color })),
+    ...viewers.map((v) => ({ id: v.vid, name: v.name, mode: v.mode as ShareMode | null, color: colors[v.vid] ?? viewerColor(v) })),
+    ...drafts.filter((d) => !viewers.some((v) => v.vid === d.who.id)).map((d) => ({ id: d.who.id, name: d.who.name, mode: d.mode, color: viewerColorOf(d.who.id, d.who.color) })),
   ];
   const n = viewers.length;
   const modeTag = shares.view && shares.interact ? 'View + Interact' : shares.interact ? 'Interact' : 'View only';

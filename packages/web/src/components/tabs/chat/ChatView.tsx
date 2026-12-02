@@ -6,6 +6,7 @@ import { SignedOutCard } from './SignedOutCard';
 import { ConnectClaudeCard } from '../../connections/ConnectClaudeCard';
 import { ApprovalCards } from './ApprovalCards';
 import { ShareApprovalCards } from '../../share/ShareApprovalCards';
+import { OwnerPresenceInParent } from '../../share/OwnerPresence';
 import { InterruptedCard } from './InterruptedCard';
 import { ModelSwitcher } from './ModelSwitcher';
 import { isClaudeAuthError } from '../../endless/ClaudeLogin';
@@ -240,7 +241,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
             Viewport is overflow-hidden, which already zeroes its automatic minimum size. */}
         <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
         <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex', visibility: ready || hasPendingQuestion ? 'visible' : 'hidden' }}>
-          <MessageScroller.Viewport preserveScrollOnPrepend onScroll={onViewportScroll} style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+          <MessageScroller.Viewport preserveScrollOnPrepend onScroll={onViewportScroll} style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
             {/* Bottom padding matches the top: the last row — usually the Working… indicator —
                 used to sit 8px off the composer, which read as cramped on a phone. */}
             <MessageScroller.Content style={{ maxWidth: 768, margin: '0 auto', padding: '24px 20px 24px', display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -272,6 +273,11 @@ export function ChatView({ terminalId }: { terminalId: string }) {
                 </MessageScroller.Item>
               )}
             </MessageScroller.Content>
+            {/* Share a thread live: the viewers' pointers and highlights over the messages, and the
+                owner's own pointer out to them (desktop, live share only). Not a Content child: the
+                scroller reads Content's children as messages. The viewport takes no ref (React 18):
+                the layer's container is the element it sits in. */}
+            <OwnerPresenceInParent terminalId={terminalId} kind="pretty" />
           </MessageScroller.Viewport>
           {/* Floating (NOT a Content child — see LoadingOlderPill's doc comment for why)
               "Loading earlier…" pill while a loadOlder() fetch is in flight. */}
