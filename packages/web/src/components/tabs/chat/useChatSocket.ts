@@ -8,6 +8,7 @@ import { threadViewCache } from '../../../lib/threadViewCache';
 import { shownThisTurn, withSeq, type ChatHistory } from './useChatHistory';
 import type { ApiRetry, AuthRequired, CompactResult } from './useStructuredChat';
 import type { ChatBusy } from './useChatBusy';
+import { nextRevealed } from './reveal';
 
 // The live socket of a structured chat and the fold of its events into the timeline. Moved out of
 // useStructuredChat.ts unchanged (W3-C, move-only split).
@@ -58,24 +59,10 @@ function appendWithEchoMatch(prev: ConvItem[], add: ConvItem[]): ConvItem[] {
  * JSON. Deltas are buffered here and applied to the items in a single rAF flush
  * (see below) so a burst of tokens costs ~one render per frame, not per token.
  * `revealed` is how much of `text` has been shown so far for assistant/thinking
- * blocks — see REVEAL_CATCHUP below; unused for tool blocks. */
+ * blocks — see REVEAL_CATCHUP in reveal.ts; unused for tool blocks. */
 interface BlockRec { key: string; kind: 'assistant' | 'thinking' | 'tool'; jsonAccum?: string; text?: string; revealed?: number }
 
-/** Reveal pacing for streamed prose (assistant/thinking text). Confirmed via
- * instrumented reproduction that neither the ws client nor the daemon buffer
- * stream_event deltas (structured-socket.ts forwards onmessage synchronously;
- * the daemon's readline/emit/ws.send chain has no timers or queues) — the CLI
- * itself delivers text in bursts of roughly a sentence every several hundred ms
- * rather than a steady per-token trickle. Snapping straight to each burst reads
- * as choppy pop-in even though the render itself is cheap (no dropped frames).
- * Each frame closes CATCHUP of the remaining gap (min 1 char), so a typical
- * ~100-char burst reveals over ~150-250ms — smoothed, but never far behind the
- * data that already arrived. Tool-call JSON isn't prose and stays un-animated. */
-const REVEAL_CATCHUP = 0.3;
-function nextRevealed(revealed: number, targetLen: number): number {
-  const gap = targetLen - revealed;
-  return gap <= 0 ? targetLen : revealed + Math.max(1, Math.ceil(gap * REVEAL_CATCHUP));
-}
+// Reveal pacing (REVEAL_CATCHUP, nextRevealed): reveal.ts, shared with the share viewer page.
 
 export function useChatSocket(args: {
   terminalId: string;
@@ -196,7 +183,7 @@ export function useChatSocket(args: {
           const file = fileFromInput(accum); // resolves once accum is complete JSON
           return { ...it, toolInput: accum, ...(file ? { toolFile: file } : {}) };
         }
-        // assistant / thinking: reveal the accumulated text gradually (see REVEAL_CATCHUP)
+        // assistant / thinking: reveal the accumulated text gradually (see REVEAL_CATCHUP in reveal.ts)
         // instead of snapping to it, so a bursty delta doesn't pop in all at once.
         return { ...it, text: (rec.text ?? '').slice(0, rec.revealed ?? 0) };
       }));

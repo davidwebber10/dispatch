@@ -28,6 +28,13 @@ describe('cleanState', () => {
     expect(cleanState({ ...ok, retry: 'soon' })).toBeNull();
   });
 
+  it("keeps the owner's tool-calls choice (a boolean only); a frame without it stays as it was", () => {
+    expect(cleanState({ ...ok, toolCalls: true })).toEqual({ ...ok, toolCalls: true });
+    expect(cleanState({ ...ok, toolCalls: false })).toEqual({ ...ok, toolCalls: false });
+    expect(cleanState({ ...ok, toolCalls: 'shown' })).toEqual(ok);
+    expect(cleanState(ok)).toEqual(ok);
+  });
+
   it('the room takes a state frame from the host', () => {
     expect(parseHostFrame(JSON.stringify(ok))).toMatchObject({ t: 'state' });
   });

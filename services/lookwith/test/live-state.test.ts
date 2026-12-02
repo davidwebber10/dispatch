@@ -109,8 +109,8 @@ describe('the state frame (live)', () => {
     h.send({ t: 'state', busy: true, compacting: true, retry: null, signedOut: false, question: false, usage: { input_tokens: 5 } });
     expect(await v.next('state')).toEqual({ t: 'state', busy: true, compacting: true, retry: null, signedOut: false, question: false });
     h.send({ t: 'state', busy: 'no', compacting: false, retry: null, signedOut: false, question: false }); // malformed: dropped
-    h.send({ t: 'state', busy: true, compacting: false, retry: { attempt: 2, max: 10, status: 529 }, signedOut: false, question: false });
-    expect(await v.next('state')).toMatchObject({ compacting: false, retry: { attempt: 2, max: 10, status: 529 } });
+    h.send({ t: 'state', busy: true, compacting: false, retry: { attempt: 2, max: 10, status: 529 }, signedOut: false, question: false, toolCalls: true });
+    expect(await v.next('state')).toMatchObject({ compacting: false, retry: { attempt: 2, max: 10, status: 529 }, toolCalls: true });
     expect(v.frames.some((f) => f.t === 'state')).toBe(false);
 
     // A viewer who joins late: the snapshot, then the LAST state only.
@@ -118,7 +118,8 @@ describe('the state frame (live)', () => {
     const v2 = viewer(s, late.cookie!); await v2.open();
     await v2.next('hello');
     await v2.next('snapshot');
-    expect(await v2.next('state')).toMatchObject({ busy: true, compacting: false, retry: { attempt: 2 } });
+    // The owner's tool-calls choice comes with it (the viewer's page shows or hides tool calls as the owner does).
+    expect(await v2.next('state')).toMatchObject({ busy: true, compacting: false, retry: { attempt: 2 }, toolCalls: true });
     await new Promise((r) => setTimeout(r, 300));
     expect(v2.frames.filter((f) => f.t === 'state')).toHaveLength(0);
 

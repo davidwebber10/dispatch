@@ -758,6 +758,11 @@ function initializeSchema(db: Database.Database): void {
     const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
     if (!cols.some((c) => c.name === 'tabs')) db.exec("ALTER TABLE thread_shares ADD COLUMN tabs TEXT NOT NULL DEFAULT '[]'");
   });
+  // The owner's "show or hide tool calls" choice, as the owner's page last sent it (2026-12-02): the viewers follow it.
+  migrate(db, 'thread-shares-tool-calls', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'tool_calls')) db.exec('ALTER TABLE thread_shares ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0');
+  });
   // End-to-end encryption (protocol 2, 2026-12-02): the share's key (base64url, 32 bytes; it goes only into the link's
   // `#k=`), wiped when the share ends, and the last prompt counter seen per viewer (a JSON object), so a replayed old
   // prompt is refused after a daemon restart. A live row with no key is from protocol 1: it ends at restore.

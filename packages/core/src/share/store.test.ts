@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
-import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, saveSeen, updateShare } from './store.js';
+import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, saveSeen, setShareToolCalls, updateShare } from './store.js';
 
 function db() { const d = new Database(':memory:'); initSchema(d); return d; }
 const row = { id: 'abcdefghijk2', terminalId: 't1', kind: 'cli' as const, mode: 'view' as const, tools: ['Read'], approval: 'ask' as const, history: true, startSeq: 7, pin: 'ABCD2345', expiresAt: 5000, createdAt: 1000 };
@@ -10,7 +10,7 @@ describe('thread_shares', () => {
   test('insert, read back, live lookup, update, end', () => {
     const d = db();
     insertShare(d, row);
-    expect(getShare(d, row.id)).toEqual({ ...row, maskSecrets: true, images: false, tabs: [], key: null, seen: {}, endedAt: null });
+    expect(getShare(d, row.id)).toEqual({ ...row, maskSecrets: true, images: false, tabs: [], toolCalls: false, key: null, seen: {}, endedAt: null });
     expect(liveShareFor(d, 't1', 'view')?.id).toBe(row.id);
     expect(liveShareFor(d, 't1', 'interact')).toBeNull();
     insertShare(d, { ...row, id: 'abcdefghijk3', mode: 'interact' });
@@ -37,6 +37,19 @@ describe('thread_shares', () => {
     expect(getShare(d, row.id)?.seen).toEqual({ v1: 1_700_000_000_000_000 });
     endShareRow(d, row.id, 9000);
     expect(getShare(d, row.id)).toMatchObject({ key: null, seen: {} });
+  });
+
+  test("the owner's tool-calls choice is kept per share (hidden until the owner's page says shown)", () => {
+    const d = db();
+    insertShare(d, row);
+    expect(getShare(d, row.id)?.toolCalls).toBe(false);
+    setShareToolCalls(d, row.id, true);
+    expect(getShare(d, row.id)?.toolCalls).toBe(true);
+    // An update of the link's settings leaves it as it is.
+    updateShare(d, row.id, { tools: [], approval: 'allow', expiresAt: null });
+    expect(getShare(d, row.id)?.toolCalls).toBe(true);
+    setShareToolCalls(d, row.id, false);
+    expect(getShare(d, row.id)?.toolCalls).toBe(false);
   });
 
   test('message_source has the viewer name column', () => {
