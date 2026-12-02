@@ -1,0 +1,168 @@
+// The viewer page's end-to-end encryption (protocol 2; protocol.ts "end-to-end encryption", Fable review items
+// 6-10), with WebCrypto. The daemon's side is packages/core/src/share/e2e.ts; e2e.test.ts runs one against the other.
+//
+// The page has the key from the link's `#k=` (linkKey.ts) and the PIN the viewer typed (or the link's `#pin=`).
+// Every content frame from the room is opened here, its counter checked (ReplayGuard), its fields checked again
+// (the room can no longer check what it cannot read), and only then given to the reducer. A content frame that
+// comes plain, or does not open, is dropped. The page's own prompts, edits, drafts and files requests leave sealed.
+import {
+  E2E, LIMITS, ReplayGuard, SEALED_HOST, SEALED_VIEWER, aadOf, cleanCards, cleanFilesAnswer, cleanLive, cleanOlderAnswer,
+  isSealed, kdfInfo, kdfSaltText, nextCounter, padPlain, slotOf, splitFrame, type RoomToViewerFrame, type Sealed, type SealSpec,
+} from './protocol';
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const subtle = () => globalThis.crypto.subtle;
+
+function b64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function unb64(s: string): Uint8Array {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function unb64url(s: string): Uint8Array { return unb64(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)); }
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isStr = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
+
+/** A frame the page sends, before sealing (OutgoingFrame in useShareSocket.ts). */
+export type PlainOutgoing = { t: string } & Record<string, unknown>;
+
+export class PageSeal {
+  /** My vid, from the room's hello: my frames bind it, and answers routed to me are bound to it. */
+  vid: string | null = null;
+  private n = 0;
+  private readonly guard = new ReplayGuard();
+  /** My files requests' paths by rid: a refusal the room makes (it cannot read the path) gets its path back. */
+  private readonly filesPaths = new Map<string, string>();
+
+  private constructor(readonly shareId: string, readonly keyText: string, private readonly h: CryptoKey, private readonly v: CryptoKey) {}
+
+  static async create(shareId: string, key: string, pin: string): Promise<PageSeal> {
+    const ikm = await subtle().importKey('raw', unb64url(key) as BufferSource, 'HKDF', false, ['deriveKey']);
+    const salt = new Uint8Array(await subtle().digest('SHA-256', enc.encode(kdfSaltText(shareId, pin))));
+    const sub = (d: 'h' | 'v') => subtle().deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: salt as BufferSource, info: enc.encode(kdfInfo(d)) as BufferSource },
+      ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+    );
+    return new PageSeal(shareId, key, await sub('h'), await sub('v'));
+  }
+
+  private nextN(): number { this.n = nextCounter(this.n, Date.now()); return this.n; }
+
+  private async open(key: CryptoKey, aad: string, e: Sealed): Promise<unknown> {
+    try {
+      const plain = await subtle().decrypt({ name: 'AES-GCM', iv: unb64(e.iv) as BufferSource, additionalData: enc.encode(aad) as BufferSource }, key, unb64(e.ct) as BufferSource);
+      const v = JSON.parse(dec.decode(plain)) as unknown;
+      return isObj(v) ? v : null;
+    } catch { return null; }
+  }
+
+  /** A frame I send: a prompt, an edit, a draft or a files request sealed; any other frame as it is. */
+  async sealViewer(f: PlainOutgoing): Promise<Record<string, unknown> & { e?: Sealed }> {
+    const spec: SealSpec | undefined = SEALED_VIEWER[f.t];
+    if (!spec) return f;
+    if (f.t === 'files' && typeof f.rid === 'string' && typeof f.path === 'string') {
+      this.filesPaths.set(f.rid, f.path);
+      if (this.filesPaths.size > 200) this.filesPaths.delete(this.filesPaths.keys().next().value as string);
+    }
+    const { plain, secret } = splitFrame(f, spec);
+    const n = this.nextN();
+    const route: Record<string, unknown> = { ...plain, vid: this.vid ?? '' };
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(E2E.ivBytes));
+    const aad = aadOf(this.shareId, 'v', f.t, n, spec.aad.map((k) => route[k]));
+    const ct = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: enc.encode(aad) as BufferSource }, this.v, enc.encode(padPlain(JSON.stringify(secret))) as BufferSource));
+    return { t: f.t, ...plain, e: { n, iv: b64(iv), ct: b64(ct) } };
+  }
+
+  /** An image to upload: the counter (8 bytes), the IV, the ciphertext; bound to my vid. */
+  async sealImage(bytes: Uint8Array): Promise<Uint8Array> {
+    const n = this.nextN();
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(E2E.ivBytes));
+    const aad = aadOf(this.shareId, 'v', 'image', n, [this.vid ?? '']);
+    const ct = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: enc.encode(aad) as BufferSource }, this.v, bytes as BufferSource));
+    const out = new Uint8Array(8 + iv.length + ct.length);
+    new DataView(out.buffer).setBigUint64(0, BigInt(n));
+    out.set(iv, 8);
+    out.set(ct, 8 + iv.length);
+    return out;
+  }
+
+  /** A frame from the room, as the reducer takes it; null when it must be dropped. */
+  async openRoom(raw: unknown): Promise<RoomToViewerFrame | null> {
+    if (!isObj(raw) || typeof raw.t !== 'string') return null;
+    const t = raw.t;
+    if (t === 'prompt-ack') {
+      // My own prompt, echoed: it opens with my key and my vid (no replay check: it is mine).
+      if (!isSealed(raw.e) || typeof raw.pid !== 'string') return null;
+      const body = await this.open(this.v, aadOf(this.shareId, 'v', 'prompt', raw.e.n, [this.vid ?? '', raw.imageId]), raw.e);
+      if (!isObj(body) || !isStr(body.text, LIMITS.promptMaxBytes * 2)) return null;
+      return { t: 'prompt-ack', pid: raw.pid, text: body.text.trim() };
+    }
+    if (t === 'draft' && raw.e === undefined) {
+      // The room's own empty draft when someone leaves.
+      return raw.clear === true && isObj(raw.who) ? { t: 'draft', who: raw.who as never, text: '' } : null;
+    }
+    const spec = SEALED_HOST[t];
+    if (!spec) return raw as unknown as RoomToViewerFrame;
+    if (raw.e === undefined) {
+      // Only a refusal the room makes itself may come plain (it has no content).
+      if ((t === 'older-res' || t === 'files-res') && raw.ok === false && typeof raw.rid === 'string' && isStr(raw.error, 500)) {
+        if (t === 'older-res') return { t, rid: raw.rid, ok: false, error: raw.error, ...(raw.retry === true ? { retry: true as const } : {}) };
+        return { t, rid: raw.rid, path: this.filesPaths.get(raw.rid) ?? '', ok: false, error: raw.error };
+      }
+      return null;
+    }
+    if (!isSealed(raw.e)) return null;
+    const e = raw.e;
+    // A draft from another viewer is theirs (direction v, their vid); the owner's is the host's.
+    const viewerDraft = t === 'draft' && isObj(raw.who) && raw.who.id !== 'owner';
+    const sender = viewerDraft ? String((raw.who as { id: unknown }).id) : 'h';
+    const useSpec = viewerDraft ? SEALED_VIEWER.draft : spec;
+    const slot = slotOf(viewerDraft ? 'v' : 'h', raw as { t: string; tab?: unknown });
+    if (!this.guard.fresh(sender, slot, e.n, useSpec.ge === true)) return null;
+    const route: Record<string, unknown> = { ...raw, vid: viewerDraft ? sender : this.vid ?? '' };
+    const aad = aadOf(this.shareId, viewerDraft ? 'v' : 'h', t, e.n, useSpec.aad.map((k) => route[k]));
+    const body = await this.open(viewerDraft ? this.v : this.h, aad, e);
+    if (!isObj(body)) return null;
+    const { e: _e, vid: _vid, ...plain } = raw;
+    const out = checkBody(t, { ...body, ...plain, t });
+    if (!out) return null;
+    this.guard.commit(sender, slot, e.n);
+    // A snapshot starts the stream again: the frames after it (the room's log) may come again at a reconnect.
+    if (t === 'snapshot') this.guard.set('h', 'stream', e.n);
+    return out;
+  }
+}
+
+/** The fields of an opened frame checked again (the room could not), or null. */
+function checkBody(t: string, f: Record<string, unknown>): RoomToViewerFrame | null {
+  switch (t) {
+    case 'snapshot':
+      if (!isStr(f.title, LIMITS.titleMaxChars) || typeof f.busy !== 'boolean') return null;
+      if (f.kind === 'pretty') return Array.isArray(f.items) ? { t: 'snapshot', kind: 'pretty', title: f.title, busy: f.busy, items: f.items, ...(typeof f.older === 'boolean' ? { older: f.older } : {}) } : null;
+      if (f.kind === 'cli') return typeof f.data === 'string' && Number.isInteger(f.cols) && Number.isInteger(f.rows) ? { t: 'snapshot', kind: 'cli', title: f.title, busy: f.busy, data: f.data, cols: f.cols as number, rows: f.rows as number } : null;
+      return null;
+    case 'items': return Array.isArray(f.items) ? { t: 'items', items: f.items } : null;
+    case 'pty': return typeof f.data === 'string' ? { t: 'pty', data: f.data } : null;
+    case 'live': return cleanLive(f);
+    case 'meta': return isStr(f.title, LIMITS.titleMaxChars) && (f.ownerName === undefined || isStr(f.ownerName, LIMITS.nameMaxChars))
+      ? { t: 'meta', title: f.title, ...(typeof f.ownerName === 'string' && f.ownerName ? { ownerName: f.ownerName } : {}) } : null;
+    case 'tab': return typeof f.tab === 'string' ? { t: 'tab', tab: f.tab, cards: cleanCards(f.cards) } : null;
+    case 'files-res': { const a = cleanFilesAnswer(f); return a ? { t: 'files-res', ...a } : null; }
+    case 'older-res': { const a = cleanOlderAnswer(f); return a ? { t: 'older-res', ...a } : null; }
+    case 'prompt-state':
+      if (typeof f.pid !== 'string' || typeof f.state !== 'string') return null;
+      return {
+        t: 'prompt-state', pid: f.pid, state: f.state as never,
+        ...(isStr(f.reason, 2000) ? { reason: f.reason } : {}), ...(isStr(f.text, LIMITS.promptMaxBytes * 2) ? { text: f.text } : {}),
+      };
+    case 'draft': return isObj(f.who) && isStr(f.text, LIMITS.promptMaxBytes * 2) ? { t: 'draft', who: f.who as never, text: f.text } : null;
+    default: return null;
+  }
+}

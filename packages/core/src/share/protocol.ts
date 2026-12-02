@@ -1,10 +1,10 @@
-// Share-thread wire protocol, version 1.
+// Share-thread wire protocol, version 2 (end-to-end encryption: the end-to-end block at the end of this file).
 //
 // SOURCE OF TRUTH. Copies live at packages/core/src/share/protocol.ts and
 // packages/web/src/share/protocol.ts; a test in each package fails when a copy differs from this file.
 // This file must stay dependency-free so the three builds (Worker, daemon, web) can each compile it.
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 export type ShareMode = 'view' | 'interact';
 export type ShareKind = 'pretty' | 'cli';
@@ -44,14 +44,23 @@ export interface ShareConfig {
   tabs?: string[];
 }
 
-/** Body of POST /api/shares (owner). */
+/**
+ * Body of POST /api/shares (owner). Protocol 2: `v` is PROTOCOL_VERSION (an older body is 426 upgrade_required), and
+ * the title and tools go empty: the relay keeps only the mode, the end time, the tabs and the images switch in plain.
+ * The title and the owner's name reach the viewers in the sealed `meta` frame.
+ */
 export interface CreateShareBody extends ShareConfig {
   id: string;
   kind: ShareKind;
   pinHash: string; // hex SHA-256(salt + normalizePin(pin))
   pinSalt: string; // hex, 16 bytes
-  /** The owner's display name; viewers may not join under it. */
-  ownerName?: string;
+  /** PROTOCOL_VERSION of the daemon. */
+  v?: number;
+  /**
+   * hex SHA-256(pinSalt + '|' + nameKey(owner's name)): viewers may not join under the owner's name. The relay never
+   * gets the name (a salted hash: a guessed name can still be checked, so the name is not a secret, only not kept).
+   */
+  ownerNameHash?: string;
 }
 
 // ---- frames -----------------------------------------------------------------------------------
@@ -89,6 +98,9 @@ export interface RetryState { attempt: number; max: number; status?: number }
  */
 export type StateFrame = { t: 'state'; busy: boolean; compacting: boolean; retry: RetryState | null; signedOut: boolean; question: boolean };
 
+/** The share's title and the owner's name (protocol 2): sealed, kept by the room (one slot) for a viewer who joins. */
+export type MetaFrame = { t: 'meta'; title: string; ownerName?: string };
+
 /** Frames the host (owner daemon) sends to the room. */
 export type HostFrame =
   | SnapshotFrame
@@ -105,6 +117,7 @@ export type HostFrame =
   | OlderAnswerHostFrame
   | LiveFrame
   | ScrollFrame
+  | MetaFrame
   | { t: 'end' };
 
 /** Frames the room sends to the host. */
@@ -119,6 +132,8 @@ export type RoomToHostFrame =
   | ActivityFrame
   | FilesRequestFrame
   | OlderRequestFrame
+  /** The room's log of sealed frames since the snapshot is long: send a new snapshot (protocol 2, Fable item 8). */
+  | { t: 'resync' }
   | { t: 'ended'; reason: EndReason };
 
 /** Frames a viewer sends to the room. */
@@ -155,6 +170,7 @@ export type RoomToViewerFrame =
   | OlderAnswerFrame
   | LiveFrame
   | ScrollFrame
+  | MetaFrame
   | { t: 'ended'; reason: EndReason };
 
 // ---- limits -----------------------------------------------------------------------------------
@@ -860,4 +876,239 @@ export function cleanScroll(v: unknown): ScrollFrame | null {
   if (!isObj(v) || typeof v.bottom !== 'boolean' || !isNum(v.fy)) return null;
   if (v.item !== null && !(typeof v.item === 'string' && SEQ_ID_RE.test(v.item))) return null;
   return { t: 'scroll', item: v.item, fy: Math.min(1.5, Math.max(-0.5, v.fy)), bottom: v.bottom };
+}
+
+// ---- end-to-end encryption (protocol 2, 2026-12-02) -----------------------------------------------
+//
+// docs/superpowers/specs/2026-12-01-hosted-relay-design.md §2 with the Fable review, items 6-10. The relay
+// (and its operator, and a Cloudflare log) never reads thread content. Per share the daemon makes a 256-bit key
+// and puts it ONLY in the link's fragment: https://<relay>/<id>#k=<base64url key>. A browser never sends the
+// fragment to a server. Each side derives two subkeys (Fable 6, 9):
+//
+//   salt   = SHA-256(UTF-8 `lookwith/2|<share id>|<normalized PIN>`)       (the PIN is mixed in: Fable 9)
+//   key(d) = HKDF-SHA256(ikm = the share key, salt, info = `lookwith/2/<d>`, 32 bytes)   d: 'h' host → viewers,
+//                                                                                          'v' viewers → host
+//
+// A content frame goes as `{ t, <routing fields>, e: { n, iv, ct } }`: AES-256-GCM under key(d), a fresh random
+// 96-bit IV per frame, the plaintext the JSON of the frame's other fields padded with spaces to a multiple of 64
+// bytes, and the AAD aadOf(): the version, the share id, the direction, the frame type, the sender's counter `n`
+// and the routing fields named in the spec below (a viewer's frames always bind the viewer's vid, which the room
+// adds: the relay cannot pick the author). A counter is per sender, only goes up (nextCounter: at least the clock
+// in microseconds, so a restart starts above the last run), and a receiver refuses one that is not new
+// (ReplayGuard). The relay checks the routing fields and the sizes and forwards the sealed part as it came. It
+// keeps in plain only: the mode, the end time, the tabs that are on (ids and labels), the images switch, the
+// viewers' names, presence anchors (item ids, offsets, fractions), the follow-scroll position, the thread state
+// booleans, busy, the terminal size, and the sizes and times of every frame.
+//
+// Late join (Fable 8): the room keeps the last sealed snapshot and a capped log of the sealed stream frames after
+// it (items, pty, resize, busy); past ROOM_LOG.softBytes it asks the host for a new snapshot (`resync`).
+//
+// Limits, in plain words (docs/sharing.md): the relay serves the viewer page's code, so an operator who changes
+// the page could read the key. E2E protects the stored data and the logs, not against an active operator.
+
+export const E2E = {
+  label: 'lookwith/2',
+  keyBytes: 32,
+  ivBytes: 12,
+  tagBytes: 16,
+  padTo: 64,
+} as const;
+
+/** The key's place in the link fragment: `#k=<key>`. */
+export const KEY_FRAGMENT = 'k';
+export const SHARE_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+export const isShareKey = (v: unknown): v is string => typeof v === 'string' && SHARE_KEY_RE.test(v);
+
+/** The sealed part of a frame: the sender's counter, the IV and the ciphertext with its tag (standard base64). */
+export interface Sealed { n: number; iv: string; ct: string }
+export type SealDir = 'h' | 'v';
+
+const B64_STRICT_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+export function isSealed(v: unknown): v is Sealed {
+  return isObj(v) && typeof v.n === 'number' && Number.isSafeInteger(v.n) && v.n >= 0
+    && typeof v.iv === 'string' && v.iv.length === 16 && B64_STRICT_RE.test(v.iv)
+    && typeof v.ct === 'string' && v.ct.length >= 24 && v.ct.length % 4 === 0 && B64_STRICT_RE.test(v.ct);
+}
+
+/** The base64 characters of a sealed part whose padded plaintext is at most `plainBytes`, with room for the envelope. */
+export function sealedChars(plainBytes: number): number {
+  const padded = Math.ceil(plainBytes / E2E.padTo) * E2E.padTo + E2E.tagBytes;
+  return Math.ceil(padded / 3) * 4;
+}
+
+/** The plaintext padded with spaces (JSON ignores them) to a multiple of E2E.padTo UTF-8 bytes (Fable 9: lengths). */
+export function padPlain(json: string): string {
+  const n = new TextEncoder().encode(json).length;
+  const pad = (E2E.padTo - (n % E2E.padTo)) % E2E.padTo;
+  return pad ? json + ' '.repeat(pad) : json;
+}
+
+/** The AAD of one sealed frame (JSON: no two field lists give the same bytes). */
+export function aadOf(shareId: string, dir: SealDir, t: string, n: number, fields: readonly unknown[]): string {
+  return JSON.stringify([E2E.label, shareId, dir, t, n, ...fields.map((f) => (f === undefined ? null : f))]);
+}
+
+/** The KDF's salt text and info text (each side runs SHA-256 and HKDF-SHA256 on them). */
+export const kdfSaltText = (shareId: string, pin: string) => `${E2E.label}|${shareId}|${normalizePin(pin)}`;
+export const kdfInfo = (dir: SealDir) => `${E2E.label}/${dir}`;
+
+/** The sender's next counter: one more than the last, and at least the clock in microseconds. */
+export function nextCounter(prev: number, nowMs: number): number {
+  return Math.max(prev + 1, Math.floor(nowMs) * 1000);
+}
+
+/**
+ * How one frame type is sealed. `plain`: the routing fields that stay plain on the wire (checked by the room).
+ * `aad`: the routing fields bound into the AAD, in order (`vid` is the viewer's: the room adds it to a viewer's
+ * frame, and a viewer fills in its own for an answer the room routed to it). `slot`: the receiver's replay slot
+ * (`ge`: a replace frame, which a reconnect may bring again with the same counter). `max`: the largest sealed part.
+ */
+export interface SealSpec { plain: readonly string[]; aad: readonly string[]; slot: string; ge?: true; max: number }
+
+/** Host → viewers (direction 'h'). */
+export const SEALED_HOST: Record<string, SealSpec> = {
+  snapshot: { plain: ['kind'], aad: ['kind'], slot: 'snapshot', ge: true, max: sealedChars(Math.floor(LIMITS.snapshotMaxBytes * 0.7)) },
+  items: { plain: [], aad: [], slot: 'stream', max: sealedChars(1024 * 1024) },
+  pty: { plain: [], aad: [], slot: 'stream', max: sealedChars(LIMITS.ptyScrollbackMaxBytes) },
+  live: { plain: [], aad: [], slot: 'live', max: sealedChars(LIVE_LIMITS.frameMaxBytes) },
+  meta: { plain: [], aad: [], slot: 'meta', ge: true, max: sealedChars(4096) },
+  tab: { plain: ['tab'], aad: ['tab'], slot: 'tab', ge: true, max: sealedChars(TAB_LIMITS.tabMaxBytes + 4096) },
+  'files-res': { plain: ['vid', 'rid'], aad: ['vid', 'rid'], slot: 'reply', max: sealedChars(TAB_LIMITS.filesTextMaxBytes * 2) },
+  'older-res': { plain: ['vid', 'rid'], aad: ['vid', 'rid'], slot: 'reply', max: sealedChars(OLDER_LIMITS.answerMaxBytes + 4096) },
+  'prompt-state': { plain: ['pid', 'state'], aad: ['pid', 'state'], slot: 'reply', max: sealedChars(LIMITS.promptMaxBytes + 1024) },
+  draft: { plain: ['who'], aad: [], slot: 'draft', max: sealedChars(LIMITS.promptMaxBytes + 256) },
+};
+
+/** Viewer → host (direction 'v'). The room adds `vid` (and `pid`, `name`, `who`) on the way. */
+export const SEALED_VIEWER: Record<string, SealSpec> = {
+  prompt: { plain: ['imageId'], aad: ['vid', 'imageId'], slot: 'prompt', max: sealedChars(LIMITS.promptMaxBytes + 256) },
+  'edit-prompt': { plain: ['pid'], aad: ['vid', 'pid'], slot: 'prompt', max: sealedChars(LIMITS.promptMaxBytes + 256) },
+  draft: { plain: [], aad: ['vid'], slot: 'draft', max: sealedChars(LIMITS.promptMaxBytes + 256) },
+  files: { plain: ['rid'], aad: ['vid', 'rid'], slot: 'files', max: sealedChars(TAB_LIMITS.filesPathMaxChars * 3 + 256) },
+};
+
+/** The replay slot of a frame (a tab's cards have one slot per tab). */
+export function slotOf(dir: SealDir, f: { t: string; tab?: unknown }): string {
+  const spec = (dir === 'h' ? SEALED_HOST : SEALED_VIEWER)[f.t];
+  if (!spec) return f.t;
+  return spec.slot === 'tab' ? `tab:${String(f.tab)}` : spec.slot;
+}
+
+/**
+ * A receiver's counters per sender and slot. `fresh` checks; `commit` records, only after the frame opened (a forged
+ * frame with a high counter must not block the real ones). A replace slot (`ge`) takes the same counter again.
+ */
+export class ReplayGuard {
+  private last = new Map<string, number>();
+  constructor(seed?: Record<string, number>, slot?: string) {
+    if (seed && slot) for (const [sender, n] of Object.entries(seed)) if (Number.isSafeInteger(n)) this.last.set(`${sender}\n${slot}`, n);
+  }
+  fresh(sender: string, slot: string, n: number, ge = false): boolean {
+    const l = this.last.get(`${sender}\n${slot}`);
+    return l === undefined || (ge ? n >= l : n > l);
+  }
+  commit(sender: string, slot: string, n: number): void {
+    const k = `${sender}\n${slot}`;
+    const l = this.last.get(k);
+    if (l === undefined || n > l) this.last.set(k, n);
+  }
+  /** Set a slot's counter (a snapshot resets the stream after it: the log after it may come again). */
+  set(sender: string, slot: string, n: number): void { this.last.set(`${sender}\n${slot}`, n); }
+  /** The counters of one slot, by sender (at most `max`, the newest kept). */
+  dump(slot: string, max = 200): Record<string, number> {
+    const out: [string, number][] = [];
+    for (const [k, n] of this.last) { const [sender, s] = k.split('\n'); if (s === slot) out.push([sender, n]); }
+    return Object.fromEntries(out.sort((a, b) => b[1] - a[1]).slice(0, max));
+  }
+}
+
+/** The binary envelope of a viewer's image upload: the counter (8 bytes, big-endian), the IV, the ciphertext. */
+export const IMAGE_ENVELOPE_BYTES = 8 + E2E.ivBytes + E2E.tagBytes;
+/** The largest image a page may seal (the sealed upload stays within IMAGE_LIMITS.uploadMaxBytes). */
+export const IMAGE_PLAIN_MAX_BYTES = IMAGE_LIMITS.uploadMaxBytes - IMAGE_ENVELOPE_BYTES;
+
+/** The routing fields of a sealed frame, checked. */
+const PLAIN_FIELDS: Record<string, (v: unknown) => boolean> = {
+  kind: (v) => v === 'pretty' || v === 'cli',
+  tab: (v) => isTabId(v),
+  vid: (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v),
+  rid: (v) => isPid(v),
+  pid: (v) => isPid(v),
+  state: (v) => typeof v === 'string' && (PROMPT_STATES as readonly string[]).includes(v),
+  imageId: (v) => isImageId(v),
+  who: (v) => isObj(v) && typeof v.id === 'string' && v.id.length <= 64 && typeof v.name === 'string' && v.name.length <= LIMITS.nameMaxChars * 2
+    && typeof v.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v.color),
+};
+const PROMPT_STATES = ['checking', 'waiting', 'queued', 'sent', 'declined', 'blocked', 'cancelled'] as const;
+/** Optional routing fields (absent is fine). */
+const OPTIONAL_PLAIN = new Set(['imageId']);
+
+/** A sealed frame with only its type, its checked routing fields and its sealed part, or null. */
+export function cleanSealedFrame(v: Record<string, unknown>, spec: SealSpec): Record<string, unknown> | null {
+  if (!isSealed(v.e) || v.e.ct.length > spec.max) return null;
+  const out: Record<string, unknown> = { t: v.t };
+  for (const k of spec.plain) {
+    if (v[k] === undefined && OPTIONAL_PLAIN.has(k)) continue;
+    if (!PLAIN_FIELDS[k]?.(v[k])) return null;
+    out[k] = k === 'who' ? { id: (v.who as Who).id, name: (v.who as Who).name, color: (v.who as Who).color } : v[k];
+  }
+  out.e = { n: v.e.n, iv: v.e.iv, ct: v.e.ct };
+  return out;
+}
+
+/** A frame the host sends, as the room may pass it on (protocol 2). */
+export type HostWire = Record<string, unknown> & { t: string };
+
+/** Parse one host frame for the room: a sealed content frame, or a plain frame that carries no text. Else null. */
+export function parseHostWire(raw: string): HostWire | null {
+  let v: unknown;
+  try { v = JSON.parse(raw); } catch { return null; }
+  if (!isObj(v) || typeof v.t !== 'string') return null;
+  const spec = SEALED_HOST[v.t];
+  if (spec) return cleanSealedFrame(v, spec) as HostWire | null;
+  switch (v.t) {
+    case 'busy': return typeof v.busy === 'boolean' ? { t: 'busy', busy: v.busy } : null;
+    case 'state': return cleanState(v);
+    case 'resize': return wholeIn(v.cols, 1, 10000) && wholeIn(v.rows, 1, 10000) ? { t: 'resize', cols: v.cols, rows: v.rows } : null;
+    case 'scroll': return cleanScroll(v);
+    case 'end': return { t: 'end' };
+    case 'config': return isObj(v.config) ? { t: 'config', config: v.config } : null;
+    case 'tabs': return Array.isArray(v.tabs) ? { t: 'tabs', tabs: v.tabs } : null;
+    case 'presence': {
+      if (!PLAIN_FIELDS.who(v.who)) return null;
+      const cursor = v.cursor === null || v.cursor === undefined ? null : isAnchor(v.cursor) ? cleanAnchor(v.cursor) : undefined;
+      const sel = v.sel === null || v.sel === undefined ? null : isRange(v.sel) ? cleanRange(v.sel) : undefined;
+      if (cursor === undefined || sel === undefined) return null;
+      const w = v.who as Who;
+      return { t: 'presence', who: { id: w.id, name: w.name, color: w.color }, cursor, sel };
+    }
+    default: return null;
+  }
+}
+
+/** A frame a viewer sends, as the room may pass it on (protocol 2). */
+export type ViewerWire = Record<string, unknown> & { t: string };
+
+/** Parse one viewer frame for the room: a sealed prompt, edit, draft or files request, or a plain frame with no text. */
+export function parseViewerWire(raw: string): ViewerWire | null {
+  if (raw.length > LIMITS.frameMaxBytes) return null;
+  let v: unknown;
+  try { v = JSON.parse(raw); } catch { return null; }
+  if (!isObj(v) || typeof v.t !== 'string') return null;
+  const spec = SEALED_VIEWER[v.t];
+  if (spec) return cleanSealedFrame(v, spec) as ViewerWire | null;
+  if (v.t === 'cancel-prompt') return isPid(v.pid) ? { t: 'cancel-prompt', pid: v.pid } : null;
+  if (v.t === 'activity' || v.t === 'presence' || v.t === 'older') return parseViewerFrame(raw) as ViewerWire | null;
+  return null;
+}
+
+/** The fields of a frame split for sealing: the routing fields (plain) and the rest (the plaintext). */
+export function splitFrame(f: Record<string, unknown>, spec: SealSpec): { plain: Record<string, unknown>; secret: Record<string, unknown> } {
+  const plain: Record<string, unknown> = {};
+  const secret: Record<string, unknown> = {};
+  for (const [k, val] of Object.entries(f)) {
+    if (k === 't') continue;
+    if (spec.plain.includes(k)) plain[k] = val; else if (k !== 'vid' || !spec.aad.includes('vid')) secret[k] = val;
+  }
+  return { plain, secret };
 }
