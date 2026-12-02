@@ -39,6 +39,7 @@ import { resumeSockets } from './lib/resumeSockets';
 import { useSettings, loadSharedSettings } from './stores/settings';
 import { useAgents } from './stores/agents';
 import { useLedgerCard } from './stores/ledgerCard';
+import { useShares } from './stores/shares';
 import { useServers } from './stores/servers';
 import { useViewing } from './stores/viewing';
 import { useUI } from './stores/ui';
@@ -157,6 +158,7 @@ export default function App() {
         useAgents.getState().applyEvent(e);
         useAnalyticsFeed.getState().applyEvent(e);
         useLedgerCard.getState().applyEvent(e);
+        useShares.getState().applyEvent(e);
         useOsConnections.getState().applyEvent(e);
         useEndless.getState().applyEvent(e);
         useUsageLimits.getState().applyEvent(e);

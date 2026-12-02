@@ -3,6 +3,7 @@ import { useProjects } from '../stores/projects';
 import { useTabs } from '../stores/tabs';
 import { useLedgerCard } from '../stores/ledgerCard';
 import { useUsageLimits } from '../stores/usageLimits';
+import { useShares } from '../stores/shares';
 import { resyncWithBootstrap } from './bootstrap';
 
 /**
@@ -49,6 +50,8 @@ export async function resyncAfterReconnect(): Promise<void> {
       useLedgerCard.getState().reloadAll(),
       useUsageLimits.getState().load(),
       useThreadStatus.getState().loadStalls(),
+      // A share:changed missed while down never replays (share a thread live, 2026-12-01).
+      useShares.getState().resync(),
     ]);
   });
 }
