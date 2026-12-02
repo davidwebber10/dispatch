@@ -515,3 +515,82 @@ describe('JournalRecorder: growth', () => {
     console.log(`[w3-d] 5 turns of 2,000 deltas: ${ringChars} characters of delta events, ${stats.bytes} characters in the journal (${stats.rows} rows)`);
   });
 });
+
+// One renderer (2026-12-02): the share viewer draws the owner's compaction bar, API-retry row and signed-out
+// notice, so the recorder holds that state for the share service and tells it when it changes.
+describe('JournalRecorder: the view state a share sends (compaction, API retry, sign-in)', () => {
+  const retry = (attempt: number, extra: Record<string, unknown> = {}) => ({ type: 'system', subtype: 'api_retry', attempt, max_retries: 10, error_status: 529, error: 'Overloaded /Users/x', ...extra });
+
+  it('empty at first', () => {
+    const { recorder } = setup(true);
+    expect(recorder.viewState('t')).toEqual({ compacting: false, retry: null, signedOut: false });
+    expect(recorder.viewState('nope')).toEqual({ compacting: false, retry: null, signedOut: false });
+  });
+
+  it('a compaction runs from its status until a status that is not compacting, or a result', () => {
+    const { recorder, ring } = setup(true);
+    ring.push({ type: 'system', subtype: 'status', status: 'compacting' });
+    expect(recorder.viewState('t').compacting).toBe(true);
+    ring.push({ type: 'system', subtype: 'status', status: null, compact_result: 'success' });
+    expect(recorder.viewState('t').compacting).toBe(false);
+    ring.push({ type: 'system', subtype: 'status', status: 'compacting' });
+    ring.push(result());
+    expect(recorder.viewState('t').compacting).toBe(false);
+  });
+
+  it('an API retry holds its numbers only, and ends when the call goes through or the turn ends', () => {
+    const { recorder, ring } = setup(true);
+    ring.push(retry(3));
+    expect(recorder.viewState('t').retry).toEqual({ attempt: 3, max: 10, status: 529 });
+    ring.push(se({ type: 'message_start', message: { id: 'm1' } }));
+    expect(recorder.viewState('t').retry).toBeNull();
+    ring.push(retry(1, { error_status: undefined }));
+    expect(recorder.viewState('t').retry).toEqual({ attempt: 1, max: 10 });
+    ring.push(result({ is_error: true }));
+    expect(recorder.viewState('t').retry).toBeNull();
+  });
+
+  it('a helper agent\'s stream does not end the main agent\'s retry', () => {
+    const { recorder, ring } = setup(true);
+    ring.push(retry(2));
+    ring.push(se({ type: 'message_start', message: { id: 'h1' } }, 'toolu_helper'));
+    expect(recorder.viewState('t').retry).toMatchObject({ attempt: 2 });
+  });
+
+  it('signed out from auth_required until a turn works', () => {
+    const { recorder, ring } = setup(true);
+    ring.push({ type: 'system', subtype: 'auth_required', provider: 'claude', reason: 'expired' });
+    expect(recorder.viewState('t').signedOut).toBe(true);
+    ring.push(result({ is_error: true }));
+    expect(recorder.viewState('t').signedOut).toBe(true);
+    ring.push(result());
+    expect(recorder.viewState('t').signedOut).toBe(false);
+  });
+
+  it('onState: a listener hears each change once, not each stream delta', () => {
+    const { recorder, ring } = setup(true);
+    const heard: string[] = [];
+    const off = recorder.onState((tid) => heard.push(tid));
+    ring.push({ type: 'system', subtype: 'status', status: 'compacting' });
+    ring.push({ type: 'system', subtype: 'status', status: 'compacting' }); // no change
+    ring.push(retry(1));
+    ring.push(se({ type: 'message_start', message: { id: 'm1' } })); // ends the retry
+    ring.push(se({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
+    ring.push(se({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hi' } }));
+    ring.push(result()); // ends the compaction
+    expect(heard).toEqual(['t', 't', 't', 't']);
+    off();
+    ring.push({ type: 'system', subtype: 'status', status: 'compacting' });
+    expect(heard).toHaveLength(4);
+  });
+
+  it('a new session of the thread starts clean, and a listener hears it when the old one had state', () => {
+    const { recorder, ring } = setup(true);
+    ring.push({ type: 'system', subtype: 'status', status: 'compacting' });
+    const heard: string[] = [];
+    recorder.onState((tid) => heard.push(tid));
+    recorder.attach('t', new EventRing(), { wholeFrames: true });
+    expect(recorder.viewState('t')).toEqual({ compacting: false, retry: null, signedOut: false });
+    expect(heard).toEqual(['t']);
+  });
+});
