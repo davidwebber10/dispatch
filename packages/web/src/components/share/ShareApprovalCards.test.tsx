@@ -75,6 +75,9 @@ describe('ShareChip', () => {
     const chip = screen.getByTestId('share-chip');
     expect(chip.textContent).toContain('Sharing');
     expect(screen.getByTestId('share-chip-count').textContent).toBe('2');
+    // One overlapping initials circle per viewer, each in its own color.
+    const avatars = screen.getAllByTestId('share-avatar');
+    expect(avatars.map((a) => a.textContent)).toEqual(['A', 'B']);
     expect(chip.getAttribute('aria-label')).toBe('Sharing, 2 viewers, 2 waiting for you');
     fireEvent.click(chip);
     expect(await screen.findByRole('dialog', { name: 'Share thread' })).toBeTruthy();
