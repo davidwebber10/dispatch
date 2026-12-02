@@ -374,7 +374,8 @@ export class SharedIntegrations {
         if (direct === 'signed_in') return this.afterSignIn(c, gen);
         // 'fallback': the server publishes no metadata; mcp-remote's own run is the way left.
       }
-      this.dropStaleToken(row);
+      const stuck = this.dropStaleToken(row);
+      if (stuck) return this.failStart(c, stuck);
       await this.start(c, row, 'sign_in');
       if (c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in') return;
       await this.afterSignIn(c, gen + 1);
@@ -406,12 +407,16 @@ export class SharedIntegrations {
    * still accepts (no record of its scopes), and then the run would keep it and save nothing new. The
    * person asked to sign in, so that token goes.
    */
-  private dropStaleToken(i: Integration): void {
-    if (!this.deps.signInDirOf || !i.url) return;
+  private dropStaleToken(i: Integration): string | null {
+    if (!this.deps.signInDirOf || !i.url) return null;
     let facts: SignInFacts | null = null;
-    try { facts = this.deps.signInOf(i); } catch { return; }
-    if (facts?.reason !== 'scopes_changed') return;
-    try { fs.unlinkSync(path.join(this.deps.signInDirOf(i), `${serverUrlHash(i.url, i.headers)}_tokens.json`)); } catch { /* gone */ }
+    try { facts = this.deps.signInOf(i); } catch { return null; }
+    if (facts?.reason !== 'scopes_changed') return null;
+    try { fs.unlinkSync(path.join(this.deps.signInDirOf(i), `${serverUrlHash(i.url, i.headers)}_tokens.json`)); } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT') return `The old sign-in for this row could not be removed (${code ?? 'error'}), so a new one cannot replace it. Check the sign-in folder's permissions.`;
+    }
+    return null;
   }
 
   /** The daemon's own sign-in for a row with a client id. 'fallback': no metadata, use mcp-remote's run. */

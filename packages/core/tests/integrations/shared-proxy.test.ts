@@ -315,6 +315,19 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(starts()[0].argv).toContain('--auth-timeout');
   });
 
+  it('an old token that cannot be removed: the card says so and no mcp-remote run starts', async () => {
+    const tokenFile = path.join(configDir, `${serverUrlHash(URL1, {})}_tokens.json`);
+    fs.writeFileSync(tokenFile, JSON.stringify({ access_token: 'a', token_type: 'Bearer', refresh_token: 'r' }));
+    const row = add('docs', { oauth: true, scopes: 'read:a' });
+    fs.chmodSync(configDir, 0o500); // no delete in the folder
+    try {
+      proxy.signIn(row);
+      await until(() => proxy.status(svc.list()[0])?.state === 'error');
+      expect(proxy.status(svc.list()[0])?.message).toMatch(/could not be removed \(EACCES\)/);
+      expect(spawnSpy).not.toHaveBeenCalled();
+    } finally { fs.chmodSync(configDir, 0o700); }
+  });
+
   it('Sign in leaves a token alone when its scopes match', async () => {
     const tokenFile = path.join(configDir, `${serverUrlHash(URL1, {})}_tokens.json`);
     fs.writeFileSync(tokenFile, JSON.stringify({ access_token: 'a', token_type: 'Bearer', refresh_token: 'r', requested_scope: 'read:a' }));

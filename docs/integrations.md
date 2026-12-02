@@ -169,8 +169,9 @@ later on its page:
     is this server's is refused.
   - It refuses a server that answers a plain GET with 200 while its sign-in server is on another
     host: `mcp-remote` 0.14.3 then skips the metadata and would send token refreshes to the
-    server's own host. A server that does not answer that GET is refused too. The probe follows
-    redirects by hand and never sends the row's headers to another origin.
+    server's own host. A server that does not answer that GET is refused too, and so is one whose
+    GET redirects to another origin or more than five times (`mcp-remote` would follow those, and
+    Dispatch cannot tell what it would see). The row's headers never go to another origin.
   - Known limit: at each start `mcp-remote` trusts what the server's own discovery says about its
     sign-in server. Dispatch checks it once, at sign-in.
 - **Where a sign-in lands.** Both ways write `mcp-remote`'s own folder (`~/.mcp-auth/mcp-remote-v1/`,

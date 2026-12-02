@@ -318,7 +318,7 @@ describe('the daemon\'s own OAuth sign-in (a row with a client id)', () => {
     expect(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).expires_in).toBe(3599);
   });
 
-  it('the refresh-host probe: no answer is unsafe; a redirect to another origin drops the row\'s headers', async () => {
+  it('the refresh-host probe: no answer is unsafe; a redirect to another origin is unsafe and never gets the row\'s headers', async () => {
     const prm = { resource: 'https://mcp.other.example/mcp/v1', authorization_servers: [`${fake.base}/`] };
     let sentAtOther: (string | null)[] = [];
     const make = (mode: 'down' | 'redirect') => (async (url: string | URL, init?: RequestInit) => {
@@ -334,8 +334,26 @@ describe('the daemon\'s own OAuth sign-in (a row with a client id)', () => {
     expect(await runDirectSignIn(input({ serverUrl: 'https://mcp.other.example/mcp/v1', fetch: make('down'), headers: { 'x-api-key': 'k1' } }))).toMatchObject({ ok: false, reason: 'unreachable' });
     sentAtOther = [];
     expect(await runDirectSignIn(input({ serverUrl: 'https://mcp.other.example/mcp/v1', fetch: make('redirect'), headers: { 'x-api-key': 'k1' } }))).toMatchObject({ ok: false, reason: 'unsafe_refresh' });
-    expect(sentAtOther).toEqual([null]);
+    expect(sentAtOther).toEqual([]); // not followed at all
     expect(opened).toEqual([]);
+  });
+
+  it('the refresh-host probe: a long same-origin redirect chain is unsafe; a short one that ends in 405 is fine', async () => {
+    const prm = { resource: 'https://mcp.other.example/mcp/v1', authorization_servers: [`${fake.base}/`] };
+    const make = (hops: number) => (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith('/.well-known/oauth-protected-resource/mcp/v1')) return new Response(JSON.stringify(prm), { status: 200 });
+      const m = /^https:\/\/mcp\.other\.example\/(?:mcp\/v1|hop(\d+))$/.exec(u);
+      if (m) {
+        const n = m[1] ? Number(m[1]) : 0;
+        return n < hops ? new Response(null, { status: 307, headers: { location: `/hop${n + 1}` } }) : new Response('{}', { status: 405 });
+      }
+      return fetch(url, init);
+    }) as typeof fetch;
+    expect(await runDirectSignIn(input({ serverUrl: 'https://mcp.other.example/mcp/v1', fetch: make(10) }))).toMatchObject({ ok: false, reason: 'unsafe_refresh' });
+    expect(opened).toEqual([]);
+    expect(await runDirectSignIn(input({ serverUrl: 'https://mcp.other.example/mcp/v1', fetch: make(2), timeoutMs: 300, openBrowser: async (u) => { opened.push(u); return true; } }))).toMatchObject({ reason: 'timeout' });
+    expect(opened).toHaveLength(1);
   });
 
   it('a server that takes neither secret method: refused before the browser opens, and the secret is never sent', async () => {

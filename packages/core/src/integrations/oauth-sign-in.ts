@@ -211,22 +211,24 @@ export async function discoverAuthServer(issuer: string, f: FetchFn = fetch, sig
 
 /**
  * What a plain GET of the MCP server answers, as mcp-remote's startup probe sends it (the row's
- * headers, redirects followed): `ok` (2xx), `no`, or `error` (no answer or a deadline). Redirects are
- * followed here by hand, so the row's headers never go to another origin.
+ * headers): `ok` (2xx), `no`, `error` (no answer or a deadline), or `unsure`: a redirect to another
+ * origin, or more than a few redirects. mcp-remote follows those (with the headers, up to 20) and
+ * Dispatch does not, so it cannot tell what mcp-remote would see; the caller counts that as unsafe.
  */
-async function probeGet(url: string, headers: Record<string, string>, f: FetchFn, signal: AbortSignal | undefined, ms: number): Promise<'ok' | 'no' | 'error'> {
+async function probeGet(url: string, headers: Record<string, string>, f: FetchFn, signal: AbortSignal | undefined, ms: number): Promise<'ok' | 'no' | 'error' | 'unsure'> {
   const d = deadline(ms, signal);
   try {
     let at = new URL(url);
     const origin = at.origin;
     for (let hop = 0; hop < 6; hop++) {
-      const res = await f(at.href, { method: 'GET', headers: { ...(at.origin === origin ? headers : {}), accept: 'application/json, text/event-stream' }, signal: d.signal, redirect: 'manual' });
+      const res = await f(at.href, { method: 'GET', headers: { ...headers, accept: 'application/json, text/event-stream' }, signal: d.signal, redirect: 'manual' });
       await drop(res); // an SSE stream may stay open
       const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
       if (!next) return res.ok ? 'ok' : 'no';
       at = new URL(next, at);
+      if (at.origin !== origin) return 'unsure';
     }
-    return 'no';
+    return 'unsure';
   } catch { return 'error'; } finally { d.done(); }
 }
 
@@ -363,8 +365,9 @@ export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectS
       log('the server did not answer a plain GET');
       return fail('unreachable', 'Dispatch could not reach the server. Click Sign in to try again.');
     }
-    if (probe === 'ok') {
-      log('the server answers a plain GET with 200 and its sign-in server is on another host');
+    if (probe === 'ok' || probe === 'unsure') {
+      log(probe === 'ok' ? 'the server answers a plain GET with 200 and its sign-in server is on another host'
+        : 'a plain GET of the server redirects to another origin or too many times, and its sign-in server is on another host');
       return fail('unsafe_refresh', 'This server cannot be signed in by Dispatch: mcp-remote would send its token refreshes to the wrong host.');
     }
   }
