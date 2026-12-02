@@ -9,25 +9,27 @@ export interface ShareToolGroup {
   key: ShareToolGroupKey; label: string; tools: string[];
   /** One line under the label. */
   hint?: string;
-  /** Full control of this Mac: allowed only when every viewer message waits for the owner ("Ask me every time"). */
+  /** Full control of this Mac: a tick sets "Ask me every time" (every viewer message waits for the owner). */
   danger?: boolean;
 }
 
 /**
  * The tool groups of a viewer turn (security review, 2026-12-01). None is on by default: a viewer can
- * talk, and the agent answers with no tools. Edit and Run are full control of this Mac, so the
- * daemon takes them only with the "Ask me every time" policy (400 otherwise).
+ * talk, and the agent answers with no tools. Fetch web pages, Edit, Run and every MCP server are full
+ * control of this Mac (second review, M6/M8), so the daemon takes them only with the "Ask me every
+ * time" policy (400 otherwise).
  */
 export const SHARE_TOOL_GROUPS: readonly ShareToolGroup[] = [
   { key: 'read', label: 'Read project files', tools: ['Read', 'Grep', 'Glob', 'LS'], hint: "Only inside the thread's folder. Secrets files are always blocked." },
   { key: 'websearch', label: 'Web search', tools: ['WebSearch'] },
-  { key: 'webfetch', label: 'Fetch web pages', tools: ['WebFetch'], hint: 'Local network and this Mac are blocked.' },
+  { key: 'webfetch', label: 'Fetch web pages', tools: ['WebFetch'], hint: 'Local network and this Mac are blocked.', danger: true },
   { key: 'edit', label: 'Edit project files', tools: ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'], danger: true },
   { key: 'run', label: 'Run commands', tools: ['Bash', 'BashOutput', 'KillShell'], danger: true },
 ];
 
 export const DANGER_LABEL = 'Full control of this Mac';
-export const DANGER_NEEDS_ASK = 'Needs Ask me every time';
+/** Under the policy while a full-control tool is ticked (the other choices are off). */
+export const APPROVAL_LOCKED = 'A full-control tool is on, so every message waits for you.';
 /** The default: no tools. */
 export const DEFAULT_SHARE_TOOLS: string[] = [];
 
@@ -60,10 +62,15 @@ export function withGroup(tools: readonly string[], key: ShareToolGroupKey, on: 
   const rest = tools.filter((t) => !g.tools.includes(t));
   return on ? orderTools([...rest, ...g.tools]) : rest;
 }
-/** Take away the full-control groups (the policy is no longer "Ask me every time"). */
+const DANGER_TOOLS = new Set(SHARE_TOOL_GROUPS.filter((g) => g.danger).flatMap((g) => g.tools));
+const isDanger = (t: string) => DANGER_TOOLS.has(t) || t.startsWith('mcp__');
+/** A full-control tool is in the list (Fetch web pages, Edit, Run, any MCP server): the policy must be "Ask me every time". */
+export function needsAsk(tools: readonly string[]): boolean {
+  return tools.some(isDanger);
+}
+/** Take away the full-control tools (an older share or default with another policy). */
 export function withoutDanger(tools: readonly string[]): string[] {
-  const danger = new Set(SHARE_TOOL_GROUPS.filter((g) => g.danger).flatMap((g) => g.tools));
-  return tools.filter((t) => !danger.has(t));
+  return tools.filter((t) => !isDanger(t));
 }
 /** The table's order first, then the MCP servers. */
 function orderTools(tools: string[]): string[] {
@@ -100,6 +107,10 @@ export const durationFromValue = (v: string): number | null => (v === 'forever' 
 export const FOREVER_WARNING = 'Anyone with the link and PIN can join until you stop sharing.';
 export const INTERACT_NEEDS_END = 'Interact shares need an end time';
 export const HISTORY_HINT = 'Earlier messages can hold secrets or file contents.';
+/** The off state of "Include earlier messages" (second review, M9): a CLI thread can redraw old screen text. */
+export const HISTORY_OFF_HINT = `Off: viewers see only what happens after sharing starts. A CLI thread can still draw earlier screen text again when its window changes size. ${HISTORY_HINT}`;
+/** The Interact section (second review, H3): history off does not hide history from the agent, and a viewer's words stay. */
+export const INTERACT_WARNING = "People with this link can ask the thread about anything in its history, also with earlier messages off. What they write stays in the thread's context after their turn.";
 export const INTERACT_NEEDS_CLAUDE = 'Interact needs a Claude thread';
 
 /** The PIN alphabet (owner request 2026-12-01): letters and digits with no look-alikes (no I, L, O, 0, 1). */

@@ -89,34 +89,50 @@ describe('ShareThreadModal', () => {
     const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
     for (const box of within(checks).getAllByRole('checkbox')) expect((box as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(checks).getByRole('checkbox', { name: /Read project files/ }));
-    fireEvent.click(within(checks).getByRole('checkbox', { name: /Fetch web pages/ }));
+    fireEvent.click(within(checks).getByRole('checkbox', { name: /Web search/ }));
     fireEvent.click(inInteract().getByRole('button', { name: 'Create link' }));
     await waitFor(() => expect(start).toHaveBeenCalledWith('t1', {
-      mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebFetch'], minutes: 120, approval: 'filter', history: false,
+      mode: 'interact', tools: ['Read', 'Grep', 'Glob', 'LS', 'WebSearch'], minutes: 120, approval: 'filter', history: false,
     }));
   });
 
-  it('Edit and Run are full control of this Mac: off unless the policy is Ask me every time', async () => {
+  it('a full-control tool (Run, Edit, Fetch web pages, an MCP server) sets Ask me every time and locks the other choices', async () => {
     setup();
     const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue(shareFixture({ mode: 'interact' }));
-    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    const tab = { ...claudeTab, config: { toolsAvailable: ['Atlassian'] } } as unknown as Terminal;
+    render(<ShareThreadModal tab={tab} onClose={() => {}} />);
     await screen.findByTestId('share-section-interact');
     openInteract();
     const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
-    const run = within(checks).getByRole('checkbox', { name: /Run commands/ }) as HTMLInputElement;
-    expect(run.disabled).toBe(true);
+    const radio = (n: RegExp) => inInteract().getByRole('radio', { name: n }) as HTMLInputElement;
+    expect(radio(/AI filter/).checked).toBe(true);
+    for (const name of [/Run commands/, /Edit project files/, /Fetch web pages/, /MCP: Atlassian/]) {
+      const box = within(checks).getByRole('checkbox', { name }) as HTMLInputElement;
+      expect(box.disabled).toBe(false);
+      fireEvent.click(box);
+      expect(radio(/Ask me every time/).checked).toBe(true);
+      expect(radio(/AI filter/).disabled).toBe(true);
+      expect(radio(/Always allow/).disabled).toBe(true);
+      expect(inInteract().getByTestId('share-approval-locked').textContent).toBe('A full-control tool is on, so every message waits for you.');
+      fireEvent.click(box); // off again: the other choices open again
+      expect(radio(/AI filter/).disabled).toBe(false);
+      expect(inInteract().queryByTestId('share-approval-locked')).toBeNull();
+      fireEvent.click(radio(/AI filter/));
+    }
     expect(within(checks).getByTestId('share-danger-run').textContent).toContain('Full control of this Mac');
-    expect(checks.textContent).toContain('Needs Ask me every time');
-    fireEvent.click(screen.getByRole('radio', { name: /Ask me every time/ }));
-    expect(run.disabled).toBe(false);
-    fireEvent.click(run);
-    // Leaving "Ask me every time" takes the full-control tools away again.
-    fireEvent.click(screen.getByRole('radio', { name: /AI filter/ }));
-    expect((within(checks).getByRole('checkbox', { name: /Run commands/ }) as HTMLInputElement).checked).toBe(false);
-    fireEvent.click(screen.getByRole('radio', { name: /Ask me every time/ }));
+    expect(within(checks).getByTestId('share-danger-mcp-Atlassian').textContent).toContain('Full control of this Mac');
     fireEvent.click(within(checks).getByRole('checkbox', { name: /Run commands/ }));
     fireEvent.click(inInteract().getByRole('button', { name: 'Create link' }));
     await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ approval: 'ask', tools: ['Bash', 'BashOutput', 'KillShell'] })));
+  });
+
+  it('the Interact section warns that its viewers can ask about the whole history, and their words stay', async () => {
+    setup();
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-interact');
+    expect(inInteract().getByTestId('share-interact-warning').textContent).toBe(
+      'People with this link can ask the thread about anything in its history, also with earlier messages off. What they write stays in the thread\'s context after their turn.');
+    expect(inView().queryByTestId('share-interact-warning')).toBeNull();
   });
 
   it('one box per MCP server of the thread, never Dispatch, secrets or Inbox', async () => {
@@ -128,10 +144,10 @@ describe('ShareThreadModal', () => {
     openInteract();
     const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
     const names = within(checks).getAllByRole('checkbox').map((c) => c.closest('label')!.textContent ?? '').filter((t) => t.startsWith('MCP'));
-    expect(names.map((t) => t.split('The tools')[0])).toEqual(['MCP: Atlassian', 'MCP: Mossad']);
+    expect(names.map((t) => t.split('Full control')[0].trim())).toEqual(['MCP: Atlassian', 'MCP: Mossad']);
     fireEvent.click(within(checks).getByRole('checkbox', { name: /MCP: Atlassian/ }));
     fireEvent.click(inInteract().getByRole('button', { name: 'Create link' }));
-    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ tools: ['mcp__Atlassian__*'] })));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ tools: ['mcp__Atlassian__*'], approval: 'ask' })));
   });
 
   it('Include earlier messages is off by default and goes in the POST body', async () => {
@@ -142,6 +158,7 @@ describe('ShareThreadModal', () => {
     const toggle = inView().getByRole('switch', { name: 'Include earlier messages' });
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     expect(inView().getByTestId('share-new').textContent).toContain('Earlier messages can hold secrets or file contents.');
+    expect(inView().getByTestId('share-new').textContent).toContain('A CLI thread can still draw earlier screen text again when its window changes size.');
     fireEvent.click(toggle);
     fireEvent.click(inView().getByRole('button', { name: 'Create link' }));
     await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ history: true })));

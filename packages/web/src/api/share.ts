@@ -18,7 +18,8 @@ export type ShareServerSettings = {
   defaults: { mode: ShareMode; minutes: number | null; tools: string[]; approval: ShareApproval };
 };
 
-export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number };
+/** `length`: the characters of `text`, from the daemon (security review M5); older daemons do not send it. */
+export type SharePendingPrompt = { pid: string; vid: string; name: string; text: string; reason: string; at: number; length?: number };
 export type ShareViewer = { vid: string; name: string };
 
 export type ShareInfo = {

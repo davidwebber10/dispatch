@@ -6,7 +6,7 @@ import { useHint } from '../../stores/hint';
 import { copyText } from '../../lib/clipboard';
 import { fontVar } from '../../lib/fontSize';
 import {
-  DEFAULT_SHARE_MINUTES, INTERACT_NEEDS_END, SHARE_DURATIONS, durationFromValue, durationValue, withoutDanger,
+  DEFAULT_SHARE_MINUTES, INTERACT_NEEDS_END, SHARE_DURATIONS, durationFromValue, durationValue, withoutDanger, needsAsk, APPROVAL_LOCKED,
 } from '../../lib/shareTools';
 import { Segmented } from '../common/Segmented';
 import { Select } from '../common/Select';
@@ -125,14 +125,14 @@ export function SharingSection() {
             options={SHARE_DURATIONS.map((x) => ({ value: durationValue(x.minutes), label: x.label, disabled: x.minutes === null && d.mode === 'interact' }))} style={{ width: 160 }} />
         )} hint={d.mode === 'interact' ? INTERACT_NEEDS_END : 'Forever is for View only shares.'} />
         <SettingsRow label="Viewer messages" hint="In Interact: what happens to a viewer's message before it reaches the thread.">
-          <ApprovalPolicy value={approval} onChange={(a) => {
-            // Edit and Run need "Ask me every time": another policy takes them away.
+          <ApprovalPolicy value={approval} lockedReason={needsAsk(tools) ? APPROVAL_LOCKED : null} onChange={(a) => {
+            // Full-control tools need "Ask me every time": another policy takes them away.
             const kept = a === 'ask' ? tools : withoutDanger(tools);
             void put({ defaults: { approval: a, ...(kept.length !== tools.length ? { tools: kept } : {}) } });
           }} />
         </SettingsRow>
         <SettingsRow label="Tools in Interact" hint="What a viewer's prompt may use. None by default. MCP servers are picked per share.">
-          <ShareToolChecks value={tools} approval={approval} onChange={(t) => void put({ defaults: { tools: t } })} />
+          <ShareToolChecks value={tools} approval={approval} onChange={(t) => void put({ defaults: { tools: t, ...(needsAsk(t) && approval !== 'ask' ? { approval: 'ask' as const } : {}) } })} />
         </SettingsRow>
       </SettingsGroup>
 

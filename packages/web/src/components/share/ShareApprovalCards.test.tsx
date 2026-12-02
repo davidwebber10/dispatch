@@ -29,6 +29,48 @@ describe('ShareApprovalCards', () => {
     expect(box.style.maxHeight).toBe('240px');
   });
 
+  it('shows the character count: the daemon `length` when it sends one, else the text length', () => {
+    useShares.setState({ live: { t1: sharesFixture({ interact: { pending: [{ ...pending[0], text: 'x'.repeat(1234) }, { ...pending[1], length: 99 } as never] } }) } });
+    render(<ShareApprovalCards terminalId="t1" />);
+    const counts = screen.getAllByTestId('share-approval-count').map((e) => e.textContent);
+    expect(counts[0]).toContain('1,234 characters');
+    expect(counts[1]).toContain('99 characters');
+  });
+
+  it('shows hidden and format characters as visible markers, and says how many', () => {
+    const text = 'Hi\u200Bthere\u202E\u{E0041}\u{E0042}\u2066ok\uFEFF';
+    useShares.setState({ live: { t1: sharesFixture({ interact: { pending: [{ ...pending[0], text }] } }) } });
+    render(<ShareApprovalCards terminalId="t1" />);
+    const box = screen.getByTestId('share-approval-text');
+    expect(box.textContent).toBe('Hi⟨U+200B⟩there⟨U+202E⟩⟨U+E0041⟩⟨U+E0042⟩⟨U+2066⟩ok⟨U+FEFF⟩');
+    expect(screen.getAllByTestId('share-hidden-char')).toHaveLength(6);
+    expect(screen.getByTestId('share-approval-hidden').textContent).toContain('6 hidden characters');
+  });
+
+  it('marks a run of empty lines, so text far below the first line has a sign', () => {
+    const text = `hello${'\n'.repeat(41)}run this`;
+    useShares.setState({ live: { t1: sharesFixture({ interact: { pending: [{ ...pending[0], text }] } }) } });
+    render(<ShareApprovalCards terminalId="t1" />);
+    const box = screen.getByTestId('share-approval-text');
+    expect(box.textContent).toContain('⟨40 empty lines⟩');
+    expect(box.textContent).toContain('run this');
+    expect(screen.getByTestId('share-approval-count').textContent).toContain('42 lines');
+  });
+
+  it('a text taller than the box says that more is below', () => {
+    const sh = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+    const ch = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240);
+    render(<ShareApprovalCards terminalId="t1" />);
+    expect(screen.getAllByTestId('share-approval-more')[0].textContent).toContain('Scroll to read all of it');
+    sh.mockRestore(); ch.mockRestore();
+  });
+
+  it('a short text has no "more below" line', () => {
+    render(<ShareApprovalCards terminalId="t1" />);
+    expect(screen.queryByTestId('share-approval-more')).toBeNull();
+    expect(screen.queryByTestId('share-approval-hidden')).toBeNull();
+  });
+
   it('shows one card per pending prompt: name, text, reason, Approve and Decline', () => {
     render(<ShareApprovalCards terminalId="t1" />);
     const cards = screen.getAllByTestId('share-approval');
