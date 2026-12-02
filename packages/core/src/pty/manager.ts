@@ -9,7 +9,12 @@ interface ManagedPty {
   buffer: RingBuffer;
   exited: boolean; // set by the exit handler; stops the late SIGKILL from reaching a reused pid
   resizeGen: number; // bumped on every client resize — lets nudgeRepaint skip its restore when a real resize interleaves
+  /** The viewer (a client id from the terminal socket) that set the current size; null when no viewer owns it. */
+  owner: string | null;
 }
+
+/** What the 'size' event carries: the pty's size and the viewer that owns it (see ws/terminal.ts). */
+export interface PtySizeState { cols: number; rows: number; owner: string | null }
 
 export class PTYManager extends EventEmitter {
   private ptys = new Map<string, ManagedPty>();
@@ -47,7 +52,7 @@ export class PTYManager extends EventEmitter {
     });
 
     const buffer = new RingBuffer();
-    const managed: ManagedPty = { process: proc, buffer, exited: false, resizeGen: 0 };
+    const managed: ManagedPty = { process: proc, buffer, exited: false, resizeGen: 0, owner: null };
     this.ptys.set(sessionId, managed);
 
     proc.onData((data: string) => {
@@ -76,7 +81,12 @@ export class PTYManager extends EventEmitter {
     managed.process.write(data);
   }
 
-  resize(sessionId: string, cols: number, rows: number): void {
+  /**
+   * `owner` is the viewer that set this size (a client id); a resize without one (an older client, a
+   * server-side caller) leaves the size with no owner. Every resize emits 'size' (id, PtySizeState),
+   * which the terminal sockets pass on to their viewers. nudgeRepaint's wiggle does not.
+   */
+  resize(sessionId: string, cols: number, rows: number, owner: string | null = null): void {
     const managed = this.ptys.get(sessionId);
     if (!managed) return;
     // A width change makes every retained byte unreplayable — output wraps (and TUIs
@@ -88,6 +98,21 @@ export class PTYManager extends EventEmitter {
     if (cols !== managed.process.cols) managed.buffer.trimToNow();
     managed.resizeGen++;
     managed.process.resize(cols, rows);
+    managed.owner = owner;
+    this.emit('size', sessionId, { cols, rows, owner } satisfies PtySizeState);
+  }
+
+  /** Give the current size to another viewer without a resize (a claim at the size the pty already has). */
+  setSizeOwner(sessionId: string, owner: string | null): void {
+    const managed = this.ptys.get(sessionId);
+    if (!managed || managed.owner === owner) return;
+    managed.owner = owner;
+    this.emit('size', sessionId, { cols: managed.process.cols, rows: managed.process.rows, owner } satisfies PtySizeState);
+  }
+
+  /** The viewer that owns the current size, or null (no owner, or no live pty). */
+  getSizeOwner(sessionId: string): string | null {
+    return this.ptys.get(sessionId)?.owner ?? null;
   }
 
   getSize(sessionId: string): { cols: number; rows: number } | null {

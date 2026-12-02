@@ -25,6 +25,18 @@ export interface ReplayMeta {
 
 const REPLAY_META_TYPE = 'dispatch:replay-meta';
 
+/** The `dispatch:size` control frame (2026-12-01): the pty's size and the client that owns it.
+ *  The active device owns the size; every other viewer lays the terminal out at this size and
+ *  fits it into its own space instead of resizing the pty. */
+export interface PtySize {
+  cols: number;
+  rows: number;
+  /** The client id that set this size, or null when no viewer owns it. */
+  owner: string | null;
+}
+
+const SIZE_FRAME_PREFIX = '{"type":"dispatch:size"';
+
 interface Opts {
   terminalId: string;
   replayBytes?: number;
@@ -44,6 +56,12 @@ interface Opts {
    *  declaring xterm's 80×24 default would resize the pty to a size nobody is
    *  rendering at. Absent, the URL stays byte-identical to the old client. */
   size?: () => { cols: number; rows: number } | null;
+  /** Supplying this opts INTO size ownership (adds `sizeMeta=1&client=<clientId>`): the server then
+   *  resizes the pty only for this client's claims (or while it owns the size) and sends a
+   *  `dispatch:size` frame on attach and on every change. */
+  onSize?: (size: PtySize) => void;
+  /** This viewer's id for size ownership: the same for every socket of one terminal view. */
+  clientId?: string;
   onClose?: () => void;
   wsFactory?: (url: string) => TerminalWS;
 }
@@ -69,9 +87,10 @@ export function nextReplayStep(current: number): number {
   return Math.max(current, MAX_REPLAY);
 }
 
-function url(terminalId: string, replayBytes: number, meta: boolean, size?: { cols: number; rows: number } | null): string {
+function url(terminalId: string, replayBytes: number, meta: boolean, size?: { cols: number; rows: number } | null, clientId?: string | null): string {
   let base = wsUrl(`/api/terminals/${terminalId}/ws?replayBytes=${replayBytes}`);
   if (meta) base += '&meta=1';
+  if (clientId) base += `&sizeMeta=1&client=${encodeURIComponent(clientId)}`;
   if (size) base += `&cols=${size.cols}&rows=${size.rows}`;
   return base;
 }
@@ -94,6 +113,17 @@ function parseReplayMeta(data: unknown): ReplayMeta | null {
   };
 }
 
+/** The parsed `dispatch:size` frame, or null for ordinary output. Only a frame that is exactly our JSON
+ *  (the server writes `type` first) with numeric sizes counts: swallowing real PTY bytes is unrecoverable. */
+function parseSizeFrame(data: unknown): PtySize | null {
+  if (typeof data !== 'string' || !data.startsWith(SIZE_FRAME_PREFIX)) return null;
+  let m: Record<string, unknown>;
+  try { m = JSON.parse(data) as Record<string, unknown>; } catch { return null; }
+  if (!m || typeof m !== 'object' || typeof m.cols !== 'number' || typeof m.rows !== 'number') return null;
+  if (m.owner !== null && typeof m.owner !== 'string') return null;
+  return { cols: m.cols, rows: m.rows, owner: m.owner };
+}
+
 /** A socket that has not opened after this long is closed and tried again. */
 export const CONNECT_TIMEOUT_MS = 8000;
 
@@ -113,6 +143,7 @@ export function openTerminalSocket(opts: Opts) {
   // collapsed to the last 256KB of history on every network blip.
   let replay = opts.replayBytes ?? MAX_REPLAY;
   const wantMeta = !!opts.onMeta;
+  const sizeClient = opts.onSize ? (opts.clientId ?? 'anon') : null;
   const factory = opts.wsFactory ?? ((u) => new WebSocket(u) as unknown as TerminalWS);
 
   let ws: TerminalWS | null = null;
@@ -145,7 +176,7 @@ export function openTerminalSocket(opts: Opts) {
 
   function connect() {
     if (stopped) return;
-    const sock = factory(url(opts.terminalId, replay, wantMeta, opts.size?.() ?? null));
+    const sock = factory(url(opts.terminalId, replay, wantMeta, opts.size?.() ?? null, sizeClient));
     ws = sock;
     // The server sends the control frame first on EVERY connect that asked for it,
     // so the window is exactly one frame wide, per connection.
@@ -178,6 +209,10 @@ export function openTerminalSocket(opts: Opts) {
         const meta = parseReplayMeta(ev.data);
         if (meta) { opts.onMeta?.(meta); return; }
       }
+      if (sizeClient) {
+        const size = parseSizeFrame(ev.data);
+        if (size) { opts.onSize?.(size); return; }
+      }
       opts.onData(ev.data);
     };
     sock.onclose = () => {
@@ -208,7 +243,8 @@ export function openTerminalSocket(opts: Opts) {
   return {
     send: (input: string) => post(input),
     // `repaint`: also redraw at an unchanged size (coming back to a thread another device resized).
-    resize: (cols: number, rows: number, opts?: { repaint?: boolean }) => post(JSON.stringify({ type: 'resize', cols, rows, ...(opts?.repaint ? { repaint: true } : {}) })),
+    // `claim`: this viewer was active (typed, focused, came back) and takes the size (size ownership).
+    resize: (cols: number, rows: number, opts?: { repaint?: boolean; claim?: boolean }) => post(JSON.stringify({ type: 'resize', cols, rows, ...(opts?.repaint ? { repaint: true } : {}), ...(opts?.claim ? { claim: true } : {}) })),
     /** Change the replay window used by FUTURE reconnects of this socket. Call it
      *  after the view has been rebuilt at a larger size so a later reconnect
      *  restores that size instead of shrinking the history back down. */
