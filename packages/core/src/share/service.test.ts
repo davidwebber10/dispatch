@@ -318,7 +318,7 @@ describe('ShareService: owner presence and live drafts', () => {
   test('owner presence goes to the room as the owner', async () => {
     const k = await live();
     k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'presence', cursor: { col: 1, row: 2 }, sel: null })));
-    expect(k.hosts[0].of('presence')).toEqual([{ t: 'presence', who: OWNER_WHO, cursor: { col: 1, row: 2 }, sel: null }]);
+    expect(k.hosts[0].of('presence')).toEqual([{ t: 'presence', who: { ...OWNER_WHO, name: "David" }, cursor: { col: 1, row: 2 }, sel: null }]);
     k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'presence', cursor: { bad: 1 }, sel: null })));
     expect(k.hosts[0].of('presence')).toHaveLength(1);
   });
@@ -326,7 +326,7 @@ describe('ShareService: owner presence and live drafts', () => {
   test('owner draft goes to the room as a DraftFrame with the owner who', async () => {
     const k = await live();
     k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'draft', text: 'typing…' })));
-    expect(k.hosts[0].of('draft')).toEqual([{ t: 'draft', who: OWNER_WHO, text: 'typing…' }]);
+    expect(k.hosts[0].of('draft')).toEqual([{ t: 'draft', who: { ...OWNER_WHO, name: "David" }, text: 'typing…' }]);
   });
 
   test('viewer drafts and presence from the room reach the owner sockets of that thread', async () => {
@@ -657,11 +657,11 @@ describe('ShareService: two shares per thread (owner decision 2026-12-01)', () =
     ws.emit('message', Buffer.from(JSON.stringify({ t: 'draft', text: 'typing' })));
     ws.emit('message', Buffer.from(JSON.stringify({ t: 'presence', cursor: { col: 1, row: 1 }, sel: null })));
     for (const h of [k.hv, k.hi]) {
-      expect(h.of('draft')).toEqual([{ t: 'draft', who: OWNER_WHO, text: 'typing' }]);
-      expect(h.of('presence')).toEqual([{ t: 'presence', who: OWNER_WHO, cursor: { col: 1, row: 1 }, sel: null }]);
+      expect(h.of('draft')).toEqual([{ t: 'draft', who: { ...OWNER_WHO, name: "David" }, text: 'typing' }]);
+      expect(h.of('presence')).toEqual([{ t: 'presence', who: { ...OWNER_WHO, name: "David" }, cursor: { col: 1, row: 1 }, sel: null }]);
     }
     ws.emit('close');
-    for (const h of [k.hv, k.hi]) expect(h.of('draft').at(-1)).toEqual({ t: 'draft', who: OWNER_WHO, text: '' });
+    for (const h of [k.hv, k.hi]) expect(h.of('draft').at(-1)).toEqual({ t: 'draft', who: { ...OWNER_WHO, name: "David" }, text: '' });
   });
 
   test('ending one share leaves the other alone (stop, room ended, expiry)', async () => {
