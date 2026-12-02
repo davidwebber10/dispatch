@@ -8,6 +8,7 @@ import { sharesFixture } from '../../test/shareFixture';
 import { setShareSocketFactory, type ShareSocketLike } from '../../api/share-socket';
 import { DRAFT_STALE_MS } from './liveDrafts';
 import { ShareBar, VIEWER_TURN_NOTICE } from './ShareBar';
+import { colorFor } from '../../share/protocol';
 
 let sockets: (ShareSocketLike & { sent: string[]; url: string })[] = [];
 function fakeWs(url: string) {
@@ -51,6 +52,19 @@ describe('ShareBar', () => {
     expect(within(ann).getByTestId('share-bar-draft').textContent).toBe('can you run the tests');
     act(() => { vi.advanceTimersByTime(DRAFT_STALE_MS + 10); });
     expect(screen.queryByTestId('share-bar-draft')).toBeNull();
+  });
+
+  it("each viewer's circle and name are the viewer's own colour, the colour of their pointer, whatever a frame says", () => {
+    render(<ShareBar terminalId="t1" />);
+    // A frame with a near-black colour (or any colour that is not the room's) changes nothing.
+    frame({ t: 'presence', who: { id: 'a', name: 'Ann Lee', color: '#000000' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null, mode: 'interact' });
+    frame({ t: 'draft', who: { id: 'b', name: 'Bo', color: '#000000' }, text: 'hm', mode: 'interact' });
+    const css = (c: string) => { const el = document.createElement('span'); el.style.color = c; return el.style.color; };
+    for (const id of ['a', 'b']) {
+      const p = screen.getAllByTestId('share-bar-person').find((x) => x.dataset.person === id)!;
+      expect(within(p).getByTestId('share-bar-avatar').style.background).toBe(css(colorFor(id)));
+      expect((p.children[1] as HTMLElement).style.color).toBe(css(colorFor(id)));
+    }
   });
 
   it('shows a red Always allow tag only while the policy is Always allow', () => {
