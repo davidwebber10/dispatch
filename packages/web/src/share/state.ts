@@ -192,6 +192,11 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
     }
     case 'ended':
       return { ...s, ended: f.reason, connected: false, busy: false };
+    // Share tabs: their own reducer (tabs/state.ts) keeps them.
+    case 'tabs':
+    case 'tab':
+    case 'files-res':
+      return s;
   }
 }
 
