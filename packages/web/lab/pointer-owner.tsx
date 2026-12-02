@@ -19,6 +19,11 @@ import { renderTimeline, CHAT_VIEWPORT_STYLE, CHAT_COLUMN_STYLE } from '../src/c
 import { itemsFromEvent } from '../src/lib/convFold';
 import { PresenceLayer, anchorFromPoint, type PresencePeer } from '../src/share/presence';
 import { shareItems, showMouse, type LabApi } from './pointer-data';
+import { ShareNameRows } from '../src/share/ViewerBubble';
+import { OWNER_COLOR } from '../src/share/protocol';
+
+// The thread is shared: the owner's chat draws a name row on every message (OwnerNameRows in ChatView).
+const NAME_ROWS = { youColor: OWNER_COLOR };
 
 function App() {
   const items = useMemo(() => shareItems.flatMap((it) => itemsFromEvent(it.payload, undefined, it.seq)), []);
@@ -37,7 +42,7 @@ function App() {
         <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
           <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
             <MessageScroller.Viewport style={CHAT_VIEWPORT_STYLE}>
-              <MessageScroller.Content style={CHAT_COLUMN_STYLE}>{rows}</MessageScroller.Content>
+              <MessageScroller.Content style={CHAT_COLUMN_STYLE}><ShareNameRows.Provider value={NAME_ROWS}>{rows}</ShareNameRows.Provider></MessageScroller.Content>
               <span hidden data-presence-marker="" ref={(el) => { const p = el?.parentElement ?? null; if (p !== container) setContainer(p); }} />
               <PresenceLayer peers={peers} container={container} />
             </MessageScroller.Viewport>
