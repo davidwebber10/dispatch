@@ -85,8 +85,11 @@ export function ShareBar({ terminalId, ownerDraft, safeBottom = false }: { termi
   // The owner's typing goes out only while the switch is on: throttled, and empty on send or clear.
   const sendRef = useRef(socket); sendRef.current = socket;
   const throttle = useMemo(() => createDraftThrottle((text) => { sendRef.current?.send({ t: 'draft', text }); }), []);
-  const broadcasting = showTyping && ownerDraft !== undefined && !!socket;
+  // Only while the owner is on this thread (useShareSocket): off it, nothing goes out.
+  const broadcasting = showTyping && ownerDraft !== undefined && !!socket?.active;
   const lastSent = useRef('');
+  // Back on the thread (or the switch turned on): the draft goes out again from scratch.
+  useEffect(() => { if (!broadcasting) { throttle.cancel(); lastSent.current = ''; } }, [broadcasting, throttle]);
   useEffect(() => {
     if (!broadcasting) return;
     if (ownerDraft === lastSent.current) return;

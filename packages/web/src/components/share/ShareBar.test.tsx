@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Terminal } from '../../api/types';
 import { useShares } from '../../stores/shares';
 import { useTabs } from '../../stores/tabs';
+import { useViewing } from '../../stores/viewing';
 import { shareFixture } from '../../test/shareFixture';
 import { setShareSocketFactory, type ShareSocketLike } from '../../api/share-socket';
 import { DRAFT_STALE_MS } from './liveDrafts';
@@ -20,11 +21,12 @@ const sentDrafts = () => sockets[0].sent.map((d) => JSON.parse(d)).filter((f) =>
 
 beforeEach(() => {
   sockets = [];
+  useViewing.setState({ id: 't1' });
   setShareSocketFactory(fakeWs);
   useTabs.setState({ byProject: { s1: [{ id: 't1', sessionId: 's1', type: 'claude-code', label: 'T', config: {} } as unknown as Terminal] } } as never);
   useShares.setState({ live: { t1: shareFixture({ mode: 'interact', viewers: [{ vid: 'a', name: 'Ann Lee' }, { vid: 'b', name: 'Bo' }] }) }, started: true });
 });
-afterEach(() => { setShareSocketFactory(null); useShares.setState({ live: {}, started: false }); localStorage.clear(); vi.useRealTimers(); });
+afterEach(() => { useViewing.setState({ id: null }); setShareSocketFactory(null); useShares.setState({ live: {}, started: false }); localStorage.clear(); vi.useRealTimers(); });
 
 describe('ShareBar', () => {
   it('shows nothing without a live share', () => {
@@ -76,5 +78,51 @@ describe('ShareBar', () => {
     localStorage.setItem('dispatch:share:ownerDrafts:abcdefghjkmn', '1');
     render(<ShareBar terminalId="t1" ownerDraft="" />);
     expect(screen.getByTestId('share-typing-toggle').getAttribute('aria-checked')).toBe('true');
+  });
+});
+
+describe('a share belongs to one thread', () => {
+  const frames = () => sockets.flatMap((w) => w.sent.map((d) => ({ url: w.url, ...JSON.parse(d) })));
+
+  it('an unshared thread opens no socket and sends nothing; leaving the shared one sends one clear, then silence', async () => {
+    useTabs.setState({ byProject: { s1: [
+      { id: 't1', sessionId: 's1', type: 'claude-code', label: 'Shared', config: {} },
+      { id: 't2', sessionId: 's1', type: 'claude-code', label: 'Private', config: {} },
+    ] as unknown as Terminal[] } } as never);
+    localStorage.setItem('dispatch:share:ownerDrafts:abcdefghjkmn', '1');
+    const { rerender } = render(<><ShareBar terminalId="t1" ownerDraft="" /><ShareBar terminalId="t2" ownerDraft="" /></>);
+    await act(async () => { await Promise.resolve(); });
+    // Only the shared thread has a socket, and the unshared one has no bar.
+    expect(sockets.map((w) => w.url)).toHaveLength(1);
+    expect(sockets[0].url).toMatch(/\/t1\/share\/ws$/);
+    expect(screen.getAllByTestId('share-bar')).toHaveLength(1);
+
+    rerender(<><ShareBar terminalId="t1" ownerDraft="hello" /><ShareBar terminalId="t2" ownerDraft="" /></>);
+    expect(sentDrafts()).toEqual(['hello']);
+
+    // The owner switches to the unshared thread.
+    act(() => { useViewing.setState({ id: 't2' }); });
+    const after = frames().slice(1);
+    expect(after).toEqual([
+      { url: sockets[0].url, t: 'presence', cursor: null, sel: null },
+      { url: sockets[0].url, t: 'draft', text: '' },
+    ]);
+    // Typing on, but nothing more goes out while the owner is away.
+    rerender(<><ShareBar terminalId="t1" ownerDraft="hello there" /><ShareBar terminalId="t2" ownerDraft="other thread text" /></>);
+    act(() => { useViewing.setState({ id: null }); });
+    expect(frames()).toHaveLength(3);
+
+    // Back on the shared thread: the draft goes out again.
+    act(() => { useViewing.setState({ id: 't1' }); });
+    await waitFor(() => expect(sentDrafts().at(-1)).toBe('hello there'));
+  });
+
+  it('a hidden page counts as leaving', async () => {
+    render(<ShareBar terminalId="t1" ownerDraft="x" />);
+    await act(async () => { await Promise.resolve(); });
+    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(sockets[0].sent.map((d) => JSON.parse(d).t)).toEqual(['presence', 'draft']);
+    vis.mockRestore();
   });
 });
