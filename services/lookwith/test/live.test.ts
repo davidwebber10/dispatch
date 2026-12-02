@@ -220,7 +220,7 @@ describe('lookwith relay (live)', () => {
     const hp = await h.next('presence');
     expect(hp.who.name).toBe('Ana');
     expect((await v2.next('presence')).cursor).toEqual({ item: '2', fx: 0.5, fy: 0.5 });
-    h.send({ t: 'presence', who: { id: 'owner', name: 'David', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null });
+    h.send({ t: 'presence', who: { id: 'owner', name: 'Owner', color: '#0090ff' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null });
     expect((await v.next('presence')).who.id).toBe('owner');
 
     // View only refuses prompts; switching to interact allows one, then rate-limits.
