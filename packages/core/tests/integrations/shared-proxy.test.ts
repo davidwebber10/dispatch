@@ -400,6 +400,79 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
       await new Promise<void>((r) => s.close(() => r()));
     });
 
+    it('a second click during the browser wait changes nothing: one browser, one listener', async () => {
+      browserAnswers = false;
+      const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', scopes: SCOPES, callbackPort: port });
+      proxy.signIn(row);
+      await until(() => opened.length === 1);
+      expect(proxy.signIn(svc.list()[0])).toMatchObject({ state: 'signing_in' });
+      await new Promise((r) => setTimeout(r, 200));
+      expect(opened).toHaveLength(1);
+      expect(spawnSpy).not.toHaveBeenCalled();
+    });
+
+    it('a change to the row\'s sign-in settings during the browser wait ends that sign-in', async () => {
+      browserAnswers = false;
+      const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', scopes: SCOPES, callbackPort: port });
+      proxy.signIn(row);
+      await until(() => opened.length === 1);
+      svc.updateAuth(row.id, { oauth: true, clientId: 'cid-2', clientSecret: '${CLIENT_SECRET}', scopes: SCOPES, callbackPort: port });
+      proxy.sync();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(spawnSpy).not.toHaveBeenCalled();
+      const s = (await import('node:net')).createServer();
+      await new Promise<void>((res, rej) => { s.once('error', rej); s.listen(port, '127.0.0.1', () => res()); });
+      await new Promise<void>((r) => s.close(() => r()));
+    });
+
+    it('with the shared copy switched off, the daemon sign-in saves the token and starts no copy', async () => {
+      proxy.stopAll();
+      proxy = new SharedIntegrations({
+        list: () => svc.list(), signInOf: (i) => svc.signInOf(i), signInDirOf: (i) => svc.signInDirOf(i),
+        resolve: async (names) => Object.fromEntries(names.filter((n) => n in values).map((n) => [n, values[n]])),
+        dataDir: root, env: { PATH: process.env.PATH }, spawn: spawnSpy as never, command: { command: process.execPath, args: [FAKE] },
+        startTimeoutMs: 5_000, signInTimeoutMs: 5_000, retryAfterMs: 0, fetch: fakeFetch, openBrowser, serving: () => false,
+      });
+      const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', scopes: SCOPES, callbackPort: port });
+      proxy.signIn(row);
+      await until(() => proxy.status(svc.list()[0])?.state === 'idle' && tokenPosts.length === 1);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(svc.signInOf(svc.list()[0]).state).toBe('signed_in');
+      expect(spawnSpy).not.toHaveBeenCalled();
+    });
+
+    it('a failed sign-in (the port is taken), then a second click that works', async () => {
+      const net = await import('node:net');
+      const blocker = net.createServer();
+      await new Promise<void>((r) => blocker.listen(port, '127.0.0.1', () => r()));
+      const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', scopes: SCOPES, callbackPort: port });
+      proxy.signIn(row);
+      await until(() => proxy.status(svc.list()[0])?.state === 'error');
+      expect(proxy.status(svc.list()[0])?.message).toMatch(new RegExp(`port ${port} is in use`));
+      expect(opened).toEqual([]);
+      await new Promise<void>((r) => blocker.close(() => r()));
+      proxy.signIn(svc.list()[0]);
+      await until(() => proxy.status(svc.list()[0])?.state === 'connected');
+      expect(proxy.status(svc.list()[0])?.state).toBe('connected');
+      expect(spawnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('metadata the daemon cannot reach: a try-again message, and no mcp-remote run', async () => {
+      proxy.stopAll();
+      const down = (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch;
+      proxy = new SharedIntegrations({
+        list: () => svc.list(), signInOf: (i) => svc.signInOf(i), signInDirOf: (i) => svc.signInDirOf(i),
+        resolve: async (names) => Object.fromEntries(names.filter((n) => n in values).map((n) => [n, values[n]])),
+        dataDir: root, env: { PATH: process.env.PATH }, spawn: spawnSpy as never, command: { command: process.execPath, args: [FAKE] },
+        startTimeoutMs: 5_000, signInTimeoutMs: 5_000, retryAfterMs: 0, fetch: down, openBrowser,
+      });
+      const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', scopes: SCOPES, callbackPort: port });
+      proxy.signIn(row);
+      await until(() => proxy.status(svc.list()[0])?.state === 'error');
+      expect(proxy.status(svc.list()[0])?.message).toMatch(/could not reach.*try again/i);
+      expect(spawnSpy).not.toHaveBeenCalled();
+    });
+
     it('a client secret Doppler does not have: the card says so and no browser opens', async () => {
       values = {};
       const row = add('drive', { oauth: true, clientId: 'cid-1', clientSecret: '${CLIENT_SECRET}', callbackPort: port });

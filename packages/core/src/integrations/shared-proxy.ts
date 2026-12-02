@@ -31,7 +31,7 @@ import type { McpServerSpec } from '../mcp/injection.js';
 import { buildLaunch, integrationLogPath, openIntegrationLog, pipeRedacted, pruneIntegrationLogs, redactor, unsafeValues, type LaunchSpec } from './launcher.js';
 import { filterHiddenTools, serverUrlHash, toolHidden, type SignInFacts } from './remote-auth.js';
 import { defaultCallbackPort, runDirectSignIn } from './oauth-sign-in.js';
-import { findSecretRefs } from './secret-refs.js';
+import { findSecretRefs, substituteSecretRefs } from './secret-refs.js';
 import { inheritedEnv } from '../platform/inherited-env.js';
 
 type Json = Record<string, any>;
@@ -415,6 +415,7 @@ export class SharedIntegrations {
     const clientSecret = secretRef ? values[secretRef] : undefined;
 
     const hash = serverUrlHash(i.url!, i.headers);
+    const headers = Object.fromEntries(Object.entries(i.headers ?? {}).map(([k, v]) => [k, substituteSecretRefs(v, values)]));
     const logFile = integrationLogPath(this.deps.dataDir, `${i.name}-shared`, process.pid);
     let log: ReturnType<typeof openIntegrationLog> | null = null;
     try { pruneIntegrationLogs(this.deps.dataDir, `${i.name}-shared`); } catch { /* best effort */ }
@@ -430,6 +431,7 @@ export class SharedIntegrations {
         clientId: auth.clientId!,
         ...(clientSecret ? { clientSecret } : {}),
         ...(auth.scopes ? { scopes: auth.scopes } : {}),
+        headers,
         callbackPort: auth.callbackPort ?? defaultCallbackPort(hash),
         tokenFile: path.join(this.deps.signInDirOf!(i), `${hash}_tokens.json`),
         timeoutMs: this.signInTimeoutMs,

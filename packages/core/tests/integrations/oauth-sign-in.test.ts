@@ -176,12 +176,50 @@ describe('the daemon\'s own OAuth sign-in (a row with a client id)', () => {
     expect(tr.body.get('client_secret')).toBeNull();
   });
 
-  it('no pinned scopes: asks for the scopes the server lists, and records that request (so a later pin asks for a new sign-in)', async () => {
+  it('no pinned scopes: asks for the scopes the server lists, records no scope request (as mcp-remote), and a later pin asks for a new sign-in', async () => {
     expect(await runDirectSignIn(input({ scopes: undefined }))).toEqual({ ok: true });
-    const asked = 'https://example.test/auth/all https://example.test/auth/read';
-    expect(new URL(opened[0]).searchParams.get('scope')).toBe(asked);
-    expect(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).requested_scope).toBe(asked);
-    expect(readSignIn('u', {}, { oauth: true, scopes: SCOPES }, path.dirname(tokenFile))).toMatchObject({ state: 'needs_sign_in' });
+    expect(new URL(opened[0]).searchParams.get('scope')).toBe('https://example.test/auth/all https://example.test/auth/read');
+    expect(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).requested_scope).toBeUndefined();
+    // readSignIn names the file by the URL hash; this test's file is "abc", so copy it to that name.
+    const url = 'https://example.test/mcp';
+    fs.copyFileSync(tokenFile, path.join(path.dirname(tokenFile), `${serverUrlHash(url, {})}_tokens.json`));
+    expect(readSignIn(url, {}, { oauth: true }, path.dirname(tokenFile)).state).toBe('signed_in');
+    expect(readSignIn(url, {}, { oauth: true, scopes: SCOPES }, path.dirname(tokenFile))).toMatchObject({ state: 'needs_sign_in', reason: 'scopes_changed' });
+  });
+
+  it('only the token fields mcp-remote reads are saved, and a field of the wrong type fails the sign-in', async () => {
+    fake.tokenBody = { access_token: 'AT-1', token_type: 'Bearer', expires_in: 3599, refresh_token: 'RT-1', scope: SCOPES, extra: { nested: true } };
+    expect(await runDirectSignIn(input())).toEqual({ ok: true });
+    expect(Object.keys(JSON.parse(fs.readFileSync(tokenFile, 'utf8'))).sort()).toEqual(['access_token', 'expires_at', 'expires_in', 'issuer', 'refresh_token', 'requested_scope', 'scope', 'token_type']);
+    fs.rmSync(tokenFile);
+    fake.tokenBody = { access_token: 'AT-1', token_type: 'Bearer', scope: ['a', 'b'] };
+    port = await freePort();
+    expect(await runDirectSignIn(input())).toMatchObject({ ok: false, reason: 'token_failed' });
+    expect(fs.existsSync(tokenFile)).toBe(false);
+  });
+
+  it('metadata that cannot be reached (a server error) is not "no metadata": no fallback, a try-again message', async () => {
+    const f = (async (url: string | URL, init?: RequestInit) => (String(url).includes('oauth-protected-resource') ? new Response('{}', { status: 503 }) : fetch(url, init))) as typeof fetch;
+    const r = await runDirectSignIn(input({ fetch: f }));
+    expect(r).toMatchObject({ ok: false, reason: 'unreachable' });
+    expect((r as { message: string }).message).toMatch(/try again/);
+    expect(opened).toEqual([]);
+  });
+
+  it('the refresh-host check sends the row\'s headers, as mcp-remote\'s probe does', async () => {
+    const seen: (string | null)[] = [];
+    const f = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith('/.well-known/oauth-protected-resource/mcp/v1')) return new Response(JSON.stringify({ resource: 'https://mcp.other.example/mcp/v1', authorization_servers: [`${fake.base}/`] }), { status: 200 });
+      if (u === 'https://mcp.other.example/mcp/v1') {
+        seen.push(new Headers(init?.headers).get('x-api-key'));
+        return new Response('{}', { status: new Headers(init?.headers).get('x-api-key') === 'k1' ? 200 : 401 });
+      }
+      return fetch(url, init);
+    }) as typeof fetch;
+    const r = await runDirectSignIn(input({ serverUrl: 'https://mcp.other.example/mcp/v1', fetch: f, headers: { 'x-api-key': 'k1' } }));
+    expect(seen).toEqual(['k1']);
+    expect(r).toMatchObject({ ok: false, reason: 'unsafe_refresh' });
   });
 
   it('a malformed request to the callback port is refused and the wait goes on', async () => {
@@ -261,6 +299,7 @@ describe('the daemon\'s own OAuth sign-in (a row with a client id)', () => {
     await new Promise((r) => setTimeout(r, 300));
     ac.abort();
     expect(await p).toMatchObject({ ok: false, reason: 'aborted' });
+    expect(fs.existsSync(tokenFile)).toBe(false);
   });
 
   it('Google: asks for offline access and a new consent, so a refresh token comes back', async () => {

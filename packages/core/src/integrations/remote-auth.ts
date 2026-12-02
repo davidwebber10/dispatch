@@ -157,7 +157,9 @@ export function readSignIn(url: string, headers: Record<string, string>, auth: R
     if (!Number.isFinite(n)) return { state: 'needs_sign_in', reason: 'none', savedAt };
     expiresAt = n || undefined;
   }
-  if (auth?.scopes && typeof tokens.requested_scope === 'string' && tokens.requested_scope !== auth.scopes) {
+  // Pinned scopes and a token with no record of what it asked for (a sign-in made before the pin):
+  // mcp-remote would keep it, so the pin would never take effect. Dispatch asks for a new sign-in.
+  if (auth?.scopes && tokens.requested_scope !== auth.scopes) {
     return { state: 'needs_sign_in', reason: 'scopes_changed', savedAt, expiresAt };
   }
   if (expiresAt !== undefined && now >= expiresAt - EXPIRY_MARGIN_MS && !tokens.refresh_token) {

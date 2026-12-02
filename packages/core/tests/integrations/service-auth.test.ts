@@ -21,7 +21,8 @@ describe('IntegrationsService: remote sign-in settings', () => {
     s = new IntegrationsService(d, null, () => true, { mcpRemoteConfigDir: () => configDir });
   });
   afterEach(() => { fs.rmSync(configDir, { recursive: true, force: true }); });
-  const signIn = () => fs.writeFileSync(path.join(configDir, `${serverUrlHash(URL1, {})}_tokens.json`), JSON.stringify({ access_token: 'a', token_type: 'Bearer', refresh_token: 'r' }));
+  // As mcp-remote 0.14.3 writes it: the scope request is always recorded (here the one the rows below pin).
+  const signIn = (requested_scope?: string) => fs.writeFileSync(path.join(configDir, `${serverUrlHash(URL1, {})}_tokens.json`), JSON.stringify({ access_token: 'a', token_type: 'Bearer', refresh_token: 'r', ...(requested_scope ? { requested_scope } : {}) }));
 
   it('stores the settings on a remote row, normalized; a stdio row cannot have them', () => {
     const i = s.add({ type: 'remote', name: 'docs', url: URL1, auth: { oauth: true, scopes: ' read:a ', hiddenTools: ['delete*', ''] } });
@@ -59,7 +60,7 @@ describe('IntegrationsService: remote sign-in settings', () => {
   });
 
   it('per-thread spec: the sign-in flags go to mcp-remote', () => {
-    signIn();
+    signIn('read:a');
     s.add({ type: 'remote', name: 'docs', url: URL1, auth: { oauth: true, scopes: 'read:a', hiddenTools: ['write*'] } });
     expect(s.getServerSpecs()).toEqual([{ name: 'docs', command: 'npx', args: ['-y', 'mcp-remote@0.14.3', URL1, '--static-oauth-client-metadata', '{"scope":"read:a"}', '--ignore-tool', 'write*'] }]);
   });
