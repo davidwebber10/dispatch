@@ -1,0 +1,280 @@
+// The budget meter of the hosted relay (spec §3, Fable review items 1, 3 and 4; owner decision: the meter counts
+// only the relay). One singleton Durable Object keeps, per UTC DAY: the relay's usage and its estimated cost, a
+// separate small pool for installs younger than 7 days, each install's usage against its quota, the live rooms of
+// each install, the registrations, and the revoked or banned installs.
+//
+// Levels (the day budget, default $0.50, scaled from the monthly $8 / $11 / $13 of $15):
+//   normal   < 8/15 of the day budget
+//   degraded ≥ 8/15  (presence ≤ 5/s, drafts ≤ 2/s; /api/health says degraded)
+//   full     ≥ 11/15 (no new shares: 503 relay_budget; live shares go on)
+//   end      ≥ 13/15 (every room ends with reason `budget`)
+// Rooms report every N messages and at close (meter.ts); the reply carries the level. No timer, no alarm here.
+import { DurableObject } from 'cloudflare:workers';
+import { DAY_MS, HOSTED_CAPS, installAgeDays, newInstallId } from './hosted';
+import type { Env } from './env';
+
+export type Level = 'normal' | 'degraded' | 'full' | 'end';
+const ORDER: Level[] = ['normal', 'degraded', 'full', 'end'];
+export const maxLevel = (...ls: Level[]): Level => ls.reduce((a, b) => (ORDER.indexOf(b) > ORDER.indexOf(a) ? b : a), 'normal' as Level);
+export const atLeast = (l: Level, min: Level): boolean => ORDER.indexOf(l) >= ORDER.indexOf(min);
+
+/** What a room counts. `activeMs`: active wall-clock time (not hibernated); `bytes`: host frame bytes. */
+export interface Usage { msgs: number; reqs: number; writes: number; activeMs: number; bytes: number }
+export const ZERO: Usage = { msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 };
+export function addUsage(a: Usage, b: Usage): Usage {
+  return { msgs: a.msgs + b.msgs, reqs: a.reqs + b.reqs, writes: a.writes + b.writes, activeMs: a.activeMs + b.activeMs, bytes: a.bytes + b.bytes };
+}
+/** A report from a room, made safe: finite, not negative, capped (a room never sends more in one report). */
+export function cleanUsage(u: Partial<Usage> | null | undefined): Usage {
+  const n = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(v, max) : 0);
+  return { msgs: n(u?.msgs, 1e7), reqs: n(u?.reqs, 1e7), writes: n(u?.writes, 1e7), activeMs: n(u?.activeMs, DAY_MS), bytes: n(u?.bytes, 1e11) };
+}
+
+/** Prices in dollars (env vars, from the Cloudflare pricing page; included amounts are not subtracted). */
+export interface Prices {
+  dailyUsd: number;
+  newPoolUsd: number;
+  /** A request: Durable Object ($0.15/M) + Worker ($0.30/M). */
+  requestPerM: number;
+  /** An incoming WebSocket message: billed 20:1 as a Durable Object request ($0.15/M ÷ 20). */
+  wsMessagePerM: number;
+  /** Durable Object duration: $12.50 per million GB-s, at 128 MB. */
+  gbSecondPerM: number;
+  memoryGb: number;
+  /** A storage row written (SQLite-backed): $1.00/M. */
+  writePerM: number;
+}
+
+const num = (v: string | undefined, d: number): number => {
+  if (v === undefined || v === '') return d;
+  const x = Number(v);
+  return Number.isFinite(x) && x >= 0 ? x : d;
+};
+
+export function pricesFrom(env: Partial<Env>): Prices {
+  return {
+    dailyUsd: num(env.DAILY_BUDGET_USD, 0.5),
+    newPoolUsd: num(env.NEW_POOL_USD, 0.1),
+    requestPerM: num(env.PRICE_REQUEST_PER_MILLION, 0.45),
+    wsMessagePerM: num(env.PRICE_WS_MESSAGE_PER_MILLION, 0.0075),
+    gbSecondPerM: num(env.PRICE_GB_SECOND_PER_MILLION, 12.5),
+    memoryGb: num(env.DO_MEMORY_GB, 0.128),
+    writePerM: num(env.PRICE_WRITE_PER_MILLION, 1),
+  };
+}
+
+export function costOf(u: Usage, p: Prices): number {
+  return (u.msgs * p.wsMessagePerM + u.reqs * p.requestPerM + u.writes * p.writePerM + (u.activeMs / 1000) * p.memoryGb * p.gbSecondPerM) / 1e6;
+}
+
+/** The monthly $8 / $11 / $13 of $15 (spec §3) as fractions of any budget. */
+export const LEVEL_FRACTIONS = { degraded: 8 / 15, full: 11 / 15, end: 13 / 15 } as const;
+
+export function levelFor(cost: number, budget: number): Level {
+  if (budget <= 0) return 'end';
+  const f = cost / budget;
+  if (f >= LEVEL_FRACTIONS.end) return 'end';
+  if (f >= LEVEL_FRACTIONS.full) return 'full';
+  if (f >= LEVEL_FRACTIONS.degraded) return 'degraded';
+  return 'normal';
+}
+
+/** Per install per day (spec §5 scaled to a day): messages, active room-seconds, host bytes; registrations. */
+export interface Quotas { messages: number; roomSeconds: number; hostBytes: number; registrationsPerDay: number; registrationsPerIp: number }
+export function quotasFrom(env: Partial<Env>): Quotas {
+  return {
+    messages: num(env.INSTALL_MESSAGES_PER_DAY, 100_000),
+    roomSeconds: num(env.INSTALL_ROOM_SECONDS_PER_DAY, 4 * 3600),
+    hostBytes: num(env.INSTALL_HOST_BYTES_PER_DAY, 70 * 1024 * 1024),
+    registrationsPerDay: num(env.REGISTRATIONS_PER_DAY, 500),
+    registrationsPerIp: num(env.REGISTRATIONS_PER_IP_PER_DAY, 3),
+  };
+}
+
+/** An install at its quota gets no new share (and its rooms run degraded); at 150 % its rooms end. */
+export function installLevel(u: Usage, q: Quotas): Level {
+  const ratio = Math.max(
+    q.messages > 0 ? u.msgs / q.messages : 0,
+    q.roomSeconds > 0 ? u.activeMs / 1000 / q.roomSeconds : 0,
+    q.hostBytes > 0 ? u.bytes / q.hostBytes : 0,
+  );
+  if (ratio >= 1.5) return 'end';
+  if (ratio >= 1) return 'full';
+  return 'normal';
+}
+
+export const dayOf = (t: number): string => new Date(t).toISOString().slice(0, 10);
+
+interface DayRec { day: string; usage: Usage; pool: Usage; regs: number; regsByIp: Record<string, number>; pow: string[] }
+interface InstRec { day: string; usage: Usage }
+
+export type Refusal = { ok: false; status: number; error: string };
+export type AdmitResult = { ok: true; level: Level } | Refusal;
+export type RegisterResult = { ok: true; installId: string } | Refusal;
+export type HealthState = 'normal' | 'degraded' | 'full';
+
+/** At most this many rooms are ended per sweep (one create), so a create stays quick. */
+const SWEEP_MAX = 25;
+
+export function budgetStub(env: Env): DurableObjectStub<Budget> {
+  return env.BUDGET!.get(env.BUDGET!.idFromName('global'));
+}
+
+export class Budget extends DurableObject<Env> {
+  /** The clock (tests set it). */
+  now: () => number = () => Date.now();
+  private dayRec: DayRec | null = null;
+
+  private get prices(): Prices { return pricesFrom(this.env); }
+  private get quotas(): Quotas { return quotasFrom(this.env); }
+
+  private async day(): Promise<DayRec> {
+    const today = dayOf(this.now());
+    if (!this.dayRec) this.dayRec = (await this.ctx.storage.get<DayRec>('day')) ?? null;
+    if (!this.dayRec || this.dayRec.day !== today) {
+      // A new UTC day: a new budget. Yesterday's per-install counts go (unused budget does not carry over).
+      const old = await this.ctx.storage.list({ prefix: 'inst:' });
+      if (old.size) await this.ctx.storage.delete([...old.keys()]);
+      this.dayRec = { day: today, usage: { ...ZERO }, pool: { ...ZERO }, regs: 0, regsByIp: {}, pow: [] };
+      await this.ctx.storage.put('day', this.dayRec);
+    }
+    return this.dayRec;
+  }
+
+  private async inst(id: string): Promise<InstRec> {
+    const today = dayOf(this.now());
+    const r = await this.ctx.storage.get<InstRec>(`inst:${id}`);
+    return r && r.day === today ? r : { day: today, usage: { ...ZERO } };
+  }
+
+  private young(id: string): boolean {
+    const age = installAgeDays(id, this.now());
+    return age === null || age < HOSTED_CAPS.youngDays;
+  }
+
+  private globalLevel(d: DayRec): Level { return levelFor(costOf(d.usage, this.prices), this.prices.dailyUsd); }
+  private poolLevel(d: DayRec): Level { return levelFor(costOf(d.pool, this.prices), this.prices.newPoolUsd); }
+  private relayLevel(d: DayRec, id: string): Level { return this.young(id) ? maxLevel(this.globalLevel(d), this.poolLevel(d)) : this.globalLevel(d); }
+
+  private async live(id: string): Promise<Record<string, number>> {
+    const all = (await this.ctx.storage.get<Record<string, number>>(`live:${id}`)) ?? {};
+    const now = this.now();
+    for (const [k, exp] of Object.entries(all)) if (exp <= now) delete all[k];
+    return all;
+  }
+  private async saveLive(id: string, l: Record<string, number>) {
+    if (Object.keys(l).length) await this.ctx.storage.put(`live:${id}`, l);
+    else await this.ctx.storage.delete(`live:${id}`);
+  }
+
+  private async endRoom(shareId: string, reason: 'budget' | 'banned'): Promise<void> {
+    try { await this.env.ROOM.get(this.env.ROOM.idFromName(shareId)).endBy(reason); } catch { /* it ends on its next wake */ }
+  }
+
+  /** End the live rooms (hibernated ones too): the top level reaches a room that never wakes by itself. */
+  private async sweep(reason: 'budget'): Promise<number> {
+    let n = 0;
+    const lists = await this.ctx.storage.list<Record<string, number>>({ prefix: 'live:' });
+    for (const [key, rooms] of lists) {
+      for (const shareId of Object.keys(rooms)) {
+        if (n >= SWEEP_MAX) return n;
+        await this.endRoom(shareId, reason);
+        n++;
+      }
+      await this.ctx.storage.delete(key);
+    }
+    return n;
+  }
+
+  // ---- RPC ------------------------------------------------------------------------------------------
+
+  /** A new install (the Worker checked the proof of work). `powKey`: the solved hash, refused when seen today. */
+  async register(ipKey: string, powKey: string): Promise<RegisterResult> {
+    const d = await this.day();
+    const q = this.quotas;
+    if (d.pow.includes(powKey)) return { ok: false, status: 400, error: 'bad_pow' };
+    if (d.regs >= q.registrationsPerDay) return { ok: false, status: 429, error: 'registration_full' };
+    if ((d.regsByIp[ipKey] ?? 0) >= q.registrationsPerIp) return { ok: false, status: 429, error: 'rate_limited' };
+    d.regs += 1;
+    d.regsByIp[ipKey] = (d.regsByIp[ipKey] ?? 0) + 1;
+    d.pow.push(powKey);
+    await this.ctx.storage.put('day', d);
+    return { ok: true, installId: newInstallId(this.now()) };
+  }
+
+  /** DELETE /api/installs/me: the token no longer makes shares. */
+  async revoke(installId: string): Promise<{ ok: true }> {
+    await this.ctx.storage.put(`deny:${installId}`, 'revoked');
+    return { ok: true };
+  }
+
+  /** May this install make a share now? Records it as live until `expiresAt`. */
+  async admit(installId: string, shareId: string, expiresAt: number): Promise<AdmitResult> {
+    if (await this.ctx.storage.get(`deny:${installId}`)) return { ok: false, status: 403, error: 'banned' };
+    const d = await this.day();
+    if (this.globalLevel(d) === 'end') await this.sweep('budget');
+    const relay = this.relayLevel(d, installId);
+    if (atLeast(relay, 'full')) return { ok: false, status: 503, error: 'relay_budget' };
+    const inst = await this.inst(installId);
+    if (atLeast(installLevel(inst.usage, this.quotas), 'full')) return { ok: false, status: 429, error: 'install_quota' };
+    const live = await this.live(installId);
+    if (Object.keys(live).length >= HOSTED_CAPS.liveSharesPerInstall) return { ok: false, status: 429, error: 'install_quota' };
+    live[shareId] = expiresAt;
+    await this.saveLive(installId, live);
+    return { ok: true, level: relay };
+  }
+
+  /** The room did not come up after admit: free the slot. */
+  async release(installId: string, shareId: string): Promise<void> {
+    const live = await this.live(installId);
+    delete live[shareId];
+    await this.saveLive(installId, live);
+  }
+
+  /** A room's counts (every N messages and at close). The reply carries this room's level. */
+  async report(installId: string, shareId: string, delta: Usage, final: boolean): Promise<{ level: Level }> {
+    const u = cleanUsage(delta);
+    const d = await this.day();
+    d.usage = addUsage(d.usage, u);
+    if (this.young(installId)) d.pool = addUsage(d.pool, u);
+    const inst = await this.inst(installId);
+    inst.usage = addUsage(inst.usage, u);
+    await this.ctx.storage.put({ day: d, [`inst:${installId}`]: inst });
+    if (final) await this.release(installId, shareId);
+    return { level: maxLevel(this.relayLevel(d, installId), installLevel(inst.usage, this.quotas)) };
+  }
+
+  /** /api/health: the day state of the whole relay. */
+  async health(): Promise<{ state: HealthState }> {
+    const l = this.globalLevel(await this.day());
+    return { state: l === 'normal' ? 'normal' : l === 'degraded' ? 'degraded' : 'full' };
+  }
+
+  /** The operator: ban an install (no new shares) and end its live rooms. */
+  async ban(installId: string): Promise<{ ended: number }> {
+    await this.ctx.storage.put(`deny:${installId}`, 'banned');
+    const live = await this.live(installId);
+    for (const shareId of Object.keys(live)) await this.endRoom(shareId, 'banned');
+    await this.ctx.storage.delete(`live:${installId}`);
+    return { ended: Object.keys(live).length };
+  }
+
+  async unban(installId: string): Promise<{ ok: true }> {
+    await this.ctx.storage.delete(`deny:${installId}`);
+    return { ok: true };
+  }
+
+  /** The operator: today's numbers. */
+  async status(): Promise<Record<string, unknown>> {
+    const d = await this.day();
+    const p = this.prices;
+    const lives = await this.ctx.storage.list<Record<string, number>>({ prefix: 'live:' });
+    let rooms = 0;
+    for (const r of lives.values()) rooms += Object.keys(r).length;
+    return {
+      day: d.day, level: this.globalLevel(d), costUsd: Number(costOf(d.usage, p).toFixed(4)), budgetUsd: p.dailyUsd,
+      newPoolCostUsd: Number(costOf(d.pool, p).toFixed(4)), newPoolUsd: p.newPoolUsd, usage: d.usage,
+      registrations: d.regs, liveInstalls: lives.size, liveRooms: rooms,
+    };
+  }
+}

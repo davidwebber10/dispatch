@@ -1,0 +1,143 @@
+// The /api routes of the hosted relay (HOSTED=1). index.ts sends every /api request here when hosted; a
+// self-hosted relay never reaches this file. Order in each route (Fable 2, 3, 11): the cheap checks first (the
+// token's HMAC, the share id's signature, the per-IP limits), then the Budget, then the room. An unknown share
+// id never wakes a Durable Object.
+import { PROTOCOL_VERSION, SHARE_ID_RE, type CreateShareBody } from './protocol';
+import { safeEqual } from './crypto';
+import { budgetStub } from './budget';
+import {
+  HOSTED_CAPS, checkPow, installFromRequest, installToken, ipKey, ipTag, powBits, shareIdValid, signedShareId,
+} from './hosted';
+import type { Env } from './env';
+
+/** The refusals the daemon treats as final (it stops retrying): also in the `x-lw-error` header. */
+const FINAL = new Set(['relay_budget', 'install_quota', 'banned']);
+
+function json(body: unknown, status = 200): Response {
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'cache-control': 'no-store' };
+  const err = (body as { error?: unknown } | null)?.error;
+  if (typeof err === 'string' && FINAL.has(err)) headers['x-lw-error'] = err;
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+async function limited(rl: RateLimit | undefined, key: string): Promise<boolean> {
+  return !!rl && !(await rl.limit({ key })).success;
+}
+
+/** Read a small JSON body (64 KB at most). */
+async function smallJson<T>(req: Request): Promise<T | null> {
+  const text = await req.text().catch(() => '');
+  if (text.length > 64 * 1024) return null;
+  try { return JSON.parse(text) as T; } catch { return null; }
+}
+
+export async function hostedApi(req: Request, env: Env, url: URL, parts: string[], ip: string): Promise<Response> {
+  const key = env.RELAY_KEY!;
+  const rateKey = ipKey(ip);
+
+  if (url.pathname === '/api/health') {
+    if (await limited(env.API_LIMIT, rateKey)) return json({ error: 'rate_limited' }, 429);
+    let relay: string = 'unknown';
+    try { relay = (await budgetStub(env).health()).state; } catch { /* the meter is down: say so */ }
+    return json({ ok: true, version: env.VERSION ?? 'dev', protocol: PROTOCOL_VERSION, hosted: true, relay });
+  }
+
+  if (url.pathname === '/api/owner' && req.method === 'GET') {
+    return (await installFromRequest(req, key)) ? json({ ok: true }) : json({ error: 'unauthorized' }, 401);
+  }
+
+  // ---- installs ----
+  if (url.pathname === '/api/installs' && req.method === 'POST') {
+    if (await limited(env.REGISTER_LIMIT, rateKey) || await limited(env.API_LIMIT, rateKey)) return json({ error: 'rate_limited' }, 429);
+    const body = await smallJson<{ ts?: unknown; nonce?: unknown }>(req);
+    const pow = await checkPow(body, Date.now(), powBits(env));
+    if (!pow.ok) return json({ error: 'bad_pow', bits: powBits(env) }, 400);
+    let r;
+    try { r = await budgetStub(env).register(rateKey, pow.key); } catch { return json({ error: 'relay_unavailable' }, 503); }
+    if (!r.ok) return json({ error: r.error }, r.status);
+    return json({ installId: r.installId, token: await installToken(key, r.installId) }, 201);
+  }
+  if (url.pathname === '/api/installs/me' && req.method === 'DELETE') {
+    const installId = await installFromRequest(req, key);
+    if (!installId) return json({ error: 'unauthorized' }, 401);
+    try { await budgetStub(env).revoke(installId); } catch { return json({ error: 'relay_unavailable' }, 503); }
+    return json({ ok: true });
+  }
+
+  // ---- create: the relay picks and signs the id ----
+  if (url.pathname === '/api/shares' && req.method === 'POST') {
+    const installId = await installFromRequest(req, key);
+    if (!installId) return json({ error: 'unauthorized' }, 401);
+    if (await limited(env.API_LIMIT, rateKey)) return json({ error: 'rate_limited' }, 429);
+    const body = await smallJson<CreateShareBody>(req);
+    if (!body || typeof body !== 'object') return json({ error: 'bad_request' }, 400);
+    const now = Date.now();
+    const max = body.mode === 'interact' ? HOSTED_CAPS.interactMaxMs : HOSTED_CAPS.viewMaxMs;
+    if (typeof body.expiresAt !== 'number' || body.expiresAt <= now || body.expiresAt > now + max + 60_000) {
+      return json({ error: 'bad_request', message: 'On the free relay a link ends within 24 hours (View only) or 8 hours (Interact).' }, 400);
+    }
+    const id = await signedShareId(key);
+    const budget = budgetStub(env);
+    let admit;
+    try { admit = await budget.admit(installId, id, body.expiresAt); } catch { return json({ error: 'relay_budget' }, 503); }
+    if (!admit.ok) return json({ error: admit.error }, admit.status);
+    const headers = new Headers({ 'content-type': 'application/json', 'x-lw-id': id, 'x-lw-owner': '1', 'x-lw-install': installId });
+    const res = await env.ROOM.get(env.ROOM.idFromName(id)).fetch(new Request(`${url.origin}/api/shares/${id}`, {
+      method: 'POST', headers, body: JSON.stringify({ ...body, id }),
+    }));
+    if (res.status !== 201) {
+      try { await budget.release(installId, id); } catch { /* it expires */ }
+      return res;
+    }
+    return json({ ok: true, id }, 201);
+  }
+
+  // ---- one share: /api/shares/:id[/op] ----
+  if (parts[1] === 'shares' && parts[2] && parts.length <= 4) {
+    const id = parts[2];
+    if (!(await shareIdValid(key, id))) return json({ error: 'not_found' }, 404); // no Durable Object wakes
+    const op = parts[3] ?? '';
+    const ownerOps = op === '' || op === 'host';
+    const headers = new Headers(req.headers);
+    for (const h of ['x-lw-owner', 'x-lw-install', 'x-lw-ip', 'x-lw-id']) headers.delete(h);
+    headers.set('x-lw-id', id);
+    if (ownerOps) {
+      const installId = await installFromRequest(req, key);
+      if (!installId) return json({ error: 'unauthorized' }, 401);
+      if (op === '' && req.method === 'POST') return json({ error: 'not_found' }, 404); // creates go to POST /api/shares
+      headers.set('x-lw-owner', '1');
+      headers.set('x-lw-install', installId); // the room checks it against the install that made it
+    } else {
+      if (await limited(env.API_LIMIT, rateKey)) return json({ error: 'rate_limited' }, 429);
+      if (op === 'join' && await limited(env.JOIN_LIMIT, rateKey)) return json({ error: 'rate_limited' }, 429);
+      if (op === 'join' || op === 'ws') {
+        const origin = req.headers.get('origin');
+        if (origin && origin !== url.origin) return json({ error: 'bad_origin' }, 403);
+      }
+      headers.set('x-lw-ip', await ipTag(key, ip)); // a keyed hash of the /64, never the address
+    }
+    return env.ROOM.get(env.ROOM.idFromName(id)).fetch(new Request(req, { headers }));
+  }
+
+  // ---- the operator (scripts/operator.mjs): 404 unless OPERATOR_SECRET is set and matches ----
+  if (parts[1] === 'operator') {
+    const secret = env.OPERATOR_SECRET;
+    const h = req.headers.get('authorization') ?? '';
+    if (!secret || secret.length < 32 || !h.startsWith('Bearer ') || !(await safeEqual(h.slice(7), secret))) return json({ error: 'not_found' }, 404);
+    const budget = budgetStub(env);
+    const op = parts[2] ?? '';
+    if (op === 'status' && req.method === 'GET') return json(await budget.status());
+    const body = await smallJson<{ installId?: unknown; shareId?: unknown; ban?: unknown }>(req);
+    const installId = typeof body?.installId === 'string' && body.installId.length <= 64 ? body.installId : null;
+    if (op === 'ban' && req.method === 'POST' && installId) return json({ ok: true, ...(await budget.ban(installId)) });
+    if (op === 'unban' && req.method === 'POST' && installId) return json(await budget.unban(installId));
+    if (op === 'end' && req.method === 'POST' && typeof body?.shareId === 'string' && SHARE_ID_RE.test(body.shareId)) {
+      const owner = await env.ROOM.get(env.ROOM.idFromName(body.shareId)).endBy('banned');
+      const banned = body.ban === true && owner ? await budget.ban(owner) : null;
+      return json({ ok: true, installId: owner, ...(banned ? { banned: true, ended: banned.ended } : {}) });
+    }
+    return json({ error: 'bad_request' }, 400);
+  }
+
+  return json({ error: 'not_found' }, 404);
+}

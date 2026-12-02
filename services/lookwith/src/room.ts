@@ -7,6 +7,12 @@ import {
 } from './protocol';
 import { hashPin, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
 import type { Env } from './env';
+import { atLeast, budgetStub, type Level, type Usage } from './budget';
+import { HostLimiter, RoomMeter } from './meter';
+import { HOSTED_CAPS, isHosted } from './hosted';
+
+/** The hosted relay ends a room for its budget (top level) or by the operator; the viewer page words them. */
+type RoomEndReason = EndReason | 'budget' | 'banned';
 
 export interface Meta extends CreateShareBody {
   createdAt: number;
@@ -20,6 +26,8 @@ export interface Meta extends CreateShareBody {
   /** IPs that were locked at least once: their wrong PINs no longer count toward the share-wide lock. Missing in older records. */
   lockedIps?: string[];
   tokens: number;
+  /** Hosted relay: the install that made the room. PATCH, DELETE and the host socket need the same one. */
+  installId?: string;
 }
 
 /** At most this many IPs are kept in `lockedIps` (the oldest go first). */
@@ -47,7 +55,7 @@ function cookieValue(req: Request, name: string): string | null {
 class Bucket {
   private tokens: number;
   private at = Date.now();
-  constructor(private readonly perSecond: number) { this.tokens = perSecond; }
+  constructor(readonly perSecond: number) { this.tokens = perSecond; }
   take(): boolean {
     const now = Date.now();
     this.tokens = Math.min(this.perSecond, this.tokens + ((now - this.at) / 1000) * this.perSecond);
@@ -67,7 +75,9 @@ export class ShareRoom extends DurableObject<Env> {
   private meta: Meta | null | undefined; // undefined = not loaded yet
   private snapshot: SnapshotFrame | null | undefined;
   private snapshotDirty = false;
-  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Hosted relay only: the budget meter and the host socket's limits (meter.ts). */
+  private meter: RoomMeter | null | undefined;
+  private hostLimiter: HostLimiter | null = null;
   private presenceBuckets = new Map<string, Bucket>();
   private draftBuckets = new Map<string, Bucket>();
   private activityBuckets = new Map<string, Bucket>();
@@ -83,19 +93,21 @@ export class ShareRoom extends DurableObject<Env> {
     if (this.snapshot === undefined) this.snapshot = (await this.ctx.storage.get<SnapshotFrame>('snapshot')) ?? null;
     return this.snapshot;
   }
+  /**
+   * Written at once (Fable review 1): the old 2 s timer kept the room from hibernating, and Cloudflare bills
+   * that wall-clock time. Puts in one event coalesce; a failed put stays dirty and the next frame writes again.
+   */
   private scheduleFlush() {
     this.snapshotDirty = true;
-    if (this.flushTimer) return;
-    this.flushTimer = setTimeout(() => { this.flushTimer = null; void this.flush(); }, 2000);
+    void this.flush();
   }
   private async flush() {
     if (!this.snapshotDirty || !this.snapshot || !this.meta) return;
     try {
       await this.ctx.storage.put('snapshot', this.snapshot);
       this.snapshotDirty = false;
-    } catch {
-      this.scheduleFlush(); // keep it dirty and try again
-    }
+      this.meterOf()?.write();
+    } catch { /* still dirty */ }
   }
 
   private config(m: Meta): ShareConfig {
@@ -145,14 +157,16 @@ export class ShareRoom extends DurableObject<Env> {
     if (h) this.send(h, { t: 'viewers', list });
   }
 
-  private async end(reason: EndReason) {
+  private async end(why: RoomEndReason) {
+    const reason = why as EndReason;
     const h = this.host();
     if (h) this.send(h, { t: 'ended', reason });
     this.toViewers({ t: 'ended', reason });
     for (const ws of this.ctx.getWebSockets()) { try { ws.close(4001, reason); } catch { /* closed */ } }
-    if (this.flushTimer) clearTimeout(this.flushTimer);
-    this.flushTimer = null;
     this.snapshotDirty = false;
+    // Hosted: the counts go to the budget while the record (and its install) is still here.
+    try { await this.meter?.close(); } catch { /* the budget is down */ }
+    this.meter = undefined;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.meta = null;
@@ -169,8 +183,12 @@ export class ShareRoom extends DurableObject<Env> {
     if (!/^[a-z2-7]{12}$/.test(id)) return json({ error: 'not_found' }, 404);
     const owner = req.headers.get('x-lw-owner') === '1'; // set only by the Worker after the secret check
     const ip = req.headers.get('x-lw-ip') ?? 'unknown'; // set only by the Worker
+    const install = req.headers.get('x-lw-install'); // hosted: set only by the Worker after the token check
+    this.meterOf()?.req();
 
-    if (op === '' && req.method === 'POST' && owner) return this.create(req, id);
+    if (op === '' && req.method === 'POST' && owner) return this.ctx.blockConcurrencyWhile(() => this.create(req, id, install));
+    // One install can never change, end or host another install's room (a legacy room has no install: refused).
+    if (owner && !(await this.sameInstall(install))) return json({ error: 'not_found' }, 404);
     if (op === '' && req.method === 'PATCH' && owner) return this.patch(req);
     if (op === '' && req.method === 'DELETE' && owner) {
       if (await this.loadMeta()) await this.end('revoked');
@@ -184,7 +202,7 @@ export class ShareRoom extends DurableObject<Env> {
     return json({ error: 'not_found' }, 404);
   }
 
-  private async create(req: Request, id: string): Promise<Response> {
+  private async create(req: Request, id: string, install: string | null = null): Promise<Response> {
     const body = (await req.json().catch(() => null)) as CreateShareBody | null;
     if (!body || !isShareConfig(body) || (body.kind !== 'pretty' && body.kind !== 'cli')
       || !/^[0-9a-f]{64}$/.test(body.pinHash ?? '') || !/^[0-9a-f]{32}$/.test(body.pinSalt ?? '')
@@ -200,6 +218,7 @@ export class ShareRoom extends DurableObject<Env> {
       title: body.title, pinHash: body.pinHash, pinSalt: body.pinSalt,
       ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, LIMITS.nameMaxChars) : undefined,
       createdAt: Date.now(), wrongTotal: 0, ipWrong: {}, ipLockedUntil: {}, globalWrong: [], globalLockedUntil: 0, lockedIps: [], tokens: 0,
+      ...(install ? { installId: install } : {}),
     };
     await this.saveMeta(m);
     if (m.expiresAt) await this.ctx.storage.setAlarm(m.expiresAt);
@@ -323,7 +342,7 @@ export class ShareRoom extends DurableObject<Env> {
       if (a?.role === 'viewer' && a.vid === v.vid) { try { ws.close(4002, 'replaced'); } catch { /* closed */ } }
     }
     const others = this.viewerList().filter((x) => x.vid !== v.vid);
-    if (others.length >= LIMITS.maxViewers) return json({ error: 'full' }, 429);
+    if (others.length >= this.maxViewers()) return json({ error: 'full' }, 429);
     const [client, server] = pair;
     const color = colorFor(v.vid);
     this.ctx.acceptWebSocket(server, ['viewer']);
@@ -342,6 +361,7 @@ export class ShareRoom extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
     const a = this.att(ws);
     if (!a) return;
+    if (this.meterOf() && !(await this.metered(ws, a, message))) return;
     if (typeof message !== 'string') {
       if (a.role === 'viewer') { try { ws.close(1003, 'text only'); } catch { /* closed */ } }
       return;
@@ -351,6 +371,7 @@ export class ShareRoom extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket) {
+    try { await this.meter?.save(); } catch { /* the counts in memory are lost at most */ }
     const a = this.att(ws);
     if (a?.role === 'host') {
       const h = this.host();
@@ -433,7 +454,7 @@ export class ShareRoom extends DurableObject<Env> {
     if (!f) return;
     const who = { id: a.vid, name: a.name, color: a.color };
     if (f.t === 'presence') {
-      if (!bucket(this.presenceBuckets, a.vid, LIMITS.presencePerSecond).take()) return;
+      if (!bucket(this.presenceBuckets, a.vid, this.rate(LIMITS.presencePerSecond, 5)).take()) return;
       const frame = { t: 'presence' as const, who, cursor: f.cursor, sel: f.sel };
       this.toViewers(frame, ws);
       const h = this.host();
@@ -452,7 +473,7 @@ export class ShareRoom extends DurableObject<Env> {
     if (f.t === 'draft') {
       // Drafts only from people who can send prompts; relayed live, never stored.
       if (m.mode !== 'interact') return;
-      if (!bucket(this.draftBuckets, a.vid, LIMITS.draftPerSecond).take()) return;
+      if (!bucket(this.draftBuckets, a.vid, this.rate(LIMITS.draftPerSecond, 2)).take()) return;
       const frame = { t: 'draft' as const, who, text: f.text };
       this.toViewers(frame, ws);
       const h = this.host();
@@ -510,6 +531,54 @@ export class ShareRoom extends DurableObject<Env> {
     this.send(h, { t: 'edit-prompt', pid: f.pid, vid: a.vid, text });
   }
 
+  // ---- the hosted relay (budget meter, installs) -------------------------------------------------
+
+  private meterOf(): RoomMeter | null {
+    if (this.meter === undefined) {
+      this.meter = isHosted(this.env) && this.env.BUDGET ? new RoomMeter(this.ctx.storage, (d, final) => this.report(d, final)) : null;
+    }
+    return this.meter;
+  }
+
+  private async report(delta: Usage, final: boolean): Promise<Level> {
+    const m = await this.loadMeta();
+    if (!m?.installId) return 'normal';
+    return (await budgetStub(this.env).report(m.installId, m.id, delta, final)).level;
+  }
+
+  /** Count a message before it is parsed; hold the host to its rate; end the room at the top level. False: dropped. */
+  private async metered(ws: WebSocket, a: Attachment, message: string | ArrayBuffer): Promise<boolean> {
+    const size = typeof message === 'string' ? message.length : message.byteLength;
+    if (a.role === 'host') {
+      this.hostLimiter ??= new HostLimiter({ framesPerSecond: HOSTED_CAPS.hostFramesPerSecond, bytesPerSecond: HOSTED_CAPS.hostBytesPerSecond, frameMaxBytes: HOSTED_CAPS.hostFrameMaxBytes });
+      const r = this.hostLimiter.take(size);
+      if (r !== 'ok') { try { ws.close(r === 'too_big' ? 1009 : 1008, r); } catch { /* closed */ } return false; }
+    }
+    const level = await this.meterOf()!.msg(a.role === 'host' ? size : 0);
+    if (level === 'end' && await this.loadMeta()) { await this.end('budget'); return false; }
+    return true;
+  }
+
+  /** The rate at the degraded level (presence ≤ 5/s, drafts ≤ 2/s) or the normal one. */
+  private rate(normal: number, degraded: number): number {
+    return this.meter && atLeast(this.meter.level, 'degraded') ? Math.min(normal, degraded) : normal;
+  }
+
+  private async sameInstall(install: string | null): Promise<boolean> {
+    const m = await this.loadMeta();
+    return !m || (m.installId ?? null) === (install ?? null);
+  }
+
+  private maxViewers(): number { return this.meterOf() ? HOSTED_CAPS.viewersPerShare : LIMITS.maxViewers; }
+
+  /** Hosted relay: the budget meter (top level) or the operator ends this room. Returns the install that made it. */
+  async endBy(reason: 'budget' | 'banned'): Promise<string | null> {
+    const m = await this.loadMeta();
+    if (!m) return null;
+    await this.end(reason);
+    return m.installId ?? null;
+  }
+
   async alarm() {
     const m = await this.loadMeta();
     if (!m) return;
@@ -522,7 +591,7 @@ export { PROTOCOL_VERSION };
 
 function bucket(map: Map<string, Bucket>, key: string, perSecond: number): Bucket {
   let b = map.get(key);
-  if (!b) { b = new Bucket(perSecond); map.set(key, b); }
+  if (!b || b.perSecond !== perSecond) { b = new Bucket(perSecond); map.set(key, b); }
   return b;
 }
 

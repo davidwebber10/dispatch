@@ -1,0 +1,526 @@
+// The hosted relay (docs/superpowers/specs/2026-12-01-hosted-relay-design.md, Part A): installs, the budget
+// meter, quotas, the operator stop. Pure helpers and the Budget Durable Object with a fake storage.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class { ctx: unknown; env: unknown; constructor(ctx: unknown, env: unknown) { this.ctx = ctx; this.env = env; } },
+}));
+
+const H = await import('../src/hosted');
+const B = await import('../src/budget');
+const M = await import('../src/meter');
+const worker = (await import('../src/index')).default;
+
+const KEY = 'k'.repeat(48);
+const DAY = 86_400_000;
+
+/** A Durable Object storage in memory (the parts the relay uses). */
+function fakeStorage() {
+  const map = new Map<string, unknown>();
+  const clone = <T>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
+  return {
+    map,
+    async get<T>(k: string): Promise<T | undefined> { return clone(map.get(k) as T | undefined); },
+    async put(k: string | Record<string, unknown>, v?: unknown) {
+      if (typeof k === 'string') map.set(k, clone(v)); else for (const [a, b] of Object.entries(k)) map.set(a, clone(b));
+    },
+    async delete(k: string | string[]) { for (const x of Array.isArray(k) ? k : [k]) map.delete(x); return true; },
+    async list<T>(o: { prefix?: string } = {}): Promise<Map<string, T>> {
+      const out = new Map<string, T>();
+      for (const [k, v] of [...map.entries()].sort()) if (!o.prefix || k.startsWith(o.prefix)) out.set(k, clone(v) as T);
+      return out;
+    },
+    async deleteAll() { map.clear(); },
+  };
+}
+function fakeCtx() {
+  const storage = fakeStorage();
+  return { storage, blockConcurrencyWhile: <T>(f: () => Promise<T>) => f(), waitUntil: () => {} };
+}
+
+describe('hosted config', () => {
+  it('refuses HOSTED with OWNER_SECRET, and HOSTED without its key or the Budget binding', () => {
+    const budget = {} as never;
+    expect(H.configProblem({ HOSTED: '1', OWNER_SECRET: 'x'.repeat(40), RELAY_KEY: KEY, BUDGET: budget } as never)).toMatch(/OWNER_SECRET/);
+    expect(H.configProblem({ HOSTED: '1', BUDGET: budget } as never)).toMatch(/RELAY_KEY/);
+    expect(H.configProblem({ HOSTED: '1', RELAY_KEY: 'short', BUDGET: budget } as never)).toMatch(/RELAY_KEY/);
+    expect(H.configProblem({ HOSTED: '1', RELAY_KEY: KEY } as never)).toMatch(/BUDGET/);
+    expect(H.configProblem({ HOSTED: '1', RELAY_KEY: KEY, BUDGET: budget } as never)).toBeNull();
+    expect(H.configProblem({ OWNER_SECRET: 'x'.repeat(40) } as never)).toBeNull(); // self-hosted: unchanged
+  });
+
+  it('the Worker answers 500 for every route when HOSTED and OWNER_SECRET are both set', async () => {
+    const env = { HOSTED: '1', OWNER_SECRET: 'x'.repeat(40), RELAY_KEY: KEY, BUDGET: {} } as never;
+    const res = await worker.fetch(new Request('https://relay.test/api/health'), env, {} as never);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: 'misconfigured' });
+  });
+
+  it('/api/installs is 404 on a self-hosted relay', async () => {
+    const env = { OWNER_SECRET: 'x'.repeat(40) } as never;
+    const res = await worker.fetch(new Request('https://relay.test/api/installs', { method: 'POST', body: '{}' }), env, {} as never);
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('rate keys', () => {
+  it('an IPv6 address keys on its /64; IPv4 on the address', () => {
+    expect(H.ipKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe('2001:db8:1:2::/64');
+    expect(H.ipKey('2001:DB8:1:2::1')).toBe('2001:db8:1:2::/64');
+    expect(H.ipKey('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(H.ipKey('::ffff:203.0.113.9')).toBe('203.0.113.9');
+    expect(H.ipKey('203.0.113.9')).toBe('203.0.113.9');
+    expect(H.ipKey('')).toBe('unknown');
+  });
+});
+
+describe('install tokens', () => {
+  it('a token is the install id plus an HMAC; the Worker checks it with no storage', async () => {
+    const id = H.newInstallId(Date.UTC(2026, 11, 2));
+    const token = await H.installToken(KEY, id);
+    expect(token.startsWith(`lw1.${id}.`)).toBe(true);
+    expect(token).toMatch(/^[A-Za-z0-9._~+/=-]{32,512}$/); // the daemon's SECRET_RE
+    expect(await H.verifyInstallToken(KEY, token)).toBe(id);
+  });
+  it('refuses a changed id, a changed MAC, another key and junk', async () => {
+    const id = H.newInstallId(Date.now());
+    const token = await H.installToken(KEY, id);
+    const [, , mac] = token.split('.');
+    const other = H.newInstallId(Date.now());
+    expect(await H.verifyInstallToken(KEY, `lw1.${other}.${mac}`)).toBeNull();
+    expect(await H.verifyInstallToken(KEY, token.slice(0, -2) + (token.endsWith('AA') ? 'BB' : 'AA'))).toBeNull();
+    expect(await H.verifyInstallToken('z'.repeat(48), token)).toBeNull();
+    for (const junk of ['', 'lw1.', 'Bearer x', 'lw1.a.b.c', 'x'.repeat(600)]) expect(await H.verifyInstallToken(KEY, junk)).toBeNull();
+  });
+  it('the install id carries its day, so its age needs no storage', () => {
+    const now = Date.UTC(2026, 11, 10, 12);
+    expect(H.installAgeDays(H.newInstallId(now - 8 * DAY), now)).toBe(8);
+    expect(H.installAgeDays(H.newInstallId(now), now)).toBe(0);
+    expect(H.installAgeDays('nonsense', now)).toBeNull();
+  });
+});
+
+describe('signed share ids', () => {
+  it('fit the share id shape, and only the relay can make one', async () => {
+    const id = await H.signedShareId(KEY);
+    expect(id).toMatch(/^[a-z2-7]{12}$/);
+    expect(await H.shareIdValid(KEY, id)).toBe(true);
+    expect(await H.shareIdValid('z'.repeat(48), id)).toBe(false);
+    const flipped = id.slice(0, 11) + (id[11] === 'a' ? 'b' : 'a');
+    expect(await H.shareIdValid(KEY, flipped)).toBe(false);
+    expect(await H.shareIdValid(KEY, 'aaaaaaaaaaaa')).toBe(false);
+  });
+});
+
+describe('proof of work', () => {
+  it('counts leading zero bits', () => {
+    expect(H.leadingZeroBits('ff')).toBe(0);
+    expect(H.leadingZeroBits('0f')).toBe(4);
+    expect(H.leadingZeroBits('00ff')).toBe(8);
+    expect(H.leadingZeroBits('001f')).toBe(11);
+  });
+  it('accepts a solved, fresh challenge and refuses an old one, a weak one or junk', async () => {
+    const now = Date.now();
+    let nonce = 0;
+    while (H.leadingZeroBits(await H.powHash(now, String(nonce))) < 8) nonce++;
+    const ok = await H.checkPow({ ts: now, nonce: String(nonce) }, now, 8);
+    expect(ok.ok).toBe(true);
+    expect(ok.ok && ok.key).toMatch(/^[0-9a-f]{64}$/);
+    expect((await H.checkPow({ ts: now - 11 * 60_000, nonce: String(nonce) }, now, 8)).ok).toBe(false);
+    expect((await H.checkPow({ ts: now, nonce: String(nonce) }, now, 40)).ok).toBe(false);
+    expect((await H.checkPow({ ts: 'x', nonce: 1 } as never, now, 8)).ok).toBe(false);
+    expect((await H.checkPow({ ts: now, nonce: 'x'.repeat(100) }, now, 0)).ok).toBe(false);
+  });
+});
+
+describe('budget levels', () => {
+  const p = B.pricesFrom({});
+  it('reads prices from env vars, with defaults', () => {
+    expect(p.dailyUsd).toBe(0.5);
+    expect(B.pricesFrom({ DAILY_BUDGET_USD: '2', PRICE_GB_SECOND_PER_MILLION: '20' }).dailyUsd).toBe(2);
+    expect(B.pricesFrom({ DAILY_BUDGET_USD: 'nope' }).dailyUsd).toBe(0.5);
+  });
+  it('costs messages, requests, writes and active seconds', () => {
+    const c = B.costOf({ msgs: 1_000_000, reqs: 1_000_000, writes: 1_000_000, activeMs: 1000 * 1_000_000, bytes: 0 }, p);
+    expect(c).toBeCloseTo(p.wsMessagePerM + p.requestPerM + p.writePerM + p.gbSecondPerM * p.memoryGb, 6);
+  });
+  it('the day budget scales the monthly $8 / $11 / $13 of $15: normal, degraded, full, end', () => {
+    expect(B.levelFor(0, 0.5)).toBe('normal');
+    expect(B.levelFor(0.26, 0.5)).toBe('normal');
+    expect(B.levelFor(0.27, 0.5)).toBe('degraded');
+    expect(B.levelFor(0.37, 0.5)).toBe('full');
+    expect(B.levelFor(0.44, 0.5)).toBe('end');
+  });
+  it('an install over its quota degrades, and ends at 150 %', () => {
+    const q = B.quotasFrom({});
+    expect(B.installLevel({ msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 }, q)).toBe('normal');
+    expect(B.installLevel({ msgs: q.messages, reqs: 0, writes: 0, activeMs: 0, bytes: 0 }, q)).toBe('full');
+    expect(B.installLevel({ msgs: 0, reqs: 0, writes: 0, activeMs: q.roomSeconds * 1500, bytes: 0 }, q)).toBe('end');
+    expect(B.installLevel({ msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: q.hostBytes * 1.2 }, q)).toBe('full');
+  });
+});
+
+/** A Budget object with a fake storage and fake rooms; `env` overrides. */
+async function budgetWith(env: Record<string, unknown> = {}, now = Date.UTC(2026, 11, 2, 10)) {
+  const ctx = fakeCtx();
+  const ended: Array<{ id: string; reason: string }> = [];
+  const ROOM = {
+    idFromName: (n: string) => n,
+    get: (id: string) => ({ endBy: async (reason: string) => { ended.push({ id, reason }); return null; } }),
+  };
+  const b = new B.Budget(ctx as never, { ROOM, ...env } as never);
+  b.now = () => now;
+  return { b, ctx, ended, setNow: (t: number) => { now = t; } };
+}
+
+describe('Budget: registration', () => {
+  it('3 per IP key a day, then 429; the global day cap; a proof of work only once', async () => {
+    const { b } = await budgetWith({ REGISTRATIONS_PER_DAY: '5' });
+    for (let i = 0; i < 3; i++) expect((await b.register('1.2.3.4', `pow${i}`)).ok).toBe(true);
+    expect(await b.register('1.2.3.4', 'pow9')).toMatchObject({ ok: false, status: 429, error: 'rate_limited' });
+    expect(await b.register('5.6.7.8', 'pow0')).toMatchObject({ ok: false, status: 400, error: 'bad_pow' });
+    expect((await b.register('5.6.7.8', 'pow10')).ok).toBe(true);
+    expect((await b.register('5.6.7.9', 'pow11')).ok).toBe(true);
+    expect(await b.register('5.6.7.10', 'pow12')).toMatchObject({ ok: false, status: 429, error: 'registration_full' });
+  });
+  it('a new UTC day resets the counts', async () => {
+    const { b, setNow } = await budgetWith();
+    for (let i = 0; i < 3; i++) await b.register('ip', `p${i}`);
+    expect((await b.register('ip', 'p3')).ok).toBe(false);
+    setNow(Date.UTC(2026, 11, 3, 0, 1));
+    expect((await b.register('ip', 'p4')).ok).toBe(true);
+  });
+});
+
+describe('Budget: admit, report, quotas', () => {
+  const old = (now: number) => H.newInstallId(now - 30 * DAY);
+  const usage = (o: Partial<{ msgs: number; reqs: number; writes: number; activeMs: number; bytes: number }>) => ({ msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0, ...o });
+
+  it('3 live shares per install, then 429 install_quota; an ended share frees its slot', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b } = await budgetWith({}, now);
+    const inst = old(now);
+    for (const s of ['a', 'b', 'c']) expect(await b.admit(inst, s, now + 3_600_000)).toMatchObject({ ok: true, level: 'normal' });
+    expect(await b.admit(inst, 'd', now + 3_600_000)).toMatchObject({ ok: false, status: 429, error: 'install_quota' });
+    await b.report(inst, 'a', usage({}), true);
+    expect((await b.admit(inst, 'd', now + 3_600_000)).ok).toBe(true);
+  });
+
+  it('an expired live entry no longer counts', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b, setNow } = await budgetWith({}, now);
+    const inst = old(now);
+    for (const s of ['a', 'b', 'c']) await b.admit(inst, s, now + 60_000);
+    setNow(now + 120_000);
+    expect((await b.admit(inst, 'd', now + 3_600_000)).ok).toBe(true);
+  });
+
+  it('an install over its day quota gets install_quota at create; its rooms hear degraded, then end', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b } = await budgetWith({ INSTALL_MESSAGES_PER_DAY: '100' }, now);
+    const inst = old(now);
+    await b.admit(inst, 'a', now + 3_600_000);
+    expect(await b.report(inst, 'a', usage({ msgs: 100 }), false)).toEqual({ level: 'full' });
+    expect(await b.admit(inst, 'b', now + 3_600_000)).toMatchObject({ ok: false, status: 429, error: 'install_quota' });
+    expect(await b.report(inst, 'a', usage({ msgs: 60 }), false)).toEqual({ level: 'end' });
+    // Another install is not touched.
+    expect((await b.admit(old(now) + 'x', 'c', now + 3_600_000)).ok).toBe(true);
+  });
+
+  it('the day budget: degraded, then no new shares (503 relay_budget), then end; the reply carries the level', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    // 1 USD per million messages makes the numbers easy: 0.5 USD = 500,000 messages.
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    const inst = old(now);
+    await b.admit(inst, 'a', now + 3_600_000);
+    expect(await b.report(inst, 'a', usage({ msgs: 270_000 }), false)).toEqual({ level: 'degraded' });
+    expect(await b.health()).toEqual({ state: 'degraded' });
+    expect((await b.admit(inst, 'b', now + 3_600_000)).ok).toBe(true);
+    expect(await b.report(inst, 'a', usage({ msgs: 100_000 }), false)).toEqual({ level: 'full' });
+    expect(await b.admit(inst, 'c', now + 3_600_000)).toMatchObject({ ok: false, status: 503, error: 'relay_budget' });
+    expect(await b.health()).toEqual({ state: 'full' });
+    expect(await b.report(inst, 'a', usage({ msgs: 70_000 }), false)).toEqual({ level: 'end' });
+  });
+
+  it('at the top level a create sweeps the live rooms (hibernated ones too) and ends them with budget', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b, ended } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    const i1 = old(now); const i2 = old(now) + 'y';
+    await b.admit(i1, 'room1', now + 3_600_000);
+    await b.admit(i2, 'room2', now + 3_600_000);
+    await b.report(i1, 'room1', usage({ msgs: 450_000 }), false);
+    expect((await b.admit(i2, 'room3', now + 3_600_000)).ok).toBe(false);
+    expect(ended.map((e) => e.id).sort()).toEqual(['room1', 'room2']);
+    expect(ended.every((e) => e.reason === 'budget')).toBe(true);
+  });
+
+  it('installs younger than 7 days share a small pool: it fills without stopping older installs', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', NEW_POOL_USD: '0.1', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    const young = H.newInstallId(now - 2 * DAY);
+    const older = old(now);
+    await b.admit(young, 'y1', now + 3_600_000);
+    expect(await b.report(young, 'y1', usage({ msgs: 80_000 }), false)).toEqual({ level: 'full' }); // 0.08 of 0.10
+    expect(await b.admit(young, 'y2', now + 3_600_000)).toMatchObject({ ok: false, status: 503, error: 'relay_budget' });
+    expect(await b.admit(H.newInstallId(now), 'y3', now + 3_600_000)).toMatchObject({ ok: false, error: 'relay_budget' });
+    expect(await b.admit(older, 'o1', now + 3_600_000)).toMatchObject({ ok: true, level: 'normal' });
+  });
+
+  it('a new UTC day starts a new budget', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b, setNow } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1', INSTALL_MESSAGES_PER_DAY: '1e9' }, now);
+    const inst = old(now);
+    await b.admit(inst, 'a', now + 3_600_000);
+    await b.report(inst, 'a', usage({ msgs: 400_000 }), false);
+    expect(await b.health()).toEqual({ state: 'full' });
+    setNow(Date.UTC(2026, 11, 3, 0, 0, 1));
+    expect(await b.health()).toEqual({ state: 'normal' });
+  });
+
+  it('revoke and ban refuse creates; a ban ends the install rooms; unban lets it in again', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b, ended } = await budgetWith({}, now);
+    const inst = old(now);
+    await b.admit(inst, 'r1', now + 3_600_000);
+    await b.admit(inst, 'r2', now + 3_600_000);
+    expect(await b.ban(inst)).toEqual({ ended: 2 });
+    expect(ended.map((e) => e.reason)).toEqual(['banned', 'banned']);
+    expect(await b.admit(inst, 'r3', now + 3_600_000)).toMatchObject({ ok: false, status: 403, error: 'banned' });
+    await b.unban(inst);
+    expect((await b.admit(inst, 'r3', now + 3_600_000)).ok).toBe(true);
+    const other = old(now) + 'z';
+    await b.revoke(other);
+    expect(await b.admit(other, 'r4', now + 3_600_000)).toMatchObject({ ok: false, status: 403, error: 'banned' });
+  });
+});
+
+describe('RoomMeter', () => {
+  const zero = { msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 };
+  function meter(opts: { persistEvery?: number; flushEvery?: number } = {}) {
+    const storage = fakeStorage();
+    const reports: Array<{ delta: typeof zero; final: boolean }> = [];
+    let level: B.Level = 'normal';
+    let t = 1_000_000;
+    const m = new M.RoomMeter(storage as never, async (delta, final) => { reports.push({ delta, final }); return level; },
+      { persistEvery: opts.persistEvery ?? 5, flushEvery: opts.flushEvery ?? 20, now: () => t });
+    return { m, storage, reports, setLevel: (l: B.Level) => { level = l; }, tick: (ms: number) => { t += ms; } };
+  }
+
+  it('the first message after a wake asks the level (one report, no counts lost)', async () => {
+    const { m, reports } = meter();
+    expect(await m.msg(10)).toBe('normal');
+    expect(reports).toHaveLength(1);
+    expect(reports[0].final).toBe(false);
+  });
+
+  it('persists every N messages in storage, and flushes to the budget on a count; no timer', async () => {
+    const { m, storage, reports } = meter({ persistEvery: 5, flushEvery: 20 });
+    await m.msg(1); // the wake check
+    reports.length = 0;
+    for (let i = 0; i < 4; i++) await m.msg(100);
+    expect(storage.map.get('meter')).toBeUndefined();
+    await m.msg(100); // 5 since the wake check
+    expect((storage.map.get('meter') as typeof zero).msgs).toBe(5);
+    expect(reports).toHaveLength(0);
+    for (let i = 0; i < 15; i++) await m.msg(100);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].delta.msgs).toBe(20);
+    expect(reports[0].delta.bytes).toBe(2000);
+    expect(storage.map.get('meter')).toBeUndefined();
+  });
+
+  it('counts persisted before a hibernation are not lost: a new meter adds to them', async () => {
+    const a = meter({ persistEvery: 5, flushEvery: 1000 });
+    await a.m.msg(1);
+    for (let i = 0; i < 5; i++) await a.m.msg(1);
+    const stored = a.storage.map.get('meter') as typeof zero;
+    expect(stored.msgs).toBe(5);
+    const reports: Array<{ delta: typeof zero; final: boolean }> = [];
+    const b = new M.RoomMeter(a.storage as never, async (delta, final) => { reports.push({ delta, final }); return 'normal'; }, { persistEvery: 5, flushEvery: 1000, now: () => 2_000_000 });
+    await b.msg(1);
+    await b.close();
+    expect(reports.at(-1)!.final).toBe(true);
+    expect(reports.reduce((n, r) => n + r.delta.msgs, 0)).toBe(6);
+  });
+
+  it('flushes on close with the requests and the active time', async () => {
+    const { m, reports, tick } = meter();
+    m.req();
+    await m.msg(1);
+    tick(4000);
+    await m.msg(1);
+    await m.close();
+    expect(reports.at(-1)!.final).toBe(true);
+    const sum = (k: keyof typeof zero) => reports.reduce((n, r) => n + r.delta[k], 0);
+    expect(sum('reqs')).toBe(1);
+    expect(sum('msgs')).toBe(2);
+    expect(sum('activeMs')).toBeGreaterThanOrEqual(4000);
+  });
+
+  it('a gap longer than the hibernation delay is not billed as active time', async () => {
+    const { m, reports, tick } = meter();
+    await m.msg(1);
+    tick(60 * 60_000); // an hour asleep
+    await m.msg(1);
+    await m.close();
+    const total = reports.reduce((s, r) => s + r.delta.activeMs, 0);
+    expect(total).toBeLessThan(2 * M.HIBERNATE_AFTER_MS + 1000);
+  });
+
+  it('save() on a socket close writes the counts in memory to storage', async () => {
+    const { m, storage } = meter({ persistEvery: 50, flushEvery: 1000 });
+    await m.msg(1);
+    await m.msg(1);
+    await m.msg(1);
+    await m.save();
+    expect((storage.map.get('meter') as typeof zero).msgs).toBe(2);
+  });
+
+  it('the level of the reply is kept; a report that fails keeps the counts in storage', async () => {
+    const storage = fakeStorage();
+    let fail = true;
+    const m = new M.RoomMeter(storage as never, async () => { if (fail) throw new Error('down'); return 'degraded'; }, { persistEvery: 2, flushEvery: 4, now: () => 5 });
+    await m.msg(1); // wake check fails: level stays normal
+    expect(m.level).toBe('normal');
+    for (let i = 0; i < 4; i++) await m.msg(1);
+    expect((storage.map.get('meter') as typeof zero).msgs).toBeGreaterThanOrEqual(4);
+    fail = false;
+    await m.close();
+    expect(m.level).toBe('degraded');
+    expect(storage.map.get('meter')).toBeUndefined();
+  });
+});
+
+describe('HostLimiter', () => {
+  it('counts frames and bytes before parse; over the rate is refused', () => {
+    let t = 0;
+    const l = new M.HostLimiter({ framesPerSecond: 10, bytesPerSecond: 1000, frameMaxBytes: 500 }, () => t);
+    expect(l.take(600)).toBe('too_big');
+    for (let i = 0; i < 10; i++) expect(l.take(10)).toBe('ok');
+    expect(l.take(10)).toBe('rate');
+    t += 1000;
+    expect(l.take(10)).toBe('ok');
+    t += 1000;
+    expect(l.take(499)).toBe('ok');
+    expect(l.take(499)).toBe('ok');
+    expect(l.take(499)).toBe('rate'); // bytes
+  });
+});
+
+describe('hosted Worker routes', () => {
+  async function hostedEnv(over: Record<string, unknown> = {}) {
+    const { b } = await budgetWith({ POW_BITS: '4' });
+    const calls: string[] = [];
+    const roomFetch = vi.fn(async (req: Request) => {
+      calls.push(`${req.method} ${new URL(req.url).pathname} install=${req.headers.get('x-lw-install')} ip=${req.headers.get('x-lw-ip')}`);
+      return new Response(JSON.stringify({ ok: true }), { status: req.method === 'POST' ? 201 : 200, headers: { 'content-type': 'application/json' } });
+    });
+    const env = {
+      HOSTED: '1', RELAY_KEY: KEY, POW_BITS: '4',
+      BUDGET: { idFromName: () => 'global', get: () => b },
+      ROOM: { idFromName: (n: string) => n, get: () => ({ fetch: roomFetch, endBy: async () => null }) },
+      ...over,
+    };
+    return { env: env as never, b, calls, roomFetch };
+  }
+  async function solve(bits: number) {
+    const ts = Date.now();
+    let n = 0;
+    while (H.leadingZeroBits(await H.powHash(ts, String(n))) < bits) n++;
+    return { ts, nonce: String(n) };
+  }
+  const call = (env: never, path: string, init: RequestInit & { ip?: string } = {}) =>
+    worker.fetch(new Request(`https://relay.test${path}`, { ...init, headers: { 'cf-connecting-ip': init.ip ?? '198.51.100.7', ...(init.headers as Record<string, string> | undefined) } }), env, {} as never);
+
+  it('registers with a proof of work; refuses a missing one', async () => {
+    const { env } = await hostedEnv();
+    expect((await call(env, '/api/installs', { method: 'POST', body: '{}' })).status).toBe(400);
+    const r = await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) });
+    expect(r.status).toBe(201);
+    const body = await r.json() as { installId: string; token: string };
+    expect(await H.verifyInstallToken(KEY, body.token)).toBe(body.installId);
+  });
+
+  it('creates a share with a relay-signed id; refuses an unknown id without waking a room', async () => {
+    const { env, calls, roomFetch } = await hostedEnv();
+    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
+    const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    const body = { id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 3_600_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) };
+    const r = await call(env, '/api/shares', { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    expect(r.status).toBe(201);
+    const { id } = await r.json() as { id: string };
+    expect(await H.shareIdValid(KEY, id)).toBe(true);
+    expect(calls[0]).toBe(`POST /api/shares/${id} install=${installId} ip=null`);
+    roomFetch.mockClear();
+    expect((await call(env, '/api/shares/aaaaaaaaaaaa/info')).status).toBe(404);
+    expect((await call(env, '/api/shares/aaaaaaaaaaaa/host', { headers: auth })).status).toBe(404);
+    expect(roomFetch).not.toHaveBeenCalled();
+    // A known id reaches its room; the viewer IP goes on as a keyed hash of its /64, never the address.
+    await call(env, `/api/shares/${id}/info`, { ip: '2001:db8:1:2::9' });
+    const ipSent = calls.at(-1)!.split('ip=')[1];
+    expect(ipSent).toMatch(/^[0-9a-f]{32}$/);
+    await call(env, `/api/shares/${id}/info`, { ip: '2001:db8:1:2::ffff' });
+    expect(calls.at(-1)!.split('ip=')[1]).toBe(ipSent);
+  });
+
+  it('owner routes need a valid install token; a forged one is 401 before any storage', async () => {
+    const { env, roomFetch } = await hostedEnv();
+    const id = await H.signedShareId(KEY);
+    const forged = `lw1.${H.newInstallId(Date.now())}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`;
+    expect((await call(env, `/api/shares/${id}`, { method: 'DELETE', headers: { authorization: `Bearer ${forged}` } })).status).toBe(401);
+    expect((await call(env, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${forged}` }, body: '{}' })).status).toBe(401);
+    expect(roomFetch).not.toHaveBeenCalled();
+  });
+
+  it('caps the link lifetime: View only 24 h, Interact 8 h, no "until I end it"', async () => {
+    const { env } = await hostedEnv();
+    const { token } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string };
+    const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    const base = { id: '', kind: 'pretty', tools: [], title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) };
+    const post = (o: Record<string, unknown>) => call(env, '/api/shares', { method: 'POST', headers: auth, body: JSON.stringify({ ...base, ...o }) });
+    expect((await post({ mode: 'view', expiresAt: null })).status).toBe(400);
+    expect((await post({ mode: 'view', expiresAt: Date.now() + 25 * 3_600_000 })).status).toBe(400);
+    expect((await post({ mode: 'interact', expiresAt: Date.now() + 9 * 3_600_000 })).status).toBe(400);
+    expect((await post({ mode: 'interact', expiresAt: Date.now() + 7 * 3_600_000 })).status).toBe(201);
+  });
+
+  it('Budget unreachable: creates are refused with relay_budget', async () => {
+    const { env } = await hostedEnv();
+    const { token } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string };
+    const broken = { ...(env as object), BUDGET: { idFromName: () => 'g', get: () => ({ admit: async () => { throw new Error('down'); } }) } } as never;
+    const r = await call(broken, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
+    expect(r.status).toBe(503);
+    expect(r.headers.get('x-lw-error')).toBe('relay_budget');
+    expect(await r.json()).toMatchObject({ error: 'relay_budget' });
+  });
+
+  it('health reports the day state', async () => {
+    const { env } = await hostedEnv();
+    const h = await (await call(env, '/api/health')).json();
+    expect(h).toMatchObject({ ok: true, hosted: true, relay: 'normal' });
+  });
+
+  it('DELETE /api/installs/me revokes the token: creates are refused after', async () => {
+    const { env } = await hostedEnv();
+    const { token } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string };
+    expect((await call(env, '/api/installs/me', { method: 'DELETE', headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+    const r = await call(env, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
+    expect(r.status).toBe(403);
+  });
+
+  it('operator routes: 404 without OPERATOR_SECRET or with a wrong one; ban and end-room with it', async () => {
+    const { env } = await hostedEnv();
+    expect((await call(env, '/api/operator/status', { headers: { authorization: 'Bearer x' } })).status).toBe(404);
+    const op = 'o'.repeat(40);
+    const { env: env2, b } = await hostedEnv({ OPERATOR_SECRET: op });
+    expect((await call(env2, '/api/operator/status', { headers: { authorization: 'Bearer wrong' } })).status).toBe(404);
+    const inst = H.newInstallId(Date.now() - 30 * DAY);
+    const ban = await call(env2, '/api/operator/ban', { method: 'POST', headers: { authorization: `Bearer ${op}` }, body: JSON.stringify({ installId: inst }) });
+    expect(ban.status).toBe(200);
+    expect((await b.admit(inst, 'q', Date.now() + 60_000)).ok).toBe(false);
+    const id = await H.signedShareId(KEY);
+    const end = await call(env2, '/api/operator/end', { method: 'POST', headers: { authorization: `Bearer ${op}` }, body: JSON.stringify({ shareId: id, ban: true }) });
+    expect(end.status).toBe(200);
+    expect(await end.json()).toMatchObject({ ok: true });
+  });
+});

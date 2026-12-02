@@ -1,5 +1,8 @@
+import type { Budget } from './budget';
+import type { ShareRoom } from './room';
+
 export interface Env {
-  ROOM: DurableObjectNamespace;
+  ROOM: DurableObjectNamespace<ShareRoom>;
   ASSETS: Fetcher;
   /** wrangler secret put OWNER_SECRET — the owner's Dispatch daemon sends it as a Bearer token. */
   OWNER_SECRET: string;
@@ -8,4 +11,31 @@ export interface Env {
   API_LIMIT?: RateLimit;
   /** Set by the deploy command from services/lookwith/package.json. */
   VERSION?: string;
+
+  // ---- the hosted relay (lookwith.me for everybody); none of these is set on a self-hosted relay ----
+  /** "1": installs, the budget meter and quotas. The relay refuses to start with HOSTED and OWNER_SECRET. */
+  HOSTED?: string;
+  /** wrangler secret put RELAY_KEY (32+ characters): signs install tokens, share ids and IP tags. */
+  RELAY_KEY?: string;
+  /** wrangler secret put OPERATOR_SECRET (32+ characters): the operator stop and ban (scripts/operator.mjs). */
+  OPERATOR_SECRET?: string;
+  /** The singleton budget meter. */
+  BUDGET?: DurableObjectNamespace<Budget>;
+  /** Registration burst limit per IP key (the Budget keeps the per-day count). */
+  REGISTER_LIMIT?: RateLimit;
+  /** Proof-of-work bits for a registration (default 20). */
+  POW_BITS?: string;
+  /** Prices, the day budget and the quotas: see budget.ts pricesFrom() and quotasFrom(). */
+  DAILY_BUDGET_USD?: string;
+  NEW_POOL_USD?: string;
+  PRICE_REQUEST_PER_MILLION?: string;
+  PRICE_WS_MESSAGE_PER_MILLION?: string;
+  PRICE_GB_SECOND_PER_MILLION?: string;
+  PRICE_WRITE_PER_MILLION?: string;
+  DO_MEMORY_GB?: string;
+  INSTALL_MESSAGES_PER_DAY?: string;
+  INSTALL_ROOM_SECONDS_PER_DAY?: string;
+  INSTALL_HOST_BYTES_PER_DAY?: string;
+  REGISTRATIONS_PER_DAY?: string;
+  REGISTRATIONS_PER_IP_PER_DAY?: string;
 }

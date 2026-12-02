@@ -1,8 +1,11 @@
 import { PROTOCOL_VERSION, SHARE_ID_RE } from './protocol';
 import { safeEqual } from './crypto';
 import type { Env } from './env';
+import { configProblem, isHosted } from './hosted';
+import { hostedApi } from './hosted-routes';
 
 export { ShareRoom } from './room';
+export { Budget } from './budget';
 
 const SECURITY_HEADERS: Record<string, string> = {
   'x-robots-tag': 'noindex, nofollow',
@@ -50,6 +53,9 @@ export default {
       url.protocol = 'https:';
       return Response.redirect(url.toString(), 301);
     }
+    // The hosted relay refuses to start with a wrong config (both HOSTED and OWNER_SECRET, or no RELAY_KEY).
+    const problem = configProblem(env);
+    if (problem) { console.error('[lookwith]', problem); return withHeaders(json({ error: 'misconfigured' }, 500)); }
     const parts = url.pathname.split('/').filter(Boolean);
     const ip = req.headers.get('cf-connecting-ip') ?? 'local';
 
@@ -65,6 +71,9 @@ export default {
       }
       return withHeaders(res, { ...SECURITY_HEADERS, 'cache-control': 'no-cache' });
     }
+
+    // lookwith.me for everybody: installs, the budget meter and quotas (hosted-routes.ts).
+    if (isHosted(env)) return withHeaders(await hostedApi(req, env, url, parts, ip), { ...SECURITY_HEADERS, 'cache-control': 'no-store' });
 
     if (url.pathname === '/api/health') {
       return withHeaders(json({ ok: true, version: env.VERSION ?? 'dev', protocol: PROTOCOL_VERSION }));
