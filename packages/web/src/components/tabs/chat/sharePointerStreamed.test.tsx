@@ -20,7 +20,7 @@ beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', () => 1);
   vi.stubGlobal('cancelAnimationFrame', () => {});
   threadViewCache.clear();
-  vi.spyOn(sock, 'openStructuredSocket').mockImplementation((opts: never) => { cbs = opts; return { close: () => {} } as never; });
+  vi.spyOn(sock, 'openStructuredSocket').mockImplementation(((opts: typeof cbs) => { cbs = opts; return { close: () => {} }; }) as never);
 });
 const live = (e: unknown) => act(() => { cbs.onEventSeen?.(e); cbs.onEvent(e); });
 
