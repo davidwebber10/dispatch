@@ -11,6 +11,8 @@ import { useTabs } from '../../stores/tabs';
 import { TransportToggle } from '../layout/TransportToggle';
 import { AlertBell } from '../layout/AlertBell';
 import { ApprovalsControl } from './chat/ApprovalsControl';
+import { ShareChip } from '../share/ShareChip';
+import { ShareApprovalCards } from '../share/ShareApprovalCards';
 import { usesOsLook } from '../../lib/hostContext';
 import { Slot } from '../../plugins/PluginView';
 import { useIsMobile } from '../../hooks/useIsMobile';
@@ -68,6 +70,8 @@ function AiThread({ tab }: { tab: Terminal }) {
       {structured ? <ChatView terminalId={tab.id} /> : (
         <>
           <CliPrettyHint tab={tab} reserveRight={hintReserve} />
+          {/* A shared viewer's flagged prompt, in the thread frame above the terminal (2026-12-01). */}
+          <ShareApprovalCards terminalId={tab.id} />
           <TerminalTab terminalId={tab.id} footer={<CliStatusCard key={tab.id} tab={tab} />} />
         </>
       )}
@@ -75,6 +79,7 @@ function AiThread({ tab }: { tab: Terminal }) {
           switch now; mobile keeps the same control in its header). */}
       {!isMobile && (
         <div ref={floatingRef} data-testid="thread-floating-controls" style={{ position: 'absolute', top: 4, right: FLOATING_RIGHT, zIndex: 12, display: 'flex', gap: 6 }}>
+          <ShareChip terminalId={tab.id} floating />
           <Slot name="thread.header.actions" terminal={tab} floating />
           {/* The OS look puts the bell in the top bar, next to the theme switch (OsTopBarActions). */}
           {!usesOsLook() && <AlertBell terminalId={tab.id} floating />}

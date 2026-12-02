@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { SignedOutCard } from './SignedOutCard';
 import { ConnectClaudeCard } from '../../connections/ConnectClaudeCard';
 import { ApprovalCards } from './ApprovalCards';
+import { ShareApprovalCards } from '../../share/ShareApprovalCards';
 import { InterruptedCard } from './InterruptedCard';
 import { ModelSwitcher } from './ModelSwitcher';
 import { isClaudeAuthError } from '../../endless/ClaudeLogin';
@@ -289,6 +290,8 @@ export function ChatView({ terminalId }: { terminalId: string }) {
 
       {/* Gated tools and blocked actions waiting for the person, pinned above the composer. */}
       <ApprovalCards terminalId={terminalId} pending={pending} refreshKey={`${items.length}:${connStatus}`} />
+      {/* A shared viewer's flagged prompt, waiting for the owner (share a thread live, 2026-12-01). */}
+      <ShareApprovalCards terminalId={terminalId} />
       {tab && <InterruptedCard tab={tab} />}
 
       {/* A hosted box signed out of Claude: the one guided "Connect your Claude account" step, above the composer. */}

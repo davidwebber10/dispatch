@@ -33,6 +33,7 @@ import { AGENT_TYPES, THREAD_TYPES } from '../../lib/harnesses';
 import { SectionHeader, ShowMoreRow } from './sectionParts';
 import { can } from '../../lib/profile';
 import { ArchivedSection } from './ArchivedSection';
+import { ShareRowMark } from '../share/ShareChip';
 import { fontVar } from '../../lib/fontSize';
 
 /* The sidebar's search header is sticky (~52px). A row revealed by scrollIntoView would sit
@@ -166,6 +167,8 @@ export function ThreadRow({ tab, active, fadeKey, subtitle, onClick, onMiddle, o
       )}
       {/* The stall watchdog (W1-D): working, but no output past the threshold. Information only. */}
       <span style={{ marginLeft: 4, display: 'inline-flex' }}><StallBadge terminalId={tab.id} /></span>
+      {/* A live share of this thread (share a thread live, 2026-12-01). */}
+      {AGENT_TYPES.includes(tab.type) && <span style={{ marginLeft: 4, display: 'inline-flex' }}><ShareRowMark terminalId={tab.id} /></span>}
       <span style={{ flexShrink: 0, marginLeft: 8, minWidth: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
         {isMobile && (
           <span role="button" title="Thread options" aria-label="Thread options"
