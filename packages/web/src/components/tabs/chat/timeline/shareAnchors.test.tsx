@@ -48,7 +48,9 @@ describe('the owner timeline carries the share item ids', () => {
     const el = (id: string) => container.querySelector(`[data-share-item~="${id}"]`);
     expect(el('4')?.textContent).toContain('please run the tests');
     expect(el('5')?.textContent).toContain('Running them now.');
+    // The tool call and its result: the strip that folds them, and the row itself when it is drawn.
     expect(el('6')?.getAttribute('data-share-item')).toBe('6 7');
+    expect(el('7')).toBe(el('6'));
     // A bubble with no seq (not in the journal yet) is no anchor.
     const all = Array.from(container.querySelectorAll('[data-share-item]')).map((e) => e.textContent ?? '');
     expect(all.some((t) => t.includes('local, not sent yet'))).toBe(false);

@@ -14,6 +14,7 @@ import { AssistantTurn, MachineryBlock, ToolGroup, UserBubble, AssistantText, Th
 import { ActivityFold, foldsActivity } from './activityFold';
 import { inboxCardOn, isInboxSend } from './toolLook';
 import { InboxSentCard } from './InboxSentCard';
+import { shareItemAttr } from './shareAnchor';
 
 /**
  * Surface-specific hooks into renderTimeline, so one renderer serves every transcript view.
@@ -106,8 +107,11 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
   const flushMach = (tail = false, turnFailed = false) => {
     if (mach && mach.nodes.length > 0 && group) {
       const pairs = mach.pairs;
+      const pairItems = pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool]));
+      // The fold is a share anchor of every item in it (shareAnchor.ts): a viewer's pointer on a tool
+      // call stays in sight while the owner's strip is closed. An open row inside is the closer anchor.
       group.nodes.push(fold && pairs.length > 0
-        ? <ActivityFold key={`m-${mach.key}`} foldKey={mach.key} nodes={mach.nodes} pairs={pairs} onViewFile={onViewFile} live={tail && !!ext?.turnRunning} turnFailed={turnFailed} forceOpen={!!ext?.foldOpen?.(pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool])))} />
+        ? <div key={`m-${mach.key}`} {...shareItemAttr(pairItems)} style={{ display: 'flex', flexDirection: 'column' }}><ActivityFold foldKey={mach.key} nodes={mach.nodes} pairs={pairs} onViewFile={onViewFile} live={tail && !!ext?.turnRunning} turnFailed={turnFailed} forceOpen={!!ext?.foldOpen?.(pairItems)} /></div>
         : <MachineryBlock key={`m-${mach.key}`} nodes={mach.nodes} />);
     }
     mach = null;
@@ -126,10 +130,11 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
   };
   // The group and the strip take the key of their FIRST item and keep it (see the note at the
   // end of the walk): a later call in the same strip must not build the strip again.
-  const pushMach = (id: string, node: React.ReactNode, pairs: ToolPair[] = []) => {
+  // `covered`: the items the node draws, for its share anchor (shareAnchor.ts).
+  const pushMach = (id: string, node: React.ReactNode, covered: ConvItem[], pairs: ToolPair[] = []) => {
     if (!group) group = { key: id, nodes: [] };
     if (!mach) mach = { key: id, nodes: [], pairs: [] };
-    mach.nodes.push(<div key={id}>{node}</div>);
+    mach.nodes.push(<div key={id} {...shareItemAttr(covered)}>{node}</div>);
     mach.pairs.push(...pairs);
   };
 
@@ -154,7 +159,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
       if (custom !== undefined) {
         flushGroup();
         rows.push(
-          <MessageScroller.Item key={id} messageId={id} style={{ display: 'flex', flexDirection: 'column' }}>
+          <MessageScroller.Item key={id} messageId={id} {...shareItemAttr([it])} style={{ display: 'flex', flexDirection: 'column' }}>
             {frame([it], custom)}
           </MessageScroller.Item>,
         );
@@ -170,7 +175,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
         rows.push(<div key={`sep-${id}`} aria-hidden style={{ height: 1, background: 'var(--color-hover)', flexShrink: 0 }} />);
       }
       rows.push(
-        <MessageScroller.Item key={id} messageId={id} style={{ display: 'flex', flexDirection: 'column' }}>
+        <MessageScroller.Item key={id} messageId={id} {...shareItemAttr([it])} style={{ display: 'flex', flexDirection: 'column' }}>
           {frame([it], <UserBubble text={it.text ?? ''} source={it.source} grouped={lastRowWasUser} relayName={relayName} viewerName={it.viewerName} renderText={ext?.plainText} sendState={it.sendState} onRetry={it.sendState === 'failed' && it.localId && ext?.retrySend ? () => ext.retrySend!(it.localId!) : undefined} />)}
         </MessageScroller.Item>,
       );
@@ -185,7 +190,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     if (it.kind === 'image' && it.imageFromUser) {
       flushGroup();
       rows.push(
-        <MessageScroller.Item key={id} messageId={id} style={{ display: 'flex', flexDirection: 'column' }}>
+        <MessageScroller.Item key={id} messageId={id} {...shareItemAttr([it])} style={{ display: 'flex', flexDirection: 'column' }}>
           {frame([it], (
             <div style={{ alignSelf: 'flex-end', maxWidth: '85%', paddingBottom: 4 }}>
               <ChatImage src={it.imageUrl ?? ''} alt={it.imageAlt} note={it.imageNote} />
@@ -262,7 +267,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
         const runItems = pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool]));
         // Keyed by the run's FIRST call (`id`), which stays while the run grows: the key of its
         // last call changed with each new call, and an open call inside lost its scroll position.
-        pushMach(id, frame(runItems, <ToolGroup pairs={pairs} onViewFile={onViewFile} />), pairs);
+        pushMach(id, frame(runItems, <ToolGroup pairs={pairs} onViewFile={onViewFile} />), runItems, pairs);
         // Skip past the run's members; their paired results are skipped by the
         // existing `toolIds.has(...)` guard on the 'tool-result' branch.
         i = lastIdx;
@@ -317,14 +322,14 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
         // strip, which folds under one row (ActivityFold).
         // A group of one, not a bare <ToolCall>: a second call of the same tool then grows this
         // same component, and an open call keeps its DOM node and scroll (see ToolGroup).
-        pushMach(id, frame(covered, <ToolGroup pairs={[{ tool: it, result }]} onViewFile={onViewFile} />), [{ tool: it, result }]);
+        pushMach(id, frame(covered, <ToolGroup pairs={[{ tool: it, result }]} onViewFile={onViewFile} />), covered, [{ tool: it, result }]);
         continue;
       }
     } else if (it.kind === 'tool-result') {
       if (it.toolId && toolIds.has(it.toolId)) continue; // already shown paired with its tool
       if (consumed.has(it)) continue;                    // ...or paired by adjacency, above
       if (ext?.hideResult?.(it)) continue;               // ...or a surface hides it outright
-      pushMach(id, frame([it], <div style={{ padding: '0 20px' }}><ToolResult item={it} /></div>));
+      pushMach(id, frame([it], <div style={{ padding: '0 20px' }}><ToolResult item={it} /></div>), [it]);
       continue;
     } else if (it.kind === 'result') node = it === loginItem && ext?.authCard ? ext.authCard : <ResultFooter item={it} login={it === loginItem} />;
     // A system-injected event (background-task completion) that arrived as a `user`-role
@@ -348,7 +353,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     // cannot occur now: usePageBoundaries makes each older page its own group, so a group grows
     // only at its end, and its first item keeps the node (and MessageScroller's
     // preserveScrollOnPrepend, which follows DOM node identity) through a page and a new line.
-    group.nodes.push(<div key={id}>{frame(covered, node)}</div>);
+    group.nodes.push(<div key={id} {...shareItemAttr(covered)}>{frame(covered, node)}</div>);
   }
   flushGroup(true);
   return rows;
