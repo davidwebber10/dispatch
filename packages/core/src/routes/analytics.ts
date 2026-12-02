@@ -178,13 +178,53 @@ export function createAnalyticsRouter(db: Database.Database): Router {
   router.get('/tracking', readAnalytics, (_req, res) => {
     // `timeZone` (4.17.0): the zone of this process, the clock of SQLite's `localtime` that puts every
     // turn on a day. The web uses it for its days, so a browser in another zone shows the same days.
-    res.json({ trackingStartedAt: trackingStartedAt(db), repair: resumeRepairStatus(db), timeZone: daemonTimeZone() });
+    res.json({ trackingStartedAt: trackingStartedAt(db), repair: resumeRepairStatus(db), timeZone: daemonTimeZone(db) });
   });
 
   return router;
 }
 
-/** The IANA zone of this process (TZ, else the system zone): the zone of SQLite's `localtime` here. */
-export function daemonTimeZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+/**
+ * The zone the web counts its days in: the zone of TZ, else the system zone, as Intl names it, with
+ * one correction. Intl reads TZ with its own zone data; SQLite's `localtime` reads it with the C
+ * library and the zone files of the system. When the system has no file for the name (an old alias
+ * such as America/Indianapolis on Ubuntu 24.04, or a slim image with no zone files), the C library
+ * falls back to UTC while Intl still knows the zone. SQLite then puts the turns on UTC days, so the
+ * zone is UTC (zoneOfClock).
+ *
+ * Limits: this finds only that fallback to UTC. It does not make the two clocks agree at every
+ * instant. Where the zone data of ICU and of the system read a rule in two ways (Casablanca), or a
+ * TZ that the C library reads and ICU does not (a POSIX rule such as `<+03>-3`), the Intl zone stays.
+ */
+export function daemonTimeZone(db: Database.Database): string {
+  const offset = db.prepare("SELECT CAST(strftime('%s', ?, 'localtime') AS INTEGER) - CAST(strftime('%s', ?) AS INTEGER)").pluck();
+  const cOffsetMs = (ms: number): number => {
+    const iso = new Date(ms).toISOString();
+    return Number(offset.get(iso, iso)) * 1000;
+  };
+  return zoneOfClock(Intl.DateTimeFormat().resolvedOptions().timeZone, cOffsetMs, new Date().getUTCFullYear());
+}
+
+/** The offset (ms) of the clock of `zone` from UTC at an instant, by Intl. */
+function intlOffsetMs(zone: string, ms: number): number {
+  const p: Record<string, string> = {};
+  for (const x of new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(ms))) p[x.type] = x.value;
+  const wall = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second));
+  return wall - Math.floor(ms / 1000) * 1000;
+}
+
+/**
+ * The zone that names the clock of the C library, given the zone of Intl and the offset of the C
+ * clock (`cOffsetMs`). The probes are noon UTC on the 15th of each month of `year`. If the C clock
+ * is UTC at each probe and the Intl zone is not, the C library fell back to UTC: the answer is UTC.
+ * Else the Intl zone stays, also where the two read one zone's rules in two ways (Casablanca). The
+ * probes are in one year only: they detect the fallback, they do not prove the two agree at all times.
+ */
+export function zoneOfClock(intlZone: string, cOffsetMs: (ms: number) => number, year: number): string {
+  const probes = Array.from({ length: 12 }, (_, month) => Date.UTC(year, month, 15, 12));
+  const cIsUtc = probes.every((ms) => cOffsetMs(ms) === 0);
+  const intlIsUtc = probes.every((ms) => intlOffsetMs(intlZone, ms) === 0);
+  return cIsUtc && !intlIsUtc ? 'UTC' : intlZone;
 }
