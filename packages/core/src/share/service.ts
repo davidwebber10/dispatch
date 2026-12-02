@@ -11,7 +11,7 @@ import type { WebSocket } from 'ws';
 import type { AssistRunner } from '../assist/run.js';
 import os from 'node:os';
 import {
-  IMAGE_LIMITS, LIMITS, OWNER_COLOR, cleanAnchor, cleanRange, isAnchor, isImageId, isRange,
+  IMAGE_LIMITS, LIMITS, OWNER_COLOR, SCROLL_LIMITS, cleanAnchor, cleanRange, cleanScroll, isAnchor, isImageId, isRange,
   type CreateShareBody, type HostPromptFrame, type ShareImagesSetting, type HostFrame, type PromptState, type RoomToHostFrame, type ShareKind, type ShareMode, type Viewer, type Who,
 } from './protocol.js';
 import { ShareInputError, ShareServerConfigStore, comboProblem, testShareServer, validApproval, validMinutes, validTools, type ShareServerSettings, type ShareServerTest, type ShareServerUpdate } from './config.js';
@@ -209,6 +209,8 @@ interface Live {
   /** Recent send times of owner drafts and presence (rate limits). */
   draftTimes: number[];
   presenceTimes: number[];
+  /** Recent send times of the owner's scroll frames (follow the owner's scroll). */
+  scrollTimes: number[];
   /** Each viewer's latest activity report (visible and focused, or not): live state only, never stored. */
   activity: Map<string, { who: Who; visible: boolean; at: number }>;
   /** CLI, history off: the bytes since the share began (capped), the snapshot after a reconnect. */
@@ -681,7 +683,7 @@ export class ShareService {
     };
     const l: Live = {
       row, conn, viewers: [], expiry: null, ptyChunks: [], ptyTimer: null, lastSeq: 0, dirtySeqs: new Set(), itemsTimer: null,
-      draftTimes: [], presenceTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
+      draftTimes: [], presenceTimes: [], scrollTimes: [], ptySince: [], ptySinceBytes: 0, activity: new Map(), filesTimes: new Map(), filesRoom: [],
     };
     this.live.set(row.id, l);
     this.secretsCache = null; // the new PIN is masked from the first frame
@@ -1316,6 +1318,11 @@ export class ShareService {
       if (typeof v.text !== 'string' || Buffer.byteLength(v.text, 'utf8') > LIMITS.promptMaxBytes) return;
       const frame: HostFrame = { t: 'draft', who: this.ownerWho(), text: v.text };
       for (const l of lives) if (underRate(l.draftTimes, this.now(), LIMITS.draftPerSecond)) l.conn.send(frame);
+    } else if (v.t === 'scroll') {
+      // Follow the owner's scroll: a seq and numbers only (cleanScroll drops anything else), to a room with a viewer in it.
+      const frame = cleanScroll(v);
+      if (!frame) return;
+      for (const l of lives) if (l.viewers.length > 0 && underRate(l.scrollTimes, this.now(), SCROLL_LIMITS.perSecond)) l.conn.send(frame);
     }
   }
 
