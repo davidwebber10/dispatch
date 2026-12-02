@@ -99,10 +99,11 @@ counts from the relay's clock (`now` in `hello`), and the daemon tells a page th
   it (`prev`, sealed). The page checks the chain. A missing frame, or a snapshot older than the one
   the page has, shows "Some updates were lost. Reloading…" and the page connects again (it gets the
   snapshot and the log). After 3 times in one minute it stops and asks for a reload.
-- Your computer takes a viewer's message, edit or Files request only when its counter is less than 2
-  minutes from its own clock, and higher than the last one from that viewer. A message that is too
-  old shows "This message arrived too late. Send it again." An edit shows "Your edit arrived too
-  late. Edit the message again." Nothing is dropped without a word.
+- Your computer takes a viewer's frame (a message, an edit, a draft, a Files request, an image) only
+  when its counter is less than 2 minutes from its own clock, and higher than the last one of its
+  kind from that viewer. A message that is too old shows "This message arrived too late. Send it
+  again." An edit shows "Your edit arrived too late. Edit the message again." A message is never
+  dropped without a word. An old draft or Files request is dropped (the viewer can ask again).
 - What the relay can still do: drop a viewer's frame (the viewer sees no answer), hold any frame for
   less than 2 minutes, or drop the last stream frames before a quiet time (the page finds the gap at
   the next frame). It cannot show a viewer frames out of order, an old snapshot, or a frame twice.
