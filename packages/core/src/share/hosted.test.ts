@@ -151,6 +151,19 @@ describe('registration', () => {
     expect(f).toHaveBeenCalledTimes(2);
   });
 
+  test('M3: the relay may ask for more bits again and again, up to 28', async () => {
+    const asks = [6, 8, 10];
+    let n = 0;
+    const f = vi.fn(async () => (n < asks.length
+      ? new Response(JSON.stringify({ error: 'bad_pow', bits: asks[n++] }), { status: 400 })
+      : new Response(JSON.stringify({ installId: 'x', token: TOKEN }), { status: 201 })));
+    expect(await registerInstall(HOSTED, f as never, 2)).toBe(TOKEN);
+    expect(f).toHaveBeenCalledTimes(4);
+    const greedy = vi.fn(async () => new Response(JSON.stringify({ error: 'bad_pow', bits: 29 }), { status: 400 }));
+    await expect(registerInstall(HOSTED, greedy as never, 2)).rejects.toBeInstanceOf(InstallError);
+    expect(greedy).toHaveBeenCalledTimes(1);
+  });
+
   test('refusals become plain words', async () => {
     const answer = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
     await expect(registerInstall(HOSTED, answer(404, { error: 'not_found' }) as never, 1)).rejects.toMatchObject({ code: 'relay_closed', message: RELAY_WORDS.relay_closed });

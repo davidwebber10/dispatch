@@ -19,6 +19,11 @@
     "POW_BITS": "20",
     "REGISTRATIONS_PER_DAY": "500",
     "REGISTRATIONS_PER_IP_PER_DAY": "3",
+    // Fable M3: also 10 a day per IPv6 /48 or IPv4 /24, and 100 a day per network operator (ASN). The proof of
+    // work asks one more bit per 100 registrations of the day (the daemon solves up to 28 bits).
+    "REGISTRATIONS_PER_NET_PER_DAY": "10",
+    "REGISTRATIONS_PER_ASN_PER_DAY": "100",
+    "REGISTRATIONS_PER_POW_BIT": "100",
     // The day budget of the relay alone (UTC day; unused budget does not carry over). Levels at 8/15, 11/15,
     // 13/15 of it: degraded $0.27, no new shares $0.37, every room ends $0.43.
     "DAILY_BUDGET_USD": "0.50",

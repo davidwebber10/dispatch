@@ -10,7 +10,7 @@
 //   end      ≥ 13/15 (every room ends with reason `budget`)
 // Rooms report every N messages and at close (meter.ts); the reply carries the level. No timer, no alarm here.
 import { DurableObject } from 'cloudflare:workers';
-import { DAY_MS, HOSTED_CAPS, installAgeDays, newInstallId } from './hosted';
+import { DAY_MS, HOSTED_CAPS, installAgeDays, newInstallId, powBits, powBitsFor } from './hosted';
 import type { Env } from './env';
 
 export type Level = 'normal' | 'degraded' | 'full' | 'end';
@@ -84,7 +84,10 @@ export function levelFor(cost: number, budget: number): Level {
  * time awake). An older install may use 5 % of the day budget; an install younger than 7 days 10 % of the
  * new-install pool. Host bytes keep their own cap (they are not billed, but they are the room's load).
  */
-export interface Quotas { dayShare: number; poolShare: number; hostBytes: number; registrationsPerDay: number; registrationsPerIp: number }
+export interface Quotas {
+  dayShare: number; poolShare: number; hostBytes: number;
+  registrationsPerDay: number; registrationsPerIp: number; registrationsPerNet: number; registrationsPerAsn: number; registrationsPerPowBit: number;
+}
 export function quotasFrom(env: Partial<Env>): Quotas {
   return {
     dayShare: num(env.INSTALL_SHARE_OF_DAY, 0.05),
@@ -92,6 +95,9 @@ export function quotasFrom(env: Partial<Env>): Quotas {
     hostBytes: num(env.INSTALL_HOST_BYTES_PER_DAY, 70 * 1024 * 1024),
     registrationsPerDay: num(env.REGISTRATIONS_PER_DAY, 500),
     registrationsPerIp: num(env.REGISTRATIONS_PER_IP_PER_DAY, 3),
+    registrationsPerNet: num(env.REGISTRATIONS_PER_NET_PER_DAY, 10),
+    registrationsPerAsn: num(env.REGISTRATIONS_PER_ASN_PER_DAY, 100),
+    registrationsPerPowBit: num(env.REGISTRATIONS_PER_POW_BIT, 100),
   };
 }
 
@@ -117,16 +123,26 @@ export const dayOf = (t: number): string => new Date(t).toISOString().slice(0, 1
  * `usage` / `pool`: what all installs / the new installs used. `cost` / `poolCost`: the dollar sums the levels
  * read. A new install adds to `cost` only what the pool had left (Fable H2): new installs cannot fill the day.
  */
-interface DayRec { day: string; usage: Usage; pool: Usage; cost: number; poolCost: number; regs: number; regsByIp: Record<string, number>; pow: string[] }
+interface DayRec {
+  day: string; usage: Usage; pool: Usage; cost: number; poolCost: number;
+  regs: number; regsByIp: Record<string, number>; regsByNet: Record<string, number>; regsByAsn: Record<string, number>; pow: string[];
+}
 interface InstRec { day: string; usage: Usage }
 
-export type Refusal = { ok: false; status: number; error: string };
+export type Refusal = { ok: false; status: number; error: string; bits?: number };
 export type AdmitResult = { ok: true; level: Level } | Refusal;
 export type RegisterResult = { ok: true; installId: string } | Refusal;
 export type HealthState = 'normal' | 'degraded' | 'full';
 
 /** At most this many rooms are ended per sweep (one create), so a create stays quick. */
 const SWEEP_MAX = 25;
+
+/** `YYYY-MM-DD` (UTC) as the day part of an install id (base 36), or null. */
+function dayKey(day: string): string | null {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const t = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(t) ? Math.floor(t / DAY_MS).toString(36) : null;
+}
 
 export function budgetStub(env: Env): DurableObjectStub<Budget> {
   return env.BUDGET!.get(env.BUDGET!.idFromName('global'));
@@ -144,13 +160,15 @@ export class Budget extends DurableObject<Env> {
     const today = dayOf(this.now());
     if (!this.dayRec) {
       this.dayRec = (await this.ctx.storage.get<DayRec>('day')) ?? null;
-      if (this.dayRec) { this.dayRec.cost ??= 0; this.dayRec.poolCost ??= 0; } // a record of an older build
+      if (this.dayRec) { // a record of an older build
+        this.dayRec.cost ??= 0; this.dayRec.poolCost ??= 0; this.dayRec.regsByNet ??= {}; this.dayRec.regsByAsn ??= {};
+      }
     }
     if (!this.dayRec || this.dayRec.day !== today) {
       // A new UTC day: a new budget. Yesterday's per-install counts go (unused budget does not carry over).
       const old = await this.ctx.storage.list({ prefix: 'inst:' });
       if (old.size) await this.ctx.storage.delete([...old.keys()]);
-      this.dayRec = { day: today, usage: { ...ZERO }, pool: { ...ZERO }, cost: 0, poolCost: 0, regs: 0, regsByIp: {}, pow: [] };
+      this.dayRec = { day: today, usage: { ...ZERO }, pool: { ...ZERO }, cost: 0, poolCost: 0, regs: 0, regsByIp: {}, regsByNet: {}, regsByAsn: {}, pow: [] };
       await this.ctx.storage.put('day', this.dayRec);
     }
     return this.dayRec;
@@ -207,18 +225,34 @@ export class Budget extends DurableObject<Env> {
 
   // ---- RPC ------------------------------------------------------------------------------------------
 
-  /** A new install (the Worker checked the proof of work). `powKey`: the solved hash, refused when seen today. */
-  async register(ipKey: string, powKey: string): Promise<RegisterResult> {
+  /**
+   * A new install. The Worker checked the proof of work at the base bits; `o.bits` is what it solved, `o.net` and
+   * `o.asn` are keyed hashes of its network and ASN (Fable M3). `powKey`: the solved hash, refused when seen.
+   */
+  async register(ipKey: string, powKey: string, o: { net: string; asn: string; bits: number }): Promise<RegisterResult> {
     const d = await this.day();
     const q = this.quotas;
     if (d.pow.includes(powKey)) return { ok: false, status: 400, error: 'bad_pow' };
+    const need = powBitsFor(powBits(this.env), d.regs, q.registrationsPerPowBit);
+    if (o.bits < need) return { ok: false, status: 400, error: 'bad_pow', bits: need };
     if (d.regs >= q.registrationsPerDay) return { ok: false, status: 429, error: 'registration_full' };
-    if ((d.regsByIp[ipKey] ?? 0) >= q.registrationsPerIp) return { ok: false, status: 429, error: 'rate_limited' };
+    if ((d.regsByIp[ipKey] ?? 0) >= q.registrationsPerIp || (d.regsByNet[o.net] ?? 0) >= q.registrationsPerNet
+      || (d.regsByAsn[o.asn] ?? 0) >= q.registrationsPerAsn) return { ok: false, status: 429, error: 'rate_limited' };
     d.regs += 1;
     d.regsByIp[ipKey] = (d.regsByIp[ipKey] ?? 0) + 1;
+    d.regsByNet[o.net] = (d.regsByNet[o.net] ?? 0) + 1;
+    d.regsByAsn[o.asn] = (d.regsByAsn[o.asn] ?? 0) + 1;
     d.pow.push(powKey);
     await this.ctx.storage.put('day', d);
     return { ok: true, installId: newInstallId(this.now()) };
+  }
+
+  /** The deny state of an install: its own (revoked or banned), or a ban of its registration day (Fable M3). */
+  private async denied(installId: string): Promise<'revoked' | 'banned' | undefined> {
+    const own = await this.ctx.storage.get<'revoked' | 'banned'>(`deny:${installId}`);
+    if (own) return own;
+    const day = /^([0-9a-z]{1,8})-/.exec(installId)?.[1];
+    return day && (await this.ctx.storage.get(`denyday:${day}`)) ? 'banned' : undefined;
   }
 
   /** DELETE /api/installs/me: the token makes no more shares, and its live rooms end (Fable M2). */
@@ -236,7 +270,7 @@ export class Budget extends DurableObject<Env> {
 
   /** May this install make a share now? Records it as live until `expiresAt`. */
   async admit(installId: string, shareId: string, expiresAt: number): Promise<AdmitResult> {
-    if (await this.ctx.storage.get(`deny:${installId}`)) return { ok: false, status: 403, error: 'banned' };
+    if (await this.denied(installId)) return { ok: false, status: 403, error: 'banned' };
     const d = await this.day();
     if (this.globalLevel(d) === 'end') await this.sweep('budget');
     const relay = this.relayLevel(d, installId);
@@ -255,7 +289,7 @@ export class Budget extends DurableObject<Env> {
    * level, or with the install at 150 % of its quota: the daemon gets a final code and stops retrying (Fable 5).
    */
   async hostCheck(installId: string): Promise<{ ok: true } | Refusal> {
-    if (await this.ctx.storage.get(`deny:${installId}`)) return { ok: false, status: 403, error: 'banned' };
+    if (await this.denied(installId)) return { ok: false, status: 403, error: 'banned' };
     const d = await this.day();
     if (this.relayLevel(d, installId) === 'end') return { ok: false, status: 503, error: 'relay_budget' };
     if (this.instLevel(installId, (await this.inst(installId)).usage) === 'end') return { ok: false, status: 429, error: 'install_quota' };
@@ -293,7 +327,7 @@ export class Budget extends DurableObject<Env> {
     await this.ctx.storage.put({ day: d, [`inst:${installId}`]: inst });
     if (final) await this.release(installId, shareId);
     // A banned install's room that the ban did not reach ends at its next report (Fable H3).
-    if ((await this.ctx.storage.get(`deny:${installId}`)) === 'banned') return { level: 'end' };
+    if ((await this.denied(installId)) === 'banned') return { level: 'end' };
     return { level: maxLevel(this.relayLevel(d, installId), this.instLevel(installId, inst.usage)) };
   }
 
@@ -314,6 +348,24 @@ export class Budget extends DurableObject<Env> {
     return { ok: true };
   }
 
+  /** The operator: ban every install that registered on `day` (YYYY-MM-DD, UTC) and end their live rooms. */
+  async banDay(day: string): Promise<{ ok: true; ended: number } | Refusal> {
+    const key = dayKey(day);
+    if (!key) return { ok: false, status: 400, error: 'bad_request' };
+    await this.ctx.storage.put(`denyday:${key}`, 'banned');
+    let ended = 0;
+    const lists = await this.ctx.storage.list<Record<string, number>>({ prefix: `live:${key}-` });
+    for (const k of lists.keys()) ended += await this.endInstallRooms(k.slice('live:'.length), 'banned');
+    return { ok: true, ended };
+  }
+
+  async unbanDay(day: string): Promise<{ ok: true } | Refusal> {
+    const key = dayKey(day);
+    if (!key) return { ok: false, status: 400, error: 'bad_request' };
+    await this.ctx.storage.delete(`denyday:${key}`);
+    return { ok: true };
+  }
+
   /** The operator: today's numbers. */
   async status(): Promise<Record<string, unknown>> {
     const d = await this.day();
@@ -324,7 +376,20 @@ export class Budget extends DurableObject<Env> {
     return {
       day: d.day, level: this.globalLevel(d), costUsd: Number(d.cost.toFixed(4)), budgetUsd: p.dailyUsd,
       newPoolCostUsd: Number(d.poolCost.toFixed(4)), newPoolUsd: p.newPoolUsd, usage: d.usage,
-      registrations: d.regs, liveInstalls: lives.size, liveRooms: rooms,
+      registrations: d.regs, liveInstalls: lives.size, liveRooms: rooms, topInstalls: await this.topInstalls(10),
     };
+  }
+
+  /** The installs that cost the most today (Fable M3): the operator's first look at abuse. */
+  private async topInstalls(n: number): Promise<Array<{ installId: string; costUsd: number; young: boolean; registered: string }>> {
+    const today = dayOf(this.now());
+    const out: Array<{ installId: string; costUsd: number; young: boolean; registered: string }> = [];
+    for (const [k, r] of await this.ctx.storage.list<InstRec>({ prefix: 'inst:' })) {
+      if (r.day !== today) continue;
+      const id = k.slice('inst:'.length);
+      const age = installAgeDays(id, this.now());
+      out.push({ installId: id, costUsd: Number(costOf(r.usage, this.prices).toFixed(5)), young: this.young(id), registered: age === null ? '?' : dayOf(this.now() - age * DAY_MS) });
+    }
+    return out.sort((a, b) => b.costUsd - a.costUsd).slice(0, n);
   }
 }

@@ -53,6 +53,22 @@ export function ipKey(ip: string): string {
   return `${first.join(':')}::/64`;
 }
 
+/** The network of a client (Fable M3): the IPv6 /48 (one site) or the IPv4 /24. Registrations are capped by it. */
+export function netKey(ip: string): string {
+  const k = ipKey(ip);
+  if (k.endsWith('::/64')) return `${k.split(':').slice(0, 3).join(':')}::/48`;
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.\d+$/.exec(k);
+  return v4 ? `${v4[1]}.${v4[2]}.${v4[3]}.0/24` : k;
+}
+
+/** The proof of work's bits today: one more per `perBit` registrations of the day (Fable M3), at most 28. */
+export function powBitsFor(base: number, regsToday: number, perBit: number): number {
+  const extra = perBit > 0 ? Math.floor(regsToday / perBit) : 0;
+  return Math.min(POW_MAX_BITS, Math.max(base, base + extra));
+}
+/** The daemon solves up to this many bits (about 4 minutes of one core). */
+export const POW_MAX_BITS = 28;
+
 // ---- HMAC ----------------------------------------------------------------------------------------
 
 const enc = new TextEncoder();
@@ -83,6 +99,11 @@ function base32(b: Uint8Array, n: number): string {
 /** A keyed hash of the client's /64 (or IPv4): the room keeps PIN locks by it, never the address (Fable 11). */
 export async function ipTag(secret: string, ip: string): Promise<string> {
   return toHex(await hmac(secret, 'ip', ipKey(ip))).slice(0, 32);
+}
+
+/** A keyed hash of any rate key (a network, an ASN): the Budget stores these, never the plain value. */
+export async function keyTag(secret: string, label: string, value: string): Promise<string> {
+  return toHex(await hmac(secret, label, value)).slice(0, 32);
 }
 
 // ---- installs ------------------------------------------------------------------------------------

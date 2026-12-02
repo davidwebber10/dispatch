@@ -13,9 +13,13 @@
 //   node scripts/operator.mjs end <shareId> --ban        # and ban the install that made it (ends its other rooms)
 //   node scripts/operator.mjs ban <installId>            # ban an install: its rooms end, its creates get 403
 //   node scripts/operator.mjs unban <installId>
+//   node scripts/operator.mjs ban-day <YYYY-MM-DD>       # ban every install that registered that UTC day (a wave)
+//   node scripts/operator.mjs unban-day <YYYY-MM-DD>
+//
+// `status` lists the installs that cost the most today (topInstalls) with the day each one registered.
 //
 // The share id is the part of the viewer link after the domain: https://lookwith.me/<shareId>.
-const USAGE = 'usage: node scripts/operator.mjs status | end <shareId> [--ban] | ban <installId> | unban <installId>';
+const USAGE = 'usage: node scripts/operator.mjs status | end <shareId> [--ban] | ban <installId> | unban <installId> | ban-day <YYYY-MM-DD> | unban-day <YYYY-MM-DD>';
 
 const base = (process.env.LOOKWITH_URL || 'https://lookwith.me').replace(/\/+$/, '');
 const secret = process.env.LOOKWITH_OPERATOR_SECRET || '';
@@ -45,5 +49,6 @@ if (cmd === 'status') out = await call('GET', '/api/operator/status');
 else if (cmd === 'end' && /^[a-z2-7]{12}$/.test(arg ?? '')) out = await call('POST', '/api/operator/end', { shareId: arg, ban: flag === '--ban' });
 else if (cmd === 'ban' && arg) out = await call('POST', '/api/operator/ban', { installId: arg });
 else if (cmd === 'unban' && arg) out = await call('POST', '/api/operator/unban', { installId: arg });
+else if ((cmd === 'ban-day' || cmd === 'unban-day') && /^\d{4}-\d{2}-\d{2}$/.test(arg ?? '')) out = await call('POST', `/api/operator/${cmd}`, { day: arg });
 else fail(USAGE);
 console.log(JSON.stringify(out, null, 2));

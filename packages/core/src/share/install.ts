@@ -17,6 +17,8 @@ export const RELAY_WORDS: Record<string, string> = {
 
 /** The registration proof of work's default: leading zero bits of SHA-256 (the relay says when it wants more). */
 export const DEFAULT_POW_BITS = 20;
+/** The most work this daemon does for a registration. */
+export const MAX_POW_BITS = 28;
 
 export class InstallError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); this.name = 'InstallError'; }
@@ -69,8 +71,9 @@ export async function registerInstall(url: string, fetchImpl: typeof fetch = fet
       throw new InstallError(502, 'share_server_error', 'The free relay did not send a token.');
     }
     const { error, bits: want } = await errorCode(res);
-    // The relay asks for more work than the default: one more try with its number.
-    if (res.status === 400 && error === 'bad_pow' && attempt === 0 && typeof want === 'number' && want > bits && want <= 28) { bits = want; continue; }
+    // The relay asks for more work (its bits rise with the day's registrations, Fable M3): try again with its
+    // number, up to 28 bits (about 4 minutes of one core). Each try asks for more, so the loop ends.
+    if (res.status === 400 && error === 'bad_pow' && attempt < 8 && typeof want === 'number' && want > bits && want <= MAX_POW_BITS) { bits = want; continue; }
     if (res.status === 404) throw new InstallError(503, 'relay_closed', RELAY_WORDS.relay_closed);
     if (res.status === 429 && error === 'registration_full') throw new InstallError(429, 'relay_signup_full', RELAY_WORDS.relay_signup_full);
     if (res.status === 429) throw new InstallError(429, 'share_server_busy', 'The share server is rate limiting. Try again in a minute.');

@@ -12,6 +12,7 @@ const M = await import('../src/meter');
 const worker = (await import('../src/index')).default;
 
 const KEY = 'k'.repeat(48);
+const JSONH = { 'content-type': 'application/json' };
 const DAY = 86_400_000;
 
 /** A Durable Object storage in memory (the parts the relay uses). */
@@ -82,6 +83,19 @@ describe('rate keys', () => {
     expect(H.ipKey('::ffff:203.0.113.9')).toBe('203.0.113.9');
     expect(H.ipKey('203.0.113.9')).toBe('203.0.113.9');
     expect(H.ipKey('')).toBe('unknown');
+  });
+  it('M3: the network key: an IPv6 /48 or an IPv4 /24', () => {
+    expect(H.netKey('2001:db8:1:2:aaaa::1')).toBe('2001:db8:1::/48');
+    expect(H.netKey('2001:db8:1:ffff::1')).toBe('2001:db8:1::/48');
+    expect(H.netKey('203.0.113.9')).toBe('203.0.113.0/24');
+    expect(H.netKey('::ffff:203.0.113.200')).toBe('203.0.113.0/24');
+  });
+  it('M3: the proof of work asks one more bit per REGISTRATIONS_PER_POW_BIT of the day, at most 28', () => {
+    expect(H.powBitsFor(20, 0, 100)).toBe(20);
+    expect(H.powBitsFor(20, 99, 100)).toBe(20);
+    expect(H.powBitsFor(20, 100, 100)).toBe(21);
+    expect(H.powBitsFor(20, 450, 100)).toBe(24);
+    expect(H.powBitsFor(20, 5000, 100)).toBe(28);
   });
 });
 
@@ -209,19 +223,70 @@ async function budgetWith(env: Record<string, unknown> = {}, now = Date.UTC(2026
 describe('Budget: registration', () => {
   it('3 per IP key a day, then 429; the global day cap; a proof of work only once', async () => {
     const { b } = await budgetWith({ REGISTRATIONS_PER_DAY: '5' });
-    for (let i = 0; i < 3; i++) expect((await b.register('1.2.3.4', `pow${i}`)).ok).toBe(true);
-    expect(await b.register('1.2.3.4', 'pow9')).toMatchObject({ ok: false, status: 429, error: 'rate_limited' });
-    expect(await b.register('5.6.7.8', 'pow0')).toMatchObject({ ok: false, status: 400, error: 'bad_pow' });
-    expect((await b.register('5.6.7.8', 'pow10')).ok).toBe(true);
-    expect((await b.register('5.6.7.9', 'pow11')).ok).toBe(true);
-    expect(await b.register('5.6.7.10', 'pow12')).toMatchObject({ ok: false, status: 429, error: 'registration_full' });
+    const o = (ip: string) => ({ net: ip, asn: ip, bits: 20 });
+    for (let i = 0; i < 3; i++) expect((await b.register('1.2.3.4', `pow${i}`, o('1.2.3.4'))).ok).toBe(true);
+    expect(await b.register('1.2.3.4', 'pow9', o('1.2.3.4'))).toMatchObject({ ok: false, status: 429, error: 'rate_limited' });
+    expect(await b.register('5.6.7.8', 'pow0', o('5.6.7.8'))).toMatchObject({ ok: false, status: 400, error: 'bad_pow' });
+    expect((await b.register('5.6.7.8', 'pow10', o('5.6.7.8'))).ok).toBe(true);
+    expect((await b.register('5.6.7.9', 'pow11', o('5.6.7.9'))).ok).toBe(true);
+    expect(await b.register('5.6.7.10', 'pow12', o('5.6.7.10'))).toMatchObject({ ok: false, status: 429, error: 'registration_full' });
   });
   it('a new UTC day resets the counts', async () => {
     const { b, setNow } = await budgetWith();
-    for (let i = 0; i < 3; i++) await b.register('ip', `p${i}`);
-    expect((await b.register('ip', 'p3')).ok).toBe(false);
+    const o = { net: 'n', asn: 'a', bits: 20 };
+    for (let i = 0; i < 3; i++) await b.register('ip', `p${i}`, o);
+    expect((await b.register('ip', 'p3', o)).ok).toBe(false);
     setNow(Date.UTC(2026, 11, 3, 0, 1));
-    expect((await b.register('ip', 'p4')).ok).toBe(true);
+    expect((await b.register('ip', 'p4', o)).ok).toBe(true);
+  });
+});
+
+describe('M3: registration limits', () => {
+  const reg = (b: InstanceType<typeof B.Budget>, ip: string, pow: string, o: Partial<{ net: string; asn: string; bits: number }> = {}) =>
+    b.register(ip, pow, { net: o.net ?? `net-${ip}`, asn: o.asn ?? `asn-${ip}`, bits: o.bits ?? 20 });
+  it('caps per network (/48 or /24) and per ASN', async () => {
+    const { b } = await budgetWith({ REGISTRATIONS_PER_NET_PER_DAY: '2', REGISTRATIONS_PER_ASN_PER_DAY: '3' });
+    expect((await reg(b, 'a', 'p1', { net: 'n1', asn: 'x' })).ok).toBe(true);
+    expect((await reg(b, 'b', 'p2', { net: 'n1', asn: 'x' })).ok).toBe(true);
+    expect(await reg(b, 'c', 'p3', { net: 'n1', asn: 'x' })).toMatchObject({ ok: false, status: 429, error: 'rate_limited' });
+    expect((await reg(b, 'd', 'p4', { net: 'n2', asn: 'x' })).ok).toBe(true);
+    expect(await reg(b, 'e', 'p5', { net: 'n3', asn: 'x' })).toMatchObject({ ok: false, status: 429, error: 'rate_limited' });
+    expect((await reg(b, 'f', 'p6', { net: 'n3', asn: 'y' })).ok).toBe(true);
+  });
+  it('the proof of work must rise with the day: too few bits is bad_pow with the bits it needs', async () => {
+    const { b } = await budgetWith({ POW_BITS: '4', REGISTRATIONS_PER_POW_BIT: '2' });
+    expect((await reg(b, 'a', 'p1', { bits: 4 })).ok).toBe(true);
+    expect((await reg(b, 'b', 'p2', { bits: 4 })).ok).toBe(true);
+    expect(await reg(b, 'c', 'p3', { bits: 4 })).toMatchObject({ ok: false, status: 400, error: 'bad_pow', bits: 5 });
+    expect((await reg(b, 'c', 'p4', { bits: 5 })).ok).toBe(true);
+  });
+  it('status lists the installs that cost the most today', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b } = await budgetWith({ PRICE_WS_MESSAGE_PER_MILLION: '1' }, now);
+    const z = { msgs: 0, reqs: 0, writes: 0, activeMs: 0, bytes: 0 };
+    const ids = [1, 2, 3].map((i) => H.newInstallId(now - 30 * DAY) + i);
+    await b.report(ids[0], 's', { ...z, msgs: 10 }, false);
+    await b.report(ids[1], 's', { ...z, msgs: 300 }, false);
+    await b.report(ids[2], 's', { ...z, msgs: 20 }, false);
+    const st = await b.status() as { topInstalls: Array<{ installId: string; costUsd: number }> };
+    expect(st.topInstalls.map((x) => x.installId)).toEqual([ids[1], ids[2], ids[0]]);
+  });
+  it('ban by registration day: every install of that day is refused, its rooms end; unban-day lifts it', async () => {
+    const now = Date.UTC(2026, 11, 2, 10);
+    const { b, ended } = await budgetWith({}, now);
+    const bad = H.newInstallId(Date.UTC(2026, 10, 20, 5));
+    const bad2 = H.newInstallId(Date.UTC(2026, 10, 20, 22));
+    const good = H.newInstallId(Date.UTC(2026, 10, 21, 1));
+    await b.admit(bad, 'r1', now + 3_600_000);
+    await b.admit(good, 'r2', now + 3_600_000);
+    expect(await b.banDay('2026-11-20')).toMatchObject({ ok: true, ended: 1 });
+    expect(ended).toEqual([{ id: 'r1', reason: 'banned' }]);
+    expect(await b.admit(bad2, 'r3', now + 3_600_000)).toMatchObject({ ok: false, status: 403, error: 'banned' });
+    expect(await b.hostCheck(bad)).toMatchObject({ ok: false, error: 'banned' });
+    expect((await b.admit(good, 'r4', now + 3_600_000)).ok).toBe(true);
+    await b.unbanDay('2026-11-20');
+    expect((await b.admit(bad2, 'r3', now + 3_600_000)).ok).toBe(true);
+    await expect(b.banDay('junk')).resolves.toMatchObject({ ok: false });
   });
 });
 
@@ -564,10 +629,28 @@ describe('hosted Worker routes', () => {
   const call = (env: never, path: string, init: RequestInit & { ip?: string } = {}) =>
     worker.fetch(new Request(`https://relay.test${path}`, { ...init, headers: { 'cf-connecting-ip': init.ip ?? '198.51.100.7', ...(init.headers as Record<string, string> | undefined) } }), env, {} as never);
 
+  it('M3: a registration needs a JSON body and no Origin header (no browser page can register)', async () => {
+    const { env } = await hostedEnv();
+    const body = JSON.stringify(await solve(4));
+    expect((await call(env, '/api/installs', { method: 'POST', body })).status).toBe(415);
+    expect((await call(env, '/api/installs', { method: 'POST', headers: { 'content-type': 'text/plain' }, body })).status).toBe(415);
+    expect((await call(env, '/api/installs', { method: 'POST', headers: { ...JSONH, origin: 'https://evil.example' }, body })).status).toBe(403);
+    expect((await call(env, '/api/installs', { method: 'POST', headers: JSONH, body })).status).toBe(201);
+  });
+
+  it('M3: the operator bans a registration day', async () => {
+    const op = 'o'.repeat(40);
+    const { env, b } = await hostedEnv({ OPERATOR_SECRET: op });
+    const r = await call(env, '/api/operator/ban-day', { method: 'POST', headers: { authorization: `Bearer ${op}` }, body: JSON.stringify({ day: '2026-11-20' }) });
+    expect(r.status).toBe(200);
+    expect((await b.admit(H.newInstallId(Date.UTC(2026, 10, 20, 3)), 'q', Date.now() + 60_000)).ok).toBe(false);
+    expect((await call(env, '/api/operator/unban-day', { method: 'POST', headers: { authorization: `Bearer ${op}` }, body: JSON.stringify({ day: '2026-11-20' }) })).status).toBe(200);
+  });
+
   it('registers with a proof of work; refuses a missing one', async () => {
     const { env } = await hostedEnv();
-    expect((await call(env, '/api/installs', { method: 'POST', body: '{}' })).status).toBe(400);
-    const r = await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) });
+    expect((await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: '{}' })).status).toBe(400);
+    const r = await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) });
     expect(r.status).toBe(201);
     const body = await r.json() as { installId: string; token: string };
     expect(await H.verifyInstallToken(KEY, body.token)).toBe(body.installId);
@@ -575,7 +658,7 @@ describe('hosted Worker routes', () => {
 
   it('creates a share with a relay-signed id; refuses an unknown id without waking a room', async () => {
     const { env, calls, roomFetch } = await hostedEnv();
-    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
+    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
     const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
     const body = { id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 3_600_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) };
     const r = await call(env, '/api/shares', { method: 'POST', headers: auth, body: JSON.stringify(body) });
@@ -606,7 +689,7 @@ describe('hosted Worker routes', () => {
 
   it('caps the link lifetime: View only 24 h, Interact 8 h, no "until I end it"', async () => {
     const { env } = await hostedEnv();
-    const { token } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string };
+    const { token } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string };
     const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
     const base = { id: '', kind: 'pretty', tools: [], title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) };
     const post = (o: Record<string, unknown>) => call(env, '/api/shares', { method: 'POST', headers: auth, body: JSON.stringify({ ...base, ...o }) });
@@ -618,7 +701,7 @@ describe('hosted Worker routes', () => {
 
   it('Budget unreachable: creates are refused with relay_budget', async () => {
     const { env } = await hostedEnv();
-    const { token } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string };
+    const { token } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string };
     const broken = { ...(env as object), BUDGET: { idFromName: () => 'g', get: () => ({ admit: async () => { throw new Error('down'); } }) } } as never;
     const r = await call(broken, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
     expect(r.status).toBe(503);
@@ -628,7 +711,7 @@ describe('hosted Worker routes', () => {
 
   it('the host socket of a banned install gets 403 with x-lw-error before its room wakes', async () => {
     const { env, b, roomFetch } = await hostedEnv();
-    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
+    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
     await b.ban(installId);
     const id = await H.signedShareId(KEY);
     const r = await call(env, `/api/shares/${id}/host`, { headers: { authorization: `Bearer ${token}` } });
@@ -641,7 +724,7 @@ describe('hosted Worker routes', () => {
     const keys: string[] = [];
     const API_LIMIT = { limit: async ({ key }: { key: string }) => { keys.push(key); return { success: !key.startsWith('install:') || keys.filter((k) => k === key).length <= 2 }; } };
     const { env } = await hostedEnv({ API_LIMIT });
-    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
+    const { token, installId } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string; installId: string };
     const id = await H.signedShareId(KEY);
     const auth = { authorization: `Bearer ${token}` };
     expect((await call(env, `/api/shares/${id}`, { method: 'PATCH', headers: auth, body: '{}', ip: '203.0.113.1' })).status).toBe(200);
@@ -658,7 +741,7 @@ describe('hosted Worker routes', () => {
 
   it('DELETE /api/installs/me revokes the token: creates are refused after', async () => {
     const { env } = await hostedEnv();
-    const { token } = await (await call(env, '/api/installs', { method: 'POST', body: JSON.stringify(await solve(4)) })).json() as { token: string };
+    const { token } = await (await call(env, '/api/installs', { method: 'POST', headers: JSONH, body: JSON.stringify(await solve(4)) })).json() as { token: string };
     expect((await call(env, '/api/installs/me', { method: 'DELETE', headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
     const r = await call(env, '/api/shares', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: '', kind: 'pretty', mode: 'view', tools: [], expiresAt: Date.now() + 60_000, title: 'T', pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }) });
     expect(r.status).toBe(403);

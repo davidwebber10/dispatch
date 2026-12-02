@@ -93,7 +93,7 @@ beforeAll(async () => {
     durable_objects: { bindings: [{ name: 'ROOM', class_name: 'ShareRoom' }, { name: 'BUDGET', class_name: 'Budget' }] },
     migrations: [{ tag: 'v1', new_sqlite_classes: ['ShareRoom'] }, { tag: 'v2', new_sqlite_classes: ['Budget'] }],
     vars: {
-      HOSTED: '1', POW_BITS: '4', METER_PERSIST_EVERY: '2', METER_FLUSH_EVERY: '5',
+      HOSTED: '1', POW_BITS: '4', METER_PERSIST_EVERY: '2', METER_FLUSH_EVERY: '5', REGISTRATIONS_PER_NET_PER_DAY: '1000', // every test IP is in 10.9.0.0/24
       DAILY_BUDGET_USD: '1', NEW_POOL_USD: '1', PRICE_WS_MESSAGE_PER_MILLION: '30000',
       PRICE_REQUEST_PER_MILLION: '0', PRICE_GB_SECOND_PER_MILLION: '0', PRICE_WRITE_PER_MILLION: '0', INSTALL_SHARE_OF_DAY: '1', INSTALL_SHARE_OF_POOL: '1',
     },
@@ -115,7 +115,7 @@ afterAll(() => { proc?.kill('SIGTERM'); if (process.env.LW_LOG) writeFileSync(pr
 describe('lookwith hosted relay (live)', () => {
   it('health says hosted and normal; a registration needs a proof of work', async () => {
     expect(await (await fetch(`${BASE}/api/health`)).json()).toMatchObject({ ok: true, hosted: true, relay: 'normal' });
-    const bad = await fetch(`${BASE}/api/installs`, { method: 'POST', headers: { 'cf-connecting-ip': freshIp() }, body: JSON.stringify({ ts: Date.now(), nonce: 'x' }) });
+    const bad = await fetch(`${BASE}/api/installs`, { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': freshIp() }, body: JSON.stringify({ ts: Date.now(), nonce: 'x' }) });
     expect([400, 201]).toContain(bad.status); // a random nonce passes 4 bits 1 time in 16
     expect(typeof (await register())).toBe('string');
   });

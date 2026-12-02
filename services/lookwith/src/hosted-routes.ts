@@ -6,7 +6,7 @@ import { PROTOCOL_VERSION, SHARE_ID_RE, type CreateShareBody } from './protocol'
 import { safeEqual } from './crypto';
 import { budgetStub } from './budget';
 import {
-  HOSTED_CAPS, checkPow, installFromRequest, installToken, ipKey, ipTag, powBits, shareIdValid, signedShareId,
+  HOSTED_CAPS, checkPow, installFromRequest, installToken, ipKey, ipTag, keyTag, leadingZeroBits, netKey, powBits, shareIdValid, signedShareId,
 } from './hosted';
 import type { Env } from './env';
 
@@ -48,13 +48,19 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
 
   // ---- installs ----
   if (url.pathname === '/api/installs' && req.method === 'POST') {
+    // The daemon only (Fable M3): a JSON body (a page cannot send it without a preflight) and no Origin header.
+    if (!(req.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) return json({ error: 'bad_request' }, 415);
+    if (req.headers.has('origin')) return json({ error: 'bad_origin' }, 403);
     if (await limited(env.REGISTER_LIMIT, rateKey) || await limited(env.API_LIMIT, rateKey)) return json({ error: 'rate_limited' }, 429);
     const body = await smallJson<{ ts?: unknown; nonce?: unknown }>(req);
     const pow = await checkPow(body, Date.now(), powBits(env));
     if (!pow.ok) return json({ error: 'bad_pow', bits: powBits(env) }, 400);
+    const asn = String((req as Request & { cf?: { asn?: unknown } }).cf?.asn ?? 'unknown');
     let r;
-    try { r = await budgetStub(env).register(rateKey, pow.key); } catch { return json({ error: 'relay_unavailable' }, 503); }
-    if (!r.ok) return json({ error: r.error }, r.status);
+    try {
+      r = await budgetStub(env).register(rateKey, pow.key, { net: await keyTag(key, 'net', netKey(ip)), asn: await keyTag(key, 'asn', asn), bits: leadingZeroBits(pow.key) });
+    } catch { return json({ error: 'relay_unavailable' }, 503); }
+    if (!r.ok) return json({ error: r.error, ...(r.bits ? { bits: r.bits } : {}) }, r.status);
     return json({ installId: r.installId, token: await installToken(key, r.installId) }, 201);
   }
   if (url.pathname === '/api/installs/me' && req.method === 'DELETE') {
@@ -135,7 +141,11 @@ export async function hostedApi(req: Request, env: Env, url: URL, parts: string[
     const budget = budgetStub(env);
     const op = parts[2] ?? '';
     if (op === 'status' && req.method === 'GET') return json(await budget.status());
-    const body = await smallJson<{ installId?: unknown; shareId?: unknown; ban?: unknown }>(req);
+    const body = await smallJson<{ installId?: unknown; shareId?: unknown; ban?: unknown; day?: unknown }>(req);
+    if ((op === 'ban-day' || op === 'unban-day') && req.method === 'POST' && typeof body?.day === 'string') {
+      const r = op === 'ban-day' ? await budget.banDay(body.day) : await budget.unbanDay(body.day);
+      return r.ok ? json(r) : json({ error: r.error }, r.status);
+    }
     const installId = typeof body?.installId === 'string' && body.installId.length <= 64 ? body.installId : null;
     if (op === 'ban' && req.method === 'POST' && installId) return json({ ok: true, ...(await budget.ban(installId)) });
     if (op === 'unban' && req.method === 'POST' && installId) return json(await budget.unban(installId));
