@@ -776,6 +776,11 @@ function initializeSchema(db: Database.Database): void {
     const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
     if (!cols.some((c) => c.name === 'e2e_hwm')) db.exec('ALTER TABLE thread_shares ADD COLUMN e2e_hwm INTEGER NOT NULL DEFAULT 0');
   });
+  // The share server each share was made on (Fable L8): a settings change does not move an old link.
+  migrate(db, 'thread-shares-server-url', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'server_url')) db.exec('ALTER TABLE thread_shares ADD COLUMN server_url TEXT');
+  });
   migrate(db, 'share-tab-cards', () => db.exec(`
     CREATE TABLE IF NOT EXISTS share_tab_cards (
       plugin_id   TEXT NOT NULL,

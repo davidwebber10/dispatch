@@ -1947,6 +1947,29 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     expect(getShare(k.db, info.id)!.hwm).toBeGreaterThan(w.e.n);
   });
 
+  test('Fable L8: the link names the server the share was made on, not the server in the settings now', async () => {
+    const k = setup();
+    const info = await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    expect(info.url.startsWith(`https://lw.example/${info.id}#`)).toBe(true);
+    k.svc.updateSettings({ url: 'https://other.example', secret: SECRET });
+    expect(k.svc.forTerminal('t1').view!.url).toBe(info.url);
+    expect(getShare(k.db, info.id)!.server).toBe('https://lw.example');
+  });
+
+  test('Fable L8: a restored share connects to its own server; the secret of another server never goes there', async () => {
+    const db = new Database(':memory:'); initSchema(db);
+    const k1 = setup({ db });
+    const info = await k1.svc.create('t1', { mode: 'view', minutes: 30 });
+    k1.svc.stop();
+    const k2 = setup({ db, dir: k1.dir });
+    k2.svc.updateSettings({ url: 'https://other.example', secret: SECRET });
+    k2.svc.restore();
+    const h = k2.hosts.at(-1)!;
+    expect(String(h.o.url)).toContain('lw.example');
+    expect(h.o.secret()).toBeNull();
+    expect(k2.svc.forTerminal('t1').view!.url).toBe(info.url);
+  });
+
   test('Fable L5: the room\'s viewers list is cleaned and capped before the owner sees it', async () => {
     const k = setup();
     await k.svc.create('t1', { mode: 'view', minutes: 30 });

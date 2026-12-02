@@ -536,8 +536,9 @@ export class ShareService {
 
   private info(row: ShareRow): ShareInfo {
     const l = this.live.get(row.id);
-    let url = '';
-    try { url = this.d.config.effective().url ?? ''; } catch { /* an unreadable share-server.json: no link */ }
+    // The share's own server (Fable L8); an older row has none and takes the one in the settings.
+    let url = row.server ?? '';
+    if (!url) try { url = this.d.config.effective().url ?? ''; } catch { /* an unreadable share-server.json: no link */ }
     return {
       // The key rides in the fragment (`#k=`): a browser never sends it to the relay (protocol 2, e2e.ts).
       id: row.id, terminalId: row.terminalId, url: url ? `${url}/${row.id}${row.key ? `#${KEY_FRAGMENT}=${row.key}` : ''}` : '', pin: row.pin,
@@ -691,6 +692,8 @@ export class ShareService {
       pinSalt, pinHash: hashPin(pinSalt, row.pin), ...(ownerName ? { ownerNameHash: ownerNameHash(pinSalt, ownerName) } : {}), images,
     };
     let got: { id?: unknown; protocol?: unknown } | null;
+    // The server the share is made on stays the share's (Fable L8): its link and host socket never follow a settings change.
+    const madeOn = this.server().url;
     if (this.d.config.effective().hosted) {
       // The free relay picks and signs the id (an unknown id never wakes a room there).
       got = (await (await this.relay('POST', null, create)).json().catch(() => null)) as { id?: unknown; protocol?: unknown } | null;
@@ -710,7 +713,7 @@ export class ShareService {
       void this.relay('DELETE', row.id).catch(() => {});
       throw new ShareError(409, 'exists', `This thread already has a live ${mode} share.`);
     }
-    insertShare(this.d.db, row);
+    insertShare(this.d.db, { ...row, server: madeOn });
     if (thread.status === 'working') this.busy.add(terminalId);
     this.goLive(getShare(this.d.db, row.id)!);
     this.changed(terminalId, mode);
@@ -896,7 +899,11 @@ export class ShareService {
 
   private goLive(row: ShareRow): void {
     if (this.stopped || this.live.has(row.id)) return;
-    const { url, secret } = this.server();
+    const cur = this.server();
+    // The host socket goes to the share's own server (Fable L8); the secret goes with it only while that is the
+    // server in the settings (the `secret` callback below).
+    const url = row.server ?? cur.url;
+    const secret = cur.secret;
     if (this.knownSecret === undefined) this.knownSecret = secret;
     // Every frame is sealed after the mask (ViewerFrames → maskFrame → HostConnection.send → seal). A share with no
     // key never goes live (Fable L1): its frames would leave plain.
