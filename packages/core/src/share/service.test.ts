@@ -665,6 +665,18 @@ describe('ShareService: owner presence and live drafts', () => {
     expect(k.hosts[0].of('presence')).toHaveLength(1);
   });
 
+  test('Fable L3: an owner presence item id with text in it (not an id) never leaves; a real id does', async () => {
+    const k = await live();
+    const send = (f: Record<string, unknown>) => k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'presence', ...f })));
+    send({ cursor: { item: 'secret words here', fx: 0.1, fy: 0.2 }, sel: null });
+    k.tick(1000);
+    send({ cursor: null, sel: { item: 'a secret sentence', start: 0, end: 3 } });
+    expect(k.hosts[0].of('presence')).toEqual([]);
+    k.tick(1000);
+    send({ cursor: { item: 'toolu_01AB.c:2', fx: 0.1, fy: 0.2 }, sel: { item: '12', start: 0, end: 3 } });
+    expect(k.hosts[0].of('presence')).toHaveLength(1);
+  });
+
   test('owner draft goes to the room as a DraftFrame with the owner who', async () => {
     const k = await live();
     k.ws.emit('message', Buffer.from(JSON.stringify({ t: 'draft', text: 'typing…' })));

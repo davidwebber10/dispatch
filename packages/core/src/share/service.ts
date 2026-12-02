@@ -237,6 +237,13 @@ function textOf(payload: unknown): string {
  */
 export const RELAY_DELETE_RETRY_MS = [5_000, 30_000, 120_000, 600_000, 1_800_000];
 
+/**
+ * A presence item id is an id (Fable L3): the page's ids never hold a space (they are listed in one attribute), so
+ * one with text in it is not an id, and does not leave plain. The relay sees the ids (docs/sharing.md).
+ */
+const PRESENCE_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
+const idOk = (a: object): boolean => !('item' in a) || PRESENCE_ID_RE.test(String((a as { item: unknown }).item));
+
 /** The most prompts whose writer a live share remembers (the oldest goes first). */
 const PID_VID_MAX = 500;
 const VID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -1880,8 +1887,8 @@ export class ShareService {
     try { v = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
     if (!v || typeof v !== 'object') return;
     if (v.t === 'presence') {
-      const cursor = v.cursor == null ? null : isAnchor(v.cursor) ? v.cursor : undefined;
-      const sel = v.sel == null ? null : isRange(v.sel) ? v.sel : undefined;
+      const cursor = v.cursor == null ? null : isAnchor(v.cursor) && idOk(v.cursor) ? v.cursor : undefined;
+      const sel = v.sel == null ? null : isRange(v.sel) && idOk(v.sel) ? v.sel : undefined;
       if (cursor === undefined || sel === undefined) return;
       const frame: HostFrame = { t: 'presence', who: this.ownerWho(), cursor: cursor && cleanAnchor(cursor), sel: sel && cleanRange(sel) };
       for (const l of lives) if (underRate(l.presenceTimes, this.now(), LIMITS.presencePerSecond)) l.conn.send(frame);

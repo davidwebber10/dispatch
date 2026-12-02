@@ -12,6 +12,8 @@ export const TEST_PIN = 'K7Q2M4XP';
 const keys = new Map<string, string>();
 const hostSeals = new Map<string, ShareSeal>();
 
+/** A share whose key another party made (the real daemon, in live-service.test.ts). */
+export function useKey(shareId: string, key: string): void { keys.set(shareId, key); }
 export function keyOf(shareId: string): string {
   let k = keys.get(shareId);
   if (!k) keys.set(shareId, k = newShareKey());
