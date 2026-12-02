@@ -1,10 +1,10 @@
 /* The viewer's settings (SettingsMenu.tsx): a gear right of the people circles, and a small menu above the
-   share bar (the bar is `position: relative`) in the style of the people panels. Tokens only. */
-.share-settings { display: flex; align-items: center; flex: none; }
+   gear, right-aligned to it, in the style of the people panels. Tokens only. */
+.share-settings { position: relative; display: flex; align-items: center; flex: none; }
 .share-settings__gear { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: none; border-radius: var(--radius-md); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
 .share-settings__gear:hover, .share-settings__gear[aria-expanded="true"] { background: var(--color-hover); color: var(--color-text-primary); }
 .share-settings__gear:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
-.share-settings__menu { position: absolute; right: 8px; bottom: calc(100% + 10px); z-index: var(--z-dropdown); display: flex; flex-direction: column; gap: 2px; width: 260px; max-width: calc(100vw - 32px); padding: 6px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-modal); box-shadow: 0 12px 36px var(--color-shadow-strong); }
+.share-settings__menu { position: absolute; right: -4px; bottom: calc(100% + 12px); z-index: var(--z-dropdown); display: flex; flex-direction: column; gap: 2px; width: 260px; max-width: calc(100vw - 32px); padding: 6px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-modal); box-shadow: 0 12px 36px var(--color-shadow-strong); }
 .share-settings__row { display: flex; flex-direction: column; }
 .share-settings__switch { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 36px; padding: 6px 8px; border: none; border-radius: var(--radius-md); background: transparent; color: var(--color-text-primary); font: 400 var(--fs-13) var(--font-sans); text-align: left; cursor: pointer; }
 .share-settings__switch:hover:not(:disabled) { background: var(--color-hover); }
@@ -18,6 +18,6 @@
 .share-settings__switch:disabled .share-settings__track { opacity: .5; }
 .share-settings__hint { padding: 0 8px 6px; margin-top: -4px; font: 400 var(--fs-11) var(--font-sans); color: var(--color-text-tertiary); }
 @media (max-width: 600px) {
-  .share-settings__menu { left: 12px; right: 12px; width: auto; max-width: none; }
+  .share-settings__menu { width: 280px; max-width: calc(100vw - 24px); }
   .share-settings__switch { min-height: 44px; }
 }
