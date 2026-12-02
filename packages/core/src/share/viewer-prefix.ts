@@ -1,0 +1,45 @@
+// How a shared viewer's message reaches the thread (security review 2026-12-01, items 2, 5 and 7).
+//
+//   <shared-viewer name="Ana" nonce="k3j…">the viewer's text</shared-viewer>
+//
+//  - The name is checked by cleanName (letters, digits, space, . - _ only), so it cannot break the tag.
+//  - The text is escaped: & < > become entities, so it cannot close the tag or forge another one.
+//  - Every @ becomes ＠ (fullwidth): no @file mention, no @agent call.
+//  - A leading / ! # (a slash command, shell mode, a memory note) becomes its fullwidth twin. The
+//    message starts with the tag anyway, so nothing can trigger at its start.
+//  - The nonce is the turn's: the CLI's UserPromptSubmit hook carries it, and only then does the
+//    viewer turn open (tool-gate.ts TurnPhase).
+
+const TAG_RE = /^<shared-viewer name="([^"<>&\n]{1,80})" nonce="([a-z0-9]{8,64})">/;
+
+/** The viewer's text, made safe to put inside the tag and into a CLI's input box. */
+export function sanitizeViewerText(text: string): string {
+  let t = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/@/g, '＠');
+  t = t.replace(/^(\s*)([/!#])/, (_m, ws: string, c: string) => ws + ({ '/': '／', '!': '！', '#': '＃' } as Record<string, string>)[c]);
+  return t;
+}
+
+/** The message that goes to the thread. `name` must already be a cleanName. */
+export function viewerMessage(name: string, nonce: string, text: string): string {
+  const safeName = name.replace(/["<>&\n]/g, '');
+  return `<shared-viewer name="${safeName}" nonce="${nonce}">${sanitizeViewerText(text)}</shared-viewer>`;
+}
+
+function firstText(content: unknown): string | null {
+  let text: unknown = content;
+  if (Array.isArray(content)) text = (content.find((b) => b && typeof b === 'object' && (b as { type?: unknown }).type === 'text') as { text?: unknown } | undefined)?.text;
+  return typeof text === 'string' ? text : null;
+}
+
+/** The viewer's name and the turn's nonce from a delivered message; null when it is not a viewer message. */
+export function viewerTagOf(content: unknown): { name: string; nonce: string } | null {
+  const text = firstText(content);
+  if (text === null) return null;
+  const m = TAG_RE.exec(text.trimStart());
+  return m ? { name: m[1], nonce: m[2] } : null;
+}
+
+/** The viewer's name from a delivered message (a string, or its first text block); null when it is not one. */
+export function viewerNameOf(content: unknown): string | null {
+  return viewerTagOf(content)?.name ?? null;
+}

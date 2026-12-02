@@ -1,0 +1,112 @@
+import { afterEach, describe, expect, test } from 'vitest';
+import http from 'node:http';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { HostConnection, hostSocketUrl, nextBackoff } from './host.js';
+
+const SECRET = 'S'.repeat(43);
+const cleanups: (() => void)[] = [];
+afterEach(() => { for (const c of cleanups.splice(0)) c(); });
+
+async function relay(opts: { status?: number } = {}) {
+  const server = http.createServer();
+  const wss = new WebSocketServer({ noServer: true });
+  const auths: (string | undefined)[] = [];
+  const sockets: WebSocket[] = [];
+  const got: unknown[] = [];
+  server.on('upgrade', (req, socket, head) => {
+    auths.push(req.headers.authorization);
+    if (opts.status) { socket.end(`HTTP/1.1 ${opts.status} No\r\nContent-Length: 0\r\n\r\n`); return; }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      sockets.push(ws);
+      ws.on('message', (m) => got.push(JSON.parse(String(m))));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  cleanups.push(() => { for (const s of sockets) s.terminate(); wss.close(); server.close(); });
+  return { url: `http://127.0.0.1:${port}`, auths, sockets, got };
+}
+
+const until = async (f: () => boolean, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (!f()) { if (Date.now() > end) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 10)); }
+};
+
+describe('hostSocketUrl and backoff', () => {
+  test('https → wss, http → ws, with the host path', () => {
+    expect(hostSocketUrl('https://lookwith.me', 'abcdefghijk2')).toBe('wss://lookwith.me/api/shares/abcdefghijk2/host');
+    expect(hostSocketUrl('http://127.0.0.1:8799', 'abcdefghijk2')).toBe('ws://127.0.0.1:8799/api/shares/abcdefghijk2/host');
+  });
+  test('backoff doubles from 1 s to 30 s', () => {
+    expect(nextBackoff(0)).toBe(1000);
+    expect(nextBackoff(1000)).toBe(2000);
+    expect(nextBackoff(16000)).toBe(30000);
+    expect(nextBackoff(30000)).toBe(30000);
+  });
+});
+
+describe('HostConnection', () => {
+  test('connects with the Bearer secret, calls onOpen, sends and receives frames', async () => {
+    const r = await relay();
+    const frames: unknown[] = [];
+    let opens = 0;
+    const c = new HostConnection({
+      url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET,
+      onOpen: () => { opens++; c.send({ t: 'busy', busy: true }); },
+      onFrame: (f) => frames.push(f),
+      onStatus: () => {},
+      onGone: () => {},
+    });
+    cleanups.push(() => c.close());
+    c.start();
+    await until(() => opens === 1 && r.got.length === 1);
+    expect(r.auths[0]).toBe(`Bearer ${SECRET}`);
+    expect(r.got[0]).toEqual({ t: 'busy', busy: true });
+    expect(c.online).toBe(true);
+    r.sockets[0].send(JSON.stringify({ t: 'viewers', list: [{ vid: 'v', name: 'Ana' }] }));
+    await until(() => frames.length === 1);
+    expect(frames[0]).toEqual({ t: 'viewers', list: [{ vid: 'v', name: 'Ana' }] });
+  });
+
+  test('reconnects after the relay drops the socket, and opens again', async () => {
+    const r = await relay();
+    let opens = 0;
+    const statuses: boolean[] = [];
+    const c = new HostConnection({
+      url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20,
+      onOpen: () => { opens++; }, onFrame: () => {}, onStatus: (s) => statuses.push(s), onGone: () => {},
+    });
+    cleanups.push(() => c.close());
+    c.start();
+    await until(() => opens === 1);
+    r.sockets[0].terminate();
+    await until(() => opens === 2);
+    expect(statuses).toEqual([true, false, true]);
+  });
+
+  test('a 404 from the relay means the share is gone: onGone, no retry', async () => {
+    const r = await relay({ status: 404 });
+    let gone = 0;
+    const c = new HostConnection({
+      url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20,
+      onOpen: () => {}, onFrame: () => {}, onStatus: () => {}, onGone: () => { gone++; },
+    });
+    cleanups.push(() => c.close());
+    c.start();
+    await until(() => gone === 1);
+    await new Promise((res) => setTimeout(res, 100));
+    expect(r.auths).toHaveLength(1);
+  });
+
+  test('close stops it for good; send while closed is false', async () => {
+    const r = await relay();
+    let opens = 0;
+    const c = new HostConnection({ url: hostSocketUrl(r.url, 'abcdefghijk2'), secret: SECRET, minBackoffMs: 20, onOpen: () => { opens++; }, onFrame: () => {}, onStatus: () => {}, onGone: () => {} });
+    c.start();
+    await until(() => opens === 1);
+    c.close();
+    expect(c.send({ t: 'busy', busy: false })).toBe(false);
+    await new Promise((res) => setTimeout(res, 100));
+    expect(opens).toBe(1);
+  });
+});

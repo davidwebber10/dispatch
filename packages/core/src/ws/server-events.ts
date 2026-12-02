@@ -108,6 +108,13 @@ export type VoiceStateEvent = { type: 'voice:state'; id: string; state: string; 
 /** Voice sends (4.17.0): an item that the voice put on the owner's screen. It is also an Inbox item (`plugin:data`). */
 export type VoiceSendEvent = { type: 'voice:send'; sessionId: string; item: { id: string; kind: string; title: string; url?: string; body?: string; fields?: { label: string; value: string }[]; at: number } };
 
+// ── Share a thread live (spec 2026-12-01) ───────────────────────────────────
+/**
+ * One of a thread's shares changed (created, viewers, pending prompts, host online, ended): refetch
+ * GET /api/terminals/:tid/share. A thread has at most one share per mode (owner decision 2026-12-01).
+ */
+export type ShareChangedEvent = { type: 'share:changed'; terminalId: string; mode: 'view' | 'interact' };
+
 // ── Plugins (the three that the app itself reads) ────────────────────────────
 export type PluginChangedEvent = { type: 'plugin:changed'; id: string; plugin?: ServerEventPayload | null };
 export type PluginDataEvent = { type: 'plugin:data'; id: string; key: string; deleted?: boolean };
@@ -137,6 +144,7 @@ export type KnownServerEvent =
   | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent | EndlessSignedOutEvent
   | VoiceStateEvent
   | VoiceSendEvent
+  | ShareChangedEvent
   | PluginChangedEvent | PluginDataEvent | PluginUpdatesEvent;
 
 /**

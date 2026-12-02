@@ -39,6 +39,7 @@ const NO_REVIEW = 'Change review is not available in your workspace.';
 const NO_FOLDERS = 'In your workspace a project is made from its name. Its folder is chosen for you.';
 const NO_DEVICES = 'Sign-in for other devices is not part of your workspace.';
 const NO_ANALYTICS = 'Analytics are not available in your workspace.';
+const NO_SHARING = 'Sharing a thread with another person is not available in your workspace.';
 const NO_SECRET_DROP = 'A secret that a thread handed you is not shown in your workspace.';
 
 const body = (req: Request): Record<string, unknown> =>
@@ -209,6 +210,19 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${T}/move`]: allow(),
   'PUT /api/terminals/:id/secrets-env': secrets,
   'POST /api/events/:provider/:terminalId': allow(THREAD), // a thread's own hook events
+
+  // ── share a thread live (spec 2026-12-01): a developer feature that opens a thread to another person ──
+  'GET /api/settings/share-server': refuse('share.settings', NO_SHARING),
+  'PUT /api/settings/share-server': refuse('share.settings', NO_SHARING),
+  'POST /api/settings/share-server/test': refuse('share.settings', NO_SHARING),
+  'GET /api/shares': refuse('share.list', NO_SHARING),
+  'POST /api/shares/:id/prompts/:pid/approve': refuse('share.prompt', NO_SHARING),
+  'POST /api/shares/:id/prompts/:pid/decline': refuse('share.prompt', NO_SHARING),
+  [`GET ${T}/share`]: refuse('share.read', NO_SHARING),
+  [`POST ${T}/share`]: refuse('share.create', NO_SHARING),
+  [`PATCH ${T}/share/:mode`]: refuse('share.update', NO_SHARING),
+  [`DELETE ${T}/share/:mode`]: refuse('share.stop', NO_SHARING),
+  [`POST ${T}/share/stop-turn`]: refuse('share.stop-turn', NO_SHARING),
 
   // ── the decision ledger (Control Plane: hidden) ─────────────────────────────────────────────────
   [`GET ${L}/card`]: allow(),

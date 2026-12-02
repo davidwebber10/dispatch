@@ -26,6 +26,8 @@ export interface DaemonSockets {
   events: WebSocketServer;
   terminal: WebSocketServer;
   structured: WebSocketServer;
+  /** Share a thread live: the owner's presence and drafts (share/service.ts ownerSocket). */
+  share: WebSocketServer;
   all: WebSocketServer[];
 }
 
@@ -34,7 +36,8 @@ export function createDaemonSockets(): DaemonSockets {
   const events = createClientWss(wsMaxPayload(), { deflate: true }); // JSON text: permessage-deflate (ws/client-wss.ts)
   const terminal = createClientWss(wsTerminalMaxPayload()); // typed and pasted input comes through this one
   const structured = createClientWss(wsMaxPayload(), { deflate: true });
-  return { events, terminal, structured, all: [events, terminal, structured] };
+  const share = createClientWss(wsMaxPayload());
+  return { events, terminal, structured, share, all: [events, terminal, structured, share] };
 }
 
 export interface UpgradeInputs {
@@ -55,6 +58,8 @@ export interface UpgradeInputs {
   terminalMonitor: TerminalMonitor;
   /** The fallback manager of the structured socket. */
   claudeManager: IStructuredManager;
+  /** Share a thread live: the owner's presence socket. Absent: the socket opens and closes at once. */
+  share?: { ownerSocket(ws: import('ws').WebSocket, terminalId: string): void };
 }
 
 /**
@@ -178,6 +183,11 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
           (tid) => sessionService.getPendingPermission(tid),
           i.statusService, // W3-C: the status header and the live status frame
         );
+      });
+    } else if (target.route.id === 'share') {
+      sockets.share.handleUpgrade(request, socket, head, (ws) => {
+        if (i.share && id) i.share.ownerSocket(ws, id);
+        else ws.close(1011, 'sharing is not available');
       });
     } else if (target.route.id === 'terminal' || target.route.id === 'terminal-legacy') {
       sockets.terminal.handleUpgrade(request, socket, head, (ws) => {

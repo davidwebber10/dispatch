@@ -1,0 +1,159 @@
+# Share a thread live
+
+You can share one thread with another person. They open a link, type a PIN, and see the thread
+live. If you let them, they can also send messages to the thread.
+
+Dispatch does not run a share service for you. You deploy your own small relay (a Cloudflare Worker,
+in `services/lookwith`) on a domain that you own. Your computer connects out to it. No port on your
+computer is opened.
+
+## Set up the share server
+
+You need a Cloudflare account with your domain on it. Run `npx wrangler login` one time.
+
+```bash
+./bin/dispatch share-server deploy --domain share.example.com --print   # show the steps, run nothing
+./bin/dispatch share-server deploy --domain share.example.com           # deploy
+./bin/dispatch share-server status                                      # URL, secret store, health
+./bin/dispatch share-server rotate                                      # a new owner secret
+```
+
+The deploy command:
+
+1. Installs the relay dependencies (`npm ci` in `services/lookwith`).
+2. Builds the viewer page (`pnpm --filter dispatch-web build:share`).
+3. Writes `services/lookwith/wrangler.jsonc` for your domain. The domain must be a bare host name.
+4. Makes an owner secret (32 random bytes), or uses the saved one.
+5. Gives the secret to Cloudflare with `npx wrangler secret put OWNER_SECRET`, on stdin.
+6. Deploys the Worker (`npx wrangler deploy`).
+7. Saves the URL, and checks `/api/health`.
+
+The owner secret goes to wrangler and to the Keychain on stdin only. It is never in a command line,
+where `ps` can show it. On macOS it lives in the login Keychain (service `dispatch-share-server`).
+On Linux and WSL it lives in `~/.dispatch/share-server.json` with mode 0600. The web page never
+sees the secret.
+
+You can also set the URL and the secret in Settings → Sharing.
+
+## Share a thread
+
+Open the thread and select Share. Choose:
+
+- **View** or **Interact**. Only a Claude Code thread can be Interact. Other threads are view only.
+- **Tools** for viewer messages. The default is none: the viewer can only talk.
+- **Approval**: how a viewer message gets in.
+- **How long**. A share that lets viewers type must have an end time. "No end" is for view only.
+- **History**. Off by default: viewers see only what happens after the share starts.
+
+You get a link and an 8-character PIN (shown as `XXXX-XXXX`). Give both to the viewer.
+Each new share has a new link and a new PIN. A share that ended never comes back.
+
+A thread can have two live shares at the same time: one **view** link and one **interact** link.
+Each has its own link, PIN, end time and viewers. The mode is fixed when you start the share. To
+change it, start a share in the other mode. Ending one share leaves the other alone. Only the
+interact share can send messages to the thread, and only its viewers' turns go through the tool gate.
+
+### The routes
+
+| Route | What |
+|-------|------|
+| `GET /api/terminals/:tid/share` | `{ view, interact }`: the thread's live share in each mode, or null |
+| `POST /api/terminals/:tid/share` | start a share; `mode` in the body. 409 `exists` when that mode is live |
+| `PATCH /api/terminals/:tid/share/:mode` | change tools, approval or the end time. A new mode is 400 `mode_fixed` |
+| `DELETE /api/terminals/:tid/share/:mode` | end that share |
+| `POST /api/terminals/:tid/share/stop-turn` | stop the running viewer turn |
+| `GET /api/shares` | every live share (a thread can be there two times) |
+| `POST /api/shares/:id/prompts/:pid/approve` and `…/decline` | answer a waiting message |
+| `WS /api/terminals/:tid/share/ws` | the owner socket: the frames of both rooms, each with `mode` and `shareId` |
+
+The `share:changed` event carries `terminalId` and `mode`.
+
+## Approval modes
+
+| Mode | What happens to a viewer message |
+|------|----------------------------------|
+| `ask` | You approve every message. No model check. |
+| `filter` (default) | A small model (Haiku) checks the message. A clean message goes in. A flagged message waits for you. |
+| `allow` | Every message goes in. No check and no approval. |
+
+The tool gate applies in all three modes. The Haiku check is a filter, not a security boundary.
+
+A message that waits for you sends a push alert and shows a card with the full text. The viewer sees
+only a short state ("checking", "waiting", "sent", "declined", "blocked"). The viewer never sees the
+model's reason.
+
+## The tool gate
+
+A Claude Code CLI thread runs with `--dangerously-skip-permissions`. So the tool gate is the only
+barrier between a viewer and your computer. Dispatch makes it fail closed:
+
+- Every Claude thread gets a PreToolUse **command** hook (`~/.dispatch/share-gate/gate-hook.sh`).
+  With no viewer turn on the thread, the hook allows at once and asks nobody.
+- During a viewer turn, a marker file (`~/.dispatch/share-gate/<thread>.turn`, mode 0600) exists.
+  The hook then asks the daemon. It allows only on an explicit "allow". A deny, an error, a
+  timeout (5 s) or no daemon all deny the tool.
+- The turn is also kept in SQLite. If the daemon restarts during a viewer turn, the turn stays
+  closed: every tool is denied until your own next message.
+- A thread that started before the gate was set up has no hook. Its share is view only until
+  you restart the thread.
+
+A viewer message goes in only when the thread is idle. It carries a per-turn nonce. The viewer turn
+starts at the prompt with that nonce, and ends only at that turn's end (Stop, StopFailure, the
+process exit or restart). While a viewer turn runs, your own input to the thread waits, and goes
+in when the turn ends. To stop a viewer turn, press Escape or Ctrl-C in the thread, or select
+Stop turn (`POST /api/terminals/:tid/share/stop-turn`). Then every tool is denied until your next
+message.
+
+### Tool groups
+
+| Group | Tools | Rules |
+|-------|-------|-------|
+| Read project files | Read, Grep, Glob, LS, NotebookRead | Only inside the thread's working directory, after symlinks. Never `.env*`, `*.pem`, `*.key`, `id_*`, `.git/config`, `.npmrc`, `.netrc`, or anything under `~/.dispatch`, `~/.claude`, `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.docker`, `~/Library/Keychains`. |
+| Web search | WebSearch | |
+| Fetch web pages | WebFetch | Public hosts only: no IP address, no `localhost`, `.local`, `.ts.net`, no name that resolves to a private, loopback, link-local or CGNAT address, no port of this daemon. |
+| Edit project files | Edit, MultiEdit, Write, NotebookEdit | Full control of this Mac: only with approval `ask`. The path rules apply. |
+| Run commands | Bash, BashOutput, KillShell | Full control of this Mac: only with approval `ask`. |
+| MCP | `mcp__<server>`, one entry per server | No wildcards. Never `dispatch`, `doppler`, or a server whose name has "secret", "vault" or "credential". A tool with "secret" in its name is never allowed. |
+
+Agent, Task, Skill, SlashCommand and every other tool are always denied in a viewer turn.
+
+### How a viewer message reaches the thread
+
+```
+<shared-viewer name="Ana" nonce="…">the viewer's text</shared-viewer>
+```
+
+The name has only letters, digits, space, `.`, `-` and `_`. It cannot be your own name. The text is
+escaped (`&`, `<`, `>`), every `@` becomes `＠`, and a leading `/`, `!` or `#` becomes its fullwidth
+form. So a viewer cannot mention a file, run a slash command, enter shell mode, or write memory.
+
+## What a viewer sees
+
+With history off, viewers see only what happens after the share starts. A CLI thread sends only the
+new terminal output (no scrollback). A Pretty thread sends only the new messages.
+
+Every frame that leaves your computer has the secrets that Dispatch knows masked as `••••`: the
+values that Dispatch fetched from Doppler, the Doppler token, the inbox secrets, and the owner
+secret. A secret split across two terminal batches can get through. Do not print secrets in a
+shared thread.
+
+Live drafts and pointers travel through the relay only. Dispatch never stores, logs or journals
+them, and they never reach the thread.
+
+## Limits
+
+- 12 viewers per share (two shares per thread: one view, one interact), 12 viewer messages a minute per share, one message at a time per viewer.
+- At most 5 approved messages wait for an idle thread. More are refused.
+- A message is at most 8 KB.
+- At most 2 Haiku checks run at once on this computer. A check that takes more than 20 s counts as flagged.
+- Wrong PINs lock the IP, then the share. Too many end the share.
+
+## Known limits
+
+- Grep with no `glob` searches the whole working directory. Grep's own defaults skip hidden and
+  git-ignored files, but a secret file that is neither hidden nor ignored can match.
+- WebFetch checks the address when the gate runs. A host that changes its DNS answer between the
+  check and the fetch (DNS rebinding) is not caught.
+- The CLI turn starts when Claude Code's UserPromptSubmit hook shows the nonce. If a future Claude
+  Code hides pasted text from that hook, the turn stays "pending" and every tool is denied. Stop the
+  turn to go on.

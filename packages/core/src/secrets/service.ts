@@ -201,7 +201,16 @@ export class SecretsService {
   async getSecret(name: string): Promise<string | null> {
     const c = this.read();
     if (!c.token || !c.project || !c.config) throw new Error('Doppler is not connected');
-    return this.clientFactory(c.token).getSecret(c.project, c.config, name);
+    const v = await this.clientFactory(c.token).getSecret(c.project, c.config, name);
+    if (v && v.length >= 8) { this.seenValues.add(v); if (this.seenValues.size > 500) this.seenValues.delete(this.seenValues.values().next().value as string); }
+    return v;
+  }
+
+  /** The values this daemon has fetched from Doppler, and the token: share/mask.ts masks them in shared threads. */
+  private readonly seenValues = new Set<string>();
+  knownValues(): string[] {
+    const token = this.read().token;
+    return [...this.seenValues, ...(token ? [token] : [])];
   }
 
   async setSecret(name: string, value: string): Promise<void> {

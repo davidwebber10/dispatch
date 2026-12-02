@@ -35,7 +35,9 @@ export interface ConvItem {
    *  the durable message_source table, since the raw transcript line itself has no such
    *  field (see db/message-source.ts). Undefined for untagged/legacy turns — renders as a
    *  plain "You" bubble, same as today. */
-  source?: 'user' | 'coordinator';
+  source?: 'user' | 'coordinator' | 'viewer';
+  /** The shared viewer who wrote a `viewer`-source item (message_source.name). */
+  viewerName?: string;
   /** image (kind 'image') — a pasted picture recovered from a mid-turn `queued_command`
    *  attachment. `imageUrl` is a data: URI (inline base64) or a remote URL. `imageFromUser`
    *  right-aligns it with the human's turn (matches the web ConvItem twin in api/types.ts). */
