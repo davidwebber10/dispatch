@@ -187,6 +187,10 @@ export interface ReconcileResult {
   removed: string[];
   /** Managed (root-owned) folder only: entries nobody but the sync should have made, removed. */
   strays: string[];
+  /** Managed target whose folder failed `managedDirProblem`: why stray removal was refused (unmarked entries were left). */
+  straysRefused?: string;
+  /** Marked folders kept although absent from the set, because the platform's new entry for that id was rejected. */
+  kept: string[];
   /** One user only: folders of the set that a person's own (unmarked) folder already holds. Left alone, logged as a warning. */
   conflicts: string[];
   failed: Array<{ folder: string; error: string }>;
@@ -251,8 +255,32 @@ function writeFolder(dir: string, staging: string, s: OsSkill, mode: number): vo
  * its marker or its SKILL.md differs from what the set says; removes only marked folders; never follows
  * a link. Never throws for one folder: a failure is reported and the others go on.
  */
-export function reconcileSkills(target: OsSkillsTarget, skills: readonly OsSkill[] | null): ReconcileResult {
-  const result: ReconcileResult = { written: [], removed: [], strays: [], conflicts: [], failed: [] };
+/**
+ * Why `dir` must NOT be emptied of unmarked entries as root, or null when it is the real managed folder:
+ * exactly DEFAULT_MANAGED_SKILLS_DIR, a directory and not a link, root-owned, mode 0755, and the target of
+ * Claude Code's managed skills link. A wrong DISPATCH_CLAUDE_SKILLS_DIR then can never make the daemon
+ * delete another folder's content.
+ */
+export function managedDirProblem(dir: string): string | null {
+  if (path.resolve(dir) !== DEFAULT_MANAGED_SKILLS_DIR) return 'not_the_managed_path';
+  let st: fs.Stats;
+  try { st = fs.lstatSync(DEFAULT_MANAGED_SKILLS_DIR); } catch { return 'missing'; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return 'not_a_directory';
+  if (st.uid !== 0) return 'not_root_owned';
+  if ((st.mode & 0o777) !== 0o755) return 'mode';
+  try { if (fs.realpathSync(CLAUDE_MANAGED_SKILLS_LINK) !== DEFAULT_MANAGED_SKILLS_DIR) return 'link'; } catch { return 'link'; }
+  return null;
+}
+
+export interface ReconcileOptions {
+  /** Ids whose new entry the box rejected: their installed (marked) folder is kept, not removed. */
+  keepIds?: ReadonlySet<string>;
+  /** Test seam: the managed-folder check (default `managedDirProblem`). */
+  managedCheck?: (dir: string) => string | null;
+}
+
+export function reconcileSkills(target: OsSkillsTarget, skills: readonly OsSkill[] | null, opts: ReconcileOptions = {}): ReconcileResult {
+  const result: ReconcileResult = { written: [], removed: [], strays: [], kept: [], conflicts: [], failed: [] };
   const want = skills ?? [];
   const dirMode = target.kind === 'managed' ? 0o755 : 0o700;
   const folderMode = 0o755; // the agent user reads the folders (files 0644)
@@ -273,6 +301,11 @@ export function reconcileSkills(target: OsSkillsTarget, skills: readonly OsSkill
     result.failed.push({ folder: '', error: (e as Error).message });
     return result;
   }
+  let removeStrays = false;
+  if (target.kind === 'managed') {
+    const problem = (opts.managedCheck ?? managedDirProblem)(target.dir);
+    if (problem) result.straysRefused = problem; else removeStrays = true;
+  }
   let names: string[] = [];
   try { names = fs.readdirSync(dir); } catch (e) { result.failed.push({ folder: '', error: (e as Error).message }); return result; }
   const marked = new Map<string, { id: string; etag: string }>();
@@ -280,13 +313,13 @@ export function reconcileSkills(target: OsSkillsTarget, skills: readonly OsSkill
   for (const n of names) {
     const m = validFolder(n) ? readMarker(dir, n) : null;
     if (m) { present.add(n); marked.set(n, m); continue; }
-    if (target.kind === 'managed') {
+    if (removeStrays) {
       // The managed folder is root's and only this sync writes it: anything else in it (an unmarked
       // folder, a file, a link, a leftover) did not come from the platform. Removed, never followed.
       try { fs.rmSync(path.join(dir, n), { recursive: true, force: true }); result.strays.push(n); } catch (e) { result.failed.push({ folder: n, error: (e as Error).message }); }
       continue;
     }
-    if (validFolder(n)) present.add(n); // one user: a person's own folder; never touched
+    if (validFolder(n)) present.add(n); // one user (or a managed folder that failed its check): never touched
   }
   const wanted = new Set<string>();
   for (const s of want) {
@@ -299,8 +332,9 @@ export function reconcileSkills(target: OsSkillsTarget, skills: readonly OsSkill
       && readSmall(path.join(dir, s.folder, OS_SKILL_MARKER), 4096) === renderMarker(s)) continue;
     try { writeFolder(dir, staging, s, folderMode); result.written.push(s.folder); } catch (e) { result.failed.push({ folder: s.folder, error: (e as Error).message }); }
   }
-  for (const folder of marked.keys()) {
+  for (const [folder, m] of marked) {
     if (wanted.has(folder)) continue;
+    if (opts.keepIds?.has(m.id)) { result.kept.push(folder); continue; }
     try { fs.rmSync(path.join(dir, folder), { recursive: true, force: true }); result.removed.push(folder); } catch (e) { result.failed.push({ folder, error: (e as Error).message }); }
   }
   try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next run */ }
@@ -379,6 +413,8 @@ export class OsSkillsSync {
   private readonly now: () => number;
   private lastEtag: string | null = null;
   private lastSet: OsSkill[] | null = null;
+  /** Ids of the last 200 whose entries were rejected: their installed folders stay (see ReconcileOptions). */
+  private lastKeepIds: Set<string> = new Set();
   private lastAskAt = 0;
   private lastLogged = '';
   private lastConflicts = '';
@@ -466,12 +502,13 @@ export class OsSkillsSync {
         if (!isSkillsOff(text)) return { outcome: 'kept', status: 404, reason: 'not_found' };
         this.lastEtag = null;
         this.lastSet = [];
+        this.lastKeepIds = new Set();
         return { outcome: 'off', status: 404, ...reconcileSkills(this.opts.target, null) };
       }
       if (res.status === 304) {
         await drain();
         if (!this.lastSet) return { outcome: 'kept', status: 304, reason: 'no_set' };
-        return { outcome: 'unchanged', status: 304, ...reconcileSkills(this.opts.target, this.lastSet) };
+        return { outcome: 'unchanged', status: 304, ...reconcileSkills(this.opts.target, this.lastSet, { keepIds: this.lastKeepIds }) };
       }
       if (res.status !== 200) { await drain(); return { outcome: 'kept', status: res.status, reason: 'status' }; }
       let text: string | null;
@@ -482,8 +519,11 @@ export class OsSkillsSync {
       const parsed = parseSkillsResponse(text);
       if (parsed.kind === 'contract') return { outcome: 'kept', status: 200, reason: `contract:${String(parsed.contract).slice(0, 16)}` };
       if (parsed.kind === 'bad') return { outcome: 'kept', status: 200, reason: parsed.reason };
-      const applied = reconcileSkills(this.opts.target, parsed.skills);
+      // An id whose new entry was rejected keeps the folder it already has (a bad update must not uninstall it).
+      const keepIds = new Set(parsed.rejected.map((r) => r.id).filter((id): id is string => !!id && !parsed.skills.some((s) => s.id === id)));
+      const applied = reconcileSkills(this.opts.target, parsed.skills, { keepIds });
       this.lastSet = parsed.skills;
+      this.lastKeepIds = keepIds;
       // A folder that could not be written is asked for again in full next time (no If-None-Match).
       this.lastEtag = applied.failed.length ? null : parsed.etag;
       return { outcome: 'updated', status: 200, rejected: parsed.rejected.length, ...applied };
@@ -504,10 +544,10 @@ export class OsSkillsSync {
     if (r.outcome === 'kept' || (r.failed?.length ?? 0) > 0) this.scheduleRetry();
     else this.retryDelay = this.retryMinMs;
     const changed = (r.written?.length ?? 0) + (r.removed?.length ?? 0) + (r.strays?.length ?? 0) > 0;
-    const key = `${r.outcome}|${r.status ?? ''}|${r.reason ?? ''}|${r.conflicts?.length ?? 0}|${r.failed?.length ?? 0}|${r.rejected ?? 0}`;
+    const key = `${r.outcome}|${r.status ?? ''}|${r.reason ?? ''}|${r.straysRefused ?? ''}|${r.kept?.join(',') ?? ''}|${r.conflicts?.length ?? 0}|${r.failed?.length ?? 0}|${r.rejected ?? 0}`;
     if (!changed && key === this.lastLogged) return;
     this.lastLogged = key;
-    const problem = r.outcome === 'kept' || (r.failed?.length ?? 0) > 0 || (r.conflicts?.length ?? 0) > 0 || (r.rejected ?? 0) > 0;
+    const problem = r.outcome === 'kept' || !!r.straysRefused || (r.kept?.length ?? 0) > 0 || (r.failed?.length ?? 0) > 0 || (r.conflicts?.length ?? 0) > 0 || (r.rejected ?? 0) > 0;
     boxLog('os.skills', {
       outcome: r.outcome, trigger: reason, target: this.opts.target.kind,
       ...(r.status !== undefined ? { status: r.status } : {}),
@@ -515,6 +555,8 @@ export class OsSkillsSync {
       ...(r.written ? { written: r.written.length } : {}),
       ...(r.removed ? { removed: r.removed.length } : {}),
       ...(r.strays?.length ? { strays: r.strays.length } : {}),
+      ...(r.straysRefused ? { straysRefused: r.straysRefused } : {}),
+      ...(r.kept?.length ? { keptRejected: r.kept } : {}),
       ...(r.conflicts?.length ? { conflicts: r.conflicts } : {}),
       ...(r.failed?.length ? { failed: r.failed.map((f) => f.folder) } : {}),
       ...(r.rejected ? { rejected: r.rejected } : {}),

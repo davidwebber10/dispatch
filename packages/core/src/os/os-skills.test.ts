@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CLAUDE_MANAGED_SKILLS_LINK, DEFAULT_MANAGED_SKILLS_DIR, MAX_BODY_BYTES, MAX_RESPONSE_BYTES, MAX_SKILLS,
+  CLAUDE_MANAGED_SKILLS_LINK, DEFAULT_MANAGED_SKILLS_DIR, managedDirProblem, MAX_BODY_BYTES, MAX_RESPONSE_BYTES, MAX_SKILLS,
   OS_SKILL_MARKER, OsSkillsSync, osSkillsTarget, parseSkillsResponse, reconcileSkills, renderSkillMd,
   validFolder, yamlDoubleQuoted, type OsSkill, type OsSkillsTarget,
 } from './os-skills.js';
@@ -206,7 +206,7 @@ describe('the folders', () => {
   });
 
   test('null (404) removes every marked folder; nothing is created when the dir does not exist', () => {
-    expect(reconcileSkills(target, null)).toEqual({ written: [], removed: [], strays: [], conflicts: [], failed: [] });
+    expect(reconcileSkills(target, null)).toEqual({ written: [], removed: [], strays: [], kept: [], conflicts: [], failed: [] });
     expect(fs.existsSync(target.dir)).toBe(false);
     reconcileSkills(target, [skill('one'), skill('two')]);
     expect(reconcileSkills(target, null).removed.sort()).toEqual(['os-one', 'os-two']);
@@ -215,7 +215,7 @@ describe('the folders', () => {
 
   test('managed (root-owned) folder: everything without the marker is removed, links included, never followed', () => {
     const managed: OsSkillsTarget = { dir: target.dir, kind: 'managed' };
-    reconcileSkills(managed, [skill('one')]);
+    reconcileSkills(managed, [skill('one')], { managedCheck: () => null });
     const elsewhere = path.join(root, 'elsewhere');
     fs.mkdirSync(elsewhere);
     fs.writeFileSync(path.join(elsewhere, 'keep'), 'x');
@@ -224,13 +224,45 @@ describe('the folders', () => {
     fs.mkdirSync(path.join(target.dir, 'other'));
     fs.writeFileSync(path.join(target.dir, 'loose.md'), 'x');
     fs.symlinkSync(elsewhere, path.join(target.dir, 'os-link'));
-    const r = reconcileSkills(managed, [skill('one'), skill('two')]);
+    const r = reconcileSkills(managed, [skill('one'), skill('two')], { managedCheck: () => null });
     expect(r.strays.sort()).toEqual(['loose.md', 'os-link', 'os-two', 'other']);
     expect(r.conflicts).toEqual([]);
     expect(r.written).toEqual(['os-two']);
     expect(ls()).toEqual(['os-one', 'os-two']);
     expect(read('os-two')).toBe(renderSkillMd(skill('two')));
     expect(fs.readdirSync(elsewhere)).toEqual(['keep']);
+  });
+
+  test('managed target that fails the folder check (a wrong DISPATCH_CLAUDE_SKILLS_DIR): no stray is removed', () => {
+    const managed: OsSkillsTarget = { dir: target.dir, kind: 'managed' };
+    fs.mkdirSync(path.join(target.dir, 'someone-elses'), { recursive: true });
+    fs.writeFileSync(path.join(target.dir, 'important.txt'), 'x');
+    fs.mkdirSync(path.join(target.dir, 'os-two'));
+    // The real check: a temp folder is not the managed path.
+    const r = reconcileSkills(managed, [skill('one'), skill('two')]);
+    expect(r.straysRefused).toBe('not_the_managed_path');
+    expect(r.strays).toEqual([]);
+    expect(r.conflicts).toEqual(['os-two']);
+    expect(r.written).toEqual(['os-one']);
+    expect(ls()).toEqual(['important.txt', 'os-one', 'os-two', 'someone-elses']);
+    // And a refusal from the check for any other reason.
+    expect(reconcileSkills(managed, null, { managedCheck: () => 'not_root_owned' })).toMatchObject({ straysRefused: 'not_root_owned', strays: [] });
+    expect(ls()).toContain('important.txt');
+  });
+
+  test('managedDirProblem: only the exact managed path qualifies', () => {
+    expect(managedDirProblem(target.dir)).toBe('not_the_managed_path');
+    expect(managedDirProblem('/run/dispatch/claude-skills/../claude-policy')).toBe('not_the_managed_path');
+    // On a machine without the image's folder the exact path is missing or not root's: never "ok" here.
+    expect(managedDirProblem(DEFAULT_MANAGED_SKILLS_DIR)).not.toBeNull();
+  });
+
+  test('keepIds: an installed folder whose new entry was rejected stays', () => {
+    reconcileSkills(target, [skill('one'), skill('two')]);
+    const r = reconcileSkills(target, [skill('two')], { keepIds: new Set(['one']) });
+    expect(r.kept).toEqual(['os-one']);
+    expect(r.removed).toEqual([]);
+    expect(ls()).toEqual(['os-one', 'os-two']);
   });
 
   test('a write failure is reported and does not stop the others', () => {
@@ -312,6 +344,23 @@ describe('the sync', () => {
     await s.refresh();
     expect(await s.refresh()).toMatchObject({ outcome: 'updated', removed: ['os-one'], written: [] });
     expect(ls()).toEqual(['os-two']);
+  });
+
+  test('a 200 whose entry for an installed id is rejected keeps that folder; an id absent from skills is removed', async () => {
+    const srv = server([
+      ok([wire('one'), wire('two'), wire('three')]),
+      ok([wire('one', { body_markdown: 'x'.repeat(MAX_BODY_BYTES + 1), etag: HEX('b') }), wire('two')], HEX('f')),
+      status(304),
+    ]);
+    const s = track(make(srv.fetchImpl));
+    await s.refresh();
+    const r = await s.refresh();
+    expect(r).toMatchObject({ outcome: 'updated', kept: ['os-one'], removed: ['os-three'], rejected: 1 });
+    expect(read('os-one')).toBe(renderSkillMd(skill('one', { body: '# one\n\nDo the thing.\n' })));
+    expect(ls()).toEqual(['os-one', 'os-two']);
+    // A 304 afterwards keeps it too.
+    expect(await s.refresh()).toMatchObject({ outcome: 'unchanged', kept: ['os-one'], removed: [] });
+    expect(ls()).toEqual(['os-one', 'os-two']);
   });
 
   const off = (b: string) => () => new Response(b, { status: 404, headers: { 'content-type': 'application/json' } });

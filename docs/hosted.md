@@ -170,12 +170,20 @@ hold that connection's tools. The box writes the person's set as Claude Code ski
   with more than 200 skills: nothing changes. `omitted` is ignored.
 - **The checks.** `folder` must match `^os-[a-z0-9]+(-[a-z0-9]+)*$` and be at most 64 characters, and
   `name` must equal it; no path is ever made from `id` or `title`. A body over 48 KiB, a bad `id`, an
-  empty or long description, or a duplicate is left out (and so removed if the box had it). A folder
+  empty or long description, or a duplicate is left out. A folder
   without the marker, or a link, is never written, replaced or removed in the person's own folder: a
   person's own skill named `os-...` blocks the platform skill of that name until it is renamed, and the
   box logs `os.skills.blocked` (warn, once per change) and a line on the daemon's output. In the managed
   folder (privilege separation) nothing but this sync writes, so everything there without the marker
-  (an unmarked folder, a file, a link) is removed (`strays` in the log) and never followed.
+  (an unmarked folder, a file, a link) is removed (`strays` in the log) and never followed. That removal
+  runs only when the folder is exactly `/run/dispatch/claude-skills`, a real directory (not a link),
+  root-owned with mode `0755`, and the target of `/etc/claude-code/.claude/skills`; otherwise the box
+  logs `straysRefused` (warn) and leaves unmarked entries alone, so a wrong `DISPATCH_CLAUDE_SKILLS_DIR`
+  cannot make the daemon empty another folder.
+- **A rejected update keeps the installed skill.** When a 200 carries an entry the box rejects (a body
+  over 48 KiB, a bad folder, a bad etag) for an id the box already has, the installed folder stays
+  (`keptRejected` in the log, warn) until a good entry arrives or the id leaves `skills`. Only an id
+  absent from `skills` is removed.
 - **Where.** With privilege separation: Claude Code's MANAGED skills folder. The image links
   `/etc/claude-code/.claude/skills` to `/run/dispatch/claude-skills` (root, `0755`, made again by the
   entrypoint; a start stops when it is not root-owned and closed to others). The daemon (root) writes
