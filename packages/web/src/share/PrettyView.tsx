@@ -7,7 +7,6 @@ import { DataImagesOnly, dropNonDataImages, isDataImage as isDataImageSrc } from
 import { renderTimeline, JumpButton, type TimelineExtensions } from '../components/tabs/chat/timeline';
 import { WorkingIndicator } from '../components/WorkingIndicator';
 import { ImageViewerHost } from '../components/ChatImage';
-import { ITEM_ATTR } from './presence/anchors';
 import { timelineOf, type ViewItem } from './items';
 import { ViewerColors } from './viewerColors';
 
@@ -61,19 +60,17 @@ function sendersOf(items: ViewItem[], senderOf: SenderOf): { senders: Senders; k
   return { senders, key: JSON.stringify([...senders]) };
 }
 
-function people(items: ViewItem[], senders: Senders): { shown: ConvItem[]; itemOfShown: (c: ConvItem) => ConvItem; colors: Map<string, string> } {
+function people(items: ViewItem[], senders: Senders): { shown: ConvItem[]; colors: Map<string, string> } {
   const colors = new Map<string, string>();
-  const back = new Map<ConvItem, ConvItem>();
   const shown = items.map((it) => {
     if (it.kind !== 'user') return it;
     const from = senders.get(it.viewerName ?? null) ?? null;
     const { viewerName: _v, ...rest } = it;
     const next: ConvItem = from ? { ...rest, source: 'viewer', viewerName: from.name } : { ...rest, source: 'user' };
     if (from && !colors.has(from.name)) colors.set(from.name, from.color);
-    back.set(next, it);
     return next;
   });
-  return { shown, itemOfShown: (c) => back.get(c) ?? c, colors };
+  return { shown, colors };
 }
 
 export interface PrettyViewProps {
@@ -93,19 +90,12 @@ export function PrettyView({ items, busy, onContainer, overlay, footer, senderOf
   const timeline = useMemo(() => timelineOf(items), [items]);
   const { senders, key } = sendersOf(timeline.items, senderOf);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `senders` (same answers, same walk)
-  const { shown, itemOfShown, colors } = useMemo(() => people(timeline.items, senders), [timeline, key]);
+  const { shown, colors } = useMemo(() => people(timeline.items, senders), [timeline, key]);
   const colorOf = useCallback((name: string) => colors.get(name), [colors]);
 
-  const ext = useMemo<TimelineExtensions>(() => ({
-    // The presence anchor: the journal item of the first ConvItem a unit draws. A flex column, so a
-    // bubble inside keeps its own alignment (alignSelf), as in the owner's Chat frame.
-    frame: (covered, node) => {
-      const id = covered.length ? timeline.itemOf.get(itemOfShown(covered[0])) : undefined;
-      if (id === undefined) return node;
-      return <div {...{ [ITEM_ATTR]: id }} style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>{node}</div>;
-    },
-    turnRunning: busy,
-  }), [timeline, itemOfShown, busy]);
+  // The presence anchors (`data-share-item`, the journal seq) come from renderTimeline itself
+  // (shareItemAttr), the same anchors the owner's chat carries: no second frame here.
+  const ext = useMemo<TimelineExtensions>(() => ({ turnRunning: busy }), [busy]);
   const rows = useMemo(() => renderTimeline(shown, undefined, NO_BOUNDARIES, undefined, null, undefined, ext), [shown, ext]);
   // The scrolling element (the presence container) is MessageScroller's Viewport, which takes no ref
   // on React 18: found in the frame after mount.
