@@ -155,11 +155,18 @@ describe('lookwith relay (live)', () => {
     expect((await v.next('presence')).who.id).toBe('owner');
 
     // View only refuses prompts; switching to interact allows one, then rate-limits.
+    v.send({ t: 'draft', text: 'secret plan' }); // view only: dropped, nobody sees it
     v.send({ t: 'prompt', text: 'hi' });
     expect((await v.next('error')).code).toBe('view-only');
+    expect(h.frames.some((f) => f.t === 'draft')).toBe(false);
     const patch = await fetch(`${BASE}/api/shares/${s}`, { method: 'PATCH', headers: AUTH, body: JSON.stringify({ mode: 'interact', tools: ['Read'] }) });
     expect(patch.status).toBe(200);
     expect((await v.next('config')).config).toMatchObject({ mode: 'interact', tools: ['Read'] });
+    v.send({ t: 'draft', text: 'please re' });
+    expect(await h.next('draft')).toMatchObject({ who: { name: 'Ana' }, text: 'please re' });
+    expect((await v2.next('draft')).text).toBe('please re');
+    h.send({ t: 'draft', who: { id: 'owner', name: 'David', color: '#0090ff' }, text: 'sure, one sec' });
+    expect((await v.next('draft')).who.id).toBe('owner');
     v.send({ t: 'prompt', text: 'please read README' });
     const ack = await v.next('prompt-ack');
     const hpr = await h.next('prompt');

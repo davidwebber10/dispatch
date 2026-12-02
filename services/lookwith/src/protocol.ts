@@ -44,6 +44,9 @@ export type SnapshotFrame =
 
 export type PresenceFrame = { t: 'presence'; who: Who; cursor: Anchor | null; sel: Range | null };
 
+/** A live draft (text being typed, not sent). Empty text = the draft was cleared. Never stored. */
+export type DraftFrame = { t: 'draft'; who: Who; text: string };
+
 /** Frames the host (owner daemon) sends to the room. */
 export type HostFrame =
   | SnapshotFrame
@@ -53,6 +56,7 @@ export type HostFrame =
   | { t: 'resize'; cols: number; rows: number }
   | { t: 'prompt-state'; pid: string; state: PromptState; reason?: string }
   | PresenceFrame
+  | DraftFrame
   | { t: 'config'; config: ShareConfig }
   | { t: 'end' };
 
@@ -61,11 +65,13 @@ export type RoomToHostFrame =
   | { t: 'viewers'; list: Viewer[] }
   | { t: 'prompt'; pid: string; vid: string; name: string; text: string }
   | PresenceFrame
+  | DraftFrame
   | { t: 'ended'; reason: EndReason };
 
 /** Frames a viewer sends to the room. */
 export type ViewerFrame =
   | { t: 'prompt'; text: string }
+  | { t: 'draft'; text: string }
   | { t: 'presence'; cursor: Anchor | null; sel: Range | null };
 
 /** Frames the room sends to a viewer. */
@@ -78,6 +84,7 @@ export type RoomToViewerFrame =
   | { t: 'resize'; cols: number; rows: number }
   | { t: 'config'; config: ShareConfig }
   | PresenceFrame
+  | DraftFrame
   | { t: 'viewers'; list: Viewer[] }
   | { t: 'host'; online: boolean }
   | { t: 'prompt-ack'; pid: string; text: string }
@@ -94,6 +101,7 @@ export const LIMITS = {
   titleMaxChars: 200,
   toolsMax: 64,
   presencePerSecond: 20,
+  draftPerSecond: 10,
   snapshotMaxBytes: 2 * 1024 * 1024,
   ptyScrollbackMaxBytes: 512 * 1024,
   pinWrongPerWindow: 5,
@@ -136,6 +144,9 @@ export function parseViewerFrame(raw: string): ViewerFrame | null {
   try { v = JSON.parse(raw); } catch { return null; }
   if (!isObj(v)) return null;
   if (v.t === 'prompt') return typeof v.text === 'string' ? { t: 'prompt', text: v.text } : null;
+  if (v.t === 'draft') {
+    return typeof v.text === 'string' && v.text.length <= LIMITS.promptMaxBytes ? { t: 'draft', text: v.text } : null;
+  }
   if (v.t === 'presence') {
     const cursor = v.cursor === null || v.cursor === undefined ? null : isAnchor(v.cursor) ? v.cursor : undefined;
     const sel = v.sel === null || v.sel === undefined ? null : isRange(v.sel) ? v.sel : undefined;
@@ -145,7 +156,7 @@ export function parseViewerFrame(raw: string): ViewerFrame | null {
   return null;
 }
 
-const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'pty', 'resize', 'prompt-state', 'presence', 'config', 'end']);
+const HOST_TYPES = new Set(['snapshot', 'items', 'busy', 'pty', 'resize', 'prompt-state', 'presence', 'draft', 'config', 'end']);
 
 /** Light shape check of a host frame. The host holds the owner secret, so this guards bugs, not attacks. */
 export function parseHostFrame(raw: string): HostFrame | null {

@@ -270,8 +270,9 @@ export class ShareRoom extends DurableObject<Env> {
       // Clear the pointer of a viewer who left, then refresh the list (getWebSockets may still list ws).
       const who = { id: a.vid, name: a.name, color: a.color };
       this.toViewers({ t: 'presence', who, cursor: null, sel: null }, ws);
+      this.toViewers({ t: 'draft', who, text: '' }, ws);
       const h = this.host();
-      if (h) this.send(h, { t: 'presence', who, cursor: null, sel: null });
+      if (h) { this.send(h, { t: 'presence', who, cursor: null, sel: null }); this.send(h, { t: 'draft', who, text: '' }); }
       const list = this.viewerList().filter((v) => v.vid !== a.vid);
       this.toViewers({ t: 'viewers', list }, ws);
       if (h) this.send(h, { t: 'viewers', list });
@@ -328,7 +329,7 @@ export class ShareRoom extends DurableObject<Env> {
         await this.end('revoked');
         return;
       default:
-        this.toViewers(f as RoomToViewerFrame); // prompt-state, presence
+        this.toViewers(f as RoomToViewerFrame); // prompt-state, presence, draft (the owner's)
     }
   }
 
@@ -345,6 +346,15 @@ export class ShareRoom extends DurableObject<Env> {
     }
     const m = await this.loadMeta();
     if (!m) return;
+    if (f.t === 'draft') {
+      // Drafts only from people who can send prompts; relayed live, never stored.
+      if (m.mode !== 'interact') return;
+      const frame = { t: 'draft' as const, who, text: f.text };
+      this.toViewers(frame, ws);
+      const h = this.host();
+      if (h) this.send(h, frame);
+      return;
+    }
     if (m.mode !== 'interact') return this.send(ws, { t: 'error', code: 'view-only', message: 'This share is view only.' });
     const text = f.text.trim();
     if (!text) return;
