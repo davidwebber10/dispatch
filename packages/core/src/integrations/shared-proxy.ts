@@ -374,6 +374,7 @@ export class SharedIntegrations {
         if (direct === 'signed_in') return this.afterSignIn(c, gen);
         // 'fallback': the server publishes no metadata; mcp-remote's own run is the way left.
       }
+      this.dropStaleToken(row);
       await this.start(c, row, 'sign_in');
       if (c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in') return;
       await this.afterSignIn(c, gen + 1);
@@ -398,6 +399,19 @@ export class SharedIntegrations {
     const now = this.ownRow(c);
     if (c.gen !== gen + 1 || !now) return;
     await this.start(c, now, 'normal');
+  }
+
+  /**
+   * Before mcp-remote's sign-in run: a token Dispatch counts as "scopes changed" may be one mcp-remote
+   * still accepts (no record of its scopes), and then the run would keep it and save nothing new. The
+   * person asked to sign in, so that token goes.
+   */
+  private dropStaleToken(i: Integration): void {
+    if (!this.deps.signInDirOf || !i.url) return;
+    let facts: SignInFacts | null = null;
+    try { facts = this.deps.signInOf(i); } catch { return; }
+    if (facts?.reason !== 'scopes_changed') return;
+    try { fs.unlinkSync(path.join(this.deps.signInDirOf(i), `${serverUrlHash(i.url, i.headers)}_tokens.json`)); } catch { /* gone */ }
   }
 
   /** The daemon's own sign-in for a row with a client id. 'fallback': no metadata, use mcp-remote's run. */

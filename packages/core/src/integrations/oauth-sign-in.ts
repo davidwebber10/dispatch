@@ -25,8 +25,8 @@ type FetchFn = typeof fetch;
 type Json = Record<string, unknown>;
 
 export interface ResourceMetadata {
-  /** The resource indicator the server names (RFC 8707), when it names one. */
-  resource?: string;
+  /** The resource indicator the server names (RFC 8707); it is this server's. */
+  resource: string;
   authorizationServers: string[];
   scopesSupported?: string[];
 }
@@ -100,20 +100,24 @@ function safeUrl(raw: unknown): URL | null {
 }
 
 /**
- * A metadata document: its body, or `missing` (a 4xx answer, or a body that is not a JSON object),
- * or `error` (no answer, a 5xx, a redirect or a deadline), which a retry may fix.
+ * A metadata document: its body, or `missing` (a redirect, a 4xx answer, or a body that is not a
+ * JSON object), or `error` (no answer, a 5xx, 408 or 429, or a deadline), which a retry may fix.
  */
 type Fetched = { body: Json } | 'missing' | 'error';
 async function getJson(url: string, f: FetchFn, signal?: AbortSignal, ms = FETCH_TIMEOUT_MS): Promise<Fetched> {
   const d = deadline(ms, signal);
   try {
-    const res = await f(url, { headers: { accept: 'application/json', 'MCP-Protocol-Version': '2025-06-18' }, signal: d.signal, redirect: 'error' });
-    if (res.status >= 400 && res.status < 500) return 'missing';
-    if (!res.ok) return 'error';
-    const body = await res.json().catch(() => null); // inside the deadline: a stalled body ends with it
+    // A redirect is not followed: many servers send unknown paths to a login page.
+    const res = await f(url, { headers: { accept: 'application/json', 'MCP-Protocol-Version': '2025-06-18' }, signal: d.signal, redirect: 'manual' });
+    if (res.status === 408 || res.status === 429 || res.status >= 500 || res.status === 0) { await drop(res); return 'error'; }
+    if (!res.ok) { await drop(res); return 'missing'; }
+    let body: unknown;
+    try { body = await res.json(); } catch { return d.signal.aborted ? 'error' : 'missing'; } // a stalled body ends with the deadline
     return body && typeof body === 'object' && !Array.isArray(body) ? { body: body as Json } : 'missing';
   } catch { return 'error'; } finally { d.done(); }
 }
+
+async function drop(res: Response): Promise<void> { try { await res.body?.cancel(); } catch { /* gone */ } }
 
 /**
  * RFC 8707 as mcp-remote's SDK checks it: the resource the metadata names must be the server's own
@@ -139,8 +143,12 @@ export async function discoverProtectedResource(serverUrl: string, f: FetchFn = 
   return typeof r === 'string' ? null : r;
 }
 
-/** As discoverProtectedResource, and why there is none: `missing` everywhere, or `error` somewhere. */
-async function findProtectedResource(serverUrl: string, f: FetchFn, signal: AbortSignal | undefined, ms: number): Promise<ResourceMetadata | 'missing' | 'error'> {
+/**
+ * As discoverProtectedResource, and why there is none: `missing` everywhere, `error` somewhere, or
+ * `invalid`: a document names an authorization server but no resource that is this server's
+ * (RFC 9728 requires the resource).
+ */
+async function findProtectedResource(serverUrl: string, f: FetchFn, signal: AbortSignal | undefined, ms: number): Promise<ResourceMetadata | 'missing' | 'error' | 'invalid'> {
   const u = safeUrl(serverUrl);
   if (!u) return 'missing';
   let failed = false;
@@ -155,8 +163,9 @@ async function findProtectedResource(serverUrl: string, f: FetchFn, signal: Abor
     const body = got === 'missing' ? null : got.body;
     const servers = strings(body?.authorization_servers)?.filter((s) => safeUrl(s));
     if (!body || !servers?.length) continue;
+    if (typeof body.resource !== 'string' || !safeUrl(body.resource) || !resourceAllowed(serverUrl, body.resource)) return 'invalid';
     return {
-      ...(typeof body.resource === 'string' && safeUrl(body.resource) ? { resource: body.resource } : {}),
+      resource: body.resource,
       authorizationServers: servers,
       ...(strings(body.scopes_supported) ? { scopesSupported: strings(body.scopes_supported) } : {}),
     };
@@ -200,15 +209,25 @@ export async function discoverAuthServer(issuer: string, f: FetchFn = fetch, sig
   return null;
 }
 
-/** Whether a plain GET of the MCP server answers 2xx (mcp-remote's startup probe). */
-async function getAnswersOk(url: string, headers: Record<string, string>, f: FetchFn, signal: AbortSignal | undefined, ms: number): Promise<boolean> {
+/**
+ * What a plain GET of the MCP server answers, as mcp-remote's startup probe sends it (the row's
+ * headers, redirects followed): `ok` (2xx), `no`, or `error` (no answer or a deadline). Redirects are
+ * followed here by hand, so the row's headers never go to another origin.
+ */
+async function probeGet(url: string, headers: Record<string, string>, f: FetchFn, signal: AbortSignal | undefined, ms: number): Promise<'ok' | 'no' | 'error'> {
   const d = deadline(ms, signal);
   try {
-    // As mcp-remote's probe: the row's headers, and redirects followed.
-    const res = await f(url, { method: 'GET', headers: { ...headers, accept: 'application/json, text/event-stream' }, signal: d.signal });
-    try { await res.body?.cancel(); } catch { /* an SSE stream may stay open: drop it */ }
-    return res.ok;
-  } catch { return false; } finally { d.done(); }
+    let at = new URL(url);
+    const origin = at.origin;
+    for (let hop = 0; hop < 6; hop++) {
+      const res = await f(at.href, { method: 'GET', headers: { ...(at.origin === origin ? headers : {}), accept: 'application/json, text/event-stream' }, signal: d.signal, redirect: 'manual' });
+      await drop(res); // an SSE stream may stay open
+      const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+      if (!next) return res.ok ? 'ok' : 'no';
+      at = new URL(next, at);
+    }
+    return 'no';
+  } catch { return 'error'; } finally { d.done(); }
 }
 
 const b64url = (buf: Buffer) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -291,8 +310,14 @@ function saveTokens(file: string, data: Json): void {
 function tokenShapeOk(t: Json): boolean {
   if (typeof t.access_token !== 'string' || typeof t.token_type !== 'string') return false;
   for (const k of ['refresh_token', 'id_token', 'scope']) if (t[k] !== undefined && typeof t[k] !== 'string') return false;
-  if (t.expires_in !== undefined && (typeof t.expires_in !== 'number' || !Number.isFinite(t.expires_in) || t.expires_in < 0)) return false;
+  // As mcp-remote's schema: expires_in may be numeric text.
+  if (t.expires_in !== undefined && expiresInOf(t) === undefined) return false;
   return true;
+}
+
+function expiresInOf(t: Json): number | undefined {
+  const v = typeof t.expires_in === 'string' && t.expires_in.trim() ? Number(t.expires_in) : t.expires_in;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
 }
 
 const fail = (reason: DirectSignInFailure, message: string): DirectSignInResult => ({ ok: false, reason, message });
@@ -310,6 +335,10 @@ export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectS
     log('the OAuth protected-resource metadata could not be read (no answer, a server error or a redirect)');
     return fail('unreachable', 'Dispatch could not reach the server\'s sign-in details. Click Sign in to try again.');
   }
+  if (prm === 'invalid') {
+    log('the protected-resource metadata names no resource, or one that is not this server');
+    return fail('bad_metadata', 'The server\'s sign-in details do not name this server. Check the URL.');
+  }
   if (prm === 'missing') {
     log('no OAuth protected-resource metadata at the path or the root of the server URL');
     return fail('no_metadata', 'The server publishes no OAuth protected-resource metadata.');
@@ -322,16 +351,22 @@ export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectS
     return fail('bad_metadata', `Could not read the sign-in server's settings at ${new URL(issuer).origin}.`);
   }
   log(`authorization server ${meta.issuer}; callback port ${input.callbackPort}`);
-  if (prm.resource && !resourceAllowed(input.serverUrl, prm.resource)) {
-    log('the protected-resource metadata names a resource that is not this server');
-    return fail('bad_metadata', 'The server\'s sign-in details name a different server. Check the URL.');
-  }
   // mcp-remote 0.14.3 skips this discovery when a plain GET of the server answers 200, and then sends
   // refreshes to the server's own host. With the sign-in server on another host that would hand the
-  // refresh token to the wrong host, so such a server is not signed in here.
-  if (new URL(meta.issuer).origin !== new URL(input.serverUrl).origin && await getAnswersOk(input.serverUrl, input.headers ?? {}, f, input.signal, fetchMs)) {
-    log('the server answers a plain GET with 200 and its sign-in server is on another host');
-    return fail('unsafe_refresh', 'This server cannot be signed in by Dispatch: mcp-remote would send its token refreshes to the wrong host.');
+  // refresh token to the wrong host, so such a server is not signed in here. No answer counts as unsafe.
+  // (mcp-remote also trusts what the server's own discovery says at each start; a server that lies
+  // about its sign-in server is outside what Dispatch can check.)
+  if (new URL(meta.issuer).origin !== new URL(input.serverUrl).origin) {
+    const probe = await probeGet(input.serverUrl, input.headers ?? {}, f, input.signal, fetchMs);
+    if (input.signal?.aborted) return fail('aborted', 'The sign-in was stopped.');
+    if (probe === 'error') {
+      log('the server did not answer a plain GET');
+      return fail('unreachable', 'Dispatch could not reach the server. Click Sign in to try again.');
+    }
+    if (probe === 'ok') {
+      log('the server answers a plain GET with 200 and its sign-in server is on another host');
+      return fail('unsafe_refresh', 'This server cannot be signed in by Dispatch: mcp-remote would send its token refreshes to the wrong host.');
+    }
   }
   // How the client proves itself at the token endpoint, settled before the browser opens.
   let clientAuth: 'post' | 'basic' | 'none' = 'none';
@@ -351,7 +386,7 @@ export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectS
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   const state = b64url(crypto.randomBytes(16));
   const scope = input.scopes?.trim() || prm.scopesSupported?.join(' ') || '';
-  const resource = prm.resource ?? input.serverUrl;
+  const resource = prm.resource;
 
   const authUrl = new URL(meta.authorizationEndpoint);
   authUrl.searchParams.set('response_type', 'code');
@@ -388,7 +423,8 @@ export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectS
     return fail('denied', `The sign-in was not completed in the browser (${back.error}). Click Sign in to try again.`);
   }
   // RFC 9207: a callback that names an issuer must name this one, and a server that promises `iss` must send it.
-  if ((back.iss !== null && !sameIssuer(back.iss, meta.issuer)) || (back.iss === null && meta.issParameterSupported)) {
+  // Exact, as mcp-remote's SDK compares it.
+  if ((back.iss !== null && back.iss !== meta.issuer) || (back.iss === null && meta.issParameterSupported)) {
     log('the callback did not come from the expected authorization server (iss)');
     return fail('denied', 'The sign-in answer did not come from the expected sign-in server. Click Sign in to try again.');
   }
@@ -408,6 +444,10 @@ export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectS
   try {
     const res = await f(meta.tokenEndpoint, { method: 'POST', headers, body: body.toString(), signal: d.signal, redirect: 'error' });
     const json = await res.json().catch(() => null) as Json | null; // the body too, inside the deadline
+    if (res.ok && json && typeof json.access_token === 'string' && !tokenShapeOk(json)) {
+      log('the token answer has a field of a type mcp-remote cannot read');
+      return fail('token_failed', 'The sign-in server sent a token Dispatch cannot save (a field of the wrong type). Click Sign in to try again.');
+    }
     if (!res.ok || !json || !tokenShapeOk(json)) {
       if (input.signal?.aborted) return fail('aborted', 'The sign-in was stopped.');
       const code = errorCode(json?.error);
@@ -424,7 +464,7 @@ export async function runDirectSignIn(input: DirectSignInInput): Promise<DirectS
 
   // mcp-remote's format: its expires_at, the scope request it compares, and the issuer stamp it checks.
   // Only the fields mcp-remote's schema reads, each of its type (tokenShapeOk checked them).
-  const expiresIn = tokens.expires_in as number | undefined;
+  const expiresIn = expiresInOf(tokens);
   const record: Json = {
     access_token: tokens.access_token,
     token_type: tokens.token_type,

@@ -27,6 +27,8 @@ interface Fake {
   resource?: string;
   /** The token endpoint sends its headers and never its body. */
   tokenStall?: boolean;
+  /** The protected-resource metadata: a redirect, a 429, a body that never ends, or no resource. */
+  prmMode?: 'redirect' | '429' | 'stall' | 'no-resource';
   close: () => Promise<void>;
 }
 
@@ -38,6 +40,13 @@ async function fakeServer(): Promise<Fake> {
     const json = (status: number, body: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body)); };
     if (url.pathname === '/mcp/v1' && req.method === 'GET') return json(fake.getOk ? 200 : 405, {});
     const prm = { resource: fake.resource ?? `${fake.base}/mcp/v1`, authorization_servers: [`${fake.base}/`], scopes_supported: ['https://example.test/auth/all', 'https://example.test/auth/read'] };
+    if (url.pathname.startsWith('/.well-known/oauth-protected-resource') && fake.prmMode) {
+      if (fake.prmMode === 'redirect') { res.writeHead(302, { location: '/login' }).end(); return; }
+      if (fake.prmMode === '429') return json(429, {});
+      if (fake.prmMode === 'stall') { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"authorization_servers":'); return; }
+      const { resource: _r, ...rest } = prm; void _r;
+      return json(200, rest);
+    }
     if (url.pathname === '/.well-known/oauth-protected-resource/mcp/v1') return fake.prm === 'path' ? json(200, prm) : json(404, {});
     if (url.pathname === '/.well-known/oauth-protected-resource') return fake.prm === 'root' ? json(200, prm) : json(404, {});
     if (url.pathname === '/.well-known/oauth-authorization-server') {
@@ -276,6 +285,57 @@ describe('the daemon\'s own OAuth sign-in (a row with a client id)', () => {
     expect(await runDirectSignIn(input({ openBrowser: browser(opened, (st) => `code=CODE-1&state=${st}&iss=${encodeURIComponent('https://evil.example')}`) }))).toMatchObject({ ok: false, reason: 'denied' });
     port = await freePort();
     expect(await runDirectSignIn(input({ openBrowser: browser(opened, (st) => `code=CODE-1&state=${st}&iss=${encodeURIComponent(fake.base)}`) }))).toEqual({ ok: true });
+  });
+
+  it('metadata behind a redirect counts as missing (the mcp-remote run is the way left)', async () => {
+    fake.prmMode = 'redirect';
+    expect(await runDirectSignIn(input())).toMatchObject({ ok: false, reason: 'no_metadata' });
+  });
+
+  it('metadata answered with 429, or a body that never ends: try again, not "missing"', async () => {
+    fake.prmMode = '429';
+    expect(await runDirectSignIn(input())).toMatchObject({ ok: false, reason: 'unreachable' });
+    fake.prmMode = 'stall';
+    expect(await runDirectSignIn(input({ fetchTimeoutMs: 300 }))).toMatchObject({ ok: false, reason: 'unreachable' });
+    expect(opened).toEqual([]);
+  });
+
+  it('metadata with no resource is refused (RFC 9728 requires it)', async () => {
+    fake.prmMode = 'no-resource';
+    expect(await runDirectSignIn(input())).toMatchObject({ ok: false, reason: 'bad_metadata' });
+    expect(opened).toEqual([]);
+  });
+
+  it('a callback iss that differs only by a trailing slash is refused (exact, as the SDK)', async () => {
+    fake.issSupported = true;
+    const r = await runDirectSignIn(input({ openBrowser: browser(opened, (st) => `code=CODE-1&state=${st}&iss=${encodeURIComponent(`${fake.base}/`)}`) }));
+    expect(r).toMatchObject({ ok: false, reason: 'denied' });
+  });
+
+  it('expires_in as numeric text is accepted and saved as a number, as mcp-remote reads it', async () => {
+    fake.tokenBody = { access_token: 'AT-1', token_type: 'Bearer', expires_in: '3599', refresh_token: 'RT-1' };
+    expect(await runDirectSignIn(input())).toEqual({ ok: true });
+    expect(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).expires_in).toBe(3599);
+  });
+
+  it('the refresh-host probe: no answer is unsafe; a redirect to another origin drops the row\'s headers', async () => {
+    const prm = { resource: 'https://mcp.other.example/mcp/v1', authorization_servers: [`${fake.base}/`] };
+    let sentAtOther: (string | null)[] = [];
+    const make = (mode: 'down' | 'redirect') => (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith('/.well-known/oauth-protected-resource/mcp/v1')) return new Response(JSON.stringify(prm), { status: 200 });
+      if (u === 'https://mcp.other.example/mcp/v1') {
+        if (mode === 'down') throw new TypeError('fetch failed');
+        return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/x' } });
+      }
+      if (u === 'https://elsewhere.example/x') { sentAtOther.push(new Headers(init?.headers).get('x-api-key')); return new Response('{}', { status: 200 }); }
+      return fetch(url, init);
+    }) as typeof fetch;
+    expect(await runDirectSignIn(input({ serverUrl: 'https://mcp.other.example/mcp/v1', fetch: make('down'), headers: { 'x-api-key': 'k1' } }))).toMatchObject({ ok: false, reason: 'unreachable' });
+    sentAtOther = [];
+    expect(await runDirectSignIn(input({ serverUrl: 'https://mcp.other.example/mcp/v1', fetch: make('redirect'), headers: { 'x-api-key': 'k1' } }))).toMatchObject({ ok: false, reason: 'unsafe_refresh' });
+    expect(sentAtOther).toEqual([null]);
+    expect(opened).toEqual([]);
   });
 
   it('a server that takes neither secret method: refused before the browser opens, and the secret is never sent', async () => {

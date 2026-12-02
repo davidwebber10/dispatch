@@ -29,6 +29,7 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     proxy = new SharedIntegrations({
       list: () => svc.list(),
       signInOf: (i) => svc.signInOf(i),
+      signInDirOf: (i) => svc.signInDirOf(i),
       resolve: async (names) => Object.fromEntries(names.filter((n) => n in values).map((n) => [n, values[n]])),
       dataDir: root,
       env: { PATH: process.env.PATH },
@@ -301,6 +302,27 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(proxy.status(svc.list()[0])?.message).toMatch(/turn off "Signs in with OAuth".*client ID/);
     await new Promise((r) => setTimeout(r, 200));
     expect(spawnSpy).toHaveBeenCalledTimes(1); // no normal copy after it
+  });
+
+  it('Sign in on a pinned row whose token has no scope record removes that token before the mcp-remote run', async () => {
+    const tokenFile = path.join(configDir, `${serverUrlHash(URL1, {})}_tokens.json`);
+    fs.writeFileSync(tokenFile, JSON.stringify({ access_token: 'a', token_type: 'Bearer', refresh_token: 'r' }));
+    const row = add('docs', { oauth: true, scopes: 'read:a' });
+    expect(svc.signInOf(row)).toMatchObject({ reason: 'scopes_changed' });
+    proxy.signIn(row);
+    await until(() => starts().length === 1);
+    expect(fs.existsSync(tokenFile)).toBe(false);
+    expect(starts()[0].argv).toContain('--auth-timeout');
+  });
+
+  it('Sign in leaves a token alone when its scopes match', async () => {
+    const tokenFile = path.join(configDir, `${serverUrlHash(URL1, {})}_tokens.json`);
+    fs.writeFileSync(tokenFile, JSON.stringify({ access_token: 'a', token_type: 'Bearer', refresh_token: 'r', requested_scope: 'read:a' }));
+    const row = add('docs', { oauth: true, scopes: 'read:a' });
+    mode = 'signin-flow';
+    proxy.signIn(row);
+    await until(() => proxy.status(svc.list()[0])?.state === 'connected');
+    expect(fs.existsSync(tokenFile)).toBe(true);
   });
 
   describe('Sign in on a row with a client id: the daemon signs in itself', () => {
