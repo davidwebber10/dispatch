@@ -371,6 +371,41 @@ describe('ShareApp', () => {
     expect(screen.getByText('Sent')).toBeInTheDocument();
   });
 
+  it('interact: a message that waits can be edited or withdrawn; a sent one cannot', async () => {
+    const { ws } = await connect('pretty');
+    const box = screen.getByLabelText(/Message to/);
+    fireEvent.change(box, { target: { value: 'first words' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    act(() => { ws.frame({ t: 'prompt-ack', pid: 'p1', text: 'first words' }); });
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull(); // still checking
+    act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'waiting', reason: 'The owner will review it.' }); });
+    expect(screen.getByText('The owner will review it.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const edit = screen.getByLabelText('Edit your message');
+    expect(edit).toHaveValue('first words');
+    fireEvent.change(edit, { target: { value: '   ' } });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(edit, { target: { value: 'better words' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const sent = () => ws.sent.map((x) => JSON.parse(x));
+    expect(sent()).toContainEqual({ t: 'edit-prompt', pid: 'p1', text: 'better words' });
+    expect(screen.queryByLabelText('Edit your message')).toBeNull();
+    act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'checking', text: 'better words' }); });
+    expect(screen.getByText('better words')).toBeInTheDocument();
+    act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'queued', reason: 'It goes in when the thread finishes its turn.' }); });
+    expect(screen.getByText('In line')).toBeInTheDocument();
+    // Edit, then Cancel the edit: nothing is sent.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(sent().filter((f) => f.t === 'edit-prompt')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }));
+    expect(sent()).toContainEqual({ t: 'cancel-prompt', pid: 'p1' });
+    act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'cancelled', reason: 'You cancelled it.' }); });
+    expect(screen.getByText('Withdrawn')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Withdraw' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+  });
+
   it('a newer tab replaces this one (4002): no reconnect, "Use here" reconnects', async () => {
     const { ws } = await connect('pretty');
     act(() => { ws.onclose?.({ code: 4002, reason: 'replaced' }); });

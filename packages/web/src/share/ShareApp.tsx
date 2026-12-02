@@ -145,7 +145,11 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
         )}
       </div>
       <div className="share-bottom">
-        {interact && <PromptTray prompts={prompts} onDismiss={(localId) => dispatch({ type: 'dismiss', localId })} />}
+        {interact && (
+          <PromptTray prompts={prompts} onDismiss={(localId) => dispatch({ type: 'dismiss', localId })}
+            onCancel={(pid) => { send({ t: 'cancel-prompt', pid }); }}
+            onEdit={(pid, text) => { send({ t: 'edit-prompt', pid, text }); }} />
+        )}
         {interact && <Composer hostOnline={s.hostOnline} ownerName={ownerName} onSend={onSend} onDraft={onDraft} />}
         {s.me && (
           <ShareBar people={people} drafts={drafts} hostOnline={s.hostOnline} mode={s.config?.mode ?? 'view'} selfId={s.me.id} />

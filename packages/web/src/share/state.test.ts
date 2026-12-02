@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { foldItems, upsertItems, viewerOf } from './items';
-import { initialState, promptLabel, shareReducer, timeLeft, type ShareAction, type ShareState } from './state';
+import { canChange, initialState, promptLabel, shareReducer, timeLeft, type MyPrompt, type ShareAction, type ShareState } from './state';
 import { itemsFromEvent } from '../lib/convFold';
 import type { RoomToViewerFrame } from './protocol';
 
@@ -118,9 +118,34 @@ describe('prompt state transitions', () => {
     expect(promptLabel(s.prompts[0])).toBe('Waiting for the owner');
     // Approved, but the thread is busy: it waits in the queue for the thread's turn to end.
     s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'queued' });
-    expect(promptLabel(s.prompts[0])).toBe('Waiting for the thread to finish');
+    expect(promptLabel(s.prompts[0])).toBe('In line');
     s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'sent' });
     expect(promptLabel(s.prompts[0])).toBe('Sent');
+  });
+
+  it('my edit and my cancel: the daemon\'s text replaces mine; Withdrawn is final; a bad text field is ignored', () => {
+    let s = act(initialState, { type: 'send', localId: 'l1', text: 'first', now: 1 });
+    s = reduce(s, { t: 'prompt-ack', pid: 'p1', text: 'first' });
+    s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'waiting' });
+    s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'checking', text: 'second' });
+    expect(s.prompts[0]).toMatchObject({ text: 'second', state: 'checking' });
+    s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'waiting', text: 5 } as never);
+    expect(s.prompts[0].text).toBe('second');
+    s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'cancelled', reason: 'You cancelled it.' });
+    expect(promptLabel(s.prompts[0])).toBe('Withdrawn');
+  });
+
+  it('canChange: only a prompt that waits for the owner or the thread', () => {
+    const p = (state: MyPrompt['state'], pid: string | undefined = 'p1') => ({ localId: 'l', text: 'x', at: 0, state, pid });
+    expect(canChange(p('waiting'))).toBe(true);
+    expect(canChange(p('queued'))).toBe(true);
+    for (const st of ['sending', 'checking', 'sent', 'declined', 'blocked', 'cancelled', 'failed'] as const) expect(canChange(p(st))).toBe(false);
+    expect(canChange({ localId: 'l', text: 'x', at: 0, state: 'waiting' })).toBe(false); // not acknowledged: no pid
+  });
+
+  it('a not-editable room error is a notice', () => {
+    const s = reduce(initialState, { t: 'error', code: 'not-editable', message: 'That message can no longer change.' });
+    expect(s.notice).toBe('That message can no longer change.');
   });
 
   it('Declined and Blocked carry the reason', () => {
