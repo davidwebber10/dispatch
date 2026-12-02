@@ -5,6 +5,7 @@ import * as path from 'path';
 import { execFileSync, spawnSync } from 'child_process';
 import type { DaemonController, DaemonInstallOptions } from 'dispatch-server/platform';
 import { formatDoctor, type DoctorAnswer } from './doctor.js';
+import { cmdShareServer, type ShareExec } from './share-server.js';
 import type { GitExec } from 'dispatch-server/update-target';
 
 const require = createRequire(import.meta.url);
@@ -47,6 +48,10 @@ export interface Ctx {
   readStdin?: () => string;
   /** Test seam: the Node version the build runs on. Defaults to asking the build node itself. */
   nodeVersion?: string;
+  /** Test seam: runs the commands of `dispatch share-server deploy`. */
+  shareExec?: ShareExec;
+  /** Test seam: the health check of `dispatch share-server`. */
+  shareFetch?: typeof fetch;
 }
 
 type AccessLib = typeof import('dispatch-server/access');
@@ -168,9 +173,11 @@ export function runCommand(argv: string[], ctx: Ctx): void | Promise<void> {
       return cmdPlugin(ctx, rest);
     case 'skill':
       return cmdSkill(ctx, rest);
+    case 'share-server':
+      return cmdShareServer(ctx, rest);
     default:
       throw new Error(
-        `usage: dispatch <build|install|uninstall|start|stop|restart|status|update|run|logs|tools|roles|access|api|doctor|release|plugin|skill>`,
+        `usage: dispatch <build|install|uninstall|start|stop|restart|status|update|run|logs|tools|roles|access|api|doctor|release|plugin|skill|share-server>`,
       );
   }
 }
