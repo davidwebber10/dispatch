@@ -16,7 +16,7 @@ describe('journal items → ConvItems', () => {
     expect(groups[0].rows.map((r) => r.kind)).toEqual(['assistant', 'tool']);
   });
 
-  it('pairs a tool result with its tool by id, and hides thinking and a clean turn end', () => {
+  it('pairs a tool result with its tool by id, shows thinking as the owner does, and hides a clean turn end', () => {
     const { groups, results } = foldItems([
       item(1, assistant([{ type: 'thinking', thinking: 'hmm' }, { type: 'tool_use', id: 't9', name: 'Bash', input: { command: 'ls' } }])),
       item(2, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't9', content: [{ type: 'text', text: 'a\nb' }] }] } }),
@@ -24,7 +24,7 @@ describe('journal items → ConvItems', () => {
       item(4, { type: 'result', subtype: 'error', is_error: true, result: 'boom' }),
     ]);
     expect(groups.map((g) => g.id)).toEqual(['1', '4']);
-    expect(groups[0].rows).toHaveLength(1);
+    expect(groups[0].rows.map((r) => r.kind)).toEqual(['thinking', 'tool']);
     expect(results.get('t9')?.text).toBe('a\nb');
     expect(groups[1].rows[0]).toMatchObject({ kind: 'result', isError: true, text: 'boom' });
   });

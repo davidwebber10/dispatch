@@ -53,9 +53,8 @@ export function viewerOf(payload: unknown, text: string): { name: string; text: 
   return null;
 }
 
-/** What the viewer does not show: thinking, and a clean turn-end footer (cost and tokens are the owner's). */
+/** What the viewer does not show: a clean turn-end footer (cost and tokens are the owner's). Thinking shows, as on the owner's page. */
 function shown(it: ConvItem): boolean {
-  if (it.kind === 'thinking') return false;
   if (it.kind === 'result') return it.isError === true;
   return true;
 }
