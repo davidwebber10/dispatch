@@ -64,22 +64,43 @@ export function scrubText(text: string, ctx: ScrubContext): string {
 // ── the viewer tag ────────────────────────────────────────────────────────────
 
 const unescape = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-const WHOLE_TAG = /^\s*<shared-viewer name="([^"<>&\n]{1,80})" nonce="[a-z0-9]{8,64}">([\s\S]*?)<\/shared-viewer>\s*$/;
-const OPEN_TAG = /<shared-viewer name="([^"<>&\n]{1,80})" nonce="[a-z0-9]{8,64}">/g;
-const CLOSE_TAG = /<\/shared-viewer>/g;
+/**
+ * The opening tag in any form the model may repeat it (Fable review L8): attributes in any order, with spaces
+ * around `=`, double, single or no quotes, any case. Only a tag that carries a nonce is rewritten (a tag with no
+ * nonce has nothing to hide).
+ */
+const ATTRS = `(?:\\s+[A-Za-z_:-]+\\s*=\\s*(?:"[^"<>\\n]*"|'[^'<>\\n]*'|[^\\s"'<>]+))*`;
+const OPEN_SRC = `<\\s*shared-viewer${ATTRS}\\s*\\/?>`;
+const CLOSE_SRC = `<\\s*\\/\\s*shared-viewer\\s*>`;
+const OPEN_TAG = new RegExp(OPEN_SRC, 'gi');
+const CLOSE_TAG = new RegExp(CLOSE_SRC, 'gi');
+const WHOLE_TAG = new RegExp(`^\\s*(${OPEN_SRC})([\\s\\S]*?)${CLOSE_SRC}\\s*$`, 'i');
 /** The first block of a viewer message with an image (viewer-prefix.ts viewerMessageBlocks): the tag opens, no close. */
-const OPEN_IMAGE_BLOCK = /^\s*<shared-viewer name="([^"<>&\n]{1,80})" nonce="[a-z0-9]{8,64}">([\s\S]*?)\n?<dispatch-note>A guest image follows[^<]*<\/dispatch-note>\s*$/;
+const OPEN_IMAGE_BLOCK = new RegExp(`^\\s*(${OPEN_SRC})([\\s\\S]*?)\\n?<dispatch-note>A guest image follows[^<]*<\\/dispatch-note>\\s*$`, 'i');
+const NONCE_ATTR = /\snonce\s*=\s*["']?[a-z0-9]{8,64}/i;
+const NAME_ATTR = /\sname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/i;
+
+/** The name a tag gives (at most 80 characters, on one line), or "Viewer". */
+function tagName(tag: string): string {
+  const m = NAME_ATTR.exec(tag);
+  const name = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return name || 'Viewer';
+}
 
 /** A Pretty string as a viewer gets it: no viewer tag, no nonce, no daemon line. */
 export function unwrapViewerTags(text: string): string {
-  if (text.trim() === '</shared-viewer>') return ''; // the closing block of a message with an image
-  if (!text.includes('<shared-viewer')) return text;
+  if (/^\s*<\s*\/\s*shared-viewer\s*>\s*$/i.test(text)) return ''; // the closing block of a message with an image
+  if (!/shared-viewer/i.test(text)) return text;
   const whole = WHOLE_TAG.exec(text);
-  if (whole) return unescape(whole[2]);
+  if (whole && NONCE_ATTR.test(whole[1])) return unescape(whole[2]);
   const open = OPEN_IMAGE_BLOCK.exec(text);
-  if (open && text.includes(VIEWER_IMAGE_NOTE)) return unescape(open[2]);
+  if (open && NONCE_ATTR.test(open[1]) && text.includes(VIEWER_IMAGE_NOTE)) return unescape(open[2]);
   let found = false;
-  const out = text.replace(OPEN_TAG, (_m, name: string) => { found = true; return `[${name}] `; });
+  const out = text.replace(OPEN_TAG, (m: string) => {
+    if (!NONCE_ATTR.test(m)) return m;
+    found = true;
+    return `[${tagName(m)}] `;
+  });
   return found ? out.replace(CLOSE_TAG, '') : text;
 }
 
@@ -123,15 +144,22 @@ export function viewerItems<T>(items: readonly T[]): T[] {
 /** A space as the CLI draws it: a space, a line end, or a cursor move (CSI). */
 const CSI = '\\x1b\\[[0-9;?]*[ -/]*[@-~]';
 const SEP = `(?:[ \\t\\r\\n]|${CSI})+`;
-const NAME = `(?:[^"<>&\\n\\x1b]|${CSI}){1,200}`;
-const PTY_OPEN = new RegExp(`<shared-viewer${SEP}name="(${NAME})"${SEP}nonce="[a-z0-9]{1,64}">`, 'g');
+const VAL_D = `(?:[^"<>\\n\\x1b]|${CSI}){0,200}`;
+const VAL_S = `(?:[^'<>\\n\\x1b]|${CSI}){0,200}`;
+/** One attribute, in any order (Fable review L8): `name="Cara"`, `nonce='…'`, spaces or cursor moves around `=`. */
+const PTY_ATTR = `${SEP}[A-Za-z_:-]+(?:${SEP})?=(?:${SEP})?(?:"${VAL_D}"|'${VAL_S}'|[a-zA-Z0-9]{1,64})`;
+const PTY_OPEN = new RegExp(`<shared-viewer(?:${PTY_ATTR})*(?:${SEP})?>`, 'gi');
+const PTY_NONCE = /\snonce\s*=\s*["']?[a-z0-9]{1,64}/i;
 const CSI_RE = new RegExp(CSI, 'g');
 
 /** PTY text with every whole viewer tag rewritten: the opening tag becomes "[Name] ", the closing tag goes. */
 export function rewritePtyViewerTags(text: string): string {
-  if (!text.includes('shared-viewer')) return text;
+  if (!/shared-viewer/i.test(text)) return text;
   return text
-    .replace(PTY_OPEN, (_m, name: string) => `[${name.replace(CSI_RE, ' ').replace(/\s+/g, ' ').trim()}] `)
+    .replace(PTY_OPEN, (m: string) => {
+      const plain = m.replace(CSI_RE, ' ');
+      return PTY_NONCE.test(plain) ? `[${tagName(plain)}] ` : m;
+    })
     .replace(CLOSE_TAG, '');
 }
 

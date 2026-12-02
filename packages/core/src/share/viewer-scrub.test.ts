@@ -74,6 +74,22 @@ describe('viewerItems: no daemon or system notices, no viewer tags', () => {
     expect(unwrapViewerTags('plain <shared-viewer name="…" nonce="…"> note')).toBe('plain <shared-viewer name="…" nonce="…"> note');
   });
 
+  test('a tag the model repeats in another form (attribute order, spaces, quotes, case) loses its nonce too (Fable review L8)', () => {
+    const N = '0123456789abcdef01234567';
+    expect(unwrapViewerTags(`<shared-viewer nonce="${N}" name="Ana">hi</shared-viewer>`)).toBe('hi');
+    expect(unwrapViewerTags(`  <shared-viewer   name = "Ana"\n  nonce="${N}" >hi</shared-viewer >`)).toBe('hi');
+    expect(unwrapViewerTags(`x <shared-viewer nonce='${N}' name='Ana Lee'>hi</ shared-viewer> y`)).toBe('x [Ana Lee] hi y');
+    expect(unwrapViewerTags(`x <SHARED-VIEWER NAME="Ana" NONCE="${N}">hi</SHARED-VIEWER> y`)).toBe('x [Ana] hi y');
+    expect(unwrapViewerTags(`x <shared-viewer nonce="${N}">hi</shared-viewer> y`)).toBe('x [Viewer] hi y');
+    expect(unwrapViewerTags(`x <shared-viewer name="Ana" from="web" nonce=${N}>hi`)).toBe('x [Ana] hi');
+    for (const t of [`<shared-viewer nonce="${N}" name="Ana">hi</shared-viewer>`, `a <shared-viewer  nonce="${N}"  name="Ana" >b`]) expect(unwrapViewerTags(t)).not.toContain(N);
+  });
+
+  test('PTY: a tag in another attribute order loses its nonce too (Fable review L8)', () => {
+    expect(rewritePtyViewerTags('x <shared-viewer nonce="2b8d6c6013646e8b1ec2b47b"\x1b[18G name="Cara">hi</shared-viewer> y')).toBe('x [Cara] hi y');
+    expect(rewritePtyViewerTags("x <shared-viewer  name='Cara'  nonce='2b8d6c6013646e8b1ec2b47b' >hi")).toBe('x [Cara] hi');
+  });
+
   test('items without a tag or a notice are the same objects', () => {
     const plain = { id: '9', seq: 9, kind: 'assistant', at: 'x', payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } } };
     expect(viewerItems([plain])[0]).toBe(plain);

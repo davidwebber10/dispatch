@@ -26,6 +26,7 @@ describe('settledText: the part of a streaming text that may be shown', () => {
 
   test('holds back a viewer tag that is not closed', () => {
     expect(settledText('ok <shared-viewer name="Ana" nonce=', [])).toBe('ok ');
+    expect(settledText('ok <SHARED-VIEWER nonce="abc1 23', [])).toBe('ok ');
     expect(settledText('ok <shared-viewer name="Ana" nonce="abc12345">hi ', [])).toBe('ok <shared-viewer name="Ana" nonce="abc12345">hi ');
   });
 });

@@ -19,7 +19,16 @@ import { unwrapViewerTags, type ScrubContext } from './viewer-scrub.js';
 export interface LiveSource { key: string; kind: LiveKind; text: string; name?: string; id?: string }
 
 const WS = /\s/;
-const OPEN_TAG = '<shared-viewer';
+/** The start of a viewer tag in any case, with spaces after `<` (Fable review L8). */
+const OPEN_TAG = /<\s*shared-viewer/gi;
+
+/** Where the last viewer tag before `end` starts, or -1. */
+function lastOpenTag(raw: string, end: number): number {
+  let last = -1;
+  OPEN_TAG.lastIndex = 0;
+  for (let m = OPEN_TAG.exec(raw); m && m.index < end; m = OPEN_TAG.exec(raw)) last = m.index;
+  return last;
+}
 /** A full frame at least this often: a page that missed a part (a new viewer, a dropped frame) mends. */
 const FULL_EVERY_MS = 2000;
 
@@ -43,7 +52,7 @@ export function settledText(raw: string, held: readonly string[]): string {
       }
     }
     // A viewer tag that is open: its nonce must never go.
-    const tag = raw.lastIndexOf(OPEN_TAG, end);
+    const tag = lastOpenTag(raw, end);
     if (tag >= 0 && tag < end && !raw.slice(tag, end).includes('>')) end = tag;
     if (end !== before) end = toLastSpace(raw, end);
     if (end === before) break;
