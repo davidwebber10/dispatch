@@ -307,6 +307,41 @@ describe('lookwith relay (live)', () => {
     h.close();
   });
 
+  it('cancel and edit: only the writer of a prompt, forwarded with the room\'s vid; a final prompt is not editable', async () => {
+    const s = id('editp');
+    await create(s, { mode: 'interact', tools: [] });
+    const ana = await join(s, PIN, 'Ana');
+    const bo = await join(s, PIN, 'Bo');
+    const h = host(s); await h.open();
+    const a = viewer(s, ana.cookie!); await a.open(); const ah = await a.next('hello');
+    const b = viewer(s, bo.cookie!); await b.open(); await b.next('hello');
+    a.send({ t: 'prompt', text: 'first words' });
+    const ack = await a.next('prompt-ack');
+    await h.next('prompt');
+    // Bo cannot touch Ana's prompt (the vid in a frame body is ignored).
+    b.send({ t: 'cancel-prompt', pid: ack.pid, vid: ah.vid });
+    expect((await b.next('error')).code).toBe('not-editable');
+    b.send({ t: 'edit-prompt', pid: ack.pid, text: 'hijack', vid: ah.vid });
+    expect((await b.next('error')).code).toBe('not-editable');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(h.frames.some((f) => f.t === 'cancel-prompt' || f.t === 'edit-prompt')).toBe(false);
+    // Ana edits (after the per-person interval) and cancels: the host gets her vid.
+    await new Promise((r) => setTimeout(r, 3100));
+    a.send({ t: 'edit-prompt', pid: ack.pid, text: '  better words  ' });
+    expect(await h.next('edit-prompt')).toEqual({ t: 'edit-prompt', pid: ack.pid, vid: ah.vid, text: 'better words' });
+    h.send({ t: 'prompt-state', pid: ack.pid, state: 'checking', text: 'better words' });
+    expect(await a.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'checking', text: 'better words' });
+    a.send({ t: 'cancel-prompt', pid: ack.pid });
+    expect(await h.next('cancel-prompt')).toEqual({ t: 'cancel-prompt', pid: ack.pid, vid: ah.vid });
+    h.send({ t: 'prompt-state', pid: ack.pid, state: 'cancelled' });
+    expect(await a.next('prompt-state')).toMatchObject({ pid: ack.pid, state: 'cancelled' });
+    // Final: the room forgets the pid, so a later edit is refused.
+    await new Promise((r) => setTimeout(r, 200));
+    a.send({ t: 'cancel-prompt', pid: ack.pid });
+    expect((await a.next('error')).code).toBe('not-editable');
+    h.close();
+  }, 20_000);
+
   it('ends the share at its end time', async () => {
     const s = id('expire');
     await create(s, { expiresAt: Date.now() + 2000 });
