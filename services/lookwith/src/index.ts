@@ -1,0 +1,80 @@
+import { PROTOCOL_VERSION, SHARE_ID_RE } from './protocol';
+import { safeEqual } from './crypto';
+import type { Env } from './env';
+
+export { ShareRoom } from './room';
+
+const SECURITY_HEADERS: Record<string, string> = {
+  'x-robots-tag': 'noindex, nofollow',
+  'referrer-policy': 'no-referrer',
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  'content-security-policy': [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+  ].join('; '),
+};
+
+function withHeaders(res: Response, extra: Record<string, string> = SECURITY_HEADERS): Response {
+  if (res.status === 101) return res; // WebSocket upgrade: headers are immutable and irrelevant
+  const out = new Response(res.body, res);
+  for (const [k, v] of Object.entries(extra)) out.headers.set(k, v);
+  return out;
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+
+async function isOwner(req: Request, env: Env): Promise<boolean> {
+  if (!env.OWNER_SECRET || env.OWNER_SECRET.length < 32) return false; // an unset secret never matches
+  const h = req.headers.get('authorization') ?? '';
+  if (!h.startsWith('Bearer ')) return false;
+  return safeEqual(h.slice(7), env.OWNER_SECRET);
+}
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const url = new URL(req.url);
+    const parts = url.pathname.split('/').filter(Boolean);
+
+    if (parts[0] !== 'api') return withHeaders(await env.ASSETS.fetch(req));
+
+    if (url.pathname === '/api/health') {
+      return withHeaders(json({ ok: true, version: env.VERSION ?? 'dev', protocol: PROTOCOL_VERSION }));
+    }
+
+    // Owner check: does the secret match? (Dispatch's Settings → Sharing → Test connection.)
+    if (url.pathname === '/api/owner' && req.method === 'GET') {
+      return withHeaders(await isOwner(req, env) ? json({ ok: true }) : json({ error: 'unauthorized' }, 401));
+    }
+
+    // /api/shares/:id[/op]
+    if (parts[1] === 'shares' && parts[2] && SHARE_ID_RE.test(parts[2])) {
+      const op = parts[3] ?? '';
+      const ownerOps = op === '' || op === 'host';
+      const owner = await isOwner(req, env);
+      if (ownerOps && !owner) return withHeaders(json({ error: 'unauthorized' }, 401));
+      // Viewer browser calls must come from our own page (CSRF guard for join/ws).
+      if (!owner && (op === 'join' || op === 'ws')) {
+        const origin = req.headers.get('origin');
+        if (origin && origin !== url.origin) return withHeaders(json({ error: 'bad_origin' }, 403));
+      }
+      const headers = new Headers(req.headers);
+      headers.delete('x-lw-owner');
+      if (owner) headers.set('x-lw-owner', '1');
+      const stub = env.ROOM.get(env.ROOM.idFromName(parts[2]));
+      const res = await stub.fetch(new Request(req, { headers }));
+      return withHeaders(res, { ...SECURITY_HEADERS, 'cache-control': 'no-store' });
+    }
+
+    return withHeaders(json({ error: 'not_found' }, 404));
+  },
+} satisfies ExportedHandler<Env>;

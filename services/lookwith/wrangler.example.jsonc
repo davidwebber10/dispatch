@@ -1,0 +1,19 @@
+// `./bin/dispatch share-server deploy --domain <your domain>` writes wrangler.jsonc from this file.
+// wrangler.jsonc is git-ignored: each Dispatch owner deploys their own copy on their own domain.
+{
+  "name": "dispatch-lookwith",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "share.example.com", "custom_domain": true }],
+  "vars": { "VERSION": "1.0.0" },
+  // The viewer page. The deploy command builds it from packages/web (entry share.html).
+  "assets": {
+    "directory": "../../packages/web/dist-share",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "ShareRoom" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ShareRoom"] }]
+}
