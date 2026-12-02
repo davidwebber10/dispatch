@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUUpLeft, CheckCircle, CircleNotch, Hourglass, PencilSimple, PaperPlaneRight, ShieldWarning, WarningCircle, X, XCircle } from '@phosphor-icons/react';
+import { ArrowUUpLeft, CheckCircle, CircleNotch, Hourglass, PaperPlaneRight, ShieldWarning, WarningCircle, X, XCircle } from '@phosphor-icons/react';
 import { LIMITS } from './protocol';
 import { canChange, promptLabel, type MyPrompt } from './state';
 import { useDraftSender } from './drafts';
@@ -18,6 +18,9 @@ function StateIcon({ p }: { p: MyPrompt }) {
   }
 }
 
+/** The daemon's default sentences for waiting and queued: the state line already says them. */
+const DEFAULT_NOTES = new Set(['The owner will review it.', 'It goes in when the thread finishes its turn.']);
+
 const DONE = new Set(['declined', 'blocked', 'failed', 'sent', 'cancelled']);
 
 const bytesOf = (s: string) => new TextEncoder().encode(s).length;
@@ -35,7 +38,7 @@ function PromptRow({ p, onDismiss, onCancel, onEdit }: { p: MyPrompt; onDismiss:
     setDraft(null);
   };
   // Waiting and queued states carry a short reason from the daemon (who or what it waits for, or why an edit was refused).
-  const note = changeable && p.reason ? p.reason : null;
+  const note = changeable && p.reason && !DEFAULT_NOTES.has(p.reason) ? p.reason : null;
   return (
     <li className={`share-prompt share-prompt--${p.state}`}>
       {editing ? (
@@ -52,20 +55,23 @@ function PromptRow({ p, onDismiss, onCancel, onEdit }: { p: MyPrompt; onDismiss:
       ) : (
         <div className="share-prompt__text">{p.text}</div>
       )}
-      <div className="share-prompt__state" role="status">
-        <StateIcon p={p} />
-        <span>{promptLabel(p)}</span>
-        {DONE.has(p.state) && (
-          <button type="button" className="share-icon-btn" aria-label="Dismiss" onClick={() => onDismiss(p.localId)}><X size={12} weight="bold" /></button>
-        )}
-      </div>
-      {note && !editing && <div className="share-prompt__note">{note}</div>}
-      {changeable && !editing && p.pid && (
-        <div className="share-prompt__actions">
-          {onEdit && <button type="button" className="share-chip-btn" onClick={() => setDraft(p.text)}><PencilSimple size={13} />Edit</button>}
-          {onCancel && <button type="button" className="share-chip-btn" onClick={() => onCancel(p.pid!)}><ArrowUUpLeft size={13} />Withdraw</button>}
+      {changeable && !editing && p.pid ? (
+        // While it can still change: one quiet line, the state, then Edit and Withdraw as plain words.
+        <div className="share-prompt__line" data-testid="share-prompt-line" role="status">
+          <span>{promptLabel(p)}</span>
+          {onEdit && <><span aria-hidden className="share-prompt__dot">·</span><button type="button" className="share-link-btn" onClick={() => setDraft(p.text)}>Edit</button></>}
+          {onCancel && <><span aria-hidden className="share-prompt__dot">·</span><button type="button" className="share-link-btn" onClick={() => onCancel(p.pid!)}>Withdraw</button></>}
+        </div>
+      ) : !editing && (
+        <div className="share-prompt__state" role="status">
+          <StateIcon p={p} />
+          <span>{promptLabel(p)}</span>
+          {DONE.has(p.state) && (
+            <button type="button" className="share-icon-btn" aria-label="Dismiss" onClick={() => onDismiss(p.localId)}><X size={12} weight="bold" /></button>
+          )}
         </div>
       )}
+      {note && !editing && <div className="share-prompt__note">{note}</div>}
     </li>
   );
 }

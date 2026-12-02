@@ -381,7 +381,8 @@ describe('ShareApp', () => {
     act(() => { ws.frame({ t: 'prompt-ack', pid: 'p1', text: 'first words' }); });
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull(); // still checking
     act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'waiting', reason: 'The owner will review it.' }); });
-    expect(screen.getByText('The owner will review it.')).toBeInTheDocument();
+    expect(screen.queryByText('The owner will review it.')).toBeNull();
+    expect(screen.getByTestId('share-prompt-line').textContent).toBe('Waiting for the owner·Edit·Withdraw');
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     const edit = screen.getByLabelText('Edit your message');
     expect(edit).toHaveValue('first words');
@@ -395,7 +396,12 @@ describe('ShareApp', () => {
     act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'checking', text: 'better words' }); });
     expect(screen.getByText('better words')).toBeInTheDocument();
     act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'queued', reason: 'It goes in when the thread finishes its turn.' }); });
-    expect(screen.getByText('In line')).toBeInTheDocument();
+    // One quiet line: the state, Edit and Withdraw. No icon, no colour, no default sentence.
+    expect(screen.getByText('Next, after this turn')).toBeInTheDocument();
+    expect(screen.queryByText('It goes in when the thread finishes its turn.')).toBeNull();
+    const line = screen.getByTestId('share-prompt-line');
+    expect(line.textContent).toBe('Next, after this turn·Edit·Withdraw');
+    expect(line.querySelectorAll('svg')).toHaveLength(0);
     // Edit, then Cancel the edit: nothing is sent.
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));

@@ -118,7 +118,7 @@ describe('prompt state transitions', () => {
     expect(promptLabel(s.prompts[0])).toBe('Waiting for the owner');
     // Approved, but the thread is busy: it waits in the queue for the thread's turn to end.
     s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'queued' });
-    expect(promptLabel(s.prompts[0])).toBe('In line');
+    expect(promptLabel(s.prompts[0])).toBe('Next, after this turn');
     s = reduce(s, { t: 'prompt-state', pid: 'p1', state: 'sent' });
     expect(promptLabel(s.prompts[0])).toBe('Sent');
   });

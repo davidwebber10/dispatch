@@ -231,7 +231,7 @@ export function promptLabel(p: MyPrompt): string {
     case 'sending': return 'Sending';
     case 'checking': return 'Checking';
     case 'waiting': return 'Waiting for the owner';
-    case 'queued': return 'In line';
+    case 'queued': return 'Next, after this turn';
     case 'cancelled': return 'Withdrawn';
     case 'sent': return 'Sent';
     case 'declined': return p.reason ? `Declined: ${p.reason}` : 'Declined';
