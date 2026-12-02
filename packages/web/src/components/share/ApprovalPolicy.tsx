@@ -6,14 +6,15 @@ import { fontVar } from '../../lib/fontSize';
 export const DEFAULT_APPROVAL: ShareApproval = 'filter';
 export const ALLOW_WARNING = 'Messages go straight to the agent with no check. Use only with people you trust.';
 
-const OPTIONS: { value: ShareApproval; label: string; hint: string; recommended?: boolean }[] = [
+export const APPROVAL_OPTIONS: { value: ShareApproval; label: string; hint: string; recommended?: boolean }[] = [
   { value: 'ask', label: 'Ask me every time', hint: 'Every message waits for your approval.' },
   { value: 'filter', label: 'AI filter', hint: 'An AI check lets safe messages through. Anything suspicious waits for your approval.', recommended: true },
   { value: 'allow', label: 'Always allow', hint: 'No check and no approval.' },
 ];
 
 /**
- * "Viewer messages" (owner, 2026-12-01). With `lockedReason`, only "Ask me every time" can be picked.: what happens to a viewer's message in Interact mode. Always
+ * "Viewer messages" (owner, 2026-12-01): what happens to a viewer's message in Interact mode. With
+ * `lockedReason`, only "Ask me every time" can be picked. Always
  * allow is dangerous: it shows a red warning, and with `confirm` the caller also asks for an
  * "I understand" tick before it may use it (the Share dialog does; the Settings default does not).
  */
@@ -30,7 +31,7 @@ export function ApprovalPolicy({ value, onChange, confirm, confirmed = false, on
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div role="radiogroup" aria-label="Viewer messages" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {OPTIONS.map((o) => {
+        {APPROVAL_OPTIONS.map((o) => {
           const on = value === o.value;
           const danger = o.value === 'allow';
           const off = !!lockedReason && o.value !== 'ask';
@@ -55,20 +56,31 @@ export function ApprovalPolicy({ value, onChange, confirm, confirmed = false, on
       {lockedReason && (
         <span data-testid="share-approval-locked" style={{ fontSize: fontVar(12), lineHeight: 1.4, color: 'var(--color-text-secondary)' }}>{lockedReason}</span>
       )}
-      {value === 'allow' && (
-        <div role="alert" data-testid="share-allow-warning" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '9px 11px', borderRadius: 'var(--radius-md)', border: '1px solid color-mix(in srgb, var(--color-status-red) 55%, transparent)', background: 'color-mix(in srgb, var(--color-status-red) 10%, transparent)' }}>
-          <span style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: fontVar(12.5), lineHeight: 1.45, color: 'var(--color-status-red)', fontWeight: 500 }}>
-            <Warning size={15} weight="bold" style={{ flexShrink: 0, marginTop: 1 }} />
-            {ALLOW_WARNING}
-          </span>
-          {confirm && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: fontVar(12.5), color: 'var(--color-text-primary)', cursor: 'pointer' }}>
-              <input type="checkbox" checked={confirmed} onChange={(e) => onConfirmed?.(e.target.checked)} style={{ margin: 0, accentColor: 'var(--color-status-red)' }} />
-              I understand
-            </label>
-          )}
-        </div>
+      {value === 'allow' && <AllowWarning confirm={confirm} confirmed={confirmed} onConfirmed={onConfirmed} />}
+    </div>
+  );
+}
+
+/**
+ * The red Always allow warning, with the "I understand" tick when `confirm` is set. `children` go
+ * under the tick (the Share dialog's Save changes and Cancel on a live link).
+ */
+export function AllowWarning({ confirm, confirmed = false, onConfirmed, children }: {
+  confirm?: boolean; confirmed?: boolean; onConfirmed?: (on: boolean) => void; children?: React.ReactNode;
+}) {
+  return (
+    <div role="alert" data-testid="share-allow-warning" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '9px 11px', borderRadius: 'var(--radius-md)', border: '1px solid color-mix(in srgb, var(--color-status-red) 55%, transparent)', background: 'color-mix(in srgb, var(--color-status-red) 10%, transparent)' }}>
+      <span style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: fontVar(12.5), lineHeight: 1.45, color: 'var(--color-status-red)', fontWeight: 500 }}>
+        <Warning size={15} weight="bold" style={{ flexShrink: 0, marginTop: 1 }} />
+        {ALLOW_WARNING}
+      </span>
+      {confirm && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: fontVar(12.5), color: 'var(--color-text-primary)', cursor: 'pointer' }}>
+          <input type="checkbox" checked={confirmed} onChange={(e) => onConfirmed?.(e.target.checked)} style={{ margin: 0, accentColor: 'var(--color-status-red)' }} />
+          I understand
+        </label>
       )}
+      {children}
     </div>
   );
 }
