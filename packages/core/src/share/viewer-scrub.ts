@@ -226,8 +226,10 @@ export class ViewerFrames {
     // Share tabs: a tab's cards, a tab list and a Files answer lose the viewer tag in every string as well.
     if (f.t === 'tab' || f.t === 'tabs' || f.t === 'files-res') return this.out(walk(frame) as HostFrame);
     if (f.t === 'snapshot' && f.kind === 'cli' && typeof f.data === 'string') {
-      // The snapshot is the whole screen again: a held tail is in it.
+      // The snapshot is the whole screen again: a held tail is in it. A late snapshot (Fable M5) reaches only viewers
+      // who join: the connected ones still need the held tail, so it goes first.
       this.stop();
+      if (f.late === true) { const rest = this.tags.flush(); if (rest) this.out({ t: 'pty', data: encode(rest) }); }
       this.tags = new PtyViewerTags();
       const text = decode(f.data);
       const next = rewritePtyViewerTags(text);

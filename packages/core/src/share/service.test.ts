@@ -1909,6 +1909,22 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
     expect(k.hosts[0].of('snapshot')).toHaveLength(before + 2);
   });
 
+  test('Fable M5: a resync sends a late snapshot (the room keeps it for viewers who join); the bytes that wait go first', async () => {
+    let now = 1_000_000;
+    const k = setup({ now: () => now });
+    await k.svc.create('t1', { mode: 'view', minutes: 30 });
+    k.hosts[0].open();
+    k.pty.emit('data', 't1', 'pending bytes');
+    k.hosts[0].room({ t: 'resync' });
+    const tail = k.hosts[0].sent.slice(-2);
+    expect(tail.map((f) => f.t)).toEqual(['pty', 'snapshot']);
+    expect(Buffer.from(tail[0].data, 'base64').toString()).toBe('pending bytes');
+    expect(tail[1].late).toBe(true);
+    // A snapshot at a (re)connect is for everyone.
+    expect(k.hosts[0].of('snapshot')[0].late).toBeUndefined();
+    now += 5_000;
+  });
+
   test('a viewer draft is checked here (the room cannot read it): a string within the cap, else dropped', async () => {
     const k = setup();
     const owner = new FakeWs();

@@ -160,3 +160,23 @@ describe('a viewer message with an image, as other viewers get it', () => {
     expect(out.items[0].payload.content[1].text).toContain('••••');
   });
 });
+
+describe('Fable M5: a late CLI snapshot (for viewers who join only)', () => {
+  test('the held tail of a split viewer tag goes first as pty (the connected viewers never get the late snapshot)', async () => {
+    const { ViewerFrames } = await import('./viewer-scrub.js');
+    const out: Record<string, unknown>[] = [];
+    const vf = new ViewerFrames((f) => { out.push(f as never); return true; }, 10_000);
+    const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
+    vf.send({ t: 'pty', data: b64('hello <shared-vie') });
+    vf.send({ t: 'snapshot', kind: 'cli', title: '', busy: false, data: b64('screen'), cols: 80, rows: 24, late: true });
+    expect(out.map((f) => f.t)).toEqual(['pty', 'pty', 'snapshot']);
+    expect(Buffer.from(String(out[1].data), 'base64').toString()).toBe('<shared-vie');
+    // A snapshot for everyone drops the held tail (it is in the snapshot).
+    const out2: Record<string, unknown>[] = [];
+    const vf2 = new ViewerFrames((f) => { out2.push(f as never); return true; }, 10_000);
+    vf2.send({ t: 'pty', data: b64('hello <shared-vie') });
+    vf2.send({ t: 'snapshot', kind: 'cli', title: '', busy: false, data: b64('screen'), cols: 80, rows: 24 });
+    expect(out2.map((f) => f.t)).toEqual(['pty', 'snapshot']);
+    vf.close(); vf2.close();
+  });
+});

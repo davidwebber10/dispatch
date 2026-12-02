@@ -1045,9 +1045,22 @@ export class ShareService {
     return { items: out, hasMore: more, next, bytes };
   }
 
-  private sendSnapshot(shareId: string): void {
+  /**
+   * The thread's snapshot to the room. `late` (Fable M5): the room asked for it (`resync`); it keeps it for viewers who
+   * join and never pushes it to the connected ones, so the frames that wait go first (they still need them).
+   */
+  private sendSnapshot(shareId: string, late = false): void {
     const l = this.live.get(shareId);
     if (!l) return;
+    if (late) {
+      if (l.ptyTimer) { clearTimeout(l.ptyTimer); l.ptyTimer = null; }
+      const chunk = l.ptyChunks.join('');
+      l.ptyChunks = [];
+      if (chunk) l.conn.send({ t: 'pty', data: Buffer.from(chunk, 'utf8').toString('base64') });
+      if (l.itemsTimer) { clearTimeout(l.itemsTimer); l.itemsTimer = null; this.flushItems(l); }
+      l.conn.send({ ...this.snapshotOf(l.row), late: true } as HostFrame);
+      return;
+    }
     l.ptyChunks = [];
     l.conn.send(this.snapshotOf(l.row));
   }
@@ -1398,7 +1411,7 @@ export class ShareService {
         // The room's log of sealed frames since the snapshot is long (protocol 2): a new snapshot replaces it.
         if (this.now() - l.resyncAt < RESYNC_MIN_MS) return;
         l.resyncAt = this.now();
-        this.sendSnapshot(shareId);
+        this.sendSnapshot(shareId, true);
         return;
       case 'files':
         void this.onFilesRequest(l, f);

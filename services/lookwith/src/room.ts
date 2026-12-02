@@ -607,7 +607,8 @@ export class ShareRoom extends DurableObject<Env> {
         const text = JSON.stringify(f);
         this.snapshot = text; this.log = []; this.logBytes = 0; this.resyncAt = 0;
         this.scheduleFlush();
-        this.toViewersRaw(text);
+        // A snapshot the room asked for (`late`, Fable M5) is for viewers who join; the connected ones have the stream.
+        if (f.late !== true) this.toViewersRaw(text);
         return;
       }
       case 'items': case 'pty': case 'resize': case 'busy': {

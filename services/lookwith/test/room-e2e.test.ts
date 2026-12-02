@@ -126,6 +126,37 @@ describe('the host frames (sealed)', () => {
     expect(r.log).toEqual([]);
   });
 
+  it('Fable M5: a snapshot the room asked for (late) is kept for viewers who join, never pushed to the ones connected', async () => {
+    const { r, host, hostWs, addViewer } = setup();
+    await create(r, { kind: 'cli' });
+    const v = addViewer('v1', 'Ana');
+    await r.onHost(sealed(host, { t: 'snapshot', kind: 'cli', title: '', busy: false, data: 'aGk=', cols: 80, rows: 24 }));
+    expect(v.sent).toHaveLength(1);
+    await r.onHost(sealed(host, { t: 'pty', data: 'YQ==' }));
+    await r.onHost(sealed(host, { t: 'snapshot', kind: 'cli', title: '', busy: false, data: 'aGlh', cols: 80, rows: 24, late: true }));
+    await r.onHost(sealed(host, { t: 'pty', data: 'Yg==' }));
+    expect((v.sent as Array<{ t: string }>).map((f) => f.t)).toEqual(['snapshot', 'pty', 'pty']);
+    expect(r.log).toHaveLength(1); // the late snapshot replaced the stored one; its log starts after it
+    const late = fakeSocket({ role: 'viewer', vid: 'v9', name: 'Late', color: '#e5484d' });
+    await r.sendJoinState(late, await r.loadMeta());
+    const sent = late.sent as Array<{ t: string; late?: boolean }>;
+    expect(sent.map((f) => f.t)).toEqual(['images', 'snapshot', 'pty']);
+    expect(sent[1].late).toBe(true);
+    const page = await PageSeal.create(ID, (host as unknown as { o: { key: string } }).o.key, PIN);
+    page.vid = 'v9';
+    expect(await page.openRoom(sent[1])).toMatchObject({ t: 'snapshot', kind: 'cli', data: 'aGlh' });
+    expect(hostWs.sent).toEqual([]);
+  });
+
+  it('Fable M5: a busy CLI share (small PTY batches) asks for a new snapshot by bytes, not after a few hundred frames', async () => {
+    const { r, host, hostWs } = setup();
+    await create(r, { kind: 'cli' });
+    await r.onHost(sealed(host, { t: 'snapshot', kind: 'cli', title: '', busy: false, data: 'aGk=', cols: 80, rows: 24 }));
+    for (let i = 0; i < 1000; i++) await r.onHost(sealed(host, { t: 'pty', data: 'YWJj' }));
+    expect((hostWs.sent as Array<{ t: string }>).filter((f) => f.t === 'resync')).toHaveLength(0);
+    expect(ROOM_LOG.softFrames).toBeGreaterThanOrEqual(3000);
+  });
+
   it('answers go to the asking viewer only, without the vid; prompt states by the pid', async () => {
     const { r, host, addViewer, storage } = setup();
     await create(r);

@@ -65,10 +65,14 @@ export interface CreateShareBody extends ShareConfig {
 
 // ---- frames -----------------------------------------------------------------------------------
 
+/**
+ * `late` (Fable M5): a snapshot the room asked for (`resync`): the room keeps it for viewers who join, and never
+ * pushes it to the ones connected (a busy CLI share reset every viewer's terminal, and a Pretty one their older pages).
+ */
 export type SnapshotFrame =
   /** `older`: items older than these exist and a viewer may ask for them (`older`, below). Absent: an older host that cannot answer. */
-  | { t: 'snapshot'; kind: 'pretty'; title: string; busy: boolean; items: unknown[]; older?: boolean }
-  | { t: 'snapshot'; kind: 'cli'; title: string; busy: boolean; data: string; cols: number; rows: number };
+  | { t: 'snapshot'; kind: 'pretty'; title: string; busy: boolean; items: unknown[]; older?: boolean; late?: true }
+  | { t: 'snapshot'; kind: 'cli'; title: string; busy: boolean; data: string; cols: number; rows: number; late?: true };
 
 export type PresenceFrame = { t: 'presence'; who: Who; cursor: Anchor | null; sel: Range | null };
 
@@ -978,7 +982,7 @@ export interface SealSpec {
 
 /** Host → viewers (direction 'h'). */
 export const SEALED_HOST: Record<string, SealSpec> = {
-  snapshot: { plain: ['kind'], aad: ['kind'], slot: 'snapshot', ge: true, max: sealedChars(Math.floor(LIMITS.snapshotMaxBytes * 0.7)) },
+  snapshot: { plain: ['kind', 'late'], aad: ['kind', 'late'], slot: 'snapshot', ge: true, max: sealedChars(Math.floor(LIMITS.snapshotMaxBytes * 0.7)) },
   items: { plain: [], aad: [], slot: 'stream', max: sealedChars(1024 * 1024) },
   pty: { plain: [], aad: [], slot: 'stream', max: sealedChars(LIMITS.ptyScrollbackMaxBytes) },
   live: { plain: [], aad: [], slot: 'live', max: sealedChars(LIVE_LIMITS.frameMaxBytes) },
@@ -1080,9 +1084,11 @@ export class ReplayGuard {
 /**
  * The room's log of sealed stream frames after the snapshot (Fable 8). Past the soft cap the room asks the host for a
  * new snapshot (`resync`, at most once per resyncEveryMs); past the hard cap it drops the snapshot and the log (a
- * viewer who joins then waits for the new snapshot). The log is stored with the snapshot by the flush alarm.
+ * viewer who joins then waits for the new snapshot). The log is stored with the snapshot by the flush alarm. The caps
+ * are mostly bytes (Fable M5): a busy CLI share sends a small frame every 50 ms, and 300 frames asked for a 0.9 MB
+ * snapshot every 15 s. The snapshot the host sends for a resync is `late`: kept, never pushed.
  */
-export const ROOM_LOG = { softBytes: 512 * 1024, softFrames: 300, hardBytes: 1536 * 1024, hardFrames: 2000, resyncEveryMs: 10_000 } as const;
+export const ROOM_LOG = { softBytes: 512 * 1024, softFrames: 3000, hardBytes: 1536 * 1024, hardFrames: 6000, resyncEveryMs: 10_000 } as const;
 
 /** The binary envelope of a viewer's image upload: the counter (8 bytes, big-endian), the IV, the ciphertext. */
 export const IMAGE_ENVELOPE_BYTES = 8 + E2E.ivBytes + E2E.tagBytes;
@@ -1098,12 +1104,13 @@ const PLAIN_FIELDS: Record<string, (v: unknown) => boolean> = {
   pid: (v) => isPid(v),
   state: (v) => typeof v === 'string' && (PROMPT_STATES as readonly string[]).includes(v),
   imageId: (v) => isImageId(v),
+  late: (v) => v === true,
   who: (v) => isObj(v) && typeof v.id === 'string' && v.id.length <= 64 && typeof v.name === 'string' && v.name.length <= LIMITS.nameMaxChars * 2
     && typeof v.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v.color),
 };
 const PROMPT_STATES = ['checking', 'waiting', 'queued', 'sent', 'declined', 'blocked', 'cancelled'] as const;
 /** Optional routing fields (absent is fine). */
-const OPTIONAL_PLAIN = new Set(['imageId']);
+const OPTIONAL_PLAIN = new Set(['imageId', 'late']);
 
 /** A sealed frame with only its type, its checked routing fields and its sealed part, or null. */
 export function cleanSealedFrame(v: Record<string, unknown>, spec: SealSpec): Record<string, unknown> | null {
