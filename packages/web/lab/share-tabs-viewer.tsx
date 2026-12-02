@@ -2,6 +2,8 @@
  * Share tabs lab, the VIEWER page (2026-12-02). Dev server with the SHARE config (its viewer shims, as the
  * relay's build), so the page is the viewer page's own code:
  *   npx vite --config vite.share.config.ts --port 5182  ->  /lab/share-tabs-viewer.html?tab=inbox|files|thread
+ *   &tabs=inbox,files (default) | inbox | files | none: the tabs the owner turned on
+ *   &lightbox=1: open the two-picture Inbox item in the lightbox (desktop: the right column; phone: the Inbox tab)
  * It runs the real ShareApp. `fetch` and `WebSocket` are stand-ins: the socket plays the relay, with the
  * thread, the Inbox tab's cards, and answers to Files requests from a small sample folder. Nothing reaches
  * a daemon or a relay. `?tab=` opens that tab once the page is live.
@@ -32,7 +34,12 @@ const cards: Card[] = [
   { id: 'i5', title: 'Ship the fix', kind: 'steps', at: at(9), body: [{ text: 'Run the suite.', command: 'npm test' }, { text: 'Open the pull request.' }, { text: 'Ask Jason to check the Quebec case.' }] },
   { id: 'i6', title: 'Summary', kind: 'markdown', at: at(3), body: 'The per-line rounding lost **up to 2 cents** on a 3-line order. The fix rounds once on the total. QST stacks on GST, so both now round on the total.', note: 'From the thread, 3 minutes ago.' },
   { id: 'i7', title: 'Before and after', kind: 'image', at: at(1), body: { mediaType: 'image/png', data: PNG } },
+  // One Inbox item with two pictures: the daemon sends a card per picture (`<id>:0`, `<id>:1`).
+  { id: 'i8:0', title: 'Checkout, Ontario and Quebec', kind: 'image', at: at(0.5), body: { mediaType: 'image/png', data: PNG }, note: 'Both provinces after the fix.' },
+  { id: 'i8:1', title: 'Checkout, Ontario and Quebec', kind: 'image', at: at(0.5), body: { mediaType: 'image/png', data: PNG } },
 ];
+const onTabs = ((q.get('tabs') ?? 'inbox,files') === 'none' ? [] : (q.get('tabs') ?? 'inbox,files').split(','))
+  .map((t) => (t === 'inbox' ? 'previews:inbox' : t));
 
 const tree: Record<string, FilesEntry[]> = {
   '': [{ name: 'docs', dir: true }, { name: 'src', dir: true }, { name: 'package.json', dir: false, size: 1184 }, { name: 'README.md', dir: false, size: 2390 }, { name: 'tsconfig.json', dir: false, size: 412 }],
@@ -52,7 +59,7 @@ class LabSocket {
     setTimeout(() => {
       this.readyState = 1;
       this.onopen?.();
-      const tabs = ['previews:inbox', 'files'];
+      const tabs = onTabs;
       this.emit({ t: 'hello', vid: 'v1', name: 'Ana Ruiz', color: '#e5484d', kind: 'pretty', config: { mode: 'view', tools: [], expiresAt: Date.now() + 95 * 60_000, title: 'Canadian tax rounding', tabs }, hostOnline: true });
       this.emit({ t: 'snapshot', kind: 'pretty', title: 'Canadian tax rounding', busy: false, items: shareItems });
       this.emit({ t: 'viewers', list: [{ vid: 'v1', name: 'Ana Ruiz' }, { vid: 'v2', name: 'Jason Detamore' }] });
@@ -61,6 +68,13 @@ class LabSocket {
         { id: 'files', label: 'Files', icon: 'folder', hint: 'The files git tracks in this thread’s folder. Read only.' },
       ] });
       this.emit({ t: 'tab', tab: 'previews:inbox', cards });
+      if (q.get('lightbox')) {
+        setTimeout(() => {
+          (document.querySelector('[data-tab="previews:inbox"]') as HTMLButtonElement | null)?.click();
+          setTimeout(() => (document.querySelector('[aria-label="Open 2 images"]') as HTMLButtonElement | null)?.click(), 50);
+        }, 50);
+        return;
+      }
       const want = q.get('tab');
       if (want && want !== 'thread') {
         setTimeout(() => (document.querySelector(`[data-tab="${want === 'inbox' ? 'previews:inbox' : want}"]`) as HTMLButtonElement | null)?.click(), 50);
