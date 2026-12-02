@@ -19,11 +19,11 @@ function StateIcon({ p }: { p: MyPrompt }) {
 const DONE = new Set(['declined', 'blocked', 'failed', 'sent']);
 
 /** My messages on their way: the text and the state the room reports. */
-export function PromptTray({ prompts, onDismiss }: { prompts: MyPrompt[]; onDismiss: (localId: string) => void }) {
+export function PromptTray({ prompts, onDismiss, max = 3 }: { prompts: MyPrompt[]; onDismiss: (localId: string) => void; max?: number }) {
   if (!prompts.length) return null;
   return (
     <ul className="share-prompts" aria-label="Your messages">
-      {prompts.map((p) => (
+      {prompts.slice(-max).map((p) => (
         <li key={p.localId} className={`share-prompt share-prompt--${p.state}`}>
           <div className="share-prompt__text">{p.text}</div>
           <div className="share-prompt__state" role="status">

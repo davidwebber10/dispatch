@@ -11,3 +11,6 @@
 /* The name: a small pill under the pointer, a little down and right of the tip. */
 .presence-tag { position: absolute; left: 0; top: 0; padding: 2px 7px; border-radius: var(--radius-pill); color: var(--color-on-media); font: 600 var(--fs-11)/15px var(--font-sans); letter-spacing: .1px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 0 0 1.5px var(--color-on-media), 0 2px 6px var(--color-shadow); }
 @media not (prefers-reduced-motion: reduce) { .presence-tag { transition: transform .15s ease; } }
+
+/* No presence on a phone or a touch screen (spec, Non-goals): the layer is not drawn there. */
+@media (max-width: 600px), (pointer: coarse) { .presence-layer { display: none; } }

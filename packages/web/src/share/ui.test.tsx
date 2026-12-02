@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
-import { Gate, digitsOnly, validName } from './Gate';
+import { Gate, pinInput, pinDisplay, pinHint, validName } from './Gate';
 import { truncateBytes } from './ShareApp';
 import { cleanAnchor, cleanWho } from './state';
 import { safeMarkdownHtml } from './PrettyView';
@@ -30,21 +30,21 @@ describe('the PIN gate', () => {
     return { onJoined, onEnded, pin: screen.getByLabelText('PIN') as HTMLInputElement, name: screen.getByLabelText('Your name') as HTMLInputElement };
   };
 
-  it('focuses the PIN, keeps digits only from a paste, joins and remembers the name', async () => {
+  it('focuses the PIN, takes a pasted lower-case PIN with a dash, joins and remembers the name', async () => {
     const fetchFn = mockFetch(() => ({ status: 200, body: { ok: true, name: 'Ana' } }));
     const { onJoined, pin, name } = setup();
     expect(document.activeElement).toBe(pin);
     fireEvent.change(name, { target: { value: 'Ana' } });
-    fireEvent.paste(pin, { clipboardData: { getData: () => ' 12-34 56 ' } });
+    fireEvent.paste(pin, { clipboardData: { getData: () => ' k7q2-m4xp ' } });
     await waitFor(() => expect(onJoined).toHaveBeenCalledWith('Ana'));
-    expect(fetchFn).toHaveBeenCalledWith('/api/shares/abcdefgh2345/join', expect.objectContaining({ method: 'POST', body: JSON.stringify({ pin: '123456', name: 'Ana' }) }));
+    expect(fetchFn).toHaveBeenCalledWith('/api/shares/abcdefgh2345/join', expect.objectContaining({ method: 'POST', body: JSON.stringify({ pin: 'K7Q2M4XP', name: 'Ana' }) }));
     expect(localStorage.getItem('lookwith:name')).toBe('Ana');
   });
 
   it('requires a name', async () => {
     const fetchFn = mockFetch(() => ({ status: 200, body: {} }));
     const { pin } = setup();
-    fireEvent.change(pin, { target: { value: '123456' } });
+    fireEvent.change(pin, { target: { value: 'K7Q2M4XP' } });
     fireEvent.click(screen.getByRole('button', { name: 'Join' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Type your name');
     expect(fetchFn).not.toHaveBeenCalled();
@@ -54,7 +54,7 @@ describe('the PIN gate', () => {
     mockFetch(() => ({ status: 401, body: { error: 'wrong_pin' } }));
     const { pin, name } = setup();
     fireEvent.change(name, { target: { value: 'Ana' } });
-    fireEvent.change(pin, { target: { value: '111111' } });
+    fireEvent.change(pin, { target: { value: 'AAAA2222' } });
     expect(await screen.findByRole('alert')).toHaveTextContent('Wrong PIN');
     expect(pin.value).toBe('');
   });
@@ -63,7 +63,7 @@ describe('the PIN gate', () => {
     mockFetch(() => ({ status: 429, body: { error: 'locked', retryAfterMs: 7 * 60_000 + 1 } }));
     const { pin, name } = setup();
     fireEvent.change(name, { target: { value: 'Ana' } });
-    fireEvent.change(pin, { target: { value: '111111' } });
+    fireEvent.change(pin, { target: { value: 'AAAA2222' } });
     expect(await screen.findByRole('alert')).toHaveTextContent('Try again in 8 minutes');
     expect(pin).toBeDisabled();
   });
@@ -72,22 +72,52 @@ describe('the PIN gate', () => {
     mockFetch(() => ({ status: 410, body: { error: 'ended' } }));
     const { onEnded, pin, name } = setup();
     fireEvent.change(name, { target: { value: 'Ana' } });
-    fireEvent.change(pin, { target: { value: '111111' } });
+    fireEvent.change(pin, { target: { value: 'AAAA2222' } });
     await waitFor(() => expect(onEnded).toHaveBeenCalled());
   });
 
-  it('digitsOnly', () => { expect(digitsOnly('a1b2c3d4e5f6g7')).toBe('123456'); });
+  it('the PIN field: upper case, no spaces or dashes, 8 at most, shown as XXXX-XXXX; a hint for a look-alike', () => {
+    expect(pinInput('k7q2 - m4xp99')).toBe('K7Q2M4XP');
+    expect(pinDisplay('K7Q2M4')).toBe('K7Q2-M4');
+    expect(pinDisplay('K7Q')).toBe('K7Q');
+    expect(pinHint('K7Q2')).toBeNull();
+    expect(pinHint('K0O1')).toMatch(/never uses 0, O, 1, I or L/);
+  });
+
+  it('a look-alike in the PIN shows the hint before submitting, and Join does not call the server', async () => {
+    const fetchFn = mockFetch(() => ({ status: 200, body: {} }));
+    const { pin, name } = setup();
+    fireEvent.change(name, { target: { value: 'Ana' } });
+    fireEvent.change(pin, { target: { value: 'k7q2-m4x0' } });
+    expect(screen.getByText(/never uses 0, O, 1, I or L/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Join' }));
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [429, { error: 'rate_limited' }, 'Too many tries. Wait a minute.'],
+    [429, { error: 'full' }, 'This share is full.'],
+    [400, { error: 'bad_name' }, 'Some names, like "Owner", are taken.'],
+    [400, { error: 'bad_pin_format' }, 'The PIN has 8 letters and digits'],
+  ])('join answer %i %j shows "%s"', async (status, body, text) => {
+    mockFetch(() => ({ status, body }));
+    const { pin, name } = setup();
+    fireEvent.change(name, { target: { value: 'Ana' } });
+    fireEvent.change(pin, { target: { value: 'K7Q2M4XP' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(text);
+  });
 
   it('the name rule matches the relay: letters, digits, space . - _, 1 to 40, NFKC', async () => {
     expect(validName('  Ana  María ')).toBe('Ana María');
     expect(validName('Ｂｏ')).toBe('Bo'); // NFKC folds full-width letters
     expect(validName('j.doe_2-x')).toBe('j.doe_2-x');
     expect(validName('<b>hi</b>')).toBeNull();
+    expect(validName('Owner')).toBeNull(); // reserved
     expect(validName('a'.repeat(41))).toBeNull();
     mockFetch(() => ({ status: 200, body: {} }));
     const { name, pin } = setup();
     fireEvent.change(name, { target: { value: 'Ana!' } });
-    fireEvent.change(pin, { target: { value: '123456' } });
+    fireEvent.change(pin, { target: { value: 'K7Q2M4XP' } });
     fireEvent.click(screen.getByRole('button', { name: 'Join' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Use 1 to 40 letters, digits, spaces and . - _');
   });
@@ -316,6 +346,16 @@ describe('ShareApp', () => {
     expect(screen.getByText('Waiting for the owner')).toBeInTheDocument();
     act(() => { ws.frame({ t: 'prompt-state', pid: 'p1', state: 'sent' }); });
     expect(screen.getByText('Sent')).toBeInTheDocument();
+  });
+
+  it('a newer tab replaces this one (4002): no reconnect, "Use here" reconnects', async () => {
+    const { ws } = await connect('pretty');
+    act(() => { ws.onclose?.({ code: 4002, reason: 'replaced' }); });
+    expect(screen.getByText('This share is open in another tab.')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(FakeWS.last).toBe(ws); // no reconnect by itself
+    fireEvent.click(screen.getByRole('button', { name: 'Use here' }));
+    await waitFor(() => expect(FakeWS.last).not.toBe(ws));
   });
 
   it('view only: no composer, no drafts; offline banner; ended screen', async () => {

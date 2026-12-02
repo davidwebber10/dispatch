@@ -1,4 +1,4 @@
-import { useEffect, useReducer, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import type { ShareMode, Who } from './protocol';
 import './shareBar.css';
 
@@ -28,6 +28,21 @@ export function initials(name: string): string {
   if (words.length === 0) return '?';
   if (words.length === 1) return Array.from(words[0]).slice(0, 2).join('').toUpperCase();
   return (Array.from(words[0])[0] + Array.from(words[words.length - 1])[0]).toUpperCase();
+}
+
+/** One line of a draft: the newest words stay visible; the start fades only when the line is cut. */
+function DraftLine({ text }: { text: string }) {
+  const clip = useRef<HTMLSpanElement>(null);
+  const [cut, setCut] = useState(false);
+  useLayoutEffect(() => {
+    const el = clip.current;
+    if (el) setCut(el.scrollWidth > el.clientWidth + 1);
+  }, [text]);
+  return (
+    <span ref={clip} className={`share-bar__draft-clip${cut ? '' : ' share-bar__draft-clip--short'}`}>
+      <span className="share-bar__draft-text">{text}</span>
+    </span>
+  );
 }
 
 /**
@@ -61,9 +76,7 @@ export function ShareBar({ people, drafts, hostOnline, mode, selfId, trailing, d
               <span className="share-bar__name">{p.name}{self && <span className="share-bar__you">You</span>}</span>
               {draft && (
                 <span className="share-bar__draft" aria-label={`${p.name} is typing: ${draft}`}>
-                  <span className={`share-bar__draft-clip${draft.length < 24 ? ' share-bar__draft-clip--short' : ''}`}>
-                    <span className="share-bar__draft-text">{draft.replace(/\s+/g, ' ').slice(-240)}</span>
-                  </span>
+                  <DraftLine text={draft.replace(/\s+/g, ' ').slice(-240)} />
                   <span className="share-bar__caret" aria-hidden="true" />
                 </span>
               )}

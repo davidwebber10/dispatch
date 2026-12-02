@@ -41,7 +41,8 @@ export function CliView({ feed, size, theme, onReady, overlay }: CliViewProps) {
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
 
-  useEffect(() => {
+  // A layout effect, declared first: the terminal exists before the fit effect below runs.
+  useLayoutEffect(() => {
     if (!host.current) return;
     const term = new XTerm({
       fontFamily: 'JetBrains Mono, monospace', fontSize: MAX_FONT, theme: { ...theme.terminal }, scrollback: 5000,
@@ -77,7 +78,10 @@ export function CliView({ feed, size, theme, onReady, overlay }: CliViewProps) {
     const fit = () => {
       const screen = el.querySelector<HTMLElement>('.xterm-screen');
       if (!screen) return;
-      const avail = el.clientWidth - 24;
+      const frame = screen.closest<HTMLElement>('.share-cli__frame');
+      const px = (n: HTMLElement | null, k: 'paddingLeft' | 'paddingRight' | 'borderLeftWidth' | 'borderRightWidth') => (n ? parseFloat(getComputedStyle(n)[k]) || 0 : 0);
+      const avail = el.clientWidth - px(el, 'paddingLeft') - px(el, 'paddingRight')
+        - px(frame, 'paddingLeft') - px(frame, 'paddingRight') - px(frame, 'borderLeftWidth') - px(frame, 'borderRightWidth') - 2;
       const current = term.options.fontSize ?? MAX_FONT;
       const next = fitFont(current, screen.offsetWidth, avail);
       if (Math.abs(next - current) >= 0.25) { term.options.fontSize = next; setFont(next); }

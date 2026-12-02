@@ -22,7 +22,7 @@ const ALLOW: Record<string, { count: number; why: string }> = {
   'components/update/blaster/Blaster.tsx': { count: 17, why: 'the canvas game palette (the game is a dark scene in every theme)' },
   // A byte-identical copy of the relay's wire protocol (services/lookwith/src/protocol.ts), so it
   // cannot carry the marker comment: the pointer colours every side assigns to a share's people.
-  'share/protocol.ts': { count: 8, why: 'the shared presence pointer palette of the wire protocol' },
+  'share/protocol.ts': { count: 9, why: 'the shared presence pointer palette and the owner colour of the wire protocol' },
 };
 /** Allowed files that cannot carry the marker comment. */
 const NO_MARKER = new Set(['theme.css', 'share/protocol.ts']);

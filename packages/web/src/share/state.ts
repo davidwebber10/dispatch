@@ -42,13 +42,15 @@ export interface ShareState {
   prompts: MyPrompt[];
   /** Other people's live drafts by person id (the owner's and other viewers'). */
   drafts: Record<string, DraftState>;
+  /** This viewer opened the share in another tab (close code 4002): this tab waits for "Use here". */
+  replaced: boolean;
   /** A room error that is not about a prompt this viewer is sending. */
   notice: string | null;
 }
 
 export const initialState: ShareState = {
   connected: false, ended: null, me: null, kind: null, config: null, hostOnline: false, busy: false, title: '',
-  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, notice: null,
+  items: [], cliSize: null, viewers: [], peers: {}, ownerName: null, prompts: [], drafts: {}, replaced: false, notice: null,
 };
 
 export type ShareAction =
@@ -57,7 +59,8 @@ export type ShareAction =
   | { type: 'send'; localId: string; text: string; now: number }
   | { type: 'local-error'; localId: string; error: string }
   | { type: 'dismiss'; localId: string }
-  | { type: 'ended'; reason: EndReason };
+  | { type: 'ended'; reason: EndReason }
+  | { type: 'replaced'; on: boolean };
 
 // ---- untrusted input: every frame field is checked and copied, unknown keys are dropped -----------
 
@@ -104,6 +107,7 @@ export function shareReducer(s: ShareState, a: ShareAction): ShareState {
   switch (a.type) {
     case 'socket': return { ...s, connected: a.open };
     case 'ended': return { ...s, ended: a.reason, connected: false };
+    case 'replaced': return { ...s, replaced: a.on, connected: a.on ? false : s.connected };
     case 'send': return { ...s, prompts: [...s.prompts, { localId: a.localId, text: a.text, state: 'sending', at: a.now }] };
     case 'local-error': return { ...s, prompts: patchPrompt(s.prompts, (p) => p.localId === a.localId, { state: 'failed', error: a.error }) };
     case 'dismiss': return { ...s, prompts: s.prompts.filter((p) => p.localId !== a.localId) };

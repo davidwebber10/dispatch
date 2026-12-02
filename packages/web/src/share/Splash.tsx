@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Check, Copy, GithubLogo, LockKey, ShieldCheck, UsersThree } from '@phosphor-icons/react';
-import { PRESENCE_COLORS, SHARE_ID_RE, type Who } from './protocol';
+import { OWNER_COLOR, PRESENCE_COLORS, SHARE_ID_RE, type Who } from './protocol';
 import { PrettyView } from './PrettyView';
 import { ShareBar, type ShareBarDraft } from './ShareBar';
 import { PresenceLayer, type PresencePeer } from './presence';
@@ -43,7 +43,7 @@ export const DEMO_ITEMS: unknown[] = [
 ];
 
 const PEOPLE: Who[] = [
-  { id: 'owner', name: 'David', color: PRESENCE_COLORS[5] },
+  { id: 'owner', name: 'David', color: OWNER_COLOR },
   { id: 'v-mia', name: 'Mia', color: PRESENCE_COLORS[7] },
   { id: 'v-sam', name: 'Sam', color: PRESENCE_COLORS[3] },
 ];

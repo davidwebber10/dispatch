@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
-import { Clock, Eye, ChatCircleDots, LinkBreak, WifiSlash } from '@phosphor-icons/react';
-import { LIMITS, PRESENCE_COLORS, colorFor, type Who } from './protocol';
+import { Browsers, Clock, Eye, ChatCircleDots, LinkBreak, WifiSlash } from '@phosphor-icons/react';
+import { LIMITS, OWNER_COLOR, colorFor, type Who } from './protocol';
 import { getInfo, getMe } from './api';
 import { Gate } from './Gate';
 import { PrettyView } from './PrettyView';
@@ -17,8 +17,6 @@ import { PresenceLayer, usePresenceSender, type PresencePeer } from './presence'
 /** xterm only for a CLI share: a Pretty share never downloads it. */
 const CliView = lazy(() => import('./CliView').then((m) => ({ default: m.CliView })));
 
-/** The owner's pointer colour (spec: the daemon sends the owner's presence as #0090ff). */
-const OWNER_COLOR = PRESENCE_COLORS[5];
 
 type Phase = { t: 'loading' } | { t: 'missing' } | { t: 'gate'; locked: boolean } | { t: 'live' };
 
@@ -76,7 +74,8 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const theme = useViewerTheme();
   const [s, dispatch] = useReducer(shareReducer, initialState);
   const feed = useMemo(() => new CliFeed(), []);
-  const { send } = useShareSocket(id, true, { dispatch, feed, onSignedOut });
+  const [epoch, setEpoch] = useState(0);
+  const { send } = useShareSocket(id, true, { dispatch, feed, onSignedOut }, epoch);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [term, setTerm] = useState<Terminal | null>(null);
   const localSeq = useRef(0);
@@ -98,6 +97,18 @@ function LiveShare({ id, onSignedOut }: { id: string; onSignedOut: () => void })
   const onDraft = useCallback((text: string) => { if (interact) send({ t: 'draft', text: truncateBytes(text, LIMITS.promptMaxBytes - 64) }); }, [interact, send]);
 
   if (s.ended) return <EndedScreen reason={ENDED_COPY[s.ended]} />;
+  if (s.replaced) {
+    return (
+      <main className="share-center">
+        <div className="share-card share-ended" role="status">
+          <Browsers size={26} weight="duotone" className="share-ended__icon" />
+          <h1 className="share-gate__title">This share is open in another tab.</h1>
+          <p className="share-gate__lead">One tab at a time can watch. Use this tab and the other one stops.</p>
+          <button type="button" className="share-btn share-btn--primary" onClick={() => { dispatch({ type: 'replaced', on: false }); setEpoch((n) => n + 1); }}>Use here</button>
+        </div>
+      </main>
+    );
+  }
 
   const peers: PresencePeer[] = Object.values(s.peers).map((p) => ({ who: p.who, cursor: p.cursor, sel: p.sel, at: p.at }));
   const owner: Who = s.peers.owner?.who ?? s.drafts.owner?.who ?? { id: 'owner', name: s.ownerName ?? 'Owner', color: OWNER_COLOR };

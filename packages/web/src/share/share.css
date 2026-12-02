@@ -26,7 +26,8 @@ button { font-family: inherit; }
 .share-input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 22%, transparent); }
 .share-input[aria-invalid="true"], .share-input[aria-invalid="true"]:focus { border-color: var(--color-status-red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-status-red) 20%, transparent); }
 .share-input:disabled { opacity: .55; }
-.share-pin { height: 52px; text-align: center; font: 500 var(--fs-24) var(--font-mono); letter-spacing: .45em; padding-left: .45em; }
+.share-pin { height: 52px; text-align: center; font: 500 var(--fs-22) var(--font-mono); letter-spacing: .22em; padding-left: .22em; text-transform: uppercase; }
+.share-gate__hint { font: 400 var(--fs-12-5)/1.45 var(--font-sans); color: var(--color-status-amber); }
 .share-pin::placeholder { color: var(--color-text-faint); }
 .share-gate__error { font: 500 var(--fs-12-5)/1.45 var(--font-sans); color: var(--color-status-red); }
 .share-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 40px; padding: 0 16px; border-radius: var(--radius-md); border: 1px solid var(--color-border-strong); background: var(--color-elevated); color: var(--color-text-primary); font: 600 var(--fs-14) var(--font-sans); cursor: pointer; }
@@ -81,12 +82,13 @@ button { font-family: inherit; }
 .share-pre { margin: 0; max-height: 320px; overflow: auto; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--color-code-bg); color: var(--color-text-body); font: 400 var(--fs-12)/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* CLI: the terminal, at the host's size, scaled by font to the width */
-.share-cli { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-3); background: var(--color-canvas); }
+.share-cli { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-3); background: var(--color-canvas); display: flex; justify-content: safe center; align-items: flex-start; }
+.share-cli__frame { flex: none; }
 .share-cli__frame { display: inline-block; max-width: 100%; padding: 10px; border-radius: var(--radius-lg); background: var(--color-terminal); border: 1px solid var(--color-border); }
 .share-cli__term .xterm-viewport { background: transparent !important; }
 
 /* Interact: my prompts and the composer */
-.share-prompts { list-style: none; margin: 0 auto; padding: 8px var(--space-4) 0; max-width: 780px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.share-prompts { list-style: none; margin: 0 auto; padding: 8px var(--space-4) 0; max-width: 780px; max-height: 32vh; overflow-y: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .share-prompt { max-width: 82%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .share-prompt__text { padding: 8px 13px; border-radius: var(--radius-lg); background: var(--color-elevated); border: 1px dashed var(--color-border-hover); color: var(--color-text-primary); font: 400 var(--fs-14)/1.5 var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; }
 .share-prompt__state { display: inline-flex; align-items: center; gap: 5px; font: 500 var(--fs-12) var(--font-sans); color: var(--color-text-secondary); }
@@ -158,3 +160,5 @@ button { font-family: inherit; }
   .splash-main { padding-left: var(--space-4); padding-right: var(--space-4); }
   .splash-demo__body { height: 340px; }
 }
+/* The home page demo is a picture of the product: its pointers show at every width. */
+.splash-demo .presence-layer { display: block; }

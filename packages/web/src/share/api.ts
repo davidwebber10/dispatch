@@ -28,7 +28,11 @@ export async function getMe(id: string): Promise<{ ok: boolean; name?: string }>
 export type JoinResult =
   | { ok: true; name: string }
   | { ok: false; error: 'wrong-pin' }
+  | { ok: false; error: 'bad-pin-format' }
+  | { ok: false; error: 'bad-name' }
   | { ok: false; error: 'locked'; minutes: number }
+  | { ok: false; error: 'rate-limited' }
+  | { ok: false; error: 'full' }
   | { ok: false; error: 'ended' }
   | { ok: false; error: 'bad-request' }
   | { ok: false; error: 'network' };
@@ -40,10 +44,15 @@ export async function join(id: string, pin: string, name: string): Promise<JoinR
       method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pin, name }),
     });
   } catch { return { ok: false, error: 'network' }; }
-  const body = (await r.json().catch(() => ({}))) as { name?: string; retryAfterMs?: number };
+  const body = (await r.json().catch(() => ({}))) as { name?: string; error?: string; retryAfterMs?: number };
   if (r.ok) return { ok: true, name: body.name ?? name };
   if (r.status === 401) return { ok: false, error: 'wrong-pin' };
-  if (r.status === 429) return { ok: false, error: 'locked', minutes: Math.max(1, Math.ceil((body.retryAfterMs ?? 600_000) / 60_000)) };
+  if (r.status === 400) return { ok: false, error: body.error === 'bad_name' ? 'bad-name' : body.error === 'bad_pin_format' ? 'bad-pin-format' : 'bad-request' };
+  if (r.status === 429) {
+    if (body.error === 'full') return { ok: false, error: 'full' };
+    if (body.error === 'rate_limited') return { ok: false, error: 'rate-limited' };
+    return { ok: false, error: 'locked', minutes: Math.max(1, Math.ceil((body.retryAfterMs ?? 600_000) / 60_000)) };
+  }
   if (r.status === 410 || r.status === 404) return { ok: false, error: 'ended' };
   return { ok: false, error: 'bad-request' };
 }

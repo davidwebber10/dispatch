@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CircleNotch, LockKey } from '@phosphor-icons/react';
-import { LIMITS } from './protocol';
+import { LIMITS, PIN_ALPHABET, PIN_LENGTH, cleanName, formatPin, isValidPin, normalizePin } from './protocol';
 import { join } from './api';
 
 export const NAME_KEY = 'lookwith:name';
@@ -12,14 +12,17 @@ function saveName(n: string) {
   try { localStorage.setItem(NAME_KEY, n); } catch { /* private mode */ }
 }
 
-/** The relay's name rule: after NFKC, 1 to 40 letters, digits, spaces and . - _ . Returns the clean name or null. */
-export function validName(raw: string): string | null {
-  const n = raw.normalize('NFKC').trim().replace(/\s+/g, ' ');
-  return /^[\p{L}\p{N} ._-]{1,40}$/u.test(n) ? n : null;
-}
-export const NAME_RULE = 'Use 1 to 40 letters, digits, spaces and . - _ for your name.';
+/** The relay's name rule (protocol cleanName: NFKC, 1 to 40 letters, digits, spaces and . - _, not reserved). */
+export function validName(raw: string): string | null { return cleanName(raw); }
+export const NAME_RULE = 'Use 1 to 40 letters, digits, spaces and . - _ for your name. Some names, like "Owner", are taken.';
+export const PIN_RULE = 'The PIN has 8 letters and digits, like K7Q2-M4XP. It never uses 0, O, 1, I or L.';
 
-export const digitsOnly = (s: string) => s.replace(/\D/g, '').slice(0, 6);
+/** What the PIN field holds: upper case, no spaces or dashes, letters and digits only, 8 at most. */
+export const pinInput = (raw: string) => normalizePin(raw).replace(/[^A-Z0-9]/g, '').slice(0, PIN_LENGTH);
+/** The PIN as shown while typing: XXXX-XXXX. */
+export const pinDisplay = (pin: string) => (pin.length > 4 ? formatPin(pin) : pin);
+/** A hint before submit: a character the PIN alphabet does not have. */
+export const pinHint = (pin: string): string | null => ([...pin].some((c) => !PIN_ALPHABET.includes(c)) ? PIN_RULE : null);
 
 export interface GateProps {
   id: string;
@@ -45,7 +48,7 @@ export function Gate({ id, locked = false, onJoined, onEnded }: GateProps) {
     if (busy) return;
     if (!name.trim()) { setError('Type your name. The owner and the others see it.'); nameRef.current?.focus(); return; }
     if (!cleaned) { setError(NAME_RULE); nameRef.current?.focus(); return; }
-    if (p.length !== 6) { setError('The PIN has 6 digits.'); pinRef.current?.focus(); return; }
+    if (!isValidPin(p)) { setError(PIN_RULE); pinRef.current?.focus(); return; }
     setBusy(true);
     setError(null);
     const r = await join(id, p, cleaned);
@@ -54,6 +57,10 @@ export function Gate({ id, locked = false, onJoined, onEnded }: GateProps) {
     switch (r.error) {
       case 'wrong-pin': setError('Wrong PIN. Check it with the owner and try again.'); setPin(''); pinRef.current?.focus(); break;
       case 'locked': setLockedFor(r.minutes); setError(`Too many wrong PINs. Try again in ${r.minutes} ${r.minutes === 1 ? 'minute' : 'minutes'}.`); setPin(''); break;
+      case 'bad-pin-format': setError(PIN_RULE); break;
+      case 'bad-name': setError(NAME_RULE); nameRef.current?.focus(); break;
+      case 'rate-limited': setError('Too many tries. Wait a minute.'); break;
+      case 'full': setError('This share is full.'); break;
       case 'ended': onEnded(); break;
       case 'network': setError('Could not reach the server. Check your connection.'); break;
       default: setError('Check your name and the PIN.');
@@ -61,11 +68,12 @@ export function Gate({ id, locked = false, onJoined, onEnded }: GateProps) {
   };
 
   const onPin = (v: string) => {
-    const d = digitsOnly(v);
+    const d = pinInput(v);
     setPin(d);
     setError(null);
-    if (d.length === 6 && cleaned && lockedFor === null) void submit(d);
+    if (isValidPin(d) && cleaned && lockedFor === null) void submit(d);
   };
+  const hint = pinHint(pin);
 
   return (
     <main className="share-center">
@@ -90,18 +98,22 @@ export function Gate({ id, locked = false, onJoined, onEnded }: GateProps) {
           <input
             ref={pinRef}
             className="share-input share-pin"
-            value={pin}
-            inputMode="numeric"
+            value={pinDisplay(pin)}
+            inputMode="text"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
             autoComplete="one-time-code"
-            pattern="[0-9]{6}"
-            maxLength={6}
-            placeholder="000000"
-            aria-invalid={error ? true : undefined}
+            maxLength={PIN_LENGTH + 4}
+            placeholder="XXXX-XXXX"
+            aria-invalid={error || hint ? true : undefined}
+            aria-describedby={hint ? 'gate-pin-hint' : undefined}
             disabled={lockedFor !== null}
             onChange={(e) => onPin(e.target.value)}
             onPaste={(e) => { e.preventDefault(); onPin(e.clipboardData.getData('text')); }}
           />
         </label>
+        {hint && !error && <div id="gate-pin-hint" className="share-gate__hint">{hint}</div>}
         {error && <div id="gate-error" className="share-gate__error" role="alert">{error}</div>}
         <button type="submit" className="share-btn share-btn--primary" disabled={busy || lockedFor !== null}>
           {busy ? <CircleNotch size={16} className="share-spin" /> : 'Join'}

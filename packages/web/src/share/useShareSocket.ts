@@ -19,7 +19,7 @@ export interface ShareSocketHandlers {
  * reconnects with backoff, after checking that the share still exists and the cookie still works.
  * It never reconnects after `ended`.
  */
-export function useShareSocket(id: string, active: boolean, h: ShareSocketHandlers): { send: (f: ViewerFrame) => boolean } {
+export function useShareSocket(id: string, active: boolean, h: ShareSocketHandlers, epoch = 0): { send: (f: ViewerFrame) => boolean } {
   const wsRef = useRef<WebSocket | null>(null);
   const hRef = useRef(h);
   hRef.current = h;
@@ -55,6 +55,8 @@ export function useShareSocket(id: string, active: boolean, h: ShareSocketHandle
         if (wsRef.current === ws) wsRef.current = null;
         hRef.current.dispatch({ type: 'socket', open: false });
         if (stopped || ended) return;
+        // The same viewer opened the share in another tab: that socket replaced this one. Wait for "Use here".
+        if (ev.code === 4002) { stopped = true; hRef.current.dispatch({ type: 'replaced', on: true }); return; }
         if (ev.code === 4001) { end((['revoked', 'expired', 'pin-abuse'].includes(ev.reason) ? ev.reason : 'revoked') as EndReason); return; }
         const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
         attempt += 1;
@@ -81,7 +83,7 @@ export function useShareSocket(id: string, active: boolean, h: ShareSocketHandle
       wsRef.current = null;
       try { ws?.close(1000, 'leaving'); } catch { /* closed */ }
     };
-  }, [id, active]);
+  }, [id, active, epoch]);
 
   const send = useCallback((f: ViewerFrame) => {
     const ws = wsRef.current;
