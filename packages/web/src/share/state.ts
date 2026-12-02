@@ -1,8 +1,9 @@
 import {
-  LIMITS, colorFor, isAnchor, isRange,
+  LIMITS, OWNER_COLOR, isAnchor, isRange,
   type Anchor, type EndReason, type PresenceFrame, type PromptState, type Range, type RoomToViewerFrame, type ShareConfig, type ShareKind, type Viewer, type Who,
 } from './protocol';
 import { foldItems, upsertItems } from './items';
+import { viewerColorOf } from './colors';
 
 // The viewer's state, folded from the room's frames (a pure reducer, so every frame is testable).
 // CLI bytes (snapshot data, pty) are not state: the socket hands them to the terminal (cliFeed.ts).
@@ -64,18 +65,21 @@ export type ShareAction =
 
 // ---- untrusted input: every frame field is checked and copied, unknown keys are dropped -----------
 
-const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const ROW_LIMIT = 1_000_000;
 
-/** A person from a frame: a plain-text name (40 characters), a hex colour (else the id's own colour). */
+/**
+ * A person from a frame: a plain-text name (40 characters) and their colour. The owner is always the
+ * owner's blue; a viewer always has the one viewer colour (share/colors.ts): a frame cannot paint a
+ * viewer another colour, so a viewer looks the same here as on the owner's screen.
+ */
 export function cleanWho(w: unknown): Who | null {
   if (!w || typeof w !== 'object') return null;
   const o = w as Record<string, unknown>;
   if (typeof o.id !== 'string' || !o.id || o.id.length > 64) return null;
   // eslint-disable-next-line no-control-regex
   const name = typeof o.name === 'string' ? o.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, LIMITS.nameMaxChars) : '';
-  const color = typeof o.color === 'string' && HEX_COLOR.test(o.color) ? o.color : colorFor(o.id);
+  const color = o.id === 'owner' ? OWNER_COLOR : viewerColorOf(o.id, o.color);
   return { id: o.id, name: name || 'Someone', color };
 }
 

@@ -1,6 +1,7 @@
 // Owner 2026-11-29: the owner's own bubble has no "YOU" label above it, in Chat and in every thread
 // view (they all draw UserBubble). Another speaker keeps its label: a turn sent by the coordinator
 // still reads "VIA <name>".
+import { colorFor } from '../../../../share/protocol';
 import { render, screen } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { UserBubble } from './leaves';
@@ -33,7 +34,7 @@ test("Chat's own message row (EndlessMessageRow) has no YOU label", () => {
 });
 
 test("a shared viewer's message is a human bubble: their name and initials dot in their color, the accent tint, also in a run", () => {
-  useShares.setState({ live: { t1: { interact: null, view: shareFixture({ viewers: [{ vid: 'v1', name: 'Ann Lee', color: 'var(--term-cyan)' } as never] }) } }, started: true });
+  useShares.setState({ live: { t1: { interact: null, view: shareFixture({ viewers: [{ vid: 'v1', name: 'Ann Lee' }] }) } }, started: true });
   render(<><UserBubble text="mine" /><UserBubble text="can you check the tests?" source="viewer" viewerName="Ann Lee" grouped /></>);
   // The owner's own message keeps the normal user bubble.
   expect(screen.getByTestId('user-bubble').textContent).toBe('mine');
@@ -44,7 +45,9 @@ test("a shared viewer's message is a human bubble: their name and initials dot i
   expect(bubble.style.color).toBe('var(--color-text-primary)');
   const sender = screen.getByTestId('viewer-sender');
   expect(sender.textContent).toBe('ALAnn Lee');
-  expect(sender.style.color).toBe('var(--term-cyan)');
+  // The one viewer colour (share/colors.ts): the colour of Ann's pointer and her share bar circle.
+  const css = (c: string) => { const el = document.createElement('span'); el.style.color = c; return el.style.color; };
+  expect(sender.style.color).toBe(css(colorFor('v1')));
   expect(screen.queryByText(/FROM/)).toBeNull();
   expect(screen.queryByText(/VIA/)).toBeNull();
   useShares.setState({ live: {}, started: false });

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { Gate, pinInput, pinDisplay, pinHint, validName } from './Gate';
 import { truncateBytes } from './ShareApp';
 import { cleanAnchor, cleanWho } from './state';
+import { colorFor } from './protocol';
 import { safeMarkdownHtml, PrettyView } from './PrettyView';
 import { PersonBubble } from './PersonBubble';
 import { ShareBar } from './ShareBar';
@@ -237,7 +238,8 @@ describe('ShareBar', () => {
 describe('untrusted frame content', () => {
   it('who: a bad colour falls back to the id colour, a name is plain and capped', () => {
     expect(cleanWho({ id: 'v1', name: 'Ana', color: 'url(https://evil/x)' })?.color).toMatch(/^#[0-9a-f]{6}$/);
-    expect(cleanWho({ id: 'v1', name: 'x'.repeat(100), color: '#123456', extra: 1 })).toEqual({ id: 'v1', name: 'x'.repeat(40), color: '#123456' });
+    // A colour that is not a room colour is not taken: a viewer always has the one viewer colour.
+    expect(cleanWho({ id: 'v1', name: 'x'.repeat(100), color: '#123456', extra: 1 })).toEqual({ id: 'v1', name: 'x'.repeat(40), color: colorFor('v1') });
     expect(cleanWho({ name: 'no id' })).toBeNull();
   });
 

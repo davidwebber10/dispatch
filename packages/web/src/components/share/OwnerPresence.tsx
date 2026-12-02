@@ -3,7 +3,7 @@ import { frameMode, type ShareFrame, type ShareSocket } from '../../api/share-so
 import type { ShareMode } from '../../api/share';
 import { useShareSocket } from '../../hooks/useShareSocket';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { colorFor } from '../../share/protocol';
+import { viewerColorOf } from '../../share/colors';
 import { cleanAnchor, cleanRange, cleanWho } from '../../share/state';
 import { PresenceLayer, usePresenceSender, finePointer, type CellGrid, type PresenceKind, type PresencePeer, type PresenceUpdate } from '../../share/presence';
 
@@ -35,8 +35,8 @@ export type OwnerPeers = Record<string, OwnerPeer>;
 export const NO_PEERS: OwnerPeers = Object.freeze({}) as OwnerPeers;
 
 /**
- * The viewers' presence from the owner socket's frames. A viewer's colour is always the colour of
- * their id (colorFor, as the room gives it), never the frame's. Cursor null and selection null
+ * The viewers' presence from the owner socket's frames. A viewer's colour is the one viewer colour
+ * (share/colors.ts viewerColorOf), never a colour a frame makes up. Cursor null and selection null
  * removes the viewer; a `viewers` frame of a link removes that link's people who left.
  */
 export function peersReducer(s: OwnerPeers, f: ShareFrame, now: number): OwnerPeers {
@@ -51,7 +51,7 @@ export function peersReducer(s: OwnerPeers, f: ShareFrame, now: number): OwnerPe
       delete next[who.id];
       return next;
     }
-    return { ...s, [who.id]: { who: { ...who, color: colorFor(who.id) }, cursor, sel, at: now, mode: frameMode(f) } };
+    return { ...s, [who.id]: { who: { ...who, color: viewerColorOf(who.id, who.color) }, cursor, sel, at: now, mode: frameMode(f) } };
   }
   if (f.t === 'viewers') {
     const mode = frameMode(f);
