@@ -126,6 +126,15 @@ describe('lookwith relay (live)', () => {
     expect(foreign.status).toBe(403);
   });
 
+  it('tells the viewer the owner name in hello', async () => {
+    const s = id('ownername');
+    await create(s, { ownerName: 'David' });
+    const { cookie } = await join(s);
+    const v = viewer(s, cookie!); await v.open();
+    expect((await v.next('hello')).ownerName).toBe('David');
+    v.close();
+  });
+
   it('refuses a viewer socket with no cookie', async () => {
     const s = id('nocookie');
     await create(s);

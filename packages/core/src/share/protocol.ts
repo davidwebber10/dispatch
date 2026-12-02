@@ -78,7 +78,7 @@ export type ViewerFrame =
 
 /** Frames the room sends to a viewer. */
 export type RoomToViewerFrame =
-  | { t: 'hello'; vid: string; name: string; color: string; kind: ShareKind; config: ShareConfig; hostOnline: boolean }
+  | { t: 'hello'; vid: string; name: string; color: string; kind: ShareKind; config: ShareConfig; hostOnline: boolean; ownerName?: string }
   | SnapshotFrame
   | { t: 'items'; items: unknown[] }
   | { t: 'busy'; busy: boolean }

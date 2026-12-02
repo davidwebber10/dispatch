@@ -121,6 +121,7 @@ function onFrame(s: ShareState, f: RoomToViewerFrame, now: number): ShareState {
       return {
         ...s, connected: true, me: cleanWho({ id: f.vid, name: f.name, color: f.color }), kind: f.kind, config: f.config,
         hostOnline: f.hostOnline, title: f.config.title || s.title, notice: null,
+        ownerName: typeof f.ownerName === 'string' && f.ownerName ? f.ownerName : s.ownerName,
       };
     case 'snapshot':
       if (f.kind === 'pretty') return { ...s, kind: 'pretty', title: f.title || s.title, busy: f.busy, items: Array.isArray(f.items) ? f.items : [] };

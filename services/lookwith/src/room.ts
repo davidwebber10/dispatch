@@ -328,7 +328,7 @@ export class ShareRoom extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, ['viewer']);
     server.serializeAttachment({ role: 'viewer', vid: v.vid, name: v.name, color } satisfies ViewerAttachment);
     this.send(server, {
-      t: 'hello', vid: v.vid, name: v.name, color, kind: m.kind, config: this.config(m), hostOnline: this.host() !== null,
+      t: 'hello', vid: v.vid, name: v.name, color, kind: m.kind, config: this.config(m), hostOnline: this.host() !== null, ...(m.ownerName ? { ownerName: m.ownerName } : {}),
     });
     const snap = await this.loadSnapshot();
     if (snap) this.send(server, snap);

@@ -85,6 +85,12 @@ describe('frames', () => {
     expect(s.ended).toBe('revoked');
   });
 
+  it('hello: learns the owner name before the owner moves', () => {
+    const s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: true, ownerName: 'David' });
+    expect(s.ownerName).toBe('David');
+    expect(reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: true }).ownerName).toBeNull();
+  });
+
   it('presence: keeps others (not me), learns the owner name, drops a cleared or departed peer', () => {
     let s = reduce(initialState, { t: 'hello', vid: 'v1', name: 'Ana', color: '#e5484d', kind: 'pretty', config, hostOnline: true });
     s = reduce(s, { t: 'presence', who: { id: 'v1', name: 'Ana', color: '#e5484d' }, cursor: { item: '1', fx: 0, fy: 0 }, sel: null });
