@@ -1,0 +1,9 @@
+/* Presence layer (share a thread): pointers and highlights of the other people on a share.
+   Colours: each person's own colour comes inline (who.color); the rest are tokens. */
+.presence-layer { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; z-index: var(--z-sticky); }
+.presence-sel { position: absolute; top: 0; left: 0; border-radius: 2px; mix-blend-mode: normal; }
+.presence-pointer { position: absolute; top: 0; left: 0; display: flex; align-items: flex-start; gap: 2px; will-change: transform; }
+@media not (prefers-reduced-motion: reduce) { .presence-pointer { transition: transform 60ms linear; } }
+.presence-arrow { flex: none; filter: drop-shadow(0 1px 1px var(--color-shadow)); }
+.presence-arrow path { stroke: var(--color-on-media); stroke-width: 1; stroke-linejoin: round; }
+.presence-tag { margin-top: 12px; padding: 1px 6px; border-radius: var(--radius-xs); color: var(--color-on-media); font: 500 var(--fs-11)/16px var(--font-sans); white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 1px 2px var(--color-shadow); }

@@ -20,7 +20,12 @@ const ALLOW: Record<string, { count: number; why: string }> = {
   'lib/appIcon.ts': { count: 2, why: 'the PWA icon PNG drawn on a canvas from the accent' },
   'components/update/Fireworks.tsx': { count: 1, why: 'canvas celebration art' },
   'components/update/blaster/Blaster.tsx': { count: 17, why: 'the canvas game palette (the game is a dark scene in every theme)' },
+  // A byte-identical copy of the relay's wire protocol (services/lookwith/src/protocol.ts), so it
+  // cannot carry the marker comment: the pointer colours every side assigns to a share's people.
+  'share/protocol.ts': { count: 8, why: 'the shared presence pointer palette of the wire protocol' },
 };
+/** Allowed files that cannot carry the marker comment. */
+const NO_MARKER = new Set(['theme.css', 'share/protocol.ts']);
 
 const SRC = path.resolve(__dirname, '..');
 const HEX = /(?<![\w&/])(?<!PR )#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b/g;
@@ -68,7 +73,7 @@ describe('color literals', () => {
 
   it('every allowed file says why at the literal', () => {
     for (const rel of Object.keys(ALLOW)) {
-      if (rel === 'theme.css') continue;
+      if (NO_MARKER.has(rel)) continue;
       expect(fs.readFileSync(path.join(SRC, rel), 'utf8'), rel).toMatch(/literal color/i);
     }
   });
