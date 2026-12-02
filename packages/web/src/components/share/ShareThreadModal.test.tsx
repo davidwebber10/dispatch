@@ -105,6 +105,7 @@ describe('ShareThreadModal', () => {
     await screen.findByTestId('share-section-interact');
     openInteract();
     const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
+    fireEvent.click(within(checks).getByRole('button', { name: /MCP servers/ }));
     const radio = (n: RegExp) => inInteract().getByRole('radio', { name: n }) as HTMLInputElement;
     expect(radio(/AI filter/).checked).toBe(true);
     for (const name of [/Run commands/, /Edit project files/, /Fetch web pages/, /MCP: Atlassian/]) {
@@ -127,6 +128,56 @@ describe('ShareThreadModal', () => {
     await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ approval: 'ask', tools: ['Bash', 'BashOutput', 'KillShell'] })));
   });
 
+  it('the full-control warning shows ONCE above the list, not under every tool', async () => {
+    setup();
+    const tab = { ...claudeTab, config: { toolsAvailable: ['Atlassian', 'Mossad', 'Fivetran'] } } as unknown as Terminal;
+    render(<ShareThreadModal tab={tab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-interact');
+    openInteract();
+    const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
+    fireEvent.click(within(checks).getByRole('button', { name: /MCP servers/ }));
+    expect(within(checks).getByTestId('share-full-control-note').textContent).toContain('Full control of this Mac');
+    expect((checks.textContent ?? '').split('A tick sets Ask me every time').length - 1).toBeLessThanOrEqual(1);
+    expect((checks.textContent ?? '').split('The tools of this one server').length - 1).toBe(0);
+  });
+
+  it('the Dispatch tools: each has a plain explanation, and Select all ticks and unticks all five', async () => {
+    setup();
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-interact');
+    openInteract();
+    const g = inInteract().getByRole('group', { name: 'Dispatch tools' });
+    for (const id of ['read', 'websearch', 'webfetch', 'edit', 'run']) expect(within(g).getByTestId(`share-tool-explain-${id}`).textContent!.length).toBeGreaterThan(10);
+    const all = within(g).getByRole('checkbox', { name: 'Select all Dispatch tools' }) as HTMLInputElement;
+    fireEvent.click(all);
+    const boxes = within(g).getAllByRole('checkbox').filter((b) => b !== all) as HTMLInputElement[];
+    expect(boxes).toHaveLength(5);
+    expect(boxes.every((b) => b.checked)).toBe(true);
+    fireEvent.click(all);
+    expect(boxes.every((b) => !b.checked)).toBe(true);
+  });
+
+  it('Select all MCP servers ticks every offered server (never Dispatch, secrets or Inbox), and unticks them all', async () => {
+    setup();
+    const start = vi.spyOn(shareApi, 'startThreadShare').mockResolvedValue(shareFixture({ mode: 'interact' }));
+    const tab = { ...claudeTab, config: { toolsAvailable: ['Atlassian', 'dispatch', 'doppler', 'Mossad'] } } as unknown as Terminal;
+    render(<ShareThreadModal tab={tab} onClose={() => {}} />);
+    await screen.findByTestId('share-section-interact');
+    openInteract();
+    const mcp = inInteract().getByRole('group', { name: 'MCP servers' });
+    const all = within(mcp).getByRole('checkbox', { name: 'Select all MCP servers' }) as HTMLInputElement;
+    expect(all.checked).toBe(false);
+    fireEvent.click(all);
+    expect(all.checked).toBe(true);
+    expect(within(mcp).getByRole('button', { name: /MCP servers/ }).textContent).toContain('2 of 2');
+    fireEvent.click(all);
+    expect(within(mcp).getByRole('button', { name: /MCP servers/ }).textContent).toContain('0 of 2');
+    fireEvent.click(all);
+    expect((inInteract().getByRole('radio', { name: /Ask me every time/ }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(inInteract().getByRole('button', { name: 'Create link' }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ tools: ['mcp__Atlassian__*', 'mcp__Mossad__*'], approval: 'ask' })));
+  });
+
   it('the Interact section warns that its viewers can ask about the whole history, and their words stay', async () => {
     setup();
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
@@ -144,9 +195,16 @@ describe('ShareThreadModal', () => {
     await screen.findByTestId('share-section-interact');
     openInteract();
     const checks = inInteract().getByRole('group', { name: 'Tools a viewer may use' });
-    const names = within(checks).getAllByRole('checkbox').map((c) => c.closest('label')!.textContent ?? '').filter((t) => t.startsWith('MCP'));
-    expect(names.map((t) => t.split('Full control')[0].trim())).toEqual(['MCP: Atlassian', 'MCP: Mossad']);
+    // Collapsed in ONE row with a count (a thread can have 17 servers: one row each made a wall).
+    const toggle = within(checks).getByRole('button', { name: /MCP servers/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('0 of 2');
+    expect(within(checks).queryByRole('checkbox', { name: /MCP: / })).toBeNull();
+    fireEvent.click(toggle);
+    const names = within(checks).getAllByRole('checkbox').map((c) => c.getAttribute('aria-label') ?? '').filter((t) => t.startsWith('MCP'));
+    expect(names).toEqual(['MCP: Atlassian', 'MCP: Mossad']);
     fireEvent.click(within(checks).getByRole('checkbox', { name: /MCP: Atlassian/ }));
+    expect(toggle.textContent).toContain('1 of 2');
     fireEvent.click(inInteract().getByRole('button', { name: 'Create link' }));
     await waitFor(() => expect(start).toHaveBeenCalledWith('t1', expect.objectContaining({ tools: ['mcp__Atlassian__*'], approval: 'ask' })));
   });
@@ -243,6 +301,18 @@ describe('ShareThreadModal', () => {
     expect(copyText).toHaveBeenCalledWith('https://lookwith.me/abcdefghjkmn');
     expect(copyText).toHaveBeenCalledWith('K7PM-3QX9');
     expect(copyText).toHaveBeenCalledWith('https://lookwith.me/abcdefghjkmn\nPIN: K7PM-3QX9');
+  });
+
+  it('a copy button shows a check mark for a moment, then the copy icon again', async () => {
+    setup({ shares: sharesFixture({ view: {} }) });
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await waitFor(() => expect(inView().getByTestId('share-active')).toBeTruthy());
+    const btn = inView().getByRole('button', { name: 'Copy link' });
+    expect(within(btn).queryByTestId('share-copied-check')).toBeNull();
+    fireEvent.click(btn);
+    await waitFor(() => expect(within(btn).getByTestId('share-copied-check')).toBeTruthy());
+    expect(within(inView().getByRole('button', { name: 'Copy PIN' })).queryByTestId('share-copied-check')).toBeNull();
+    await waitFor(() => expect(within(btn).queryByTestId('share-copied-check')).toBeNull(), { timeout: 2500 });
   });
 
   it('creating an Interact link while the View only link is live keeps the View only link', async () => {
