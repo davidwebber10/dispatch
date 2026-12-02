@@ -80,8 +80,10 @@ export function AuthBanner() {
     ? pending.find((r) => r.id !== follow.id && r.terminalId === follow.terminalId && endpointOf(r.url) === follow.endpoint
       && r.createdAt > follow.createdAt && Math.abs(Date.parse(r.createdAt) - follow.leftAt) <= REPLACE_WINDOW_MS)
     : undefined;
-  // Links this window closed itself (per-link Dismiss, a forwarded callback): no replacement to follow.
-  const closedHere = useRef(new Set<string>());
+  // Links the user dismissed in this window: the user said no, so no replacement to follow. Kept
+  // only until the link has left. A Forward is not a no: a newer link from the same thread and
+  // page soon after one means the token exchange failed and the CLI retried, so follow it.
+  const dismissedHere = useRef(new Set<string>());
   const wantId = unseen?.id ?? successor?.id ?? at.id;
   const found = pending.findIndex((r) => r.id === wantId);
   const index = found >= 0 ? found : Math.max(0, Math.min(at.index, pending.length - 1));
@@ -93,17 +95,19 @@ export function AuthBanner() {
     if (at.id && !pending.some((r) => r.id === at.id)) {
       const left = requests.find((r) => r.id === at.id);
       const endpoint = left ? endpointOf(left.url) : null;
-      if (left?.terminalId && endpoint && !closedHere.current.has(left.id)) {
+      if (left?.terminalId && endpoint && !dismissedHere.current.has(left.id)) {
         setFollow({ id: left.id, terminalId: left.terminalId, endpoint, createdAt: left.createdAt, leftAt: Date.parse(left.updatedAt) });
       }
     }
     if (successor && req?.id === successor.id) setFollow(null);
     if (req) {
       if (req.id !== at.id || index !== at.index) setAt({ id: req.id, index });
-    } else if (at.id !== null || at.index !== 0) {
-      setAt({ id: null, index: 0 });
+    } else {
+      if (at.id !== null || at.index !== 0) setAt({ id: null, index: 0 });
+      // An empty list starts over: the next burst opens on 1 of N, not on a late replacement.
+      if (follow) setFollow(null);
     }
-  }, [req, index, at.id, at.index, pending, requests, successor]);
+  }, [req, index, at.id, at.index, pending, requests, successor, follow]);
   useEffect(() => {
     if (unseen) setMinimizedIds(null);
   }, [unseen]);
@@ -146,6 +150,9 @@ export function AuthBanner() {
   // Drop the paste-field state of links that left, so a dismissed sign-in's half-typed
   // callback address does not stay in memory.
   useEffect(() => {
+    // Same for dismiss marks: once a link has left (the selection effect above has already
+    // read its mark in this commit), the mark has done its job.
+    for (const id of [...dismissedHere.current]) if (!pending.some((r) => r.id === id)) dismissedHere.current.delete(id);
     setForms((f) => {
       const ids = Object.keys(f);
       const keep = ids.filter((id) => pending.some((r) => r.id === id));
@@ -182,16 +189,22 @@ export function AuthBanner() {
     const snap = minimizedIds;
     setDismissFail(null);
     try {
-      if (all) await api.dismissAllAuth();
+      if (all) {
+        setFollow(null);
+        await api.dismissAllAuth();
+      }
       else {
         if (several) focusOpenWhenGone.current = id;
-        closedHere.current.add(id);
+        dismissedHere.current.add(id);
+        // A replacement still awaited for an earlier link must not pull the user off the link
+        // that takes this one's place.
+        setFollow(null);
         await api.completeAuth(id);
       }
     } catch (e: any) {
       // The link stays, so its focus hand-off must not fire later if it closes some other way.
       if (focusOpenWhenGone.current === id) focusOpenWhenGone.current = null;
-      closedHere.current.delete(id);
+      dismissedHere.current.delete(id);
       setDismissFail({ ids, msg: errText(e) });
       // Only expand the minimize that was current; a late rejection must not expand a newer one.
       setMinimizedIds((m) => (m === snap ? null : m));
@@ -207,12 +220,10 @@ export function AuthBanner() {
     if (!trimmed || forms[id]?.busy) return;
     const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
     patchForm(id, { busy: true, err: null });
-    closedHere.current.add(id);
     try {
       await api.forwardAuthCallback(id, url);
       patchLive(id, { cb: '', busy: false });
     } catch (e: any) {
-      closedHere.current.delete(id);
       patchLive(id, { err: errText(e), busy: false });
     }
   };

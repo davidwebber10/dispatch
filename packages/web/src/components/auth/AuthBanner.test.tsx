@@ -601,6 +601,87 @@ describe('several links at once', () => {
     });
   });
 
+  describe('following a replacement, check round', () => {
+    const t1 = (id: string, n: number, extra: Record<string, unknown> = {}) =>
+      link(id, n, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env', terminalId: 't1', ...extra });
+    const open = () => screen.getByText(/Open in browser/).getAttribute('href');
+
+    test('a per-link Dismiss cancels a replacement still awaited for an earlier link', async () => {
+      useAuth.setState({ requests: [link('c', 3), link('b', 2), t1('a', 1)] } as never);
+      render(<AuthBanner />);
+      // 'a' is retired by the server while on screen, so the window waits for its replacement.
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('a', 1, { status: 'completed', updatedAt: '2026-12-01T10:00:04.000Z' }) } as never); });
+      expect(open()).toBe('https://docs.example.com/page-b');
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss this link' }));
+      await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('b'));
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: link('b', 2, { status: 'completed' }) } as never); });
+      expect(open()).toBe('https://docs.example.com/page-c');
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: t1('a2', 5) } as never); });
+      expect(open()).toBe('https://docs.example.com/page-c');
+    });
+
+    test('a sign-in restarted while its Forward is still running is followed', () => {
+      forwardAuthCallback.mockReset().mockImplementation(() => new Promise(() => {}));
+      useAuth.setState({ requests: [t1('a', 2), link('d', 1, { terminalId: 't1' })] } as never);
+      render(<AuthBanner />);
+      fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+      fireEvent.paste(screen.getByPlaceholderText(/localhost/), { clipboardData: { getData: () => 'localhost:1/cb?code=a' } });
+      expect(forwardAuthCallback).toHaveBeenCalledWith('a', 'http://localhost:1/cb?code=a');
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('a', 2, { status: 'completed', updatedAt: '2026-12-01T10:00:04.000Z' }) } as never); });
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: t1('a2', 5) } as never); });
+      expect(open()).toBe('https://id.example.com/oauth/authorize?s=a2');
+    });
+
+    test('a retry soon after a forwarded callback is followed (the token exchange failed)', () => {
+      useAuth.setState({ requests: [t1('a', 2), link('d', 1)] } as never);
+      render(<AuthBanner />);
+      fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('a', 2, { status: 'callback_forwarded', updatedAt: '2026-12-01T10:00:04.000Z' }) } as never); });
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: t1('a2', 5) } as never); });
+      expect(open()).toBe('https://id.example.com/oauth/authorize?s=a2');
+    });
+
+    test('a link the user dismissed here is never followed, even by a newer one soon after', async () => {
+      useAuth.setState({ requests: [t1('x', 2), link('d', 1)] } as never);
+      render(<AuthBanner />);
+      fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss this link' }));
+      await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('x'));
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('x', 2, { status: 'completed', updatedAt: '2026-12-01T10:00:04.000Z' }) } as never); });
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: t1('x2', 5) } as never); });
+      expect(open()).toBe('https://docs.example.com/page-d');
+    });
+
+    test('after Dismiss all, the next burst opens on 1 of N even if a replacement lands', async () => {
+      dismissAllAuth.mockReset().mockResolvedValue({ completed: 2 });
+      useAuth.setState({ requests: [t1('x', 2), link('d', 1)] } as never);
+      render(<AuthBanner />);
+      fireEvent.click(screen.getByRole('button', { name: 'Next link' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss all' }));
+      await waitFor(() => expect(dismissAllAuth).toHaveBeenCalledTimes(1));
+      act(() => { useAuth.setState({ requests: [t1('x', 2, { status: 'completed', updatedAt: '2026-12-01T10:00:04.000Z' }), link('d', 1, { status: 'completed' })] } as never); });
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: link('e', 5, { terminalId: 't1' }) } as never); });
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: t1('x2', 6) } as never); });
+      expect(screen.getByText('1 of 2')).toBeInTheDocument();
+      expect(open()).toBe('https://docs.example.com/page-e');
+    });
+
+    test('a dismiss mark ends when its link has left', async () => {
+      useAuth.setState({ requests: [link('c', 3), t1('a', 1)] } as never);
+      render(<AuthBanner />);
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss this link' }));
+      await waitFor(() => expect(completeAuth).toHaveBeenCalledWith('a'));
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('a', 1, { status: 'completed' }) } as never); });
+      // A late 'opened' update brings 'a' back; the user goes to it, and then its CLI restarts.
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('a', 1, { status: 'opened' }) } as never); });
+      fireEvent.click(screen.getByRole('button', { name: 'Previous link' }));
+      expect(open()).toBe('https://id.example.com/oauth/authorize?s=a');
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:updated', request: t1('a', 1, { status: 'completed', updatedAt: '2026-12-01T10:00:04.000Z' }) } as never); });
+      act(() => { useAuth.getState().applyEvent({ type: 'auth:request', request: t1('a2', 5) } as never); });
+      expect(open()).toBe('https://id.example.com/oauth/authorize?s=a2');
+    });
+  });
+
   test('a link from the same thread long after does not pull the user off the link they chose', () => {
     const t1 = (id: string, extra: Record<string, unknown>) =>
       link(id, 0, { url: `https://id.example.com/oauth/authorize?s=${id}`, source: 'browser-env', terminalId: 't1', ...extra });
