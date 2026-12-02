@@ -55,7 +55,6 @@ import { can } from '../../lib/profile';
 import { useStableOrder } from '../../hooks/useStableOrder';
 import { ChatMode } from '../endless/LazyChatMode';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
-import { ShareChip } from '../share/ShareChip';
 
 const AnalyticsView = lazy(() => import('../analytics/AnalyticsView').then((m) => ({ default: m.AnalyticsView })));
 
@@ -271,7 +270,6 @@ export function MobileApp() {
               <DotsThree size={22} weight="bold" />
             </button>
           )}
-          {leafTab && <ShareChip terminalId={leafTab.id} />}
           {leafTab && <Slot name="thread.header.actions" terminal={leafTab} />}
           {leafTab && <AlertBell terminalId={leafTab.id} />}
           {leafTab && (

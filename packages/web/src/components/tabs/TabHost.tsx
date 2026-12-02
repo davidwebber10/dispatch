@@ -11,7 +11,7 @@ import { useTabs } from '../../stores/tabs';
 import { TransportToggle } from '../layout/TransportToggle';
 import { AlertBell } from '../layout/AlertBell';
 import { ApprovalsControl } from './chat/ApprovalsControl';
-import { ShareChip } from '../share/ShareChip';
+import { ShareBar } from '../share/ShareBar';
 import { ShareApprovalCards } from '../share/ShareApprovalCards';
 import { usesOsLook } from '../../lib/hostContext';
 import { Slot } from '../../plugins/PluginView';
@@ -73,13 +73,14 @@ function AiThread({ tab }: { tab: Terminal }) {
           {/* A shared viewer's flagged prompt, in the thread frame above the terminal (2026-12-01). */}
           <ShareApprovalCards terminalId={tab.id} />
           <TerminalTab terminalId={tab.id} footer={<CliStatusCard key={tab.id} tab={tab} />} />
+          {/* The share bar: under the terminal on the desktop, under the phone's composer (2026-12-01). */}
+          <ShareBar terminalId={tab.id} />
         </>
       )}
       {/* Desktop: the CLI⇄Pretty transport switch floats over the top-right (the only render
           switch now; mobile keeps the same control in its header). */}
       {!isMobile && (
         <div ref={floatingRef} data-testid="thread-floating-controls" style={{ position: 'absolute', top: 4, right: FLOATING_RIGHT, zIndex: 12, display: 'flex', gap: 6 }}>
-          <ShareChip terminalId={tab.id} floating />
           <Slot name="thread.header.actions" terminal={tab} floating />
           {/* The OS look puts the bell in the top bar, next to the theme switch (OsTopBarActions). */}
           {!usesOsLook() && <AlertBell terminalId={tab.id} floating />}

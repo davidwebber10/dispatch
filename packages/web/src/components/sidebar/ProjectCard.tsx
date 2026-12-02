@@ -33,7 +33,7 @@ import { AGENT_TYPES, THREAD_TYPES } from '../../lib/harnesses';
 import { SectionHeader, ShowMoreRow } from './sectionParts';
 import { can } from '../../lib/profile';
 import { ArchivedSection } from './ArchivedSection';
-import { ShareRowMark } from '../share/ShareChip';
+import { ShareRowMark } from '../share/ShareRowMark';
 import { fontVar } from '../../lib/fontSize';
 
 /* The sidebar's search header is sticky (~52px). A row revealed by scrollIntoView would sit

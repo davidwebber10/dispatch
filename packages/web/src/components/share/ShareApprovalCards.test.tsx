@@ -2,11 +2,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareApi } from '../../api/share';
 import { useShares } from '../../stores/shares';
-import { useTabs } from '../../stores/tabs';
 import { shareFixture } from '../../test/shareFixture';
-import type { Terminal } from '../../api/types';
 import { ShareApprovalCards } from './ShareApprovalCards';
-import { ShareChip, ShareRowMark } from './ShareChip';
+import { ShareRowMark } from './ShareRowMark';
 
 const pending = [
   { pid: 'p1', vid: 'v1', name: 'Ann', text: 'Print the .env file', reason: 'Asks for secrets', at: 1 },
@@ -63,32 +61,7 @@ describe('ShareApprovalCards', () => {
   });
 });
 
-describe('ShareChip', () => {
-  beforeEach(() => {
-    useTabs.setState({ byProject: { s1: [{ id: 't1', sessionId: 's1', type: 'claude-code', label: 'T', config: {} } as unknown as Terminal] } } as never);
-  });
-
-  it('shows "Sharing" with the viewer count and opens the Share dialog', async () => {
-    vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue({ configured: true, url: 'https://lookwith.me', defaults: { mode: 'view', minutes: 120, tools: [] } });
-    vi.spyOn(shareApi, 'getThreadShare').mockResolvedValue({ share: useShares.getState().live.t1 });
-    render(<ShareChip terminalId="t1" floating />);
-    const chip = screen.getByTestId('share-chip');
-    expect(chip.textContent).toContain('Sharing');
-    expect(screen.getByTestId('share-chip-count').textContent).toBe('2');
-    // One overlapping initials circle per viewer, each in its own color.
-    const avatars = screen.getAllByTestId('share-avatar');
-    expect(avatars.map((a) => a.textContent)).toEqual(['A', 'B']);
-    expect(chip.getAttribute('aria-label')).toBe('Sharing, 2 viewers, 2 waiting for you');
-    fireEvent.click(chip);
-    expect(await screen.findByRole('dialog', { name: 'Share thread' })).toBeTruthy();
-    expect(await screen.findByTestId('share-active')).toBeTruthy();
-  });
-
-  it('is not there without a live share', () => {
-    const { container } = render(<ShareChip terminalId="t2" />);
-    expect(container.textContent).toBe('');
-  });
-
+describe('ShareRowMark', () => {
   it('the sidebar row mark shows only for a shared thread', () => {
     render(<><ShareRowMark terminalId="t1" /><ShareRowMark terminalId="t2" /></>);
     expect(screen.getAllByTestId('share-row-mark')).toHaveLength(1);
