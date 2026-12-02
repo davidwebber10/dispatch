@@ -72,14 +72,15 @@ export class PTYManager extends EventEmitter {
 
   /**
    * Share a thread live: the owner's typing waits while a shared viewer's turn runs (share/service.ts
-   * holdPtyInput). True = held; `write` types it later.
+   * holdPtyInput). True = held; `write` types it later. `source`: who sent a message the daemon types in
+   * (a coordinator, a wake, a watch, the usage-limit resume); absent for the owner's own keys.
    */
-  inputHold?: (sessionId: string, data: string, write: () => void) => boolean;
+  inputHold?: (sessionId: string, data: string, write: () => void, source?: string) => boolean;
 
-  write(sessionId: string, data: string): void {
+  write(sessionId: string, data: string, source?: string): void {
     const managed = this.ptys.get(sessionId);
     if (!managed) return;
-    if (this.inputHold?.(sessionId, data, () => this.ptys.get(sessionId)?.process.write(data))) return;
+    if (this.inputHold?.(sessionId, data, () => this.ptys.get(sessionId)?.process.write(data), source)) return;
     managed.process.write(data);
   }
 

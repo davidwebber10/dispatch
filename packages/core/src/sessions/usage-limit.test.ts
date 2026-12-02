@@ -18,9 +18,9 @@ import { StatusService } from '../status/service.js';
 
 class FakePty extends EventEmitter {
   alive = new Set<string>();
-  writes: { id: string; data: string }[] = [];
+  writes: { id: string; data: string; source?: string }[] = [];
   isAlive(id: string) { return this.alive.has(id); }
-  write(id: string, data: string) { this.writes.push({ id, data }); }
+  write(id: string, data: string, source?: string) { this.writes.push({ id, data, ...(source ? { source } : {}) }); }
   kill(id: string) { this.alive.delete(id); }
   spawn(id: string) { this.alive.add(id); return 1234; }
   setDefaultEnv() {}
@@ -216,6 +216,17 @@ describe('usage-limit wake into a Codex terminal thread', () => {
     expect(marked).toEqual([]);
     svc.resumeAfterUsageLimit('cx', 'go');
     expect(marked).toEqual(['cx']);
+  });
+
+  it('share review 2 (M2): the auto-resume asks the share gate first; a PTY resume is typed with a daemon source', () => {
+    seed('st', { type: 'claude-code', config: { transport: 'structured' } });
+    structured.live.add('st');
+    const order: string[] = [];
+    svc.setAutoResumeGuard((id) => order.push(`guard ${id}:${structured.sent.length}`));
+    svc.resumeAfterUsageLimit('st', 'go');
+    svc.resumeAfterUsageLimit('cx', 'go');
+    expect(order).toEqual(['guard st:0', 'guard cx:1']);
+    expect(pty.writes.at(-1)).toMatchObject({ id: 'cx', source: 'daemon' });
   });
 
   it('the wake reports the transport it used, and only a terminal wake keeps the retry chain', () => {

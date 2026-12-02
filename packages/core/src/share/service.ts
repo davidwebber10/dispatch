@@ -20,7 +20,7 @@ import { hashPin, newPin, newPinSalt, newShareId } from './ids.js';
 import { PromptPipeline, type ApprovalMode, type PendingPrompt, type PipelineShare, type TurnsLike } from './pipeline.js';
 import { screenPrompt, type ScreenContext, type Verdict } from './screen.js';
 import { endShareRow, getShare, insertShare, listLiveShares, liveShareFor, liveSharesFor, updateShare, type ShareRow } from './store.js';
-import { denyOutput, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
+import { denyOutput, needsAsk, toolDenied, toolDeniedSync, toolsProblem, type DenyOutput, type GateContext, type ViewerTurn } from './tool-gate.js';
 import { capItems, shareItem, transcriptItems, type ShareItem } from './content.js';
 import { viewerMessage, viewerTagOf } from './viewer-prefix.js';
 import { maskFrame } from './mask.js';
@@ -41,7 +41,10 @@ export interface ShareInfo {
    */
   pending: { pid: string; vid: string; name: string; text: string; length: number; reason: string; at: number }[];
   interactAllowed: boolean;
-  /** A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's next turn), or null. */
+  /**
+   * A viewer's turn holds the thread now: 'pending' | 'open' | 'closed' (stopped; tools denied until the owner's
+   * next turn), or null. A turn that has ended (its internal phase 'done') shows as null.
+   */
   viewerTurn: { phase: 'pending' | 'open' | 'closed'; name: string } | null;
 }
 
@@ -104,6 +107,13 @@ export interface ShareServiceDeps {
    * gate was set up has none): only then may viewers type into it. Absent = every Claude thread (tests).
    */
   gateReady?: (terminalId: string) => boolean;
+  /** A Claude hook of the thread called in (security review 2, L9): its process has hooks, so the gate is ready. */
+  gateHookSeen?: (terminalId: string) => void;
+  /**
+   * The messages a Pretty thread's CLI holds and has not answered yet (security review 2, H1). A viewer message
+   * goes in only at 0, and its turn ends only at the result that brings it back to 0. Absent = 0 (tests).
+   */
+  inFlight?: (terminalId: string) => number;
   /** The gate's WebFetch rules: this daemon's host names and ports; a DNS seam for tests. */
   gate?: Partial<GateContext['fetch']> & { home?: string };
   journal?: JournalLike;
@@ -199,7 +209,7 @@ export class ShareService {
       },
       startPhase: (tid) => (d.threads.get(tid)?.structured ? 'open' : 'pending'),
       cwd: (tid) => d.threads.get(tid)?.cwd ?? null,
-      isBusy: (tid) => this.busy.has(tid),
+      isBusy: (tid) => this.busy.has(tid) || this.inFlight(tid) > 0,
       share: (id) => this.pipelineShare(id),
       sendState: (id, pid, state, reason) => this.sendState(id, pid, state, reason),
       notifyFlagged: (share, p) => this.notifyFlagged(share, p),
@@ -230,6 +240,7 @@ export class ShareService {
   }
 
   private now(): number { return this.d.now?.() ?? Date.now(); }
+  private inFlight(tid: string): number { try { return this.d.inFlight?.(tid) ?? 0; } catch { return 0; } }
 
   // ── settings ────────────────────────────────────────────────────────────────
 
@@ -257,7 +268,8 @@ export class ShareService {
 
   private viewerTurnOf(tid: string): ShareInfo['viewerTurn'] {
     const t = this.d.turns.get(tid);
-    return t ? { phase: t.phase, name: t.name } : null;
+    // A done turn is over for the owner (its gate only denies a late tool call until the next message).
+    return t && t.phase !== 'done' ? { phase: t.phase, name: t.name } : null;
   }
 
   /** The live shares (GET /api/shares). */
@@ -399,6 +411,8 @@ export class ShareService {
     const next = getShare(this.d.db, row.id)!;
     const l = this.live.get(row.id);
     if (l) { l.row = next; this.armExpiry(l); }
+    // M7: a new approval, or a new tool that needs "ask": the queued prompts the owner did not approve go back to the owner.
+    if (approval !== row.approval || tools.some((t) => needsAsk(t) && !row.tools.includes(t))) this.pipeline.requeueForOwner(row.id);
     this.changed(terminalId, mode);
     return this.info(next);
   }
@@ -618,9 +632,20 @@ export class ShareService {
   /** A turn of the thread ended: the viewer turn (and its gate) ends, and the next prompt may go. */
   private turnEnded(tid: string, why: 'stop' | 'exit'): void {
     this.setBusy(tid, false);
-    const had = this.d.turns.has(tid);
+    // H1: a result that leaves a message unanswered in the CLI is not the end of the last message's turn.
+    if (why === 'stop' && this.inFlight(tid) > 0) return;
+    const before = this.viewerTurnOf(tid);
     this.pipeline.onTurnEnd(tid, why);
-    if (had !== this.d.turns.has(tid)) this.changed(tid, 'interact');
+    const after = this.viewerTurnOf(tid);
+    if (before?.phase !== after?.phase || before?.name !== after?.name) this.changed(tid, 'interact');
+  }
+
+  /**
+   * A usage-limit auto-resume is about to go to the thread (sessions/service.ts resumeAfterUsageLimit). When
+   * the last turn was a viewer's, the gate closes: the resume waits until the owner's own next message.
+   */
+  beforeAutoResume(tid: string): void {
+    if (this.pipeline.closeForResume(tid)) this.changed(tid, 'interact');
   }
 
   // ── the owner's input during a viewer turn (review item 2) ─────────────────
@@ -637,25 +662,40 @@ export class ShareService {
    * The owner types into a CLI thread (PtyManager's input hold). True = held until the viewer turn
    * ends. A lone Escape or Ctrl-C stops the viewer turn instead, and passes through.
    */
-  holdPtyInput(tid: string, data: string, write: () => void): boolean {
-    if (this.delivering === tid || !this.pipeline.holding(tid)) return false;
-    if (STOP_KEYS.has(data)) { this.pipeline.stopTurn(tid); this.changed(tid, 'interact'); return false; }
-    const list = this.held.get(tid) ?? [];
-    list.push(write);
-    this.held.set(tid, list);
-    return true;
-  }
-
-  /** A message to a Pretty thread (the structured manager's input hold). True = held. */
-  holdStructuredInput(tid: string, source: string | undefined, send: () => void): boolean {
-    if (source === 'viewer' || this.delivering === tid) return false;
+  holdPtyInput(tid: string, data: string, write: () => void, source?: string): boolean {
+    if (this.delivering === tid) return false;
     if (this.pipeline.holding(tid)) {
-      const list = this.held.get(tid) ?? [];
-      list.push(send);
-      this.held.set(tid, list);
+      if (source === undefined && STOP_KEYS.has(data)) { this.pipeline.stopTurn(tid); this.changed(tid, 'interact'); return false; }
+      this.hold(tid, write);
       return true;
     }
-    this.pipeline.onOwnerTurn(tid); // the owner's own turn starts: a stopped viewer turn's gate ends
+    // M3: a closed turn ends only at the owner's own prompt. A message the daemon types in (a coordinator, a
+    // wake, a watch, a usage-limit resume: it has a source) waits; the owner's keys (no source) pass.
+    if (this.d.turns.get(tid)?.phase === 'closed' && source !== undefined && source !== 'user') {
+      this.hold(tid, write);
+      return true;
+    }
+    return false;
+  }
+
+  private hold(tid: string, f: () => void): void {
+    const list = this.held.get(tid) ?? [];
+    list.push(f);
+    this.held.set(tid, list);
+  }
+
+  /** A message to a Pretty thread (the structured manager's input hold). True = held (or, for a viewer message, dropped). */
+  holdStructuredInput(tid: string, source: string | undefined, send: () => void): boolean {
+    if (this.delivering === tid) return false;
+    // M1: a viewer message goes in only through the pipeline (with its gate). A resend from anywhere else
+    // (recoverLostConversation, a replay) is dropped: true, and `send` is never called.
+    if (source === 'viewer') {
+      console.warn(`[share] a viewer message to ${tid} that the share service is not delivering was dropped`);
+      return true;
+    }
+    if (this.pipeline.holding(tid)) { this.hold(tid, send); return true; }
+    // The message's own turn starts: a done turn ends; a closed one only for the owner (M3), else it waits.
+    if (!this.pipeline.onOwnerTurn(tid, source)) { this.hold(tid, send); return true; }
     return false;
   }
 
@@ -756,6 +796,7 @@ export class ShareService {
   async hookEvent(terminalId: string, payload: unknown, gateOnly = false): Promise<DenyOutput | null> {
     const p = (payload && typeof payload === 'object' ? payload : {}) as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; prompt?: unknown; cwd?: unknown };
     const ev = p.hook_event_name;
+    try { this.d.gateHookSeen?.(terminalId); } catch { /* never block a hook */ }
     if (!gateOnly) {
       if (ev === 'UserPromptSubmit') { this.pipeline.onPromptSubmit(terminalId, p.prompt); this.setBusy(terminalId, true); this.changed(terminalId, 'interact'); }
       else if (ev === 'Stop' || ev === 'StopFailure') this.turnEnded(terminalId, 'stop');

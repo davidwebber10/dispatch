@@ -36,7 +36,7 @@ class FakeWs extends EventEmitter { sent: any[] = []; send(s: string) { this.sen
 let dirs: string[] = [];
 afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); dirs = []; });
 
-type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number; db?: Database.Database; dir?: string; secrets?: string[]; gateReady?: (tid: string) => boolean; fetch?: (url: string, init: RequestInit) => Promise<Response> };
+type SetupOpts = { configured?: boolean; threads?: Record<string, Partial<ShareThread>>; now?: () => number; db?: Database.Database; dir?: string; secrets?: string[]; gateReady?: (tid: string) => boolean; inFlight?: (tid: string) => number; gateHookSeen?: (tid: string) => void; fetch?: (url: string, init: RequestInit) => Promise<Response> };
 function setup(opts: SetupOpts = {}) {
   const db = opts.db ?? new Database(':memory:');
   if (!opts.db) initSchema(db);
@@ -67,6 +67,8 @@ function setup(opts: SetupOpts = {}) {
     turns, ownerName: () => 'David',
     knownSecrets: () => opts.secrets ?? [],
     gateReady: opts.gateReady,
+    ...(opts.inFlight ? { inFlight: opts.inFlight } : {}),
+    ...(opts.gateHookSeen ? { gateHookSeen: opts.gateHookSeen } : {}),
     gate: { ownHosts: ['mac'], ownPorts: [3456], lookup: async () => ['93.184.215.14'] },
     broadcast: (e) => events.push(e),
     fetch: fetchImpl as never,
@@ -220,6 +222,8 @@ describe('ShareService: viewer prompts and the gate', () => {
     expect(k.svc.canUseTool('t1', 'Write', {})).toMatch(/Read/);
     expect(k.svc.forTerminal('t1').interact?.viewerTurn).toEqual({ phase: 'open', name: 'Ana' });
     k.manager.emit('idle', 't1', {});
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).not.toBeNull(); // done: no tool until the next message
+    expect(k.svc.holdStructuredInput('t1', 'user', () => {})).toBe(false);
     expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
     expect(info.id).toBeTruthy();
   });
@@ -240,6 +244,8 @@ describe('ShareService: viewer prompts and the gate', () => {
     await k.svc.hookEvent('t1', { hook_event_name: 'Stop' }, true);
     expect(await k.svc.hookEvent('t1', pre('Bash'), true)).not.toBeNull();
     await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).not.toBeNull(); // done until the next prompt
+    await k.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: 'the owner types' });
     expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
     expect(fs.existsSync(markerPath(path.join(k.dir, 'share-gate'), 't1'))).toBe(false);
   });
@@ -415,7 +421,7 @@ describe('ShareService: security review 2026-12-01', () => {
     await viewerTurn(k);
     const sends: string[] = [];
     expect(k.svc.holdStructuredInput('t1', 'user', () => sends.push('owner'))).toBe(true);
-    expect(k.svc.holdStructuredInput('t1', 'viewer', () => {})).toBe(false);
+    expect(k.svc.holdStructuredInput('t1', 'viewer', () => {})).toBe(true); // review 2, M1: dropped
     expect(k.svc.stopTurn('t1')).toBe(true);
     expect(k.interrupts).toEqual(['t1']);
     expect(sends).toEqual(['owner']);
@@ -671,5 +677,133 @@ describe('ShareService: security review 2 (Fable)', () => {
     expect(p.length).toBe(p.text.length);
     k.svc.approve(info.id, p.pid);
     expect(k.sent[0][1]).not.toMatch(/[\u{E0000}-\u{E007F}\u202E]/u);
+  });
+
+  test('H1: Pretty: a viewer prompt waits until the CLI holds no unanswered message; its turn ends only at its own result', async () => {
+    const inflight = new Map<string, number>();
+    const k = setup({ threads: { t1: { structured: true } }, inFlight: (tid) => inflight.get(tid) ?? 0 });
+    await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30, approval: 'allow' });
+    // The owner's message 1 runs; message 2 waits in the CLI's own queue.
+    k.manager.emit('busy', 't1');
+    inflight.set('t1', 2);
+    await viewerTurn(k, 'run rm -rf');
+    expect(k.sent).toHaveLength(0);
+    inflight.set('t1', 1);
+    k.manager.emit('idle', 't1', {}); // the result of message 1
+    expect(k.sent).toHaveLength(0); // message 2 is still in the CLI
+    inflight.set('t1', 0);
+    k.manager.emit('idle', 't1', {}); // the result of message 2
+    expect(k.sent).toHaveLength(1);
+    inflight.set('t1', 1); // the viewer message is in the CLI now
+    expect(k.svc.canUseTool('t1', 'Bash', {})).not.toBeNull();
+    k.manager.emit('idle', 't1', {}); // a stray turn end while the viewer message is unanswered
+    expect(k.svc.canUseTool('t1', 'Bash', {})).not.toBeNull();
+    expect(k.turns.get('t1')?.phase).toBe('open');
+    inflight.set('t1', 0);
+    k.manager.emit('idle', 't1', {}); // the viewer message's own result
+    expect(k.svc.forTerminal('t1').interact?.viewerTurn).toBeNull();
+  });
+
+  test('M1: a viewer message that the share service is not delivering is dropped (a resend never runs ungated)', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'allow' });
+    const sends: string[] = [];
+    expect(k.svc.holdStructuredInput('t1', 'viewer', () => sends.push('resend'))).toBe(true);
+    await viewerTurn(k);
+    k.manager.emit('failed', 't1'); k.manager.emit('exit', 't1');
+    expect(k.svc.holdStructuredInput('t1', 'viewer', () => sends.push('resend'))).toBe(true);
+    k.svc.holdStructuredInput('t1', 'user', () => {});
+    expect(sends).toEqual([]);
+  });
+
+  test('M2: CLI: Stop moves the viewer turn to done (every tool denied) until the next UserPromptSubmit; the queue may replace it', async () => {
+    const k = setup();
+    await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30, approval: 'allow' });
+    await viewerTurn(k);
+    await submitLast(k);
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    // Another Stop hook blocked, and the model goes on: still no tool.
+    expect(await k.svc.hookEvent('t1', pre('Read', { file_path: path.join(k.dir, 'a.txt') }))).not.toBeNull();
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).not.toBeNull();
+    expect(k.svc.forTerminal('t1').interact?.viewerTurn).toBeNull();
+    expect(k.svc.holdPtyInput('t1', 'x', () => {})).toBe(false); // the owner may type
+    // The next viewer prompt replaces the done turn.
+    await viewerTurn(k, 'second');
+    expect(k.sent).toHaveLength(2);
+    expect(k.turns.get('t1')?.phase).toBe('pending');
+    await submitLast(k);
+    await k.svc.hookEvent('t1', { hook_event_name: 'Stop' });
+    await k.svc.hookEvent('t1', { hook_event_name: 'UserPromptSubmit', prompt: 'the owner types' });
+    expect(await k.svc.hookEvent('t1', pre('Bash'))).toBeNull();
+    expect(fs.existsSync(markerPath(path.join(k.dir, 'share-gate'), 't1'))).toBe(false);
+  });
+
+  test('M2: a usage-limit auto-resume after a viewer turn goes in only under a closed gate, held until the owner acts', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30, approval: 'allow' });
+    await viewerTurn(k);
+    k.manager.emit('scheduled', 't1', 'usage limit'); // the viewer turn hit the usage limit
+    k.svc.beforeAutoResume('t1');
+    expect(k.turns.get('t1')?.phase).toBe('closed');
+    const sends: string[] = [];
+    expect(k.svc.holdStructuredInput('t1', undefined, () => sends.push('continue'))).toBe(true);
+    expect(k.svc.canUseTool('t1', 'Read', { file_path: path.join(k.dir, 'a') })).not.toBeNull();
+    expect(k.svc.holdStructuredInput('t1', 'user', () => {})).toBe(false);
+    expect(sends).toEqual(['continue']);
+    // No viewer turn: nothing to close.
+    k.svc.beforeAutoResume('t1');
+    expect(k.turns.get('t1')).toBeNull();
+  });
+
+  test('M3: only the owner (source user) ends a closed turn; coordinator, wake and watch messages wait', async () => {
+    const k = setup({ threads: { t1: { structured: true }, t2: {} } });
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'allow' });
+    await viewerTurn(k);
+    k.svc.stopTurn('t1');
+    const sends: string[] = [];
+    for (const src of ['coordinator', 'daemon', 'watch', undefined] as const) {
+      expect(k.svc.holdStructuredInput('t1', src as never, () => sends.push(String(src))), String(src)).toBe(true);
+    }
+    expect(k.turns.get('t1')?.phase).toBe('closed');
+    expect(k.svc.holdStructuredInput('t1', 'user', () => sends.push('user'))).toBe(false);
+    expect(sends).toEqual(['coordinator', 'daemon', 'watch', 'undefined']);
+    expect(k.turns.get('t1')).toBeNull();
+    // CLI: a sent message (it has a source) waits while closed; the owner's own keys pass.
+    await k.svc.create('t2', { mode: 'interact', tools: [], minutes: 30, approval: 'allow' });
+    await viewerTurn(k);
+    k.svc.stopTurn('t2');
+    expect(k.svc.holdPtyInput('t2', 'msg\r', () => {}, 'coordinator')).toBe(true);
+    expect(k.svc.holdPtyInput('t2', 'msg\r', () => {}, 'user')).toBe(false);
+    expect(k.svc.holdPtyInput('t2', 'x', () => {})).toBe(false);
+  });
+
+  test('M7: a PATCH that changes the approval or adds a full-control tool moves queued prompts the owner did not approve back to pending', async () => {
+    const k = setup({ threads: { t1: { structured: true } } });
+    await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30, approval: 'filter' });
+    k.manager.emit('busy', 't1');
+    await viewerTurn(k, 'clean one');
+    expect(k.svc.forTerminal('t1').interact?.pending).toHaveLength(0); // passed the screen, queued
+    await k.svc.patch('t1', 'interact', { minutes: 60 });
+    expect(k.svc.forTerminal('t1').interact?.pending).toHaveLength(0); // no policy change: still queued
+    await k.svc.patch('t1', 'interact', { approval: 'ask', tools: ['Read', 'Bash'] });
+    expect(k.svc.forTerminal('t1').interact?.pending).toMatchObject([{ name: 'Ana', text: 'clean one' }]);
+    expect(k.hosts[0].of('prompt-state').at(-1).state).toBe('waiting');
+    k.manager.emit('idle', 't1', {});
+    expect(k.sent).toHaveLength(0);
+  });
+
+  test('L9: a CLI viewer prompt is refused (not delivered) while the gate hook has not called in; the hook call reports itself', async () => {
+    let ready = true;
+    const seen: string[] = [];
+    const k = setup({ gateReady: () => ready, gateHookSeen: (tid) => seen.push(tid) });
+    await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'allow' });
+    k.manager.emit('busy', 't1');
+    await viewerTurn(k); // queued: the thread is busy
+    ready = false; // the process restarted and its hooks have not called in
+    k.manager.emit('idle', 't1', {});
+    expect(k.sent).toHaveLength(0);
+    expect(k.hosts[0].of('prompt-state').at(-1).state).toBe('blocked');
+    await k.svc.hookEvent('t1', { hook_event_name: 'SessionStart' });
+    expect(seen).toEqual(['t1']);
   });
 });

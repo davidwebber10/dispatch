@@ -182,7 +182,8 @@ export class SpawnInjection {
         fs.writeFileSync(file, JSON.stringify(settings, null, 2), { mode: 0o600 });
         try { fs.chmodSync(file, 0o600); } catch { /* best effort on FS that lacks chmod */ }
         publishToAgent(file);
-        if (gateCommand) ctx.shareGate?.ready.mark(terminalId);
+        // A CLI process is gated only once one of its hooks calls in (share review 2, L9: hooks may be off).
+        if (gateCommand) { const r = ctx.shareGate?.ready; if (r?.expect) r.expect(terminalId); else r?.mark(terminalId); }
         return { claudeSettingsPath: file };
       } catch {
         return undefined; // hooks are best-effort; never block a spawn

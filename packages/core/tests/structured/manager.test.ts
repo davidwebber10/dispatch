@@ -1030,3 +1030,14 @@ it('marks the first result frame of a resumed CLI process as firstResult, and no
   expect(results.slice(2).map((r) => r.telemetry?.firstResult === true)).toEqual([true, false]);
   expect(results[2].telemetry.counterScope).not.toBe(results[0].telemetry.counterScope);
 });
+
+it('inFlight counts the messages in the CLI that no result has answered yet (share review 2, H1)', async () => {
+  spawnFake(m, 't1');
+  await waitForEvent(m, 't1', (e) => e.type === 'system');
+  expect(m.inFlight('t1')).toBe(0);
+  m.sendMessage('t1', 'one');
+  m.sendMessage('t1', 'two');
+  expect(m.inFlight('t1')).toBe(2);
+  await waitFor(() => m.inFlight('t1') === 0);
+  expect(m.inFlight('nobody')).toBe(0);
+});

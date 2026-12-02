@@ -131,6 +131,7 @@ import { ShareService } from '../share/service.js';
 import { ShareServerConfigStore, defaultVault } from '../share/config.js';
 import { TurnStore, markerDir } from '../share/turns.js';
 import { installGateHook } from '../share/gate-hook.js';
+import { GateReadiness } from '../share/gate-ready.js';
 import { ownerDisplayName } from '../share/owner-name.js';
 import { InboxSecretStore } from '../inbox/secret-store.js';
 import { readSessionBackfill } from '../sessions/cc-sessions.js';
@@ -867,13 +868,15 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // it fails closed, where an HTTP hook would let a tool run while the daemon is down.
   const shareGateDir = markerDir(dataDir);
   const shareGateScript = installGateHook(shareGateDir);
-  const shareGateReady = new Set<string>();
+  const shareGateReady = new GateReadiness();
   const shareGateCtx = { ownHosts: [os.hostname()], ownPorts: [] as number[] };
   const shareInbox = new InboxSecretStore(db, dataDir);
   const share = new ShareService({
     db, config: new ShareServerConfigStore(dataDir, defaultVault()),
     turns: new TurnStore(db, shareGateDir),
     gateReady: (tid) => shareGateReady.has(tid),
+    gateHookSeen: (tid) => shareGateReady.seen(tid),
+    inFlight: (tid) => (harnesses.claude instanceof ClaudeStructuredSessionManager ? harnesses.claude.inFlight(tid) : 0),
     gate: shareGateCtx,
     ownerName: ownerDisplayName,
     knownSecrets: () => {
@@ -912,7 +915,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     harnesses.claude.viewerGate = (tid, tool, input) => share.canUseTool(tid, tool, input);
     harnesses.claude.inputHold = (tid, source, send) => share.holdStructuredInput(tid, source, send);
   }
-  ptyManager.inputHold = (tid, data, write) => share.holdPtyInput(tid, data, write);
+  ptyManager.inputHold = (tid, data, write, source) => share.holdPtyInput(tid, data, write, source);
+  sessionService.setAutoResumeGuard((tid) => share.beforeAutoResume(tid));
   let sharesRestored = false;
   // The one list of /api routes.
   mountApiRoutes(app, {
@@ -985,7 +989,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         hooksDir: runDirFor(dataDir, 'hooks'),
         codexHelperPath: path.resolve(here, '../../scripts/codex-notify.mjs'),
         grokHelperPath: path.resolve(here, '../../scripts/grok-hook.mjs'),
-        shareGate: { script: shareGateScript, dir: shareGateDir, ready: { mark: (tid) => { shareGateReady.add(tid); } } },
+        shareGate: { script: shareGateScript, dir: shareGateDir, ready: { mark: (tid) => shareGateReady.mark(tid), expect: (tid) => shareGateReady.expect(tid) } },
       });
       shareGateCtx.ownPorts.push(port);
       // Live shares reconnect to their relay rooms once the daemon listens (outbound sockets only).

@@ -68,10 +68,13 @@ describe('the viewer prompt pipeline', () => {
     expect(order).toEqual(['begin t1 open', 'deliver t1']);
   });
 
-  test('the turn ends at idle: the gate opens', async () => {
+  test('the turn ends at idle: done (every tool denied) until the next message starts a turn', async () => {
     const { p, endTurn } = setup();
     await p.onPrompt('s1', prompt('p1'));
     endTurn();
+    expect(p.turns.get('t1')?.phase).toBe('done');
+    expect(p.holding('t1')).toBe(false);
+    expect(p.onOwnerTurn('t1', 'coordinator')).toBe(true);
     expect(p.turns.get('t1')).toBeNull();
   });
 
@@ -240,8 +243,10 @@ describe('the viewer prompt pipeline', () => {
       p.onPromptSubmit('t1', `<shared-viewer name="Ana" nonce="${nonces[0]}">hello</shared-viewer>`);
       expect(p.turns.get('t1')?.phase).toBe('open');
       endTurn();
-      expect(p.turns.get('t1')).toBeNull();
+      expect(p.turns.get('t1')?.phase).toBe('done');
       expect(released).toEqual(['t1']);
+      p.onPromptSubmit('t1', 'the owner types');
+      expect(p.turns.get('t1')).toBeNull();
     });
 
     test('item 2: an exit ends a pending turn', async () => {
@@ -271,7 +276,9 @@ describe('the viewer prompt pipeline', () => {
       expect(p.turns.get('t1')?.phase).toBe('closed');
       expect(released).toEqual(['t1']);
       expect(p.stopTurn('t1')).toBe(false);
-      p.onOwnerTurn('t1');
+      expect(p.onOwnerTurn('t1', 'coordinator')).toBe(false); // only the owner ends a closed turn
+      expect(p.turns.get('t1')?.phase).toBe('closed');
+      expect(p.onOwnerTurn('t1', 'user')).toBe(true);
       expect(p.turns.get('t1')).toBeNull();
     });
 
@@ -282,7 +289,7 @@ describe('the viewer prompt pipeline', () => {
       busy.delete('t1');
       await p.onPrompt('s1', prompt('p2', 'next', 'Bo', 'v2'));
       expect(delivered).toHaveLength(1);
-      p.onOwnerTurn('t1');
+      p.onOwnerTurn('t1', 'user');
       expect(delivered).toHaveLength(2);
     });
   });

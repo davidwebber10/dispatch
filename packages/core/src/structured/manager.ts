@@ -95,6 +95,8 @@ interface Session {
   /** Messages sent since the last turn that ended without an error. A resume that Claude refuses
    *  ("No conversation found") never answered them, so they are handed back to be sent again. */
   unanswered?: { content: string | ContentBlock[]; source?: MessageSource }[];
+  /** Messages written to stdin minus the results seen since (share review 2, H1). Never below 0. */
+  inFlight?: number;
   /**
    * name+input of the most recent can_use_tool request seen in the CURRENT turn, reset
    * after each `result` boundary. Lets the `result` handler tell a turn that ended because
@@ -781,6 +783,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       }
       if (event?.type === 'result') {
         session.turnOpen = false;
+        session.inFlight = Math.max(0, (session.inFlight ?? 0) - 1);
         if (event.is_error !== true) session.unanswered = [];
         // Backstop: a CLI blocked on a request cannot end a turn, so a pending still set here is
         // stale. Cleared before the settle emits below, so the status sees it while the turn is open.
@@ -928,6 +931,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const s = this.sessions.get(terminalId);
     if (s) {
       (s.unanswered ??= []).push({ content, source });
+      if (s.child.stdin.writable) s.inFlight = (s.inFlight ?? 0) + 1;
       s.ring.push(ev, { quiet: true });
       // Always overwritten (even to undefined for an untagged send) so a stale tag from a
       // prior turn can never leak onto this one's `result` resolution.
@@ -959,6 +963,16 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
   noteDeclaredStatus(terminalId: string, decl: StatusDeclaration): void {
     const s = this.sessions.get(terminalId);
     if (s) s.declared = decl;
+  }
+
+  /**
+   * The messages this thread's CLI holds that no `result` has answered yet (share a thread live, review 2, H1):
+   * a shared viewer's message goes in only at 0. A process that is gone holds none.
+   */
+  inFlight(terminalId: string): number {
+    const s = this.sessions.get(terminalId);
+    if (!s || s.exitCode !== undefined) return 0;
+    return s.inFlight ?? 0;
   }
 
   /** The in-flight permission/question awaiting a human decision, or null. */

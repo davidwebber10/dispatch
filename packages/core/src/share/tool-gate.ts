@@ -102,10 +102,13 @@ export function toolAllowed(tools: readonly string[], name: string): boolean {
  * One viewer turn, as the gate sees it:
  *   pending — delivered, not started yet (CLI: before the UserPromptSubmit that carries its nonce);
  *   open    — the viewer's turn runs: the allowlist and the input rules apply;
- *   closed  — the turn was cut short (the owner stopped it, or the daemon restarted during it):
- *             every tool is denied until the owner's own next turn starts.
+ *   done    — the turn ended (its result, or Stop): every tool is denied until the next message starts a turn
+ *             (security review 2, M2: another Stop hook or a background task can make the model go on);
+ *             the next viewer prompt may replace it;
+ *   closed  — the turn was cut short (the owner stopped it, the daemon restarted during it, or a usage-limit
+ *             resume comes after it): every tool is denied until the owner's own next message.
  */
-export type TurnPhase = 'pending' | 'open' | 'closed';
+export type TurnPhase = 'pending' | 'open' | 'done' | 'closed';
 export interface ViewerTurn { shareId: string; nonce: string; name: string; tools: string[]; phase: TurnPhase; cwd: string | null }
 
 export interface DenyOutput {
@@ -141,6 +144,7 @@ export function toolDeniedSync(turn: ViewerTurn, toolName: string, input: unknow
   try {
     if (turn.phase === 'pending') return `A message from ${turn.name}, a shared viewer, has not started yet; no tool may run.`;
     if (turn.phase === 'closed') return 'A shared viewer\'s turn was stopped. No tool may run until the owner sends the next message.';
+    if (turn.phase === 'done') return `The turn of ${turn.name}, a shared viewer, has ended. No tool may run until the next message.`;
     if (!toolName || !toolAllowed(turn.tools, toolName)) return denyReason(turn.name, turn.tools);
     if (ctx.sessionCwd !== undefined && (!turn.cwd || !insideReal(turn.cwd, ctx.sessionCwd))) {
       return `The session now runs outside the thread's working directory, so no tool may run for ${turn.name}, a shared viewer.`;

@@ -151,7 +151,8 @@ export class ThreadMessages {
     // Deliberately NOT auto-relaunched the way a structured thread is: restarting a PTY would
     // discard the live terminal the human may be reading. Fail loudly instead.
     if (!this.ptyManager.isAlive(terminalId)) throw new Error('thread process is not running');
-    this.ptyManager.write(terminalId, ptyMessagePayload(text));
+    // The sender rides along to the share gate's input hold (share/service.ts holdPtyInput, review 2 M3).
+    this.ptyManager.write(terminalId, ptyMessagePayload(text), source ?? 'daemon');
     return { transport: 'pty', droppedNonText, delivered: text };
   }
 }
