@@ -635,10 +635,12 @@ export class ThreadSpawner {
     // Merge back any durably-stored `source` tags (see db/message-source.ts) — the
     // transcript itself carries none, so a revived thread would otherwise lose the "via
     // Dispatch" badge on every turn sent before the CLI process last exited.
+    const seedUuids = rawSeedEvents?.map((e) => (e as any)?.uuid).filter((u): u is string => typeof u === 'string') ?? [];
     const seedEvents = rawSeedEvents?.length
       ? applyDurableSources(
           rawSeedEvents,
-          messageSourceDb.getForUuids(this.db, terminal.id, rawSeedEvents.map((e) => (e as any)?.uuid).filter((u): u is string => typeof u === 'string')),
+          messageSourceDb.getForUuids(this.db, terminal.id, seedUuids),
+          messageSourceDb.getNamesForUuids(this.db, terminal.id, seedUuids),
         )
       : rawSeedEvents;
 

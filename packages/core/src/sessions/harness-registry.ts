@@ -119,7 +119,7 @@ export class HarnessRegistry {
     // this terminal's transcript and persist the pair, so a later disk-hydrated chat (after
     // the CLI process has exited) can still show the "via Dispatch" badge (see
     // readSessionBackfill's caller below and getConversation, both of which merge this back in).
-    m.on('message-source', (terminalId: string, source: messageSourceDb.MessageSource) => {
+    m.on('message-source', (terminalId: string, source: messageSourceDb.MessageSource, viewerName?: string) => {
       try {
         const t = terminalsDb.getById(this.db, terminalId);
         if (!t) return;
@@ -129,7 +129,7 @@ export class HarnessRegistry {
         if (!workDir || !sessionId) return;
         const exclude = messageSourceDb.listUuids(this.db, terminalId);
         const uuid = findNewestUnresolvedUserUuid(workDir, sessionId, exclude);
-        if (uuid) messageSourceDb.record(this.db, terminalId, uuid, source);
+        if (uuid) messageSourceDb.record(this.db, terminalId, uuid, source, viewerName);
       } catch { /* best effort — a missed tag just degrades to a plain bubble, never an error */ }
     });
   }

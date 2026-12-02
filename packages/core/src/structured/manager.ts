@@ -1,4 +1,5 @@
 // packages/core/src/structured/manager.ts
+import { viewerNameOf } from '../share/viewer-prefix.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
@@ -48,8 +49,8 @@ export type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string } };
 
-/** Who actually sent a turn: the human directly, or the coordinator via its agency tools. */
-export type MessageSource = 'user' | 'coordinator';
+/** Who actually sent a turn: the human directly, the coordinator via its agency tools, or a shared viewer (share/pipeline.ts). */
+export type MessageSource = 'user' | 'coordinator' | 'viewer';
 
 /** What an agent declared about how its turn ended, via the report_status tool. */
 export interface StatusDeclaration {
@@ -110,6 +111,8 @@ interface Session {
    * against a stale value; consumed (cleared) at the next `result`.
    */
   pendingSource?: MessageSource;
+  /** The viewer's name of a pending `viewer` source (persisted with it). */
+  pendingViewerName?: string;
   /**
    * A turn is in flight: set by sendMessage (and by an unprompted assistant frame), cleared at
    * `result`. The CLI also starts turns ITSELF (a background sub-agent or task finishing wakes
@@ -825,8 +828,9 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // the LAST thing the CLI writes for a turn) — so if it was sent with a source tag,
         // this is the earliest safe moment to resolve it to a real disk uuid (see
         // sessions/service.ts's 'message-source' listener, which does the disk read + persist).
-        if (session.pendingSource) this.fire('message-source', terminalId, session.pendingSource);
+        if (session.pendingSource) this.fire('message-source', terminalId, session.pendingSource, session.pendingViewerName);
         session.pendingSource = undefined;
+        session.pendingViewerName = undefined;
       }
     });
 
@@ -897,9 +901,11 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // unchanged (so an image block re-renders inline via the chat's image parser).
     const echoContent: ContentBlock[] = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
     // SENT_MARK: a sent message, never classified as harness context (journal/recorder.ts).
-    const ev: { type: 'user'; message: { role: 'user'; content: ContentBlock[] }; meta?: { source: MessageSource }; [SENT_MARK]: true } =
+    const ev: { type: 'user'; message: { role: 'user'; content: ContentBlock[] }; meta?: { source: MessageSource; viewerName?: string }; [SENT_MARK]: true } =
       { type: 'user', message: { role: 'user', content: echoContent }, [SENT_MARK]: true };
-    if (source) ev.meta = { source };
+    // A shared viewer's message (share/pipeline.ts) carries the viewer's name for the bubble's label.
+    const viewerName = source === 'viewer' ? viewerNameOf(content) ?? undefined : undefined;
+    if (source) ev.meta = viewerName ? { source, viewerName } : { source };
     const s = this.sessions.get(terminalId);
     if (s) {
       (s.unanswered ??= []).push({ content, source });
@@ -907,6 +913,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       // Always overwritten (even to undefined for an untagged send) so a stale tag from a
       // prior turn can never leak onto this one's `result` resolution.
       s.pendingSource = source;
+      s.pendingViewerName = viewerName;
     }
     this.fire('event', terminalId, ev);
     // Turn start: delivering a message kicks off work → the thread is busy.

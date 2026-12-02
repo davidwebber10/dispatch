@@ -167,8 +167,10 @@ export class ConversationReader {
     if (userUuids.length) {
       const sourceByUuid = messageSourceDb.getForUuids(this.deps.db, terminalId, userUuids);
       if (sourceByUuid.size) {
+        const nameByUuid = messageSourceDb.getNamesForUuids(this.deps.db, terminalId, userUuids);
         for (const it of items) {
           if (it.kind === 'user' && it.uuid && sourceByUuid.has(it.uuid)) it.source = sourceByUuid.get(it.uuid);
+          if (it.kind === 'user' && it.uuid && nameByUuid.has(it.uuid)) it.viewerName = nameByUuid.get(it.uuid);
         }
       }
     }
