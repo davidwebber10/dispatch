@@ -127,6 +127,8 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'GET /api/memory/search',
   'GET /api/memory/entries',
   'GET /api/memory/entries/:id',
+  // Chat's key reads memory across projects (Memory view "Ask your memory", spec 5.5); the browser's thread list is owner only.
+  'GET /api/memory/log/projects',
   'GET /api/memory/log/describe',
   'GET /api/memory/log/read',
   'POST /api/memory/log/sql',

@@ -27,6 +27,14 @@ export interface MemoryProject { id: string; name: string; archived: boolean }
 export interface ThreadCaller { terminalId: string; sessionId: string; harness: string }
 export interface ScopeInfo { scope: MemoryScope; label: string; projectId: string | null; pages: number; newNotes: number; remembered: boolean; archived: boolean }
 export type MemoryEvent = { type: 'memory:changed'; scope: MemoryScope };
+/**
+ * Chat's key (a Chat turn the owner or a thread report started; never a compaction or a voice lookup):
+ * it may READ the memory of every remembered project and of You (the Memory view's "Ask your memory"
+ * sends its question to Chat). It never writes: no route that writes has a Chat rule.
+ */
+export interface MemoryReader { reader: 'chat' }
+/** One project that has a log: the Memory browser's list, and memory_describe with no project for Chat. */
+export interface LogProjectInfo { id: string; name: string; threads: number; events: number; since: string | null; last: string | null; remembered: boolean }
 
 export interface MemoryDeps {
   db: Database.Database;
@@ -125,6 +133,98 @@ export class MemoryService {
     return this.deps.projects().find((p) => p.id === id)?.name ?? `Deleted project ${id.slice(0, 8)}`;
   }
 
+  // ---- Chat, the reader of every project (spec 5.5) ----
+
+  /** The projects whose log Chat may read: remembered, with a log file. */
+  private readerProjects(): string[] {
+    const s = readMemorySettings(this.db);
+    return (this.log?.projects() ?? []).filter((p) => projectRemembered(s, p));
+  }
+
+  /** Chat may read memory only while it is on. */
+  checkReader(): void {
+    if (!this.available()) throw new MemoryError('Memory is off. The person turns it on in Settings → Memory.', 403);
+  }
+
+  /** The one project log Chat may read: one it names, remembered, with a log. */
+  readerProject(project: string | null): string {
+    this.checkReader();
+    if (!project) throw new MemoryError('project is required: memory_describe with no project lists the projects that have a log');
+    const id = this.resolveProject(project);
+    if (!id) throw new MemoryError(`no project "${project}" with a log (memory_describe with no project lists them)`, 404);
+    if (!projectRemembered(readMemorySettings(this.db), id)) throw new MemoryError('Memory is off for this project: it keeps no log.', 403);
+    return id;
+  }
+
+  /** A project id, or a project's name (case does not matter), to the id of a project that has a log. */
+  private resolveProject(project: string): string | null {
+    const logs = this.log?.projects() ?? [];
+    if (logs.includes(project)) return project;
+    const want = project.trim().toLowerCase();
+    const named = this.deps.projects().filter((p) => p.name.trim().toLowerCase() === want && logs.includes(p.id));
+    return named.length === 1 ? named[0].id : null;
+  }
+
+  /**
+   * The projects that have a log, newest activity first: name, thread and event counts, first and last date.
+   * The person sees every log; Chat (`reader`) only the remembered ones.
+   */
+  logProjects(reader = false): LogProjectInfo[] {
+    if (!this.log) return [];
+    if (reader) this.checkReader();
+    const s = readMemorySettings(this.db);
+    const out: LogProjectInfo[] = [];
+    for (const id of this.log.projects()) {
+      const remembered = projectRemembered(s, id);
+      if (reader && !remembered) continue;
+      const st = this.log.stats(id);
+      if (!st) continue;
+      out.push({ id, name: this.projectName(id), threads: st.threads, events: st.events, since: st.since, last: st.last, remembered });
+    }
+    return out.sort((a, b) => (b.last ?? '').localeCompare(a.last ?? ''));
+  }
+
+  /** The threads of one project's log (the Memory browser), newest activity first. */
+  logThreads(project: string, limit = 500): { project: { id: string; name: string }; threads: ReturnType<EventLog['threads']>['threads']; more: number } {
+    if (!isLogProject(project)) throw new MemoryError('bad project id');
+    const { threads, more } = this.log?.threads(project, Math.max(1, Math.min(limit, 2000))) ?? { threads: [], more: 0 };
+    return { project: { id: project, name: this.projectName(project) }, threads, more };
+  }
+
+  /** Chat's log search: one project it names, or every remembered project's log. Each hit names its project. */
+  searchLogAsReader(q: string, project: string | null, limit?: number): (LogHit & { projectName: string })[] {
+    if (!this.log) return [];
+    const ids = project ? [this.readerProject(project)] : (this.checkReader(), this.readerProjects());
+    return this.log.searchMany(ids, q, limit).map((h) => ({ ...h, projectName: this.projectName(h.project) }));
+  }
+
+  /** The page and note scopes Chat reads: You and every remembered project, or You and the one project it names. */
+  readerScopes(project: string | null): MemoryScope[] {
+    this.checkReader();
+    const s = readMemorySettings(this.db);
+    if (project) {
+      const p = this.deps.projects().find((x) => x.id === project || x.name.trim().toLowerCase() === project.trim().toLowerCase());
+      if (!p) throw new MemoryError(`no project "${project}"`, 404);
+      return projectRemembered(s, p.id) ? [YOU, projectScope(p.id)] : [YOU];
+    }
+    return [YOU, ...this.deps.projects().filter((p) => projectRemembered(s, p.id)).map((p) => projectScope(p.id))];
+  }
+
+  /** `memory_read` for Chat: a page by slug in the scopes it reads (the named project first, then You, then the others). */
+  readForReader(slug: string, project: string | null): { page: MemoryPage; notes: MemoryNote[]; scopeName: string } {
+    const scopes = this.readerScopes(project);
+    const order = project ? [...scopes].reverse() : scopes;
+    for (const sc of order) {
+      const page = store.getPageBySlug(this.db, sc, slug);
+      if (page && page.status === 'active') {
+        store.markRead(this.db, page.id);
+        const id = scopeProject(sc);
+        return { page: store.getPage(this.db, page.id)!, notes: this.notesAbout(page), scopeName: id ? this.projectName(id) : 'You' };
+      }
+    }
+    throw new MemoryError(`no page "${slug}" in memory`, 404);
+  }
+
   /** The scent for the block and for describe: how much the project's log holds. */
   logScent(project: string | null): LogScent | null {
     if (!project || !this.log || !projectRemembered(readMemorySettings(this.db), project)) return null;
@@ -166,7 +266,7 @@ export class MemoryService {
     if (!this.log) throw new MemoryError('no log', 404);
     const t = this.log.thread(project, thread);
     if (!t) throw new MemoryError(`no thread "${thread}" in this project's log (memory_describe lists them)`, 404);
-    return { thread: t, ...this.log.read(project, thread, from, to) };
+    return { project: { id: project, name: this.projectName(project) }, thread: t, ...this.log.read(project, thread, from, to) };
   }
 
   /** `memory_sql`: one read-only statement against this project's log file, and nothing else. */
@@ -479,11 +579,12 @@ export class MemoryService {
 
   entries(scopes: MemoryScope[], provider?: string) { return store.listMirror(this.db, scopes, provider); }
 
-  /** One mirrored entry; a thread only in its own scopes. */
-  entry(id: number, caller: ThreadCaller | null): store.MirrorRow {
+  /** One mirrored entry; a thread only in its own scopes; Chat (`reader`) in You and the remembered projects. */
+  entry(id: number, caller: ThreadCaller | null, reader = false): store.MirrorRow {
     const e = store.getMirror(this.db, id);
     if (!e) throw new MemoryError('no such entry', 404);
     if (caller) this.checkThreadScope(caller, e.scope);
+    if (reader && !this.readerScopes(null).includes(e.scope)) throw new MemoryError('no such entry', 404);
     return e;
   }
 
