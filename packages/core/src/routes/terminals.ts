@@ -3,7 +3,7 @@ import { harnessCapabilities } from '../providers/capabilities.js';
 import type { Router } from 'express';
 import { needs, keyRoute, policyRouter, requireOwnerProof, ownerOnlyStrict } from '../auth/route-policy.js';
 import { principalOf } from '../auth/request-principal.js';
-import { allowRule, answerRule, chatAnswerRule, chatMessageRule, chatQuestionReadRule, chatTargetRule, archiveRule, createBodyRule, directRule, messageRule, readRule, readSessionRule, selfRule } from '../auth/key-rules.js';
+import { allowRule, answerRule, chatAnswerRule, chatMessageRule, chatQuestionReadRule, chatTargetRule, archiveRule, CHAT_SENDER_LINE, createBodyRule, directRule, messageRule, peerSenderLine, readRule, readSessionRule, selfRule, withSenderLine } from '../auth/key-rules.js';
 import type { SessionService } from '../sessions/service.js';
 import { isPtyType } from '../db/terminals.js';
 import { TAB_ONLY_TYPES, THREAD_TYPES } from '../providers/agent-types.js';
@@ -355,7 +355,13 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       const from = res.locals.fromProject as { sessionId: string; terminalId: string; thread?: string | null; overseer?: boolean } | undefined;
       // A worker thread writes to its overseer: its text is data, under a line that names the thread (SEC-25).
       const fromThread = res.locals.fromThread as { terminalId: string } | undefined;
-      const body = fromThread ? markThreadMessage(payload, fromThread.terminalId, sessionService.getTerminal(fromThread.terminalId)?.label) : payload;
+      // A same-project peer, or Chat, writes to a thread it did not start: one daemon line names the sender (v4.19.0).
+      const fromPeer = res.locals.fromPeer as { terminalId: string; label: string | null } | undefined;
+      const fromChat = res.locals.fromChat === true;
+      const body = fromThread ? markThreadMessage(payload, fromThread.terminalId, sessionService.getTerminal(fromThread.terminalId)?.label)
+        : fromPeer ? withSenderLine(payload, peerSenderLine(fromPeer.terminalId, fromPeer.label))
+        : fromChat ? withSenderLine(payload, CHAT_SENDER_LINE)
+        : payload;
       const logAs = canned === true ? 'canned' : undefined;
       const sent = from
         ? sessionService.sendThreadMessage(req.params.terminalId, body, source, logAs, {
@@ -367,7 +373,7 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       // Plugins hear every prompt with who sent it; the thread namer and the coordinator hear the owner's only.
       // They hear the text the receiver sees (the wrapped body, the sender line): a CLI thread's hook reports
       // that text again, and only an exact match is consumed (coach fix T1).
-      sessionService.noteUserPrompt(req.params.terminalId, sent.delivered ?? payload, from || fromThread ? 'thread' : source === 'user' ? 'user' : 'coordinator');
+      sessionService.noteUserPrompt(req.params.terminalId, sent.delivered ?? payload, from || fromThread || fromPeer || fromChat ? 'thread' : source === 'user' ? 'user' : 'coordinator');
       if (source === 'user') sessionService.noteUserMessageToAgent(req.params.terminalId, payload); // tell the coordinator
       // A structured send flips to working off its own stream events; a PTY write has no such
       // signal, so mark it here exactly like the /input route does for a submitted line.

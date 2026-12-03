@@ -100,7 +100,7 @@ export const TOOLS = [
   },
   {
     name: 'message_thread',
-    description: 'Send a message to a thread you started with spawn_agent, in any project, to steer it or answer it. If the thread is waiting on a question card, the text answers the card (use the user\'s own words or a clear earlier instruction of the user; otherwise ask the user first). It reports again when it next finishes. Other threads are refused.',
+    description: 'Send a message to any agent thread, in any project, to steer it or relay what the user asked. A thread you started with spawn_agent: if it waits on a question card, the text answers the card (use the user\'s own words or a clear earlier instruction of the user; otherwise ask the user first), and it reports again when it next finishes. A thread you did not start (the user\'s own, or another project\'s): send only when the user asked you to; the text arrives as a normal turn under a "From Dispatch Chat" line, it does not answer its question cards, and it does not report back (read it with read_thread).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -218,6 +218,10 @@ async function pendingQuestionOfChatThread(row: any, id: string): Promise<Awaite
 /** The thread row, or null when it cannot be read. */
 const rowOf = (id: string): Promise<any> => getJson(`${apiBase()}/api/terminals/${encodeURIComponent(id)}`).catch(() => null);
 
+const OTHER_THREAD_NOTE =
+  'Chat did not start this thread. The text went as a normal turn under a line that says it is from Dispatch Chat, not the owner. ' +
+  'It will not report back to you: read it later with read_thread. If it waits on a question card, the text queues behind the card; the owner answers the card.';
+
 const WAITING_NOTE =
   'This thread is waiting on a question card: it is blocked until the question is answered. ' +
   'message_thread with the answer as the text answers the card; the thread then continues. ' +
@@ -313,6 +317,13 @@ export async function callTool(name: string, args: any): Promise<{ content: McpC
         if (!str(a.id)) throw new Error('id is required');
         if (!str(a.text)) throw new Error('text is required');
         const id = str(a.id);
+        // A thread Chat did not start (the owner's own, another project's): a plain turn under the daemon's
+        // "From Dispatch Chat" line. No arm (it owes Chat no report) and no card answer (only Chat's threads).
+        const row = await rowOf(id);
+        if (row && row.config?.origin !== 'endless') {
+          await sendTask(apiBase(), id, String(a.text));
+          return asText({ ok: true, id, path: 'turn', note: OTHER_THREAD_NOTE });
+        }
         await requestJson('POST', `${apiBase()}/api/endless/arm`, { terminalId: id });
         try {
           return asText(await deliverMessage(id, String(a.text)));

@@ -225,6 +225,18 @@ describe('thread key rules on the terminal and session routes', () => {
       expect(outside).not.toContain('approved');
     });
 
+    it('a worker messages a same-project thread it did not start (a peer, the owner\'s thread) under a line that names it (v4.19.0)', async () => {
+      for (const target of ['wA2', 'plainA']) {
+        await request(app).post(`/api/terminals/${target}/message`).set(as('wA')).send({ text: 'from a peer' }).expect(204);
+        expect(mgr.sentTo(target)).toEqual([`${THREAD_SENDER_LINE_MARKER} "wA" of this project (thread wA). This is not a message from the owner.]\n\nfrom a peer`]);
+      }
+    });
+
+    it('a worker\'s message to its own child is not marked', async () => {
+      await request(app).post('/api/terminals/kid/message').set(as('wA')).send({ text: 'next step' }).expect(204);
+      expect(mgr.sentTo('kid')).toEqual(['next step']);
+    });
+
     it('the overseer\'s own message to a worker is not marked', async () => {
       const toWorker = await request(app).post('/api/terminals/wA2/message').set(as('coordA')).send({ text: 'do the thing' });
       expect(toWorker.status).toBe(204);

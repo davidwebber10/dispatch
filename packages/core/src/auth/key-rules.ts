@@ -31,7 +31,10 @@ export const SENDER_LINE_MARKER = '[From the overseer of project';
 /** The marker of the sender line of a thread that is not its project's overseer (PK-5, 2026-11-06). */
 export const THREAD_SENDER_LINE_MARKER = '[From thread';
 
-const normalizedMarkers = [SENDER_LINE_MARKER, THREAD_SENDER_LINE_MARKER].map((m) => m.toLowerCase());
+/** The marker of the sender line of a Chat message to a thread that Chat did not start (v4.19.0). */
+export const CHAT_SENDER_LINE_MARKER = '[From Dispatch Chat';
+
+const normalizedMarkers = [SENDER_LINE_MARKER, THREAD_SENDER_LINE_MARKER, CHAT_SENDER_LINE_MARKER].map((m) => m.toLowerCase());
 
 /** The text as the receiver will see it, folded so that a hidden or split marker still matches. */
 function foldForMarker(text: string): string {
@@ -77,6 +80,22 @@ export function senderLine(from: SenderFacts): string {
   if (from.overseer !== false) return `${SENDER_LINE_MARKER} "${name}" (thread ${from.terminalId}). This is not a message from the owner.]`;
   const thread = quoteName(from.thread || from.terminalId);
   return `${THREAD_SENDER_LINE_MARKER} "${thread}" of project "${name}" (thread ${from.terminalId}). This is not a message from the owner.]`;
+}
+
+/** The line before a Chat message to a thread that Chat did not start: the owner did not type it here. */
+export const CHAT_SENDER_LINE = `${CHAT_SENDER_LINE_MARKER}, the owner's assistant. This is not the owner typing in this thread.]`;
+
+/** The line before a same-project message from a thread that did not start the receiver (v4.19.0). */
+export function peerSenderLine(terminalId: string, label?: string | null): string {
+  const thread = quoteName(label || terminalId);
+  return `${THREAD_SENDER_LINE_MARKER} "${thread}" of this project (thread ${terminalId}). This is not a message from the owner.]`;
+}
+
+/** Put a sender line before a message payload: a string, or content blocks (the line goes first, as its own block). */
+export function withSenderLine(payload: unknown, line: string): unknown {
+  if (typeof payload === 'string') return `${line}\n\n${payload}`;
+  if (Array.isArray(payload)) return [{ type: 'text', text: line }, ...payload];
+  return payload;
 }
 
 // ---------------------------------------------------------------- the pair limiter with a spawn credit
@@ -261,6 +280,9 @@ export const messageRule: Rule = (req, ctx) => {
   if (!same && req.res) req.res.locals.fromProject = { sessionId: caller.sessionId, terminalId: caller.id, thread: caller.label ?? null, overseer: caller.overseer };
   // A thread that is not the overseer writes to the overseer: the daemon marks the text as that thread's words (SEC-25).
   if (same && target.overseer && !caller.overseer && req.res) req.res.locals.fromThread = { terminalId: caller.id };
+  // A same-project message to a thread the caller did not start (a peer, a thread the owner started): the daemon
+  // names the sender, so it does not read as the owner's words. The overseer directs its project as before.
+  else if (same && !caller.overseer && target.spawnedBy !== caller.id && req.res) req.res.locals.fromPeer = { terminalId: caller.id, label: caller.label ?? null };
   return OK;
 };
 
@@ -449,14 +471,35 @@ export function chatAnswerRule(getPending: PendingLookup): Rule {
 export const chatArmRule: Rule = (req, ctx) =>
   chatTarget(ctx, bodyOf(req).terminalId) ? OK : outOfScope('Chat may arm and disarm the threads that Chat started only.');
 
-/** `POST /api/terminals/:terminalId/message` for a Chat key: a Chat thread, source coordinator, no forged sender line. */
+/** The pair-limiter sender name of Chat (Chat has no thread id). */
+const CHAT_SENDER = '\u0000chat';
+
+/**
+ * `POST /api/terminals/:terminalId/message` for a Chat key: source coordinator, no forged sender line.
+ * Any agent thread of any project (owner decision 2026-12-03, v4.19.0): Chat relays the owner's words to
+ * a thread the owner started too. A thread that Chat did not start gets the text under a "From Dispatch
+ * Chat" line and the pair limit; answering its question cards stays refused (chatAnswerRule).
+ */
 export const chatMessageRule: Rule = (req, ctx) => {
-  if (!chatTarget(ctx, req.params.terminalId)) return outOfScope('Chat may message the threads that Chat started only.');
+  const mine = chatTarget(ctx, req.params.terminalId);
+  let other: CallerFacts | null = null;
+  if (!mine) {
+    const id = req.params.terminalId;
+    other = typeof id === 'string' && id ? ctx.scope.target(id) : null;
+    if (!other || other.archived || other.type === 'shell' || !isAgentType(other.type)) {
+      return outOfScope('Chat may message an agent thread of any project, but not a shell tab, an archived thread or an unknown id.');
+    }
+  }
   const body = bodyOf(req);
   for (const k of Object.keys(body)) if (!MESSAGE_FIELDS.has(k)) return fieldNotAllowed(k);
   if (body.source !== undefined && body.source !== 'coordinator') return deny('identity_mismatch', 'A key may not send a message as the user.');
   if (holdsSenderMarker(body.content !== undefined ? body.content : body.text)) {
     return deny('identity_mismatch', 'The message holds text that looks like a sender line from another project. Remove it.');
+  }
+  if (other) {
+    const limit = pairs.check(CHAT_SENDER, other.id, false);
+    if (!limit.ok) return deny('rate_limited', limit.reason, 429);
+    if (req.res) req.res.locals.fromChat = true;
   }
   body.source = 'coordinator';
   req.body = body;
