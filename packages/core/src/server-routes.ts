@@ -240,7 +240,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   for (const r of d.osRouters ?? []) mount('/api', r);
   mount('/api', createChatsRouter(d.db)); // docs/headless-api.md
   if (d.share) mount('/api', createShareRouter(d.share)); // share a thread live (spec 2026-12-01)
-  mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db));
+  mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db, { onDeleted: d.memory ? (id) => d.memory!.projectDeleted(id) : undefined }));
   mount('/api', createTerminalsRouter(d.sessionService, d.terminalsBroadcaster, d.statusService));
   if (d.journal) mount('/api', createJournalRouter(d.journal, (id) => !!d.sessionService.getTerminal(id))); // W3-D
   if (d.notifier) mount('/api', createNotifyRouter(d.notifier)); // 4.22.0: the notify thread tool

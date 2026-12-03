@@ -197,6 +197,12 @@ export class MemoryService {
     return { erased };
   }
 
+  /** A Dispatch project was deleted (its threads went with it): its log file is erased. */
+  projectDeleted(project: string): void {
+    if (!this.log || !isLogProject(project) || !this.log.exists(project)) return;
+    this.forgetLog(project);
+  }
+
   // ---- scopes ----
 
   scopes(): ScopeInfo[] {
