@@ -288,7 +288,20 @@ rl.on('line', (line) => {
     const mcpMatch = text.match(/^mcp (\S+) (\S+)$/i);
     // `elicit` — a REAL MCP elicitation (a form asking the user for data), not a tool approval.
     const elicitMatch = /^elicit$/i.test(text);
-    if (mcpMatch) {
+    // `gform <server> <tool>` — a Google row's own approval form (no codex_approval_kind) for a running
+    // call, as Google's Docs server sent it on 2026-12-03. `gtext <server> <tool>`: a free-text form instead.
+    const gformMatch = text.match(/^(gform|gtext) (\S+) (\S+)$/i);
+    if (gformMatch) {
+      const [, kind, server, tool] = gformMatch;
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool });
+      const requestedSchema = kind.toLowerCase() === 'gform'
+        ? { type: 'object', properties: { approval_choice: { type: 'string', title: `Allow this app to use ${tool} for this file?`, enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] }
+        : { type: 'object', properties: { reason: { type: 'string', title: 'Why?' } }, required: ['reason'] };
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: null, message: 'You are about to update the document "Plan".', requestedSchema } });
+    } else if (mcpMatch) {
       const [, server, tool] = mcpMatch;
       notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-1', server, tool, status: 'inProgress', arguments: {} }, startedAtMs: 3 });
       const reqId = serverReqId++;

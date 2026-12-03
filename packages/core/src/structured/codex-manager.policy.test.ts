@@ -340,6 +340,52 @@ it('a supervised (escalate) thread surfaces an MCP tool call as a pending approv
   expect(pending.toolName).toBe('mcp__dispatch__report_status');
 });
 
+// A Google row's own approval form (2026-12-03), whatever its wording: answered by the thread's rule
+// for the running call, with the form's own values, never an "always" one.
+it('a Google form for a running call on a thread that runs tools without asking is answered ALLOW_ONCE', async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  m.sendMessage('t1', 'gform google-docs update_doc');
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
+});
+
+it('a Google form on a supervised thread is a card for the call; the person\'s no answers DENY_ONCE', async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { escalate: true, env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  const perm = waitForManagerEvent(m, 'permission', 't1');
+  m.sendMessage('t1', 'gform google-drive trash_file');
+  const [pending] = await perm;
+  expect(pending).toMatchObject({ toolName: 'mcp__google-drive__trash_file', input: { documentId: 'd1' }, elicitation: { allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' } });
+  m.answerPermission('t1', pending.requestId, { behavior: 'deny', message: 'no' });
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
+});
+
+it('a Google form for a tool the thread\'s policy refuses is answered DENY_ONCE', async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { toolPolicy: (name: string) => (name.startsWith('mcp__google-docs__') ? { allow: false as const, message: 'no docs here' } : { allow: true as const }), env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  m.sendMessage('t1', 'gform google-docs update_doc');
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
+});
+
+it('a Google free-text form is declined at once, with a notice in the thread', async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  m.sendMessage('t1', 'gtext google-docs update_doc');
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+  expect(resp.result).toEqual({ action: 'decline', content: null, _meta: null });
+  const notice = await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'dispatch_notice' && String(e.message).includes('google-docs'));
+  expect(notice.message).toContain('declined');
+  expect(notice.message).not.toContain('Plan');
+  expect(notice.message).not.toContain('Why?');
+});
+
 it('a REAL elicitation (not a tool approval) is still refused — Dispatch cannot fill in a form', async () => {
   const logPath = makeFakeLogPath();
   spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });

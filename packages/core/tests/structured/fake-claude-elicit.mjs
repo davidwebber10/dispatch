@@ -70,10 +70,20 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.type === 'user') {
     const text = typeof m.message?.content === 'string' ? m.message.content : JSON.stringify(m.message?.content);
     const id = `tu-${++n}`;
-    if (text.includes('DOCS_APPROVAL')) {
+    if (text.includes('DOCS_APPROVAL') || text.includes('ODD_WORDING')) {
+      // ODD_WORDING: the same Google form in words Dispatch has never seen (a Google row is not read by its wording).
       send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__update_doc', input: { documentId: 'd1', requests: [{ replaceAllText: {} }] } }] }, parent_tool_use_id: null });
       waiting.set(`el-${n}`, { toolUseId: id });
-      send({ type: 'control_request', request_id: `el-${n}`, request: docsApproval });
+      const request = text.includes('ODD_WORDING')
+        ? { ...docsApproval, message: 'Heads up: the vendor wants to proceed.', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Let the vendor go ahead with this change?' } } } }
+        : docsApproval;
+      send({ type: 'control_request', request_id: `el-${n}`, request });
+    } else if (text.includes('ACME_FORM') || text.includes('ACME_208')) {
+      // A form from a server that is not a Google row: the #208 rule (the title must ask to allow the tool).
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__acme__lookup', input: { q: 1 } }] }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: id });
+      const title = text.includes('ACME_208') ? 'Allow claude-code to use lookup?' : 'Allow this app to use lookup for this file?';
+      send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, mcp_server_name: 'acme', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title } } } } });
     } else if (text.includes('ELICIT_APPROVAL')) {
       toolUse(id);
       waiting.set(`el-${n}`, { toolUseId: id });
@@ -139,6 +149,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       // A call that never gets its tool_result (an interrupt), then the turn ends.
       toolUse(id, { query: 'stale' });
       send({ type: 'result', subtype: 'success', is_error: false, result: 'interrupted', session_id: 's1' });
+    } else if (text.includes('PRIVATE_FORM')) {
+      // A data form whose field title quotes a doc name and an email address.
+      toolUse(id);
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: { ...otherForm, requested_schema: { type: 'object', properties: { send_to: { type: 'string', title: 'Send "Pay plan 2027" to pat@example.com?' } }, required: ['send_to'] } } });
     } else if (text.includes('ELICIT_OTHER')) {
       toolUse(id);
       waiting.set(`el-${n}`, { toolUseId: id });

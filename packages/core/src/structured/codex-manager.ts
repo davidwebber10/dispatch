@@ -27,6 +27,7 @@ import type {
 } from './manager.js';
 import { CodexTranslator, buildApprovalResponse, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
 import { adaptForPolicy } from '../overseer/policy-adapter.js';
+import { formStructure, googleServer } from './elicitation.js';
 import { childEnv } from '../platform/inherited-env.js';
 import { randomUUID } from 'node:crypto';
 import { blockedEvent, blockedResolvedEvent, approvalTitle, type BlockedAction, type Approvals } from '../os/approvals.js';
@@ -661,7 +662,19 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     // the SAME membrane as the main thread's (subagents-v1): the policy, then the person or auto-allow.
     const actions = (sub?.translator ?? session.translator).translate({ method, params, id });
     // A recognized approval yields exactly one approval action; anything else we can't answer.
-    if (!actions.some((a) => a.kind === 'approval')) { this.conn?.respondError(id, METHOD_NOT_FOUND, 'unhandled server request'); return; }
+    if (!actions.some((a) => a.kind === 'approval')) {
+      // A Google row's form that is no approval Dispatch can give (free text, or no call of it runs):
+      // declined, never left waiting, with a notice in the thread. The log has its structure, not its text.
+      if (method === 'mcpServer/elicitation/request' && googleServer(params?.serverName)) {
+        this.conn?.respond(id, { action: 'decline', content: null, _meta: null });
+        console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${params.serverName} sent a form: ${formStructure(params)}; declined (Dispatch cannot fill it in)`);
+        const event = { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: `${params.serverName} asked a question that Dispatch cannot answer (${formStructure(params)}), so Dispatch declined it. The call may fail. If it does, run that step yourself in the app, or tell the thread to use another tool.` };
+        this.pushEvent(session, sub ? tagParent(event, sub.id) : event);
+        return;
+      }
+      this.conn?.respondError(id, METHOD_NOT_FOUND, 'unhandled server request');
+      return;
+    }
     if (sub) { for (const a of actions) if (a.kind === 'approval') this.handleApproval(session, a, sub); return; }
     this.applyActions(session, actions);
   }

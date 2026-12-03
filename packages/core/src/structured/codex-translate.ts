@@ -23,10 +23,12 @@ import { detectCodexLimit, type UsageLimit } from '../limits/detect.js';
 import type { PendingPermission, PermissionDecision } from './manager.js';
 import { looksLikeQuestion } from '../status/question.js';
 import { refusedModelMessage } from '../providers/catalog.js';
+import { formNamesTool, googleApprovalForm, googleServer } from './elicitation.js';
 
 /** The ServerRequest approval methods this layer understands (spec mapping table). An
- *  `mcpServer/elicitation/request` counts only when it is an MCP TOOL-CALL approval (see
- *  approval()); a real elicitation form yields no action and the manager refuses it. */
+ *  `mcpServer/elicitation/request` counts only when it is an MCP TOOL-CALL approval: Codex's own,
+ *  or a Google row's approval form for a running call (see approval()); any other form yields no
+ *  action and the manager refuses it. */
 export type ApprovalMethod =
   | 'item/commandExecution/requestApproval'
   | 'item/fileChange/requestApproval'
@@ -492,7 +494,21 @@ export class CodexTranslator {
         // request is "user rejected MCP tool call", which cut a Codex coordinator off from
         // spawn_agent entirely. Any OTHER elicitation is a real form asking for data that
         // Dispatch cannot fill in: no action, so the manager refuses it as before.
-        if (params?._meta?.codex_approval_kind !== 'mcp_tool_call') return [];
+        if (params?._meta?.codex_approval_kind !== 'mcp_tool_call') {
+          // A Google row's own approval form ("Allow this app to use update_doc for this file?"), whatever
+          // its wording (structured/elicitation.ts): it is about the running call of that server, and the
+          // membrane answers it like any tool approval, with the form's "allow once" or refusing value.
+          // No running call, or any other form: no action (the manager declines a Google one with a notice).
+          const form = googleServer(params?.serverName) ? googleApprovalForm(params) : null;
+          if (!form) return [];
+          const running = [...this.itemDetails.values()].reverse()
+            .filter((it: any) => it?.type === 'mcpToolCall' && it.server === params.serverName && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string');
+          const item = running.find((it: any) => formNamesTool(params, it.tool)) ?? running[0];
+          if (!item) return [];
+          pending = { requestId: item.id, toolName: `mcp__${params.serverName}__${item.tool}`, toolUseId: item.id, input: item.arguments ?? {}, elicitation: form };
+          autoApprove = { action: 'accept', content: { [form.field]: form.allow }, _meta: null };
+          break;
+        }
         const server = typeof params.serverName === 'string' ? params.serverName : 'unknown';
         // The request names no item or tool; pair it with the in-progress mcpToolCall for this
         // server (item/started arrives first), else take the tool name from the message.
@@ -539,7 +555,9 @@ export function buildApprovalResponse(method: ApprovalMethod, decision: Permissi
     case 'item/fileChange/requestApproval':
       return { decision: allow ? 'accept' : 'decline' };
     case 'mcpServer/elicitation/request':
-      // An MCP tool-call approval (the only elicitation kind that reaches here — see approval()).
+      // A Google row's approval form: its own "allow once" or refusing value, never an "always" one.
+      if (pending?.elicitation) return { action: 'accept', content: { [pending.elicitation.field]: allow ? pending.elicitation.allow : pending.elicitation.deny }, _meta: null };
+      // Codex's own MCP tool-call approval.
       return allow ? { action: 'accept', content: {}, _meta: null } : { action: 'decline', content: null, _meta: null };
     case 'item/permissions/requestApproval':
       // No "decline" variant exists — denial grants an empty profile (nothing extra).

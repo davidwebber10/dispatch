@@ -21,7 +21,7 @@ import { SENT_MARK } from '../conversation/task-notification.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { failedInitServers, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
 import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
-import { approvalAnswer, approvalForm, elicitationTool, formShape, formTitles, type ApprovalForm } from './elicitation.js';
+import { approvalAnswer, approvalForm, elicitationTool, formNamesTool, formStructure, googleApprovalForm, googleServer, mcpServerPrefix, type ApprovalForm } from './elicitation.js';
 import { StructuredEmitter, type AnyStructuredListener, type StructuredListener, type StructuredManagerEventName, type StructuredManagerEvents } from './shared/events.js';
 
 /**
@@ -1017,43 +1017,60 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
   }
 
   /**
-   * An MCP server's elicitation. A tool approval form ("Allow claude-code to use search_threads?") is
-   * answered by the thread's own rule for that tool call: a policy refusal answers "deny"; a call the
-   * person allowed, a thread that runs tools without asking, or a smart-approvals thread (its classifier
-   * let the call run) answers "allow once"; a thread that asks first (escalate) shows it as a card. Any
-   * other form is declined at once: Dispatch cannot fill it in, and an unanswered one holds the call forever.
+   * An MCP server's elicitation (structured/elicitation.ts). A tool approval form is answered by the
+   * thread's own rule for the tool call it is about: a policy refusal answers "deny"; a call the person
+   * allowed, a thread that runs tools without asking, or a smart-approvals thread (its classifier let the
+   * call run) answers "allow once"; a thread that asks first (escalate) shows it as a card. Never an
+   * "always" value.
+   *
+   * Which form is an approval: from a Google row, any form whose one field is a choice with "allow once"
+   * and a refusing value, whatever its wording; it is about the running call(s) of that server. From any
+   * other server, only one whose title asks to allow a named tool (#208). Any other form is declined at
+   * once, with a notice in the thread: Dispatch cannot fill it in, and an unanswered one holds the call
+   * forever. The log holds the form's structure, never its text.
    */
   private onElicitation(terminalId: string, session: Session, event: any): void {
     const r = event.request ?? {};
     const rid = event.request_id;
     const server = typeof r.mcp_server_name === 'string' ? r.mcp_server_name : 'an MCP server';
-    const form = approvalForm(r);
-    const toolName = form ? elicitationTool(r) : null;
-    if (!form || !toolName) {
-      this.answerForm(terminalId, rid, { action: 'decline' }, `${server} sent a form that is not a tool approval: declined (Dispatch cannot fill it in). The form: ${formShape(r)}`);
-      // Not silent: the person sees in the thread why the call failed. The model sees only the server's
+    const google = googleServer(r.mcp_server_name);
+    const prefix = mcpServerPrefix(r.mcp_server_name);
+    const form = google ? googleApprovalForm(r) : approvalForm(r);
+    const named = google ? null : elicitationTool(r);
+    this.noteElicitation(terminalId, `${server} sent a form: ${formStructure(r)}`);
+    if (!form || !prefix || (!google && !named)) {
+      this.answerForm(terminalId, rid, { action: 'decline' }, `${server}: declined (not a tool approval; Dispatch cannot fill it in)`);
+      // Not silent: the person sees in the thread why the call may fail. The model sees only the server's
       // reply (for Google: "Action canceled. The user declined the confirmation request.").
       this.postEvent(terminalId, {
         type: 'system', subtype: 'dispatch_notice', level: 'warning',
-        message: `${server} asked a question that Dispatch cannot answer${formTitles(r)}, so Dispatch declined it and the call failed. Run that step yourself in the app, or tell the thread to use another tool.`,
+        message: `${server} asked a question that Dispatch cannot answer (${formStructure(r)}), so Dispatch declined it. The call may fail. If it does, run that step yourself in the app, or tell the thread to use another tool.`,
       });
       return;
     }
-    // The calls of this tool that may run now. The form does not say which one it is about. A call whose
-    // can_use_tool still waits has not run. A call allowed through can_use_tool runs; one with no
-    // can_use_tool yet may wait its turn (Claude Code runs write tools one after another), so it counts
-    // only when no allowed call of the tool is open (the CLI's own rules may have let it run).
-    const open = [...(session.mcpOpen ?? new Map()).entries()].filter(([, c]) => c.name === toolName && c.perm !== 'waiting').map(([id, c]) => ({ id, call: c, input: c.input }));
+    // The calls the form may be about. A call whose can_use_tool still waits has not run. A call allowed
+    // through can_use_tool runs; one with no can_use_tool yet may wait its turn (Claude Code runs write
+    // tools one after another), so it counts only when no allowed call is open (the CLI's own rules may
+    // have let it run). Google: the running calls of that server, narrowed to one tool when the form names it.
+    let open = [...(session.mcpOpen ?? new Map()).entries()]
+      .filter(([, c]) => c.perm !== 'waiting' && (named ? c.name === named : c.name.startsWith(prefix)))
+      .map(([id, c]) => ({ id, call: c, input: c.input }));
+    if (!named) {
+      const tools = [...new Set(open.map((c) => c.call.name))].filter((t) => formNamesTool(r, t.slice(prefix.length)));
+      if (tools.length === 1) open = open.filter((c) => c.call.name === tools[0]);
+    }
     const granted = open.filter((c) => c.call.perm === 'granted');
     const calls = granted.length ? granted : open;
+    const names = [...new Set(calls.map((c) => c.call.name))];
+    const toolName = named ?? (names.length === 1 ? names[0] : `${prefix}*`);
     if (!calls.length) {
       this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
       return;
     }
     // The policy sees every call the form can be about, also one that runs with no can_use_tool.
-    const refusal = open.map((c) => c.input).map((input) => {
-      const rule = autonomousRule(toolName, input);
-      return (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(toolName, input) : null);
+    const refusal = open.map((c) => {
+      const rule = autonomousRule(c.call.name, c.input);
+      return (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(c.call.name, c.input) : null);
     }).find((v) => v && !v.allow);
     if (refusal) {
       this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (the thread's policy refuses this tool)`);
@@ -1062,7 +1079,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // Every call it can be about was allowed by the person: that consent covers one form, once.
     const unused = calls.find((c) => c.call.allowed && !c.call.formAnswered);
     const allowedByPerson = calls.every((c) => c.call.allowed) && !!unused;
-    const allowedOnce = !!session.allowOnce?.known && calls.every((c) => sameToolCall(session.allowOnce!, { toolName, input: c.input }));
+    const allowedOnce = !!session.allowOnce?.known && calls.every((c) => sameToolCall(session.allowOnce!, { toolName: c.call.name, input: c.input }));
     if (allowedByPerson || allowedOnce) {
       if (unused) unused.call.formAnswered = true;
       // "Allow this" covers one use, as in the can_use_tool path.
@@ -1075,15 +1092,15 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // A smart thread whose model has no auto mode (the fallback) asks, and so does an "Allow this" window.
     const smartRuns = session.smart && !session.smartFallback;
     if ((session.escalate && !smartRuns) || session.allowOnce) {
-      // A card must show the call it allows. Two calls of the tool with different inputs: no way to tell.
-      const distinct = new Set(calls.map((c) => stableJson(c.input)));
+      // A card must show the call it allows. Two different calls: no way to tell which one the form is about.
+      const distinct = new Set(calls.map((c) => stableJson({ name: c.call.name, input: c.input })));
       if (distinct.size > 1) {
-        this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (${calls.length} calls of this tool are running and the form does not say which one it is about)`);
+        this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (${calls.length} calls are running and the form does not say which one it is about)`);
         return;
       }
       const owners = new Set(calls.map((c) => session.toolOwner?.get(c.id)));
       const agentId = this.agentOfRequest(session, r) ?? (owners.size === 1 ? [...owners][0] : undefined);
-      const pending: PendingPermission = { requestId: rid, toolName, input: calls[0].input, elicitation: form, toolUseId: calls[0].id, ...(agentId ? { agentId } : {}) };
+      const pending: PendingPermission = { requestId: rid, toolName: calls[0].call.name, input: calls[0].input, elicitation: form, toolUseId: calls[0].id, ...(agentId ? { agentId } : {}) };
       this.noteElicitation(terminalId, `${toolName}: shown to the person`);
       if (agentId) session.subagents?.update(agentId, { state: 'needs_input' });
       if (session.pending) (session.pendingQueue ??= []).push(pending);
