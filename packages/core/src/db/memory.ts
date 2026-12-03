@@ -48,11 +48,16 @@ export interface MemoryNote {
   id: number; scope: MemoryScope; text: string; aboutSlug: string | null; origin: NoteOrigin; terminalId: string | null;
   seqFrom: number | null; seqTo: number | null; harness: string | null; askedByUser: boolean; externalContext: boolean;
   sourceRef: string | null; createdAt: string; dreamId: string | null; status: NoteStatus;
+  /** The log events the note rests on (layer L0 cites L2): thread id and an ord range, in the note's project log. */
+  cites: NoteCite[];
 }
+/** A reference into a project's event log: events `from`..`to` (ord) of one thread. */
+export interface NoteCite { thread: string; from: number; to: number }
+export const MAX_CITES = 20;
 export interface NoteInput {
   scope: MemoryScope; text: string; aboutSlug?: string | null; origin: NoteOrigin; terminalId?: string | null;
   seqFrom?: number | null; seqTo?: number | null; harness?: string | null; askedByUser?: boolean; externalContext?: boolean;
-  sourceRef?: string | null; createdAt?: string;
+  sourceRef?: string | null; createdAt?: string; cites?: NoteCite[];
 }
 /** `source`: 'dispatch' for pages and notes, the provider id for a mirrored entry (kind 'entry', `slug` = its title). */
 export interface MemorySearchHit { kind: 'page' | 'note' | 'entry'; id: number; scope: MemoryScope; slug: string | null; snippet: string; source: string }
@@ -69,7 +74,7 @@ interface PageRow {
 interface NoteRow {
   id: number; scope: string; text: string; about_slug: string | null; origin: NoteOrigin; terminal_id: string | null;
   seq_from: number | null; seq_to: number | null; harness: string | null; asked_by_user: number; external_context: number;
-  source_ref: string | null; created_at: string; dream_id: string | null; status: NoteStatus;
+  source_ref: string | null; created_at: string; dream_id: string | null; status: NoteStatus; cites: string | null;
 }
 interface VersionRow { id: number; page_id: number; body: string; description: string; status: PageStatus; op: PageOp; actor: PageActor; dream_id: string | null; at: string }
 
@@ -81,8 +86,26 @@ const toPage = (r: PageRow): MemoryPage => ({
 const toNote = (r: NoteRow): MemoryNote => ({
   id: r.id, scope: r.scope, text: r.text, aboutSlug: r.about_slug, origin: r.origin, terminalId: r.terminal_id,
   seqFrom: r.seq_from, seqTo: r.seq_to, harness: r.harness, askedByUser: r.asked_by_user === 1, externalContext: r.external_context === 1,
-  sourceRef: r.source_ref, createdAt: r.created_at, dreamId: r.dream_id, status: r.status,
+  sourceRef: r.source_ref, createdAt: r.created_at, dreamId: r.dream_id, status: r.status, cites: parseCites(r.cites),
 });
+function parseCites(v: string | null): NoteCite[] {
+  if (!v) return [];
+  try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch { return []; }
+}
+/** Check a `cites` list from a request: at most MAX_CITES items of { thread, from, to } with 1 <= from <= to. */
+export function cleanCites(v: unknown): NoteCite[] {
+  if (v == null) return [];
+  if (!Array.isArray(v)) throw new MemoryError('cites is a list of { thread, from, to }');
+  if (v.length > MAX_CITES) throw new MemoryError(`at most ${MAX_CITES} cites`);
+  return v.map((c) => {
+    const thread = (c as NoteCite)?.thread;
+    const from = Number((c as NoteCite)?.from);
+    const to = (c as NoteCite)?.to === undefined ? from : Number((c as NoteCite).to);
+    if (typeof thread !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(thread)) throw new MemoryError('a cite names a thread id from the log');
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from) throw new MemoryError('a cite has from and to: event numbers (ord), 1 <= from <= to');
+    return { thread, from, to };
+  });
+}
 const toVersion = (r: VersionRow): MemoryVersion => ({
   id: r.id, pageId: r.page_id, body: r.body, description: r.description, status: r.status, op: r.op, actor: r.actor, dreamId: r.dream_id, at: r.at,
 });
@@ -258,10 +281,12 @@ export function addNote(db: Database.Database, input: NoteInput): MemoryNote {
     const r = db.prepare('SELECT * FROM memory_notes WHERE scope = ? AND source_ref = ?').get(input.scope, input.sourceRef) as NoteRow | undefined;
     if (r) return toNote(r);
   }
+  const cites = cleanCites(input.cites);
   const id = Number(db.prepare(`INSERT INTO memory_notes (scope, text, about_slug, origin, terminal_id, seq_from, seq_to, harness,
-      asked_by_user, external_context, source_ref, created_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new')`)
+      asked_by_user, external_context, source_ref, created_at, status, cites) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)`)
     .run(input.scope, text, input.aboutSlug ?? null, input.origin, input.terminalId ?? null, input.seqFrom ?? null, input.seqTo ?? null,
-      input.harness ?? null, input.askedByUser ? 1 : 0, input.externalContext ? 1 : 0, input.sourceRef ?? null, input.createdAt ?? now()).lastInsertRowid);
+      input.harness ?? null, input.askedByUser ? 1 : 0, input.externalContext ? 1 : 0, input.sourceRef ?? null, input.createdAt ?? now(),
+      cites.length ? JSON.stringify(cites) : null).lastInsertRowid);
   return getNote(db, id)!;
 }
 
@@ -332,14 +357,13 @@ export function setOffRecord(db: Database.Database, terminalId: string, off: boo
     ON CONFLICT(terminal_id) DO UPDATE SET off_record = excluded.off_record`).run(terminalId, off ? 1 : 0);
 }
 
-// ---- conversation turns (layer 1) ----
+// ---- the cursor of each thread (the event log, memory/event-log.ts) ----
 
+/**
+ * How far a thread's source was read into the event log: a byte offset in its harness file (`source`
+ * names the file), or the journal seq (`lastSeq`) for a harness that has no file.
+ */
 export interface TurnCursor { terminalId: string; lastSeq: number; source: string | null; fileOffset: number; offRecord: boolean }
-export interface TurnInput { role: 'user' | 'assistant'; text: string; ref?: string | null; at?: string | null }
-export interface TurnHit { id: number; terminalId: string; sessionId: string; thread: string; role: string; ref: string | null; at: string | null; snippet: string }
-
-/** The longest turn text that is indexed; the rest of a very long message is not searchable. */
-export const MAX_TURN_CHARS = 8000;
 
 export function getCursor(db: Database.Database, terminalId: string): TurnCursor {
   const r = db.prepare('SELECT * FROM memory_cursors WHERE terminal_id = ?').get(terminalId) as
@@ -347,44 +371,12 @@ export function getCursor(db: Database.Database, terminalId: string): TurnCursor
   return { terminalId, lastSeq: r?.last_seq ?? 0, source: r?.source ?? null, fileOffset: r?.file_offset ?? 0, offRecord: r?.off_record === 1 };
 }
 
-/** Add the turns read from a thread and move its cursor, in one transaction. */
-export function addTurns(db: Database.Database, terminalId: string, turns: TurnInput[], cursor: { lastSeq?: number; source?: string | null; fileOffset?: number }): number {
-  return db.transaction(() => {
-    const ins = db.prepare('INSERT INTO memory_turns (terminal_id, role, ref, at, text) VALUES (?, ?, ?, ?, ?)');
-    let n = 0;
-    for (const t of turns) {
-      const text = t.text.trim().slice(0, MAX_TURN_CHARS);
-      if (!text) continue;
-      ins.run(terminalId, t.role, t.ref ?? null, t.at ?? null, text);
-      n++;
-    }
-    const old = getCursor(db, terminalId);
-    db.prepare(`INSERT INTO memory_cursors (terminal_id, last_seq, last_at, source, file_offset) VALUES (@id, @seq, @at, @source, @offset)
-      ON CONFLICT(terminal_id) DO UPDATE SET last_seq = @seq, last_at = @at, source = @source, file_offset = @offset`)
-      .run({ id: terminalId, seq: cursor.lastSeq ?? old.lastSeq, at: new Date().toISOString(), source: cursor.source === undefined ? old.source : cursor.source, offset: cursor.fileOffset ?? old.fileOffset });
-    return n;
-  })();
-}
-
-/**
- * Search the turns of threads that are not off the record. `sessionIds` null: every project
- * (the person); else only threads that are now in those projects.
- */
-export function searchTurns(db: Database.Database, q: string, sessionIds: string[] | null, limit = 20): TurnHit[] {
-  const match = ftsQuery(q);
-  if (!match || (sessionIds && !sessionIds.length)) return [];
-  const projects = sessionIds ? `AND t.session_id IN (${sessionIds.map(() => '?').join(', ')})` : '';
-  const rows = db.prepare(`SELECT mt.id, mt.terminal_id, t.session_id, t.label, mt.role, mt.ref, mt.at,
-      snippet(memory_turns_fts, 0, ?, ?, '…', 16) AS snippet
-    FROM memory_turns_fts
-    JOIN memory_turns mt ON mt.id = memory_turns_fts.rowid
-    JOIN terminals t ON t.id = mt.terminal_id
-    LEFT JOIN memory_cursors c ON c.terminal_id = mt.terminal_id
-    WHERE memory_turns_fts MATCH ? AND COALESCE(c.off_record, 0) = 0 ${projects}
-    ORDER BY rank LIMIT ?`)
-    .all(SNIPPET_OPEN, SNIPPET_CLOSE, match, ...(sessionIds ?? []), Math.max(1, Math.min(limit, 100))) as
-    { id: number; terminal_id: string; session_id: string; label: string; role: string; ref: string | null; at: string | null; snippet: string }[];
-  return rows.map((r) => ({ id: r.id, terminalId: r.terminal_id, sessionId: r.session_id, thread: r.label, role: r.role, ref: r.ref, at: r.at, snippet: r.snippet }));
+/** Move a thread's cursor (after its events went into the log, or were left out). */
+export function moveCursor(db: Database.Database, terminalId: string, cursor: { lastSeq?: number; source?: string | null; fileOffset?: number }): void {
+  const old = getCursor(db, terminalId);
+  db.prepare(`INSERT INTO memory_cursors (terminal_id, last_seq, last_at, source, file_offset) VALUES (@id, @seq, @at, @source, @offset)
+    ON CONFLICT(terminal_id) DO UPDATE SET last_seq = @seq, last_at = @at, source = @source, file_offset = @offset`)
+    .run({ id: terminalId, seq: cursor.lastSeq ?? old.lastSeq, at: new Date().toISOString(), source: cursor.source === undefined ? old.source : cursor.source, offset: cursor.fileOffset ?? old.fileOffset });
 }
 
 // ---- the provider mirror (spec 4.8) ----

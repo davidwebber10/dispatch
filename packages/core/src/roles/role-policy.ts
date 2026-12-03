@@ -30,8 +30,8 @@ const DISPATCH_MCP_PREFIX = 'mcp__dispatch__';
 const ROLE_DISPATCH_TOOLS_ALLOWED = new Set([
   'list_threads', 'read_thread', 'list_agents', 'read_agent', 'list_missions', 'plugin_list', 'skill_list',
   'report_status', 'post_image', 'watch_thread', 'unwatch_thread', 'list_watches',
-  // Memory (spec 2026-11-17-memory-design.md): read, search, and save a note. A note never steers a thread.
-  'memory_search', 'memory_read', 'remember',
+  // Memory (spec 2026-11-17-memory-design.md): read, search, query the project's log (read-only), and save a note. A note never steers a thread.
+  'memory_search', 'memory_read', 'remember', 'memory_describe', 'memory_read_log', 'memory_sql',
 ]);
 /** The native orchestration tools and the known Dispatch delegation/steering tools, stripped from
  *  a role run at spawn (--disallowedTools, see sessions/service.ts disallowedToolsFor) so the model

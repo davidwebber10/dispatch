@@ -508,6 +508,10 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/memory/entries/:id': memory,
   'PUT /api/memory/entries/:id': memory,
   'DELETE /api/memory/entries/:id': memory,
+  'GET /api/memory/log/describe': memory,
+  'GET /api/memory/log/read': memory,
+  'POST /api/memory/log/sql': memory,
+  'DELETE /api/memory/log': memory,
   // ── Chat voice mode: it talks to Chat, and Chat is not in a business workspace ──
   'GET /api/voice/status': chat,
   'PUT /api/voice/settings': chat,

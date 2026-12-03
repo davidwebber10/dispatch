@@ -5,6 +5,7 @@
 import './privsep/install.js'; // FIRST: on a box with privilege separation, before any module can start a process or read a secret
 import { KILL_GRACE_MS } from './platform/kill-grace.js';
 import fs from 'fs';
+import { randomUUID } from 'crypto';
 import path from 'path';
 import os from 'os';
 import type { AddressInfo } from 'node:net';
@@ -86,8 +87,11 @@ interface CreateAppOptions {
  */
 export function createApp(options: CreateAppOptions): express.Express {
   const { db, skipPty = false, secretsDir, managers, bundledDir, ...seams } = options;
+  // A test build never writes the memory event log into the real data folder.
+  // (A fresh folder name; the log makes it only when it writes.)
+  const memoryLogDir = secretsDir ? undefined : path.join(os.tmpdir(), `dispatch-memory-log-${randomUUID()}`);
   const { app, services } = buildDaemon({
-    ...seams, db, dataDir: secretsDir ?? platform.dataDir(), auth: 'open', network: false, timers: false,
+    ...seams, db, dataDir: secretsDir ?? platform.dataDir(), memoryLogDir, auth: 'open', network: false, timers: false,
     bundledDir: bundledDir ?? null, pty: skipPty ? new NoopPTYManager() : undefined,
     managers: managers ? Object.fromEntries(managers) : undefined,
   });

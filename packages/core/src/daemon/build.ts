@@ -116,6 +116,7 @@ import { wireRestoredQuestions } from '../sessions/boot-reconcile.js';
 import { EndlessService, limitsFromEnv, startEndless } from '../endless/service.js';
 import { MemoryService, projectsFromDb } from '../memory/service.js';
 import { TurnIndexer } from '../memory/turn-indexer.js';
+import { EventLog } from '../memory/event-log.js';
 import { buildProviders } from '../memory/providers/index.js';
 import { ThreadTranscripts } from '../sessions/thread-transcripts.js';
 import { VoiceService } from '../voice/service.js';
@@ -174,6 +175,8 @@ export interface BuildDaemonOptions {
   toolsDir?: string;
   /** The plugins folder (defaults to <dataDir>/plugins). */
   pluginsDir?: string;
+  /** The memory event log folder, one SQLite file per project (defaults to <dataDir>/memory/log). */
+  memoryLogDir?: string;
   /** The bundled plugins folder. Default: <repo>/packages/plugins. null: none. */
   bundledDir?: string | null;
   /** Model assist for plugins. Default: the signed-in CLIs with the network, else none. */
@@ -531,8 +534,11 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     });
   }
   const journalWiring = wireJournal(db, harnesses.managers.values()); // W3-D: the message journal
-  // Memory (spec 2026-11-17-memory-design.md): the daemon-owned store, its routes and the block. No model call.
+  // Memory (spec 2026-11-17-memory-design.md): the daemon-owned store, the event log (one file per
+  // project), its routes and the block. No model call.
+  const memoryLog = new EventLog(opts.memoryLogDir ?? path.join(dataDir, 'memory', 'log'));
   const memory = new MemoryService({
+    log: memoryLog,
     db, projects: () => projectsFromDb(db), broadcast: (e) => broadcaster.broadcast(e),
     business: () => profileRef() === 'business', lastSeq: (id) => journalWiring.journal.lastSeq(id) || null,
     // The memory providers: Dispatch's own store, and the harnesses' own memory folders (mirrored, spec 4.8).
@@ -543,10 +549,10 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       setImmediate(() => { try { memory.syncProviders(); } catch (err) { console.warn('[memory] provider sync failed:', err); } });
     },
   });
-  // Layer 1: the words of each thread, for conversation search. Read when a thread settles and once at start.
+  // The event log (L2): every thread's events, appended when a thread settles and once at start.
   const transcriptFiles = new ThreadTranscripts(db);
   const memoryTurns = new TurnIndexer({
-    db, journal: journalWiring.journal, locate: (id) => transcriptFiles.transcriptLocation(id),
+    db, journal: journalWiring.journal, log: memoryLog, locate: (id) => transcriptFiles.transcriptLocation(id),
     active: () => memory.active(), skip: (id) => memory.keepsOut(id),
   });
   // Idle thread processes (os/process-reaper.ts): only when the host sets DISPATCH_IDLE_PROCESS_MINUTES or

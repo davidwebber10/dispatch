@@ -3,27 +3,81 @@ import type { ConvItem } from '../conversation/transcript.js';
 import type { TranscriptLocation } from '../conversation/reader.js';
 import { TRANSCRIPT_OPEN_FLAGS, openedTranscriptTrusted } from '../conversation/transcript-trust.js';
 import type { MessageJournal, JournalItem } from '../journal/journal.js';
-import type { TurnInput } from '../db/memory.js';
+import type { LogEventInput } from './event-log.js';
 
 /**
- * The new words of one thread, from where its cursor stopped (spec 2026-11-17-memory-design.md, slice 1.4).
- * Only the person's and the agent's text: no tool calls, no tool results, no thinking, no notices (the
- * harness's own context items are already left out by the parsers and the journal recorder).
+ * The new events of one thread, from where its cursor stopped, for the event log (memory/event-log.ts).
+ * Kept: the person's words, the agent's words, each tool call (name and input as JSON) and each tool
+ * result, verbatim. Not kept: thinking, images, and the harness's own context items and notices (the
+ * line parsers and the journal recorder already mark those).
  *
  *   A Claude Code or Codex thread (terminal or Pretty): its harness file (Claude JSONL, Codex rollout),
- *   by byte offset. The file is complete and is never trimmed by Dispatch.
- *   Any other harness: the message journal, by seq.
+ *   by byte offset. The file is complete and Dispatch never trims it.
+ *   Any other harness (Grok, OpenCode): the message journal, by seq.
  */
 
 /** At most this much of a file is read in one pass; the next pass goes on from there. */
 export const FILE_CHUNK_BYTES = 4 * 1024 * 1024;
 
-export interface FileIncrement { turns: TurnInput[]; source: string; offset: number; more: boolean }
+export interface FileIncrement { events: LogEventInput[]; source: string; offset: number; more: boolean }
 
-const turnOf = (item: ConvItem, ref: string | null): TurnInput | null => {
-  if ((item.kind !== 'user' && item.kind !== 'assistant') || !item.text?.trim()) return null;
-  return { role: item.kind, text: item.text, ref: item.uuid ?? ref, at: item.ts ?? null };
+type Raw = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- a harness's own JSON line
+
+const json = (v: unknown): string => {
+  if (typeof v === 'string') return v;
+  try { return JSON.stringify(v ?? {}); } catch { return String(v); }
 };
+
+/**
+ * The raw tool blocks of one line, in order, so the parsed items get the exact input JSON and the call id
+ * (the parsers keep a display form: Bash shows its bare command, and Codex items carry no call id).
+ */
+function rawTools(raw: Raw | null): { calls: { id?: string; name?: string; input: string }[]; results: { id?: string }[] } {
+  const calls: { id?: string; name?: string; input: string }[] = [];
+  const results: { id?: string }[] = [];
+  if (!raw) return { calls, results };
+  const content = raw.message?.content;
+  if (Array.isArray(content)) { // Claude
+    for (const b of content) {
+      if (b?.type === 'tool_use') calls.push({ id: typeof b.id === 'string' ? b.id : undefined, name: b.name, input: json(b.input) });
+      else if (b?.type === 'tool_result') results.push({ id: typeof b.tool_use_id === 'string' ? b.tool_use_id : undefined });
+    }
+  }
+  const p = raw.type === 'response_item' ? raw.payload : null; // Codex
+  if (p && typeof p === 'object') {
+    const id = typeof p.call_id === 'string' ? p.call_id : undefined;
+    if (p.type === 'function_call') calls.push({ id, name: p.name, input: typeof p.arguments === 'string' ? p.arguments : json(p.arguments) });
+    else if (p.type === 'custom_tool_call') calls.push({ id, name: p.name, input: typeof p.input === 'string' ? p.input : json(p.input) });
+    else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') results.push({ id });
+  }
+  return { calls, results };
+}
+
+/** The log events of one line of a harness file. */
+export function eventsOfLine(line: string, parseLine: (l: string) => ConvItem[], fallbackRef: string): LogEventInput[] {
+  const items = parseLine(line);
+  if (!items.length) return [];
+  let raw: Raw | null = null;
+  if (items.some((i) => i.kind === 'tool' || i.kind === 'tool-result')) { try { raw = JSON.parse(line); } catch { raw = null; } }
+  const { calls, results } = rawTools(raw);
+  let c = 0;
+  let r = 0;
+  const out: LogEventInput[] = [];
+  for (const item of items) {
+    const ref = item.uuid ?? fallbackRef;
+    const at = item.ts ?? null;
+    if ((item.kind === 'user' || item.kind === 'assistant') && item.text?.trim()) {
+      out.push({ kind: item.kind, text: item.text, ref, at });
+    } else if (item.kind === 'tool') {
+      const rawCall = calls[c++];
+      out.push({ kind: 'tool_call', toolName: item.toolName ?? rawCall?.name ?? 'tool', callId: item.toolId ?? rawCall?.id ?? null, text: rawCall?.input ?? item.toolInput ?? '', ref, at });
+    } else if (item.kind === 'tool-result') {
+      const rawResult = results[r++];
+      out.push({ kind: 'tool_result', callId: item.toolId ?? rawResult?.id ?? null, isError: item.isError === true, text: item.text ?? '', ref, at });
+    }
+  }
+  return out;
+}
 
 /**
  * Read the complete lines of `loc.file` after `offset` (at most FILE_CHUNK_BYTES). A file other than the
@@ -39,49 +93,67 @@ export async function readFileIncrement(loc: TranscriptLocation, source: string 
     let start = source === loc.file ? offset : 0;
     if (start > st.size) start = 0;
     const length = Math.min(st.size - start, FILE_CHUNK_BYTES);
-    if (length <= 0) return { turns: [], source: loc.file, offset: start, more: false };
+    if (length <= 0) return { events: [], source: loc.file, offset: start, more: false };
     const buf = Buffer.alloc(length);
     const { bytesRead } = await fh.read(buf, 0, length, start);
     // Only whole lines: a line that the harness is still writing waits for the next pass.
     const end = buf.subarray(0, bytesRead).lastIndexOf(0x0a);
-    if (end < 0) return { turns: [], source: loc.file, offset: start, more: false };
+    if (end < 0) return { events: [], source: loc.file, offset: start, more: false };
     const text = buf.subarray(0, end + 1).toString('utf8');
-    const turns: TurnInput[] = [];
+    const events: LogEventInput[] = [];
     let at = start;
     for (const line of text.split('\n')) {
       const lineStart = at;
       at += Buffer.byteLength(line, 'utf8') + 1;
       if (!line.trim()) continue;
-      for (const item of loc.parseLine(line)) {
-        const t = turnOf(item, `@${lineStart}`);
-        if (t) turns.push(t);
-      }
+      events.push(...eventsOfLine(line, loc.parseLine, `@${lineStart}`));
     }
     const next = start + end + 1;
-    return { turns, source: loc.file, offset: next, more: next < st.size };
+    return { events, source: loc.file, offset: next, more: next < st.size };
   } finally {
     await fh.close().catch(() => undefined);
   }
 }
 
-function journalText(item: JournalItem): string {
-  const p = item.payload as { message?: { content?: unknown } } | null;
-  const c = p?.message?.content;
-  if (typeof c === 'string') return c;
-  if (!Array.isArray(c)) return '';
-  return c.map((b: any) => (b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('');
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map((c: any) => (typeof c === 'string' ? c : typeof c?.text === 'string' ? c.text : '')).filter(Boolean).join('\n');
+  if (content == null) return '';
+  return json(content);
 }
 
-/** The journal rows after `afterSeq` (at most `limit`), as turns, with the seq to store. */
-export function readJournalIncrement(journal: MessageJournal, terminalId: string, afterSeq: number, limit = 500): { turns: TurnInput[]; lastSeq: number; more: boolean } {
+/** The log events of one journal item (a Claude-shaped frame). A subagent's own items are left out. */
+export function eventsOfJournalItem(item: JournalItem): LogEventInput[] {
+  if (item.kind !== 'user' && item.kind !== 'assistant' && item.kind !== 'tool') return [];
+  const p = item.payload as Raw | null;
+  if (!p || (typeof p.parent_tool_use_id === 'string' && p.parent_tool_use_id)) return [];
+  const role: 'user' | 'assistant' = p.type === 'assistant' || p.message?.role === 'assistant' ? 'assistant' : item.kind === 'assistant' ? 'assistant' : 'user';
+  const ref = `#${item.seq}`;
+  const at = item.at;
+  const c = p.message?.content;
+  if (typeof c === 'string') return c.trim() && item.kind !== 'tool' ? [{ kind: role, text: c, ref, at }] : [];
+  if (!Array.isArray(c)) return [];
+  const out: LogEventInput[] = [];
+  const texts: string[] = [];
+  const flush = () => { if (texts.length) { out.push({ kind: role, text: texts.join('\n'), ref, at }); texts.length = 0; } };
+  for (const b of c) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) texts.push(b.text);
+    else if (b.type === 'tool_use') { flush(); out.push({ kind: 'tool_call', toolName: typeof b.name === 'string' ? b.name : 'tool', callId: typeof b.id === 'string' ? b.id : null, text: json(b.input), ref, at }); }
+    else if (b.type === 'tool_result') { flush(); out.push({ kind: 'tool_result', callId: typeof b.tool_use_id === 'string' ? b.tool_use_id : null, isError: b.is_error === true, text: resultText(b.content), ref, at }); }
+  }
+  flush();
+  return out;
+}
+
+/** The journal rows after `afterSeq` (at most `limit`), as events, with the seq to store. */
+export function readJournalIncrement(journal: MessageJournal, terminalId: string, afterSeq: number, limit = 500): { events: LogEventInput[]; lastSeq: number; more: boolean } {
   const page = journal.page(terminalId, { afterSeq, limit });
-  const turns: TurnInput[] = [];
+  const events: LogEventInput[] = [];
   let lastSeq = afterSeq;
   for (const item of page.items) {
     lastSeq = Math.max(lastSeq, item.seq);
-    if (item.kind !== 'user' && item.kind !== 'assistant') continue;
-    const text = journalText(item);
-    if (text.trim()) turns.push({ role: item.kind, text, ref: `#${item.seq}`, at: item.at });
+    events.push(...eventsOfJournalItem(item));
   }
-  return { turns, lastSeq, more: page.hasMore };
+  return { events, lastSeq, more: page.hasMore };
 }

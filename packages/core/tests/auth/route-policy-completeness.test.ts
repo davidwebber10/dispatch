@@ -127,6 +127,9 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'GET /api/memory/search',
   'GET /api/memory/entries',
   'GET /api/memory/entries/:id',
+  'GET /api/memory/log/describe',
+  'GET /api/memory/log/read',
+  'POST /api/memory/log/sql',
 ];
 
 /** Routes under `/api` that any principal may call (`publicRoute`). */

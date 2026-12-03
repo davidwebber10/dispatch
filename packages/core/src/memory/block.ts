@@ -1,17 +1,28 @@
 /**
- * What a thread gets at its start (spec 2026-11-17-memory-design.md, section 4.3, design review
- * 2026-11-19): TOOLS FIRST, so the text is small. A short pointer that says what memory is for and
- * names memory_search, and one line for each page the PERSON pinned (none by default). No index, no
- * notes, no rule about when to write. Pure: the service hands the pinned pages in.
+ * What a thread gets at its start (spec 2026-11-17-memory-design.md, section 4.3, decisions 8 and 9):
+ * TOOLS FIRST, so the text is small. A short pointer that says what memory is and names the tools, one
+ * line of scent (how much this project's log holds), and one line for each page the PERSON pinned
+ * (none by default). No index, no notes, no rule about when or how to use memory. Pure: the service
+ * hands the pinned pages and the counts in.
  */
 
 export const MEMORY_POINTER = [
   '## Memory',
   '',
-  'You have a memory that lasts between threads: what the person and earlier threads learned that the',
-  'code and the tools do not show, from Dispatch and from the harnesses\' own memories. memory_search finds',
-  'it (with no query it lists what is there); memory_read opens an entry; remember saves a note.',
+  'You have a memory that lasts between threads. Its base is this project\'s log: every turn of every',
+  'earlier thread, word for word, with tool calls and results. Notes and pages that cite the log, and the',
+  'harnesses\' own memories, sit on top. Tools: memory_describe, memory_search, memory_read_log,',
+  'memory_sql, memory_read, remember.',
 ].join('\n');
+
+/** How much a project's log holds (the information scent). */
+export interface LogScent { events: number; threads: number; since: string | null }
+
+/** "This project's log holds 1,234 events from 12 threads, since 2026-11-02." */
+export function scentLine(s: LogScent): string {
+  const n = (v: number, one: string, many: string) => `${v.toLocaleString('en-US')} ${v === 1 ? one : many}`;
+  return `This project's log holds ${n(s.events, 'event', 'events')} from ${n(s.threads, 'thread', 'threads')}${s.since ? `, since ${s.since.slice(0, 10)}` : ''}.`;
+}
 
 export const MORE_LINE = '(More pinned pages: use memory_search.)';
 const LINE_CHARS = 160;
@@ -42,10 +53,11 @@ const oneLine = (s: string, max: number): string => {
 };
 
 /** The pointer, then the pinned pages; never longer than `cap` (pinned lines go from the end first). */
-export function buildBlock(input: { pinned: PinnedPage[]; cap: number }): string {
+export function buildBlock(input: { pinned: PinnedPage[]; cap: number; scent?: LogScent | null }): string {
   const lines = input.pinned.map((p) => `- ${oneLine(p.slug, 64)}${p.description ? `: ${oneLine(p.description, LINE_CHARS)}` : ''}${p.scope === 'you' ? ' (you)' : ''}`);
+  const scent = input.scent ? [scentLine(input.scent)] : [];
   const render = (shown: string[], cut: boolean) =>
-    [MEMORY_POINTER, ...(shown.length ? [`Pinned by the person:\n${shown.join('\n')}`] : []), ...(cut ? [MORE_LINE] : [])].join('\n\n');
+    [MEMORY_POINTER, ...scent, ...(shown.length ? [`Pinned by the person:\n${shown.join('\n')}`] : []), ...(cut ? [MORE_LINE] : [])].join('\n\n');
   let shown = lines;
   let text = render(shown, false);
   while (text.length > input.cap && shown.length) {
