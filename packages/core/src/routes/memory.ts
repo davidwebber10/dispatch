@@ -2,15 +2,17 @@ import type { Request, Response, Router } from 'express';
 import { keyRoute, ownerOnlyStrict, policyRouter, type Rule } from '../auth/route-policy.js';
 import { MemoryError, isScope, type MemoryScope } from '../db/memory.js';
 import { ENTRY_REF, type MemoryService, type ThreadCaller } from '../memory/service.js';
+import { isLogProject } from '../memory/event-log.js';
 import { clientMessage } from '../http/client-message.js';
 
 /**
  * /api/memory (spec 2026-11-17-memory-design.md, part 6; phase 1 routes).
  *
  *   the person (owner)   every route. Writes from the page are ownerOnlyStrict.
- *   a thread key         GET /pages, /pages/:id, /read, /search and POST /notes, always inside
- *                        "you" and its own project's scope. The rule takes the caller from the key,
- *                        never from the body, and puts it in res.locals.memoryCaller.
+ *   a thread key         GET /pages, /pages/:id, /read, /search, /log/describe, /log/read and POST
+ *                        /notes, /log/sql, always inside "you" and its own project's scope and log.
+ *                        The rule takes the caller from the key, never from the body, and puts it in
+ *                        res.locals.memoryCaller.
  *
  * Every route has a row in profile/business-routes.ts (refused there: memory waits for the host).
  */
@@ -120,7 +122,7 @@ export function createMemoryRouter(svc: MemoryService): Router {
   router.post('/notes', threadKey, handle(201, (req, res) => {
     const b = req.body ?? {};
     const caller = callerOf(res);
-    if (caller) return svc.remember(caller, { text: b.text, about: b.about, scope: b.scope });
+    if (caller) return svc.remember(caller, { text: b.text, about: b.about, scope: b.scope, cites: b.cites });
     return svc.addUserNote({ scope: scopeParam(b.scope), text: String(b.text ?? ''), about: str(b.about) ?? null });
   }));
   router.delete('/notes/:id', ownerOnlyStrict, handle(200, (req) => { svc.deleteNote(idOf(req.params.id)); }));
@@ -130,13 +132,14 @@ export function createMemoryRouter(svc: MemoryService): Router {
     const q = String(req.query.q ?? '');
     const limit = Number(req.query.limit) || 20;
     const caller = callerOf(res);
+    // `in=log` (or the older name `conversations`): the event log, not pages and notes.
+    const inLog = req.query.in === 'log' || req.query.in === 'conversations';
     // No query: the index (pages, the newest notes, the mirrored entries), each with its source.
-    if (!q.trim() && req.query.in !== 'conversations') {
+    if (!q.trim() && !inLog) {
       const scopes = caller ? svc.readableScopes(caller.sessionId) : req.query.scope === undefined ? svc.allScopes() : [scopeParam(req.query.scope)];
-      return { index: svc.index(scopes) };
+      return { index: svc.index(scopes), log: svc.logScent(caller ? caller.sessionId : str(req.query.project) || null) };
     }
-    // `in=conversations`: the words of past threads (layer 1), not pages and notes.
-    if (req.query.in === 'conversations') return { results: svc.searchConversations(q, caller, str(req.query.project) || null, limit) };
+    if (inLog) return { results: svc.searchLog(q, caller, str(req.query.project) || null, limit) };
     if (caller) return { results: svc.search(q, svc.readableScopes(caller.sessionId), limit) };
     const scopes = req.query.scope === undefined ? svc.allScopes() : [scopeParam(req.query.scope)];
     return { results: svc.search(q, scopes, limit) };
@@ -193,6 +196,31 @@ export function createMemoryRouter(svc: MemoryService): Router {
   router.delete('/entries/:id', ownerOnlyStrict, (req, res) => {
     try { res.json(writeAnswer(res, svc.removeEntry(idOf(req.params.id), str(req.query.expectedSha) ?? ''))); } catch (err) { fail(res, err); }
   });
+
+  // The event log (L2): describe, ranged reads and read-only SQL. A thread: its own project only.
+  const logProject = (req: Request, res: Response) => svc.logProject(callerOf(res), str(req.query.project) ?? str(req.body?.project) ?? null);
+  router.get('/log/describe', threadKey, handle(200, (req, res) => svc.describeLog(logProject(req, res))));
+  router.get('/log/read', threadKey, handle(200, (req, res) => {
+    const project = logProject(req, res);
+    const thread = str(req.query.thread) ?? '';
+    if (!thread) throw new MemoryError('thread is required');
+    const from = req.query.from === undefined ? 1 : Number(req.query.from);
+    const to = req.query.to === undefined ? from + 49 : Number(req.query.to);
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1) throw new MemoryError('from and to are event numbers (ord), from 1');
+    return svc.readLog(project, thread, from, to);
+  }));
+  router.post('/log/sql', threadKey, async (req, res) => {
+    try {
+      const project = logProject(req, res);
+      res.json(await svc.sqlLog(project, req.body?.query));
+    } catch (err) { fail(res, err); }
+  });
+  // "Forget this project's log" (the person only): the file is deleted. No project: every project's log.
+  router.delete('/log', ownerOnlyStrict, handle(200, (req) => {
+    const project = str(req.query.project) || null;
+    if (project && !isLogProject(project)) throw new MemoryError('bad project id');
+    return svc.forgetLog(project);
+  }));
 
   router.get('/settings', handle(200, () => svc.settings()));
   router.put('/settings', ownerOnlyStrict, handle(200, (req) => svc.updateSettings(req.body)));

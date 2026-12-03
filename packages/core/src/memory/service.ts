@@ -3,19 +3,23 @@ import * as terminalsDb from '../db/terminals.js';
 import * as store from '../db/memory.js';
 import { MemoryError, YOU, projectScope, scopeProject, type MemoryScope, type MemoryPage, type MemoryNote, type MemorySearchHit } from '../db/memory.js';
 import { readMemorySettings, updateMemorySettings, projectRemembered, providerRead, type MemorySettings } from './settings.js';
-import { buildBlock } from './block.js';
+import { buildBlock, type LogScent } from './block.js';
+import { EventLog, LOG_SCHEMA_DESCRIPTION, isLogProject, type LogHit } from './event-log.js';
+import { runLogSql, SqlRefused, type SqlAnswer } from './log-sql.js';
 import { HARNESS_PROVIDERS, type MemoryProvider, type ProviderId, type ProviderScope, type ProviderEntry, type ProviderStatus, type ProviderCapabilities } from './providers/index.js';
 
 /**
  * Memory (docs/superpowers/specs/2026-11-17-memory-design.md). The composition root: scopes, pages,
- * notes, search, the block, and the rules for a thread. Routes and tools come here; only
- * db/memory.ts touches the tables. No model is called anywhere in phase 1.
+ * notes, search, the event log, the block, and the rules for a thread. Routes and tools come here; only
+ * db/memory.ts touches the tables and only memory/event-log.ts the log files. No model is called anywhere
+ * (decision 9: no dreaming; the agent searches the log itself).
  *
  * Who may do what:
  *   the person   every scope; edits pages; adds and deletes notes; settings.
  *   a thread     reads and searches "You" and its own project's scope; adds notes there (`remember`).
- *                Never another project's scope. Never a page write. Refused when its thread is off the
- *                record, when memory is paused or off, or when its project is not remembered.
+ *                Reads, searches and queries (read-only SQL) its own project's event log only.
+ *                Never another project's scope or log. Never a page write. Refused when its thread is
+ *                off the record, when memory is paused or off, or when its project is not remembered.
  */
 
 export interface MemoryProject { id: string; name: string; archived: boolean }
@@ -40,6 +44,8 @@ export interface MemoryDeps {
   onActive?: () => void;
   /** The memory providers (memory/providers): Dispatch mirrors the harness ones. Absent: no mirror. */
   providers?: Partial<Record<ProviderId, MemoryProvider>>;
+  /** The event log files, one for each project (memory/event-log.ts). Absent: no log (a bare test). */
+  log?: EventLog;
 }
 
 export interface ProviderInfo { id: ProviderId; label: string; status: ProviderStatus; capabilities: ProviderCapabilities; reading: boolean; entries: number }
@@ -94,16 +100,93 @@ export class MemoryService {
     return !t || !projectRemembered(readMemorySettings(this.db), t.session_id);
   }
 
+  // ---- the event log (L2) ----
+
+  private get log(): EventLog | null { return this.deps.log ?? null; }
+
   /**
-   * Search past conversations (layer 1). A thread: its own project's threads only, and nothing when its
-   * project is not remembered. The person: every project, or the one named.
+   * The one project log a request may read. A thread: its own project, and only when memory is on and
+   * the project is remembered (a `project` it names that is not its own is refused). The person: the
+   * project named (required).
    */
-  searchConversations(q: string, caller: ThreadCaller | null, project: string | null, limit?: number): store.TurnHit[] {
+  logProject(caller: ThreadCaller | null, project: string | null): string {
     if (caller) {
-      const sessions = projectRemembered(readMemorySettings(this.db), caller.sessionId) ? [caller.sessionId] : [];
-      return store.searchTurns(this.db, q, sessions, limit);
+      if (!this.available()) throw new MemoryError('Memory is off.', 403);
+      if (project && project !== caller.sessionId) throw new MemoryError('This thread may read only its own project\'s log.', 403);
+      if (!projectRemembered(readMemorySettings(this.db), caller.sessionId)) throw new MemoryError('Memory is off for this project: it keeps no log.', 403);
+      return caller.sessionId;
     }
-    return store.searchTurns(this.db, q, project ? [project] : null, limit);
+    if (!project) throw new MemoryError('project is required');
+    if (!isLogProject(project)) throw new MemoryError('bad project id');
+    return project;
+  }
+
+  private projectName(id: string): string {
+    return this.deps.projects().find((p) => p.id === id)?.name ?? `Deleted project ${id.slice(0, 8)}`;
+  }
+
+  /** The scent for the block and for describe: how much the project's log holds. */
+  logScent(project: string | null): LogScent | null {
+    if (!project || !this.log || !projectRemembered(readMemorySettings(this.db), project)) return null;
+    const st = this.log.stats(project);
+    return st && st.events ? { events: st.events, threads: st.threads, since: st.since } : null;
+  }
+
+  /** `memory_describe`: the schema, the counts, the threads (the information scent) and a few rows. */
+  describeLog(project: string) {
+    const st = this.log?.stats(project) ?? null;
+    const { threads, more } = this.log?.threads(project, 100) ?? { threads: [], more: 0 };
+    return {
+      project: { id: project, name: this.projectName(project) },
+      schema: LOG_SCHEMA_DESCRIPTION,
+      counts: st ? { events: st.events, threads: st.threads, since: st.since, last: st.last } : { events: 0, threads: 0, since: null, last: null },
+      threads,
+      ...(more ? { moreThreads: more } : {}),
+      samples: this.log?.samples(project) ?? [],
+    };
+  }
+
+  /**
+   * Search the log. A thread: its own project's log only (nothing when its project is not remembered).
+   * The person: one project, or every project's log.
+   */
+  searchLog(q: string, caller: ThreadCaller | null, project: string | null, limit?: number): LogHit[] {
+    if (!this.log) return [];
+    if (caller) {
+      if (project && project !== caller.sessionId) throw new MemoryError('This thread may search only its own project\'s log.', 403);
+      if (!projectRemembered(readMemorySettings(this.db), caller.sessionId)) return [];
+      return this.log.search(caller.sessionId, q, limit);
+    }
+    if (project) return isLogProject(project) ? this.log.search(project, q, limit) : [];
+    return this.log.searchMany(this.log.projects(), q, limit);
+  }
+
+  /** `memory_read_log`: events `from`..`to` of one thread of the project, verbatim. */
+  readLog(project: string, thread: string, from: number, to: number) {
+    if (!this.log) throw new MemoryError('no log', 404);
+    const t = this.log.thread(project, thread);
+    if (!t) throw new MemoryError(`no thread "${thread}" in this project's log (memory_describe lists them)`, 404);
+    return { thread: t, ...this.log.read(project, thread, from, to) };
+  }
+
+  /** `memory_sql`: one read-only statement against this project's log file, and nothing else. */
+  async sqlLog(project: string, query: unknown): Promise<SqlAnswer> {
+    if (!this.log || !this.log.ready(project)) throw new MemoryError('This project has no log yet.', 404);
+    try {
+      return await runLogSql(this.log.pathOf(project), query);
+    } catch (err) {
+      if (err instanceof SqlRefused) throw new MemoryError(err.message, 400);
+      throw err;
+    }
+  }
+
+  /** The person forgets a project's log (null: every project's). The file is deleted; new events come in later. */
+  forgetLog(project: string | null): { erased: string[] } {
+    if (!this.log) return { erased: [] };
+    const ids = project ? [project] : this.log.projects();
+    const erased = ids.filter((id) => isLogProject(id) && this.log!.erase(id));
+    this.changed(YOU);
+    return { erased };
   }
 
   // ---- scopes ----
@@ -215,9 +298,16 @@ export class MemoryService {
 
   offRecord(terminalId: string): boolean { return store.isOffRecord(this.db, terminalId); }
 
+  /** Off the record: nothing of the thread is kept from now on, and what its log holds is erased. */
   setOffRecord(terminalId: string, off: boolean): void {
-    if (!terminalsDb.getById(this.db, terminalId)) throw new MemoryError('no such thread', 404);
+    const t = terminalsDb.getById(this.db, terminalId);
+    if (!t) throw new MemoryError('no such thread', 404);
     store.setOffRecord(this.db, terminalId, off);
+    if (off && this.log) {
+      for (const project of new Set([t.session_id, ...this.log.projects()])) {
+        if (this.log.thread(project, terminalId)) this.log.eraseThread(project, terminalId);
+      }
+    }
   }
 
   /**
@@ -225,7 +315,7 @@ export class MemoryService {
    * project is not remembered). `about` names a page; a page of the other readable scope moves the
    * note there.
    */
-  remember(caller: ThreadCaller, input: { text: unknown; about?: unknown; scope?: unknown }): MemoryNote {
+  remember(caller: ThreadCaller, input: { text: unknown; about?: unknown; scope?: unknown; cites?: unknown }): MemoryNote {
     if (!this.available()) throw new MemoryError('Memory is off.', 403);
     const s = readMemorySettings(this.db);
     if (s.paused) throw new MemoryError('Memory is paused: nothing new is saved.', 403);
@@ -244,9 +334,16 @@ export class MemoryService {
       const other = readable.find((sc) => sc !== scope && store.getPageBySlug(this.db, sc, about)?.status === 'active');
       if (other && !(store.getPageBySlug(this.db, scope, about)?.status === 'active')) scope = other;
     }
+    // Cites point into this project's log; each one must name events that are there.
+    const cites = store.cleanCites(input.cites);
+    for (const c of cites) {
+      if (!this.log?.holds(caller.sessionId, c.thread, c.from, c.to)) {
+        throw new MemoryError(`cite ${c.thread} ${c.from}-${c.to}: no such events in this project's log`);
+      }
+    }
     const note = store.addNote(this.db, {
       scope, text: typeof input.text === 'string' ? input.text : '', aboutSlug: about, origin: 'thread',
-      terminalId: caller.terminalId, harness: caller.harness, seqTo: this.deps.lastSeq?.(caller.terminalId) ?? null,
+      terminalId: caller.terminalId, harness: caller.harness, seqTo: this.deps.lastSeq?.(caller.terminalId) ?? null, cites,
     });
     this.changed(note.scope);
     return note;
@@ -278,7 +375,7 @@ export class MemoryService {
     const pinned = this.readableScopes(sessionId).flatMap((sc) => store.listPages(this.db, sc)
       .filter((p) => p.status === 'active' && p.pinned)
       .map((p) => ({ slug: p.slug, description: p.description, scope: (sc === YOU ? 'you' : 'project') as 'you' | 'project' })));
-    return buildBlock({ pinned, cap: readMemorySettings(this.db).blockChars });
+    return buildBlock({ pinned, scent: this.logScent(sessionId), cap: readMemorySettings(this.db).blockChars });
   }
 
   // ---- the index (memory_search with no query) ----

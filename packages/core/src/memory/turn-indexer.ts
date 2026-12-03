@@ -3,10 +3,12 @@ import * as store from '../db/memory.js';
 import type { TranscriptLocation } from '../conversation/reader.js';
 import type { MessageJournal } from '../journal/journal.js';
 import { readFileIncrement, readJournalIncrement } from './transcript-source.js';
+import type { EventLog, LogEventInput, ThreadSnapshot } from './event-log.js';
 
 /**
- * Conversation search, layer 1 (spec 2026-11-17-memory-design.md, slice 1.4). It copies the new words
- * of a thread into memory_turns, from where the thread's cursor stopped. No model is called.
+ * The writer of the event log, L2 (spec 2026-11-17-memory-design.md, decision 9). It appends the new
+ * events of a thread (words, tool calls, tool results) to its project's log file, from where the
+ * thread's cursor stopped. No model is called. Events are only ever added.
  *
  * When: a thread settles (its turn ended), and once at start for every thread (the catch-up after a
  * stop). One thread at a time, with a yield to the event loop between reads.
@@ -20,6 +22,8 @@ export interface TurnIndexerDeps {
   /** The harness file of a Claude Code or Codex thread (sessions/thread-transcripts.ts). */
   locate: (terminalId: string) => TranscriptLocation | null | 'unsupported';
   journal?: MessageJournal;
+  /** The project log files. */
+  log: EventLog;
   /** Memory is on and not paused. */
   active: () => boolean;
   /** Off the record, or its project is not remembered: read, not kept. */
@@ -70,7 +74,17 @@ export class TurnIndexer {
     return this.draining;
   }
 
-  /** Read the thread to its end. Returns the number of turns kept. */
+  /** Append events to the thread's project log, unless the thread is kept out. Returns how many went in. */
+  private keep(terminalId: string, events: LogEventInput[]): number {
+    if (!events.length || this.deps.skip(terminalId)) return 0;
+    const row = this.deps.db.prepare('SELECT session_id, type, label, created_at FROM terminals WHERE id = ?').get(terminalId) as
+      { session_id: string; type: string; label: string; created_at: string } | undefined;
+    if (!row) return 0;
+    const thread: ThreadSnapshot = { id: terminalId, label: row.label, harness: row.type, createdAt: row.created_at };
+    return this.deps.log.append(row.session_id, thread, events);
+  }
+
+  /** Read the thread to its end. Returns the number of events kept. */
   async indexThread(terminalId: string): Promise<number> {
     const { db } = this.deps;
     if (!this.deps.active() || !db.open) return 0;
@@ -85,7 +99,9 @@ export class TurnIndexer {
         const inc = await readFileIncrement(loc, cur.source, cur.fileOffset);
         if (!inc || !db.open) return kept;
         if (inc.source === cur.source && inc.offset === cur.fileOffset) return kept;
-        kept += store.addTurns(db, terminalId, this.deps.skip(terminalId) ? [] : inc.turns, { source: inc.source, fileOffset: inc.offset });
+        // The log first, then the cursor: a stop in between reads the chunk again (never loses it).
+        kept += this.keep(terminalId, inc.events);
+        store.moveCursor(db, terminalId, { source: inc.source, fileOffset: inc.offset });
         if (!inc.more) return kept;
         await yieldToLoop();
       }
@@ -96,7 +112,8 @@ export class TurnIndexer {
       const cur = store.getCursor(db, terminalId);
       const inc = readJournalIncrement(journal, terminalId, cur.lastSeq);
       if (inc.lastSeq === cur.lastSeq) return kept;
-      kept += store.addTurns(db, terminalId, this.deps.skip(terminalId) ? [] : inc.turns, { lastSeq: inc.lastSeq, source: 'journal' });
+      kept += this.keep(terminalId, inc.events);
+      store.moveCursor(db, terminalId, { lastSeq: inc.lastSeq, source: 'journal' });
       if (!inc.more) return kept;
       await yieldToLoop();
     }
