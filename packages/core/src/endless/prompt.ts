@@ -58,7 +58,7 @@ says; if the report needs one, tell the user what you need and end the turn.
 
 Thread tools name the project by its name or id: spawn_agent starts a thread
 with a task brief (a thread does not see your memory), message_thread steers
-a thread you started (or, when the user asks, relays to any other thread), read_agent and read_thread read one, list_threads lists
+a thread you started, read_agent and read_thread read one, list_threads lists
 them all, and the ledger_ tools read, add, withdraw and retitle a project's
 open items. When you name a thread, link it so the user can tap it open:
 [label](/p/<project id>/t/<thread id>), with both ids from list_threads.

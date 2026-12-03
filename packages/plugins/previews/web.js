@@ -1000,9 +1000,9 @@ export default function activate(d) {
     }, [searching]);
     const closeSearch = () => { setSearching(false); setQuery(''); };
     const facets = [
-      { id: 'project', title: 'Project', allLabel: 'All projects', value: project || null, onChange: (v) => setProject(v || ''),
+      { id: 'project', title: 'Project', allLabel: 'All projects', defaultOpen: true, value: project || null, onChange: (v) => setProject(v || ''),
         options: projects.map((p) => ({ value: p.id, label: p.name, count: p.count })) },
-      { id: 'thread', title: 'Thread', allLabel: 'All threads', value: thread || null, onChange: (v) => setThread(v || ''),
+      { id: 'thread', title: 'Thread', allLabel: 'All threads', defaultOpen: true, value: thread || null, onChange: (v) => setThread(v || ''),
         options: threads.map((t) => ({ value: t.id, label: t.label, count: t.count })) },
       // Unread only (1.4.0): a two-way choice, so its pill reads "Show: Unread" under the row like the others.
       { id: 'show', title: 'Show', allLabel: 'All', value: unreadOnly ? 'unread' : null, display: 'segmented', defaultOpen: true,

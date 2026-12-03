@@ -115,7 +115,9 @@ describe('Inbox: Mark all as read', () => {
     await screen.findByText('Alpha read');
     expect(screen.getByTestId('inbox-mark-all').textContent).toContain('Mark all 3 as read');
     openFilters();
-    fireEvent.click(screen.getByRole('button', { name: /^Project:/ }));
+    // Project and Thread stay unfolded beside the new Show section (three facets fold by default).
+    expect(screen.getByRole('group', { name: 'Project filter' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Thread filter' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /^Alpha/ }));
     await waitFor(() => expect(shows('Beta unread')).toBe(false));
     expect(screen.getByTestId('inbox-mark-all').textContent).toContain('Mark all 2 as read');
