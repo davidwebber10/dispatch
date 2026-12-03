@@ -127,6 +127,25 @@ describe('event log writer', () => {
     expect(log.search('A', 'billing')).toHaveLength(2);
   });
 
+  it('a resumed Claude session copies its history into a new file: lines with ids the project log holds are not added again', async () => {
+    await indexer.catchUp();
+    expect(log.thread('A', 'claudeA')?.events).toBe(4);
+    const copy = path.join(tmp, 'a-resumed.jsonl');
+    fs.writeFileSync(copy, [fs.readFileSync(files.claudeA.file, 'utf8').trimEnd(), claudeLine('user', 'Resumed and asked again', 'u10'), ''].join('\n'));
+    files.claudeA = { file: copy, parseLine: parseClaudeTranscript };
+    expect(await indexer.indexThread('claudeA')).toBe(1);
+    expect(log.read('A', 'claudeA', 1, 100).events.map((e) => e.ref)).toEqual(['u1', 'tool1', 'res1', 'a1', 'u10']);
+    // Another thread of the same project whose file shares those ids adds only its own lines.
+    terminalsDb.create(db, { id: 'claudeA2', sessionId: 'A', type: 'claude-code', label: 'Claude again in A' });
+    const second = path.join(tmp, 'a2.jsonl');
+    fs.writeFileSync(second, [claudeLine('user', 'How do we deploy the billing service?', 'u1'), claudeLine('assistant', 'Fresh words', 'z1'), ''].join('\n'));
+    files.claudeA2 = { file: second, parseLine: parseClaudeTranscript };
+    expect(await indexer.indexThread('claudeA2')).toBe(1);
+    expect(log.search('A', 'billing')).toHaveLength(2);
+    // Codex lines have no ids (their refs are byte offsets): two files with the same offsets both go in.
+    expect(log.thread('A', 'codexA')?.events).toBe(4);
+  });
+
   it('is append-only: an event cannot be changed, and a deleted thread keeps its events and its name', async () => {
     await indexer.catchUp();
     const raw = new Database(log.pathOf('A'));

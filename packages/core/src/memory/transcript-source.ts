@@ -81,7 +81,8 @@ export function eventsOfLine(line: string, parseLine: (l: string) => ConvItem[],
 
 /**
  * Read the complete lines of `loc.file` after `offset` (at most FILE_CHUNK_BYTES). A file other than the
- * cursor's `source`, or one shorter than the offset (replaced), is read from its start. Null when the
+ * cursor's `source`, or one shorter than the offset (replaced), is read from its start (a resumed Claude
+ * session's new file repeats old lines with their ids; EventLog.append leaves those out). Null when the
  * file cannot be opened as a trusted transcript.
  */
 export async function readFileIncrement(loc: TranscriptLocation, source: string | null, offset: number): Promise<FileIncrement | null> {
