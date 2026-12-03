@@ -4,18 +4,26 @@ import type { MarketplaceService } from './marketplaces.js';
 
 /**
  * Skills (docs/superpowers/specs/2026-11-07-plugins-design.md, section 8): `dir/<id>/` with a
- * `skill.json` and a `SKILL.md`, local or installed from a marketplace. Enabled skills reach a
- * thread's system prompt as text under `## Skill: <name>` with the folder's absolute path, so the
- * model can read the skill's other files. Dispatch never writes into a project for this. A skill
- * is enabled globally (the default) and may be switched off for one project.
+ * `skill.json` and a `SKILL.md`, local or installed from a marketplace. Skills are on demand (the way
+ * Claude Code does it): a thread's system prompt gets one short `## Skills` index, one line per
+ * enabled skill with its id, description and the absolute path of its SKILL.md. The model opens the
+ * file (or calls the `skill_read` tool) when the task matches; no skill text is in the prompt.
+ * Dispatch never writes into a project for this. A skill is enabled globally (the default) and may
+ * be switched off for one project.
  */
 export interface SkillRow { id: string; name: string; version: string; description: string | null; harnesses: string[] | null; /** Only these projects get it (skill.json `projects`); null = every project. */ projects: string[] | null; folder: string; install: { marketplace: string; version: string; commit: string; installedAt: string } | null; enabled: boolean; enabledHere?: boolean; text: string; error?: string }
 interface State { disabled: string[]; projects: Record<string, { off: string[] }> }
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const INSTALL_FILE = '.dispatch-install.json';
-/** Longer skill texts are cut: a skill is guidance, not a book; the folder path lets the model read the rest. */
-export const SKILL_TEXT_MAX = 32 * 1024;
+/** `skill_read` returns at most this much of a SKILL.md; the path lets the model read the rest. */
+export const SKILL_TEXT_MAX = 256 * 1024;
+/** One index line holds at most this much of a skill's description. */
+export const SKILL_INDEX_DESC_MAX = 200;
+/** The index lists at most this many skills; the rest are named by `skill_list`. */
+export const SKILL_INDEX_MAX = 100;
+/** A skill as a thread may read it (`skill_read`). */
+export interface SkillRead { id: string; name: string; folder: string; path: string; text: string; truncated: boolean }
 /** The most a created skill's SKILL.md may hold (coach spec section 4.8). */
 export const SKILL_BODY_MAX = 64 * 1024;
 export interface SkillDraft { id: string; name: string; description: string; body: string; projects?: string[] }
@@ -50,20 +58,47 @@ export class SkillsService {
     return out;
   }
 
-  /** The prompt blocks for a project's thread on one harness. */
+  /**
+   * The skills a project's thread gets on one harness: enabled globally, not switched off for the
+   * project, listed for it (`projects`) and for the harness (`harnesses`). A null project means no
+   * project filter (a thread without a project). A null harness means no harness filter.
+   */
+  enabledFor(sessionId: string | null, harness: string | null): SkillRow[] {
+    return this.list(sessionId ?? undefined).filter((s) => !s.error && s.enabled
+      && !(sessionId && s.enabledHere === false)
+      && !(harness && s.harnesses && !s.harnesses.includes(harness)));
+  }
+
+  /**
+   * The prompt block for a project's thread on one harness: one short `## Skills` index (no skill
+   * text), or nothing when no skill is enabled. Each line: name, id, description (cut), SKILL.md path.
+   */
   injection(sessionId: string | null, harness: string): string[] {
-    const out: string[] = [];
-    for (const s of this.list(sessionId ?? undefined)) {
-      if (s.error || !s.enabled) continue;
-      if (sessionId && s.enabledHere === false) continue;
-      if (s.harnesses && !s.harnesses.includes(harness)) continue;
-      let folder = s.folder;
-      try { folder = fs.realpathSync(s.folder); } catch { /* as listed */ }
-      let text = s.text.trim();
-      if (text.length > SKILL_TEXT_MAX) text = `${text.slice(0, SKILL_TEXT_MAX)}\n\n[cut: the skill text is longer than ${SKILL_TEXT_MAX} characters; read the rest in ${folder}/SKILL.md]`;
-      out.push(`## Skill: ${s.name.split('\n')[0].trim()}\n\nFolder: ${folder}\n\n${text}`);
-    }
-    return out;
+    const rows = this.enabledFor(sessionId, harness);
+    if (!rows.length) return [];
+    const oneLine = (v: string): string => v.replace(/\s+/g, ' ').trim();
+    const lines = rows.slice(0, SKILL_INDEX_MAX).map((s) => {
+      let desc = oneLine(s.description ?? '');
+      if (desc.length > SKILL_INDEX_DESC_MAX) desc = `${desc.slice(0, SKILL_INDEX_DESC_MAX - 1).trimEnd()}…`;
+      return `- ${oneLine(s.name.split('\n')[0]) || s.id} (id: ${s.id})${desc ? `: ${desc}` : ''} — file: ${path.join(realFolder(s.folder), 'SKILL.md')}`;
+    });
+    if (rows.length > SKILL_INDEX_MAX) lines.push(`- … and ${rows.length - SKILL_INDEX_MAX} more: call skill_list to see them.`);
+    return [`## Skills\n\nWhen a task matches a skill's description, open that skill's SKILL.md (or call the skill_read tool with its id) and follow it. The skill's other files are in the same folder.\n\n${lines.join('\n')}`];
+  }
+
+  /**
+   * One skill's full SKILL.md for a project's thread (`skill_read`), or null when the skill does not
+   * exist or is not enabled for that project (and harness, when one is named).
+   */
+  read(id: string, sessionId: string | null, harness: string | null = null): SkillRead | null {
+    if (!ID_RE.test(id)) return null;
+    const s = this.enabledFor(sessionId, harness).find((r) => r.id === id);
+    if (!s) return null;
+    const folder = realFolder(s.folder);
+    const file = path.join(folder, 'SKILL.md');
+    const truncated = s.text.length > SKILL_TEXT_MAX;
+    const text = truncated ? `${s.text.slice(0, SKILL_TEXT_MAX)}\n\n[cut: the skill text is longer than ${SKILL_TEXT_MAX} characters; read the rest in ${file}]` : s.text;
+    return { id: s.id, name: s.name.split('\n')[0].trim(), folder, path: file, text, truncated };
   }
 
   async install(slug: string, id: string): Promise<SkillRow> {
@@ -150,4 +185,8 @@ export class SkillsService {
     fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
     fs.writeFileSync(this.stateFile, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 });
   }
+}
+
+function realFolder(folder: string): string {
+  try { return fs.realpathSync(folder); } catch { return folder; }
 }

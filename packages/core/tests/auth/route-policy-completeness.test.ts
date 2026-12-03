@@ -57,6 +57,8 @@ const EXPECTED_KEY_ROUTES: string[] = [
   // Inbox → Send a secret (2026-11-12): a thread uses a secret the owner sent it, by its ID (the daemon writes it).
   'POST /api/plugins/previews/secrets/use',
   'GET /api/skills',
+  // skill_read (skills on demand): one enabled skill's SKILL.md for the thread's own project.
+  'GET /api/skills/:id',
   // One route with two patterns (the bare /worker and /worker/*): Express lists the array as one path.
   '_ALL /api/plugins/:id/worker,/plugins/:id/worker/*',
   'DELETE /api/plugins/:id/files/:fileId',

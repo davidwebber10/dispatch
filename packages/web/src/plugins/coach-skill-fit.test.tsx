@@ -104,7 +104,7 @@ describe('Coach skill card: Create skill (coach plan Task 12d)', () => {
     expect(createSkill).toHaveBeenCalledWith({ name: DRAFT.name, description: DRAFT.description, body: DRAFT.body, projectId: 's1' });
     expect(set).not.toHaveBeenCalled();
     await waitFor(() => expect((d.docs.get('cardState') as Record<string, { state: string }>)[card.id].state).toBe('used'));
-    expect(d.hint).toHaveBeenCalledWith('Skill created. Every thread gets it now.');
+    expect(d.hint).toHaveBeenCalledWith('Skill created. Every new thread sees it in its skills list.');
   });
   it('Cancel in the sheet keeps the card', async () => {
     const createSkill = vi.fn(async () => null);

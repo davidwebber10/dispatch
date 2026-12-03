@@ -208,7 +208,7 @@ export function createCoach(d, deps = {}) {
       void acts.createSkill({ name: card.skill.name, description: card.skill.description, body: card.skill.body, projectId }).then((r) => {
         if (!r) return;
         void setCardState(card.id, 'used');
-        hint('Skill created. Every thread gets it now.');
+        hint('Skill created. Every new thread sees it in its skills list.');
       }).catch(() => {});
       return;
     }

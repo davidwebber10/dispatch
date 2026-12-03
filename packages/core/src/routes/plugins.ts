@@ -726,6 +726,27 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
     // The text stays short in the list; the owner's page shows it on demand.
     res.json({ skills: (skillsOf(req)?.list(project) ?? []).map((s) => ({ ...s, text: s.text.length > 400 ? `${s.text.slice(0, 400)}…` : s.text })) });
   });
+  // One skill's full SKILL.md (the `skill_read` tool). A thread key reads only a skill that its own
+  // project gets on its own harness (what the prompt's `## Skills` index names); the owner names one
+  // with `?project=`. An unknown, disabled or other-project skill is the same 404 for a key.
+  router.get('/skills/:id', keyRoute({ thread: projectListRule, roleRun: projectListRule, plugin: needs('read:projects') }), (req, res) => {
+    const sv = skillsOf(req);
+    if (!sv) return void res.status(503).json({ error: 'no_skills' });
+    let principal: ReturnType<typeof principalOf> | null = null;
+    try { principal = principalOf(req); } catch { principal = null; }
+    res.setHeader('Cache-Control', 'no-store');
+    let project: string | null; let harness: string | null = null;
+    if (principal?.kind === 'thread') {
+      const c = scopeOf(req).caller(principal.terminalId);
+      if (!c) return void res.status(404).json({ error: 'unknown skill' });
+      project = c.sessionId; harness = c.type;
+    } else {
+      project = typeof req.query.project === 'string' && req.query.project ? req.query.project : null;
+    }
+    const skill = sv.read(req.params.id, project, harness);
+    if (!skill) return void res.status(404).json({ error: 'unknown skill', message: `No skill "${req.params.id}" is enabled for this project. Call skill_list to see the ones that are.` });
+    res.json({ skill });
+  });
   router.post('/skills/install', ownerOnlyStrict, async (req, res) => {
     const sv = skillsOf(req);
     if (!sv) return void res.status(503).json({ error: 'no_skills' });

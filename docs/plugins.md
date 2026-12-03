@@ -598,14 +598,21 @@ daemon. `@dispatchd/sdk` (packages/sdk) types what `activate(d)` receives.
 A skill is a folder under `~/.dispatch/skills/<id>` with a `skill.json` (`id`, `name`,
 `version`, `description`, optional `harnesses`: any of `claude-code`, `codex`, `grok`, `opencode`) and a `SKILL.md`. Install one from a marketplace
 (Browse) or write the folder yourself. Settings → Skills switches each skill on or off
-everywhere, or for one project. The enabled skills' texts go into every thread's system prompt
-under `## Skill: <name>` with the folder's absolute path, so the model can read the skill's
-other files; Dispatch never writes into a project for this. The owner can also create one:
+everywhere, or for one project. Skills are on demand, the way Claude Code does it: a thread's
+system prompt gets one short `## Skills` section, with one line per skill that is enabled for the
+thread's project and harness (name, id, the description cut to 200 characters, and the absolute
+path of its `SKILL.md`). No skill text is in the prompt. When a task matches a description, the
+model opens that `SKILL.md` (and the skill's other files in the same folder) or calls the
+`skill_read({ id })` tool, which returns the name, folder, path and full text
+(`GET /api/skills/:id`; a thread key reads only a skill that its own project gets). With no
+enabled skill, the section is left out. Write a clear `description`: it decides when a thread
+uses the skill. A thread started before a change keeps its prompt until it restarts. Dispatch
+never writes into a project for this. The owner can also create one:
 `POST /api/skills { id, name, description, body, projects? }` writes `<id>/SKILL.md` and
 `skill.json` and enables it (201 `{ skill }`; 409 for an id that exists; 400 for an id that is not
 a lower-case slug or a body over 64 KB). `projects` limits the skill to those projects
 (`skill.json` `projects`). A thread's `skill_list` tool lists
-them; `plugin_list` lists the plugins (both read-only).
+them, `skill_read` reads one, and `plugin_list` lists the plugins (all read-only).
 
 ## Commands
 

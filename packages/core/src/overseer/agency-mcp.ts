@@ -343,8 +343,13 @@ export const TOOLS = [
   },
   {
     name: 'skill_list',
-    description: 'The skills this Dispatch has: id, name, version, description, and whether each is enabled. Read-only. Enabled skills are already in your system prompt under "## Skill:".',
+    description: 'The skills this Dispatch has: id, name, version, description, and whether each is enabled. Read-only. Your system prompt\'s "## Skills" section lists the skills enabled for this project, without their text: call skill_read with an id (or open the SKILL.md path given there) to get a skill\'s full instructions.',
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'skill_read',
+    description: 'Read one skill\'s full instructions: its name, folder path and SKILL.md text. Call it when a task matches a skill\'s description in your "## Skills" section. Only a skill that is enabled for this project. Read-only. The folder can hold more files that the SKILL.md names.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The skill id, from "## Skills" or skill_list.' } }, required: ['id'] },
   },
   // --- peer/thread tools: every non-archived thread in the project, not just typed agents ---
   {
@@ -929,6 +934,18 @@ async function skillList(): Promise<Array<{ id: string; name: string; version: s
   return (Array.isArray(r?.skills) ? r.skills : []).map((s: any) => ({ id: s.id, name: s.name, version: s.version, description: s.description ?? null, enabled: s.enabled === true }));
 }
 
+async function skillRead(args: { id?: unknown }): Promise<{ id: string; name: string; folder: string; path: string; text: string; truncated: boolean }> {
+  const id = typeof args.id === 'string' ? args.id.trim() : '';
+  if (!id) throw new Error('skill_read needs an id (from "## Skills" or skill_list).');
+  let r: any;
+  try { r = await httpJson('GET', `${apiBase()}/api/skills/${encodeURIComponent(id)}`); } catch (e) {
+    if (e instanceof Error && / -> 404 /.test(e.message)) throw new Error(`No skill "${id}" is enabled for this project. Call skill_list to see the ones that are.`);
+    throw e;
+  }
+  const s = r?.skill ?? {};
+  return { id: s.id, name: s.name, folder: s.folder, path: s.path, text: typeof s.text === 'string' ? s.text : '', truncated: s.truncated === true };
+}
+
 async function listProjects(): Promise<Array<{ id: string; name: string; coordinatorId: string | null; isOwn: boolean }>> {
   const rows = await httpJson('GET', `${apiBase()}/api/sessions`);
   const own = sessionId();
@@ -1295,6 +1312,7 @@ export async function callTool(
       case 'list_projects': result = await listProjects(); break;
       case 'plugin_list': result = await pluginList(); break;
       case 'skill_list': result = await skillList(); break;
+      case 'skill_read': result = await skillRead(args ?? {}); break;
       case 'list_threads': result = await listThreads(args ?? {}); break;
       case 'read_thread': result = await readThread(args ?? {}); break;
       case 'message_thread': result = await messageThread(args ?? {}); break;

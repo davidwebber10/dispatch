@@ -14,8 +14,9 @@ const mono: React.CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: fo
 /**
  * Settings → Skills (docs/superpowers/specs/2026-11-07-plugins-design.md, section 8): every skill
  * under ~/.dispatch/skills (local, or installed from a marketplace on the Plugins page), on or off
- * everywhere, and on or off for one project. The enabled skills' texts go into each thread's
- * prompt under their names with the folder path.
+ * everywhere, and on or off for one project. Skills are on demand: a thread's prompt lists each
+ * enabled skill (name, id, description, SKILL.md path), and the model reads the text when a task
+ * matches (the file, or the skill_read tool).
  *
  * 2026-11-07 (docs/design/settings-layout.md): the project filter is a row at the top; the skills are
  * one group of list rows (a switch for the place the filter names, a chevron to the skill's page);
@@ -42,7 +43,7 @@ export function SkillsSection() {
   const errLine = err && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{err}</div>;
   const confirm = (
     <ConfirmModal open={removing !== null} danger title={`Remove ${removing?.name ?? 'this skill'}?`} confirmLabel="Remove skill"
-      message="Dispatch deletes its folder under ~/.dispatch/skills, so no new thread gets its text. A skill from a marketplace can be installed again from Plugins."
+      message="Dispatch deletes its folder under ~/.dispatch/skills, so no new thread sees it. A skill from a marketplace can be installed again from Plugins."
       onCancel={() => setRemoving(null)} onConfirm={() => { if (removing) remove(removing); }} />
   );
 
@@ -58,10 +59,10 @@ export function SkillsSection() {
           {s.error && <StatusMark tone="red">{s.error}</StatusMark>}
           {errLine}
           <SettingsGroup title="Where it is on">
-            <SettingsRow label="Enabled everywhere" hint="Every thread gets this skill." control={<Toggle on={s.enabled} label="Enabled everywhere" onClick={() => flipEverywhere(s)} />} />
+            <SettingsRow label="Enabled everywhere" hint="Every thread sees this skill in its list." control={<Toggle on={s.enabled} label="Enabled everywhere" onClick={() => flipEverywhere(s)} />} />
             {project && <SettingsRow label={`Enabled for ${projectName}`} hint="Only this project's threads." control={<Toggle on={s.enabledHere === true} label={`Enabled for ${projectName}`} onClick={() => flipHere(s)} />} />}
           </SettingsGroup>
-          <SettingsGroup title="Text" footer="Threads get this text under the skill's name, with the folder's path so the model can read the rest.">
+          <SettingsGroup title="Text" footer="Threads see the skill's name and description in a list, and read this text when a task matches it. Write a clear description: it decides when a thread uses the skill.">
             <pre data-testid="skill-text" style={{ margin: 0, maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: `${fontVar(12)}/1.55 var(--font-mono)`, color: 'var(--color-text-secondary)', padding: '11px 12px' }}>{s.text}</pre>
           </SettingsGroup>
           <SettingsDisclosure label="Developer" hint="The folder and where it came from.">
@@ -78,7 +79,7 @@ export function SkillsSection() {
   }
 
   return (
-    <SettingsPage intro={<>Skills are short texts every thread gets. Install them from a marketplace on the Plugins page, or add a folder under <span style={codeChip}>~/.dispatch/skills</span>.</>}>
+    <SettingsPage intro={<>Skills are instructions a thread reads when a task matches. Every thread sees a list of the enabled skills; the text is read on demand. Install them from a marketplace on the Plugins page, or add a folder under <span style={codeChip}>~/.dispatch/skills</span>.</>}>
       <SettingsGroup>
         <SettingsRow label="Project" hint={project ? `The switches are for ${projectName}.` : 'The switches apply everywhere.'}
           control={<Select ariaLabel="Project" value={project} onChange={setProject} style={{ width: 160 }}

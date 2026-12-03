@@ -86,7 +86,7 @@ export function buildPluginPrompt(card) {
  * Nothing else goes in: not the memory, not the tasks around the block, not other prompts.
  */
 export const SKILL_SYSTEM = [
-  'You turn instructions a person types into many AI threads into a skill: text every thread gets in its system prompt.',
+  'You turn instructions a person types into many AI threads into a skill: instructions a thread reads when a task matches the skill's description (every thread sees the name and description; it reads the text on demand).',
   'Keep their meaning; do not add rules they did not give. Plain words, US spelling.',
   'Answer only with JSON: {"name": "2 to 5 words", "description": "one line: what the skill makes the agent do", "body": "the SKILL.md text in Markdown: a # title, then the instructions as short bullets"}',
 ].join('\n');

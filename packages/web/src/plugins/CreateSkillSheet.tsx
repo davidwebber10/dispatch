@@ -49,7 +49,7 @@ export function CreateSkillSheet({ draft, onDone }: { draft: SkillDraftIn; onDon
   return (
     <Modal open onClose={() => onDone(null)} title="Create a skill" maxWidth={620}>
       <div style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>
-        Every thread gets a skill's text. Review it, then press Create: nothing is written before that.
+        Every thread sees a skill's name and description, and reads its text when a task matches. Review it, then press Create: nothing is written before that.
       </div>
       {label('NAME')}
       <input aria-label="Name" style={fieldInput} value={name} onChange={(e) => { setName(e.target.value); if (!idTouched) setId(slugOf(e.target.value)); }} />

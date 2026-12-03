@@ -39,9 +39,9 @@ describe('agency-mcp', () => {
       'answer_agent', 'complete_agent', 'ledger_add', 'ledger_add_from_agent', 'ledger_decide_self', 'ledger_import',
       'ledger_list', 'ledger_mark_default', 'ledger_note', 'ledger_resolve', 'ledger_set_title', 'ledger_show', 'list_agents', 'list_missions',
       'list_projects', 'list_threads', 'list_watches', 'message_agent', 'message_thread', 'plugin_list', 'post_image', 'queue_agent', 'read_agent',
-      'read_thread', 'report_status', 'skill_list', 'spawn_agent', 'start_agent', 'unwatch_thread', 'watch_thread',
+      'read_thread', 'report_status', 'skill_list', 'skill_read', 'spawn_agent', 'start_agent', 'unwatch_thread', 'watch_thread',
     ]);
-    expect(TOOLS).toHaveLength(30);
+    expect(TOOLS).toHaveLength(31);
   });
 
   it('initialize returns protocolVersion + tools capability', async () => {
@@ -1020,6 +1020,24 @@ describe('agency-mcp plugin_list and skill_list (read-only)', () => {
     ]);
     const skills = await callTool('skill_list', {});
     expect(JSON.parse((skills.content[0] as any).text)).toEqual([{ id: 'tidy', name: 'Tidy', version: '0.1.0', description: 'tidy helps', enabled: true }]);
+  });
+
+  it('skill_list says the prompt has an index and skill_read reads the text; skill_read returns one skill and a clear error for a 404', async () => {
+    const list = TOOLS.find((t) => t.name === 'skill_list') as any;
+    expect(list.description).not.toContain('## Skill:');
+    expect(list.description).toContain('skill_read');
+    const seen: string[] = [];
+    global.fetch = vi.fn().mockImplementation(async (url: string) => {
+      const p = new URL(url).pathname; seen.push(p);
+      if (p === '/api/skills/tidy') return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ skill: { id: 'tidy', name: 'Tidy', folder: '/s/tidy', path: '/s/tidy/SKILL.md', text: '# Tidy\n\nKeep it tidy.', truncated: false } }) };
+      return { ok: false, status: 404, statusText: 'Not Found', text: async () => JSON.stringify({ error: 'unknown skill' }) };
+    }) as any;
+    const r = await callTool('skill_read', { id: 'tidy' });
+    expect(JSON.parse((r.content[0] as any).text)).toEqual({ id: 'tidy', name: 'Tidy', folder: '/s/tidy', path: '/s/tidy/SKILL.md', text: '# Tidy\n\nKeep it tidy.', truncated: false });
+    const miss = await callTool('skill_read', { id: 'other' });
+    expect(miss.isError).toBe(true);
+    expect((miss.content[0] as any).text).toContain('No skill "other" is enabled for this project');
+    expect(seen).toEqual(['/api/skills/tidy', '/api/skills/other']);
   });
 });
 

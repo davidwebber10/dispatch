@@ -137,6 +137,34 @@ describe('marketplace routes', () => {
     expect((await request(app).get('/api/skills?project=A')).body.skills.map((s: any) => [s.id, s.enabledHere])).toEqual([['off', false], ['tidy', true]]);
   });
 
+  it('GET /api/skills/:id (skill_read): a thread key reads the full SKILL.md of a skill its project gets, and a 404 for a disabled, other-project or unknown one', async () => {
+    const mk = (id: string, text: string, extra: Record<string, unknown> = {}) => {
+      fs.mkdirSync(path.join(tmp, 'skills', id), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'skills', id, 'skill.json'), JSON.stringify({ id, name: `Skill ${id}`, version: '1', description: `${id} helps`, ...extra }));
+      fs.writeFileSync(path.join(tmp, 'skills', id, 'SKILL.md'), text);
+    };
+    mk('review', '# Review\n\nRead the diff twice.\n');
+    mk('off-here', 'off here');
+    mk('off-all', 'off all');
+    mk('b-only', 'b only', { projects: ['B'] });
+    mk('grok-only', 'grok only', { harnesses: ['grok'] });
+    await post('/api/skills/off-here/disable', { project: 'A' });
+    await post('/api/skills/off-all/disable');
+    const r = await request(app).get('/api/skills/review').set(asThread());
+    expect(r.status).toBe(200);
+    expect(r.body.skill).toMatchObject({ id: 'review', name: 'Skill review', text: '# Review\n\nRead the diff twice.\n', truncated: false });
+    expect(r.body.skill.path).toBe(path.join(fs.realpathSync(path.join(tmp, 'skills', 'review')), 'SKILL.md'));
+    for (const id of ['off-here', 'off-all', 'b-only', 'grok-only', 'nope']) {
+      const x = await request(app).get(`/api/skills/${id}`).set(asThread());
+      expect([id, x.status]).toEqual([id, 404]);
+      expect(x.body.skill).toBeUndefined();
+    }
+    // The owner names the project; another project's skill is readable there.
+    expect((await request(app).get('/api/skills/b-only?project=B')).body.skill.text).toBe('b only');
+    expect((await request(app).get('/api/skills/off-here?project=A')).status).toBe(404);
+    expect((await request(app).get('/api/skills/off-here?project=B')).status).toBe(200);
+  });
+
   it('the catalog marks a plugin installed only from its own marketplace', async () => {
     const slug = (await post('/api/plugins/marketplaces', { url: m.url })).body.slug as string;
     await post('/api/plugins/install', { marketplace: slug, id: 'hello' });

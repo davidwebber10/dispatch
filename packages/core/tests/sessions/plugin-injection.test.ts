@@ -32,7 +32,7 @@ function makeService() {
   const svc = new SessionService(db, pty, configPath);
   svc.setIntegrationsSpecs(() => [{ name: 'fs', command: 'npx', args: ['-y', 'server-fs'] }]);
   svc.setPluginInjection((harness, sessionId) => (harness === 'claude-code'
-    ? { specs: [{ name: 'plugin-coach', command: 'node', args: ['/plugins/coach/mcp/server.js'], env: { DISPATCH_PLUGIN: 'coach' }, authEnv: true }], prompts: ['## Plugin: Coach\n\nRun the tests before you report done.', ...(sessionId === 's1' ? ['## Skill: Review\n\nFolder: /skills/review\n\nRead the diff twice.'] : [])], toolNames: ['plugin-coach'] }
+    ? { specs: [{ name: 'plugin-coach', command: 'node', args: ['/plugins/coach/mcp/server.js'], env: { DISPATCH_PLUGIN: 'coach' }, authEnv: true }], prompts: ['## Plugin: Coach\n\nRun the tests before you report done.', ...(sessionId === 's1' ? ['## Skills\n\nWhen a task matches a skill\'s description, open that skill\'s SKILL.md (or call the skill_read tool with its id) and follow it.\n\n- Review (id: review): Review a diff. — file: /skills/review/SKILL.md'] : [])], toolNames: ['plugin-coach'] }
     : { specs: [], prompts: [], toolNames: [] }));
   return { svc, pty };
 }
@@ -70,8 +70,8 @@ describe('plugin injection at spawn (2026-11-07)', () => {
     const call = pty.calls.find((c) => c.command === 'claude')!;
     const i = call.args.findIndex((a) => a === '--append-system-prompt' || a === '--append-system-prompt-file');
     const prompt = call.args[i] === '--append-system-prompt' ? call.args[i + 1] : fs.readFileSync(call.args[i + 1], 'utf8');
-    expect(prompt).toContain('## Skill: Review');
-    expect(prompt.indexOf('## Plugin: Coach')).toBeLessThan(prompt.indexOf('## Skill: Review'));
+    expect(prompt).toContain('- Review (id: review)');
+    expect(prompt.indexOf('## Plugin: Coach')).toBeLessThan(prompt.indexOf('## Skills'));
     expect(terminal.id).toBeTruthy();
   });
 

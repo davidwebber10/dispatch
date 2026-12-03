@@ -286,6 +286,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'DELETE /api/plugins/previews/secrets/:id': secrets,
   'POST /api/plugins/previews/secrets/use': secrets,
   'GET /api/skills': allow(AGENT),
+  'GET /api/skills/:id': allow(AGENT),
   'POST /api/skills': refuse('skill.install', NO_SKILLS),
   'POST /api/skills/install': refuse('skill.install', NO_SKILLS),
   'DELETE /api/skills/:id': allow(),
