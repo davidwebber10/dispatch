@@ -144,6 +144,8 @@ describe('cites: a link in a Chat answer opens the browser at its events', () =>
 
   it('a click on a cite in Markdown selects the project and thread, loads the range with its lead, and highlights it', async () => {
     const nav = vi.spyOn(useNavigation.getState(), 'navigate').mockImplementation(() => {});
+    // An earlier filter and search in the browser do not hide the cited range.
+    useMemoryBrowser.setState({ kinds: 'tool_call', query: 'old', hits: [] });
     render(<Markdown source={'Deployed on Monday [web-app · Deploy thread · #12–#13](/memory/p1/t1/12-13).'} />);
     fireEvent.click(screen.getByRole('link', { name: 'web-app · Deploy thread · #12–#13' }));
     await waitFor(() => expect(nav).toHaveBeenCalledWith({ view: 'memory' }));
@@ -152,6 +154,9 @@ describe('cites: a link in a Chat answer opens the browser at its events', () =>
     expect(s.selection).toEqual({ kind: 'log', project: 'p1' });
     expect(s.thread).toBe('t1');
     expect(s.highlight).toEqual({ from: 12, to: 13 });
+    expect(s.kinds).toBe('all');
+    expect(s.query).toBe('');
+    expect(s.hits).toBeNull();
   });
 });
 

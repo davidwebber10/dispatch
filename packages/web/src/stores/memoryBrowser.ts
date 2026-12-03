@@ -109,7 +109,8 @@ export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
     const mine = ++eventsReq;
     if (!thread) { set({ thread: null, events: [], lastOrd: 0, highlight: null }); return; }
     const from = range ? Math.max(1, range.from - LEAD) : 1;
-    set({ thread, events: [], lastOrd: 0, highlight: range ?? null, loading: true, error: null });
+    // A range (a cite or a search hit) shows every kind, so the range keeps its context.
+    set({ thread, events: [], lastOrd: 0, highlight: range ?? null, loading: true, error: null, ...(range ? { kinds: 'all' as const } : {}) });
     try {
       const r = await api.memoryLogRead(sel.project, thread, from, from + PAGE - 1);
       if (mine !== eventsReq) return;
@@ -164,6 +165,9 @@ export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
 
   openCite: async (c) => {
     useNavigation.getState().navigate({ view: 'memory' });
+    // A cite is a fresh look: an earlier search in the browser no longer applies.
+    searchReq++;
+    set({ query: '', hits: null });
     if (get().selection.kind !== 'log' || (get().selection as { project: string }).project !== c.project || get().threads === null) {
       await get().selectProject(c.project);
     }
