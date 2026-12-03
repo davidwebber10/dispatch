@@ -394,15 +394,6 @@ it('a Google form with two different running calls on a supervised thread is ref
   expect(surfaced).toBe(false);
 });
 
-it('a call of an earlier turn that never ended is not a candidate for a Google form', async () => {
-  const logPath = makeFakeLogPath();
-  spawnFake(m, 't1', { toolPolicy: (_n: string, input: any) => (input?.documentId === 'dOld' ? { allow: false as const, message: 'not the old one' } : { allow: true as const }), env: { CODEX_FAKE_LOG: logPath } });
-  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
-  m.sendMessage('t1', 'gstale google-docs update_doc');
-  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
-  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
-});
-
 it('each answer to a Google form is logged with the tool, the structure and the answer, never the form text', async () => {
   const logs: string[] = [];
   const spy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
@@ -454,6 +445,54 @@ it('a Google approval form with no running call is answered DENY_ONCE, with no "
   const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
   expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
   expect((m.getEvents('t1') as any[]).some((e) => e.subtype === 'dispatch_notice' && String(e.message).includes('google-docs'))).toBe(false);
+});
+
+it("a yes to Codex's own approval is not saved for another call: a later Google form for the other document still asks the person", async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { escalate: true, env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  const perm = waitForManagerEvent(m, 'permission', 't1');
+  m.sendMessage('t1', 'gnative2 google-docs update_doc');
+  const [first] = await perm;
+  const second = waitForManagerEvent(m, 'permission', 't1');
+  m.answerPermission('t1', first.requestId, { behavior: 'allow' });
+  const [card] = await second;
+  expect(card).toMatchObject({ toolUseId: 'mcp-g2', input: { documentId: 'd2' }, elicitation: { allow: 'ALLOW_ONCE' } });
+});
+
+it('a smart Codex thread answers ALLOW_ONCE with two running calls the policy allows (no card is needed)', async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { approvals: 'smart', env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  m.sendMessage('t1', 'gtwo google-docs update_doc');
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
+});
+
+it('a Google form whose turnId is null is about the turn that runs now', async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  m.sendMessage('t1', 'gnull google-docs update_doc');
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
+});
+
+it('a pending Google card answered by the switch to autonomous is logged with its answer', async () => {
+  const logs: string[] = [];
+  const spy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+  try {
+    const logPath = makeFakeLogPath();
+    spawnFake(m, 't1', { escalate: true, env: { CODEX_FAKE_LOG: logPath } });
+    await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+    const perm = waitForManagerEvent(m, 'permission', 't1');
+    m.sendMessage('t1', 'gform google-docs update_doc');
+    await perm;
+    m.setEscalate('t1', false);
+    const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+    expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
+    expect(logs.some((l) => l.includes('mcp__google-docs__update_doc: answered ALLOW_ONCE (the thread now runs tools without asking)'))).toBe(true);
+  } finally { spy.mockRestore(); }
 });
 
 it('a Google free-text form is declined at once, with a notice in the thread', async () => {

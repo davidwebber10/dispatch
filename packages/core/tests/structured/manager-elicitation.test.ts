@@ -156,6 +156,18 @@ it('a Google form whose call is unclear is checked against every running call of
   expect(surfaced).toBe(false);
 });
 
+it("a person's yes to one Google call does not answer a form about another tool of the server that runs without asking", async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const first = waitForPermission();
+  m.sendMessage('t1', 'DOCS_READ_ALLOWED');
+  const p = await first;
+  expect(p.toolName).toBe('mcp__google-docs__get_doc');
+  const card = waitForPermission();
+  m.answerPermission('t1', p.requestId, { behavior: 'allow' });
+  expect(await card).toMatchObject({ toolName: 'mcp__google-docs__update_doc', input: { documentId: 'd2' }, elicitation: { allow: 'ALLOW_ONCE' } });
+});
+
 it('a form from a server that is not a Google row keeps the #208 rule: its wording must ask to allow the tool', async () => {
   spawn();
   await waitForEvent((e) => e.type === 'system');

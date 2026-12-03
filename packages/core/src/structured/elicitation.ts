@@ -169,6 +169,13 @@ export function formStructure(request: unknown): string {
   return `${mode}, ${entries.length} field${entries.length === 1 ? '' : 's'}${fields.length ? ` (${fields.join('; ')}${more})` : ''}`;
 }
 
+/** Key order does not matter: two inputs with the same keys and values are one input. */
+export function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`).join(',')}}`;
+  return JSON.stringify(v) ?? 'null';
+}
+
 /** The answer to an approval form: allow this call once, or refuse it. */
 export function approvalAnswer(form: ApprovalForm, allow: boolean): Json {
   return { action: 'accept', content: { [form.field]: allow ? form.allow : form.deny } };

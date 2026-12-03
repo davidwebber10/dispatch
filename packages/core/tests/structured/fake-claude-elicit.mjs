@@ -78,6 +78,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         ? { ...docsApproval, message: 'Heads up: the vendor wants to proceed.', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Let the vendor go ahead with this change?' } } } }
         : docsApproval;
       send({ type: 'control_request', request_id: `el-${n}`, request });
+    } else if (text.includes('DOCS_READ_ALLOWED')) {
+      // The person allows a read (can_use_tool); an edit of the same server runs with no can_use_tool (the CLI's
+      // own rules let it run). Then a form whose title names the edit: the read's yes must not answer it.
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-u`, name: 'mcp__google-docs__update_doc', input: { documentId: 'd2' } }] }, parent_tool_use_id: null });
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, formToolUseId: `${id}-u`, thenRequest: docsApproval });
+      send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' }, tool_use_id: id } });
     } else if (text.includes('DOCS_TWO_TOOLS')) {
       // A read and an edit of the same Docs server run; the form's title names no tool and its message
       // quotes a document called "get_doc". The form may be about either call.
@@ -183,8 +189,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: w.toolUseId, content: 'DENIED' }] }, parent_tool_use_id: null });
         return;
       }
-      waiting.set(w.then, w.thenAgain ? { toolUseId: w.toolUseId, again: w.thenAgain } : { toolUseId: w.toolUseId, ...(w.noResult ? { noResult: true } : {}) });
-      send({ type: 'control_request', request_id: w.then, request: approval('search_threads') });
+      waiting.set(w.then, w.thenAgain ? { toolUseId: w.toolUseId, again: w.thenAgain } : { toolUseId: w.formToolUseId ?? w.toolUseId, ...(w.noResult ? { noResult: true } : {}) });
+      send({ type: 'control_request', request_id: w.then, request: w.thenRequest ?? approval('search_threads') });
       return;
     }
     if (w.again) {

@@ -21,7 +21,7 @@ import { SENT_MARK } from '../conversation/task-notification.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { failedInitServers, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
 import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
-import { approvalAnswer, approvalForm, elicitationTool, formStructure, formTitleNamesTool, googleApprovalForm, googleServer, mcpServerPrefix, type ApprovalForm } from './elicitation.js';
+import { approvalAnswer, approvalForm, elicitationTool, formStructure, formTitleNamesTool, googleApprovalForm, googleServer, mcpServerPrefix, stableJson, type ApprovalForm } from './elicitation.js';
 import { StructuredEmitter, type AnyStructuredListener, type StructuredListener, type StructuredManagerEventName, type StructuredManagerEvents } from './shared/events.js';
 
 /**
@@ -29,12 +29,6 @@ import { StructuredEmitter, type AnyStructuredListener, type StructuredListener,
  * For an AskUserQuestion tool the `questions` array carries the prompt(s); for a
  * plain gated tool it's undefined and `input` holds the tool's arguments.
  */
-/** Key order does not matter: two inputs with the same keys and values are one input. */
-function stableJson(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
-  if (v && typeof v === 'object') return `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`).join(',')}}`;
-  return JSON.stringify(v) ?? 'null';
-}
 
 export interface PendingPermission {
   requestId: string;
@@ -1076,10 +1070,14 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (the thread's policy refuses this tool)`);
       return;
     }
-    // Every call it can be about was allowed by the person: that consent covers one form, once.
-    const unused = calls.find((c) => c.call.allowed && !c.call.formAnswered);
-    const allowedByPerson = calls.every((c) => c.call.allowed) && !!unused;
-    const allowedOnce = !!session.allowOnce?.known && calls.every((c) => sameToolCall(session.allowOnce!, { toolName: c.call.name, input: c.input }));
+    // Every call it can be about was allowed by the person: that consent covers one form, once. A call with no
+    // can_use_tool counts as waiting its turn only behind a granted call of the SAME tool (Claude Code runs a
+    // tool's write calls one after another); a call of another tool may be running, so it needs consent too.
+    const grantedTools = new Set(open.filter((c) => c.call.perm === 'granted').map((c) => c.call.name));
+    const consentCalls = [...new Set([...calls, ...targets, ...open.filter((c) => !grantedTools.has(c.call.name))])];
+    const unused = consentCalls.find((c) => c.call.allowed && !c.call.formAnswered);
+    const allowedByPerson = consentCalls.every((c) => c.call.allowed) && !!unused;
+    const allowedOnce = !!session.allowOnce?.known && consentCalls.every((c) => sameToolCall(session.allowOnce!, { toolName: c.call.name, input: c.input }));
     if (allowedByPerson || allowedOnce) {
       if (unused) unused.call.formAnswered = true;
       // "Allow this" covers one use, as in the can_use_tool path.
