@@ -39,7 +39,18 @@ export const memoryReaderRule: Rule = (req) => {
 /** A read route: a thread key (its own project), or Chat's key (any remembered project). */
 const readKey = keyRoute({ thread: memoryThreadRule, roleRun: memoryThreadRule, chat: memoryReaderRule });
 const readerKey = keyRoute({ chat: memoryReaderRule });
-const isReader = (res: Response): boolean => res.locals.memoryReader === true;
+/**
+ * Reader mode: Chat's key, or a caller with no key (the person, or Chat's memory server, which runs with
+ * no DISPATCH_API and so sends no key) that asks for it with `reader=1`. The reader rules are narrower
+ * than the person's (memory must be on; only remembered projects), so asking for them widens nothing. A
+ * thread key never gets reader mode: its own-project rule stays.
+ */
+const isReader = (res: Response): boolean => {
+  if (res.locals.memoryReader === true) return true;
+  const req = res.req as Request;
+  if (res.locals.memoryCaller) return false;
+  return req.query?.reader === '1' || req.body?.reader === true;
+};
 
 const callerOf = (res: Response): ThreadCaller | null => (res.locals.memoryCaller as ThreadCaller | undefined) ?? null;
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);

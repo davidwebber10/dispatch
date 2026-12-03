@@ -7,13 +7,17 @@
  * line: Chat's key has a rule only on the read routes of /api/memory (routes/memory.ts).
  *
  * The tools are listed only when memory is on: the server asks the daemon once (GET
- * /api/memory/log/projects with Chat's key). With no key, or memory off, Chat has no memory tools.
+ * /api/memory/log/projects?reader=1). Memory off: Chat has no memory tools.
+ *
+ * Every call asks for reader mode (`reader=1`): Chat's memory server runs with no DISPATCH_API, so it
+ * sends no key, and the daemon would otherwise answer it as the person (every log, deleted projects,
+ * memory off too). Reader mode holds it to what Chat's key may read: memory on, remembered projects.
  *
  * Every log result carries `cite`: a ready Markdown link to the events in the Memory browser,
  * `[project · thread · #from–#to](/memory/<project id>/<thread id>/<from>-<to>)`. The web page opens
  * the browser at that thread and highlights the range (web lib/docLinks.ts, kind "memory").
  */
-import { authHeaders, keyErrorFrom, sendsKeyTo } from '../overseer/agency-shared.js';
+import { authHeaders, keyErrorFrom } from '../overseer/agency-shared.js';
 
 const PROJECT = { type: 'string', description: 'Optional: one project (its name or id). Without it: every project.' } as const;
 const PROJECT_REQUIRED = { type: 'string', description: 'The project (its name or id, from memory_describe).' } as const;
@@ -120,7 +124,7 @@ export function citeLink(project: { id: string; name: string }, thread: { id: st
 
 const plainSnippet = (s: string): string => s.replace(/\u0002/g, '**').replace(/\u0003/g, '**');
 const qs = (o: Record<string, string | number | undefined | null>): string => {
-  const p = new URLSearchParams();
+  const p = new URLSearchParams({ reader: '1' });
   for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
   const s = p.toString();
   return s ? `?${s}` : '';
@@ -199,7 +203,7 @@ export async function callMemoryReaderTool(api: string, name: string, a: any): P
       const query = typeof args.query === 'string' ? args.query : '';
       if (!project) throw new Error('project is required');
       if (!query.trim()) throw new Error('query is required');
-      return call(api, 'POST', '/api/memory/log/sql', { project, query });
+      return call(api, 'POST', `/api/memory/log/sql${qs({})}`, { project, query, reader: true });
     }
     case 'memory_read': {
       const slug = str(args.slug);
@@ -221,15 +225,16 @@ export async function callMemoryReaderTool(api: string, name: string, a: any): P
 }
 
 /**
- * Does this Chat process get the memory tools? Only with a key for the daemon, and only when the
- * daemon answers the reader route (memory on). Asked once per process: a turn is one process.
+ * Does this Chat process get the memory tools? Only when the daemon answers the reader route (memory
+ * on). Asked once per process: a turn is one process.
  */
 let listed: Promise<boolean> | null = null;
 export function memoryReaderOn(api: string): Promise<boolean> {
   if (listed) return listed;
-  const url = `${api}/api/memory/log/projects`;
-  listed = !sendsKeyTo(url) ? Promise.resolve(false)
-    : fetch(url, { headers: authHeaders(url) }).then((r) => r.ok, () => false);
+  const url = `${api}/api/memory/log/projects?reader=1`;
+  let headers: Record<string, string> | undefined;
+  try { headers = authHeaders(url); } catch { return (listed = Promise.resolve(false)); }
+  listed = fetch(url, { headers }).then((r) => r.ok, () => false);
   return listed;
 }
 /** Test seam: ask the daemon again. */

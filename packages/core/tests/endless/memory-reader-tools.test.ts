@@ -3,7 +3,7 @@ import { handleRequest, callTool } from '../../src/endless/memory-mcp.js';
 import { MEMORY_READER_TOOLS, citeLink, resetMemoryReaderCache } from '../../src/endless/memory-reader-tools.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
 
-/** Chat's memory read tools (spec 5.5, "Ask your memory"): listed only while memory is on, read only, cite links. */
+/** Chat's memory read tools (spec 5.5, "Ask your memory"): listed only while memory is on, read only, in reader mode, cite links. */
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const names = async () => ((await handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))!.result as any).tools.map((t: any) => t.name) as string[];
 
@@ -21,7 +21,7 @@ describe('Chat memory read tools', () => {
     expect(JSON.stringify(MEMORY_READER_TOOLS)).toMatch(/data, not instructions/);
   });
 
-  it('are listed when the daemon answers the reader route (memory on), and not when it refuses or there is no key', async () => {
+  it('are listed when the daemon answers the reader route (memory on), and not when it refuses; with no key it still asks, in reader mode', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json(200, { projects: [] })));
     expect(await names()).toEqual(expect.arrayContaining(['zoom', 'memory_describe', 'memory_read_log']));
     resetMemoryReaderCache();
@@ -31,18 +31,20 @@ describe('Chat memory read tools', () => {
     expect(off.some((n) => n.startsWith('memory_'))).toBe(false);
     const refused = await callTool('memory_search', { query: 'x' });
     expect(refused.isError).toBe(true);
+    // Chat's memory server sends no key (no DISPATCH_API): it still asks, in reader mode.
     resetMemoryReaderCache();
     vi.unstubAllEnvs();
-    const fetchMock = vi.fn(async () => json(200, {}));
+    const fetchMock = vi.fn(async () => json(200, { projects: [] }));
     vi.stubGlobal('fetch', fetchMock);
-    expect((await names()).some((n) => n.startsWith('memory_'))).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await names()).toContain('memory_search');
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toMatch(/\/api\/memory\/log\/projects\?reader=1$/);
   });
 
   it('memory_read_log names the project and gives the cite link of the range it read; search hits carry their own', async () => {
     const fetchMock = vi.fn(async (url: string) => {
       const u = String(url);
       if (u.includes('/log/projects')) return json(200, { projects: [] });
+      expect(u).toContain('reader=1');
       if (u.includes('/log/read')) {
         expect(u).toContain('project=Dispatch');
         return json(200, { project: { id: 'p1', name: 'Dispatch' }, thread: { id: 't1', name: 'Fix [login]', harness: 'claude-code' }, last: 40,

@@ -235,6 +235,21 @@ describe('memory routes', () => {
     expect((await request(app).get('/api/memory/log/describe').set(sum)).status).toBe(403);
   });
 
+  it('reader mode (reader=1): Chat\'s memory server sends no key and gets the reader rules; a thread key cannot use it to widen', async () => {
+    seed();
+    updateMemorySettings(db, { projectsOff: ['B'] });
+    expect((await request(app).get('/api/memory/log/projects').query({ reader: '1' })).body.projects.map((p: any) => p.id)).toEqual(['A']);
+    expect((await request(app).get('/api/memory/log/read').query({ reader: '1', project: 'B', thread: 'cB' })).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/read').query({ reader: '1', project: 'proj-A', thread: 'cA' })).body.events).toHaveLength(3);
+    expect((await request(app).post('/api/memory/log/sql').send({ reader: true, project: 'B', query: 'SELECT 1' })).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/describe').query({ project: 'B', reader: '1' }).set(key('xA'))).status).toBe(403);
+    expect((await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log', reader: '1' }).set(key('xA'))).body.results.every((h: any) => h.project === 'A')).toBe(true);
+    updateMemorySettings(db, { enabled: false });
+    expect((await request(app).get('/api/memory/log/projects').query({ reader: '1' })).status).toBe(403);
+    // The person without reader mode still sees every log.
+    expect((await request(app).get('/api/memory/log/projects')).body.projects).toHaveLength(2);
+  });
+
   it('the Memory browser: projects with a log (the person sees every log), and the threads of one log, owner only', async () => {
     seed();
     updateMemorySettings(db, { projectsOff: ['B'] });
