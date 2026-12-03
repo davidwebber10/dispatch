@@ -7,7 +7,6 @@ import { chipifyHtml, type LedgerChips } from '../lib/ledgerRefs';
 import { findDocPaths, docName } from '../lib/docPaths';
 import { isLocalImageSrc, remoteImageHost } from '../lib/remoteImage';
 import { classifyLink, type LinkAction } from '../lib/docLinks';
-import { useMemoryBrowser } from '../stores/memoryBrowser';
 import { useNavigation } from '../stores/navigation';
 import { useThreadDocs } from './threadDocsContext';
 import { ImageLightbox, useViewerHost } from './ChatImage';
@@ -332,7 +331,8 @@ export const Markdown = React.memo(function Markdown({ source, ledger, docs: own
     // A thread's address opens that thread in the app (2026-11-13), on the desktop and the phone.
     else if (act.kind === 'thread') useNavigation.getState().navigate({ view: 'workspace', projectId: act.projectId, threadId: act.threadId });
     // A memory cite opens the Memory browser at those events (spec 2026-11-17-memory-design.md, 5.5).
-    else if (act.kind === 'memory') void useMemoryBrowser.getState().openCite({ project: act.project, thread: act.thread, from: act.from, to: act.to });
+    // Loaded on the first cite click: the browser's store stays out of the entry chunk.
+    else if (act.kind === 'memory') void import('../stores/memoryBrowser').then((m) => m.useMemoryBrowser.getState().openCite({ project: act.project, thread: act.thread, from: act.from, to: act.to }));
     return true;
   };
   const onAuxClick = (e: React.MouseEvent<HTMLDivElement>) => { if (e.button === 1) routeLink(e); };

@@ -146,7 +146,7 @@ describe('cites: a link in a Chat answer opens the browser at its events', () =>
     const nav = vi.spyOn(useNavigation.getState(), 'navigate').mockImplementation(() => {});
     render(<Markdown source={'Deployed on Monday [web-app · Deploy thread · #12–#13](/memory/p1/t1/12-13).'} />);
     fireEvent.click(screen.getByRole('link', { name: 'web-app · Deploy thread · #12–#13' }));
-    expect(nav).toHaveBeenCalledWith({ view: 'memory' });
+    await waitFor(() => expect(nav).toHaveBeenCalledWith({ view: 'memory' }));
     await waitFor(() => expect(read).toHaveBeenCalledWith('p1', 't1', 7, 56));
     const s = useMemoryBrowser.getState();
     expect(s.selection).toEqual({ kind: 'log', project: 'p1' });
