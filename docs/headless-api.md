@@ -505,3 +505,40 @@ sub-threads of a stopped thread are interrupted, let go and never bound again.
 The reads have the key rules of the journal route; the stops are owner only. Under the business
 profile all four are allowed (a stop only takes power away).
 
+## 13. Thread origin: a host's automation run
+
+A host that owns automations runs each one as an ordinary chat thread. It names the run in a
+top-level `origin` field of the create body (not in `config`: `config.origin` is the Chat marker):
+
+```json
+POST /api/sessions/:projectId/terminals
+{"type":"claude-code","label":"Weekly digest","config":{"transport":"structured","approvals":"smart"},
+ "origin":{"kind":"automation","id":"weekly-digest","runId":"run_2026-12-03_01"}}
+```
+
+- `origin` is checked strictly: exactly the keys `kind`, `id` and `runId`; `kind` is `"automation"`;
+  `id` and `runId` match `^[A-Za-z0-9_-]{1,128}$`. Anything else, `null` included, is `400`, and no
+  thread is made. An `origin` on a tab (notes, file), a queued thread or a handoff is `400`. Absent:
+  a normal thread.
+- The daemon keeps it on the thread row (`terminals.origin`). `GET /api/terminals/:id` and
+  `GET /api/sessions/:projectId/terminals` return `origin` (`null` on a normal thread);
+  `GET /api/chats` returns `origin` only on such a thread.
+- The web client shows a small "Automation" label on the thread row and on its tab.
+- Nobody watches the run, so a question card (AskUserQuestion) never waits: the daemon answers it at
+  once with the fixed text `Nobody is watching this run: do what you can, and say what you skipped.`
+  on the reply path (the model reads it as the question's tool result). The journal then has a
+  `notice` item whose payload is
+  `{"type":"system","subtype":"automation_answer","source":"automation","requestId":"…","message":"<the text>"}`,
+  and (Claude Code) the `user` item with the `tool_result` that carries the same text. A harness that
+  drops a reply's text (Codex) gets a plain deny, and the text follows as a message.
+- Approvals do not change. A gated tool that the thread's approvals send to a person (`smart`: the
+  calls its classifier holds back) still waits in `needs_input` (`GET /api/terminals/:id/permission`).
+  The host stops such a run with `POST /api/terminals/:id/interrupt`.
+- Idle info (section 10): while such a thread is `working`, the heartbeat's `lastActivityAt` is the time
+  of the beat, and `threads.automationRuns` counts them. They are not in `automations.enabled`, which
+  counts only the work the box starts by itself.
+- Business profile: create with `origin` passes the `thread.create` check like any chat thread (and gets
+  `approvals: "smart"`); `GET /api/terminals/:id`, `…/status`, `…/journal`, `GET …/terminals` and
+  `POST …/interrupt` are allowed. Box automations (schedules create, change, run-now; `role.enable`;
+  `watch.create`) stay refused.
+

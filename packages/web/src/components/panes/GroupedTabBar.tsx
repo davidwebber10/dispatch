@@ -41,7 +41,7 @@ import {
 } from '@dnd-kit/core';
 import { SquaresFour, ArrowsSplit, Network } from '@phosphor-icons/react';
 import { useTabs, isDispatchTab } from '../../stores/tabs';
-import { useTerminalLabel, useTerminalLabels, useTerminalProjectId, useTabProjectId, useTabProjectIds } from '../../stores/tabsSelectors';
+import { useTerminalIsAutomation, useTerminalLabel, useTerminalLabels, useTerminalProjectId, useTabProjectId, useTabProjectIds } from '../../stores/tabsSelectors';
 import { useProjects } from '../../stores/projects';
 import { useSettings, useDispatchName } from '../../stores/settings';
 import { useGroups } from './store';
@@ -306,6 +306,7 @@ function SingleChip({ slot, index, onSelect }: { slot: SingleSlot; index: number
   // Label and project only (W1-F); the activity glyph has its own narrow read (TabActivityIndicator).
   const label       = useTerminalLabel(slot.tabId);
   const projectId   = useTerminalProjectId(slot.tabId);
+  const automation  = useTerminalIsAutomation(slot.tabId);
   const dirty       = useTabs((s) => !!s.dirtyTabs[slot.tabId]);
   const sessions    = useProjects((s) => s.sessions);
 
@@ -367,6 +368,8 @@ function SingleChip({ slot, index, onSelect }: { slot: SingleSlot; index: number
           {label ?? 'tab'}
         </span>
         <span style={{ fontSize: fontVar(10), color: 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {/* A host's automation run (core sessions/thread-origin.ts): one small word before the project. */}
+          {automation && <span data-automation-tag title="Started by an automation run. Nobody watches it while it runs.">Automation · </span>}
           {proj?.name ?? ''}
         </span>
       </div>

@@ -15,6 +15,11 @@
 //                   never an attach or repaint), an automation run (agent_runs created, started or
 //                   completed). The heartbeat, the OS connections poll and an open page with no
 //                   action never move it.
+//                   While a host's automation run is in flight (a thread with an automation origin,
+//                   sessions/thread-origin.ts, in status 'working'), it is NOW: a long turn with no
+//                   status change must not read as idle.
+//   automationRuns  how many such runs are in flight. They are NOT counted in `automations`: that is
+//                   only the work the box starts by itself (the host starts these).
 //
 // NOT counted (they fire on events, are short housekeeping, or would keep a box awake for ever):
 // thread watches (event driven), the delivery outbox retries, the interim recap sweep, auto-archive,
@@ -23,6 +28,7 @@
 // calls): no route stamps activity; tests/os/idle-reads.test.ts pins it.
 import type Database from 'better-sqlite3';
 import * as appState from '../db/app-state.js';
+import { isAutomationOrigin } from '../sessions/thread-origin.js';
 
 /** app_state key: when a person last sent a message to a thread. */
 export const PERSON_MESSAGE_KEY = 'activity.person_message_at';
@@ -34,6 +40,8 @@ export interface IdleInfo {
     kinds: { schedules: number; pluginJobs: number; parkedThreads: number };
   };
   lastActivityAt: string | null;
+  /** Threads of a host's automation run that are working now. */
+  automationRuns: number;
 }
 
 /** The plugin jobs a running worker will fire, and the soonest one. */
@@ -70,6 +78,8 @@ export function collectIdleInfo(db: Database.Database, pluginJobs: PluginJobsInf
   const thread = safe(() => (db.prepare(`SELECT MAX(last_activity_at) AS t FROM terminals`).get() as { t: string | null }).t, null);
   const run = safe(() => (db.prepare(`SELECT MAX(MAX(created_at, COALESCE(started_at, ''), COALESCE(completed_at, ''))) AS t FROM agent_runs`).get() as { t: string | null }).t, null);
   const person = safe(() => appState.get(db, PERSON_MESSAGE_KEY), null);
+  const runs = safe(() => (db.prepare(`SELECT origin FROM terminals WHERE origin IS NOT NULL AND status = 'working' AND archived_at IS NULL`).all() as { origin: string | null }[])
+    .filter((r) => isAutomationOrigin(r.origin)).length, 0);
 
   return {
     automations: {
@@ -77,6 +87,7 @@ export function collectIdleInfo(db: Database.Database, pluginJobs: PluginJobsInf
       nextRunAt: soonest ? new Date(soonest).toISOString() : null,
       kinds: { schedules: sched.n, pluginJobs: pluginJobs.count, parkedThreads: parks.n },
     },
-    lastActivityAt: newest([thread, run, person]),
+    lastActivityAt: newest([thread, run, person, runs > 0 ? new Date().toISOString() : null]),
+    automationRuns: runs,
   };
 }

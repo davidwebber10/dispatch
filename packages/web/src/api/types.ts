@@ -39,6 +39,8 @@ export interface Terminal {
   config: Record<string, unknown>;
   archivedAt: string | null;
   sortOrder: number;
+  /** A host's automation run started the thread (core sessions/thread-origin.ts). Null or absent: a normal thread. */
+  origin?: { kind: 'automation'; id: string; runId: string } | null;
 }
 
 /**

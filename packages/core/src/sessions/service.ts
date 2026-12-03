@@ -10,6 +10,7 @@ import { SpawnInjection } from './spawn-injection.js';
 import { ThreadSpawner } from './thread-spawner.js';
 import { BootRecovery } from './boot-recovery.js';
 import { ThreadQuestions } from './thread-questions.js';
+import { isAutomationOrigin, UNATTENDED_ANSWER, type ThreadOrigin } from './thread-origin.js';
 import { HarnessRegistry } from './harness-registry.js';
 import { ThreadFiles } from './thread-files.js';
 import { ThreadMessages } from './thread-messages.js';
@@ -488,7 +489,7 @@ export class SessionService {
 
   private assertRoomForLiveThread(sessionId: string): void { return this.spawner.assertRoomForLiveThread(sessionId); }
 
-  createTerminal(sessionId: string, type: TerminalType, label?: string, skipPermissions?: boolean, workingDir?: string, externalId?: string, config?: Record<string, any>): terminalsDb.Terminal {
+  createTerminal(sessionId: string, type: TerminalType, label?: string, skipPermissions?: boolean, workingDir?: string, externalId?: string, config?: Record<string, any>, origin?: ThreadOrigin | null): terminalsDb.Terminal {
     const session = sessionsDb.getById(this.db, sessionId);
     if (!session) throw new Error('Session not found');
     this.assertRoomForLiveThread(sessionId);
@@ -529,6 +530,7 @@ export class SessionService {
       workingDir: resolvedDir,
       externalId,
       config: withRootSpawnDepth(withChatThreadAutoArchive(config)),
+      origin: origin ?? null,
     });
 
     try {
@@ -1042,6 +1044,31 @@ export class SessionService {
   ): boolean { return this.questions.answerPermission(terminalId, requestId, opts); }
 
   answerQuestionInChat(terminalId: string, requestId: string, reply: string, imageCount = 0, from: 'user' | 'chat' = 'user'): 'delivered' | 'not-found' | 'unsupported' { return this.questions.answerQuestionInChat(terminalId, requestId, reply, imageCount, from); }
+
+  /**
+   * A question card in a thread that a host's automation run started (sessions/thread-origin.ts): nobody
+   * watches it, so the daemon answers at once with UNATTENDED_ANSWER instead of waiting for a person.
+   * Returns true when it takes the question (the caller keeps the thread working); false for any other
+   * thread, or a pending request that is not a question (a plain gated tool is left as it is).
+   * The answer goes out on the next tick, after every other listener of the same 'permission' event has
+   * run (the saved-question row is written first, then removed by the answer).
+   */
+  answerUnattendedQuestion(terminalId: string): boolean {
+    const row = terminalsDb.getById(this.db, terminalId);
+    if (!row || !isAutomationOrigin(row.origin)) return false;
+    const pending = this.getPendingPermission(terminalId);
+    if (!pending?.questions?.length || !pending.requestId) return false;
+    const requestId = pending.requestId;
+    setImmediate(() => {
+      try {
+        const result = this.questions.answerUnattended(terminalId, requestId);
+        if (result === 'unsupported') this.sendStructuredMessage(terminalId, UNATTENDED_ANSWER, 'coordinator');
+      } catch (err) {
+        console.warn(`[automation] thread ${terminalId}: the automatic answer failed:`, err instanceof Error ? err.message : String(err));
+      }
+    });
+    return true;
+  }
 
   setAutonomy(terminalId: string, mode: 'supervised' | 'autonomous'): boolean { return this.settings.setAutonomy(terminalId, mode); }
 

@@ -6,6 +6,7 @@ import { principalOf } from '../auth/request-principal.js';
 import { allowRule, answerRule, chatAnswerRule, chatMessageRule, chatQuestionReadRule, chatTargetRule, archiveRule, CHAT_SENDER_LINE, createBodyRule, directRule, messageRule, peerSenderLine, readRule, readSessionRule, selfRule, withSenderLine } from '../auth/key-rules.js';
 import type { SessionService } from '../sessions/service.js';
 import { isPtyType } from '../db/terminals.js';
+import { parseThreadOrigin } from '../sessions/thread-origin.js';
 import { TAB_ONLY_TYPES, THREAD_TYPES } from '../providers/agent-types.js';
 import type { EventBroadcaster } from '../ws/events.js';
 import type { StatusService } from '../status/service.js';
@@ -76,6 +77,13 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       // A `skipPermissions` field in the body is ignored: it was stored and never read. Agents run with approvals off by design.
       const { type, label, externalId, queued, task } = req.body;
       let { config, workingDir } = req.body;
+      // A host's automation run (sessions/thread-origin.ts): a top-level `origin`, checked strictly. Absent: a normal thread.
+      const originCheck = parseThreadOrigin(req.body.origin);
+      if (!originCheck.ok) return res.status(400).json({ error: originCheck.error });
+      const origin = originCheck.origin;
+      if (origin && (queued || req.body.handoffFrom !== undefined || typeof type !== 'string' || !isPtyType(type))) {
+        return res.status(400).json({ error: 'origin is for a new agent thread: not a tab, a queued thread or a handoff' });
+      }
       // "Hand off to" through the New Thread dialog (2026-11-28): `handoffFrom` names the source thread.
       // The new thread gets the source's folder, the normal title of a new thread (the link to the
       // source is its only handoff marker), Pretty, and the replay in its system
@@ -135,7 +143,7 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
           broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: req.params.id });
           return res.status(201).json(terminal);
         }
-        const terminal = sessionService.createTerminal(req.params.id, type, label, undefined, workingDir, externalId, config);
+        const terminal = sessionService.createTerminal(req.params.id, type, label, undefined, workingDir, externalId, config, origin);
         broadcaster?.broadcast({ type: 'terminal:created', terminal });
         broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: req.params.id });
         res.status(201).json(handoff ? { ...terminal, handoff: handoff.stats } : terminal);

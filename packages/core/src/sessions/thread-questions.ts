@@ -1,6 +1,7 @@
 import type * as coordinatorMessagesDb from '../db/coordinator-messages.js';
 import { QUESTION_CANNED_MESSAGES, questionReplyMessage, type QuestionCannedAction } from './question-reply.js';
 import type { RestoredQuestions } from './boot-reconcile.js';
+import { UNATTENDED_ANSWER } from './thread-origin.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -136,6 +137,29 @@ export class ThreadQuestions {
     if (reply.trim()) this.logCoordinatorMessage(terminalId, reply, from === 'chat' ? 'coordinator' : 'user');
     if (from === 'user') this.noteQuestionAnsweredInChat(terminalId, reply, imageCount);
     return 'delivered';
+  }
+
+  /**
+   * The daemon's own answer to a question card in a thread that nobody watches (an automation run of the
+   * host, sessions/thread-origin.ts): the fixed UNATTENDED_ANSWER, on the same deny path as a chat reply,
+   * so the model reads it as the question's tool result and the journal keeps it like any reply.
+   * A `{ type: 'system', subtype: 'automation_answer', source: 'automation' }` event goes into the thread too
+   * (ring and journal, kind `notice`), so a reader can tell the answer was automatic.
+   *   'delivered'   — answered with the text.
+   *   'unsupported' — this harness drops a deny's message: the card was closed with a plain deny, and the
+   *                   caller sends the text as a message.
+   *   'not-found'   — no question pending with that requestId.
+   */
+  answerUnattended(terminalId: string, requestId: string): 'delivered' | 'not-found' | 'unsupported' {
+    const manager = this.structuredManagerForTerminal(terminalId);
+    const pending = manager?.getPending(terminalId);
+    if (!manager || !pending?.questions?.length || !requestId || pending.requestId !== requestId) return 'not-found';
+    const replies = !!manager.repliesToQuestions;
+    if (!manager.answerPermission(terminalId, requestId, { behavior: 'deny', message: replies ? UNATTENDED_ANSWER : 'Denied' })) return 'not-found';
+    try {
+      manager.postEvent?.(terminalId, { type: 'system', subtype: 'automation_answer', source: 'automation', requestId, message: UNATTENDED_ANSWER });
+    } catch { /* the notice is for the record; the answer is already delivered */ }
+    return replies ? 'delivered' : 'unsupported';
   }
 
   /**
