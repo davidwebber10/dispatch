@@ -525,7 +525,7 @@ POST /api/sessions/:projectId/terminals
   `GET /api/chats` returns `origin` only on such a thread.
 - The web client shows a small "Automation" label on the thread row and on its tab.
 - Nobody watches the run, so a question card (AskUserQuestion) never waits: the daemon answers it at
-  once with the fixed text `Nobody is watching this run: do what you can, and say what you skipped.`
+  once with the fixed text `This is a scheduled run; nobody is watching, so questions can't be answered live.`
   on the reply path (the model reads it as the question's tool result). The journal then has a
   `notice` item whose payload is
   `{"type":"system","subtype":"automation_answer","source":"automation","requestId":"…","message":"<the text>"}`,

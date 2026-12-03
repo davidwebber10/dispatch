@@ -34,7 +34,7 @@ describe('ThreadRow automation label', () => {
   });
 
   it('the daemon\'s automatic answer reads as one notice line', () => {
-    const items = daemonSystemItems({ type: 'system', subtype: 'automation_answer', source: 'automation', message: 'Nobody is watching this run: do what you can, and say what you skipped.' });
-    expect(items).toEqual([{ kind: 'notice', text: 'Answered automatically: Nobody is watching this run: do what you can, and say what you skipped.' }]);
+    const items = daemonSystemItems({ type: 'system', subtype: 'automation_answer', source: 'automation', message: "This is a scheduled run; nobody is watching, so questions can't be answered live." });
+    expect(items).toEqual([{ kind: 'notice', text: "Answered automatically: This is a scheduled run; nobody is watching, so questions can't be answered live." }]);
   });
 });

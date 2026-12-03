@@ -25,7 +25,7 @@ export interface ThreadOrigin {
 export const ORIGIN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** What the daemon answers, at once, to a question card in an automation thread. */
-export const UNATTENDED_ANSWER = 'Nobody is watching this run: do what you can, and say what you skipped.';
+export const UNATTENDED_ANSWER = "This is a scheduled run; nobody is watching, so questions can't be answered live.";
 
 export type OriginCheck = { ok: true; origin: ThreadOrigin | null } | { ok: false; error: string };
 
