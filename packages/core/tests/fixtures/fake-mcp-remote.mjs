@@ -3,6 +3,7 @@
 // started (FAKE_RECORD: a JSON line per start with argv, PATH and the env names it was asked about).
 // FAKE_MODE: "normal" (default), "auth" (prints the sign-in marker and never answers), "signin-flow",
 // "exit" (exits at once with code 3), "listchange" (sends tools/list_changed after initialized).
+// In every mode a tools/call of the tool "stall" is never answered.
 import fs from 'node:fs';
 import readline from 'node:readline';
 
@@ -42,6 +43,8 @@ rl.on('line', (line) => {
   else if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '9' }, instructions: 'fake instructions' } });
   else if (m.method === 'notifications/initialized') { if (mode === 'listchange') setTimeout(() => send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }), 20); }
   else if (m.method === 'tools/list') { send({ jsonrpc: '2.0', id: m.id, result: { tools } }); if (mode === 'wrapper-exit') setTimeout(() => process.exit(5), 200); }
+  else if (m.method === 'notifications/cancelled') process.stderr.write(`cancelled ${m.params?.requestId} (${m.params?.reason})\n`);
+  else if (m.method === 'tools/call' && m.params?.name === 'stall') { /* never answered: the proxy's call time limit */ }
   else if (m.method === 'tools/call') send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `called ${m.params?.name} ${JSON.stringify(m.params?.arguments ?? {})}` }] } });
   else if (m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });
 });

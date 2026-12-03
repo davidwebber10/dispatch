@@ -1,0 +1,123 @@
+// packages/core/tests/structured/manager-elicitation.test.ts
+// An MCP server's elicitation reaches the host as a stream-json `control_request` of subtype
+// `elicitation`, and the CLI waits for the answer. Before this fix the manager answered only
+// `can_use_tool`, so a call that got Google's approval form ("Allow claude-code to use
+// search_threads?") waited forever (2026-12-03: a Gmail search and a Drive trash). The form is
+// answered by the thread's own permission rule; any other form is declined at once.
+import { it, expect, beforeEach, afterEach, vi } from 'vitest';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { StructuredSessionManager } from '../../src/structured/manager.js';
+import { approvalForm, elicitationTool } from '../../src/structured/elicitation.js';
+
+const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude-elicit.mjs');
+let m: StructuredSessionManager;
+let logs: string[];
+beforeEach(() => {
+  m = new StructuredSessionManager();
+  logs = [];
+  vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+});
+afterEach(() => { m.kill('t1'); vi.restoreAllMocks(); });
+
+function waitForEvent(pred: (e: any) => boolean, timeoutMs = 6000): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const buffered = m.getEvents('t1').find(pred);
+    if (buffered) { resolve(buffered); return; }
+    const t = setTimeout(() => { m.off('event', on); reject(new Error('timeout')); }, timeoutMs);
+    const on = (id: string, e: any) => { if (id === 't1' && pred(e)) { clearTimeout(t); m.off('event', on); resolve(e); } };
+    m.on('event', on);
+  });
+}
+function waitForPermission(timeoutMs = 3000): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => { m.off('permission', on); reject(new Error('timeout')); }, timeoutMs);
+    const on = (id: string, p: any) => { if (id === 't1') { clearTimeout(t); m.off('permission', on); resolve(p); } };
+    m.on('permission', on);
+  });
+}
+const elicited = async (): Promise<any> => {
+  const ev = await waitForEvent((e) => e.type === 'user' && JSON.stringify(e).includes('ELICITED:'));
+  return JSON.parse(String(ev.message.content[0].content).slice('ELICITED:'.length));
+};
+const spawn = (opts: Record<string, unknown> = {}) => m.spawn('t1', { command: process.execPath, args: [fake], workDir: process.cwd(), ...opts });
+
+it('a thread that runs tools without asking answers the approval form "Allow once" at once, and logs it', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  let surfaced = false;
+  m.on('permission', () => { surfaced = true; });
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(surfaced).toBe(false);
+  expect(logs.some((l) => l.includes('t1') && l.includes('gmail') && l.includes('search_threads') && l.includes('ALLOW_ONCE'))).toBe(true);
+});
+
+it('a supervised thread shows the form as a card for the tool call, and the answer goes back as the form value', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const pendingP = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  const pending = await pendingP;
+  expect(pending).toMatchObject({ requestId: 'el-1', toolName: 'mcp__gmail__search_threads', input: { query: 'newer_than:1d', pageSize: 3 } });
+  const answer = elicited();
+  expect(m.answerPermission('t1', 'el-1', { behavior: 'deny', message: 'no' })).toBe(true);
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  expect(m.getPending('t1')).toBeNull();
+});
+
+it('a supervised thread asks once: the form for a call the person just allowed is answered "Allow once"', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const first = waitForPermission();
+  m.sendMessage('t1', 'CALL_THEN_ELICIT');
+  const p = await first;
+  expect(p.toolName).toBe('mcp__gmail__search_threads');
+  let again = false;
+  const answer = elicited();
+  m.on('permission', () => { again = true; });
+  m.answerPermission('t1', p.requestId, { behavior: 'allow' });
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(again).toBe(false);
+});
+
+it('setEscalate(false) answers a pending approval form with its allow value', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const pendingP = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  await pendingP;
+  const answer = elicited();
+  m.setEscalate('t1', false);
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+});
+
+it("the thread's policy refuses the tool: the form is answered with its deny value", async () => {
+  spawn({ toolPolicy: (name: string) => (name.startsWith('mcp__gmail__') ? { allow: false, message: 'no gmail here' } : { allow: true }) });
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+});
+
+it('any other form is declined at once (Dispatch cannot fill it in), never left waiting', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  let surfaced = false;
+  m.on('permission', () => { surfaced = true; });
+  m.sendMessage('t1', 'ELICIT_OTHER');
+  expect(await elicited()).toEqual({ action: 'decline' });
+  expect(surfaced).toBe(false);
+  expect(logs.some((l) => l.includes('declined'))).toBe(true);
+});
+
+it('approvalForm reads the allow and deny values of a tool approval form, and nothing else', () => {
+  const schema = { type: 'object', properties: { approval_choice: { type: 'string', title: 'Allow claude-code to use trash_file?', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] };
+  expect(approvalForm({ mode: 'form', requested_schema: schema })).toEqual({ field: 'approval_choice', allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });
+  expect(elicitationTool({ mcp_server_name: 'google-drive', requested_schema: schema })).toBe('mcp__google-drive__trash_file');
+  // Not an approval: free text, two fields, no deny value, a URL form.
+  expect(approvalForm({ requested_schema: { type: 'object', properties: { account: { type: 'string' } } } })).toBeNull();
+  expect(approvalForm({ requested_schema: { type: 'object', properties: { a: schema.properties.approval_choice, b: { type: 'string' } } } })).toBeNull();
+  expect(approvalForm({ requested_schema: { type: 'object', properties: { c: { type: 'string', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS'] } } } })).toBeNull();
+  expect(approvalForm({ mode: 'url', requested_schema: schema })).toBeNull();
+  expect(approvalForm(null)).toBeNull();
+});

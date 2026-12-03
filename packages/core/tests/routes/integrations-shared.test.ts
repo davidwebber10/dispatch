@@ -46,6 +46,20 @@ describe('shared integration routes', () => {
     return auth ? r.set('Authorization', `Bearer ${auth}`) : r;
   };
 
+  it('the shared copy log names the calling thread and its id, also when the thread hangs up before its answer', async () => {
+    await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+    await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'readThing', arguments: {} } });
+    // A call that gets no answer, from a thread that gives up first.
+    await rpc({ jsonrpc: '2.0', id: 'gone-1', method: 'tools/call', params: { name: 'stall', arguments: {} } }).timeout(300).catch(() => null);
+    const find = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? find(path.join(dir, d.name)) : d.name.startsWith('docs-shared.') ? [path.join(dir, d.name)] : []));
+    let log = '';
+    const end = Date.now() + 4000;
+    while (Date.now() < end && !(log = find(root).map((f) => fs.readFileSync(f, 'utf8')).join('')).includes('closed its request')) await new Promise((r) => setTimeout(r, 25));
+    expect(log).toMatch(/\[dispatch\] <- #\d+ tools\/call readThing from thread w id 2 in \d+ ms: ok/);
+    expect(log).toMatch(/\[dispatch\] -> #\d+ tools\/call stall from thread w id "gone-1"/);
+    expect(log).toMatch(/\[dispatch\] thread w closed its request \(id gone-1\) before the answer was sent/);
+  });
+
   it('a thread with its key calls the shared copy; hidden tools are left out', async () => {
     const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
     expect(init.status).toBe(200);
