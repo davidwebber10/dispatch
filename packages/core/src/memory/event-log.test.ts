@@ -42,4 +42,24 @@ describe('event log', () => {
       expect(bytes.includes(Buffer.from(key.slice(4, 30))), f).toBe(false);
     }
   });
+
+  it('erasing a thread leaves none of its words in the file, the WAL or the full-text index', () => {
+    const word = 'zanzibarquokka';
+    log.append('A', T, [{ kind: 'user', text: `the ${word} plan` }, { kind: 'assistant', text: `noted: ${word} ${'pad '.repeat(500)}` }]);
+    log.append('A', { ...T, id: 't2' }, [{ kind: 'user', text: 'another thread stays' }]);
+    expect(log.threadEvents('t1')).toBe(2);
+    expect(log.search('A', word)).toHaveLength(2);
+    expect(log.eraseThread('A', 't1')).toBe(2);
+    expect(log.threadEvents('t1')).toBe(0);
+    expect(log.search('A', word)).toEqual([]);
+    log.close();
+    for (const f of [log.pathOf('A'), `${log.pathOf('A')}-wal`]) {
+      if (!fs.existsSync(f)) continue;
+      expect(fs.readFileSync(f).includes(Buffer.from(word)), f).toBe(false);
+    }
+    const raw = new Database(log.pathOf('A'), { readonly: true });
+    expect(raw.pragma('secure_delete', { simple: true })).toBeDefined();
+    expect(raw.prepare('SELECT COUNT(*) FROM events').pluck().get()).toBe(1);
+    raw.close();
+  });
 });

@@ -230,7 +230,7 @@ export function createMemoryRouter(svc: MemoryService): Router {
   router.put('/settings', ownerOnlyStrict, handle(200, (req) => svc.updateSettings(req.body)));
 
   // Off the record, for one thread (the thread menu).
-  router.get('/threads/:terminalId', handle(200, (req) => ({ offRecord: svc.offRecord(req.params.terminalId) })));
+  router.get('/threads/:terminalId', handle(200, (req) => ({ offRecord: svc.offRecord(req.params.terminalId), logEvents: svc.threadLogEvents(req.params.terminalId) })));
   router.put('/threads/:terminalId', ownerOnlyStrict, handle(200, (req) => {
     if (typeof req.body?.offRecord !== 'boolean') throw new MemoryError('offRecord is true or false');
     svc.setOffRecord(req.params.terminalId, req.body.offRecord);
