@@ -1,0 +1,175 @@
+import { create } from 'zustand';
+import { api } from '../api/client';
+import type { MemoryLogProject, MemoryLogThread, MemoryLogEvent, MemoryLogHit, MemoryLogKind } from '../api/types';
+import { useMemory } from './memory';
+import { useNavigation } from './navigation';
+
+/**
+ * The memory browser (spec 2026-11-17-memory-design.md, section 5.2): the projects that have a log,
+ * the threads of one log, and the events of one thread, in order and verbatim. Its other entries are
+ * the You and project scopes of pages and notes (the `useMemory` store shows those).
+ *
+ * A cite link in a Chat answer (`/memory/<project>/<thread>/<from>-<to>`, web lib/docLinks.ts) opens
+ * the browser here: `openCite` selects the project and the thread, loads the events around the range,
+ * and highlights it.
+ *
+ * Events load in pages of PAGE events by event number (ord) through GET /api/memory/log/read; Older and
+ * Newer add a page before or after. A response older than the newest request of its kind is dropped.
+ */
+export const PAGE = 50;
+/** How many events before a cited range the browser shows, so the range has its context. */
+const LEAD = 5;
+
+export type KindFilter = 'all' | MemoryLogKind;
+export type BrowserSelection = { kind: 'log'; project: string } | { kind: 'scope' };
+export interface Cite { project: string; thread: string; from: number; to: number }
+
+export interface MemoryBrowserState {
+  projects: MemoryLogProject[] | null;
+  selection: BrowserSelection;
+  threads: MemoryLogThread[] | null;
+  /** The project's name, as the daemon gives it (a deleted project has a stand-in name). */
+  projectName: string | null;
+  thread: string | null;
+  events: MemoryLogEvent[];
+  /** The thread's highest event number. */
+  lastOrd: number;
+  highlight: { from: number; to: number } | null;
+  kinds: KindFilter;
+  query: string;
+  hits: MemoryLogHit[] | null;
+  loading: boolean;
+  error: string | null;
+  loadProjects: () => Promise<void>;
+  selectProject: (project: string) => Promise<void>;
+  selectScope: (scope: string) => void;
+  selectThread: (thread: string | null, range?: { from: number; to: number }) => Promise<void>;
+  loadOlder: () => Promise<void>;
+  loadNewer: () => Promise<void>;
+  setKinds: (k: KindFilter) => void;
+  search: (q: string) => Promise<void>;
+  /** A cite link: select its project and thread, load the range, highlight it. */
+  openCite: (c: Cite) => Promise<void>;
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+let threadsReq = 0;
+let eventsReq = 0;
+let searchReq = 0;
+
+/** Merge a page of events into the loaded ones, in ord order, without twins. */
+function merge(a: MemoryLogEvent[], b: MemoryLogEvent[]): MemoryLogEvent[] {
+  const by = new Map<number, MemoryLogEvent>();
+  for (const e of a) by.set(e.ord, e);
+  for (const e of b) by.set(e.ord, e);
+  return [...by.values()].sort((x, y) => x.ord - y.ord);
+}
+
+export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
+  projects: null,
+  selection: { kind: 'scope' },
+  threads: null,
+  projectName: null,
+  thread: null,
+  events: [],
+  lastOrd: 0,
+  highlight: null,
+  kinds: 'all',
+  query: '',
+  hits: null,
+  loading: false,
+  error: null,
+
+  loadProjects: async () => {
+    try {
+      const { projects } = await api.memoryLogProjects();
+      set({ projects });
+    } catch (e) { set({ error: message(e) }); }
+  },
+
+  selectProject: async (project) => {
+    const mine = ++threadsReq;
+    eventsReq++;
+    set({ selection: { kind: 'log', project }, threads: null, thread: null, events: [], lastOrd: 0, highlight: null, query: '', hits: null, error: null });
+    try {
+      const r = await api.memoryLogThreads(project);
+      if (mine === threadsReq) set({ threads: r.threads, projectName: r.project.name });
+    } catch (e) { if (mine === threadsReq) set({ error: message(e), threads: [] }); }
+  },
+
+  selectScope: (scope) => {
+    threadsReq++; eventsReq++;
+    set({ selection: { kind: 'scope' }, threads: null, thread: null, events: [], highlight: null, query: '', hits: null, error: null });
+    if (useMemory.getState().scope !== scope) useMemory.getState().setScope(scope);
+  },
+
+  selectThread: async (thread, range) => {
+    const sel = get().selection;
+    if (sel.kind !== 'log') return;
+    const mine = ++eventsReq;
+    if (!thread) { set({ thread: null, events: [], lastOrd: 0, highlight: null }); return; }
+    const from = range ? Math.max(1, range.from - LEAD) : 1;
+    set({ thread, events: [], lastOrd: 0, highlight: range ?? null, loading: true, error: null });
+    try {
+      const r = await api.memoryLogRead(sel.project, thread, from, from + PAGE - 1);
+      if (mine !== eventsReq) return;
+      let events = r.events;
+      // A long cited range may need more than one page.
+      if (range && events.length && events[events.length - 1].ord < range.to && r.next) {
+        const more = await api.memoryLogRead(sel.project, thread, r.next, range.to);
+        if (mine !== eventsReq) return;
+        events = merge(events, more.events);
+      }
+      set({ events, lastOrd: r.last, loading: false });
+    } catch (e) { if (mine === eventsReq) set({ error: message(e), loading: false }); }
+  },
+
+  loadOlder: async () => {
+    const { selection: sel, thread, events } = get();
+    if (sel.kind !== 'log' || !thread || !events.length || events[0].ord <= 1) return;
+    const mine = ++eventsReq;
+    const to = events[0].ord - 1;
+    set({ loading: true });
+    try {
+      const r = await api.memoryLogRead(sel.project, thread, Math.max(1, to - PAGE + 1), to);
+      if (mine === eventsReq) set({ events: merge(r.events, get().events), lastOrd: r.last, loading: false });
+    } catch (e) { if (mine === eventsReq) set({ error: message(e), loading: false }); }
+  },
+
+  loadNewer: async () => {
+    const { selection: sel, thread, events, lastOrd } = get();
+    if (sel.kind !== 'log' || !thread) return;
+    const from = events.length ? events[events.length - 1].ord + 1 : 1;
+    if (events.length && from > lastOrd) return;
+    const mine = ++eventsReq;
+    set({ loading: true });
+    try {
+      const r = await api.memoryLogRead(sel.project, thread, from, from + PAGE - 1);
+      if (mine === eventsReq) set({ events: merge(get().events, r.events), lastOrd: r.last, loading: false });
+    } catch (e) { if (mine === eventsReq) set({ error: message(e), loading: false }); }
+  },
+
+  setKinds: (kinds) => set({ kinds }),
+
+  search: async (q) => {
+    const sel = get().selection;
+    set({ query: q });
+    const mine = ++searchReq;
+    if (sel.kind !== 'log' || !q.trim()) { set({ hits: null }); return; }
+    try {
+      const { results } = await api.memorySearchLog(q, sel.project);
+      if (mine === searchReq) set({ hits: results });
+    } catch (e) { if (mine === searchReq) set({ error: message(e), hits: [] }); }
+  },
+
+  openCite: async (c) => {
+    useNavigation.getState().navigate({ view: 'memory' });
+    if (get().selection.kind !== 'log' || (get().selection as { project: string }).project !== c.project || get().threads === null) {
+      await get().selectProject(c.project);
+    }
+    await get().selectThread(c.thread, { from: c.from, to: Math.max(c.from, c.to) });
+  },
+}));
+
+/** The words for an event's kind (the filter and the event row). */
+export const KIND_LABEL: Record<MemoryLogKind, string> = { user: 'You', assistant: 'Agent', tool_call: 'Tool call', tool_result: 'Tool result' };

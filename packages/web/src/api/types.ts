@@ -982,6 +982,13 @@ export interface MemorySearchHit { kind: 'page' | 'note' | 'entry'; id: number; 
 /** One event of a project's event log (memory decision 9): words, a tool call, or a tool result. `ord` is its number in the thread. */
 export type MemoryLogKind = 'user' | 'assistant' | 'tool_call' | 'tool_result';
 export interface MemoryLogHit { project: string; seq: number; thread: string; threadName: string; ord: number; kind: MemoryLogKind; tool: string | null; at: string | null; snippet: string }
+/** GET /api/memory/log/projects: one project that has a log (the Memory browser). */
+export interface MemoryLogProject { id: string; name: string; threads: number; events: number; since: string | null; last: string | null; remembered: boolean }
+/** One thread of a log: a snapshot, so the name stays when the thread is deleted. */
+export interface MemoryLogThread { id: string; name: string; harness: string; createdAt: string | null; firstAt: string | null; lastAt: string | null; events: number }
+/** One event of the log, verbatim (core memory/event-log.ts LogEvent). */
+export interface MemoryLogEvent { seq: number; thread: string; ord: number; kind: MemoryLogKind; tool: string | null; callId: string | null; error: boolean; cut: number; text: string; ref: string | null; at: string | null }
+export interface MemoryLogRead { project: { id: string; name: string }; thread: MemoryLogThread; events: MemoryLogEvent[]; truncated: boolean; next: number | null; last: number }
 export interface MemorySettings { enabled: boolean; paused: boolean; blockChars: number; projectsOff: string[]; providers?: Record<string, boolean>; available: boolean }
 export type MemoryProviderId = 'dispatch' | 'claude' | 'codex' | 'grok' | 'opencode';
 export interface MemoryProviderInfo {
