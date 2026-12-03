@@ -1039,6 +1039,12 @@ describe('agency-mcp plugin_list and skill_list (read-only)', () => {
     expect((miss.content[0] as any).text).toContain('No skill "other" is enabled for this project');
     expect(seen).toEqual(['/api/skills/tidy', '/api/skills/other']);
   });
+
+  it('skill_read under privilege separation: the daemon sends no folder or path, and the tool adds none', async () => {
+    global.fetch = vi.fn().mockImplementation(async () => ({ ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ skill: { id: 'tidy', name: 'Tidy', text: '# Tidy', truncated: false } }) })) as any;
+    const r = await callTool('skill_read', { id: 'tidy' });
+    expect(JSON.parse((r.content[0] as any).text)).toEqual({ id: 'tidy', name: 'Tidy', text: '# Tidy', truncated: false });
+  });
 });
 
 describe('agency-mcp post_image', () => {

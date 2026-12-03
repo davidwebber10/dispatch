@@ -602,11 +602,15 @@ everywhere, or for one project. Skills are on demand, the way Claude Code does i
 system prompt gets one short `## Skills` section, with one line per skill that is enabled for the
 thread's project and harness (name, id, the description cut to 200 characters, and the absolute
 path of its `SKILL.md`). No skill text is in the prompt. When a task matches a description, the
-model opens that `SKILL.md` (and the skill's other files in the same folder) or calls the
-`skill_read({ id })` tool, which returns the name, folder, path and full text
-(`GET /api/skills/:id`; a thread key reads only a skill that its own project gets). With no
-enabled skill, the section is left out. Write a clear `description`: it decides when a thread
-uses the skill. A thread started before a change keeps its prompt until it restarts. Dispatch
+model calls the `skill_read({ id })` tool, which returns the name, folder, path and full text
+(`GET /api/skills/:id`; a thread key reads only a skill that its own project gets), or opens that
+`SKILL.md` (and the skill's other files in the same folder). Under privilege separation
+(docs/hosted-privilege-separation.md) the agent user cannot open the skills folder, so the index
+lines have no path, the prompt names only `skill_read`, and a key's `skill_read` answer has no
+folder or path. With no enabled skill, the section is left out. Write a clear `description`: it
+decides when a thread uses the skill. A skill is now loaded only when its description matches the
+task, so put a standing rule (one that applies to every task) in the description, or write the
+description so that it matches every task where the rule applies. A thread started before a change keeps its prompt until it restarts. Dispatch
 never writes into a project for this. The owner can also create one:
 `POST /api/skills { id, name, description, body, projects? }` writes `<id>/SKILL.md` and
 `skill.json` and enables it (201 `{ skill }`; 409 for an id that exists; 400 for an id that is not

@@ -31,6 +31,7 @@ import type { PluginWorkers } from '../plugins/workers.js';
 import type { MarketplaceService } from '../plugins/marketplaces.js';
 import type { PluginInstaller } from '../plugins/installer.js';
 import type { SkillsService } from '../plugins/skills.js';
+import { privsep } from '../privsep/config.js';
 
 /**
  * Plugins (docs/superpowers/specs/2026-11-07-plugins-design.md): the manifests, the owner's
@@ -728,7 +729,8 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
   });
   // One skill's full SKILL.md (the `skill_read` tool). A thread key reads only a skill that its own
   // project gets on its own harness (what the prompt's `## Skills` index names); the owner names one
-  // with `?project=`. An unknown, disabled or other-project skill is the same 404 for a key.
+  // with `?project=`. An unknown, disabled or other-project skill is the same 404 for a key. Under
+  // privilege separation a key gets no folder or path: the agent user cannot open the skills dir.
   router.get('/skills/:id', keyRoute({ thread: projectListRule, roleRun: projectListRule, plugin: needs('read:projects') }), (req, res) => {
     const sv = skillsOf(req);
     if (!sv) return void res.status(503).json({ error: 'no_skills' });
@@ -743,7 +745,8 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
     } else {
       project = typeof req.query.project === 'string' && req.query.project ? req.query.project : null;
     }
-    const skill = sv.read(req.params.id, project, harness);
+    const isKey = principal !== null && principal.kind !== 'owner' && principal.kind !== 'none';
+    const skill = sv.read(req.params.id, project, harness, !isKey || privsep() === null);
     if (!skill) return void res.status(404).json({ error: 'unknown skill', message: `No skill "${req.params.id}" is enabled for this project. Call skill_list to see the ones that are.` });
     res.json({ skill });
   });

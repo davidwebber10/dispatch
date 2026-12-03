@@ -11,6 +11,7 @@ import { createApp } from '../../src/server.js';
 import { configureRefusalLog } from '../../src/auth/route-policy.js';
 import { makeMarket } from '../plugins/market-fixture.js';
 import { KeysManager } from './keys-manager.js';
+import { setPrivsepForTest } from '../../src/privsep/config.js';
 
 /** The marketplace and install routes (plugins slice 6, Task 3): owner-only. */
 describe('marketplace routes', () => {
@@ -163,6 +164,23 @@ describe('marketplace routes', () => {
     expect((await request(app).get('/api/skills/b-only?project=B')).body.skill.text).toBe('b only');
     expect((await request(app).get('/api/skills/off-here?project=A')).status).toBe(404);
     expect((await request(app).get('/api/skills/off-here?project=B')).status).toBe(200);
+  });
+
+  it('GET /api/skills/:id under privilege separation: a thread key gets the text without the folder or path; the owner still gets them', async () => {
+    fs.mkdirSync(path.join(tmp, 'skills', 'review'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'skills', 'review', 'skill.json'), JSON.stringify({ id: 'review', name: 'Review', version: '1', description: 'Review a diff.' }));
+    fs.writeFileSync(path.join(tmp, 'skills', 'review', 'SKILL.md'), '# Review\n');
+    const key = asThread();
+    // Without privilege separation a thread key gets the path (it can open the file).
+    expect((await request(app).get('/api/skills/review').set(key)).body.skill.path).toBe(path.join(fs.realpathSync(path.join(tmp, 'skills', 'review')), 'SKILL.md'));
+    setPrivsepForTest({ agentUid: 1001, agentGid: 1001, stateDir: path.join(tmp, 'state'), agentRunDir: path.join(tmp, 'run'), agentDataDir: path.join(tmp, 'home', '.dispatch'), agentHome: path.join(tmp, 'home') });
+    try {
+      const r = await request(app).get('/api/skills/review').set(key);
+      expect(r.status).toBe(200);
+      expect(r.body.skill).toEqual({ id: 'review', name: 'Review', text: '# Review\n', truncated: false });
+      const owner = await request(app).get('/api/skills/review?project=A');
+      expect(owner.body.skill.path).toBe(path.join(fs.realpathSync(path.join(tmp, 'skills', 'review')), 'SKILL.md'));
+    } finally { setPrivsepForTest(undefined); }
   });
 
   it('the catalog marks a plugin installed only from its own marketplace', async () => {

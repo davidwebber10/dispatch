@@ -32,7 +32,7 @@ function makeService() {
   const svc = new SessionService(db, pty, configPath);
   svc.setIntegrationsSpecs(() => [{ name: 'fs', command: 'npx', args: ['-y', 'server-fs'] }]);
   svc.setPluginInjection((harness, sessionId) => (harness === 'claude-code'
-    ? { specs: [{ name: 'plugin-coach', command: 'node', args: ['/plugins/coach/mcp/server.js'], env: { DISPATCH_PLUGIN: 'coach' }, authEnv: true }], prompts: ['## Plugin: Coach\n\nRun the tests before you report done.', ...(sessionId === 's1' ? ['## Skills\n\nWhen a task matches a skill\'s description, open that skill\'s SKILL.md (or call the skill_read tool with its id) and follow it.\n\n- Review (id: review): Review a diff. — file: /skills/review/SKILL.md'] : [])], toolNames: ['plugin-coach'] }
+    ? { specs: [{ name: 'plugin-coach', command: 'node', args: ['/plugins/coach/mcp/server.js'], env: { DISPATCH_PLUGIN: 'coach' }, authEnv: true }], prompts: ['## Plugin: Coach\n\nRun the tests before you report done.', ...(sessionId === 's1' ? ['## Skills\n\nWhen a task matches a skill\'s description, call the skill_read tool with its id (or open its SKILL.md) and follow it.\n\n- Review (id: review): Review a diff. — file: /skills/review/SKILL.md'] : [])], toolNames: ['plugin-coach'] }
     : { specs: [], prompts: [], toolNames: [] }));
   return { svc, pty };
 }

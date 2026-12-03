@@ -343,12 +343,12 @@ export const TOOLS = [
   },
   {
     name: 'skill_list',
-    description: 'The skills this Dispatch has: id, name, version, description, and whether each is enabled. Read-only. Your system prompt\'s "## Skills" section lists the skills enabled for this project, without their text: call skill_read with an id (or open the SKILL.md path given there) to get a skill\'s full instructions.',
+    description: 'The skills this Dispatch has: id, name, version, description, and whether each is enabled. Read-only. Your system prompt\'s "## Skills" section lists the skills enabled for this project, without their text: call skill_read with an id (or open the SKILL.md path given there, when there is one) to get a skill\'s full instructions.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'skill_read',
-    description: 'Read one skill\'s full instructions: its name, folder path and SKILL.md text. Call it when a task matches a skill\'s description in your "## Skills" section. Only a skill that is enabled for this project. Read-only. The folder can hold more files that the SKILL.md names.',
+    description: 'Read one skill\'s full instructions: its name, SKILL.md text and (when you can open it) its folder path. Call it when a task matches a skill\'s description in your "## Skills" section. Only a skill that is enabled for this project. Read-only. The folder can hold more files that the SKILL.md names.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The skill id, from "## Skills" or skill_list.' } }, required: ['id'] },
   },
   // --- peer/thread tools: every non-archived thread in the project, not just typed agents ---
@@ -934,7 +934,7 @@ async function skillList(): Promise<Array<{ id: string; name: string; version: s
   return (Array.isArray(r?.skills) ? r.skills : []).map((s: any) => ({ id: s.id, name: s.name, version: s.version, description: s.description ?? null, enabled: s.enabled === true }));
 }
 
-async function skillRead(args: { id?: unknown }): Promise<{ id: string; name: string; folder: string; path: string; text: string; truncated: boolean }> {
+async function skillRead(args: { id?: unknown }): Promise<{ id: string; name: string; folder?: string; path?: string; text: string; truncated: boolean }> {
   const id = typeof args.id === 'string' ? args.id.trim() : '';
   if (!id) throw new Error('skill_read needs an id (from "## Skills" or skill_list).');
   let r: any;
@@ -943,7 +943,8 @@ async function skillRead(args: { id?: unknown }): Promise<{ id: string; name: st
     throw e;
   }
   const s = r?.skill ?? {};
-  return { id: s.id, name: s.name, folder: s.folder, path: s.path, text: typeof s.text === 'string' ? s.text : '', truncated: s.truncated === true };
+  // No folder or path under privilege separation: the daemon leaves them out where the agent cannot open them.
+  return { id: s.id, name: s.name, ...(typeof s.folder === 'string' ? { folder: s.folder } : {}), ...(typeof s.path === 'string' ? { path: s.path } : {}), text: typeof s.text === 'string' ? s.text : '', truncated: s.truncated === true };
 }
 
 async function listProjects(): Promise<Array<{ id: string; name: string; coordinatorId: string | null; isOwn: boolean }>> {

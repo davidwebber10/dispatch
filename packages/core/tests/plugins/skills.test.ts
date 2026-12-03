@@ -5,6 +5,7 @@ import path from 'node:path';
 import { SkillsService } from '../../src/plugins/skills.js';
 import { MarketplaceService } from '../../src/plugins/marketplaces.js';
 import { makeMarket } from './market-fixture.js';
+import { setPrivsepForTest } from '../../src/privsep/config.js';
 
 /** Skills (docs/superpowers/specs/2026-11-07-plugins-design.md, section 8): local or installed, per project, listed in the prompt and read on demand. */
 describe('SkillsService', () => {
@@ -21,7 +22,9 @@ describe('SkillsService', () => {
     slug = (await mkt.add(m.url)).slug;
     svc = new SkillsService(path.join(tmp, 'skills'), path.join(tmp, 'skills.json'), mkt);
   });
-  afterEach(() => { m.rm(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  afterEach(() => { setPrivsepForTest(undefined); m.rm(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  /** Privilege separation on (docs/hosted-privilege-separation.md): the skills dir is root-only. */
+  const privsepOn = () => setPrivsepForTest({ agentUid: 1001, agentGid: 1001, stateDir: path.join(tmp, 'state'), agentRunDir: path.join(tmp, 'run'), agentDataDir: path.join(tmp, 'home', '.dispatch'), agentHome: path.join(tmp, 'home') });
 
   it('a local skill folder lists with its text; install copies one from a marketplace with its record; remove deletes it', async () => {
     local('review', '# Review\n\nRead the diff twice.\n');
@@ -44,10 +47,36 @@ describe('SkillsService', () => {
     const a = svc.injection('A', 'claude-code');
     expect(a).toHaveLength(1);
     expect(a[0]).toBe(
-      '## Skills\n\nWhen a task matches a skill\'s description, open that skill\'s SKILL.md (or call the skill_read tool with its id) and follow it. The skill\'s other files are in the same folder.\n\n'
+      '## Skills\n\nWhen a task matches a skill\'s description, call the skill_read tool with its id (or open its SKILL.md) and follow it. The skill\'s other files are in the same folder.\n\n'
       + `- Skill review (id: review): Review a diff before you report done. — file: ${file('review')}`,
     );
     expect(a[0]).not.toContain('Read the diff twice.');
+  });
+
+  it('under privilege separation the index has no paths and tells the model to call skill_read (the agent user cannot open the skills dir)', () => {
+    local('review', '# Review\n\nRead the diff twice.\n', { description: 'Review a diff before you report done.' });
+    privsepOn();
+    const a = svc.injection('A', 'claude-code');
+    expect(a).toEqual([
+      '## Skills\n\nWhen a task matches a skill\'s description, call the skill_read tool with its id and follow it.\n\n'
+      + '- Skill review (id: review): Review a diff before you report done.',
+    ]);
+    expect(a[0]).not.toContain('SKILL.md');
+    expect(a[0]).not.toContain(tmp);
+    expect(a[0]).not.toContain('same folder');
+  });
+
+  it('under privilege separation read leaves out the folder and path, also in the cut note', () => {
+    local('review', '# Review\n');
+    local('huge', 'x'.repeat(300_000));
+    privsepOn();
+    expect(svc.read('review', 'A', 'claude-code')).toEqual({ id: 'review', name: 'Skill review', text: '# Review\n', truncated: false });
+    const h = svc.read('huge', 'A')!;
+    expect(h.truncated).toBe(true);
+    expect(h.folder).toBeUndefined();
+    expect(h.text).not.toContain(tmp);
+    // The caller may still ask for the paths (the owner's own page).
+    expect(svc.read('review', 'A', null, true)!.path).toBe(file('review'));
   });
 
   it('no enabled skill: nothing is injected', () => {
