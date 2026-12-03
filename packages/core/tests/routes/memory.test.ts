@@ -11,6 +11,7 @@ import { createApp } from '../../src/server.js';
 import { configureRefusalLog } from '../../src/auth/route-policy.js';
 import { EventLog } from '../../src/memory/event-log.js';
 import { updateMemorySettings } from '../../src/memory/settings.js';
+import { runningLogSqlPids } from '../../src/memory/log-sql.js';
 
 /** /api/memory (spec 2026-11-17-memory-design.md, part 6): the person, thread keys, scopes. */
 describe('memory routes', () => {
@@ -203,6 +204,29 @@ describe('memory routes', () => {
     expect(r.body).toEqual({ erased: ['A'] });
     expect(log.exists('A')).toBe(false);
     expect(log.exists('B')).toBe(true);
+  });
+
+  it('forgetting the log needs project=<id> or all=1: a missing or empty project is a 400 and erases nothing', async () => {
+    seed();
+    expect(log.exists('A') && log.exists('B')).toBe(true);
+    for (const q of [{}, { project: '' }, { all: 'true' }, { all: '0' }, { project: 'A', all: '1' }]) {
+      const r = await request(app).delete('/api/memory/log').query(q);
+      expect(r.status, JSON.stringify(q)).toBe(400);
+    }
+    expect(log.exists('A') && log.exists('B')).toBe(true);
+    // A query running on A's log is killed before the file goes.
+    const running = request(app).post('/api/memory/log/sql').send({ project: 'A', query: 'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT COUNT(*) FROM c' }).then((r) => r);
+    for (let i = 0; i < 100 && runningLogSqlPids().length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    const [pid] = runningLogSqlPids();
+    expect(pid).toBeGreaterThan(0);
+    expect((await request(app).delete('/api/memory/log').query({ project: 'A' })).body).toEqual({ erased: ['A'] });
+    const answer = await running;
+    expect(answer.status).toBe(400);
+    expect(answer.body.error).toMatch(/stopped/);
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(log.exists('B')).toBe(true);
+    expect((await request(app).delete('/api/memory/log').query({ all: '1' })).body).toEqual({ erased: ['B'] });
+    expect(log.exists('B')).toBe(false);
   });
 
   it('off by default: no block, a thread key gets nothing; the person can still turn it on', async () => {
