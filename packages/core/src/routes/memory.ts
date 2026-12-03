@@ -215,11 +215,15 @@ export function createMemoryRouter(svc: MemoryService): Router {
       res.json(await svc.sqlLog(project, req.body?.query));
     } catch (err) { fail(res, err); }
   });
-  // "Forget this project's log" (the person only): the file is deleted. No project: every project's log.
+  // "Forget this project's log" (the person only): the file is deleted. Every project's log only with an
+  // explicit all=1: a missing or empty project is a 400, never "all".
   router.delete('/log', ownerOnlyStrict, handle(200, (req) => {
     const project = str(req.query.project) || null;
+    const all = req.query.all === '1';
+    if (project && all) throw new MemoryError('Give project=<id> or all=1, not both.');
+    if (!project && !all) throw new MemoryError('project=<id> is required (or all=1 to forget every project\'s log).');
     if (project && !isLogProject(project)) throw new MemoryError('bad project id');
-    return svc.forgetLog(project);
+    return project ? svc.forgetLog(project) : svc.forgetLog(null, { all: true });
   }));
 
   router.get('/settings', handle(200, () => svc.settings()));

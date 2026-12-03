@@ -5,7 +5,7 @@ import { MemoryError, YOU, projectScope, scopeProject, type MemoryScope, type Me
 import { readMemorySettings, updateMemorySettings, projectRemembered, providerRead, type MemorySettings } from './settings.js';
 import { buildBlock, type LogScent } from './block.js';
 import { EventLog, LOG_SCHEMA_DESCRIPTION, isLogProject, type LogHit } from './event-log.js';
-import { runLogSql, SqlRefused, type SqlAnswer } from './log-sql.js';
+import { runLogSql, killLogSql, SqlRefused, type SqlAnswer } from './log-sql.js';
 import { HARNESS_PROVIDERS, type MemoryProvider, type ProviderId, type ProviderScope, type ProviderEntry, type ProviderStatus, type ProviderCapabilities } from './providers/index.js';
 
 /**
@@ -180,11 +180,19 @@ export class MemoryService {
     }
   }
 
-  /** The person forgets a project's log (null: every project's). The file is deleted; new events come in later. */
-  forgetLog(project: string | null): { erased: string[] } {
+  /**
+   * The person forgets a project's log; every project's only with `all` (a null project alone is refused).
+   * A memory_sql query still running on the file is killed first. The file is deleted; new events come in later.
+   */
+  forgetLog(project: string | null, opts: { all?: boolean } = {}): { erased: string[] } {
+    if (!project && !opts.all) throw new MemoryError('project is required');
     if (!this.log) return { erased: [] };
     const ids = project ? [project] : this.log.projects();
-    const erased = ids.filter((id) => isLogProject(id) && this.log!.erase(id));
+    const erased = ids.filter((id) => {
+      if (!isLogProject(id)) return false;
+      killLogSql(this.log!.pathOf(id));
+      return this.log!.erase(id);
+    });
     this.changed(YOU);
     return { erased };
   }
