@@ -97,7 +97,7 @@ export function connectFollowUp(system: string, live: boolean | null = null): st
 
 /** The plain sentence a person reads when the company tools cannot be reached. */
 export const OS_UNREACHABLE_NOTICE =
-  `Company tools are not reachable right now. Dispatch keeps trying in the background; the tools come back by themselves when ${PLATFORM_NAME} answers again.`;
+  `Company tools are not reachable right now. It keeps trying in the background; the tools come back by themselves when ${PLATFORM_NAME} answers again.`;
 
 /** One JSON-RPC body from an SSE stream (`data:` lines), or the plain JSON body. Null when there is nothing. */
 export function parseMcpBody(contentType: string | null, text: string): unknown {

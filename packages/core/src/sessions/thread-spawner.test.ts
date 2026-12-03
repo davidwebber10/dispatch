@@ -234,6 +234,38 @@ describe('SpawnInjection', () => {
 // report a status; a thread with a role keeps both. On a local install (4.6.2) a thread the owner started
 // has no report_status either (DISPATCH_REPORT_STATUS=0, no rule), and gets no hosted reply rule.
 describe('a hosted chat thread: no status tool, the reply rule', () => {
+  // The whole system prompt a structured Claude thread starts with: the appended prompt (argv text or
+  // its prompt file) and the MCP prompt the provider adds.
+  function systemPromptOf(spawn: { opts: any }): string {
+    const args: string[] = spawn.opts.args;
+    const parts: string[] = [];
+    args.forEach((a, i) => {
+      if (args[i - 1] === '--append-system-prompt') parts.push(a);
+      if (args[i - 1] === '--append-system-prompt-file') parts.push(fs.readFileSync(a, 'utf8'));
+    });
+    return parts.join('\n');
+  }
+
+  it('host origin: the thread is told who it is, and nothing injected names Dispatch; a native thread is unchanged', () => {
+    const origin = { kind: 'host' as const, hostName: 'Acme Hub', assistantName: 'Ask' };
+    terminalsDb.create(db, { id: 'host', sessionId: 's1', type: 'claude-code', label: 'host', config: { transport: 'structured' }, origin });
+    terminalsDb.create(db, { id: 'native', sessionId: 's1', type: 'claude-code', label: 'native', config: { transport: 'structured' } });
+    wiring.toolsAwareness = () => '## CLI tools available via Dispatch\n\n- `gh` — GitHub';
+    spawner.spawnTerminal('host');
+    spawner.spawnTerminal('native');
+    const host = systemPromptOf(mgr.spawns.find((s) => s.id === 'host')!);
+    const native = systemPromptOf(mgr.spawns.find((s) => s.id === 'native')!);
+    expect(terminalsDb.getById(db, 'host')!.origin).toBe(JSON.stringify(origin));
+    expect(host).toContain('You are Ask, the assistant in Acme Hub.');
+    expect(host).toContain('PROJECT CONTEXT');
+    expect(host).not.toMatch(/Dispatch/);
+    expect(native).not.toContain('You are Ask');
+    expect(native).toContain('Dispatch can be extended with plugins');
+    expect(native).toContain('## CLI tools available via Dispatch');
+    // Server names do not change: allow-lists keep working.
+    expect(Object.keys(JSON.parse(fs.readFileSync(mcpFile('host'), 'utf8')).mcpServers)).toEqual([AGENCY_MCP_SERVER]);
+  });
+
   it('the dispatch server and the peer prompt, per thread kind', () => {
     terminalsDb.create(db, { id: 'chat', sessionId: 's1', type: 'claude-code', label: 'chat', config: { transport: 'structured' } });
     terminalsDb.create(db, { id: 'agent', sessionId: 's1', type: 'claude-code', label: 'agent', config: { transport: 'structured', role: 'agent' } });

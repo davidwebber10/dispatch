@@ -53,6 +53,7 @@ import { MessageJournal } from '../journal/journal.js';
 import { HARNESSES } from '../providers/catalog.js';
 import { buildHandoffPrompt, DEFAULT_HANDOFF_TOKENS } from '../handoff/builder.js';
 import { loadHandoffItems } from '../handoff/source.js';
+import type { ThreadOrigin } from './thread-origin.js';
 
 /** What a handoff replay holds: entries in it, entries left out for the budget, its size in tokens. */
 export type HandoffStats = { included: number; omitted: number; estTokens: number };
@@ -488,7 +489,7 @@ export class SessionService {
 
   private assertRoomForLiveThread(sessionId: string): void { return this.spawner.assertRoomForLiveThread(sessionId); }
 
-  createTerminal(sessionId: string, type: TerminalType, label?: string, skipPermissions?: boolean, workingDir?: string, externalId?: string, config?: Record<string, any>): terminalsDb.Terminal {
+  createTerminal(sessionId: string, type: TerminalType, label?: string, skipPermissions?: boolean, workingDir?: string, externalId?: string, config?: Record<string, any>, origin?: ThreadOrigin | null): terminalsDb.Terminal {
     const session = sessionsDb.getById(this.db, sessionId);
     if (!session) throw new Error('Session not found');
     this.assertRoomForLiveThread(sessionId);
@@ -529,6 +530,7 @@ export class SessionService {
       workingDir: resolvedDir,
       externalId,
       config: withRootSpawnDepth(withChatThreadAutoArchive(config)),
+      origin: origin ?? null,
     });
 
     try {

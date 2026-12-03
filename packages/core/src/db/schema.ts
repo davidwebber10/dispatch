@@ -695,4 +695,10 @@ function initializeSchema(db: Database.Database): void {
   // finds the tool facts of a turn with no read of a fact row. An index only: no column of
   // `usage_facts` changes. See db/telemetry.ts initToolTurnIndex.
   migrate(db, 'usage-facts-tool-turn-index', () => initToolTurnIndex(db));
+  // Thread origin (sessions/thread-origin.ts): who started a thread from outside the box, e.g. a host
+  // that shows its chats as its own assistant. JSON; NULL: a thread started on the box (every older row).
+  migrate(db, 'thread-origin', () => {
+    const cols = db.pragma('table_info(terminals)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'origin')) db.exec('ALTER TABLE terminals ADD COLUMN origin TEXT');
+  });
 }
