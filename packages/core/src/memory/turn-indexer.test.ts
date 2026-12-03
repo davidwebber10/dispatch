@@ -13,6 +13,7 @@ import { MessageJournal } from '../journal/journal.js';
 import { MemoryService, projectsFromDb } from './service.js';
 import { updateMemorySettings } from './settings.js';
 import { TurnIndexer } from './turn-indexer.js';
+import { EventLog } from './event-log.js';
 
 const claudeLine = (role: 'user' | 'assistant', text: string, uuid: string) => JSON.stringify(role === 'user'
   ? { type: 'user', uuid, timestamp: '2026-11-19T10:00:00Z', message: { role: 'user', content: text } }
@@ -21,21 +22,28 @@ const codexLine = (role: 'user' | 'assistant', text: string) => JSON.stringify({
   type: 'response_item', timestamp: '2026-11-19T10:00:00Z',
   payload: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
 });
-const toolLine = JSON.stringify({ type: 'assistant', uuid: 'tool1', message: { content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: { command: 'cat secret-file-content' } }] } });
+const toolLine = JSON.stringify({ type: 'assistant', uuid: 'tool1', message: { content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: { command: 'cat billing-config.yaml', description: 'Read the config' } }] } });
+const resultLine = JSON.stringify({ type: 'user', uuid: 'res1', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: [{ type: 'text', text: 'region: eu-west-1' }] }] } });
+const thinkingLine = JSON.stringify({ type: 'assistant', uuid: 'th1', message: { content: [{ type: 'thinking', thinking: 'private musing' }] } });
+const codexCall = JSON.stringify({ type: 'response_item', timestamp: '2026-11-19T10:00:02Z', payload: { type: 'function_call', name: 'shell', call_id: 'call_1', arguments: '{"command":["ls","logs"]}' } });
+const codexOut = JSON.stringify({ type: 'response_item', timestamp: '2026-11-19T10:00:03Z', payload: { type: 'function_call_output', call_id: 'call_1', output: 'deploy.log' } });
 
-/** Memory layer 1 (spec 2026-11-17-memory-design.md, slice 1.4): the words of each thread, searchable, no model. */
-describe('conversation index', () => {
+/** The event log, L2 (spec 2026-11-17-memory-design.md, decision 9): every event of each thread, verbatim, append-only. */
+describe('event log writer', () => {
   let db: Database.Database;
   let tmp: string;
   let memory: MemoryService;
   let indexer: TurnIndexer;
   let journal: MessageJournal;
+  let log: EventLog;
   const files: Record<string, { file: string; parseLine: (l: string) => any[] }> = {};
+  const kinds = (project: string, thread: string) => log.read(project, thread, 1, 100).events.map((e) => e.kind);
 
   beforeEach(() => {
     db = new Database(':memory:');
     initSchema(db);
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-turns-'));
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-log-'));
+    log = new EventLog(path.join(tmp, 'log'));
     for (const id of ['A', 'B']) sessionsDb.create(db, { id, provider: 'claude-code', name: id, workingDir: tmp });
     terminalsDb.create(db, { id: 'claudeA', sessionId: 'A', type: 'claude-code', label: 'Claude in A' });
     terminalsDb.create(db, { id: 'codexA', sessionId: 'A', type: 'codex', label: 'Codex in A' });
@@ -44,31 +52,42 @@ describe('conversation index', () => {
     files.claudeA = { file: path.join(tmp, 'a.jsonl'), parseLine: parseClaudeTranscript };
     files.codexA = { file: path.join(tmp, 'rollout.jsonl'), parseLine: parseCodexRollout };
     files.claudeB = { file: path.join(tmp, 'b.jsonl'), parseLine: parseClaudeTranscript };
-    fs.writeFileSync(files.claudeA.file, [claudeLine('user', 'How do we deploy the billing service?', 'u1'), toolLine, claudeLine('assistant', 'Deploy it with the release workflow.', 'a1'), ''].join('\n'));
-    fs.writeFileSync(files.codexA.file, [codexLine('user', 'Where is the deploy log kept?'), codexLine('assistant', 'In the logs folder.'), ''].join('\n'));
+    fs.writeFileSync(files.claudeA.file, [claudeLine('user', 'How do we deploy the billing service?', 'u1'), thinkingLine, toolLine, resultLine, claudeLine('assistant', 'Deploy it with the release workflow.', 'a1'), ''].join('\n'));
+    fs.writeFileSync(files.codexA.file, [codexLine('user', 'Where is the deploy log kept?'), codexCall, codexOut, codexLine('assistant', 'In the logs folder.'), ''].join('\n'));
     fs.writeFileSync(files.claudeB.file, [claudeLine('user', 'Deploy notes for project B', 'b1'), ''].join('\n'));
     journal = new MessageJournal(db);
     journal.append('grokA', { kind: 'user', payload: { message: { content: 'Grok deploy question' } } } as any);
-    memory = new MemoryService({ db, projects: () => projectsFromDb(db), onActive: () => { void indexer.catchUp(); } });
+    journal.append('grokA', { kind: 'tool', payload: { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'g1', name: 'read_file', input: { path: 'deploy.md' } }] } } } as any);
+    journal.append('grokA', { kind: 'tool', payload: { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'g1', content: 'Deploy on Fridays never.' }] } } } as any);
+    journal.append('grokA', { kind: 'context', payload: { type: 'user', isMeta: true, message: { content: 'environment context' } } } as any);
+    journal.append('grokA', { kind: 'assistant', payload: { type: 'assistant', parent_tool_use_id: 'sub1', message: { content: [{ type: 'text', text: 'subagent words' }] } } } as any);
+    memory = new MemoryService({ db, log, projects: () => projectsFromDb(db), onActive: () => { void indexer.catchUp(); } });
     updateMemorySettings(db, { enabled: true }); // off by default
-    indexer = new TurnIndexer({ db, journal, locate: (id) => files[id] ?? null, active: () => memory.active(), skip: (id) => memory.keepsOut(id) });
+    indexer = new TurnIndexer({ db, journal, log, locate: (id) => files[id] ?? null, active: () => memory.active(), skip: (id) => memory.keepsOut(id) });
   });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  afterEach(() => { log.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('indexes the words of the person and the agent from Claude, Codex and the journal; no tool calls', async () => {
+  it('keeps words, tool calls and tool results verbatim from Claude, Codex and the journal; no thinking, no context', async () => {
     await indexer.catchUp();
-    const hits = memory.searchConversations('deploy', null, null);
-    expect([...new Set(hits.map((h) => h.terminalId))].sort()).toEqual(['claudeA', 'claudeB', 'codexA', 'grokA']);
-    expect(memory.searchConversations('secret', null, null)).toEqual([]);
-    const a = memory.searchConversations('billing', null, null)[0];
-    expect(a).toMatchObject({ terminalId: 'claudeA', sessionId: 'A', thread: 'Claude in A', role: 'user', ref: 'u1' });
-  });
-
-  it('a thread searches only its own project', async () => {
-    await indexer.catchUp();
-    const caller = { terminalId: 'codexA', sessionId: 'A', harness: 'codex' };
-    expect(memory.searchConversations('deploy', caller, null).map((h) => h.sessionId)).not.toContain('B');
-    expect(memory.searchConversations('deploy', null, 'B').map((h) => h.terminalId)).toEqual(['claudeB']);
+    expect(log.projects().sort()).toEqual(['A', 'B']);
+    expect(kinds('A', 'claudeA')).toEqual(['user', 'tool_call', 'tool_result', 'assistant']);
+    const [, call, result] = log.read('A', 'claudeA', 1, 4).events;
+    expect(call).toMatchObject({ ord: 2, tool: 'Bash', callId: 'x', ref: 'tool1' });
+    expect(JSON.parse(call.text)).toEqual({ command: 'cat billing-config.yaml', description: 'Read the config' }); // the whole input, as JSON
+    expect(result).toMatchObject({ kind: 'tool_result', tool: 'Bash', callId: 'x', text: 'region: eu-west-1' });
+    expect(kinds('A', 'codexA')).toEqual(['user', 'tool_call', 'tool_result', 'assistant']);
+    expect(log.read('A', 'codexA', 2, 3).events).toEqual([
+      expect.objectContaining({ kind: 'tool_call', tool: 'shell', callId: 'call_1', text: '{"command":["ls","logs"]}' }),
+      expect.objectContaining({ kind: 'tool_result', tool: 'shell', callId: 'call_1', text: 'deploy.log' }),
+    ]);
+    expect(log.read('A', 'grokA', 1, 10).events.map((e) => [e.kind, e.tool, e.text])).toEqual([
+      ['user', null, 'Grok deploy question'], ['tool_call', 'read_file', '{"path":"deploy.md"}'], ['tool_result', 'read_file', 'Deploy on Fridays never.'],
+    ]);
+    expect(log.search('A', 'musing')).toEqual([]);
+    expect(log.search('A', 'subagent')).toEqual([]);
+    const hit = log.search('A', 'eu-west')[0];
+    expect(hit).toMatchObject({ thread: 'claudeA', threadName: 'Claude in A', kind: 'tool_result', ord: 3, tool: 'Bash' });
+    expect(memory.searchLog('region', null, 'B')).toEqual([]);
   });
 
   it('reads only what is new, and waits for a line that is not finished', async () => {
@@ -80,36 +99,64 @@ describe('conversation index', () => {
     expect(store.getCursor(db, 'claudeA').fileOffset).toBeGreaterThan(before);
     fs.appendFileSync(files.claudeA.file, 'ne"},"uuid":"u3"}\n');
     expect(await indexer.indexThread('claudeA')).toBe(1);
-    expect(memory.searchConversations('half', null, null)).toHaveLength(1);
-    // A replaced (shorter) file is read from its start.
+    expect(log.search('A', 'half')).toHaveLength(1);
+    expect(log.thread('A', 'claudeA')?.events).toBe(6);
+    // A replaced (shorter) file is read from its start; the events go on with the next numbers.
     fs.writeFileSync(files.claudeA.file, claudeLine('user', 'fresh start', 'u9') + '\n');
     expect(await indexer.indexThread('claudeA')).toBe(1);
+    expect(log.read('A', 'claudeA', 7, 7).events[0]).toMatchObject({ ord: 7, text: 'fresh start' });
   });
 
-  it('off the record: read but not kept, and hidden from search; paused: not read at all', async () => {
-    memory.setOffRecord('claudeA', true);
+  it('is append-only: an event cannot be changed, and a deleted thread keeps its events and its name', async () => {
     await indexer.catchUp();
-    expect(memory.searchConversations('billing', null, null)).toEqual([]);
+    const raw = new Database(log.pathOf('A'));
+    expect(() => raw.prepare("UPDATE events SET text = 'x' WHERE ord = 1").run()).toThrow(/append-only/);
+    raw.close();
+    db.prepare("DELETE FROM terminals WHERE id = 'claudeA'").run();
+    expect(log.search('A', 'billing').map((h) => h.threadName)).toContain('Claude in A');
+    expect(log.thread('A', 'claudeA')).toMatchObject({ name: 'Claude in A', harness: 'claude-code', events: 4 });
+  });
+
+  it('cuts the middle of a very long event and says so', async () => {
+    fs.appendFileSync(files.claudeA.file, claudeLine('assistant', `START ${'x'.repeat(50_000)} END`, 'big') + '\n');
+    await indexer.catchUp();
+    const big = log.read('A', 'claudeA', 5, 5).events[0];
+    expect(big.text.length).toBeLessThan(33_000);
+    expect(big.text.startsWith('START')).toBe(true);
+    expect(big.text.endsWith('END')).toBe(true);
+    expect(big.text).toMatch(/\[\.\.\. \d+ characters cut \.\.\.\]/);
+    expect(big.cut).toBeGreaterThan(17_000);
+  });
+
+  it('off the record: not kept, and what the log held is erased; paused: not read at all', async () => {
+    await indexer.catchUp();
+    expect(log.search('A', 'billing')).toHaveLength(2); // the question and the tool call
+    memory.setOffRecord('claudeA', true);
+    expect(log.search('A', 'billing')).toEqual([]);
+    expect(log.thread('A', 'claudeA')).toBeNull();
+    fs.appendFileSync(files.claudeA.file, claudeLine('user', 'secret words', 'u5') + '\n');
+    await indexer.indexThread('claudeA');
     memory.setOffRecord('claudeA', false);
     await indexer.indexThread('claudeA');
-    expect(memory.searchConversations('billing', null, null)).toEqual([]); // the words of that time stay out
+    expect(log.search('A', 'secret')).toEqual([]); // the words of that time stay out
     updateMemorySettings(db, { paused: true });
     fs.appendFileSync(files.codexA.file, codexLine('user', 'paused words') + '\n');
     await indexer.indexThread('codexA');
-    expect(memory.searchConversations('paused', null, null)).toEqual([]);
+    expect(log.search('A', 'paused')).toEqual([]);
     updateMemorySettings(db, { paused: false });
     await indexer.indexThread('codexA');
-    expect(memory.searchConversations('paused', null, null)).toHaveLength(1);
+    expect(log.search('A', 'paused')).toHaveLength(1);
   });
 
-  it('a project that is not remembered keeps no words; a deleted thread takes its words with it', async () => {
+  it('a project that is not remembered keeps no log; forgetting a project deletes its file', async () => {
     updateMemorySettings(db, { projectsOff: ['B'] });
     await indexer.catchUp();
-    expect(memory.searchConversations('deploy', null, 'B')).toEqual([]);
-    expect(memory.searchConversations('billing', null, null)).toHaveLength(1);
-    db.prepare("DELETE FROM terminals WHERE id = 'claudeA'").run();
-    expect(memory.searchConversations('billing', null, null)).toEqual([]);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM memory_turns WHERE terminal_id = 'claudeA'").get()).toEqual({ n: 0 });
+    expect(log.exists('B')).toBe(false);
+    expect(log.exists('A')).toBe(true);
+    expect(memory.forgetLog('A')).toEqual({ erased: ['A'] });
+    expect(log.exists('A')).toBe(false);
+    expect(fs.existsSync(`${log.pathOf('A')}-wal`)).toBe(false);
+    expect(memory.searchLog('billing', null, null)).toEqual([]);
   });
 
   it('off (the default): no harness file is read; turning it on runs the catch-up once', async () => {
@@ -117,17 +164,23 @@ describe('conversation index', () => {
     await indexer.catchUp();
     indexer.schedule('claudeA');
     await indexer.idle();
-    expect(db.prepare('SELECT COUNT(*) AS n FROM memory_turns').get()).toEqual({ n: 0 });
+    expect(log.projects()).toEqual([]);
     expect(store.getCursor(db, 'claudeA').fileOffset).toBe(0);
     memory.updateSettings({ enabled: true }); // off -> on: onActive starts the catch-up
     await indexer.idle();
-    expect([...new Set(memory.searchConversations('deploy', null, null).map((h) => h.terminalId))].sort()).toEqual(['claudeA', 'claudeB', 'codexA', 'grokA']);
+    expect([...new Set(memory.searchLog('deploy', null, null).map((h) => h.thread))].sort()).toEqual(['claudeA', 'claudeB', 'codexA', 'grokA']);
   });
 
   it('schedule runs one thread at a time and idle() waits for the queue', async () => {
     indexer.schedule('claudeA');
     indexer.schedule('codexA');
     await indexer.idle();
-    expect(memory.searchConversations('deploy', null, 'A').length).toBe(3);
+    expect(log.stats('A')).toMatchObject({ events: 8, threads: 2 });
+  });
+
+  it('the block carries one line of scent for the project', async () => {
+    await indexer.catchUp();
+    expect(memory.block('A')).toMatch(/This project's log holds 11 events from 3 threads, since 2026-11-19\./);
+    expect(memory.block('B')).toMatch(/holds 1 event from 1 thread/);
   });
 });
