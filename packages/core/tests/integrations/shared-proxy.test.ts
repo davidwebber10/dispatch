@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { initSchema } from '../../src/db/schema.js';
 import { IntegrationsService } from '../../src/integrations/service.js';
-import { SharedIntegrations, noBrowserDir, toolCallTimeoutMs } from '../../src/integrations/shared-proxy.js';
+import { SharedIntegrations, logSafe, noBrowserDir, toolCallTimeoutMs } from '../../src/integrations/shared-proxy.js';
 import { serverUrlHash } from '../../src/integrations/remote-auth.js';
 import type { RemoteAuth } from '../../src/integrations/remote-auth.js';
 
@@ -87,6 +87,15 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '300000' })).toBe(300_000);
     expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: 'soon' })).toBe(120_000);
     expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '5' })).toBe(120_000);
+    // Above 2^31 - 1 ms Node would fire the timer at once.
+    expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '2147483647' })).toBe(2_147_483_647);
+    expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '2147483648' })).toBe(120_000);
+  });
+
+  it('a log line holds a caller value on one short line', () => {
+    expect(logSafe('a\nb\rc')).toBe('a b c');
+    expect(logSafe('x'.repeat(200))).toHaveLength(80);
+    expect(logSafe({ a: 1 })).toBe('{"a":1}');
   });
 
   it('many requests share ONE child; ids go back as the thread sent them; hidden tools are left out and refused', async () => {

@@ -27,44 +27,52 @@ export interface ApprovalForm {
   deny: string;
 }
 
-const ALLOW_ONCE = /^(allow|approve|accept)(_|-|\s)?once$/i;
-const ALLOW = /^(allow|approve|accept|yes)\b/i;
-const ALWAYS = /always|forever|permanent/i;
-const DENY = /^(deny|reject|refuse|decline|no|don'?t|do not)\b/i;
+/** "Allow once" exactly (never an "always" value). */
+const ALLOW_ONCE = /^(allow|approve)[_ -]?once$/i;
+/** "Deny", "Deny once", "Don't allow", "Reject". */
+const DENY = /^(deny|reject|refuse|decline|don'?t[_ -]?allow|do[_ -]not[_ -]allow)([_ -]?once)?$/i;
+/** The field title names the tool: "Allow claude-code to use search_threads?". */
+const TOOL_TITLE = /\buse\s+([A-Za-z0-9_.-]+)\s*\?\s*$/;
 
-/**
- * The form when it is a tool approval: a form (not a URL) with exactly one field, a string enum with a
- * value that allows once (never an "always" value) and a value that refuses. Else null.
- */
-export function approvalForm(request: unknown): ApprovalForm | null {
-  const r = request && typeof request === 'object' ? (request as Json) : null;
+function onlyField(r: Json | null): { field: string; prop: Json; schema: Json } | null {
   if (!r || (r.mode !== undefined && r.mode !== 'form')) return null;
   const schema = r.requested_schema ?? r.requestedSchema;
   const props = schema && typeof schema === 'object' && schema.properties && typeof schema.properties === 'object' ? (schema.properties as Json) : null;
   if (!props) return null;
   const names = Object.keys(props);
   if (names.length !== 1) return null;
-  const field = names[0];
-  const values: unknown[] = Array.isArray(props[field]?.enum) ? props[field].enum : [];
+  const prop = props[names[0]];
+  return prop && typeof prop === 'object' ? { field: names[0], prop, schema } : null;
+}
+
+/**
+ * The form when it is a tool approval, else null. All of: a form (not a URL), exactly one field, that
+ * field required, a string enum with an "allow once" value and a refusing value, and a title that
+ * names the tool. A yes/no question about anything else is not one: it is declined.
+ */
+export function approvalForm(request: unknown): ApprovalForm | null {
+  const one = onlyField(request && typeof request === 'object' ? (request as Json) : null);
+  if (!one) return null;
+  const { field, prop, schema } = one;
+  if (!Array.isArray(schema.required) || !schema.required.includes(field)) return null;
+  if (prop.type !== 'string' || typeof prop.title !== 'string' || !TOOL_TITLE.test(prop.title)) return null;
+  const values: unknown[] = Array.isArray(prop.enum) ? prop.enum : [];
   if (!values.length || !values.every((v) => typeof v === 'string')) return null;
-  const strs = values as string[];
-  const allow = strs.find((v) => ALLOW_ONCE.test(v)) ?? strs.find((v) => ALLOW.test(v) && !ALWAYS.test(v));
-  const deny = strs.find((v) => DENY.test(v.replace(/_/g, ' ')));
+  const allow = (values as string[]).find((v) => ALLOW_ONCE.test(v));
+  const deny = (values as string[]).find((v) => DENY.test(v));
   return allow && deny ? { field, allow, deny } : null;
 }
 
 /**
  * The tool an approval form is about, as the thread knows it (`mcp__<server>__<tool>`): the server
- * name from the request, the tool from the field title ("Allow claude-code to use search_threads?").
- * Null when the title names no tool.
+ * name from the request, the tool from the field title. Null when either is missing.
  */
 export function elicitationTool(request: unknown): string | null {
   const r = request && typeof request === 'object' ? (request as Json) : null;
-  const server = typeof r?.mcp_server_name === 'string' ? r.mcp_server_name : '';
-  const schema = r?.requested_schema ?? r?.requestedSchema;
-  const props = schema?.properties && typeof schema.properties === 'object' ? (schema.properties as Json) : {};
-  const title = Object.values(props).map((p: any) => (typeof p?.title === 'string' ? p.title : '')).join(' ');
-  const tool = /\buse\s+([A-Za-z0-9_.-]+)\s*\?/.exec(title)?.[1];
+  const one = onlyField(r);
+  // Claude Code builds a tool name from the server name with every other character as "_" ("claude.ai Gmail" -> claude_ai_Gmail).
+  const server = typeof r?.mcp_server_name === 'string' ? r.mcp_server_name.replace(/[^A-Za-z0-9_-]/g, '_') : '';
+  const tool = typeof one?.prop.title === 'string' ? TOOL_TITLE.exec(one.prop.title)?.[1] : undefined;
   return server && tool ? `mcp__${server}__${tool}` : null;
 }
 

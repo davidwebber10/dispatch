@@ -5,7 +5,7 @@ import { allowRule } from '../auth/key-rules.js';
 import { creatorOf } from '../auth/creator.js';
 import { principalOf } from '../auth/request-principal.js';
 import { maskIntegration, type IntegrationsService, type AddIntegrationInput, type IntegrationsExport } from '../integrations/service.js';
-import { MAX_BATCH, type SharedIntegrations } from '../integrations/shared-proxy.js';
+import { logSafe, MAX_BATCH, type SharedIntegrations } from '../integrations/shared-proxy.js';
 import { isLoopbackAddress } from '../files/reveal.js';
 import type { Rule } from '../auth/route-policy.js';
 
@@ -124,7 +124,7 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
     // Who asked, for the shared copy's log: the thread id (its first 8 characters) or the chat key.
     let caller = 'unknown';
     try { const p = principalOf(req); caller = p.kind === 'thread' ? `thread ${p.terminalId.slice(0, 8)}` : p.kind; } catch { /* stays unknown */ }
-    const ids = (Array.isArray(body) ? body : [body]).map((m) => (m && typeof m === 'object' ? m.id : undefined)).filter((x) => x !== undefined && x !== null);
+    const ids = (Array.isArray(body) ? body : [body]).map((m) => (m && typeof m === 'object' ? m.id : undefined)).filter((x) => x !== undefined && x !== null).slice(0, 8).map(logSafe);
     // A caller that hangs up before its answer: the answer has nowhere to go. Say so in the log.
     res.on('close', () => { if (!res.writableFinished && ids.length) shared.note(row, `${caller} closed its request (id ${ids.join(', ')}) before the answer was sent`); });
     if (Array.isArray(body)) {

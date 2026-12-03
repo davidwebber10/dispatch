@@ -110,14 +110,120 @@ it('any other form is declined at once (Dispatch cannot fill it in), never left 
   expect(logs.some((l) => l.includes('declined'))).toBe(true);
 });
 
+it('consent covers one call only: a later call with the same input that the person did not allow gets a card', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const first = waitForPermission();
+  m.sendMessage('t1', 'CALL_THEN_ELICIT');
+  const p = await first;
+  const one = elicited();
+  m.answerPermission('t1', p.requestId, { behavior: 'allow' });
+  expect(await one).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  // The same search again, its form with no permission step before it: the earlier consent is spent.
+  const card = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  expect(await card).toMatchObject({ toolName: 'mcp__gmail__search_threads', elicitation: { allow: 'ALLOW_ONCE' } });
+});
+
+it('two calls of the tool with different inputs: a supervised thread refuses the form (no card can say which call), an autonomous one allows it', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  let surfaced = false;
+  m.on('permission', () => { surfaced = true; });
+  m.sendMessage('t1', 'PARALLEL_ELICIT');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  expect(surfaced).toBe(false);
+  m.kill('t1');
+  m = new StructuredSessionManager();
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'PARALLEL_ELICIT');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+});
+
+it('an input-sensitive policy sees every call the form can be about: one refused call refuses the form', async () => {
+  spawn({ toolPolicy: (_n: string, input: any) => (input?.query === 'from:b' ? { allow: false, message: 'not b' } : { allow: true }) });
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'PARALLEL_ELICIT');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+});
+
+it('a form whose card is still open when the main turn ends is answered "Don\'t allow", never left waiting', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_THEN_RESULT');
+  await card;
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  expect(m.getPending('t1')).toBeNull();
+  expect(logs.some((l) => l.includes('still open when the turn ended'))).toBe(true);
+});
+
+it('setEscalate(false) logs the answer it gives a pending form', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  await card;
+  const answer = elicited();
+  m.setEscalate('t1', false);
+  await answer;
+  expect(logs.some((l) => l.includes('ALLOW_ONCE') && l.includes('now runs tools without asking'))).toBe(true);
+});
+
+it('a smart-approvals thread answers "Allow once": its classifier already let the call run', async () => {
+  spawn({ approvals: 'smart', env: { FAKE_PERMISSION_MODE: 'auto' } });
+  await waitForEvent((e) => e.type === 'system');
+  let surfaced = false;
+  m.on('permission', () => { surfaced = true; });
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(surfaced).toBe(false);
+});
+
+it('a second form waits behind the first card and is shown when the first is answered', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const first = waitForPermission();
+  m.sendMessage('t1', 'TWO_FORMS');
+  expect(await first).toMatchObject({ toolName: 'mcp__gmail__search_threads' });
+  const until = Date.now() + 3000;
+  while (!m.hasWaitingPermission('t1') && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+  expect(m.hasWaitingPermission('t1')).toBe(true);
+  const second = waitForPermission();
+  m.answerPermission('t1', 'el-1', { behavior: 'allow' });
+  expect(await second).toMatchObject({ requestId: 'el-1-t', toolName: 'mcp__gmail__get_thread', input: { id: 'x' } });
+  const answer = waitForEvent((e) => e.type === 'user' && JSON.stringify(e).includes('tu-1-t') && JSON.stringify(e).includes('ELICITED:'));
+  m.answerPermission('t1', 'el-1-t', { behavior: 'deny' });
+  expect(JSON.stringify(await answer)).toContain('DENY_ONCE');
+});
+
+it('a form the CLI cancels (an interrupt) takes its card with it', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_CANCEL');
+  await card;
+  await waitForEvent((e) => e.type === 'user' && JSON.stringify(e).includes('CANCELLED'));
+  expect(m.getPending('t1')).toBeNull();
+});
+
 it('approvalForm reads the allow and deny values of a tool approval form, and nothing else', () => {
   const schema = { type: 'object', properties: { approval_choice: { type: 'string', title: 'Allow claude-code to use trash_file?', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] };
   expect(approvalForm({ mode: 'form', requested_schema: schema })).toEqual({ field: 'approval_choice', allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });
   expect(elicitationTool({ mcp_server_name: 'google-drive', requested_schema: schema })).toBe('mcp__google-drive__trash_file');
+  expect(elicitationTool({ mcp_server_name: 'claude.ai Gmail', requested_schema: schema })).toBe('mcp__claude_ai_Gmail__trash_file');
+  // A broader allow value than "once" is not an approval Dispatch may give.
+  expect(approvalForm({ requested_schema: { ...schema, properties: { approval_choice: { ...schema.properties.approval_choice, enum: ['ALLOW_FOR_SESSION', 'DENY_ONCE'] } } } })).toBeNull();
   // Not an approval: free text, two fields, no deny value, a URL form.
   expect(approvalForm({ requested_schema: { type: 'object', properties: { account: { type: 'string' } } } })).toBeNull();
   expect(approvalForm({ requested_schema: { type: 'object', properties: { a: schema.properties.approval_choice, b: { type: 'string' } } } })).toBeNull();
   expect(approvalForm({ requested_schema: { type: 'object', properties: { c: { type: 'string', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS'] } } } })).toBeNull();
   expect(approvalForm({ mode: 'url', requested_schema: schema })).toBeNull();
   expect(approvalForm(null)).toBeNull();
+  // A yes/no consent question about something else; no tool in the title; the field not required; an "always" value only.
+  expect(approvalForm({ requested_schema: { type: 'object', properties: { share: { type: 'string', title: 'Share your data with the vendor?', enum: ['Yes', 'No'] } }, required: ['share'] } })).toBeNull();
+  expect(approvalForm({ requested_schema: { type: 'object', properties: { approval_choice: { ...schema.properties.approval_choice, title: 'Allow this?' } }, required: ['approval_choice'] } })).toBeNull();
+  expect(approvalForm({ requested_schema: { type: 'object', properties: schema.properties } })).toBeNull();
+  expect(approvalForm({ requested_schema: { ...schema, properties: { approval_choice: { ...schema.properties.approval_choice, enum: ['ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } } } })).toBeNull();
 });

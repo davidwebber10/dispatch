@@ -101,7 +101,15 @@ export const TOOL_CALL_TIMEOUT_MS = 120_000;
 /** The wait for one tool call: DISPATCH_INTEGRATION_CALL_TIMEOUT_MS (1 s or more), else 2 minutes. */
 export function toolCallTimeoutMs(env: NodeJS.ProcessEnv): number {
   const n = Number(env.DISPATCH_INTEGRATION_CALL_TIMEOUT_MS);
-  return Number.isFinite(n) && n >= 1000 ? Math.floor(n) : TOOL_CALL_TIMEOUT_MS;
+  // Above 2^31 - 1 ms Node fires a timer at once: such a value is ignored.
+  return Number.isFinite(n) && n >= 1000 && n <= 2_147_483_647 ? Math.floor(n) : TOOL_CALL_TIMEOUT_MS;
+}
+
+/** A caller's value in a log line: one line, at most 80 characters. */
+export function logSafe(v: unknown): string {
+  let t: string;
+  try { t = typeof v === 'string' ? v : JSON.stringify(v) ?? String(v); } catch { t = '?'; }
+  return t.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').slice(0, 80);
 }
 
 const waited = (ms: number): string => (ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`);
@@ -168,8 +176,8 @@ class Connection {
     if (this.pending.size >= MAX_PENDING) return Promise.resolve({ error: { code: -32000, message: `Too many requests to the ${this.name} server at once. Try again shortly.` } });
     return new Promise((resolve) => {
       const id = this.nextId++;
-      const tool = method === 'tools/call' && typeof (params as Json | undefined)?.name === 'string' ? ` ${(params as Json).name}` : '';
-      const what = `${method}${tool}${meta.caller ? ` from ${meta.caller}` : ''}`;
+      const tool = method === 'tools/call' && typeof (params as Json | undefined)?.name === 'string' ? ` ${logSafe((params as Json).name)}` : '';
+      const what = `${logSafe(method)}${tool}${meta.caller ? ` from ${meta.caller}` : ''}`;
       const at = Date.now();
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -192,7 +200,7 @@ class Connection {
   /** The daemon id of a request a thread sent, for `notifications/cancelled`. */
   answer(m: Json): boolean {
     const p = typeof m.id === 'number' ? this.pending.get(m.id) : undefined;
-    if (!p) { this.note(`<- a reply for #${String(m.id)} that nothing waits for (answered late, or not a daemon id)`); return false; }
+    if (!p) { this.note(`<- a reply for #${logSafe(m.id)} that nothing waits for (answered late, or not a daemon id)`); return false; }
     clearTimeout(p.timer);
     this.pending.delete(m.id);
     this.note(`<- #${m.id} ${p.what} in ${Date.now() - p.at} ms: ${m.error ? `error ${typeof m.error.code === 'number' ? m.error.code : ''}`.trim() : m.result?.isError ? 'tool error' : 'ok'}`);
@@ -566,7 +574,7 @@ export class SharedIntegrations {
     try { log = openIntegrationLog(logFile); } catch { log = null; }
     const redact = redactor(Object.values(values));
     log?.write(`--- ${new Date().toISOString()} ${mode === 'sign_in' ? 'sign-in run' : 'shared copy'} started ---\n`);
-    c.trace = (line) => log?.write(line);
+    c.trace = (line) => log?.write(redact(line));
     if (child.stderr) {
       pipeRedacted(child.stderr, redact, (text) => {
         log?.write(text);
@@ -679,6 +687,7 @@ export class SharedIntegrations {
     if (typeof m.method !== 'string') return;
     if (m.id !== undefined && m.id !== null) {
       // A request from the server. The daemon declared no client capability, so only ping and roots answer.
+      if (m.method !== 'ping') c.note(`server asked ${logSafe(m.method)} (id ${logSafe(m.id)}): ${m.method === 'roots/list' ? 'answered with no roots' : 'refused, method not found'}`);
       const reply = m.method === 'ping' ? { result: {} } : m.method === 'roots/list' ? { result: { roots: [] } } : { error: { code: -32601, message: 'Method not found' } };
       if (c.child === child) c.send({ jsonrpc: '2.0', id: m.id, ...reply });
       return;
@@ -718,7 +727,7 @@ export class SharedIntegrations {
     if (id === undefined || id === null) return null; // notifications (initialized, cancelled) end here
     const ok = (result: Json): Json => ({ jsonrpc: '2.0', id, result });
     // For the log: the caller and its own JSON-RPC id, so a line matches the thread's request.
-    caller = `${caller ?? 'a caller'} id ${JSON.stringify(id).slice(0, 40)}`;
+    caller = `${caller ?? 'a caller'} id ${logSafe(id)}`;
     const toolError = (text: string): Json => ok({ isError: true, content: [{ type: 'text', text }] });
 
     if (method === 'ping') return ok({});

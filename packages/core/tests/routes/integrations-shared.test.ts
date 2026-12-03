@@ -56,7 +56,7 @@ describe('shared integration routes', () => {
     const end = Date.now() + 4000;
     while (Date.now() < end && !(log = find(root).map((f) => fs.readFileSync(f, 'utf8')).join('')).includes('closed its request')) await new Promise((r) => setTimeout(r, 25));
     expect(log).toMatch(/\[dispatch\] <- #\d+ tools\/call readThing from thread w id 2 in \d+ ms: ok/);
-    expect(log).toMatch(/\[dispatch\] -> #\d+ tools\/call stall from thread w id "gone-1"/);
+    expect(log).toMatch(/\[dispatch\] -> #\d+ tools\/call stall from thread w id gone-1/);
     expect(log).toMatch(/\[dispatch\] thread w closed its request \(id gone-1\) before the answer was sent/);
   });
 

@@ -133,12 +133,23 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   names only what is passed on, with the protocol version the shared session agreed with the server.
 - **Approval forms:** some servers ask before a call runs. Google's Gmail and Drive servers send
   "Allow claude-code to use search_threads?" (Allow once, Always allow this tool, Don't allow) on some
-  calls, for example a Gmail search whose results hold items Google marks as external, or a Drive trash. Claude Code passes
-  the form to Dispatch, and the call waits until Dispatch answers. Dispatch answers it by the
-  thread's own rule for tool calls: a thread that runs tools without asking answers "Allow once", a
-  thread that asks first (approvals on) shows it as a card, a tool the thread's policy refuses gets
-  "Don't allow". Dispatch never picks "Always allow". A form that is not a yes or no approval is
-  declined at once. Each answer is a line in the daemon log. Before this, the call waited forever.
+  calls, for example a Gmail search whose results hold items Google marks as external, or a Drive
+  trash. The form comes back inside the call's answer, so it reaches the thread through the shared
+  copy too. Claude Code passes it to Dispatch, and the call waits until Dispatch answers (before this,
+  it waited forever). Dispatch answers by the thread's own rule for tool calls:
+  - a thread that runs tools without asking, or one with smart approvals (its classifier already let
+    the call run), answers "Allow once";
+  - a call the person allowed in its permission card answers "Allow once", without a second card;
+  - a thread that asks before each call shows the form as a card;
+  - a tool the thread's policy refuses gets "Don't allow";
+  - two calls of the tool with different inputs at once, in a thread that asks: "Don't allow", since a
+    card could not say which call it allows;
+  - a card still open when the turn ends gets "Don't allow".
+
+  Dispatch never picks "Always allow". A form that is not exactly such an approval (one required
+  choice with an "allow once" value, a refusing value, and a title that names the tool) is declined at
+  once. Each answer is a timestamped line in the daemon log. A server that sends its own
+  `elicitation/create` request to the shared copy still gets "method not found" (a line in the row's log).
 - **Its environment** is the daemon's, without the daemon's own credentials (the same rule as every
   process the daemon starts). A `${NAME}` that Doppler does not have falls back to that environment.
 

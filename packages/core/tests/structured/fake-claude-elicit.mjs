@@ -6,7 +6,7 @@
 import readline from 'node:readline';
 
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
-send({ type: 'system', subtype: 'init', model: 'fake', session_id: 's1', permissionMode: 'default' });
+send({ type: 'system', subtype: 'init', model: 'fake', session_id: 's1', permissionMode: process.env.FAKE_PERMISSION_MODE ?? 'default' });
 
 // The form Google's Gmail MCP server sent on 2026-12-03 (captured live, message shortened).
 const approval = (tool) => ({
@@ -36,9 +36,9 @@ const otherForm = {
   requested_schema: { type: 'object', properties: { account: { type: 'string', title: 'Account' } }, required: ['account'] },
 };
 const callInput = { query: 'newer_than:1d', pageSize: 3 };
-const toolUse = (id) => send({
+const toolUse = (id, input = callInput) => send({
   type: 'assistant',
-  message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__gmail__search_threads', input: callInput }] },
+  message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__gmail__search_threads', input }] },
   parent_tool_use_id: null,
 });
 
@@ -54,6 +54,34 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       toolUse(id);
       waiting.set(`el-${n}`, { toolUseId: id });
       send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
+    } else if (text.includes('PARALLEL_ELICIT')) {
+      // Two calls of one tool with different inputs; the form names only the tool.
+      toolUse(id, { query: 'from:a' });
+      toolUse(`${id}-b`, { query: 'from:b' });
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
+    } else if (text.includes('ELICIT_THEN_RESULT')) {
+      // The form of a background call is still open when the main turn ends.
+      toolUse(id);
+      waiting.set(`el-${n}`, { toolUseId: id, noResult: true });
+      send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
+      send({ type: 'result', subtype: 'success', is_error: false, result: 'main turn done', session_id: 's1' });
+    } else if (text.includes('ELICIT_CANCEL')) {
+      // The CLI drops the form it waits on (an interrupt): its card goes.
+      toolUse(id);
+      send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
+      setTimeout(() => {
+        send({ type: 'control_cancel_request', request_id: `el-${n}` });
+        send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'CANCELLED' }] }, parent_tool_use_id: null });
+      }, 200);
+    } else if (text.includes('TWO_FORMS')) {
+      // Two different tools at once: the second form waits behind the first card.
+      toolUse(id);
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `${id}-t`, name: 'mcp__gmail__get_thread', input: { id: 'x' } }] }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: id, noResult: true });
+      waiting.set(`el-${n}-t`, { toolUseId: `${id}-t` });
+      send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
+      send({ type: 'control_request', request_id: `el-${n}-t`, request: approval('get_thread') });
     } else if (text.includes('ELICIT_OTHER')) {
       toolUse(id);
       waiting.set(`el-${n}`, { toolUseId: id });
@@ -81,6 +109,6 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       return;
     }
     send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: w.toolUseId, content: `ELICITED:${JSON.stringify(m.response.response)}` }] }, parent_tool_use_id: null });
-    send({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 's1' });
+    if (!w.noResult) send({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 's1' });
   }
 });
