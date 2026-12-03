@@ -3,10 +3,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SkillsSection } from './SkillsSection';
 import { api } from '../../api/client';
 import { useProjects } from '../../stores/projects';
-import type { SkillRow } from '../../api/types';
+import type { SkillRow, Marketplace, CatalogEntry } from '../../api/types';
+import { useUI } from '../../stores/ui';
 import { pickOption } from '../../test/select';
 
 let skills: SkillRow[];
+let markets: Marketplace[];
+let catalog: CatalogEntry[];
+const market = (slug: string, name: string): Marketplace => ({ slug, name, url: `https://example.test/${slug}.git`, trusted: false, error: null } as unknown as Marketplace);
+const entry = (id: string, extra: Partial<CatalogEntry> = {}): CatalogEntry => ({ marketplace: 'acme', kind: 'skill', id, name: `Market ${id}`, version: '2.0.0', description: `${id} from the market`, changelog: null, ...extra });
 const skill = (id: string, extra: Partial<SkillRow> = {}): SkillRow => ({ id, name: `Skill ${id}`, version: '1.0.0', description: `${id} helps`, harnesses: null, folder: `/s/${id}`, install: null, enabled: true, enabledHere: true, text: `# ${id}\n\nDo ${id}.`, ...extra });
 
 beforeEach(() => {
@@ -16,6 +21,17 @@ beforeEach(() => {
   vi.spyOn(api, 'enableSkill').mockImplementation(async (id, project) => { const s = skills.find((x) => x.id === id)!; if (!project) s.enabled = true; return s; });
   vi.spyOn(api, 'disableSkill').mockImplementation(async (id, project) => { const s = skills.find((x) => x.id === id)!; if (!project) s.enabled = false; return s; });
   vi.spyOn(api, 'removeSkill').mockImplementation(async (id) => { skills = skills.filter((x) => x.id !== id); });
+  markets = [];
+  catalog = [];
+  vi.spyOn(api, 'listMarketplaces').mockImplementation(async () => ({ marketplaces: markets }));
+  vi.spyOn(api, 'pluginCatalog').mockImplementation(async () => ({ entries: catalog }));
+  vi.spyOn(api, 'installSkill').mockImplementation(async (marketplace, id) => {
+    const e = catalog.find((x) => x.marketplace === marketplace && x.id === id)!;
+    e.installed = { version: e.version };
+    const s = skill(id, { name: e.name, install: { marketplace: 'u', version: e.version, commit: 'c', installedAt: 't' } });
+    skills = [...skills, s];
+    return s;
+  });
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -81,7 +97,68 @@ describe('Settings → Skills (plugins slice 6; list rows 2026-11-07)', () => {
   it('with no skills, says what to do instead of an empty card', async () => {
     skills = [];
     render(<SkillsSection />);
-    expect(await screen.findByTestId('empty-state')).toHaveTextContent(/No skills yet/);
+    await waitFor(() => expect(screen.getAllByTestId('empty-state')[0]).toHaveTextContent(/No skills yet/));
+  });
+
+  it('the intro says threads read a skill on demand, not that every thread gets its text', async () => {
+    render(<SkillsSection />);
+    await screen.findByTestId('skill-row-review');
+    expect(document.body.textContent).toContain('the text is read on demand');
+    expect(document.body.textContent).not.toContain('short texts every thread gets');
+  });
+});
+
+describe('Settings → Skills: from marketplaces (2026-12-02)', () => {
+  it('lists every catalog skill that is not installed (name, description, marketplace, version), and not the plugins or installed ones', async () => {
+    markets = [market('acme', 'Acme skills'), market('beta', 'Beta')];
+    catalog = [
+      entry('lint'),
+      entry('draft', { marketplace: 'beta', version: '0.3.0', description: null }),
+      entry('tidy', { installed: { version: '1.0.0' } }),
+      entry('review'), // a local skill holds this id: installing it would clash
+      entry('hello', { kind: 'plugin' }),
+    ];
+    render(<SkillsSection />);
+    const group = await screen.findByRole('group', { name: 'From marketplaces' });
+    expect(within(group).getAllByTestId(/^market-skill-/).map((r) => r.dataset.testid)).toEqual(['market-skill-lint', 'market-skill-draft']);
+    expect(screen.getByTestId('market-skill-lint')).toHaveTextContent('Market lint');
+    expect(screen.getByTestId('market-skill-lint')).toHaveTextContent('Acme skills · v2.0.0 · lint from the market');
+    expect(screen.getByTestId('market-skill-draft')).toHaveTextContent('Beta · v0.3.0');
+  });
+
+  it('Install calls the same install as Plugins → Browse, then both lists refresh: the skill moves to the installed group', async () => {
+    markets = [market('acme', 'Acme skills')];
+    catalog = [entry('lint')];
+    render(<SkillsSection />);
+    const row = await screen.findByTestId('market-skill-lint');
+    fireEvent.click(within(row).getByRole('button', { name: 'Install Market lint' }));
+    await waitFor(() => expect(api.installSkill).toHaveBeenCalledWith('acme', 'lint'));
+    await screen.findByTestId('skill-row-lint');
+    expect(screen.queryByTestId('market-skill-lint')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'From marketplaces' })).toBeNull();
+    expect(screen.getAllByTestId('empty-state').map((e) => e.textContent)).toContain('Every skill from your marketplaces is installed.');
+  });
+
+  it('an install error is shown and the row stays', async () => {
+    markets = [market('acme', 'Acme skills')];
+    catalog = [entry('lint')];
+    vi.mocked(api.installSkill).mockRejectedValueOnce(new Error('"lint" is already installed'));
+    render(<SkillsSection />);
+    fireEvent.click(within(await screen.findByTestId('market-skill-lint')).getByRole('button', { name: 'Install Market lint' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('already installed');
+    expect(screen.getByTestId('market-skill-lint')).toBeInTheDocument();
+  });
+
+  it('with no marketplace, points to Plugins → Marketplaces and opens the Plugins page', async () => {
+    const requestSettings = vi.fn();
+    const orig = useUI.getState().requestSettings;
+    useUI.setState({ requestSettings });
+    try {
+      render(<SkillsSection />);
+      await waitFor(() => expect(screen.getAllByTestId('empty-state').some((e) => /Plugins → Marketplaces/.test(e.textContent ?? ''))).toBe(true));
+      fireEvent.click(screen.getByRole('button', { name: 'Open Plugins' }));
+      expect(requestSettings).toHaveBeenCalledWith('plugins');
+    } finally { useUI.setState({ requestSettings: orig }); }
   });
 });
 
