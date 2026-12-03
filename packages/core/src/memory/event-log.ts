@@ -120,6 +120,7 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS idx_events_call ON events(thread_id, call_id) WHERE call_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);
+  CREATE INDEX IF NOT EXISTS idx_events_ref ON events(ref);
   CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(text, tool_name, content='events', content_rowid='seq');
   CREATE TRIGGER IF NOT EXISTS events_fts_insert AFTER INSERT ON events
     BEGIN INSERT INTO events_fts(rowid, text, tool_name) VALUES (new.seq, new.text, new.tool_name); END;
@@ -131,6 +132,9 @@ const SCHEMA = `
 
 const PROJECT_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const isLogProject = (v: unknown): v is string => typeof v === 'string' && PROJECT_RE.test(v);
+
+/** A harness's own line id (a Claude uuid): not a byte offset (`@n`) or a journal seq (`#n`), which repeat across sources. */
+const isLineId = (ref: string | null | undefined): ref is string => typeof ref === 'string' && ref.length > 0 && ref[0] !== '@' && ref[0] !== '#';
 
 /** Cut the middle out of a very long text; returns the text and how many characters went. */
 export function cutMiddle(text: string, max = MAX_EVENT_CHARS): { text: string; cut: number } {
@@ -209,6 +213,10 @@ export class EventLog {
    * Never changes an event that is there. A tool result with no tool name takes its call's name.
    * Dispatch keys (a thread that ran `env` prints its DISPATCH_AUTH) are redacted before anything is stored.
    *
+   * An event whose `ref` is a harness line id (not `@offset` or `#seq`) that the project's log already
+   * holds is left out: a resumed Claude Code session copies its history, with the same line ids, into a
+   * new file, which is read from its start.
+   *
    * `pos`: where this chunk ends in the thread's source. It is written in the SAME transaction as the
    * events, so after a stop between this write and the reader's cursor move, the reader sees that the log
    * already holds the chunk (position()) and only moves its cursor: no event goes in twice.
@@ -218,13 +226,22 @@ export class EventLog {
     if (!rows.length) return 0;
     const db = this.handle(project, true)!;
     return db.transaction(() => {
+      // Line ids the log held before this chunk (one line can give several events with the same id).
+      const has = db.prepare('SELECT 1 FROM events WHERE ref = ? LIMIT 1');
+      const held = new Set<string>();
+      for (const e of rows) if (isLineId(e.ref) && !held.has(e.ref) && has.get(e.ref)) held.add(e.ref);
+      const fresh = rows.filter((e) => !(isLineId(e.ref) && held.has(e.ref)));
+      if (!fresh.length) {
+        if (pos) db.prepare('UPDATE threads SET src = ?, src_offset = ? WHERE thread_id = ?').run(pos.src, pos.offset, thread.id);
+        return 0;
+      }
       let ord = (db.prepare('SELECT COALESCE(MAX(ord), 0) AS n FROM events WHERE thread_id = ?').get(thread.id) as { n: number }).n;
       const ins = db.prepare(`INSERT INTO events (thread_id, ord, kind, tool_name, call_id, is_error, text, cut, ref, at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       const callName = db.prepare("SELECT tool_name FROM events WHERE thread_id = ? AND call_id = ? AND kind = 'tool_call' ORDER BY seq DESC LIMIT 1");
       let firstAt: string | null = null;
       let lastAt: string | null = null;
-      for (const e of rows) {
+      for (const e of fresh) {
         const { text, cut } = cutMiddle(redactKeys(e.text));
         let tool = e.toolName ?? null;
         if (!tool && e.kind === 'tool_result' && e.callId) tool = (callName.get(thread.id, e.callId) as { tool_name: string | null } | undefined)?.tool_name ?? null;
@@ -236,8 +253,8 @@ export class EventLog {
         ON CONFLICT(thread_id) DO UPDATE SET label = @label, harness = @harness, created_at = COALESCE(threads.created_at, @created),
           first_at = COALESCE(threads.first_at, @first), last_at = COALESCE(@last, threads.last_at), events = threads.events + @n,
           src = COALESCE(@src, threads.src), src_offset = CASE WHEN @src IS NULL THEN threads.src_offset ELSE @offset END`)
-        .run({ id: thread.id, label: thread.label, harness: thread.harness, created: thread.createdAt, first: firstAt, last: lastAt, n: rows.length, src: pos?.src ?? null, offset: pos?.offset ?? null });
-      return rows.length;
+        .run({ id: thread.id, label: thread.label, harness: thread.harness, created: thread.createdAt, first: firstAt, last: lastAt, n: fresh.length, src: pos?.src ?? null, offset: pos?.offset ?? null });
+      return fresh.length;
     })();
   }
 
