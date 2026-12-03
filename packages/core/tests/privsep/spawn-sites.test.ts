@@ -59,6 +59,7 @@ const SPAWN_SITES = [
   'limits/claude-get-usage.ts',
   'limits/claude-usage.ts',
   'limits/codex-poll.ts',
+  'memory/log-sql.ts', // memory_sql: node with one read-only statement, under CPU and file rlimits (child_process.spawn); refused under privsep
   'overseer/github-link.ts',
   'overseer/ledger-checks.ts',
   'overseer/memory-scope.ts',
@@ -105,15 +106,6 @@ const OTHER_WAYS: Array<[string, RegExp]> = [
   ['another process library', /['"](execa|cross-spawn|shelljs|node-cmd|child-process-promise|spawn-sync|foreground-child|ffi-napi|koffi)['"]/],
 ];
 
-/**
- * The one exception, by file and way (memory decision 9, 2026-12-02): `memory_sql` runs one read-only
- * SQLite statement in a worker thread so that the daemon can end it after its time limit (better-sqlite3
- * cannot interrupt a query). The worker runs a fixed script of the daemon, starts no process, and opens
- * one project log file read-only. A child process is not used: the guard would run it as the agent user,
- * who must not read the log files.
- */
-const ALLOWED_OTHER_WAYS = new Set(['memory/log-sql.ts: a worker thread (it runs as the daemon user, inside the daemon)']);
-
 describe('every spawn site of the daemon goes through the guard', () => {
   const files = sourceFiles();
 
@@ -128,7 +120,7 @@ describe('every spawn site of the daemon goes through the guard', () => {
     const hits: string[] = [];
     for (const f of files) {
       const text = code(f);
-      for (const [what, re] of OTHER_WAYS) if (re.test(text) && !ALLOWED_OTHER_WAYS.has(`${rel(f)}: ${what}`)) hits.push(`${rel(f)}: ${what}`);
+      for (const [what, re] of OTHER_WAYS) if (re.test(text)) hits.push(`${rel(f)}: ${what}`);
     }
     expect(hits).toEqual([]);
   });
