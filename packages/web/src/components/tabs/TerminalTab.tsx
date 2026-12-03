@@ -4,8 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { CaretDoubleDown, CaretUp, CaretDown, CaretLeft, CaretRight, ArrowElbowDownLeft, MagnifyingGlass, Keyboard, X, type Icon } from '@phosphor-icons/react';
 import { Spinner } from '../common/Spinner';
 import '@xterm/xterm/css/xterm.css';
-import { openTerminalSocket, INITIAL_REPLAY_DESKTOP, INITIAL_REPLAY_MOBILE, MAX_REPLAY, nextReplayStep, type PtySize } from '../../api/terminal-socket';
-import { createClaimer, fitScale, newClientId, scaledFontSize } from '../../lib/ptySizeFollow';
+import { openTerminalSocket, INITIAL_REPLAY_DESKTOP, INITIAL_REPLAY_MOBILE, MAX_REPLAY, nextReplayStep } from '../../api/terminal-socket';
 import { api } from '../../api/client';
 import type { Terminal } from '../../api/types';
 import { useIsMobile } from '../../hooks/useIsMobile';
@@ -341,9 +340,6 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   const forceFitRef = useRef<() => void>(() => {});
   const scrollToEndRef = useRef<() => void>(() => {});
   const rowMeasureRef = useRef<() => void>(() => {});
-  // A real activity signal from this viewer (typing, a paste, a tap, the keyboard opening, a send):
-  // the viewer takes the pty size if another device holds it (see lib/ptySizeFollow).
-  const activityRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     let disposed = false;
@@ -432,54 +428,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     // socket was created.
     let activeRebuildAbort: ((opts?: { recoverBuffered?: boolean }) => void) | null = null;
     const openSockets = new Set<ReturnType<typeof socketFactory>>();
-
-    // --- Size ownership (2026-12-01): the active device owns the pty size ---
-    // `ptySize` is the last dispatch:size frame. Null until one arrives — and forever against an older
-    // daemon, which keeps the old rule (every viewer resizes the pty to its own fit).
-    const clientId = newClientId();
-    let ptySize: PtySize | null = null;
-    /** This viewer's own fitted size at the normal font (what it declares and claims). */
-    let mine: { cols: number; rows: number } | null = null;
-    const baseFont = () => { const st = useSettings.getState(); return Math.round(st.fontSize * st.textScale * 2) / 2; };
-    const isPassive = () => !!ptySize && ptySize.owner !== clientId;
-    const propose = (): { cols: number; rows: number } | null => {
-      const p = (fit as { proposeDimensions?: () => { cols: number; rows: number } | undefined }).proposeDimensions;
-      if (typeof p !== 'function') return null;
-      let d: { cols: number; rows: number } | undefined;
-      try { d = p.call(fit); } catch { return null; }
-      return d && Number.isFinite(d.cols) && Number.isFinite(d.rows) && d.cols > 0 && d.rows > 0 ? { cols: d.cols, rows: d.rows } : null;
-    };
-    /** The size this viewer's space holds at the normal font, whatever font it shows now. */
-    const measureMine = () => {
-      const cur = term.options.fontSize, base = baseFont();
-      if (cur === base) return propose();
-      term.options.fontSize = base; // measured synchronously; no frame paints in between
-      const d = propose();
-      term.options.fontSize = cur;
-      return d;
-    };
-    const markFollow = (mode: 'own' | 'scaled' | 'fit') => { const el = hostRef.current; if (el) el.dataset.ptyFollow = mode; };
-    /** Passive: lay the terminal out at the pty's own cols/rows; shrink the font until a wider grid fits. */
-    const layoutPassive = (): boolean => {
-      const p = ptySize!;
-      if (term.cols !== p.cols || term.rows !== p.rows) { try { term.resize(p.cols, p.rows); } catch { /* jsdom */ } }
-      const m = measureMine();
-      if (!m) return false;
-      mine = m;
-      const base = baseFont();
-      let font = scaledFontSize(base, fitScale(p, m));
-      if (term.options.fontSize !== font) term.options.fontSize = font;
-      // Glyph widths are not exactly linear in the font size: step down until the grid fits.
-      for (let i = 0; i < 12 && font > 2; i++) {
-        const d = propose();
-        if (!d || (d.cols >= p.cols && d.rows >= p.rows)) break;
-        font = Math.max(2, font - 0.25);
-        term.options.fontSize = font;
-      }
-      markFollow(font < base ? 'scaled' : 'fit');
-      return true;
-    };
-    const resyncSize = () => { if (term.cols && term.rows && !isPassive()) sockRef.current?.resize(term.cols, term.rows); };
+    const resyncSize = () => { if (term.cols && term.rows) sockRef.current?.resize(term.cols, term.rows); };
 
     // Shared reconnect handling for whichever socket is CURRENTLY authoritative
     // (the primary connection, or a rebuild's new socket once it has taken over
@@ -719,8 +668,6 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
         // differed from the pty's would replay rewrapped noise (defined below;
         // rebuilds only ever run after the primary connect, so it's initialized).
         size: () => currentSize(),
-        clientId,
-        onSize: (s) => onSize(s),
         // Arrives BEFORE the replay bytes, which is the whole point: it lets us
         // decide whether this window is worth showing before anything is destroyed.
         onMeta: (m) => {
@@ -783,19 +730,9 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       if (disposed || !el || document.hidden) return;
       const w = el.clientWidth, h = el.clientHeight;
       if (w === 0 || h === 0) return;
-      // Another device owns the size: fit the pty's grid into this space, never resize the pty.
-      if (isPassive() && layoutPassive()) {
-        fitted = true;
-        lastW = w; lastH = h;
-        rowMeasureRef.current();
-        return;
-      }
-      if (term.options.fontSize !== baseFont()) term.options.fontSize = baseFont();
       try { fit.fit(); } catch { return; }
       fitted = true;
       lastW = w; lastH = h;
-      mine = { cols: term.cols, rows: term.rows };
-      markFollow('own');
       const changed = term.cols !== lastCols || term.rows !== lastRows;
       if (changed || opts?.alwaysNotify) {
         lastCols = term.cols; lastRows = term.rows;
@@ -820,46 +757,12 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     // null here, so this fit sends no resize message; the URL params carry it.
     applyFit();
     /** The size the socket declares on every (re)connect; null until truly fitted. */
-    // A passive viewer shows the pty's grid; it still declares its OWN size (taken only if nobody holds the size).
-    const currentSize = () => (fitted && term.cols > 0 && term.rows > 0 ? (isPassive() && mine ? { ...mine } : { cols: term.cols, rows: term.rows }) : null);
-
-    // A dispatch:size frame (attach, and every change). It lands before the replay, so the replay is
-    // written into a grid of the width it was drawn at.
-    const onSize = (next: PtySize) => {
-      if (disposed) return;
-      const wasPassive = isPassive();
-      ptySize = next;
-      if (isPassive()) {
-        if (document.hidden) { if (term.cols !== next.cols || term.rows !== next.rows) { try { term.resize(next.cols, next.rows); } catch { /* jsdom */ } } }
-        else applyFit();
-      } else if (wasPassive) {
-        applyFit();
-      }
-    };
-    // The claim: this viewer was active, so its own fit becomes the pty size (with the repaint path).
-    const claimNow = () => {
-      if (disposed || !isPassive()) return;
-      const el = hostRef.current;
-      if (document.hidden || !el || el.clientWidth === 0 || el.clientHeight === 0) return; // the thread is not on screen
-      if (term.options.fontSize !== baseFont()) term.options.fontSize = baseFont();
-      try { fit.fit(); } catch { return; }
-      mine = { cols: term.cols, rows: term.rows };
-      ptySize = { cols: term.cols, rows: term.rows, owner: clientId }; // the server's frame confirms it
-      lastCols = term.cols; lastRows = term.rows;
-      lastW = el.clientWidth; lastH = el.clientHeight;
-      markFollow('own');
-      sockRef.current?.resize(term.cols, term.rows, { claim: true, repaint: true });
-      rowMeasureRef.current();
-    };
-    const claimer = createClaimer(claimNow);
-    activityRef.current = () => { if (!disposed && isPassive()) claimer.poke(); };
+    const currentSize = () => (fitted && term.cols > 0 && term.rows > 0 ? { cols: term.cols, rows: term.rows } : null);
 
     const sock = socketFactory({
       terminalId,
       replayBytes: initialReplay,
       size: currentSize,
-      clientId,
-      onSize,
       // This socket owns the view, so its replay window IS what the reader sees —
       // on the first connect and again after every reconnect-driven replay.
       onMeta: (m) => { if (disposed) return; displayedStartOffset = m.startOffset; noReplayFollows(m); },
@@ -898,16 +801,10 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     vv?.addEventListener('resize', scheduleFit);
     // Coming back also asks for a full redraw (2026-11-06): another device may have resized the
     // same terminal meanwhile, and the TUI's frames drawn at that width left this screen scrambled.
-    // A page that comes back, or a window that takes the focus, with this thread on screen is active:
-    // a passive viewer claims the size (debounced); the owner just redraws.
     const onForeground = () => {
       if (document.hidden) return;
       // iOS applies the restored layout a frame after visibilitychange.
-      requestAnimationFrame(() => {
-        if (disposed) return;
-        if (isPassive()) { applyFit(); activityRef.current(); }
-        else applyFit({ alwaysNotify: true, repaint: true });
-      });
+      requestAnimationFrame(() => { if (!disposed) applyFit({ alwaysNotify: true, repaint: true }); });
     };
     document.addEventListener('visibilitychange', onForeground);
     window.addEventListener('focus', onForeground);
@@ -1030,7 +927,6 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       e.preventDefault();
     };
     const onTouchEnd = () => {
-      if (!moved) activityRef.current(); // a tap into the terminal is activity; a scroll is not
       if (ptyScroll()) { tuiAcc = 0; return; } // page keys are discrete — no inertial extra pages
       if (overscroll !== 0) { springBack(); return; } // released mid rubber-band → bounce home
       if (!moved) return; // terminal is non-interactive on mobile — a tap does nothing (type via the input bar)
@@ -1067,15 +963,9 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     // Ordinary typing does not: a reader typing the next prompt is still at the bottom.
     const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End']);
     const onKeyScroll = (e: KeyboardEvent) => { if (e.shiftKey && SCROLL_KEYS.has(e.key)) endFollow(); };
-    // Typing, pasting and a click into the terminal are activity (xterm's own replies to the CLI's
-    // queries also come through term.onData, so the bytes sent are not the signal; the DOM events are).
-    const onTermActivity = () => activityRef.current();
     host?.addEventListener('wheel', onUserScrollInput, { passive: true, capture: true });
     host?.addEventListener('pointerdown', onUserScrollInput, { passive: true, capture: true });
     host?.addEventListener('keydown', onKeyScroll, { capture: true });
-    host?.addEventListener('keydown', onTermActivity, { capture: true });
-    host?.addEventListener('paste', onTermActivity, { capture: true });
-    if (!isMobile) host?.addEventListener('pointerdown', onTermActivity, { passive: true, capture: true });
     // During a reprint follow, the browser's own scroll event (its scrollTop clamp after the
     // scrollback clear) puts the view back at the bottom instead of leaving it where it landed.
     const onViewportScroll = () => { if (followReprint) scrollToEndRef.current(); else updateAtBottom(); };
@@ -1106,11 +996,6 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       host?.removeEventListener('wheel', onUserScrollInput, { capture: true });
       host?.removeEventListener('pointerdown', onUserScrollInput, { capture: true });
       host?.removeEventListener('keydown', onKeyScroll, { capture: true });
-      host?.removeEventListener('keydown', onTermActivity, { capture: true });
-      host?.removeEventListener('paste', onTermActivity, { capture: true });
-      host?.removeEventListener('pointerdown', onTermActivity, { capture: true });
-      claimer.cancel();
-      activityRef.current = () => {};
       vp0?.removeEventListener('scroll', onViewportScroll);
       offScroll.dispose();
       offRender.dispose();
@@ -1171,7 +1056,6 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   function sendMobileInput() {
     const v = mobileInput;
     if (!v) return;
-    activityRef.current();
     sockRef.current?.send(v);
     setTimeout(() => sockRef.current?.send('\r'), 80);
     clearMobileInput();
@@ -1258,8 +1142,8 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
            grows upward OVER the terminal, so typing never resizes (and redraws) the terminal
            (owner, 2026-11-07). A handle on a tall box shrinks it to two lines and back. */
         <div data-testid="term-composer-dock" style={{ position: 'relative', flexShrink: 0, height: dockH ?? 'calc(72px + var(--composer-safe-bottom, env(safe-area-inset-bottom)))' }}>
-        <div ref={composerOverlayRef} data-testid="term-composer-overlay" onFocusCapture={() => activityRef.current()} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 9, padding: '4px 8px 8px', paddingBottom: 'calc(8px + var(--composer-safe-bottom, env(safe-area-inset-bottom)))', }}>
-          {keysOpen && <KeysPager pages={keyPages(sheetKeysFor(meta?.type))} onKey={(seq) => { activityRef.current(); sockRef.current?.send(seq); }} onClose={() => setKeysOpen(false)} />}
+        <div ref={composerOverlayRef} data-testid="term-composer-overlay" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 9, padding: '4px 8px 8px', paddingBottom: 'calc(8px + var(--composer-safe-bottom, env(safe-area-inset-bottom)))', }}>
+          {keysOpen && <KeysPager pages={keyPages(sheetKeysFor(meta?.type))} onKey={(seq) => sockRef.current?.send(seq)} onClose={() => setKeysOpen(false)} />}
           <input ref={termFileInputRef} type="file" accept="image/*" multiple style={{ display: 'none' }} onChange={(e) => { onFiles(e.target.files); e.currentTarget.value = ''; }} />
           <PillComposer
             pluginContext={{ surface: 'terminal', terminalId: terminalId }}
@@ -1349,7 +1233,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
         {slashResults.map((c) => (
           <button key={c.cmd}
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => { activityRef.current(); sockRef.current?.send(c.seq); closeSlash(); }}
+            onClick={() => { sockRef.current?.send(c.seq); closeSlash(); }}
             style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, width: '100%', textAlign: 'left', padding: '11px 4px', background: 'none', border: 'none', cursor: 'pointer' }}>
             <span style={{ font: `600 ${fontVar(15)} var(--font-mono)`, color: 'var(--color-accent)' }}>{c.cmd}</span>
             <span style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>{c.desc}</span>

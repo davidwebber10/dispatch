@@ -11,7 +11,7 @@ import { vi, test, expect, beforeEach, afterEach, type Mock } from 'vitest';
 //  - reset() clears the buffer, scrollToLine() records the requested line.
 //  - onScroll() registers a handler fireScroll() can invoke to simulate the
 //    reader scrolling the viewport (set buffer.active.viewportY first).
-const { instances, fakeDom, fitState } = vi.hoisted(() => ({ instances: [] as any[], fakeDom: { viewport: false }, fitState: { dims: null as null | { cols: number; rows: number; font: number } } }));
+const { instances, fakeDom } = vi.hoisted(() => ({ instances: [] as any[], fakeDom: { viewport: false } }));
 vi.mock('@xterm/xterm', () => {
   class FakeTerminal {
     cols = 80;
@@ -75,9 +75,7 @@ vi.mock('@xterm/xterm', () => {
     hasSelection() { return this.selection.length > 0; }
     getSelection() { return this.selection; }
     clearSelection() { this.selection = ''; }
-    loadAddon(addon?: { activate?: (t: unknown) => void }) { addon?.activate?.(this); }
-    resizes: Array<[number, number]> = [];
-    resize(cols: number, rows: number) { this.cols = cols; this.rows = rows; this.resizes.push([cols, rows]); }
+    loadAddon() {}
     // With fakeDom.viewport, open() adds the .xterm-viewport element real xterm creates, so a
     // test can fire the browser's own scroll event on it.
     open(host?: HTMLElement) {
@@ -108,19 +106,7 @@ vi.mock('@xterm/xterm', () => {
   }
   return { Terminal: FakeTerminal };
 });
-// With fitState.dims set, the fake FitAddon fits like the real one: the host holds dims.cols × dims.rows
-// at dims.font, and proportionally more at a smaller font. Unset (most tests), fit() does nothing.
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class {
-  t: any = null;
-  activate(t: any) { this.t = t; }
-  proposeDimensions() {
-    const d = fitState.dims;
-    if (!d || !this.t) return undefined;
-    const f = (this.t.options.fontSize as number) || d.font;
-    return { cols: Math.floor(d.cols * d.font / f), rows: Math.floor(d.rows * d.font / f) };
-  }
-  fit() { const d = this.proposeDimensions(); if (d) { this.t.cols = d.cols; this.t.rows = d.rows; } }
-} }));
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
 
 const { isMobileMock } = vi.hoisted(() => ({ isMobileMock: vi.fn(() => false) }));
 vi.mock('../../hooks/useIsMobile', () => ({ useIsMobile: isMobileMock }));
@@ -138,8 +124,7 @@ import { INITIAL_REPLAY_DESKTOP, INITIAL_REPLAY_MOBILE, MAX_REPLAY, nextReplaySt
 import { PAGE_UP, WHEEL_UP } from '../../lib/ptyWheel';
 
 type FakeMeta = { startOffset: number; totalWritten: number; complete: boolean; hasReplay?: boolean };
-type FakeOpts = { terminalId: string; replayBytes?: number; onData: (c: string) => void; onMeta?: (m: FakeMeta) => void; onReset?: () => void; onClose?: () => void;
-  onSize?: (s: { cols: number; rows: number; owner: string | null }) => void; clientId?: string; size?: () => { cols: number; rows: number } | null };
+type FakeOpts = { terminalId: string; replayBytes?: number; onData: (c: string) => void; onMeta?: (m: FakeMeta) => void; onReset?: () => void; onClose?: () => void };
 
 function makeSocketFactory() {
   const created: { opts: FakeOpts; close: Mock; send: Mock; resize: Mock; setReplayBytes: Mock }[] = [];
@@ -172,7 +157,7 @@ beforeEach(() => {
   vi.spyOn(api, 'getGitInfo').mockResolvedValue({ branch: 'main' });
   vi.spyOn(api, 'getScrollbackSize').mockResolvedValue(0);
 });
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); fakeDom.viewport = false; fitState.dims = null; });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); fakeDom.viewport = false; });
 
 test('mounts the terminal and wires the socket for replayed output', async () => {
   let onData!: (c: string) => void;
@@ -1657,136 +1642,5 @@ describe('opening a CLI tab on the desktop', () => {
     act(() => { useTabs.setState({ activeTabId: 't1' } as any); });
     await frames();
     expect(screen.getByTestId('term-frame').getAttribute('data-flash')).toBeNull();
-  });
-});
-
-
-// ---- 2026-12-01: the active device owns the pty size ----
-// A phone that opens a thread already open on the desktop must not shrink the desktop. A passive viewer
-// lays its terminal out at the pty's size and fits it with the font; only activity claims the size.
-describe('pty size: the active device owns it', () => {
-  const baseFont = () => { const s = useSettings.getState(); return Math.round(s.fontSize * s.textScale * 2) / 2; };
-  beforeEach(() => {
-    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 400 });
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 });
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
-    fitState.dims = { cols: 50, rows: 40, font: baseFont() };
-  });
-  afterEach(() => {
-    delete (HTMLElement.prototype as { clientWidth?: unknown }).clientWidth;
-    delete (HTMLElement.prototype as { clientHeight?: unknown }).clientHeight;
-  });
-  const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const claims = (resize: Mock) => resize.mock.calls.filter((c) => c[2]?.claim === true);
-
-  async function mount() {
-    const { factory, created } = makeSocketFactory();
-    const utils = render(<TerminalTab terminalId="t1" socketFactory={factory as any} />);
-    await waitFor(() => expect(created).toHaveLength(1));
-    await act(async () => { await frame(); });
-    const term = instances[0];
-    const sock = created[0];
-    expect(typeof sock.opts.onSize).toBe('function');
-    expect(typeof sock.opts.clientId).toBe('string');
-    return { ...utils, term, sock, created };
-  }
-
-  test('a passive viewer of a WIDER pty lays out at the pty size with a smaller font, and sends no resize', async () => {
-    const { term, sock } = await mount();
-    const before = sock.resize.mock.calls.length;
-    act(() => { sock.opts.onSize!({ cols: 200, rows: 20, owner: 'desktop' }); });
-    expect([term.cols, term.rows]).toEqual([200, 20]);
-    expect(term.options.fontSize).toBeLessThan(baseFont());
-    // The grid fits: at the chosen font the host holds at least 200 columns.
-    expect(Math.floor(50 * baseFont() / (term.options.fontSize as number))).toBeGreaterThanOrEqual(200);
-    // A window resize while passive refits locally only.
-    act(() => { window.dispatchEvent(new Event('resize')); });
-    await act(async () => { await frame(); await wait(200); });
-    expect(sock.resize.mock.calls.length).toBe(before);
-    expect([term.cols, term.rows]).toEqual([200, 20]);
-  });
-
-  test('a passive viewer of a NARROWER pty draws it at the normal font, not stretched', async () => {
-    const { term, sock } = await mount();
-    act(() => { sock.opts.onSize!({ cols: 30, rows: 10, owner: 'phone' }); });
-    expect([term.cols, term.rows]).toEqual([30, 10]);
-    expect(term.options.fontSize).toBe(baseFont());
-  });
-
-  test('the declared size on a passive reconnect is the viewer\'s own fitted size, not the pty\'s', async () => {
-    const { sock } = await mount();
-    act(() => { sock.opts.onSize!({ cols: 200, rows: 20, owner: 'desktop' }); });
-    expect(sock.opts.size!()).toEqual({ cols: 50, rows: 40 });
-  });
-
-  test('typing claims the size: one claim per burst, at the viewer\'s own size, with a repaint', async () => {
-    const { term, sock, getByTestId } = await mount();
-    act(() => { sock.opts.onSize!({ cols: 200, rows: 20, owner: 'desktop' }); });
-    const host = getByTestId('term-host');
-    act(() => { for (let i = 0; i < 5; i++) host.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true })); });
-    expect(claims(sock.resize)).toHaveLength(0); // debounced
-    await act(async () => { await wait(200); });
-    expect(claims(sock.resize)).toEqual([[50, 40, { claim: true, repaint: true }]]);
-    expect([term.cols, term.rows]).toEqual([50, 40]);
-    expect(term.options.fontSize).toBe(baseFont());
-  });
-
-  test('window focus with the thread on screen claims the size', async () => {
-    const { sock } = await mount();
-    act(() => { sock.opts.onSize!({ cols: 200, rows: 20, owner: 'phone' }); });
-    act(() => { window.dispatchEvent(new Event('focus')); });
-    await act(async () => { await frame(); await wait(200); });
-    expect(claims(sock.resize)).toHaveLength(1);
-  });
-
-  test('a passive attach with no activity never claims', async () => {
-    const { sock } = await mount();
-    act(() => { sock.opts.onSize!({ cols: 200, rows: 20, owner: 'desktop' }); });
-    await act(async () => { await wait(400); });
-    expect(claims(sock.resize)).toHaveLength(0);
-  });
-
-  test('a claim from a hidden page does not happen', async () => {
-    const { sock, getByTestId } = await mount();
-    act(() => { sock.opts.onSize!({ cols: 200, rows: 20, owner: 'desktop' }); });
-    act(() => { getByTestId('term-host').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true })); });
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-    try {
-      await act(async () => { await wait(200); });
-      expect(claims(sock.resize)).toHaveLength(0);
-    } finally {
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
-    }
-  });
-
-  test('the owner refits as before: a frame naming this viewer keeps the own size and resizes on a refit', async () => {
-    const { term, sock } = await mount();
-    act(() => { sock.opts.onSize!({ cols: 50, rows: 40, owner: sock.opts.clientId! }); });
-    expect([term.cols, term.rows]).toEqual([50, 40]);
-    fitState.dims = { cols: 60, rows: 40, font: baseFont() };
-    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 480 });
-    act(() => { window.dispatchEvent(new Event('resize')); });
-    await act(async () => { await frame(); });
-    expect(sock.resize).toHaveBeenLastCalledWith(60, 40, undefined);
-  });
-
-  test('losing the size to another device turns this viewer passive; a later frame naming it again restores its own size', async () => {
-    const { term, sock } = await mount();
-    act(() => { sock.opts.onSize!({ cols: 50, rows: 40, owner: sock.opts.clientId! }); });
-    act(() => { sock.opts.onSize!({ cols: 30, rows: 12, owner: 'phone' }); });
-    expect([term.cols, term.rows]).toEqual([30, 12]);
-    act(() => { sock.opts.onSize!({ cols: 50, rows: 40, owner: sock.opts.clientId! }); });
-    expect([term.cols, term.rows]).toEqual([50, 40]);
-  });
-
-  test('on the phone: sending from the composer claims the size', async () => {
-    isMobileMock.mockReturnValue(true);
-    const { sock, getByPlaceholderText } = await mount();
-    act(() => { sock.opts.onSize!({ cols: 200, rows: 20, owner: 'desktop' }); });
-    const input = getByPlaceholderText('Message or /command') as HTMLTextAreaElement;
-    fireEvent.focus(input);
-    await act(async () => { await wait(200); });
-    expect(claims(sock.resize)).toHaveLength(1);
   });
 });
