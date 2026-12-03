@@ -10,7 +10,7 @@ import * as sessionsDb from '../../src/db/sessions.js';
 import { createApp } from '../../src/server.js';
 import { configureRefusalLog } from '../../src/auth/route-policy.js';
 import { callTool, handleRequest, resetIdentityCache } from '../../src/overseer/agency-mcp.js';
-import { addTurns } from '../../src/db/memory.js';
+import { EventLog } from '../../src/memory/event-log.js';
 import { updateMemorySettings } from '../../src/memory/settings.js';
 
 /**
@@ -25,6 +25,7 @@ describe('memory tools in the dispatch MCP server', () => {
   let app: any;
   let server: http.Server;
   let tmp: string;
+  let log: EventLog;
 
   const as = (terminalId: string, sessionId: string) => {
     process.env.DISPATCH_AUTH = app.locals.keys.mint({ kind: 'thread', terminalId }).key;
@@ -41,7 +42,8 @@ describe('memory tools in the dispatch MCP server', () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-tools-'));
     db = new Database(':memory:');
     initSchema(db);
-    app = createApp({ db, skipPty: true });
+    app = createApp({ db, skipPty: true, memoryLogDir: path.join(tmp, 'log') });
+    log = new EventLog(path.join(tmp, 'log'));
     for (const id of ['A', 'B']) {
       fs.mkdirSync(path.join(tmp, id));
       sessionsDb.create(db, { id, provider: 'claude-code', name: `proj-${id}`, workingDir: path.join(tmp, id) });
@@ -57,6 +59,7 @@ describe('memory tools in the dispatch MCP server', () => {
   });
   afterEach(() => {
     server.close();
+    log.close();
     fs.rmSync(tmp, { recursive: true, force: true });
     for (const n of names) { if (saved[n] === undefined) delete process.env[n]; else process.env[n] = saved[n]; }
     resetIdentityCache();
@@ -64,7 +67,7 @@ describe('memory tools in the dispatch MCP server', () => {
 
   it('are listed only with DISPATCH_MEMORY=1', async () => {
     const list = async () => ((await handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))!.result as any).tools.map((t: any) => t.name);
-    expect(await list()).toEqual(expect.arrayContaining(['memory_search', 'memory_read', 'remember']));
+    expect(await list()).toEqual(expect.arrayContaining(['memory_describe', 'memory_search', 'memory_read_log', 'memory_sql', 'memory_read', 'remember']));
     delete process.env.DISPATCH_MEMORY;
     expect(await list()).not.toContain('remember');
     as('claudeA', 'A');
@@ -87,12 +90,53 @@ describe('memory tools in the dispatch MCP server', () => {
     expect(text(await callTool('memory_read', { slug: 'testing' }))).toMatch(/no page "testing"/);
   });
 
-  it('memory_search in "conversations" finds what was said in this project\'s threads', async () => {
-    addTurns(db, 'claudeA', [{ role: 'user', text: 'Use the blue-green rollout.' }], { source: 'f', fileOffset: 1 });
-    addTurns(db, 'claudeB', [{ role: 'user', text: 'Use the canary rollout.' }], { source: 'g', fileOffset: 1 });
+  const seed = () => {
+    log.append('A', { id: 'claudeA', label: 'Rollout thread', harness: 'claude-code', createdAt: '2026-12-01T09:00:00Z' }, [
+      { kind: 'user', text: 'Use the blue-green rollout.', at: '2026-12-01T09:00:00Z' },
+      { kind: 'tool_call', toolName: 'Bash', callId: 'c1', text: '{"command":"kubectl rollout status deploy/web"}', at: '2026-12-01T09:00:01Z' },
+      { kind: 'tool_result', callId: 'c1', text: 'deployment "web" successfully rolled out', at: '2026-12-01T09:00:02Z' },
+    ]);
+    log.append('B', { id: 'claudeB', label: 'B thread', harness: 'claude-code', createdAt: null }, [{ kind: 'user', text: 'Use the canary rollout.' }]);
+  };
+
+  it('memory_search finds events of this project\'s log, with the kind, thread and event number', async () => {
+    seed();
     as('codexA', 'A');
-    const r = json(await callTool('memory_search', { query: 'rollout', in: 'conversations' }));
-    expect(r.results).toEqual([expect.objectContaining({ thread: 'claudeA', who: 'person', snippet: expect.stringContaining('**rollout**') })]);
+    const r = json(await callTool('memory_search', { query: 'rollout', in: 'log' }));
+    expect(r.results).toBeUndefined();
+    expect(r.log.map((h: any) => [h.thread, h.event, h.kind]).sort()).toEqual([['claudeA', 1, 'user'], ['claudeA', 2, 'tool_call']]);
+    expect(r.log[0]).toMatchObject({ threadName: 'Rollout thread', source: 'log', snippet: expect.stringContaining('**rollout**') });
+    const both = json(await callTool('memory_search', { query: 'rollout' }));
+    expect(both).toHaveProperty('results');
+    expect(both.log).toHaveLength(2);
+  });
+
+  it('memory_describe, memory_read_log and memory_sql: the closed loop over this project\'s log', async () => {
+    seed();
+    as('codexA', 'A');
+    const d = json(await callTool('memory_describe', {}));
+    expect(d.counts).toMatchObject({ events: 3, threads: 1 });
+    expect(d.threads[0]).toMatchObject({ id: 'claudeA', name: 'Rollout thread', events: 3 });
+    expect(d.schema).toContain('events_fts');
+    const read = json(await callTool('memory_read_log', { thread: 'claudeA', from: 2, to: 3 }));
+    expect(read.events).toEqual([
+      expect.objectContaining({ event: 2, kind: 'tool_call', tool: 'Bash', text: '{"command":"kubectl rollout status deploy/web"}' }),
+      expect.objectContaining({ event: 3, kind: 'tool_result', tool: 'Bash', text: 'deployment "web" successfully rolled out' }),
+    ]);
+    const sql = json(await callTool('memory_sql', { query: "SELECT tool_name, COUNT(*) AS n FROM events WHERE kind = 'tool_call' GROUP BY tool_name" }));
+    expect(sql).toMatchObject({ columns: ['tool_name', 'n'], rows: [['Bash', 1]], truncated: false });
+    const refused = await callTool('memory_sql', { query: 'DELETE FROM events' });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toMatch(/read-only/);
+    // A note cites the events it rests on; memory_read shows the cites.
+    await fetch(`${process.env.DISPATCH_API}/api/memory/pages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scope: 'project:A', slug: 'rollout', body: 'Canary.' }) });
+    expect(json(await callTool('remember', { text: 'We roll out blue-green.', about: 'rollout', cites: [{ thread: 'claudeA', from: 1, to: 3 }] }))).toMatchObject({ saved: true, cites: [{ thread: 'claudeA', from: 1, to: 3 }] });
+    expect(json(await callTool('memory_read', { slug: 'rollout' })).newerNotes[0]).toMatchObject({ text: 'We roll out blue-green.', cites: [{ thread: 'claudeA', from: 1, to: 3 }] });
+    // Project B's thread sees only B.
+    as('claudeB', 'B');
+    expect(json(await callTool('memory_describe', {})).threads.map((t: any) => t.id)).toEqual(['claudeB']);
+    expect(text(await callTool('memory_read_log', { thread: 'claudeA' }))).toMatch(/no thread "claudeA"/);
+    expect(json(await callTool('memory_sql', { query: 'SELECT COUNT(*) FROM events' })).rows).toEqual([[1]]);
   });
 
   it('memory_search with no query returns the index; every result names its source', async () => {

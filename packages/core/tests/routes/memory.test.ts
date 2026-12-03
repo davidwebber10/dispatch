@@ -9,7 +9,7 @@ import * as terminalsDb from '../../src/db/terminals.js';
 import * as sessionsDb from '../../src/db/sessions.js';
 import { createApp } from '../../src/server.js';
 import { configureRefusalLog } from '../../src/auth/route-policy.js';
-import { addTurns } from '../../src/db/memory.js';
+import { EventLog } from '../../src/memory/event-log.js';
 import { updateMemorySettings } from '../../src/memory/settings.js';
 
 /** /api/memory (spec 2026-11-17-memory-design.md, part 6): the person, thread keys, scopes. */
@@ -17,6 +17,7 @@ describe('memory routes', () => {
   let app: any;
   let db: Database.Database;
   let tmp: string;
+  let log: EventLog;
   const key = (terminalId: string) => ({ Authorization: `Bearer ${app.locals.keys.mint({ kind: 'thread', terminalId }).key}` });
   const shellKey = (terminalId: string) => ({ Authorization: `Bearer ${app.locals.keys.mint({ kind: 'shell', terminalId }).key}` });
 
@@ -25,7 +26,8 @@ describe('memory routes', () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-routes-'));
     db = new Database(':memory:');
     initSchema(db);
-    app = createApp({ db, skipPty: true });
+    app = createApp({ db, skipPty: true, memoryLogDir: path.join(tmp, 'log') });
+    log = new EventLog(path.join(tmp, 'log'));
     for (const id of ['A', 'B']) {
       fs.mkdirSync(path.join(tmp, id));
       sessionsDb.create(db, { id, provider: 'claude-code', name: `proj-${id}`, workingDir: path.join(tmp, id) });
@@ -35,7 +37,7 @@ describe('memory routes', () => {
     terminalsDb.create(db, { id: 'cB', sessionId: 'B', type: 'claude-code', label: 'claude in B', config: { transport: 'structured' } });
     updateMemorySettings(db, { enabled: true }); // memory is off by default; these tests are about memory on
   });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  afterEach(() => { log.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
   it('a note written in a Claude Code thread is found by a Codex thread of the same project, not by another project', async () => {
     const saved = await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'Integration tests need FOO=1.' });
@@ -128,18 +130,79 @@ describe('memory routes', () => {
     expect((await request(app).get('/api/memory/pages/abc')).status).toBe(404);
   });
 
-  it('conversation search (in=conversations): a thread sees its own project only; the person sees all or one', async () => {
-    addTurns(db, 'cA', [{ role: 'user', text: 'the rollout plan for A' }], { source: 'x', fileOffset: 1 });
-    addTurns(db, 'cB', [{ role: 'assistant', text: 'the rollout plan for B' }], { source: 'y', fileOffset: 1 });
-    const mine = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'conversations' }).set(key('xA'));
-    expect(mine.body.results.map((h: any) => h.terminalId)).toEqual(['cA']);
-    const all = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'conversations' });
-    expect(all.body.results.map((h: any) => h.terminalId).sort()).toEqual(['cA', 'cB']);
-    const one = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'conversations', project: 'B' });
-    expect(one.body.results.map((h: any) => h.terminalId)).toEqual(['cB']);
+  const seed = () => {
+    log.append('A', { id: 'cA', label: 'claude in A', harness: 'claude-code', createdAt: '2026-12-01T09:00:00Z' }, [
+      { kind: 'user', text: 'the rollout plan for A', at: '2026-12-01T09:00:00Z' },
+      { kind: 'tool_call', toolName: 'Bash', callId: 'c1', text: '{"command":"git log --oneline"}', at: '2026-12-01T09:00:01Z' },
+      { kind: 'tool_result', callId: 'c1', text: 'abc123 rollout: canary first', at: '2026-12-01T09:00:02Z' },
+    ]);
+    log.append('B', { id: 'cB', label: 'claude in B', harness: 'claude-code', createdAt: null }, [{ kind: 'assistant', text: 'the rollout plan for B' }]);
+  };
+
+  it('log search (in=log, or the older in=conversations): a thread sees its own project only; the person sees all or one', async () => {
+    seed();
+    const mine = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log' }).set(key('xA'));
+    expect(mine.body.results.map((h: any) => [h.thread, h.kind]).sort()).toEqual([['cA', 'tool_result'], ['cA', 'user']]);
+    expect(mine.body.results[0]).toMatchObject({ project: 'A', threadName: 'claude in A' });
+    const old = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'conversations' }).set(key('xA'));
+    expect(old.body.results).toHaveLength(2);
+    const all = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log' });
+    expect([...new Set(all.body.results.map((h: any) => h.thread))].sort()).toEqual(['cA', 'cB']);
+    const one = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log', project: 'B' });
+    expect(one.body.results.map((h: any) => h.thread)).toEqual(['cB']);
     // A thread cannot widen its search with the project parameter.
-    const wide = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'conversations', project: 'B' }).set(key('xA'));
-    expect(wide.body.results.map((h: any) => h.terminalId)).toEqual(['cA']);
+    expect((await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log', project: 'B' }).set(key('xA'))).status).toBe(403);
+  });
+
+  it('memory_describe, memory_read_log and memory_sql read the caller\'s own project log only', async () => {
+    seed();
+    const d = await request(app).get('/api/memory/log/describe').set(key('xA'));
+    expect(d.status).toBe(200);
+    expect(d.body).toMatchObject({ project: { id: 'A', name: 'proj-A' }, counts: { events: 3, threads: 1 } });
+    expect(d.body.schema).toMatch(/TABLE events/);
+    expect(d.body.threads).toEqual([expect.objectContaining({ id: 'cA', name: 'claude in A', harness: 'claude-code', events: 3 })]);
+    expect(d.body.samples.map((e: any) => e.kind)).toEqual(['user', 'tool_call', 'tool_result']);
+    const r = await request(app).get('/api/memory/log/read').query({ thread: 'cA', from: 2, to: 3 }).set(key('xA'));
+    expect(r.body.events.map((e: any) => [e.ord, e.kind, e.tool])).toEqual([[2, 'tool_call', 'Bash'], [3, 'tool_result', 'Bash']]);
+    expect((await request(app).get('/api/memory/log/read').query({ thread: 'cB' }).set(key('xA'))).status).toBe(404);
+    const q = await request(app).post('/api/memory/log/sql').set(key('xA')).send({ query: 'SELECT thread_id, COUNT(*) FROM events GROUP BY thread_id' });
+    expect(q.body).toMatchObject({ columns: ['thread_id', 'COUNT(*)'], rows: [['cA', 3]], truncated: false });
+    // Another project: refused, whatever the body or the query string says.
+    expect((await request(app).post('/api/memory/log/sql').set(key('xA')).send({ query: 'SELECT 1', project: 'B' })).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/describe').query({ project: 'B' }).set(key('xA'))).status).toBe(403);
+    expect((await request(app).post('/api/memory/log/sql').set(key('xA')).send({ query: "DELETE FROM events" })).status).toBe(400);
+    expect((await request(app).post('/api/memory/log/sql').set(key('xA')).send({ query: `ATTACH '${log.pathOf('B')}' AS b` })).status).toBe(400);
+    const b = await request(app).post('/api/memory/log/sql').set(key('cB')).send({ query: 'SELECT text FROM events' });
+    expect(b.body.rows).toEqual([['the rollout plan for B']]);
+    // The person names the project.
+    expect((await request(app).get('/api/memory/log/describe')).status).toBe(400);
+    expect((await request(app).get('/api/memory/log/describe').query({ project: 'B' })).body.counts.events).toBe(1);
+    // A project that is not remembered has no log for its threads.
+    updateMemorySettings(db, { projectsOff: ['A'] });
+    expect((await request(app).get('/api/memory/log/describe').set(key('xA'))).status).toBe(403);
+  });
+
+  it('remember can cite log events; memory_read shows the cites under the page; a cite must exist', async () => {
+    seed();
+    await request(app).post('/api/memory/pages').send({ scope: 'project:A', slug: 'rollout', body: 'Blue-green.' });
+    const bad = await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'Canary first.', about: 'rollout', cites: [{ thread: 'cA', from: 2, to: 9 }] });
+    expect(bad.status, JSON.stringify(bad.body)).toBe(400);
+    const other = await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'Canary first.', cites: [{ thread: 'cB', from: 1, to: 1 }] });
+    expect(other.status).toBe(400);
+    const ok = await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'Canary first.', about: 'rollout', cites: [{ thread: 'cA', from: 2, to: 3 }] });
+    expect(ok.status).toBe(201);
+    expect(ok.body.cites).toEqual([{ thread: 'cA', from: 2, to: 3 }]);
+    const read = await request(app).get('/api/memory/read').query({ slug: 'rollout' }).set(key('cA'));
+    expect(read.body.notes).toEqual([expect.objectContaining({ text: 'Canary first.', cites: [{ thread: 'cA', from: 2, to: 3 }] })]);
+  });
+
+  it('the person forgets a project\'s log; a thread key cannot', async () => {
+    seed();
+    expect((await request(app).delete('/api/memory/log').query({ project: 'A' }).set(key('xA'))).status).toBe(403);
+    const r = await request(app).delete('/api/memory/log').query({ project: 'A' });
+    expect(r.body).toEqual({ erased: ['A'] });
+    expect(log.exists('A')).toBe(false);
+    expect(log.exists('B')).toBe(true);
   });
 
   it('off by default: no block, a thread key gets nothing; the person can still turn it on', async () => {
