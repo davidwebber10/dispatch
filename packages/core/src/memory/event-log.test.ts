@@ -62,4 +62,19 @@ describe('event log', () => {
     expect(raw.prepare('SELECT COUNT(*) FROM events').pluck().get()).toBe(1);
     raw.close();
   });
+
+  it('after a thread is erased its numbers go on from the highest it used: an old cite never points at a new event', () => {
+    log.append('A', T, [{ kind: 'user', text: 'one' }, { kind: 'assistant', text: 'two' }, { kind: 'user', text: 'three' }]);
+    expect(log.holds('A', 't1', 1, 3)).toBe(true);
+    log.eraseThread('A', 't1');
+    log.append('A', T, [{ kind: 'user', text: 'after the erase' }]);
+    expect(log.read('A', 't1', 1, 100).events.map((e) => [e.ord, e.text])).toEqual([[4, 'after the erase']]);
+    expect(log.holds('A', 't1', 1, 3)).toBe(false);
+    expect(log.holds('A', 't1', 1, 1)).toBe(false);
+    // And it keeps going after another erase, and after the file is reopened.
+    log.eraseThread('A', 't1');
+    log.close();
+    log.append('A', T, [{ kind: 'user', text: 'again' }]);
+    expect(log.read('A', 't1', 1, 100).events.map((e) => e.ord)).toEqual([5]);
+  });
 });

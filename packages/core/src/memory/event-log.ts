@@ -84,6 +84,9 @@ export const LOG_SCHEMA_DESCRIPTION = [
   '  ref        TEXT                -- where it came from in the harness\'s own file or the journal',
   '  at         TEXT                -- when (ISO 8601), when the source says',
   '',
+  'TABLE thread_ords -- the highest ord each thread ever used; kept when a thread is erased, so its numbers are never reused',
+  '  thread_id  TEXT PRIMARY KEY, max_ord INTEGER',
+  '',
   'VIRTUAL TABLE events_fts USING fts5(text, tool_name) -- rowid = events.seq',
   '  Example: SELECT e.thread_id, e.ord, e.kind, snippet(events_fts, 0, \'[\', \']\', \'...\', 12)',
   '           FROM events_fts JOIN events e ON e.seq = events_fts.rowid',
@@ -117,6 +120,10 @@ const SCHEMA = `
     ref        TEXT,
     at         TEXT,
     UNIQUE (thread_id, ord)
+  );
+  CREATE TABLE IF NOT EXISTS thread_ords (
+    thread_id  TEXT PRIMARY KEY,
+    max_ord    INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_events_call ON events(thread_id, call_id) WHERE call_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);
@@ -239,7 +246,9 @@ export class EventLog {
         if (pos) db.prepare('UPDATE threads SET src = ?, src_offset = ? WHERE thread_id = ?').run(pos.src, pos.offset, thread.id);
         return 0;
       }
-      let ord = (db.prepare('SELECT COALESCE(MAX(ord), 0) AS n FROM events WHERE thread_id = ?').get(thread.id) as { n: number }).n;
+      // After an erase the thread goes on from the highest number it ever used: a note's cite never points at a new event.
+      let ord = (db.prepare(`SELECT MAX(COALESCE((SELECT MAX(ord) FROM events WHERE thread_id = @id), 0),
+        COALESCE((SELECT max_ord FROM thread_ords WHERE thread_id = @id), 0)) AS n`).get({ id: thread.id }) as { n: number }).n;
       const ins = db.prepare(`INSERT INTO events (thread_id, ord, kind, tool_name, call_id, is_error, text, cut, ref, at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       const callName = db.prepare("SELECT tool_name FROM events WHERE thread_id = ? AND call_id = ? AND kind = 'tool_call' ORDER BY seq DESC LIMIT 1");
@@ -258,6 +267,7 @@ export class EventLog {
           first_at = COALESCE(threads.first_at, @first), last_at = COALESCE(@last, threads.last_at), events = threads.events + @n,
           src = COALESCE(@src, threads.src), src_offset = CASE WHEN @src IS NULL THEN threads.src_offset ELSE @offset END`)
         .run({ id: thread.id, label: thread.label, harness: thread.harness, created: thread.createdAt, first: firstAt, last: lastAt, n: fresh.length, src: pos?.src ?? null, offset: pos?.offset ?? null });
+      db.prepare('INSERT INTO thread_ords (thread_id, max_ord) VALUES (?, ?) ON CONFLICT(thread_id) DO UPDATE SET max_ord = MAX(thread_ords.max_ord, excluded.max_ord)').run(thread.id, ord);
       return fresh.length;
     })();
   }
