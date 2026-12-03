@@ -276,7 +276,7 @@ export function EventRow({ e, lit }: { e: MemoryLogEvent; lit: boolean }) {
         borderLeft: `2px solid ${lit ? 'var(--color-accent)' : 'transparent'}`,
         background: lit ? 'color-mix(in srgb, var(--color-accent) 9%, transparent)' : e.kind === 'user' ? 'var(--color-pane)' : 'transparent',
       }}>
-      <div style={{ width: 120, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <div style={{ width: 140, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: fontVar(11.5), fontWeight: 500, color: e.error ? 'var(--color-status-red)' : 'var(--color-text-muted)', minWidth: 0 }}>
           {e.error ? <Warning aria-hidden size={12} style={{ flexShrink: 0 }} /> : <Icon aria-hidden size={12} style={{ flexShrink: 0 }} />}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={label}>{label}</span>
