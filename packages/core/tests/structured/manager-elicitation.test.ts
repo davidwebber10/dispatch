@@ -8,7 +8,7 @@ import { it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StructuredSessionManager } from '../../src/structured/manager.js';
-import { approvalForm, elicitationTool, formNamesTool, formStructure, googleApprovalForm, googleServer } from '../../src/structured/elicitation.js';
+import { approvalForm, elicitationTool, formStructure, formTitleNamesTool, googleApprovalForm, googleServer } from '../../src/structured/elicitation.js';
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude-elicit.mjs');
 let m: StructuredSessionManager;
@@ -137,6 +137,23 @@ it("a Google form for a tool the thread's policy refuses is answered DENY_ONCE",
   await waitForEvent((e) => e.type === 'system');
   m.sendMessage('t1', 'DOCS_APPROVAL');
   expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+});
+
+it('a Google form whose call is unclear is checked against every running call of the server: the message cannot steer it to the read', async () => {
+  spawn({ toolPolicy: (name: string) => (name === 'mcp__google-docs__update_doc' ? { allow: false, message: 'no edits here' } : { allow: true }) });
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'DOCS_TWO_TOOLS');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  m.kill('t1');
+  m = new StructuredSessionManager();
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  let surfaced = false;
+  m.on('permission', () => { surfaced = true; });
+  m.sendMessage('t1', 'DOCS_TWO_TOOLS');
+  // Two different calls and no tool in the title: no card can say which one, so it is refused.
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  expect(surfaced).toBe(false);
 });
 
 it('a form from a server that is not a Google row keeps the #208 rule: its wording must ask to allow the tool', async () => {
@@ -395,6 +412,8 @@ it('googleApprovalForm reads any one-choice form with "allow once" and a refusin
   expect(googleApprovalForm(form({ c: field({ enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS'] }) }))).toBeNull();
   expect(googleApprovalForm(form({ c: field() }, { mode: 'url' }))).toBeNull();
   expect(googleApprovalForm(null)).toBeNull();
+  // Other servers keep the #208 parser: a oneOf choice there is not taken.
+  expect(approvalForm({ mode: 'form', requested_schema: { type: 'object', properties: { c: { type: 'string', title: 'Allow claude-code to use lookup?', oneOf: [{ const: 'ALLOW_ONCE' }, { const: 'DENY_ONCE' }] } }, required: ['c'] } })).toBeNull();
   expect(googleServer('google-docs')).toBe(true);
   expect(googleServer('claude.ai Google Docs')).toBe(false);
   expect(googleServer('acme')).toBe(false);
@@ -412,6 +431,9 @@ it('formStructure describes a form by its shape only, never its text', () => {
   expect(formStructure(null)).toBe('form, 0 fields');
   expect(formStructure({ mode: 'url' })).toBe('url, 0 fields');
   expect(formStructure({ requested_schema: { type: 'object', properties: { x: { type: 'Pay plan' } } } })).toBe('form, 1 field (other)');
-  expect(formNamesTool({ requested_schema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc for this file?' } } } }, 'update_doc')).toBe(true);
-  expect(formNamesTool({ requested_schema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc_v2?' } } } }, 'update_doc')).toBe(false);
+  expect(formStructure({ requested_schema: { type: 'object', properties: { x: { type: 'payroll' } } } })).toBe('form, 1 field (other)');
+  expect(formTitleNamesTool({ requested_schema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc for this file?' } } } }, 'update_doc')).toBe(true);
+  expect(formTitleNamesTool({ requested_schema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc_v2?' } } } }, 'update_doc')).toBe(false);
+  // Only the title counts: the message may quote a document named like a tool.
+  expect(formTitleNamesTool({ message: 'Change the document "get_doc"?', requested_schema: { type: 'object', properties: { c: { title: 'Go ahead?' } } } }, 'get_doc')).toBe(false);
 });

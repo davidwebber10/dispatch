@@ -21,7 +21,7 @@ import { SENT_MARK } from '../conversation/task-notification.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { failedInitServers, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
 import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
-import { approvalAnswer, approvalForm, elicitationTool, formNamesTool, formStructure, googleApprovalForm, googleServer, mcpServerPrefix, type ApprovalForm } from './elicitation.js';
+import { approvalAnswer, approvalForm, elicitationTool, formStructure, formTitleNamesTool, googleApprovalForm, googleServer, mcpServerPrefix, type ApprovalForm } from './elicitation.js';
 import { StructuredEmitter, type AnyStructuredListener, type StructuredListener, type StructuredManagerEventName, type StructuredManagerEvents } from './shared/events.js';
 
 /**
@@ -1051,17 +1051,17 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // The calls the form may be about. A call whose can_use_tool still waits has not run. A call allowed
     // through can_use_tool runs; one with no can_use_tool yet may wait its turn (Claude Code runs write
     // tools one after another), so it counts only when no allowed call is open (the CLI's own rules may
-    // have let it run). Google: the running calls of that server, narrowed to one tool when the form names it.
-    let open = [...(session.mcpOpen ?? new Map()).entries()]
+    // have let it run). Google: every running call of that server. When the form's title names one of
+    // their tools, that only picks the call a card shows: the policy and the person's consent still
+    // cover every call (the form itself does not say which call it is about).
+    const open = [...(session.mcpOpen ?? new Map()).entries()]
       .filter(([, c]) => c.perm !== 'waiting' && (named ? c.name === named : c.name.startsWith(prefix)))
       .map(([id, c]) => ({ id, call: c, input: c.input }));
-    if (!named) {
-      const tools = [...new Set(open.map((c) => c.call.name))].filter((t) => formNamesTool(r, t.slice(prefix.length)));
-      if (tools.length === 1) open = open.filter((c) => c.call.name === tools[0]);
-    }
-    const granted = open.filter((c) => c.call.perm === 'granted');
-    const calls = granted.length ? granted : open;
-    const names = [...new Set(calls.map((c) => c.call.name))];
+    const runningOf = (list: typeof open) => { const granted = list.filter((c) => c.call.perm === 'granted'); return granted.length ? granted : list; };
+    const calls = runningOf(open);
+    const titled = named ? [] : [...new Set(open.map((c) => c.call.name))].filter((t) => formTitleNamesTool(r, t.slice(prefix.length)));
+    const targets = titled.length === 1 ? runningOf(open.filter((c) => c.call.name === titled[0])) : calls;
+    const names = [...new Set(targets.map((c) => c.call.name))];
     const toolName = named ?? (names.length === 1 ? names[0] : `${prefix}*`);
     if (!calls.length) {
       this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
@@ -1093,14 +1093,14 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const smartRuns = session.smart && !session.smartFallback;
     if ((session.escalate && !smartRuns) || session.allowOnce) {
       // A card must show the call it allows. Two different calls: no way to tell which one the form is about.
-      const distinct = new Set(calls.map((c) => stableJson({ name: c.call.name, input: c.input })));
+      const distinct = new Set(targets.map((c) => stableJson({ name: c.call.name, input: c.input })));
       if (distinct.size > 1) {
-        this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (${calls.length} calls are running and the form does not say which one it is about)`);
+        this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (${targets.length} calls are running and the form does not say which one it is about)`);
         return;
       }
-      const owners = new Set(calls.map((c) => session.toolOwner?.get(c.id)));
+      const owners = new Set(targets.map((c) => session.toolOwner?.get(c.id)));
       const agentId = this.agentOfRequest(session, r) ?? (owners.size === 1 ? [...owners][0] : undefined);
-      const pending: PendingPermission = { requestId: rid, toolName: calls[0].call.name, input: calls[0].input, elicitation: form, toolUseId: calls[0].id, ...(agentId ? { agentId } : {}) };
+      const pending: PendingPermission = { requestId: rid, toolName: targets[0].call.name, input: targets[0].input, elicitation: form, toolUseId: targets[0].id, ...(agentId ? { agentId } : {}) };
       this.noteElicitation(terminalId, `${toolName}: shown to the person`);
       if (agentId) session.subagents?.update(agentId, { state: 'needs_input' });
       if (session.pending) (session.pendingQueue ??= []).push(pending);

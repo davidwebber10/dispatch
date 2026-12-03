@@ -23,7 +23,7 @@ import { detectCodexLimit, type UsageLimit } from '../limits/detect.js';
 import type { PendingPermission, PermissionDecision } from './manager.js';
 import { looksLikeQuestion } from '../status/question.js';
 import { refusedModelMessage } from '../providers/catalog.js';
-import { formNamesTool, googleApprovalForm, googleServer } from './elicitation.js';
+import { formStructure, formTitleNamesTool, googleApprovalForm, googleServer } from './elicitation.js';
 
 /** The ServerRequest approval methods this layer understands (spec mapping table). An
  *  `mcpServer/elicitation/request` counts only when it is an MCP TOOL-CALL approval: Codex's own,
@@ -83,6 +83,11 @@ export type TranslatedAction =
       pending: PendingPermission;
       alwaysSurface: boolean;
       autoApprove: unknown;
+      /** A Google form: every call it may be about (the manager checks each one), and its structure for the log. */
+      candidates?: { toolName: string; input: unknown }[];
+      /** A Google form whose call cannot be told apart from another one (a card could show the wrong call). */
+      ambiguous?: boolean;
+      form?: string;
     };
 
 /** Claude-shaped tool names for the Codex item variants (drives the tool card header). */
@@ -164,6 +169,8 @@ export class CodexTranslator {
   /** Item details cached from item/started so an approval ServerRequest (whose params omit
    *  the command/diff) can still show what's being approved. Keyed by Codex itemId. */
   private itemDetails = new Map<string, any>();
+  /** The turn each item started in: a Google form is about a call of its own turn only. */
+  private itemTurn = new Map<string, unknown>();
   private model: string | undefined;
   private usageActive = false;
   /** A usage limit already ended this turn; the failed `turn/completed` after it adds no failure. */
@@ -220,7 +227,9 @@ export class CodexTranslator {
       case 'item/agentMessage/delta': return this.agentDelta(frame.params);
       case 'item/reasoning/textDelta': return this.reasoningDelta(frame.params, `${frame.params?.itemId}:c${frame.params?.contentIndex ?? 0}`);
       case 'item/reasoning/summaryTextDelta': return this.reasoningDelta(frame.params, `${frame.params?.itemId}:s${frame.params?.summaryIndex ?? 0}`);
-      case 'item/started': return this.itemStarted(frame.params?.item);
+      case 'item/started':
+        if (typeof frame.params?.item?.id === 'string') this.itemTurn.set(frame.params.item.id, frame.params?.turnId);
+        return this.itemStarted(frame.params?.item);
       case 'item/completed': return this.itemCompleted(frame.params?.item);
       case 'item/fileChange/patchUpdated': return this.patchUpdated(frame.params);
       case 'thread/tokenUsage/updated': return this.tokenUsage(frame.params);
@@ -501,13 +510,25 @@ export class CodexTranslator {
           // No running call, or any other form: no action (the manager declines a Google one with a notice).
           const form = googleServer(params?.serverName) ? googleApprovalForm(params) : null;
           if (!form) return [];
-          const running = [...this.itemDetails.values()].reverse()
-            .filter((it: any) => it?.type === 'mcpToolCall' && it.server === params.serverName && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string');
-          const item = running.find((it: any) => formNamesTool(params, it.tool)) ?? running[0];
-          if (!item) return [];
-          pending = { requestId: item.id, toolName: `mcp__${params.serverName}__${item.tool}`, toolUseId: item.id, input: item.arguments ?? {}, elicitation: form };
+          // The running calls of that server in the form's own turn (an interrupted call stays
+          // "inProgress" forever). The form does not say which call it is about: when its title names
+          // exactly one of their tools, that tool; every candidate goes to the manager, which checks
+          // each one and refuses when it cannot tell them apart (codex-manager.ts handleApproval).
+          const running = [...this.itemDetails.values()]
+            .filter((it: any) => it?.type === 'mcpToolCall' && it.server === params.serverName && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string'
+              && (params.turnId === undefined || this.itemTurn.get(it.id) === params.turnId));
+          if (!running.length) return [];
+          // The policy sees every running call of the server; the title, when it names one of their tools,
+          // only picks which call a card shows. Two different calls left: no card can say which one.
+          const named = [...new Set(running.map((it: any) => it.tool as string))].filter((t) => formTitleNamesTool(params, t));
+          const targets = named.length === 1 ? running.filter((it: any) => it.tool === named[0]) : running;
+          const item = targets[targets.length - 1];
+          const candidates = running.map((it: any) => ({ toolName: `mcp__${params.serverName}__${it.tool}`, input: it.arguments ?? {} }));
+          const ambiguous = new Set(targets.map((it: any) => JSON.stringify([it.tool, it.arguments ?? {}]))).size > 1;
+          // A card id of its own (the item's native approval, if any, uses the item id).
+          pending = { requestId: `${item.id}:form:${requestId}`, toolName: `mcp__${params.serverName}__${item.tool}`, toolUseId: item.id, input: item.arguments ?? {}, elicitation: form };
           autoApprove = { action: 'accept', content: { [form.field]: form.allow }, _meta: null };
-          break;
+          return [{ kind: 'approval', method, requestId, pending, alwaysSurface: false, autoApprove, candidates, ambiguous, form: formStructure(params) }];
         }
         const server = typeof params.serverName === 'string' ? params.serverName : 'unknown';
         // The request names no item or tool; pair it with the in-progress mcpToolCall for this

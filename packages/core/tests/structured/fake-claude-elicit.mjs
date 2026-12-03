@@ -78,6 +78,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         ? { ...docsApproval, message: 'Heads up: the vendor wants to proceed.', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Let the vendor go ahead with this change?' } } } }
         : docsApproval;
       send({ type: 'control_request', request_id: `el-${n}`, request });
+    } else if (text.includes('DOCS_TWO_TOOLS')) {
+      // A read and an edit of the same Docs server run; the form's title names no tool and its message
+      // quotes a document called "get_doc". The form may be about either call.
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-u`, name: 'mcp__google-docs__update_doc', input: { documentId: 'd2' } }] }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, message: 'You are about to change the document "get_doc".', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Go ahead?' } } } } });
     } else if (text.includes('ACME_FORM') || text.includes('ACME_208')) {
       // A form from a server that is not a Google row: the #208 rule (the title must ask to allow the tool).
       send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__acme__lookup', input: { q: 1 } }] }, parent_tool_use_id: null });
@@ -121,7 +127,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       // A runs and its server sends a form while B's card is still open.
       toolUse(id, { query: 'from:a' });
       toolUse(`${id}-b`, { query: 'from:b' });
-      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}` });
+      // No turn end after A's answer: B's card must stay open (a result would end the turn and clear it).
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, noResult: true });
       send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:a' }, tool_use_id: id } });
       send({ type: 'control_request', request_id: `req-${n}-b`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:b' }, tool_use_id: `${id}-b` } });
     } else if (text.includes('SUB_RESULT')) {
@@ -176,7 +183,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: w.toolUseId, content: 'DENIED' }] }, parent_tool_use_id: null });
         return;
       }
-      waiting.set(w.then, w.thenAgain ? { toolUseId: w.toolUseId, again: w.thenAgain } : { toolUseId: w.toolUseId });
+      waiting.set(w.then, w.thenAgain ? { toolUseId: w.toolUseId, again: w.thenAgain } : { toolUseId: w.toolUseId, ...(w.noResult ? { noResult: true } : {}) });
       send({ type: 'control_request', request_id: w.then, request: approval('search_threads') });
       return;
     }

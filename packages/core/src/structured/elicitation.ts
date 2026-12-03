@@ -79,10 +79,10 @@ function choices(prop: Json): unknown[] {
   return [];
 }
 
-/** The "allow once" and refusing values of a string choice field, or null. */
-function allowDeny(field: string, prop: Json): ApprovalForm | null {
+/** The "allow once" and refusing values of a string choice field, or null. `oneOf` counts only when `withOneOf`. */
+function allowDeny(field: string, prop: Json, withOneOf: boolean): ApprovalForm | null {
   if (prop.type !== 'string') return null;
-  const values = choices(prop);
+  const values = withOneOf ? choices(prop) : Array.isArray(prop.enum) ? prop.enum : [];
   if (!values.length || !values.every((v) => typeof v === 'string')) return null;
   const allow = (values as string[]).find((v) => ALLOW_ONCE.test(v));
   const deny = (values as string[]).find((v) => DENY.test(v));
@@ -100,7 +100,7 @@ export function approvalForm(request: unknown): ApprovalForm | null {
   const { field, prop, schema } = one;
   if (!Array.isArray(schema.required) || !schema.required.includes(field)) return null;
   if (typeof prop.title !== 'string' || !TOOL_TITLE.test(prop.title)) return null;
-  return allowDeny(field, prop);
+  return allowDeny(field, prop, false);
 }
 
 /**
@@ -110,7 +110,7 @@ export function approvalForm(request: unknown): ApprovalForm | null {
  */
 export function googleApprovalForm(request: unknown): ApprovalForm | null {
   const one = onlyField(request && typeof request === 'object' ? (request as Json) : null);
-  return one ? allowDeny(one.field, one.prop) : null;
+  return one ? allowDeny(one.field, one.prop, true) : null;
 }
 
 /**
@@ -133,14 +133,21 @@ export function mcpServerPrefix(name: unknown): string {
   return typeof name === 'string' && name ? `mcp__${name.replace(/[^A-Za-z0-9_-]/g, '_')}__` : '';
 }
 
-/** True when the form's field title or message names the tool (a whole word), e.g. `update_doc`. */
-export function formNamesTool(request: unknown, tool: string): boolean {
+/**
+ * True when the form's field title names the tool (a whole word), e.g. `update_doc`. Only the title: the
+ * message may quote a document whose name looks like a tool. It only picks which call a card shows; the
+ * policy still sees every running call of the server.
+ */
+export function formTitleNamesTool(request: unknown, tool: string): boolean {
   const r = request && typeof request === 'object' ? (request as Json) : null;
-  const text = [r?.message, ...Object.values(propsOf(r)).map((p: any) => p?.title)].filter((t) => typeof t === 'string').join(' ');
+  const text = Object.values(propsOf(r)).map((p: any) => p?.title).filter((t) => typeof t === 'string').join(' ');
   if (!tool || !text) return false;
   const esc = tool.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(^|[^A-Za-z0-9_])${esc}($|[^A-Za-z0-9_])`).test(text);
 }
+
+/** The JSON Schema type names; any other value is shown as "other" (it may be the person's text). */
+const SCHEMA_TYPES: ReadonlySet<string> = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object', 'null']);
 
 /**
  * The structure of a form, for the log and the decline notice: its mode, and its fields by type and
@@ -154,7 +161,7 @@ export function formStructure(request: unknown): string {
   const entries = Object.entries(propsOf(r));
   const fields = entries.slice(0, 8).map(([name, p]) => {
     const f: Json = p && typeof p === 'object' ? p : {};
-    const type = typeof f.type === 'string' && /^[a-z]{1,10}$/.test(f.type) ? f.type : 'other';
+    const type = typeof f.type === 'string' && SCHEMA_TYPES.has(f.type) ? f.type : 'other';
     const n = choices(f).length;
     return `${type}${n ? ` choice of ${n}` : ''}${required.includes(name) ? ', required' : ''}`;
   });
