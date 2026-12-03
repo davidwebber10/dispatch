@@ -145,12 +145,12 @@ export function projectsWithPreviews(items, nameOf = () => undefined) {
   return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The threads that posted previews (in one project when one is chosen), with counts, by name. */
 /** The ids of the unread items of a list (Mark all as read acts on these only). Exported for the tests. */
 export function unreadIds(items) {
   return items.filter((p) => !p.seenAt && !p.secret).map((p) => p.id);
 }
 
+/** The threads that posted previews (in one project when one is chosen), with counts, by name. */
 export function threadsWithPreviews(items, project) {
   const m = new Map();
   for (const p of items) {
