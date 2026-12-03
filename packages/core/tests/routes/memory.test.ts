@@ -229,6 +229,14 @@ describe('memory routes', () => {
     expect(log.exists('B')).toBe(false);
   });
 
+  it('deleting a Dispatch project erases its log file; the other project keeps its own', async () => {
+    seed();
+    expect((await request(app).delete('/api/sessions/A')).status).toBe(204);
+    expect(log.exists('A')).toBe(false);
+    expect(fs.existsSync(`${log.pathOf('A')}-wal`)).toBe(false);
+    expect(log.exists('B')).toBe(true);
+  });
+
   it('mounting memory does not take the place of the Chat fallback: /api/endless still answers 503 without a Chat', async () => {
     expect((await request(app).get('/api/memory/settings')).status).toBe(200);
     const r = await request(app).get('/api/endless/state');

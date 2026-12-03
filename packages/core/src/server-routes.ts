@@ -213,7 +213,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('', top);
   for (const r of d.osRouters ?? []) mount('/api', r);
   mount('/api', createChatsRouter(d.db)); // docs/headless-api.md
-  mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db));
+  mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db, { onDeleted: d.memory ? (id) => d.memory!.projectDeleted(id) : undefined }));
   mount('/api', createTerminalsRouter(d.sessionService, d.terminalsBroadcaster, d.statusService));
   if (d.journal) mount('/api', createJournalRouter(d.journal, (id) => !!d.sessionService.getTerminal(id))); // W3-D
   // subagents-v1: the subagents of a thread (list, one subagent's journal, stop).
