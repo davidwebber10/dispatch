@@ -70,16 +70,16 @@ export function MemoryAsk({ compact = false }: { compact?: boolean }) {
   return (
     <div data-testid="memory-ask" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: compact ? 'wrap' : 'nowrap' }}>
-        <Brain aria-hidden size={16} color="var(--color-accent)" style={{ flexShrink: 0 }} />
+        {!compact && <Brain aria-hidden size={16} color="var(--color-accent)" style={{ flexShrink: 0 }} />}
         <input aria-label="Ask your memory" value={text} placeholder="Ask your memory…" onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
-          style={{ ...fieldInput, flex: 1, minWidth: 160, height: 34, fontSize: fontVar(13) }} />
-        <Select ariaLabel="Projects to ask" value={project} onChange={setProject} style={{ width: 170 }}
+          style={{ ...fieldInput, flex: compact ? '1 1 100%' : 1, minWidth: 160, height: 34, fontSize: fontVar(13) }} />
+        <Select ariaLabel="Projects to ask" value={project} onChange={setProject} style={compact ? { flex: 1, minWidth: 0 } : { width: 170 }}
           options={[{ value: 'all', label: 'All projects' }, ...(projects ?? []).map((p) => ({ value: p.id, label: p.name }))]} />
         <IconButton label="Ask in Chat" icon={<PaperPlaneRight size={15} />} disabled={!text.trim() || busy} onClick={() => void send()} />
       </div>
-      <div style={{ ...noteText, paddingLeft: 24 }}>Opens Chat. Chat searches memory, reads only, and links each fact to the events below.</div>
-      {err && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)', paddingLeft: 24 }}>{err}</div>}
+      <div style={{ ...noteText, paddingLeft: compact ? 0 : 24 }}>Opens Chat. Chat searches memory, reads only, and links each fact to the events below.</div>
+      {err && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)', paddingLeft: compact ? 0 : 24 }}>{err}</div>}
     </div>
   );
 }
@@ -272,11 +272,12 @@ export function EventRow({ e, lit }: { e: MemoryLogEvent; lit: boolean }) {
   return (
     <div data-testid="memory-event" data-ord={e.ord} data-kind={e.kind} data-lit={lit ? 'true' : undefined}
       style={{
-        display: 'flex', gap: 10, padding: '8px 10px', marginBottom: 4, borderRadius: 'var(--radius-sm)',
+        display: 'flex', flexWrap: 'wrap', gap: '4px 10px', padding: '8px 10px', marginBottom: 4, borderRadius: 'var(--radius-sm)',
         borderLeft: `2px solid ${lit ? 'var(--color-accent)' : 'transparent'}`,
         background: lit ? 'color-mix(in srgb, var(--color-accent) 9%, transparent)' : e.kind === 'user' ? 'var(--color-pane)' : 'transparent',
       }}>
-      <div style={{ width: 140, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {/* On a narrow pane (the phone) the label goes above the text. */}
+      <div style={{ flex: '0 0 140px', display: 'flex', flexDirection: 'column', gap: 2 }}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: fontVar(11.5), fontWeight: 500, color: e.error ? 'var(--color-status-red)' : 'var(--color-text-muted)', minWidth: 0 }}>
           {e.error ? <Warning aria-hidden size={12} style={{ flexShrink: 0 }} /> : <Icon aria-hidden size={12} style={{ flexShrink: 0 }} />}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={label}>{label}</span>
@@ -288,7 +289,7 @@ export function EventRow({ e, lit }: { e: MemoryLogEvent; lit: boolean }) {
           </span>
         )}
       </div>
-      <div style={{ flex: 1, minWidth: 0 }}>{body}</div>
+      <div style={{ flex: '1 1 260px', minWidth: 0 }}>{body}</div>
     </div>
   );
 }
