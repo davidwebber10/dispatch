@@ -92,7 +92,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: 'devices', group: 'THIS MAC', label: 'Devices & access', blurb: 'Sign in a phone, your devices', icon: DeviceMobile, Component: AccessSection, feature: 'settings.devices' },
   { key: 'servers', group: 'THIS MAC', label: 'Servers', blurb: 'Other Dispatch machines', icon: HardDrives, Component: ServersSection, feature: 'settings.servers' },
   { key: 'plugins', group: 'THIS MAC', label: 'Plugins', blurb: 'Plugins and marketplaces', icon: PuzzlePiece, Component: PluginsSection, feature: 'settings.plugins' },
-  { key: 'skills', group: 'THIS MAC', label: 'Skills', blurb: 'Instructions threads read on demand', icon: GraduationCap, Component: SkillsSection, feature: 'settings.skills' },
+  { key: 'skills', group: 'THIS MAC', label: 'Skills', blurb: 'Instructions read on demand', icon: GraduationCap, Component: SkillsSection, feature: 'settings.skills' },
   { key: 'about', group: 'THIS MAC', label: 'About & updates', blurb: 'Version, updates, setup', icon: Info, Component: AboutSection, feature: 'settings.about' },
 ];
 
