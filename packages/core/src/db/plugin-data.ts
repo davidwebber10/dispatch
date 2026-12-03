@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
+import { recordSurfaceTurn } from '../analytics/surfaces.js';
 
 /**
  * Plugin storage (docs/superpowers/specs/2026-11-07-plugins-design.md, section 5): JSON documents
@@ -102,14 +103,32 @@ export interface AssistRecord {
   costUsd: number | null;
   /** True when the daemon estimated `costUsd` (no reported cost, no known price). */
   costEstimated?: boolean;
+  /**
+   * False when `costUsd` is NOT a figure of the harness (the route priced it from the tokens).
+   * Not stored in `plugin_assist`: the usage ledger books `costUsd` as reported dollars only when
+   * this is not false and `costEstimated` is not true.
+   */
+  costReported?: boolean;
   ms: number;
   ok: boolean;
 }
 export function recordAssist(db: Database.Database, pluginId: string, r: AssistRecord): void {
+  const at = r.at ?? new Date().toISOString();
   db.prepare(`INSERT INTO plugin_assist (plugin_id, at, model, harness, account_id, input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, cost_usd, cost_estimated, ms, ok)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(pluginId, r.at ?? new Date().toISOString(), r.model, r.harness, r.accountId, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheCreateTokens, r.costUsd, r.costEstimated ? 1 : 0, r.ms, r.ok ? 1 : 0);
+    .run(pluginId, at, r.model, r.harness, r.accountId, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheCreateTokens, r.costUsd, r.costEstimated ? 1 : 0, r.ms, r.ok ? 1 : 0);
+  // Analytics tracking (2026-11-28): the same call as one closed turn in the usage ledger (surface
+  // `assist`). It never throws. plugins/assist-share.ts reads thread turns only, so the call is not
+  // counted there a second time.
+  recordSurfaceTurn(db, {
+    surface: 'assist', terminalId: `assist:${pluginId}`, provider: ASSIST_PROVIDER[r.harness] ?? (r.harness || 'unknown'),
+    model: r.model, accountId: r.accountId ?? '', endedAt: at, durationMs: r.ms, outcome: r.ok ? 'idle' : 'error',
+    tokens: { input: r.inputTokens, output: r.outputTokens, cacheRead: r.cacheReadTokens, cacheCreate: r.cacheCreateTokens },
+    reportedCostUsd: r.costEstimated || r.costReported === false ? null : r.costUsd,
+  });
 }
+/** The ledger provider of an assist harness: the same name a thread of that harness has. */
+const ASSIST_PROVIDER: Record<string, string> = { claude: 'claude-code', codex: 'codex', openrouter: 'openrouter' };
 
 export interface AssistUsageByModel { model: string; harness: string; calls: number; inputTokens: number; outputTokens: number }
 export interface AssistUsage {

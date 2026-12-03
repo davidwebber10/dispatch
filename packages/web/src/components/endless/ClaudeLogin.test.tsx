@@ -19,6 +19,71 @@ describe('isClaudeAuthError', () => {
   ])('%s → %s', (text, want) => { expect(isClaudeAuthError(text)).toBe(want); });
 });
 
+// Spec 2026-11-23 (one source for the Claude login), section 3: the generic card.
+describe('ClaudeLogin: a sign-in that makes a Dispatch login', () => {
+  const made = { id: 'a1', label: 'Dispatch login, Nov 23', isDefault: false };
+  const start = () => vi.spyOn(api, 'claudeLoginStart').mockResolvedValue(session({ landsIn: { kind: 'new', label: made.label } }));
+  const signIn = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Log in to Claude' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Login code' }), { target: { value: 'abc' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit code' }));
+  };
+
+  it('says before the code is pasted what the two ways are', async () => {
+    start();
+    render(<ClaudeLogin onDone={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Log in to Claude' }));
+    const note = await screen.findByTestId('claude-login-two-ways');
+    expect(note).toHaveTextContent('Run claude in a terminal and sign in there to keep your claude.ai connectors');
+    expect(note).toHaveTextContent('Or sign in here. This makes a Dispatch login, which has no claude.ai connectors');
+  });
+
+  it('asks before the default changes; Make default sets it and then finishes', async () => {
+    start();
+    vi.spyOn(api, 'claudeLoginCode').mockResolvedValue(session({ status: 'complete', url: null, account: made }));
+    const setDefault = vi.spyOn(api, 'accountsSetDefault').mockResolvedValue({ claude: 'a1', codex: 'cli' });
+    const onDone = vi.fn();
+    render(<ClaudeLogin onDone={onDone} />);
+    await signIn();
+    expect(await screen.findByText(/Use this login for new threads and Chat\?/)).toBeInTheDocument();
+    expect(onDone).not.toHaveBeenCalled();
+    expect(setDefault).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Make default' }));
+    await waitFor(() => expect(setDefault).toHaveBeenCalledWith('claude', 'a1'));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+  });
+
+  it('Not now finishes and leaves the default as it is', async () => {
+    start();
+    vi.spyOn(api, 'claudeLoginCode').mockResolvedValue(session({ status: 'complete', url: null, account: made }));
+    const setDefault = vi.spyOn(api, 'accountsSetDefault');
+    const onDone = vi.fn();
+    render(<ClaudeLogin onDone={onDone} />);
+    await signIn();
+    fireEvent.click(await screen.findByRole('button', { name: 'Not now' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(setDefault).not.toHaveBeenCalled();
+  });
+
+  it('a sign-in that lands in the default account, or one started for a named account, asks nothing', async () => {
+    vi.spyOn(api, 'claudeLoginStart').mockResolvedValue(session({ landsIn: { kind: 'existing', label: 'Team' } }));
+    vi.spyOn(api, 'claudeLoginCode').mockResolvedValue(session({ status: 'complete', url: null, account: { id: 't1', label: 'Team', isDefault: true } }));
+    const onDone = vi.fn();
+    const { unmount } = render(<ClaudeLogin onDone={onDone} />);
+    await signIn();
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('claude-login-two-ways')).toBeNull();
+    unmount();
+    // The Accounts page adds an account on purpose: the new one is not the default, and no question follows.
+    vi.spyOn(api, 'claudeLoginCode').mockResolvedValue(session({ status: 'complete', url: null, account: made }));
+    const named = vi.fn();
+    render(<ClaudeLogin onDone={named} start={async () => session()} />);
+    await signIn();
+    await waitFor(() => expect(named).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('button', { name: 'Make default' })).toBeNull();
+  });
+});
+
 describe('ClaudeLogin', () => {
   it('starts a login, links the Claude page, sends the pasted code, and calls onDone when complete', async () => {
     const start = vi.spyOn(api, 'claudeLoginStart').mockResolvedValue(session());
@@ -32,7 +97,7 @@ describe('ClaudeLogin', () => {
     expect(link).toHaveAttribute('target', '_blank');
     fireEvent.change(screen.getByRole('textbox', { name: 'Login code' }), { target: { value: '  abc#123  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Submit code' }));
-    await waitFor(() => expect(code).toHaveBeenCalledWith('abc#123'));
+    await waitFor(() => expect(code).toHaveBeenCalledWith('abc#123', 's1'));
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
   });
 
@@ -49,12 +114,40 @@ describe('ClaudeLogin', () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it('a rejected code swaps in the new sign-in link and empties the code box', async () => {
+    // The CLI starts a fresh sign-in after a rejection; a code from the old link cannot work.
+    vi.spyOn(api, 'claudeLoginStart').mockResolvedValue(session());
+    vi.spyOn(api, 'claudeLoginCode').mockResolvedValue(session({ url: 'https://claude.com/cai/oauth/authorize?x=2', error: "OAuth error: That code wasn't accepted." }));
+    render(<ClaudeLogin onDone={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Log in to Claude' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Login code' }), { target: { value: 'old#code' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit code' }));
+    expect(await screen.findByText(/OAuth error: That code wasn't accepted/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Open the Claude login page/ })).toHaveAttribute('href', 'https://claude.com/cai/oauth/authorize?x=2');
+    expect(screen.getByRole('textbox', { name: 'Login code' })).toHaveValue('');
+  });
+
   it('a failed start shows the error and lets the user try again', async () => {
     vi.spyOn(api, 'claudeLoginStart').mockRejectedValueOnce(new Error('POST /api/claude-auth/login failed: 500 claude not found'));
     render(<ClaudeLogin onDone={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Log in to Claude' }));
     expect(await screen.findByText(/claude not found/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Log in to Claude' })).toBeEnabled();
+  });
+});
+
+// Review of #193: with two screens open, a code must reach only the attempt its own screen shows.
+describe('ClaudeLogin sends the code with the attempt it belongs to', () => {
+  it('the code goes with the id of the attempt on screen', async () => {
+    vi.spyOn(api, 'claudeLoginStart').mockResolvedValue(session({ id: 'attempt-7' }));
+    const send = vi.spyOn(api, 'claudeLoginCode').mockResolvedValue(session({ id: 'attempt-7', status: 'complete', url: null }));
+    const onDone = vi.fn();
+    render(<ClaudeLogin onDone={onDone} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Log in to Claude' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Login code' }), { target: { value: ' abc ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit code' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(send).toHaveBeenCalledWith('abc', 'attempt-7');
   });
 });
 
@@ -86,6 +179,15 @@ describe('ClaudeLogin notices how the login ended', () => {
     await tick();
     expect(screen.getByRole('textbox', { name: 'Login code' })).toBeInTheDocument();
     expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it('takes a new link from the daemon while it waits (the CLI printed it late after a refused code)', async () => {
+    vi.spyOn(api, 'claudeAuthStatus').mockResolvedValue({ authenticated: false, session: session({ url: 'https://claude.com/cai/oauth/authorize?x=9' }) });
+    await open();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Login code' }), { target: { value: 'dead#code' } });
+    await tick();
+    expect(screen.getByRole('link', { name: /Open the Claude login page/ })).toHaveAttribute('href', 'https://claude.com/cai/oauth/authorize?x=9');
+    expect(screen.getByRole('textbox', { name: 'Login code' })).toHaveValue(''); // the code of the dead link is gone
   });
 
   it('says so and offers a new start when the login has ended', async () => {
@@ -177,5 +279,86 @@ describe('the person reads plain words, never the API call', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
       expect(await screen.findByText(/took too long/)).toBeInTheDocument();
     } finally { vi.useRealTimers(); }
+  });
+});
+
+// The isolated check of 2026-11-24: an install whose default is the signed-out login of the computer
+// can already hold a saved sign-in. Chat's card offers it, so the person need not sign in again.
+describe('ClaudeLogin: a saved sign-in that the install already has', () => {
+  const cli = { id: 'cli', label: 'CLI login (this computer)', isCli: true, kind: 'cli' as const, addedAt: null };
+  const saved = { id: 'saved', label: 'Dispatch login', isCli: false, kind: 'saved' as const, addedAt: '2026-11-21T00:00:00.000Z' };
+  const accounts = (claude: unknown[], def = 'cli') =>
+    vi.spyOn(api, 'getAccounts').mockResolvedValue({ claude, codex: [], defaults: { claude: def, codex: 'cli' } } as never);
+
+  it('offers it, makes it the default, and finishes', async () => {
+    accounts([cli, saved]);
+    const setDefault = vi.spyOn(api, 'accountsSetDefault').mockResolvedValue({ claude: 'saved', codex: 'cli' });
+    const onDone = vi.fn();
+    render(<ClaudeLogin offerSaved onDone={onDone} />);
+    const offer = await screen.findByTestId('claude-login-use-saved');
+    expect(offer).toHaveTextContent('Dispatch already has a saved sign-in');
+    expect(offer).toHaveTextContent('no claude.ai connectors');
+    fireEvent.click(screen.getByRole('button', { name: 'Make “Dispatch login” the default' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(setDefault).toHaveBeenCalledWith('claude', 'saved');
+  });
+
+  it('keeps the offer while the sign-in waits for a code, and ends that sign-in when the offer is taken', async () => {
+    accounts([cli, saved]);
+    vi.spyOn(api, 'claudeLoginStart').mockResolvedValue(session({ landsIn: { kind: 'new', label: 'Dispatch login, Nov 24' } }));
+    vi.spyOn(api, 'accountsSetDefault').mockResolvedValue({ claude: 'saved', codex: 'cli' });
+    const cancel = vi.spyOn(api, 'claudeLoginCancel').mockResolvedValue(undefined as never);
+    const onDone = vi.fn();
+    render(<ClaudeLogin offerSaved onDone={onDone} />);
+    await screen.findByTestId('claude-login-use-saved');
+    fireEvent.click(screen.getByRole('button', { name: 'Log in to Claude' }));
+    await screen.findByRole('textbox', { name: 'Login code' });
+    fireEvent.click(screen.getByRole('button', { name: 'Make “Dispatch login” the default' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks the daemon nothing and offers nothing when the caller did not ask for the offer', async () => {
+    const get = accounts([cli, saved]);
+    render(<ClaudeLogin onDone={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(get).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('claude-login-use-saved')).toBeNull();
+  });
+
+  it('offers nothing when the default is not the login of the computer', async () => {
+    const get = accounts([cli, saved, { ...saved, id: 't1', label: 'Team' }], 't1');
+    render(<ClaudeLogin offerSaved onDone={vi.fn()} />);
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('claude-login-use-saved')).toBeNull();
+  });
+
+  it('offers nothing when there is no saved sign-in, or only a login folder', async () => {
+    const get = accounts([cli, { id: 'f1', label: 'Second', isCli: false, kind: 'folder', addedAt: '' }]);
+    render(<ClaudeLogin offerSaved onDone={vi.fn()} />);
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('claude-login-use-saved')).toBeNull();
+  });
+
+  it('says so when the default cannot change, and keeps the sign-in button', async () => {
+    accounts([cli, saved]);
+    vi.spyOn(api, 'accountsSetDefault').mockRejectedValue(new Error('PUT /api/accounts/claude/default failed: 500'));
+    const onDone = vi.fn();
+    render(<ClaudeLogin offerSaved onDone={onDone} />);
+    await screen.findByTestId('claude-login-use-saved');
+    fireEvent.click(screen.getByRole('button', { name: 'Make “Dispatch login” the default' }));
+    expect(await screen.findByText('Could not change the default. You can set it in Settings, Accounts.')).toBeInTheDocument();
+    expect(onDone).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Log in to Claude' })).toBeEnabled();
+  });
+
+  it('a failed read of the accounts leaves the card as it was', async () => {
+    vi.spyOn(api, 'getAccounts').mockRejectedValue(new Error('offline'));
+    render(<ClaudeLogin offerSaved onDone={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('claude-login-use-saved')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Log in to Claude' })).toBeEnabled();
   });
 });

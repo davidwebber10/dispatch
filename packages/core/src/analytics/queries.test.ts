@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
 import * as usageDb from '../db/usage.js';
+import { recordMeasurement, type Measurement } from '../db/telemetry.js';
 import { summary, series, top, records } from './queries.js';
 
 function turn(d: Database.Database, o: Partial<usageDb.ClosedTurnInput> & { id: string; startedAt: string }) {
@@ -191,8 +192,8 @@ describe('analytics queries', () => {
       input: 1311, output: 6, cacheRead: 7425, costUsd: 0.0024469632,
     });
     const s = summary(d, {});
-    // opus: (101 in × $5 + 52 out × $25) / 1e6; sonnet: (10 × $3 + 5 × $15) / 1e6
-    expect(s.apiValueUsd).toBeCloseTo(0.001805 + 0.000105, 9);
+    // opus: (101 in × $5 + 52 out × $25) / 1e6; sonnet 5: (10 × $2 + 5 × $10) / 1e6
+    expect(s.apiValueUsd).toBeCloseTo(0.001805 + 0.00007, 9);
     expect(s.valueIsPartial).toBe(true);
   });
 
@@ -204,7 +205,7 @@ describe('analytics queries', () => {
     const s = summary(d, {});
     expect(s.valueIsPartial).toBe(true);
     // The known part still prices; the unknown part adds nothing rather than a guess.
-    expect(s.apiValueUsd).toBeCloseTo(0.00191, 9);
+    expect(s.apiValueUsd).toBeCloseTo(0.001875, 9);
   });
 
   /*
@@ -224,7 +225,7 @@ describe('analytics queries', () => {
     });
     const s = summary(d, {});
     expect(s.valueIsPartial).toBe(true);
-    expect(s.apiValueUsd).toBeCloseTo(0.00191, 9);
+    expect(s.apiValueUsd).toBeCloseTo(0.001875, 9);
     expect(s.reportedCostUsd).toBeCloseTo(0.002, 9);
   });
 
@@ -240,11 +241,162 @@ describe('analytics queries', () => {
     expect(s.valueIsPartial).toBe(true);
   });
 
+  /*
+   * COST: for each turn and model, the dollars the harness reported when it reported
+   * them, and the list-price estimate when it did not. `costEstimatedUsd` is the
+   * estimated part.
+   */
+  describe('the blended cost', () => {
+    const OPUS = 'claude-opus-5-5';
+    let e: Database.Database;
+    const ledgerTurn = (id: string, at: string) => {
+      usageDb.openTurn(e, { id, terminalId: 'term1', projectId: 'proj1', provider: 'claude-code', model: 'opus', role: '', startedAt: at, transport: 'structured' });
+      return (m: Partial<Measurement>) => recordMeasurement(e, id, { terminalId: 'term1', provider: 'claude-code', sessionId: 's', now: at },
+        { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, model: OPUS, source: 'structured', ...m });
+    };
+    beforeEach(() => { e = new Database(':memory:'); initSchema(e); });
+
+    it('uses the reported dollars of a measurement and estimates a measurement that has none', () => {
+      // Turn 1: the CLI reported dollars per model (the list price would be $20).
+      ledgerTurn('reported', '2026-08-10T10:00:00.000Z')({ eventId: 'r1', output: 1_000_000, reportedCostUsd: 7.01 });
+      usageDb.closeTurn(e, 'reported', '2026-08-10T10:00:30.000Z', 'idle');
+      // Turn 2: a terminal thread, tokens only: 1M output of claude-opus-5-5 = $20 at list price.
+      ledgerTurn('estimated', '2026-08-10T11:00:00.000Z')({ eventId: 'e1', output: 1_000_000 });
+      usageDb.closeTurn(e, 'estimated', '2026-08-10T11:00:30.000Z', 'idle');
+      const s = summary(e, {});
+      expect(s.reportedCostUsd).toBeCloseTo(7.01, 9);
+      expect(s.costEstimatedUsd).toBeCloseTo(20, 9);
+      expect(s.costUsd).toBeCloseTo(27.01, 9);
+      expect(s.apiValueUsd).toBeCloseTo(40, 9); // unchanged: every token at list price
+    });
+
+    it('does not count a turn two times when it has tokens and a turn-level reported cost', () => {
+      // The counter path: usage facts with no dollars, and one cost fact for the turn.
+      const add = ledgerTurn('both', '2026-08-10T10:00:00.000Z');
+      add({ eventId: 'u1', output: 1_000_000 });
+      add({ eventId: 'u2', model: 'claude-fable-5-2', output: 1_000_000 });
+      add({ eventId: 'c1', kind: 'cost', model: 'opus', reportedCostUsd: 3 });
+      usageDb.closeTurn(e, 'both', '2026-08-10T10:00:30.000Z', 'idle');
+      const s = summary(e, {});
+      expect(s.costUsd).toBeCloseTo(3, 9);
+      expect(s.costEstimatedUsd).toBe(0);
+      expect(s.reportedCostUsd).toBeCloseTo(3, 9);
+    });
+
+    it('estimates only the model of a turn that has no reported dollars', () => {
+      const add = ledgerTurn('mixed', '2026-08-10T10:00:00.000Z');
+      add({ eventId: 'm1', output: 1_000_000, reportedCostUsd: 5 });
+      add({ eventId: 'm2', model: 'claude-sonnet-5-5', output: 1_000_000 }); // $10 at list price
+      add({ eventId: 'm3', model: 'some-future-model', output: 1_000_000 }); // no price: not valued
+      usageDb.closeTurn(e, 'mixed', '2026-08-10T10:00:30.000Z', 'idle');
+      const s = summary(e, {});
+      expect(s.costUsd).toBeCloseTo(15, 9);
+      expect(s.costEstimatedUsd).toBeCloseTo(10, 9);
+      expect(s.valueIsPartial).toBe(true);
+    });
+
+    it('covers turns from before the ledger and obeys the filters', () => {
+      turn(e, { id: 'old-priced', startedAt: '2026-08-10T10:00:00.000Z', endedAt: '2026-08-10T10:00:30.000Z', model: OPUS, output: 1_000_000 });
+      turn(e, { id: 'old-reported', startedAt: '2026-08-12T10:00:00.000Z', endedAt: '2026-08-12T10:00:10.000Z',
+        provider: 'opencode', model: 'openrouter/z-ai/glm-5.2', input: 100, output: 5, costUsd: 0.002 });
+      const s = summary(e, {});
+      expect(s.costEstimatedUsd).toBeCloseTo(20, 9);
+      expect(s.costUsd).toBeCloseTo(20.002, 9);
+      expect(summary(e, { provider: 'opencode' })).toMatchObject({ costEstimatedUsd: 0 });
+      expect(summary(e, { provider: 'opencode' }).costUsd).toBeCloseTo(0.002, 9);
+      expect(summary(e, { from: '2026-09-01T00:00:00.000Z' })).toMatchObject({ costUsd: 0, costEstimatedUsd: 0 });
+    });
+
+    it('names the price table version of this change', () => {
+      expect(summary(e, {}).pricingVersion).toBe('claude-list-2026-11-28');
+    });
+  });
+
+  /*
+   * Real data has turns left open for days: one of 109.5 hours with 0 output tokens and
+   * outcome `exit`. That is a thread nobody closed, not a long turn, and it must not be
+   * the "Longest turn" record.
+   */
+  it('the longest turn record ignores a 109-hour exit turn with no usage', () => {
+    turn(d, { id: 'stuck', startedAt: '2026-08-01T00:00:00.000Z', endedAt: '2026-08-05T13:30:00.000Z', outcome: 'exit', messages: 0 });
+    expect(records(d).longestTurnSeconds).toBe(60);
+  });
+
+  it('the longest turn record counts only turns that reported usage and ended idle, needs_help or scheduled', () => {
+    turn(d, { id: 'err', startedAt: '2026-08-02T00:00:00.000Z', endedAt: '2026-08-02T05:00:00.000Z', outcome: 'error', output: 5 });
+    turn(d, { id: 'int', startedAt: '2026-08-03T00:00:00.000Z', endedAt: '2026-08-03T05:00:00.000Z', outcome: 'interrupted', output: 5 });
+    turn(d, { id: 'silent-idle', startedAt: '2026-08-04T00:00:00.000Z', endedAt: '2026-08-04T05:00:00.000Z', outcome: 'idle', messages: 0 });
+    expect(records(d).longestTurnSeconds).toBe(60);
+    turn(d, { id: 'ask', startedAt: '2026-08-06T00:00:00.000Z', endedAt: '2026-08-06T00:02:00.000Z', outcome: 'needs_help', output: 5 });
+    expect(records(d).longestTurnSeconds).toBe(120);
+    turn(d, { id: 'wake', startedAt: '2026-08-07T00:00:00.000Z', endedAt: '2026-08-07T00:03:00.000Z', outcome: 'scheduled', output: 5 });
+    expect(records(d).longestTurnSeconds).toBe(180);
+    // A ledger turn (telemetry_version 1) uses its stored duration.
+    usageDb.openTurn(d, { id: 'v1', terminalId: 'term1', projectId: 'proj1', provider: 'claude-code', model: '', role: '', startedAt: '2026-08-08T00:00:00.000Z', transport: 'structured' });
+    usageDb.closeTurn(d, 'v1', '2026-08-08T00:10:00.000Z', 'idle');
+    expect(records(d).longestTurnSeconds).toBe(180); // no usage fact: not a record
+    d.prepare("UPDATE usage_turns SET messages=1 WHERE id='v1'").run();
+    expect(records(d).longestTurnSeconds).toBe(600);
+  });
+
+  it('the duration series is the median of a bucket, not the mean', () => {
+    const day = '2026-08-20';
+    turn(d, { id: 'd1', startedAt: `${day}T01:00:00.000Z`, endedAt: `${day}T01:00:10.000Z` });
+    turn(d, { id: 'd2', startedAt: `${day}T02:00:00.000Z`, endedAt: `${day}T02:00:20.000Z` });
+    turn(d, { id: 'd3', startedAt: `${day}T03:00:00.000Z`, endedAt: `${day}T05:30:00.000Z` }); // 9000 s
+    const point = () => series(d, { metric: 'duration', groupBy: 'none' }).find((p) => p.day === day);
+    expect(point()).toEqual({ day, key: '', value: 20 });
+    // An even count: the mean of the two middle values.
+    turn(d, { id: 'd4', startedAt: `${day}T06:00:00.000Z`, endedAt: `${day}T06:00:40.000Z` });
+    expect(point()!.value).toBe(30);
+  });
+
+  it('the duration series keeps one median per key and stays in day order', () => {
+    turn(d, { id: 'e1', startedAt: '2026-08-10T12:00:00.000Z', endedAt: '2026-08-10T12:05:00.000Z', outcome: 'needs_help' });
+    const pts = series(d, { metric: 'duration', groupBy: 'outcome' });
+    expect(pts).toEqual([
+      { day: '2026-08-10', key: 'idle', value: 20 },        // 30 s and 10 s
+      { day: '2026-08-10', key: 'needs_help', value: 300 },
+      { day: '2026-08-12', key: 'idle', value: 60 },
+    ]);
+  });
+
   it('reports all-time records', () => {
     const r = records(d);
     expect(r.totalTokens).toBe(168);
     expect(r.busiestDay).toBe('2026-08-10');
     expect(r.topModel).toBe('claude-opus-5');
     expect(r.activeDays).toBe(2);
+  });
+});
+
+describe('claude-haiku-5-5 in Analytics (owner decision AN-11)', () => {
+  it('values Haiku 5.5 tokens at $0.10 and $0.50 per million, in the API value and in the estimated cost', () => {
+    const d = new Database(':memory:');
+    initSchema(d);
+    turn(d, { id: 'h', startedAt: '2026-11-20T10:00:00.000Z', endedAt: '2026-11-20T10:00:30.000Z', model: 'claude-haiku-5-5', input: 1_000_000, output: 1_000_000 });
+    const s = summary(d, {});
+    expect(s.apiValueUsd).toBeCloseTo(0.6, 9); // $6.00 at the claude-haiku-4-5 rates the row held before
+    expect(s.costEstimatedUsd).toBeCloseTo(0.6, 9);
+    expect(s.costUsd).toBeCloseTo(0.6, 9);
+  });
+
+  it('keeps the value of claude-haiku-4-5 tokens', () => {
+    const d = new Database(':memory:');
+    initSchema(d);
+    turn(d, { id: 'h4', startedAt: '2026-11-20T10:00:00.000Z', endedAt: '2026-11-20T10:00:30.000Z', model: 'claude-haiku-4-5-20251001', input: 1_000_000, output: 1_000_000 });
+    expect(summary(d, {}).apiValueUsd).toBeCloseTo(6, 9);
+  });
+});
+
+describe('claude-sonnet-5 and claude-fable-5-1 in Analytics (owner decision AN-13)', () => {
+  it('values a Fable 5.1 cache read at $0.25 and Sonnet 5 at $2 and $10 per million', () => {
+    const d = new Database(':memory:');
+    initSchema(d);
+    turn(d, { id: 'f', startedAt: '2026-11-20T10:00:00.000Z', endedAt: '2026-11-20T10:00:30.000Z', model: 'claude-fable-5-1', cacheRead: 1_000_000 });
+    expect(summary(d, {}).apiValueUsd).toBeCloseTo(0.25, 9); // $1.00 before
+    expect(summary(d, {}).costEstimatedUsd).toBeCloseTo(0.25, 9);
+    turn(d, { id: 's', startedAt: '2026-11-20T11:00:00.000Z', endedAt: '2026-11-20T11:00:30.000Z', model: 'claude-sonnet-5', input: 1_000_000, output: 1_000_000 });
+    expect(summary(d, {}).apiValueUsd).toBeCloseTo(0.25 + 12, 9); // + $18.00 before
   });
 });

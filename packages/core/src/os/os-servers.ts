@@ -199,10 +199,10 @@ export function gatewayInfo(): { instructions: string | null; tools: Map<string,
 /**
  * Harnesses that do not put an MCP server's `instructions` into the model's context, so the box adds
  * the text to their system prompt instead. Measured 2026-11-11 by capturing the model request: Claude
- * Code 2.1.322 and Codex 0.167 send the instructions; OpenCode 1.19 and Grok could not be measured,
+ * Code 2.1.322 and Codex 0.167 send the instructions; OpenCode 1.19, Grok and Antigravity were not measured,
  * so they get the prompt copy (a copy too many costs tokens; a copy too few loses the rules).
  */
-export const PROMPT_INSTRUCTIONS_HARNESSES: readonly string[] = ['opencode', 'grok'];
+export const PROMPT_INSTRUCTIONS_HARNESSES: readonly string[] = ['opencode', 'grok', 'antigravity'];
 
 // ── Which servers smart approvals count as company tools ───────────────────────
 // The names change per thread (collisions) and per person (systems), so the spawner sets them here

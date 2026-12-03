@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type UIEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type UIEvent } from 'react';
 import { MessageScroller, useMessageScroller } from '@shadcn/react/message-scroller';
 import { Rows, X } from '@phosphor-icons/react';
+import { WaveformIcon } from '../common/WaveformIcon';
 import { useEndless } from '../../stores/endless';
 import { useProjects } from '../../stores/projects';
 import { useDraft, appendToDraft } from '../../hooks/useDraft';
 import { useBootstrapOlderPages } from '../../hooks/useBootstrapOlderPages';
-import { LoadEarlierButton, Thinking } from '../tabs/chat/ChatView';
+import { LoadEarlierButton, Thinking, JumpButton } from '../tabs/chat/ChatView';
 import { InsightText } from '../InsightText';
 import { WorkingIndicator } from '../WorkingIndicator';
 import { ImageViewerHost } from '../ChatImage';
@@ -15,13 +16,21 @@ import { rowKeyOf } from './convItems';
 import { ProjectMenuSection } from './ProjectPicker';
 
 import { ClaudeLogin, isClaudeAuthError } from './ClaudeLogin';
+import { api } from '../../api/client';
+import { useChatAccount } from './ChatAccount';
+import { RunningPill } from './ChatThreads';
+import { ChatSignInPill } from './ChatSignInPill';
 import { PillComposer } from '../composer/PillComposer';
 import { useSlashMenu, runModelEffortCommand } from '../composer/slash/useSlashMenu';
 import { usePickerRequest } from '../../stores/pickerRequest';
-import { modelOptionsFor } from '../../lib/modelName';
 import { ChatModelSwitcher } from './ChatModelSwitcher';
 import { useChatSettings } from './useChatSettings';
+import { chatActiveModel, chatModelOptions, modelChange, slashHarnessOf } from './chatHarness';
+import { useDaemonModels } from '../tabs/chat/modelControls';
 import { useDictation } from '../../hooks/useDictation';
+import { useVoiceSession } from '../../hooks/useVoiceSession';
+import { VoiceBar, VoiceNotice, VoiceProblemModal } from './VoiceBar';
+import { VoiceSendNotice } from './VoiceSends';
 import { useSettings } from '../../stores/settings';
 import type { EndlessImage, EndlessFile } from '../../api/types';
 import { hostCopy } from '../../lib/hostCopy';
@@ -44,12 +53,14 @@ function BootstrapOlder() {
  * returns to null ("Back to latest"), scrollToEnd resumes following.
  * It scrolls only when the focus changes: a later prepend or append must not move the reader.
  */
-function FocusScroll() {
+function FocusScroll({ restoring }: { restoring: boolean }) {
   const focus = useEndless((s) => s.focus);
   const sendCount = useEndless((s) => s.sendCount);
   const messages = useEndless((s) => s.messages);
   const { scrollToMessage, scrollToEnd } = useMessageScroller();
-  const scrolledFocus = useRef<number | null>(null);
+  // A return to Chat puts the reader back where they were (RestoreScroll): the focus they had
+  // already reached is not jumped to again.
+  const scrolledFocus = useRef<number | null>(restoring ? focus : null);
   const prevFocus = useRef<number | null>(focus);
   useEffect(() => {
     const was = prevFocus.current;
@@ -75,6 +86,65 @@ function FocusScroll() {
   return null;
 }
 
+/** Same as the Provider's scrollEdgeThreshold: closer than this to the end counts as at the end. */
+const EDGE_PX = 48;
+
+/** Where the reader was: the first message on screen and its top relative to the viewport top. */
+type ScrollSpot = { id: string; offset: number };
+
+/**
+ * Where the reader was when Chat last unmounted (another view, a thread). null after a full
+ * reload, so a reload still opens at the end. A spot of null means the reader was at the end.
+ */
+let savedSpot: { spot: ScrollSpot | null } | null = null;
+
+/** Test hook: forget the saved spot, as a reload does. */
+export function resetChatScrollForTest(): void { savedSpot = null; }
+
+function readSpot(viewport: HTMLElement, content: HTMLElement): ScrollSpot | null {
+  if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= EDGE_PX) return null;
+  const top = viewport.getBoundingClientRect().top;
+  // The scroller's items are the content's direct children (the same rows it anchors a prepend on).
+  for (const el of Array.from(content.children)) {
+    const id = el instanceof HTMLElement ? el.dataset.messageId : undefined;
+    if (!id) continue;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > top) return { id, offset: r.top - top };
+  }
+  return null;
+}
+
+/**
+ * Chat unmounts when the user opens another view. On the way out this saves the first message on
+ * screen; on the way back it puts that message at the same place, by its id, not by scrollTop:
+ * messages that arrived while away, or an older page, change the heights. It runs after the
+ * scroller's own first scroll to the end, in the same commit, so the end never paints. A reader who
+ * was at the end gets the end, and the scroller follows new messages as before.
+ */
+function RestoreScroll() {
+  const { scrollToMessage } = useMessageScroller();
+  // React 18 passes no ref to the scroller's parts, and a parent's ref is not set yet when this
+  // layout effect runs. A marker of its own, beside the viewport in the Root, finds them.
+  const mark = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const spot = savedSpot?.spot ?? null;
+    savedSpot = null;
+    const vp = mark.current?.parentElement?.querySelector<HTMLElement>(':scope > [data-chat-viewport]') ?? null;
+    const box = vp?.querySelector<HTMLElement>(':scope > [data-chat-content]') ?? null;
+    if (spot && vp && box) {
+      const el = Array.from(box.children).find((c) => c instanceof HTMLElement && c.dataset.messageId === spot.id);
+      // align 'start' puts the row at the content's top padding plus scrollMargin: take the padding off.
+      if (el) scrollToMessage(spot.id, { align: 'start', scrollMargin: spot.offset - (parseFloat(getComputedStyle(box).paddingTop) || 0) });
+    }
+    // The elements are taken now. On unmount the nodes are still in the page when this cleanup
+    // runs, so they can still be measured.
+    return () => { if (vp && box) savedSpot = { spot: readSpot(vp, box) }; };
+    // Once per mount: a later render must not move the reader.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return <span ref={mark} hidden />;
+}
+
 /** How long the key stays a Send after a send ends (see settling in Composer). */
 const SETTLE_MS = 400;
 
@@ -93,6 +163,18 @@ const clearImagesLost = () => { imagesLostCount = 0; imagesLostHadText = false; 
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/**
+ * The sign-in of the account that runs Chat. Chat on the default account: the generic card. Chat switched
+ * to an account of its own: that account is signed in again (the generic card would repair the default).
+ * The computer's CLI login cannot be repaired from here.
+ */
+function ChatSignIn({ onDone }: { onDone: () => void }) {
+  const { pinned, label } = useChatAccount();
+  if (pinned === 'cli') return <div style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>Chat runs on the CLI login of the daemon's computer. Run claude there and sign in, or pick another account with the usage ring.</div>;
+  if (pinned) return <ClaudeLogin buttonLabel={`Sign in again to ${label ?? 'this account'}`} start={() => api.accountsClaudeLogin(label ?? '', pinned)} onDone={onDone} />;
+  return <ClaudeLogin offerSaved onDone={onDone} />;
+}
+
 function TurnError({ text, mobile = false }: { text: string; mobile?: boolean }) {
   const [retryError, setRetryError] = useState<string | null>(null);
   const retry = () => {
@@ -104,7 +186,7 @@ function TurnError({ text, mobile = false }: { text: string; mobile?: boolean })
       <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word' }}>{text}{retryError && <><br />{retryError}</>}</span>
       <button type="button" onClick={retry} style={{ flexShrink: 0, padding: '5px 12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', background: 'var(--color-elevated)', color: 'var(--color-text-primary)', cursor: 'pointer' }}>Retry</button>
       {/* A login problem: log the daemon in from here, then send the message again. */}
-      {isClaudeAuthError(text) && <div style={{ flexBasis: '100%' }}><ClaudeLogin onDone={retry} /></div>}
+      {isClaudeAuthError(text) && <div style={{ flexBasis: '100%' }}><ChatSignIn onDone={retry} /></div>}
     </div>
   );
 }
@@ -120,6 +202,9 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
     const cur = textRef.current;
     setText(cur.trim() ? `${cur.replace(/\s+$/, '')} ${spoken}` : spoken);
   });
+  // Voice mode: the Talk key beside the mic starts a live voice session, and the voice bar then takes
+  // the composer's place until the session ends. Chat only: no other composer has the key.
+  const voice = useVoiceSession();
   const taRef = useRef<HTMLTextAreaElement>(null);
   const [dragActive, setDragActive] = useState(false); // drives the drop-target cue
   const [images, setImages] = useState<EndlessImage[]>([]);
@@ -167,23 +252,26 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
   // The "/" menu: Chat's short list (/model, /effort, /stop). The model and effort are one Chat-wide setting, on the same
   // chip as a thread's. A refused change is also a visible line above the box (not only the chip's own status), like a failed send.
   const chat = useChatSettings();
-  const applyChat = async (change: { model?: string | null; effort?: string | null }): Promise<string> => {
+  const applyChat = async (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null }): Promise<string> => {
     try { return await chat.apply(change); }
     catch (err) { setSendError(`Model change refused: ${errorText(err)}`); throw err; }
   };
-  const chatModels = modelOptionsFor('claude-code', [], chat.settings?.model ?? chat.settings?.defaultModel);
+  // The harness in use (Claude or Codex) decides the models and efforts of the "/" menu, as it does the card's.
+  const chatHarness = slashHarnessOf(chat.settings);
+  const chatCodexModels = useDaemonModels(chatHarness === 'codex' ? 'codex' : undefined);
+  const chatModels = chatModelOptions(chat.settings, chatCodexModels);
   const slash = useSlashMenu({
-    surface: 'chat', harness: 'claude-code', value: text, setValue: setText, mobile,
-    model: chat.settings ? chat.settings.model ?? chat.settings.defaultModel : null, effort: chat.settings?.effort ?? null,
+    surface: 'chat', harness: chatHarness, value: text, setValue: setText, mobile,
+    model: chat.settings ? chatActiveModel(chat.settings) : null, effort: chat.settings?.effort ?? null,
     models: chatModels,
     run: async (name, args) => {
       if (name === 'stop') { await useEndless.getState().stop(); return; }
       if (!chat.settings) throw new Error(hostCopy('chat.settings.unavailable', 'Chat settings are not available on this daemon.'));
       if (name === 'model' || name === 'effort') {
         return runModelEffortCommand({
-          harness: 'claude-code', name, args, models: chatModels,
+          harness: chatHarness, name, args, models: chatModels,
           openPicker: () => usePickerRequest.getState().request('chat'),
-          pickModel: async (value) => { await applyChat({ model: value }); return 'Saved for all of Chat. Applies from the next message.'; },
+          pickModel: async (value) => { await applyChat({ model: chat.settings ? modelChange(chat.settings, value) : value }); return 'Saved for all of Chat. Applies from the next message.'; },
           pickEffort: async (level) => { await applyChat({ effort: level }); return 'Saved for all of Chat. Applies from the next message.'; },
         });
       }
@@ -342,6 +430,13 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
         {attachNotice && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)', wordBreak: 'break-word' }}>{attachNotice}</div>}
         {/* The shared composer (composer/PillComposer.tsx). The + holds Project and Add file. */}
         <input ref={fileRef} type="file" accept={CHAT_ACCEPT} multiple hidden onChange={(e) => void onFiles(e)} />
+        <VoiceNotice voice={voice} />
+        {/* Talk always shows. When voice cannot work, a tap opens this modal: what is wrong and how to fix it. */}
+        <VoiceProblemModal voice={voice} />
+        {/* What the voice sent to the Inbox (4.17.0, option C): a short pop-up above the bar while Talk is live. */}
+        <VoiceSendNotice live={voice.live} mobile={mobile} />
+        {/* Voice mode: the bar is here in place of the composer. It keeps a Stop for a running turn. */}
+        {voice.live ? <VoiceBar voice={voice} mobile={mobile} turnBusy={busy} onStopTurn={stop} /> : (
         <PillComposer
             pluginContext={{ surface: 'chat' }}
           value={text}
@@ -356,22 +451,34 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
           slash={slash.overlay}
           dictation={dictation}
           sttConfigured={sttConfigured}
+          // The Talk key, in the mic's own shape (PillComposer's key: 42px on a phone, 32px on a desktop).
+          // PillComposer hides it with the mic while a dictation runs, so the two never run together.
+          // padding 0: the global button padding would squeeze the icon of a fixed-width key.
+          beforeMic={(
+            <button type="button" aria-label="Talk" title="Talk: start voice mode" onClick={() => void voice.start(project)}
+              style={{ flex: 'none', width: mobile ? 42 : 32, height: mobile ? 42 : 32, padding: 0, borderRadius: '50%', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>
+              <WaveformIcon size={mobile ? 21 : 18} />
+            </button>
+          )}
           textareaRef={taRef}
           textareaProps={{ 'aria-label': 'Message', onPaste, onKeyDown: slash.onKeyDown }}
           mobile={mobile}
         />
-        {/* The model and effort of all of Chat: the chip opens the card. */}
-        {chat.settings && (
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <ChatModelSwitcher settings={chat.settings} apply={applyChat} reload={chat.reload} />
-          </div>
         )}
+        {/* The model and effort card of all of Chat. It draws nothing until the header or the "/" menu asks. */}
+        {chat.settings && <ChatModelSwitcher settings={chat.settings} apply={applyChat} reload={chat.reload} />}
       </div>
     </div>
   );
 }
 
-export function EndlessColumn({ mobile = false }: { mobile?: boolean } = {}) {
+export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = false }: {
+  mobile?: boolean;
+  /** The running pill's tap: show the one list of Chat's threads. */
+  onShowThreads?: () => void;
+  /** That list is already beside the messages (the desktop's right column), so the pill would repeat it. */
+  threadsShown?: boolean;
+} = {}) {
   const messages = useEndless((s) => s.messages);
   const hasMore = useEndless((s) => s.hasMore);
   const loadingOlder = useEndless((s) => s.loadingOlder);
@@ -384,6 +491,8 @@ export function EndlessColumn({ mobile = false }: { mobile?: boolean } = {}) {
   const turn = useEndless((s) => s.turn);
   const pending = useEndless((s) => s.pending);
   const busy = turn.status === 'waiting' || turn.status === 'running';
+  // Read once per mount: whether this mount returns to a spot the reader left (RestoreScroll).
+  const [restoring] = useState(() => !!savedSpot?.spot);
 
   const onScroll = (e: UIEvent<HTMLDivElement>) => {
     if (e.currentTarget.scrollTop < 120 && hasMore && !loadingOlder) void loadOlder();
@@ -394,8 +503,8 @@ export function EndlessColumn({ mobile = false }: { mobile?: boolean } = {}) {
     <div className="chat-scope" style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }}>
       <MessageScroller.Provider autoScroll defaultScrollPosition="end" scrollEdgeThreshold={48}>
         <MessageScroller.Root style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
-          <MessageScroller.Viewport preserveScrollOnPrepend onScroll={onScroll} style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
-            <MessageScroller.Content style={{ maxWidth: 768, margin: '0 auto', padding: mobile ? '24px 16px' : '24px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <MessageScroller.Viewport data-chat-viewport="" preserveScrollOnPrepend onScroll={onScroll} style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+            <MessageScroller.Content data-chat-content="" style={{ maxWidth: 768, margin: '0 auto', padding: mobile ? '24px 16px' : '24px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
               <LoadEarlierButton show={hasMore && !loadingOlder} onClick={() => void loadOlder()} />
               {loaded && messages.length === 0 && !busy && (
                 <div style={{ margin: '20vh auto 0', color: 'var(--color-text-tertiary)', fontSize: fontVar(14) }}>One chat that never ends. Say something.</div>
@@ -417,8 +526,16 @@ export function EndlessColumn({ mobile = false }: { mobile?: boolean } = {}) {
               {turn.status === 'interrupted' && <TurnError mobile={mobile} text={hostCopy('thread.interrupted', 'The daemon restarted during the last turn, so the turn stopped.')} />}
             </MessageScroller.Content>
           </MessageScroller.Viewport>
+          <div data-testid="chat-float-dock"
+            style={{ position: 'absolute', right: mobile ? 14 : 18, bottom: 12, zIndex: 5, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {/* Left to right: the Threads pill, then the arrow, so the arrow keeps the corner. */}
+            {!threadsShown && <RunningPill onOpen={onShowThreads} />}
+            {/* Off the tail window, "Back to latest" (below) loads the newest page; the arrow would stop at the window's end. */}
+            {atTail && <JumpButton docked />}
+          </div>
+          <RestoreScroll />
           <BootstrapOlder />
-          <FocusScroll />
+          <FocusScroll restoring={restoring} />
         </MessageScroller.Root>
       </MessageScroller.Provider>
       {!atTail && (
@@ -427,6 +544,9 @@ export function EndlessColumn({ mobile = false }: { mobile?: boolean } = {}) {
           Back to latest
         </button>
       )}
+      {/* An account signed out for Chat (its own turn, or threads it started): sign in from here. At the
+          bottom, right above the composer (owner, 2026-11-28). */}
+      <ChatSignInPill mobile={mobile} />
       <Composer mobile={mobile} />
     </div>
     </ImageViewerHost>

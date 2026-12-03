@@ -69,10 +69,14 @@ fi
 # (packages/core/src/os/login-policy.ts). A start that is not root cannot write it, so it must find it.
 POLICY_DROPIN=/run/dispatch/claude-policy
 LOGIN_DROPIN="$POLICY_DROPIN/10-dispatch-login.json"
+# Claude Code's managed skills folder (/etc/claude-code/.claude/skills) leads here. Only the daemon (root)
+# writes it: the platform's connection skills (packages/core/src/os/os-skills.ts). Not emptied: the
+# daemon replaces its content from the platform's answer at start.
+MANAGED_SKILLS=/run/dispatch/claude-skills
 if [ "$(id -u)" = "0" ]; then
-  mkdir -p "$POLICY_DROPIN"
-  chown 0:0 /run/dispatch "$POLICY_DROPIN"
-  chmod 755 /run/dispatch "$POLICY_DROPIN"
+  mkdir -p "$POLICY_DROPIN" "$MANAGED_SKILLS"
+  chown 0:0 /run/dispatch "$POLICY_DROPIN" "$MANAGED_SKILLS"
+  chmod 755 /run/dispatch "$POLICY_DROPIN" "$MANAGED_SKILLS"
   find "$POLICY_DROPIN" -mindepth 1 -delete
   if [ "${DISPATCH_ALLOW_MODEL_GATEWAY:-}" != "1" ]; then
     install -o 0 -g 0 -m 644 "$POLICY_DIR/claude-login-dropin.json" "$LOGIN_DROPIN"
@@ -82,10 +86,10 @@ elif ! grep -q '"forceLoginMethod"' "$LOGIN_DROPIN" 2>/dev/null; then
   echo "       container as root (privilege separation), or keep the image's /run/dispatch. Refusing to start." >&2
   exit 1
 fi
-for d in /run/dispatch "$POLICY_DROPIN"; do
+for d in /run/dispatch "$POLICY_DROPIN" "$MANAGED_SKILLS"; do
   [ -e "$d" ] || continue
   if [ "$(stat -c '%u' "$d")" != "0" ] || [ $(( 0$(stat -c '%a' "$d") & 022 )) -ne 0 ]; then
-    echo "FATAL: $d must belong to root and be writable by root only (it holds harness policy). Refusing to start." >&2
+    echo "FATAL: $d must belong to root and be writable by root only (it holds harness policy or managed skills). Refusing to start." >&2
     exit 1
   fi
 done

@@ -286,3 +286,101 @@ describe('usage recorder', () => {
   });
 
 });
+
+describe('usage recorder: surface, effort, account and fast mode of a turn', () => {
+  let d: Database.Database;
+  let mgr: EventEmitter;
+  let termId: string;
+  let projectId: string;
+  const turn = () => d.prepare('SELECT surface, effort, account_id, fast, outcome FROM usage_turns ORDER BY started_at, rowid').all() as any[];
+  const claudeResult = (extra: Record<string, unknown>) => ({
+    type: 'result', session_id: 'native', telemetry: { counterScope: 'p1' }, total_cost_usd: 0.2,
+    modelUsage: { 'claude-sonnet-5': { inputTokens: 100, outputTokens: 80, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+    ...extra,
+  });
+
+  beforeEach(() => {
+    d = new Database(':memory:');
+    initSchema(d);
+    projectId = randomUUID();
+    sessionsDb.create(d, { id: projectId, provider: 'claude-code', name: 'P', workingDir: '/tmp/p' });
+    termId = randomUUID();
+    terminalsDb.create(d, { id: termId, sessionId: projectId, type: 'claude-code', label: 'chat' });
+    mgr = new EventEmitter();
+    attachUsageRecorder(mgr, { db: d });
+  });
+
+  it('a thread turn stores the effort and the account of the thread, and surface thread', () => {
+    terminalsDb.writeConfigRaw(d, termId, { role: 'builder', effort: 'high', accountId: 'acct-2' });
+    mgr.emit('busy', termId);
+    mgr.emit('event', termId, FRAME);
+    mgr.emit('idle', termId);
+    expect(turn()).toEqual([{ surface: 'thread', effort: 'high', account_id: 'acct-2', fast: null, outcome: 'idle' }]);
+  });
+
+  it('a thread with no effort and no pinned account stores empty text, and bad config values are not stored', () => {
+    mgr.emit('busy', termId); mgr.emit('idle', termId);
+    terminalsDb.writeConfigRaw(d, termId, { effort: 7, accountId: { id: 'x' } });
+    mgr.emit('busy', termId); mgr.emit('idle', termId);
+    expect(turn().map((t) => [t.surface, t.effort, t.account_id])).toEqual([['thread', '', ''], ['thread', '', '']]);
+  });
+
+  it('a runner turn (a run of a schedule) is surface scheduled', () => {
+    terminalsDb.writeConfigRaw(d, termId, { runner: true, runnerPrompt: 'never stored' });
+    const runner = new EventEmitter();
+    attachUsageRecorder(runner, { db: d, transport: 'runner' });
+    runner.emit('busy', termId);
+    runner.emit('event', termId, FRAME);
+    runner.emit('idle', termId);
+    expect(turn()).toEqual([{ surface: 'scheduled', effort: '', account_id: '', fast: null, outcome: 'idle' }]);
+    expect((d.prepare('SELECT transport FROM usage_turns').get() as any).transport).toBe('runner');
+  });
+
+  it('the Claude result frame sets fast: on is 1, off is 0, and a turn with no result stays not known', () => {
+    mgr.emit('busy', termId);
+    mgr.emit('event', termId, claudeResult({ fast_mode_state: 'on' }));
+    expect(turn()[0].fast).toBe(1); // written when the result arrives, before the turn ends
+    mgr.emit('idle', termId);
+    mgr.emit('busy', termId);
+    mgr.emit('event', termId, claudeResult({ fast_mode_state: 'off', total_cost_usd: 0.3,
+      modelUsage: { 'claude-sonnet-5': { inputTokens: 130, outputTokens: 90, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } }));
+    mgr.emit('idle', termId);
+    mgr.emit('busy', termId);
+    mgr.emit('event', termId, { ...FRAME, telemetry: { counterScope: 'p1' } });
+    mgr.emit('idle', termId);
+    expect(turn().map((t) => t.fast)).toEqual([1, 0, null]);
+    // The fast flag changes no usage figure.
+    expect(rows(d).map((t) => [t.input_tokens, t.output_tokens])).toEqual([[100, 80], [30, 10], [0, 0]]);
+  });
+
+  it('a fast mode state that is not on or off is not known', () => {
+    mgr.emit('busy', termId);
+    mgr.emit('event', termId, claudeResult({ fast_mode_state: 'cooldown' }));
+    mgr.emit('idle', termId);
+    mgr.emit('busy', termId);
+    mgr.emit('event', termId, claudeResult({ total_cost_usd: 0.3 }));
+    mgr.emit('idle', termId);
+    expect(turn().map((t) => t.fast)).toEqual([null, null]);
+  });
+
+  it('a manager that knows the speed of its session (Codex) sets fast when usage arrives; not known sets nothing', () => {
+    const codexId = randomUUID();
+    terminalsDb.create(d, { id: codexId, sessionId: projectId, type: 'codex', label: 'cx' });
+    let speed: boolean | null = true;
+    const cx = Object.assign(new EventEmitter(), { reportedFastOf: (id: string) => (id === codexId ? speed : null) });
+    attachUsageRecorder(cx, { db: d });
+    const gauge = (total: number) => ({
+      type: 'assistant', subtype: 'context_fill', message: { role: 'assistant', model: 'gpt-6.1-sol', content: [], usage: { input_tokens: 5, output_tokens: 1 } },
+      telemetry: { sessionId: 'cx-thread', counter: { key: 'codex-tokens', baselineOnly: false, totals: { input: total, output: 10, cacheRead: 0, cacheCreate: 0 } } },
+    });
+    const rowsOf = () => d.prepare('SELECT fast, input_tokens FROM usage_turns WHERE terminal_id=? ORDER BY started_at, rowid').all(codexId) as any[];
+    cx.emit('busy', codexId); cx.emit('event', codexId, gauge(100)); cx.emit('idle', codexId);
+    speed = false;
+    cx.emit('busy', codexId); cx.emit('event', codexId, gauge(150)); cx.emit('idle', codexId);
+    speed = null;
+    cx.emit('busy', codexId); cx.emit('event', codexId, gauge(175)); cx.emit('idle', codexId);
+    expect(rowsOf().map((t) => t.fast)).toEqual([1, 0, null]);
+    // The first reading of a counter is only the last call (partial); the next ones are differences.
+    expect(rowsOf().map((t) => t.input_tokens)).toEqual([5, 50, 25]);
+  });
+});

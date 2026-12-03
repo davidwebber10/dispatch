@@ -9,6 +9,13 @@ import type { ConvItem, PendingPermission } from '../../../api/types';
 import { useOverseer } from '../store';
 import { useProjects } from '../../../stores/projects';
 import { ConversationStream } from './Stream';
+import { setFoldsOpenForTest } from '../../tabs/chat/timeline/activityFold';
+import { setToolLookForTest as pinToolLook } from '../../tabs/chat/timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 // jsdom lacks the observers + scroll APIs the MessageScroller primitive touches.
 beforeAll(() => {
@@ -20,6 +27,8 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  // A tool strip folds under one row (activityFold.tsx); these tests read the rows inside it.
+  setFoldsOpenForTest(true);
   // ConversationStream now gates coordinator fields on activeId === coordinatorProject
   // (the cross-tab bleed fix) — tests must set the viewed project to match, or the
   // gating (correctly) blanks the stream as belonging to another project.

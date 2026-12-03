@@ -18,10 +18,37 @@ export const FIXED_CONTEXT_ENV: Record<string, string> = {
   CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1',
 };
 
+/**
+ * How many stdio MCP servers a turn connects at once. The CLI's default is 3 (remote servers: 20), so a turn
+ * with the user's ~20 stdio servers (most of them `npx mcp-remote`) connected them in serial rounds of 3.
+ * Read by the CLI as MCP_SERVER_CONNECTION_BATCH_SIZE (probe 2026-11-28).
+ */
+export const TURN_MCP_BATCH_SIZE = 20;
+
+/** The env of a turn: the fixed context plus the wider MCP connection batch. Compactions load the memory server only. */
+export const TURN_ENV: Record<string, string> = { ...FIXED_CONTEXT_ENV, MCP_SERVER_CONNECTION_BATCH_SIZE: String(TURN_MCP_BATCH_SIZE) };
+
 /** Compactions also hide skills: they never use them, and Haiku has its own cache anyway. */
 export const COMPACTION_ENV: Record<string, string> = { ...FIXED_CONTEXT_ENV, CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1' };
 
-export const FIXED_CONTEXT_SETTINGS = JSON.stringify({ autoMemoryEnabled: false, includeGitInstructions: false, disableAllHooks: true });
+const FIXED_SETTINGS = { autoMemoryEnabled: false, includeGitInstructions: false, disableAllHooks: true };
+export const FIXED_CONTEXT_SETTINGS = JSON.stringify(FIXED_SETTINGS);
+/**
+ * Fast mode (owner, 2026-11-28: a Chat setting, Off by default). `fastMode: true` in `--settings` makes the CLI send
+ * `speed: "fast"`: about 2.5x the output speed for about 2x the price, billed to the usage credits even on a plan. Only a
+ * Chat turn gets it, never a compaction (endlessClaudeArgs) and never a thread (threads do not use this builder). When the
+ * credits run out or a rate limit hits, the CLI falls back to standard speed on its own; the turn goes on.
+ */
+export const FAST_CONTEXT_SETTINGS = JSON.stringify({ ...FIXED_SETTINGS, fastMode: true });
+
+/**
+ * The Claude models with fast mode (research 2026-11-28): Opus 5.5 and Fable 5.2, by id or by their tier alias (the
+ * CLI's `opus` and `fable` name those versions). Any other model gets no flag.
+ */
+export function claudeFastModel(model: string): boolean {
+  const m = model.trim().toLowerCase();
+  return m === 'opus' || m === 'fable' || /^claude-(opus-5-5|fable-5-2)(\b|$)/.test(m);
+}
 
 /**
  * The built-in tools a turn started by a thread report does not get (security review SEC-07). A thread's
@@ -62,8 +89,12 @@ export const COMPACTION_ISOLATION_ARGS: readonly string[] = [
  * `reportTurn`: the turn answers a thread report. It has no shell tool and no MCP server but the
  * Dispatch memory server (`--strict-mcp-config` drops the user's own servers and the claude.ai
  * connectors). A turn the user started never sets it. Settings, plugins and skills stay as they are.
+ * `fast`: the Chat fast mode setting (FAST_CONTEXT_SETTINGS), applied to a turn on a fast model only.
  */
-export function endlessClaudeArgs(o: { model: string; effort?: string; systemPrompt: string; mcpConfigPath: string; userTools: boolean; reportTurn?: boolean }): string[] {
+export function endlessClaudeArgs(o: { model: string; effort?: string; systemPrompt: string; mcpConfigPath: string; userTools: boolean; reportTurn?: boolean; fast?: boolean }): string[] {
+  // A compaction (no user tools) is never fast, a report turn (a reply to a thread report) is never fast
+  // (owner 2026-11-28: only the owner's own Chat turns), and a model with no fast mode gets no flag.
+  const fast = !!o.fast && o.userTools && !o.reportTurn && claudeFastModel(o.model);
   return [
     '-p',
     '--input-format', 'stream-json',
@@ -76,9 +107,33 @@ export function endlessClaudeArgs(o: { model: string; effort?: string; systemPro
     ...(o.effort ? ['--effort', o.effort] : []),
     '--system-prompt', o.systemPrompt,
     '--mcp-config', o.mcpConfigPath,
-    '--settings', FIXED_CONTEXT_SETTINGS,
+    '--settings', fast ? FAST_CONTEXT_SETTINGS : FIXED_CONTEXT_SETTINGS,
     ...(o.userTools ? [] : COMPACTION_ISOLATION_ARGS),
     ...(o.reportTurn && o.userTools ? ['--strict-mcp-config'] : []),
     ...fixedContextArgs(o.reportTurn ? REPORT_TURN_DISALLOWED_TOOLS : []),
+  ];
+}
+
+/**
+ * The read-only lookup of voice mode (endless/lookup.ts). Like a compaction it is isolated from the
+ * owner's settings, plugins and MCP servers, so no allow rule of those can let a tool run unasked:
+ * every MCP call asks for permission, and the lookup's tool policy answers it. `--tools ""` removes
+ * every built-in tool: no shell, no file tool, no web tool.
+ */
+export function lookupClaudeArgs(o: { model: string; systemPrompt: string; mcpConfigPath: string }): string[] {
+  return [
+    '-p',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--permission-mode', 'default',
+    '--permission-prompt-tool', 'stdio',
+    '--model', o.model,
+    '--system-prompt', o.systemPrompt,
+    '--mcp-config', o.mcpConfigPath,
+    '--settings', FIXED_CONTEXT_SETTINGS,
+    ...COMPACTION_ISOLATION_ARGS,
+    '--tools', '',
+    ...fixedContextArgs(),
   ];
 }

@@ -2,6 +2,7 @@ import { untrustedBlock } from '../security/untrusted-text.js';
 import { harnessCapabilities } from '../providers/capabilities.js';
 import type { Router } from 'express';
 import { needs, keyRoute, policyRouter, requireOwnerProof, ownerOnlyStrict } from '../auth/route-policy.js';
+import { principalOf } from '../auth/request-principal.js';
 import { allowRule, answerRule, chatAnswerRule, chatMessageRule, chatQuestionReadRule, chatTargetRule, archiveRule, createBodyRule, directRule, messageRule, readRule, readSessionRule, selfRule } from '../auth/key-rules.js';
 import type { SessionService } from '../sessions/service.js';
 import { isPtyType } from '../db/terminals.js';
@@ -12,7 +13,7 @@ import { redactKeysDeep } from '../auth/redact-keys.js';
 import { collectAllItems, exportFileName, renderThreadMarkdown } from '../conversation/export.js';
 
 /** The tool name in a thread export's header. */
-const EXPORT_TOOL_NAME: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode' };
+const EXPORT_TOOL_NAME: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode', antigravity: 'Antigravity' };
 import { modelSupportsTools } from '../settings/model-capabilities.js';
 import { clientMessage } from '../http/client-message.js';
 import path from 'node:path';
@@ -54,8 +55,11 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   // Answered message POSTs by `Idempotency-Key`, per thread (W1-D). In memory: a restart forgets them.
   const messageKeys = createIdempotencyCache();
 
-  // GET /api/sessions/:id/terminals/archived — MUST be before the generic list route
-  router.get('/sessions/:id/terminals/archived', (req, res) => {
+  // GET /api/sessions/:id/terminals/archived — MUST be before the generic list route.
+  // A plugin with read:threads may read it, as it reads the open list below: a plugin that reports
+  // on past work has to find the threads the idle auto-archive took out of that list. A thread key
+  // may not; the owner reads it as before.
+  router.get('/sessions/:id/terminals/archived', keyRoute({ plugin: needs('read:threads') }), (req, res) => {
     try {
       const terminals = sessionService.listArchivedTerminals(req.params.id);
       res.json(redactKeysDeep(terminals));
@@ -70,8 +74,29 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   router.post('/sessions/:id/terminals', keyRoute({ thread: createBodyRule('thread'), chat: createBodyRule('chat') }), requireOwnerProof, async (req, res) => {
     try {
       // A `skipPermissions` field in the body is ignored: it was stored and never read. Agents run with approvals off by design.
-      const { type, label, workingDir, externalId, queued, task } = req.body;
-      let { config } = req.body;
+      const { type, label, externalId, queued, task } = req.body;
+      let { config, workingDir } = req.body;
+      // "Hand off to" through the New Thread dialog (2026-11-28): `handoffFrom` names the source thread.
+      // The new thread gets the source's folder, the normal title of a new thread (the link to the
+      // source is its only handoff marker), Pretty, and the replay in its system
+      // prompt (no message: it waits for the user's first one); the model, account and harness checks below are the ones of any new thread.
+      let handoff: Awaited<ReturnType<typeof sessionService.prepareHandoff>> | null = null;
+      if (req.body.handoffFrom !== undefined) {
+        // The owner only: the replay holds the source thread's whole recent history.
+        let kind = 'none';
+        try { kind = principalOf(req).kind; } catch { /* no principal: a test app */ }
+        if (kind !== 'owner' && kind !== 'none') return res.status(403).json({ error: 'Only the owner can hand off a thread' });
+        if (typeof req.body.handoffFrom !== 'string' || queued || externalId) return res.status(400).json({ error: 'A handoff takes a source thread id, and no queue or resume' });
+        try {
+          handoff = await sessionService.prepareHandoff(req.body.handoffFrom, typeof type === 'string' ? type : '');
+        } catch (e: any) {
+          return res.status([400, 404, 409, 422].includes(e?.status) ? e.status : 400).json({ error: clientMessage(e) || 'Handoff failed' });
+        }
+        if (handoff.sessionId !== req.params.id) return res.status(400).json({ error: 'The source thread is in another project' });
+        const base = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+        config = { ...base, ...handoff.config };
+        workingDir = handoff.workingDir;
+      }
       // Company models (os/company-model.ts): which login a new Claude Code thread runs on. Without the
       // platform's modelAccess nothing changes; a company model it does not grant is refused.
       if (type === 'claude-code' && !(config && config.signIn)) {
@@ -113,7 +138,7 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
         const terminal = sessionService.createTerminal(req.params.id, type, label, undefined, workingDir, externalId, config);
         broadcaster?.broadcast({ type: 'terminal:created', terminal });
         broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: req.params.id });
-        res.status(201).json(terminal);
+        res.status(201).json(handoff ? { ...terminal, handoff: handoff.stats } : terminal);
       } else {
         const tab = sessionService.createTab(req.params.id, type, label, config);
         broadcaster?.broadcast({ type: 'terminal:created', terminal: tab });
@@ -530,8 +555,10 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   // the thread's next turn, keeping the conversation (SessionService.setThreadModel). 409 while a
   // turn runs or for a live CLI thread; 400 when the harness refuses the model. Answers
   // { model: <the id the harness reports>, terminal }. Owner work (a pricier model spends more): the web page
-  // or a token, never a credential-free script or a thread key (same as /effort).
-  router.post('/terminals/:terminalId/model', requireOwnerProof, async (req, res) => {
+  // or a token, never a credential-free script or a thread key (same as /effort). One exception: a Chat key
+  // may switch the model of a thread that Chat started (chatTargetRule). Thread, shell, plugin and
+  // summarizer keys stay refused.
+  router.post('/terminals/:terminalId/model', keyRoute({ chat: chatTargetRule }), requireOwnerProof, async (req, res) => {
     const { model } = req.body ?? {};
     if (typeof model !== 'string' || !model.trim()) return res.status(400).json({ error: 'model is required' });
     try {
@@ -560,8 +587,9 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   });
 
   // GET /api/codex/model-efforts — the efforts each Codex model takes, as the running app-server reports them
-  // (they differ by model). `live` is null when no Codex app-server is running; the client then uses the
-  // built-in table (providers/codex-efforts.ts). `defaults` is the effort each model runs at when none is sent.
+  // (they differ by model), over the installed CLI's model cache (providers/codex-models.ts). `live` is null when
+  // neither has a list; the client then uses the built-in table (providers/codex-efforts.ts). `defaults` is the
+  // effort each model runs at when none is sent.
   router.get('/codex/model-efforts', async (_req, res) => {
     try { const live = await sessionService.codexModelEfforts(); res.json({ live, defaults: live ? sessionService.codexModelDefaults() : null }); }
     catch (e: any) { res.status(400).json({ error: clientMessage(e) }); }
@@ -636,6 +664,21 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       res.json(terminal);
     } catch (e: any) {
       res.status(e?.status === 422 ? 422 : 400).json({ error: e?.message || 'Branch failed' });
+    }
+  });
+
+  // POST /api/terminals/:terminalId/handoff { type } — "Hand off to": a new thread on another harness
+  // with a budgeted replay of this thread's history as its first message (handoff/builder.ts).
+  router.post('/terminals/:terminalId/handoff', ownerOnlyStrict, async (req, res) => {
+    const type = typeof req.body?.type === 'string' ? req.body.type : '';
+    try {
+      const { terminal, handoff } = await sessionService.handoffTerminal(req.params.terminalId, type);
+      broadcaster?.broadcast({ type: 'terminal:created', terminal });
+      broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: terminal.sessionId });
+      res.json({ ...terminal, handoff });
+    } catch (e: any) {
+      const status = [400, 404, 409, 422].includes(e?.status) ? e.status : 400;
+      res.status(status).json({ error: e?.message || 'Handoff failed' });
     }
   });
 

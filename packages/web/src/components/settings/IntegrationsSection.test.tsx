@@ -170,3 +170,91 @@ test('Export and Import sit in their own group; an import result is a note, not 
   const note = await screen.findByText(/Imported 1, skipped 0\./);
   expect(note.getAttribute('style') ?? '').not.toContain('status-red');
 });
+
+test('a remote row that needs a sign-in, or did not connect, says so on the row', async () => {
+  vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: [
+    { ...INTEGRATIONS[0], status: { state: 'needs_sign_in', message: 'The sign-in ended. Open Settings > Integrations > linear and click Sign in.' } },
+    { ...INTEGRATIONS[2], id: '4', name: 'other', type: 'remote', url: 'https://x.example/mcp', status: { state: 'connected', tools: 3 } },
+  ] });
+  render(<IntegrationsSection />);
+  await waitFor(() => expect(screen.getByText('linear')).toBeInTheDocument());
+  const problems = screen.getAllByTestId('integration-row-problem');
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toHaveTextContent('Needs sign-in · The sign-in ended.');
+  expect(screen.getByText('https://x.example/mcp')).toBeInTheDocument(); // a healthy row keeps its URL line
+});
+
+test('the page of an OAuth row shows its status and a Sign in button that starts the sign-in', async () => {
+  const row = { ...INTEGRATIONS[0], auth: { oauth: true }, status: { state: 'needs_sign_in' as const, message: 'It is not signed in yet.' } };
+  vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: [row] });
+  const signIn = vi.spyOn(api, 'signInIntegration').mockResolvedValue({ status: { state: 'signing_in' } });
+  render(<IntegrationsSection />);
+  await waitFor(() => expect(screen.getByText('linear')).toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: /^linear/ }));
+  const page = screen.getByTestId('integration-page');
+  expect(within(page).getByTestId('integration-status')).toHaveTextContent('Needs sign-in');
+  expect(within(page).getByText('It is not signed in yet.')).toBeInTheDocument();
+  fireEvent.click(within(page).getByRole('button', { name: 'Sign in' }));
+  await waitFor(() => expect(signIn).toHaveBeenCalledWith('1'));
+});
+
+test('the sign-in settings save as one object; nothing is hidden unless listed; a typed-in client secret cannot be saved', async () => {
+  vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: [{ ...INTEGRATIONS[0], status: { state: 'connected', tools: 2 } }] });
+  const save = vi.spyOn(api, 'setIntegrationAuth').mockResolvedValue(undefined as never);
+  render(<IntegrationsSection />);
+  await waitFor(() => expect(screen.getByText('linear')).toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: /^linear/ }));
+  const page = screen.getByTestId('integration-page');
+  expect(within(page).getByTestId('integration-status')).toHaveTextContent('Connected · 2 tools');
+  expect(within(page).queryByRole('button', { name: /Sign in/ })).not.toBeInTheDocument(); // not an OAuth row
+  expect(within(page).getByLabelText('Hidden tools')).toHaveValue('');
+  const saveBtn = within(page).getByRole('button', { name: 'Save sign-in settings' });
+  expect(saveBtn).toBeDisabled();
+  fireEvent.click(within(page).getByRole('switch', { name: 'Signs in with OAuth' }));
+  fireEvent.change(within(page).getByLabelText('Client ID'), { target: { value: 'cid' } });
+  fireEvent.change(within(page).getByLabelText('Client secret'), { target: { value: 'typed-value' } });
+  expect(within(page).getByText(/not the secret/)).toBeInTheDocument();
+  expect(saveBtn).toBeDisabled();
+  fireEvent.change(within(page).getByLabelText('Client secret'), { target: { value: '${CID_SECRET}' } });
+  fireEvent.change(within(page).getByLabelText('Scopes'), { target: { value: 'read:a offline_access' } });
+  fireEvent.change(within(page).getByLabelText('Callback port'), { target: { value: '41234' } });
+  fireEvent.change(within(page).getByLabelText('Hidden tools'), { target: { value: 'delete*\nsend' } });
+  fireEvent.click(saveBtn);
+  await waitFor(() => expect(save).toHaveBeenCalledWith('1', { oauth: true, clientId: 'cid', clientSecret: '${CID_SECRET}', scopes: 'read:a offline_access', callbackPort: 41234, hiddenTools: ['delete*', 'send'] }));
+});
+
+test('the add sheet takes sign-in settings for a remote row', async () => {
+  vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: INTEGRATIONS });
+  const add = vi.spyOn(api, 'addIntegration').mockResolvedValue(undefined as never);
+  render(<IntegrationsSection />);
+  await waitFor(() => expect(screen.getByText('linear')).toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: 'Add…' }));
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'docs' } });
+  fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'https://mcp.example.com/mcp' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign-in settings…' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Signs in with OAuth' }));
+  fireEvent.change(screen.getByLabelText('Scopes'), { target: { value: 'read:a' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add integration' }));
+  await waitFor(() => expect(add).toHaveBeenCalledWith({ type: 'remote', name: 'docs', url: 'https://mcp.example.com/mcp', headers: {}, auth: { oauth: true, scopes: 'read:a' } }));
+});
+
+test('a status refresh keeps an unsaved edit of the sign-in settings', async () => {
+  const row = { ...INTEGRATIONS[0], auth: { oauth: true }, status: { state: 'signing_in' as const } };
+  const list = vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: [row] });
+  render(<IntegrationsSection />);
+  await waitFor(() => expect(screen.getByText('linear')).toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: /^linear/ }));
+  const page = screen.getByTestId('integration-page');
+  fireEvent.change(within(page).getByLabelText('Scopes'), { target: { value: 'read:typed' } });
+  list.mockResolvedValue({ integrations: [{ ...row, auth: { oauth: true }, status: { state: 'connected' as const, tools: 1 } }] });
+  await waitFor(() => expect(within(screen.getByTestId('integration-page')).getByTestId('integration-status')).toHaveTextContent('Connected'), { timeout: 4000 });
+  expect(within(screen.getByTestId('integration-page')).getByLabelText('Scopes')).toHaveValue('read:typed');
+});
+
+test('a remote row whose start failed offers Sign in even without the OAuth switch', async () => {
+  vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: [{ ...INTEGRATIONS[0], status: { state: 'error', message: 'The sign-in did not finish in time. Click Sign in to try again.', signedInAt: '2026-01-01T00:00:00Z' } }] });
+  render(<IntegrationsSection />);
+  await waitFor(() => expect(screen.getByText('linear')).toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: /^linear/ }));
+  expect(within(screen.getByTestId('integration-page')).getByRole('button', { name: 'Sign in again' })).toBeInTheDocument();
+});

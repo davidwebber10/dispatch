@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { childEnv } from '../platform/inherited-env.js';
+import { findAgy } from './agy-path.js';
 
 const exec = promisify(execFile);
 
@@ -31,6 +32,7 @@ const FALLBACK_BINS: Record<ProviderName, string[]> = {
   codex: ['.local/bin/codex'],
   grok: ['.grok/bin/grok', '.local/bin/grok'],
   opencode: ['.opencode/bin/opencode', '.local/bin/opencode'],
+  agy: [], // not used: see setup/agy-path.ts
 };
 
 /**
@@ -49,6 +51,8 @@ const AUTH_FILES: Record<ProviderName, { dir: string; files: string[]; definitiv
   // `opencode auth login` writes exactly this file. Not definitive: provider keys can also
   // arrive via env vars (e.g. OPENROUTER_API_KEY), which leave no file behind.
   opencode: { dir: '.local/share/opencode', files: ['auth.json'], definitive: false },
+  // The Antigravity CLI keeps its login in the OS keyring, so no file proves a sign-in.
+  agy: { dir: '.gemini/antigravity-cli', files: [], definitive: false },
 };
 
 async function which(bin: string): Promise<string | null> {
@@ -58,6 +62,8 @@ async function which(bin: string): Promise<string | null> {
 
 /** `which`, then the installers' known paths — see FALLBACK_BINS. */
 export async function resolveBin(name: ProviderName): Promise<string | null> {
+  // Antigravity: its known install places first, then PATH (setup/agy-path.ts).
+  if (name === 'agy') return findAgy() ?? await which(name);
   // The in-app installer uses this user-owned npm prefix. Match the tools bin
   // precedence in getToolsSpawnEnv, including immediately after installation,
   // before the daemon has restarted or its own PATH has changed.
@@ -127,6 +133,18 @@ const AUTH_PROBES: Record<ProviderName, { args: string[]; read(stdout: string): 
       return Number(m[1]) > 0;
     },
   },
+  agy: {
+    // No status subcommand. Measured on agy 1.5.19 (2026-11-28): signed in, `models` exits 0 with
+    // "<slug>\t<label>" lines on stdout; signed out, it exits 1 with "Error: Please sign in to view
+    // available models." on stderr. Both take under a second.
+    args: ['models'],
+    read(stdout) {
+      const t = stdout.toLowerCase();
+      if (/authentication required|not authenticated|not logged in|not signed in|please (log|sign) in/.test(t)) return false;
+      if (/^[a-z0-9][a-z0-9.-]*-[a-z0-9.-]+(?:\t| {2,})\S/m.test(t)) return true;
+      return 'unknown';
+    },
+  },
 };
 
 /** How long a signed-in answer is reused. Opening the New Thread modal must not spawn three
@@ -161,7 +179,11 @@ export function setProviderProbeEnv(env: Record<string, string>): void {
 async function probeSignedIn(name: ProviderName, bin: string): Promise<boolean | 'unknown' | null> {
   const probe = AUTH_PROBES[name];
   try {
-    const { stdout, stderr } = await exec(bin, probe.args, { timeout: 5000, env: childEnv(probeEnv) });
+    // For Claude this answers "is the login of this machine signed in": a token in the daemon's own
+    // environment must not answer for it (spec 2026-11-23). An added account is checked by its own
+    // token or folder (auth/claude-login-sources.ts, claudeSignedIn).
+    const env = childEnv(probeEnv, name === 'claude' ? { CLAUDE_CODE_OAUTH_TOKEN: '' } : undefined);
+    const { stdout, stderr } = await exec(bin, probe.args, { timeout: 5000, env });
     return probe.read(`${stdout}\n${stderr}`);
   } catch (err) {
     // A non-zero exit is how some CLIs say "not signed in", and its message is still on

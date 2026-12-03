@@ -20,6 +20,7 @@
 // Desktop: flex:1 scroll (in the left conversation column). Mobile: fills the Stream tab.
 
 import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
+import { ToolCallsScope } from '../../../lib/toolCallsMode';
 import { MessageScroller } from '@shadcn/react/message-scroller';
 import { WarningCircle } from '@phosphor-icons/react';
 import { ApiRetryIndicator, CompactingBar, WorkingIndicator } from '../../WorkingIndicator';
@@ -106,7 +107,7 @@ export function ConversationStream() {
   // The shown project's ledger index for the chips — never another project's (see useLedgerChips).
   const ledger = useLedgerChips();
   // The Control Plane's hooks into renderTimeline (agent cards, notices, ledger chips).
-  const ext = useMemo(() => controlPlaneTimeline(items, ledger), [items, ledger]);
+  const ext = useMemo(() => ({ ...controlPlaneTimeline(items, ledger), turnRunning: busy }), [items, ledger, busy]);
   // loadOlder() page starts, as group boundaries — see usePageBoundaries.
   const pageBoundaries = usePageBoundaries(items);
   // "View file" from a machinery row: open (or reuse) the file tab in the project and
@@ -173,7 +174,7 @@ export function ConversationStream() {
                   <AssistantText text={CANNED.emptyGreeting(dispatchName)} />
                 </MessageScroller.Item>
               )}
-              {renderTimeline(items, onViewFile, pageBoundaries, undefined, null, noticeFilter, ext)}
+              <ToolCallsScope threadId={coordinatorId}>{renderTimeline(items, onViewFile, pageBoundaries, undefined, null, noticeFilter, ext)}</ToolCallsScope>
               {sendError && (
                 <MessageScroller.Item messageId="__send-error" style={{ display: 'flex', flexDirection: 'column' }}>
                   <ErrorMsg text={sendError} />

@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import { Sparkle, Brain, CaretRight, CheckCircle, WarningCircle, ArrowBendDownRight, ArrowClockwise } from '@phosphor-icons/react';
 import type { ConvItem } from '../../../../api/types';
 import { friendlyModelName } from '../../../../lib/modelName';
@@ -9,12 +9,15 @@ import type { LedgerChips } from '../../../../lib/ledgerRefs';
 import { useThreadDocs } from '../../../threadDocs';
 import { Spinner } from '../../../common/Spinner';
 import { ToolCall, editDiffStat } from '../../ToolCall';
-import { useToolGroupExpanded, useThoughtExpanded, uiKeyOf } from '../../../../hooks/useToolUIState';
+import { useToolExpanded, useToolGroupExpanded, useThoughtExpanded, uiKeyOf } from '../../../../hooks/useToolUIState';
 import { useRecentlyChanged } from '../../../../hooks/useThrottledValue';
 import { hostCopy } from '../../../../lib/hostCopy';
-import { stableId } from './stableId';
+import { rowKey } from './stableId';
 import { fontVar } from '../../../../lib/fontSize';
 import { askLook } from '../askLook';
+import { toolLook } from './toolLook';
+import { LookGroupHeader, LookStrip, groupFrameStyle } from './toolLookViews';
+import { useToolCallsView } from '../../../../lib/toolCallsMode';
 
 // The leaf rows are memoized (W1-F): renderTimeline builds new elements on every walk, and a walk
 // happens for each streamed delta. A row whose props are equal (the same text, the same item) is
@@ -28,6 +31,15 @@ import { askLook } from '../askLook';
  * output-file) is bookkeeping the reader has no use for.
  */
 export const TaskNotice = memo(function TaskNotice({ text }: { text: string }) {
+  // A look direction (toolLook.ts) marks a warning notice ("did not connect") as a warning, still quiet.
+  if (toolLook() !== 'current' && /did not connect|not reachable/i.test(text)) {
+    return (
+      <div data-testid="task-notice-warn" style={{ display: 'flex', alignItems: 'flex-start', gap: 7, padding: '4px 6px', minWidth: 0 }}>
+        <WarningCircle size={13} weight="bold" color="var(--color-status-amber)" style={{ flexShrink: 0, marginTop: 1 }} />
+        <span style={{ minWidth: 0, fontSize: fontVar(11.5), lineHeight: 1.45, color: 'var(--color-text-tertiary)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }} title={text}>{text}</span>
+      </div>
+    );
+  }
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '4px 6px', minWidth: 0 }}>
       <CheckCircle size={13} weight="bold" color="var(--color-text-tertiary)" style={{ flexShrink: 0 }} />
@@ -53,12 +65,15 @@ export function AssistantTurn({ children }: { children: React.ReactNode }) {
  * prose paragraphs. Inner rows separate with a fainter hairline; the strip has no side
  * borders or background, so it stays quieter than a card.
  */
-export function MachineryBlock({ nodes }: { nodes: React.ReactNode[] }) {
+export function MachineryBlock({ nodes, bare = false }: { nodes: React.ReactNode[]; bare?: boolean }) {
+  const look = toolLook();
+  if (look !== 'current') return <LookStrip look={look} nodes={nodes} bare={bare} />;
   return (
     // Full-bleed (David's call): the -20px margins cancel MessageScroller.Content's side
     // padding so row hover backgrounds run edge to edge; each row re-adds the 20px as its
     // OWN padding, which keeps the caret exactly on the text rail.
-    <div style={{ display: 'flex', flexDirection: 'column', margin: '0 -20px', borderTop: '1px solid var(--color-hover)', borderBottom: '1px solid var(--color-hover)' }}>
+    // `bare`: drawn inside an ActivityFold (activityFold.tsx), which draws the frame itself.
+    <div style={bare ? { display: 'flex', flexDirection: 'column' } : { display: 'flex', flexDirection: 'column', margin: '0 -20px', borderTop: '1px solid var(--color-hover)', borderBottom: '1px solid var(--color-hover)' }}>
       {nodes.map((n, i) => (
         <div key={i} style={{ minWidth: 0, borderTop: i > 0 ? '1px solid color-mix(in srgb, var(--color-hover) 55%, transparent)' : 'none' }}>{n}</div>
       ))}
@@ -84,9 +99,18 @@ export type ToolPair = { tool: ConvItem; result?: ConvItem };
  * `open || running` used to compute it) can't represent "the reader hasn't touched
  * this yet" as distinct from "the reader chose collapsed."
  *
+ * A LONE call is drawn by this component too (2026-11-27, owner: an open call "resets the
+ * scroll" and then closes). A lone call used to be a bare <ToolCall>; when a second call of
+ * the same tool arrived, the row became a <ToolGroup>, a different component in the same
+ * place, so React built the open call again (its output box went back to the top). When the
+ * run settled, the untouched group collapsed and the open call was gone. Now one call is a
+ * group of one with no header, and the calls sit in the same place of the same DOM shape for
+ * any count, so the open call's DOM node (and the reader's scroll position in it) stays.
+ * A call the reader opened also counts as touching the group: the group then stays open
+ * when the run settles.
+ *
  * Expansion state is keyed off the FIRST member's id, which is immutable as a run
- * grows — the group's React key is anchored to its LAST item by renderTimeline, for
- * the scroll-preservation reasons documented there. Uses `toolId ?? uuid` (not the
+ * grows — renderTimeline keys the group by that same first item. Uses `toolId ?? uuid` (not the
  * reverse): `useStructuredChat` upgrades every content block of an assistant message to
  * that message's single `uuid` once the whole-message event lands, so several distinct
  * groups within one settled parallel-tool turn would otherwise collide on the same
@@ -95,8 +119,15 @@ export type ToolPair = { tool: ConvItem; result?: ConvItem };
 export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile: (p: string) => void }) {
   const firstId = uiKeyOf(pairs[0].tool);
   const running = pairs.some((p) => !p.result);
-  const [manualOpen, setManualOpen] = useToolGroupExpanded(firstId ? `group:${firstId}` : undefined, undefined);
-  const expanded = manualOpen === undefined ? running : manualOpen;
+  // Shown (lib/toolCallsMode.ts): an untouched group is open, settled or not.
+  const mode = useToolCallsView();
+  const [manualOpen, setManualOpen] = useToolGroupExpanded(firstId ? `group:${firstId}` : undefined, undefined, mode.epoch);
+  const single = pairs.length === 1;
+  // The reader opened a call of this run and never touched the group header: keep the run
+  // open for good (stored as a manual expand below), or the open call closes when the run settles.
+  const memberOpen = !single && !mode.shown && manualOpen === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool), mode.epoch) === true);
+  useEffect(() => { if (memberOpen) setManualOpen(true); });
+  const expanded = single || (manualOpen === undefined ? mode.shown || running || memberOpen : manualOpen);
   const toolName = pairs[0].tool.toolName ?? 'tool';
   const lines = pairs.reduce((n, p) => n + (p.result?.text?.split('\n').length ?? 0), 0);
   // Aggregate edit stat across the run (the redesign's `+33 −9`): only shown when EVERY
@@ -106,15 +137,32 @@ export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile
     ? stats.reduce((a, s) => ({ add: a.add + s.add, del: a.del + s.del }), { add: 0, del: 0 })
     : null;
 
+  const look = toolLook();
+  if (look !== 'current') {
+    // A look direction (toolLook.ts): the same tree shape as below (header slot, then the calls).
+    const frame = groupFrameStyle(look);
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', ...(single ? {} : frame) }}>
+        {!single && <LookGroupHeader look={look} pairs={pairs} open={expanded} running={running} onClick={() => setManualOpen(!expanded)} />}
+        <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: expanded && !single ? 4 : 0, gap: look === 'cards' && single ? 0 : 0 }}>
+          {expanded && pairs.map(({ tool: t, result }) => (
+            <ToolCall key={rowKey(t)} tool={t} result={result} onViewFile={onViewFile} />
+          ))}
+        </div>
+      </div>
+    );
+  }
   if (expanded) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column' }}>
-        <GroupHeader toolName={toolName} count={pairs.length} lines={lines} diff={diff} running={running} open onClick={() => setManualOpen(false)} />
+        {/* No header for one call. The slot stays (false, then the header), so the calls below
+            keep their place in the tree when a second call makes this a real group. */}
+        {!single && <GroupHeader toolName={toolName} count={pairs.length} lines={lines} diff={diff} running={running} open onClick={() => setManualOpen(false)} />}
         {/* Members flush-left with the header (no indent — David's call): the caret column
             on each row already provides the visual hierarchy. */}
-        <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 4 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: single ? 0 : 4 }}>
           {pairs.map(({ tool: t, result }) => (
-            <ToolCall key={stableId(t)} tool={t} result={result} onViewFile={onViewFile} />
+            <ToolCall key={rowKey(t)} tool={t} result={result} onViewFile={onViewFile} />
           ))}
         </div>
       </div>
@@ -183,21 +231,21 @@ export const UserBubble = memo(function UserBubble({ text, source, grouped = fal
   const ask = askLook();
   return (
     <div style={{ alignSelf: 'flex-end', maxWidth: '82%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, padding: grouped ? '0 0 4px' : '8px 0 4px' }}>
-      {/* Turn meta (redesign): a small mono label above the bubble instead of an anonymous
-          blob — YOU for the human, the relay attribution for a coordinator-sent turn. A
-          `grouped` bubble (back-to-back sends with no agent response between) omits the
-          label: one YOU covers the whole run. No timestamp yet: ConvItems carry no
-          wall-clock time, and a fabricated one would lie on every replayed/paged item. */}
-      {grouped ? null : viaCoordinator ? (
+      {/* Turn meta: the relay attribution above a coordinator-sent turn. The owner's own bubble
+          has no label (owner 2026-11-29: no "YOU" above their own messages); its accent colour
+          and right alignment already say whose it is. A `grouped` bubble (back-to-back sends with
+          no agent response between) omits the label: one covers the whole run. No timestamp yet:
+          ConvItems carry no wall-clock time, and a fabricated one would lie on every replayed item. */}
+      {grouped || !viaCoordinator ? null : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '1.3px', color: 'var(--color-accent)' }}>
           <ArrowBendDownRight size={11} weight="bold" />
           VIA {(relayName ?? dispatchName).toUpperCase()}
         </div>
-      ) : (
-        <span style={{ font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '1.3px', color: 'var(--color-accent)' }}>YOU</span>
       )}
       <div
         data-testid="user-bubble"
+        // An accent-filled bubble needs its own selection colour (theme.css): the global one is accent-tinted.
+        className={viaCoordinator ? undefined : 'on-accent-select'}
         data-send-state={sendState}
         aria-busy={sendState === 'sending' || undefined}
         style={ask ? {

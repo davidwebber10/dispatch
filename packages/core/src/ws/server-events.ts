@@ -99,8 +99,16 @@ export type UsageLimitsEvent = {
 // ── Chat (the endless conversation) ──────────────────────────────────────────
 export type EndlessMessageEvent = { type: 'endless:message'; message: ServerEventPayload };
 export type EndlessDeltaEvent = { type: 'endless:delta'; kind: string; text: string };
-export type EndlessSettingsEvent = { type: 'endless:settings'; model?: string | null; effort?: string | null; defaultModel?: string };
+export type EndlessSettingsEvent = { type: 'endless:settings'; harness?: 'claude' | 'codex'; harnesses?: ('claude' | 'codex')[]; model?: string | null; effort?: string | null; defaultModel?: string; accountId?: string | null };
 export type EndlessTurnEvent = { type: 'endless:turn'; status: string; error?: string };
+/** The accounts signed out for Chat, the whole list (endless/signed-out.ts SignedOutEntry). */
+export type EndlessSignedOutEvent = { type: 'endless:signed-out'; entries: unknown[] };
+
+// ── Chat voice mode ──────────────────────────────────────────────────────────
+/** The state of the open voice session, for the voice bar. No transcript and no audio: a state word only. */
+export type VoiceStateEvent = { type: 'voice:state'; id: string; state: string; reason?: string; error?: string };
+/** Voice sends (4.17.0): an item that the voice put on the owner's screen. It is also an Inbox item (`plugin:data`). */
+export type VoiceSendEvent = { type: 'voice:send'; sessionId: string; item: { id: string; kind: string; title: string; url?: string; body?: string; fields?: { label: string; value: string }[]; at: number } };
 
 // ── Plugins (the three that the app itself reads) ────────────────────────────
 export type PluginChangedEvent = { type: 'plugin:changed'; id: string; plugin?: ServerEventPayload | null };
@@ -128,7 +136,9 @@ export type KnownServerEvent =
   | AuthRequestEvent | AuthUpdatedEvent
   | UpdateAvailableEvent | UpdateInProgressEvent | UpdateCheckedEvent | UpdateFailedEvent
   | AnalyticsDirtyEvent | LedgerChangedEvent | MemoryChangedEvent | UsageLimitsEvent
-  | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent
+  | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent | EndlessSignedOutEvent
+  | VoiceStateEvent
+  | VoiceSendEvent
   | PluginChangedEvent | PluginDataEvent | PluginUpdatesEvent;
 
 /**

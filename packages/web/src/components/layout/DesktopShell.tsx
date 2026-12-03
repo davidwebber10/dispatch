@@ -32,7 +32,7 @@ import { useSettings } from '../../stores/settings';
 import { useGroups } from '../panes/store';
 import { useUI } from '../../stores/ui';
 import { can, pluginViewAllowed } from '../../lib/profile';
-import { AllAgentsView } from '../agents/AllAgentsView';
+import { AllAutomationsView } from '../agents/LazyAllAutomationsView';
 import { usesOsLook } from '../../lib/hostContext';
 import { useActiveTheme } from '../../themes/apply';
 import { useNavigation } from '../../stores/navigation';
@@ -144,7 +144,7 @@ export function DesktopShell() {
           )}
         </ErrorBoundary>
       </AppShell>
-      {editing && <EditAgentModal scheduleId={editing.scheduleId} presetProjectId={editing.preset} onClose={() => useAgentUI.getState().closeEdit()} onSaved={(id) => useAgentUI.getState().selectAgent(id)} />}
+      {editing && <EditAgentModal scheduleId={editing.scheduleId} presetProjectId={editing.preset} onClose={() => useAgentUI.getState().closeEdit()} onSaved={(id, pid) => { useProjects.getState().setActive(pid); useAgentUI.getState().selectAgent(id); }} />}
       <PluginDialogs />
     </>
   );
@@ -161,7 +161,7 @@ function AutomationsView() {
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--color-base)' }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 56, padding: '0 20px', flexShrink: 0, borderBottom: '1px solid var(--color-border)', font: `600 ${fontVar(16)} var(--font-sans)`, color: 'var(--color-text-primary)' }}>Automations</div>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', maxWidth: 900, width: '100%', margin: '0 auto' }}>
-        <AllAgentsView onOpenAgent={open} />
+        <AllAutomationsView onOpenAgent={open} />
       </div>
     </div>
   );

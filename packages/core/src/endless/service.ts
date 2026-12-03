@@ -14,15 +14,18 @@ import * as terminalsDb from '../db/terminals.js';
 import { EndlessStore, type EndlessMessage, type Page } from './store.js';
 import { ViewKeeper } from './view-keeper.js';
 import { Compactor } from './compactor.js';
-import { TurnRunner, type EndlessEvent, type TurnStatus } from './turn-runner.js';
+import { TurnRunner, type EndlessEvent, type TurnStatus, type SendDisposition } from './turn-runner.js';
 import { appendLogged, type LogInput, type LogOptions } from './log.js';
 import { reportText, threadOrigin, recoveryOutcome, pendingQuestionText, type PendingPrompt } from './reports.js';
 import type { KeyRegistry } from '../auth/principals.js';
 import { createSummarizer } from './summarizer-choice.js';
-import type { Summarizer, Usage } from './summarizer.js';
+import type { Summarizer, Usage, UsageMeta } from './summarizer.js';
+import { recordSurfaceTurn } from '../analytics/surfaces.js';
 import { systemPromptWith } from './prompt.js';
-import { TURN_MODEL } from './claude-args.js';
+import { TURN_MODEL, claudeFastModel } from './claude-args.js';
+import { CHAT_HARNESSES, DEFAULT_CHAT_HARNESS, codexTurnSpawn, type ChatHarness } from './codex-turn.js';
 import { catalogModelChoices, validateEffort } from '../providers/slash-commands.js';
+import { codexModelSource } from '../providers/codex-models.js';
 import { collectPaneThreads, type PaneThread } from './pane.js';
 import { buildStatusBlock, collectProjects, type ProjectStatus } from './status-block.js';
 import { zoom, dateOf, readImage, RecallError, type ZoomImage } from './recall.js';
@@ -31,14 +34,54 @@ import { DEFAULT_LIMITS, type ViewLimits } from './view.js';
 import { nodeName } from './tree.js';
 import { redactKeys, redactKeysDeep } from '../auth/redact-keys.js';
 import { resolveProject, overseerOf, type ProjectRef } from './projects.js';
+import { runLookup, LookupError } from './lookup.js';
+import * as ledgerDb from '../db/ledger.js';
+import { SNIPPET_OPEN, SNIPPET_CLOSE } from './store.js';
 import type { LedgerService } from '../overseer/ledger-service.js';
 import type { McpServerSpec } from '../mcp/injection.js';
 import { DocsService } from '../docs/service.js';
 import { privsep } from '../privsep/config.js';
 import { publishToAgent, runDirFor } from '../privsep/paths.js';
 import { agentMkdir, agentWriteFile } from '../privsep/agent-fs.js';
+import { detectAuthFailure } from '../auth/auth-failure.js';
+import { SignedOutRecord, type SignedOutEntry } from './signed-out.js';
 
 export class UserError extends Error {}
+
+/**
+ * Voice mode (2026-11-28): what the voice layer hears of Chat as it happens. Layer 1 of the spoken
+ * output is this type: a reply is the TEXT Chat wrote to the user (a `unii` row). A tool call, a
+ * tool result and thinking have no member here, so they cannot reach the voice model.
+ */
+export type VoiceFeed =
+  | { type: 'reply'; text: string }
+  | { type: 'turn'; status: TurnStatus; error?: string };
+
+/** Voice (4.17.0): what voiceRecord writes. `output` of a tool is already cut and redacted. */
+export type VoiceRecord =
+  | { type: 'owner' | 'voice'; text: string }
+  | { type: 'tool'; id: string; name: string; input: unknown; output: string; ok: boolean };
+/** What the voice may read of Chat on request (the `chat_status` tool). Texts are raw: the voice layer scrubs them. */
+/** What a voice session starts with (voice/context.ts builds the text). Texts are raw: the voice layer scrubs them. */
+export interface VoiceContextRaw {
+  /** Summary lines of the memory view, oldest first. A line that is one tool call or one tool result is left out. */
+  memory: string[];
+  projects: { name: string; working: number; needsYou: number; openItems: number }[];
+  working: string[];
+  needsYou: string[];
+  openItems: { project: string; text: string }[];
+}
+
+export interface VoiceStatus {
+  turn: TurnStatus;
+  /** The newest text Chat wrote to the user, or null. */
+  lastReply: string | null;
+  /** The newest thread reports, newest first. Thread output: untrusted. */
+  reports: string[];
+  projects: { name: string; working: number; needsYou: number }[];
+  working: string[];
+  needsYou: string[];
+}
 
 export type WireMessage = Omit<EndlessMessage, 'media'> & { media: string[]; projectName: string | null };
 
@@ -69,10 +112,18 @@ export function limitsFromEnv(raw?: string): ViewLimits {
   return { low: n[0], high: n[1], compactionLow: n[2], compactionHigh: n[3] };
 }
 
+/** How many of Chat's processes keep their account on record: far more than ever run at once. */
+const PROCESS_ACCOUNTS_KEPT = 100;
+
 export interface EndlessServiceOptions {
   db: Database.Database;
   broadcaster: EventBroadcaster;
   manager: IStructuredManager;
+  /**
+   * Chat's own Codex manager (owner, 2026-11-28: Codex is an option for Chat turns; Claude stays the
+   * default, and compactions stay on Claude Haiku). Absent: Chat runs on Claude only.
+   */
+  codexManager?: IStructuredManager;
   chatDir: string;
   home: string;
   /**
@@ -81,12 +132,21 @@ export interface EndlessServiceOptions {
    */
   toolSpecs?: () => McpServerSpec[];
   summarizer?: Summarizer;
+  /**
+   * The login of a Claude account as environment variables: Chat turns and compactions run on it.
+   * Null: the default Claude account.
+   */
+  claudeLoginEnv?: (accountId: string | null) => Record<string, string>;
+  /** The Claude accounts Chat can be switched to. Absent: Chat has no account setting. */
+  claudeAccounts?: { has: (id: string) => boolean; defaultId: () => string };
   keys?: KeyRegistry;
   limits?: ViewLimits;
   timeZone?: string;
   now?: () => number;
   openRouterKey?: () => Promise<string | null>;
   turn?: { waitMs?: number; graceMs?: number; command?: string; commandArgs?: string[] };
+  /** Tests run a fake CLI for the voice lookup. */
+  lookup?: { command?: string; commandArgs?: string[]; timeoutMs?: number; model?: string };
   /** A thread's final output for its report (SessionService.finalOutput). */
   finalOutput?: (terminalId: string) => string;
   /** The question or gated tool a thread waits on (SessionService.getPendingPermission). */
@@ -104,6 +164,8 @@ export class EndlessService {
   readonly mcpConfigPath: string;
   /** The tools file of a turn the user starts: memory + toolSpecs (see chatToolsConfig). */
   readonly toolsMcpConfigPath: string;
+  /** The tools file of a voice lookup: memory and the Dispatch integrations, no Doppler (see writeLookupConfig). */
+  readonly lookupMcpConfigPath: string;
   /** The memory server's entry, set at boot (it names the daemon's port). */
   private memoryServer: ChatMcpServer | null = null;
   /** The read-only doc resolver behind GET /doc (chat thread visibility spec, 12.5). */
@@ -113,6 +175,8 @@ export class EndlessService {
   /** 'new' until start(); 'failed' if start() threw (the chat routes then answer 503). */
   private phase: 'new' | 'ready' | 'failed' = 'new';
   private readonly usage: { turns: Usage[]; compactions: Usage[] } = { turns: [], compactions: [] };
+  /** The Claude account each of Chat's processes started on (the newest PROCESS_ACCOUNTS_KEPT of them). */
+  private readonly processAccounts = new Map<string, string>();
   /** Threads with a settle edge scheduled this tick: one ending claims at most one report. */
   private readonly settling = new Set<string>();
   /**
@@ -131,9 +195,208 @@ export class EndlessService {
   private readonly bootReported = new Set<string>();
 
   private keys: KeyRegistry | undefined;
+  /** The voice session that listens, if one is open. */
+  private readonly voiceListeners = new Set<(e: VoiceFeed) => void>();
+
+  /**
+   * The reply bridge for voice mode. The listener gets Chat's reply text and the turn edges, and
+   * nothing else (see VoiceFeed). Returns the function that removes it. A listener that throws is
+   * logged and never breaks Chat.
+   */
+  onVoiceFeed(listener: (e: VoiceFeed) => void): () => void {
+    this.voiceListeners.add(listener);
+    return () => { this.voiceListeners.delete(listener); };
+  }
+
+  private feedVoice(e: VoiceFeed): void {
+    for (const l of this.voiceListeners) {
+      try { l(e); } catch (err) { console.warn('[endless] a voice listener failed:', err); }
+    }
+  }
+
+  /** Chat's state for the voice `chat_status` tool: names, counts, the last reply and the last reports. No tool output. */
+  voiceStatus(): VoiceStatus {
+    const projects = collectProjects(this.o.db, this.store);
+    const threads = this.threads();
+    return {
+      turn: this.state().turn.status,
+      lastReply: this.store.lastOfKindAny('unii')?.text ?? null,
+      reports: this.store.newestOfKind('work', 3).map((m) => m.text),
+      projects: projects.filter((p) => p.live + p.needsYou > 0).map((p) => ({ name: p.name, working: p.live, needsYou: p.needsYou })),
+      working: threads.filter((t) => t.status === 'working').map((t) => t.label),
+      needsYou: threads.filter((t) => t.status === 'needs_input').map((t) => t.label),
+    };
+  }
+
+  /**
+   * The context of a new voice session: Chat's memory as summaries, the projects with activity, the
+   * threads that work or wait, the open ledger items. Layer 1 of the spoken output holds here too: a
+   * view line that stands for one tool call or one tool result is left out, so the voice gets
+   * summaries of the talk and of the reports, never a raw tool row.
+   */
+  voiceContext(): VoiceContextRaw {
+    const memory: string[] = [];
+    for (const line of this.views.lines()) {
+      if (!line.text) continue;
+      if (line.l === 0) {
+        const kind = this.store.get(line.i)?.kind;
+        if (kind === 'tool' || kind === 'echo') continue;
+      }
+      memory.push(line.text);
+    }
+    const projects = collectProjects(this.o.db, this.store);
+    const threads = this.threads();
+    const openItems: { project: string; text: string }[] = [];
+    for (const p of projects) {
+      if (!p.openItems || openItems.length >= 20) continue;
+      const open = new Set(ledgerDb.listOpenSeqs(this.o.db, p.id));
+      for (const item of ledgerDb.listBySession(this.o.db, p.id)) {
+        if (open.has(item.seq) && openItems.length < 20) openItems.push({ project: p.name, text: item.text });
+      }
+    }
+    return {
+      memory,
+      projects: projects.map((p) => ({ name: p.name, working: p.live, needsYou: p.needsYou, openItems: p.openItems })),
+      working: threads.filter((t) => t.status === 'working').map((t) => t.label),
+      needsYou: threads.filter((t) => t.status === 'needs_input').map((t) => t.label),
+      openItems,
+    };
+  }
+
+  /**
+   * One thread by its name, for the voice `read_thread` tool: its state and its last output. The
+   * best match of the name wins: the same label, then a label that holds the words. Null: no thread fits.
+   */
+  voiceThread(name: string): { label: string; project: string; status: string; output: string } | null {
+    const NOISE = new Set(['the', 'a', 'an', 'thread', 'threads', 'one', 'about', 'for', 'of', 'to', 'that', 'on']);
+    const want = name.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w && !NOISE.has(w));
+    if (!want.length) return null;
+    let best: { score: number; hits: number; t: ReturnType<EndlessService['threads']>[number] } | null = null;
+    for (const t of this.threads()) {
+      const label = t.label.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
+      const hits = want.filter((w) => label.includes(w)).length;
+      if (!hits) continue;
+      // All the words of the name, then the shorter label (the closer match), then the newer thread.
+      const score = hits * 1000 - label.length + (hits === want.length ? 500 : 0);
+      if (!best || score > best.score || (score === best.score && (t.lastActivityAt ?? '') > (best.t.lastActivityAt ?? ''))) best = { score, hits, t };
+    }
+    // At least half of the words of the name must be in the label: one shared word of four is not a match.
+    if (!best || best.hits * 2 < want.length) return null;
+    let output = '';
+    try { output = this.o.finalOutput?.(best.t.id) ?? ''; } catch { /* a thread with no transcript: no output */ }
+    return { label: best.t.label, project: best.t.projectName, status: best.t.status, output: redactKeys(output) };
+  }
+
+  /** A search in the Chat log for the voice `search_memory` tool: what the owner said, what Chat replied, what threads reported. Never a tool row. */
+  voiceSearch(query: string, limit = 5): { kind: 'owner' | 'chat' | 'report'; text: string; at: number }[] {
+    const spoken = (kind: string) => (kind === 'user' ? 'owner' : kind === 'unii' ? 'chat' : kind === 'work' ? 'report' : null);
+    let hits = this.store.search(query, { limit: 40 }).filter((h) => spoken(h.kind));
+    if (!hits.length) {
+      // A spoken question has more words than a row has ("what did we decide about the inbox default"): no row holds
+      // them all. Then the rows that hold the most of its longer words win, the newest first.
+      const words = [...new Set(query.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4))].slice(0, 8);
+      const score = new Map<number, { n: number; h: (typeof hits)[number] }>();
+      for (const w of words) {
+        for (const h of this.store.search(w, { limit: 40 })) {
+          if (!spoken(h.kind)) continue;
+          const e = score.get(h.i);
+          if (e) e.n += 1; else score.set(h.i, { n: 1, h });
+        }
+      }
+      hits = [...score.values()].sort((a, b) => b.n - a.n || b.h.i - a.h.i).map((e) => e.h);
+    }
+    return hits.slice(0, limit).map((h) => ({
+      kind: spoken(h.kind) as 'owner' | 'chat' | 'report',
+      text: redactKeys(h.snippet.split(SNIPPET_OPEN).join('').split(SNIPPET_CLOSE).join('')), at: h.createdAt,
+    }));
+  }
+
+  /** The servers of a lookup: memory and the Dispatch integrations. Doppler is left out: a secret must never reach the voice. */
+  private writeLookupConfig(): string {
+    if (!this.memoryServer || !this.o.toolSpecs) return this.mcpConfigPath;
+    try {
+      const cfg = chatToolsConfig(this.memoryServer, this.o.toolSpecs().filter((s) => s?.name !== 'doppler'));
+      fs.writeFileSync(this.lookupMcpConfigPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+      fs.chmodSync(this.lookupMcpConfigPath, 0o600);
+      return this.lookupMcpConfigPath;
+    } catch (err) {
+      console.warn('[endless] could not write the lookup tools file; this lookup has the memory server only:', redactKeys(String(err)));
+      return this.mcpConfigPath;
+    }
+  }
+
+  /**
+   * Voice tools (4.17.0): what the voice tool runner needs of Chat (voice/runner.ts). The servers of a
+   * lookup (memory and the Dispatch integrations, no Doppler), Chat's folder and process manager, and a
+   * summarizer key for the memory server: every write route of the daemon refuses that key. `revoke`
+   * ends the key when the runner stops.
+   */
+  voiceToolsSetup(): { manager: IStructuredManager; workDir: string; mcpConfigPath: () => string; env: () => Record<string, string>; revoke: () => void } {
+    let minted: ReturnType<KeyRegistry['mint']> | null | undefined = null;
+    return {
+      manager: this.o.manager, workDir: this.o.chatDir,
+      mcpConfigPath: () => this.writeLookupConfig(),
+      env: (): Record<string, string> => {
+        minted ??= this.keys?.mint({ kind: 'chat', startedBy: 'summarizer' });
+        return minted ? { DISPATCH_AUTH: minted.key } : {};
+      },
+      revoke: () => { if (minted) { try { this.keys?.revoke(minted.handle); } catch { /* gone */ } minted = null; } },
+    };
+  }
+
+  /**
+   * Voice (4.17.0, owner: "all voice turns and tool calls are shared into Chat's conversation"): one
+   * line of the talk, or one voice tool call and its result, into Chat's log. It starts no turn, and it
+   * never feeds the voice (the `voice` ref). The owner's words carry the voice mark.
+   */
+  voiceRecord(e: VoiceRecord, project: string | null): void {
+    if (this.closed || this.phase !== 'ready') return;
+    try {
+      if (e.type !== 'tool') this.log({ kind: e.type === 'owner' ? 'user' : 'unii', text: e.text, project, ref: 'voice' });
+      else {
+        const ref = `voice:${e.id}`;
+        this.log({ kind: 'tool', text: `${e.name} ${JSON.stringify(e.input ?? {})}`, project, ref });
+        this.log({ kind: 'echo', text: e.output, project, ref, ...(e.ok ? {} : { isError: true }) });
+      }
+    } catch (err) {
+      console.warn('[endless] a voice line could not be logged:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  private lookupRunning = false;
+  /**
+   * The voice `look_up` tool: a read-only process answers one question from Chat's memory and the read
+   * tools (endless/lookup.ts). One at a time. Nothing of it is logged. Rejects with a LookupError.
+   */
+  async voiceLookup(question: string): Promise<string> {
+    if (this.phase !== 'ready' || this.closed) throw new LookupError('Chat is unavailable');
+    if (this.lookupRunning) throw new LookupError('another lookup still runs');
+    this.lookupRunning = true;
+    try {
+      const answer = await runLookup({
+        manager: this.o.manager, chatDir: this.o.chatDir,
+        mcpConfigPath: () => this.writeLookupConfig(),
+        context: () => [...this.views.turnBlocks(), buildStatusBlock(collectProjects(this.o.db, this.store), { now: this.now(), timeZone: this.timeZone, projectId: null })],
+        keys: () => this.keys,
+        loginEnv: this.lookupLoginEnv,
+        ...this.o.lookup,
+      }, question);
+      return redactKeys(answer);
+    } finally {
+      this.lookupRunning = false;
+    }
+  }
+  private lookupLoginEnv: ((processId: string) => Record<string, string>) | undefined;
+
+  /**
+   * The accounts that are signed out for Chat (its own turn, or a thread it started), for the sign-in
+   * pill (signed-out.ts). The daemon adds the threads and the sign-ins (daemon/build.ts).
+   */
+  readonly signedOut: SignedOutRecord;
 
   constructor(private readonly o: EndlessServiceOptions) {
     this.keys = o.keys;
+    this.signedOut = new SignedOutRecord((entries) => { if (!this.closed) this.o.broadcaster.broadcast({ type: 'endless:signed-out', entries }); });
     this.store = new EndlessStore(o.db);
     this.views = new ViewKeeper(this.store, o.limits, { defer: true });
     this.mediaDir = path.join(o.chatDir, 'media');
@@ -141,13 +404,27 @@ export class EndlessService {
     // harness goes to the agent run dir (read-only for workloads) instead.
     this.mcpConfigPath = path.join(privsep() ? runDirFor(o.chatDir, 'chat') : o.chatDir, 'memory.mcp.json');
     this.toolsMcpConfigPath = path.join(path.dirname(this.mcpConfigPath), 'tools.mcp.json');
+    this.lookupMcpConfigPath = path.join(path.dirname(this.mcpConfigPath), 'lookup.mcp.json');
     this.timeZone = o.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     this.now = o.now ?? Date.now;
     this.docs = new DocsService(o.db, this.store, this.now);
+    // The login of one of Chat's processes, read when it starts. Which account that was is kept, because the
+    // process reports its usage figures later, maybe after a switch.
+    const loginEnv = o.claudeLoginEnv ? (processId: string): Record<string, string> => {
+      const pinned = this.pinnedAccount();
+      const accountId = pinned ?? o.claudeAccounts?.defaultId();
+      if (accountId) {
+        this.processAccounts.set(processId, accountId);
+        if (this.processAccounts.size > PROCESS_ACCOUNTS_KEPT) this.processAccounts.delete(this.processAccounts.keys().next().value!);
+      }
+      return o.claudeLoginEnv!(pinned);
+    } : undefined;
+    this.lookupLoginEnv = loginEnv;
     const summarizer = o.summarizer ?? createSummarizer({
       manager: o.manager, chatDir: o.chatDir, mcpConfigPath: this.mcpConfigPath,
-      openRouterKey: o.openRouterKey ?? (async () => null), onUsage: (u) => this.note('compactions', u),
+      openRouterKey: o.openRouterKey ?? (async () => null), onUsage: (u, meta) => this.note('compactions', u, meta),
       keys: () => this.keys,
+      loginEnv,
     });
     this.compactor = new Compactor({
       store: this.store, views: this.views, summarizer,
@@ -164,12 +441,24 @@ export class EndlessService {
       log: (input) => this.log(input),
       emit: (e) => this.emit(e),
       readImage,
-      onUsage: (u) => this.note('turns', u),
+      onUsage: (u, meta) => this.note('turns', u, meta),
       keys: () => this.keys,
+      loginEnv,
       settings: () => {
         const c = this.chatSettings();
-        return { model: c.model ?? undefined, effort: c.effort ?? undefined };
+        // Fast mode only where the model has it (fastAvailable); an unsupported model sends no flag.
+        return { model: c.model ?? undefined, effort: c.effort ?? undefined, fast: c.fast && c.fastAvailable };
       },
+      harness: () => this.harness(),
+      onTurnEnded: (t) => this.noteTurnEnded(t),
+      codex: o.codexManager ? {
+        manager: o.codexManager,
+        spawn: (t) => {
+          if (!this.memoryServer) throw new Error('Chat has not started: the memory server is not set');
+          // A report turn gets no Dispatch servers (SEC-07); a user turn gets them all, read at the turn.
+          return codexTurnSpawn({ ...t, workDir: o.chatDir, memory: this.memoryServer, specs: t.reportTurn ? [] : (o.toolSpecs?.() ?? []) });
+        },
+      } : undefined,
       ...o.turn,
     });
   }
@@ -226,7 +515,9 @@ export class EndlessService {
     this.views.load();
     agentMkdir(this.mediaDir);
     const memoryMcp = fileURLToPath(new URL('./memory-mcp.js', import.meta.url));
-    this.memoryServer = { command: 'node', args: [memoryMcp], env: { DISPATCH_PORT: String(port), DISPATCH_AUTH: '${DISPATCH_AUTH}' } };
+    // alwaysLoad: the memory tools are in every turn's prompt, never deferred behind tool search. About 40% of
+    // turns began with a ToolSearch round trip only to load them (review 2026-11-28).
+    this.memoryServer = { command: 'node', args: [memoryMcp], env: { DISPATCH_PORT: String(port), DISPATCH_AUTH: '${DISPATCH_AUTH}' }, alwaysLoad: true };
     fs.writeFileSync(this.mcpConfigPath, JSON.stringify({ mcpServers: { memory: this.memoryServer } }, null, 2), { mode: 0o600 });
     fs.chmodSync(this.mcpConfigPath, 0o600); // an older file keeps its mode on overwrite
     publishToAgent(this.mcpConfigPath);
@@ -240,28 +531,79 @@ export class EndlessService {
 
   systemPrompt(): string { return systemPromptWith(this.instructions()); }
   /**
-   * The owner's Chat-wide model and effort (slash menu, 2026-11-06). One setting for the whole of Chat,
-   * not per message. `model` null means the default (TURN_MODEL); `effort` null means the CLI's own.
+   * The owner's Chat-wide model, effort (slash menu, 2026-11-06) and account (2026-11-27). One setting for
+   * the whole of Chat, not per message. `model` null means the default (TURN_MODEL); `effort` null means
+   * the CLI's own; `accountId` null means the default Claude account.
    * Every turn is a new `claude -p` process, so a change applies from the next turn with no restart.
    */
-  chatSettings(): { model: string | null; effort: string | null; defaultModel: string } {
-    return { model: this.store.getState('chat_model') || null, effort: this.store.getState('chat_effort') || null, defaultModel: TURN_MODEL };
+  chatSettings(): ChatSettingsWire {
+    const harness = this.harness();
+    const k = keysOf(harness);
+    return {
+      harness, harnesses: this.o.codexManager ? [...CHAT_HARNESSES] : [DEFAULT_CHAT_HARNESS],
+      model: this.store.getState(k.model) || null, effort: this.store.getState(k.effort) || null,
+      defaultModel: harness === 'codex' ? CODEX_DEFAULT_MODEL : TURN_MODEL,
+      ...chatFast(harness, this.store.getState(k.model) || null, this.store.getState('chat_fast') === '1'),
+      ...(this.o.claudeAccounts ? { accountId: this.pinnedAccount() } : {}),
+    };
   }
-  setChatSettings(change: { model?: string | null; effort?: string | null }): void {
-    if (change.model === undefined && change.effort === undefined) throw new UserError('Send a model or an effort to change.');
-    // Chat runs Claude only: a Claude tier alias (the chip's list) or a full Claude id; null goes back to the default.
+  /** The harness that runs Chat's turns (2026-11-28). Codex only when this daemon has Chat's Codex manager. */
+  harness(): ChatHarness {
+    return this.store.getState('chat_harness') === 'codex' && this.o.codexManager ? 'codex' : DEFAULT_CHAT_HARNESS;
+  }
+  /** The account Chat is switched to; null: it follows the default (also when that account was removed). */
+  private pinnedAccount(): string | null {
+    const id = this.store.getState('chat_account') || null;
+    return id && this.o.claudeAccounts?.has(id) ? id : null;
+  }
+  /**
+   * A Chat turn ended. A failure that says the login is signed out or expired records Chat's account; a
+   * turn that worked clears it. Claude turns run on Chat's account (the one this process started on);
+   * Codex turns run on the Codex CLI login.
+   */
+  private noteTurnEnded(t: { processId: string; harness: ChatHarness; error?: string }): void {
+    const provider = t.harness === 'codex' ? 'codex' : 'claude';
+    const accountId = provider === 'codex' ? 'cli' : this.accountOfProcess(t.processId) ?? this.o.claudeAccounts?.defaultId() ?? 'cli';
+    if (!t.error) { this.signedOut.chatSucceeded(provider, accountId); return; }
+    const reason = detectAuthFailure(t.error);
+    if (reason) this.signedOut.chatFailed(provider, accountId, reason);
+  }
+
+  /** The account one of Chat's processes (a turn, a compaction) started on, or null when not known. */
+  accountOfProcess(processId: string): string | null { return this.processAccounts.get(processId) ?? null; }
+  setChatSettings(change: { harness?: string | null; model?: string | null; effort?: string | null; accountId?: string | null; fast?: boolean }): void {
+    if (change.harness === undefined && change.model === undefined && change.effort === undefined && change.accountId === undefined && change.fast === undefined) throw new UserError('Send a harness, a model, an effort, an account or fast mode to change.');
+    if (change.harness != null && !CHAT_HARNESSES.includes(change.harness as ChatHarness)) throw new UserError('Chat runs on Claude or Codex.');
+    if (change.harness === 'codex' && !this.o.codexManager) throw new UserError('This daemon cannot run Chat on Codex.');
+    if (change.accountId && !this.o.claudeAccounts?.has(change.accountId)) throw new UserError('That account cannot run Chat. Pick a Claude account.');
+    // A model and an effort are checked against (and saved for) the harness the change ends on; null goes back to its default.
+    const harness: ChatHarness = change.harness === undefined ? this.harness() : ((change.harness ?? DEFAULT_CHAT_HARNESS) as ChatHarness);
     if (change.model) {
-      const known = catalogModelChoices('claude-code').some((m) => m.value === change.model);
-      if (!known && !/^claude-[a-z0-9][a-z0-9.\-]{0,60}(\[[a-z0-9]{1,8}\])?$/.test(change.model)) {
-        throw new UserError('That model does not run in Chat. Pick a Claude model.');
+      if (harness === 'codex') {
+        const known = catalogModelChoices('codex').some((m) => m.value === change.model) || codexModelSource.list().models.some((m) => m.model === change.model);
+        if (!known && !/^[a-z][a-z0-9.\-]{1,60}$/.test(change.model)) throw new UserError('That model does not run on Codex. Pick a Codex model.');
+      } else {
+        const known = catalogModelChoices('claude-code').some((m) => m.value === change.model);
+        if (!known && !/^claude-[a-z0-9][a-z0-9.\-]{0,60}(\[[a-z0-9]{1,8}\])?$/.test(change.model)) {
+          throw new UserError('That model does not run in Chat. Pick a Claude model.');
+        }
       }
     }
     if (change.effort) {
-      const bad = validateEffort('claude-code', change.effort);
+      const bad = validateEffort(harness === 'codex' ? 'codex' : 'claude-code', change.effort);
       if (bad) throw new UserError(bad);
     }
-    if (change.model !== undefined) this.store.setState('chat_model', change.model ?? '');
-    if (change.effort !== undefined) this.store.setState('chat_effort', change.effort ?? '');
+    const k = keysOf(harness);
+    if (change.harness !== undefined) this.store.setState('chat_harness', harness === DEFAULT_CHAT_HARNESS ? '' : harness);
+    if (change.model !== undefined) this.store.setState(k.model, change.model ?? '');
+    if (change.effort !== undefined) this.store.setState(k.effort, change.effort ?? '');
+    if (change.fast !== undefined) this.store.setState('chat_fast', change.fast ? '1' : '');
+    if (change.accountId !== undefined && change.accountId !== this.pinnedAccount()) {
+      this.store.setState('chat_account', change.accountId ?? '');
+      // A pause for the old account's usage limit does not hold the new one; a failed memory compaction retries on it.
+      this.onOwnerAction?.();
+      this.retryCompaction();
+    }
     // Another device that has Chat open takes the change without a reload.
     if (!this.closed) {
       try { this.o.broadcaster.broadcast({ type: 'endless:settings', ...this.chatSettings() }); } catch { /* a missed broadcast is caught by the chip's reload on open */ }
@@ -500,6 +842,8 @@ export class EndlessService {
       try { this.o.broadcaster.broadcast({ type: 'endless:message', message: this.toWire(m) }); }
       catch (err) { console.warn('[endless] a message broadcast failed:', err); }
     }
+    // Voice mode hears Chat's own words only. The other kinds (tool, echo, user, work, note) stop here.
+    if (input.kind === 'unii' && input.ref !== 'voice' && written.length && this.voiceListeners.size) this.feedVoice({ type: 'reply', text: written.map((m) => m.text).join('') });
     return written;
   }
 
@@ -510,15 +854,28 @@ export class EndlessService {
       this.store.setState('turn_error', e.error ?? '');
     }
     this.o.broadcaster.broadcast(e);
+    if (e.type === 'endless:turn' && this.voiceListeners.size) this.feedVoice({ type: 'turn', status: e.status, ...(e.error ? { error: e.error } : {}) });
   }
 
-  private note(kind: 'turns' | 'compactions', u: Usage): void {
+  private note(kind: 'turns' | 'compactions', u: Usage, meta: UsageMeta = {}): void {
     const list = this.usage[kind];
     list.push(u);
     if (list.length > 200) list.shift();
+    // Analytics tracking (2026-11-28): the same usage as one closed turn in the usage ledger
+    // (surface `chat`; a memory summary has role `summary`). It never throws, and the lists above
+    // are what they always were.
+    if (this.closed) return;
+    recordSurfaceTurn(this.o.db, {
+      surface: 'chat', ...(meta.id ? { key: `${kind}:${meta.id}` } : {}), terminalId: 'chat',
+      provider: u.harness === 'codex' ? 'codex' : 'claude-code', model: u.model ?? meta.model ?? '',
+      role: kind === 'compactions' ? 'summary' : '', endedAt: new Date(this.now()).toISOString(), durationMs: meta.durationMs ?? 0,
+      outcome: meta.error ? 'error' : 'idle', coverage: meta.partial ? 'partial' : 'reported', fast: meta.fast ?? null,
+      tokens: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheCreate: u.cacheWrite },
+    });
   }
 
-  send(body: { text: string; project: string | null; images: { media_type: string; data: string }[]; files?: SendFile[] }): void {
+  /** `voice`: the owner said the text in voice mode. Its row carries the voice mark; nothing else differs. */
+  send(body: { text: string; project: string | null; images: { media_type: string; data: string }[]; files?: SendFile[]; voice?: boolean }): SendDisposition {
     const files = body.files ?? [];
     if (!body.text.trim() && body.images.length === 0 && files.length === 0) throw new UserError('a message needs text or an attachment');
     if (body.project && !sessionsDb.getById(this.o.db, body.project)) throw new UserError(`unknown project: ${body.project}`);
@@ -537,7 +894,7 @@ export class EndlessService {
       ...files.map((f, k) => this.saveFile(f, body.images.length + k)),
     ];
     this.onOwnerAction?.();
-    this.turns.send({ text: body.text, project: body.project, media });
+    return this.turns.send({ text: body.text, project: body.project, media, ...(body.voice ? { voice: true } : {}) });
   }
 
   private saveFile(f: SendFile, k: number): string {
@@ -581,12 +938,12 @@ export class EndlessService {
   /** A Claude login just changed: summaries that failed on the old login run again now. */
   retryCompaction(): void { if (!this.closed) this.compactor.retryFailed(); }
 
-  state(): { turn: { status: TurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number }; usage: { turns: Usage[]; compactions: Usage[] } } {
+  state(): { turn: { status: TurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number }; usage: { turns: Usage[]; compactions: Usage[] }; signedOut: SignedOutEntry[] } {
     const live = this.turns.status;
     const saved = (this.store.getState('turn_status') ?? 'idle') as TurnStatus;
     const status: TurnStatus = live !== 'idle' ? live : saved === 'failed' || saved === 'interrupted' ? saved : 'idle';
     const error = status === 'failed' ? this.store.getState('turn_error') || null : null;
-    return { turn: { status, error }, total: this.store.count(), compactor: this.compactor.stats(), usage: { turns: [...this.usage.turns], compactions: [...this.usage.compactions] } };
+    return { turn: { status, error }, total: this.store.count(), compactor: this.compactor.stats(), usage: { turns: [...this.usage.turns], compactions: [...this.usage.compactions] }, signedOut: this.signedOut.list() };
   }
 
   private wirePage(p: Page): { messages: WireMessage[]; hasMore: boolean; hasMoreAfter: boolean } {
@@ -645,8 +1002,49 @@ export function startEndless(svc: EndlessService, port: number): boolean {
   }
 }
 
+/** The settings of Chat on the wire (GET/PUT /api/endless/settings, the `endless:settings` broadcast). */
+export interface ChatSettingsWire {
+  /** The harness that runs Chat's turns; compactions always run on Claude. */
+  harness: ChatHarness;
+  /** The harnesses this daemon can run Chat on. */
+  harnesses: ChatHarness[];
+  /** The model and effort of `harness` (each harness keeps its own). */
+  model: string | null; effort: string | null;
+  /** The model a null `model` runs: Claude's tier alias, or CODEX_DEFAULT_MODEL (Codex's own config default). */
+  defaultModel: string;
+  /** The Claude account of Claude turns and of every compaction. */
+  accountId?: string | null;
+  /** Fast mode (Settings > Chat, Off by default): the owner's switch, one for both harnesses. */
+  fast: boolean;
+  /** Whether the model in use has fast mode. False: the switch shows disabled with `fastReason`, and no turn asks for it. */
+  fastAvailable: boolean;
+  /** Why fast mode is not available, in plain words (only when `fastAvailable` is false). */
+  fastReason?: string;
+}
+
+/** The reason Settings shows when the Claude model has no fast mode. */
+export const FAST_UNSUPPORTED_REASON = 'Fast mode works only with Opus 5.5 and Fable 5.2. Pick one of them in the Chat model menu.';
+
+/**
+ * Chat's fast mode on the wire. Claude: only Opus 5.5 and Fable 5.2 have it (claude-args.ts claudeFastModel); a null
+ * model is TURN_MODEL. Codex: every model asks for the fast tier, and Codex drops a tier a model does not offer.
+ */
+function chatFast(harness: ChatHarness, model: string | null, fast: boolean): Pick<ChatSettingsWire, 'fast' | 'fastAvailable' | 'fastReason'> {
+  if (harness === 'codex') return { fast, fastAvailable: true };
+  const ok = claudeFastModel(model ?? TURN_MODEL);
+  return ok ? { fast, fastAvailable: true } : { fast, fastAvailable: false, fastReason: FAST_UNSUPPORTED_REASON };
+}
+
+/** `defaultModel` on Codex: the model Codex's own config names (Dispatch does not know it in advance). */
+export const CODEX_DEFAULT_MODEL = 'default';
+
+/** Where each harness keeps its model and effort. Claude keeps the keys it always had. */
+function keysOf(h: ChatHarness): { model: string; effort: string } {
+  return h === 'codex' ? { model: 'chat_codex_model', effort: 'chat_codex_effort' } : { model: 'chat_model', effort: 'chat_effort' };
+}
+
 /** One server entry of a Claude `--mcp-config` file. */
-export interface ChatMcpServer { command: string; args: string[]; env?: Record<string, string> }
+export interface ChatMcpServer { command: string; args: string[]; env?: Record<string, string>; alwaysLoad?: boolean }
 
 /**
  * The tools file of a Chat turn the user starts (owner, 2026-11-13: "all tools should be given to

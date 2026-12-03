@@ -65,6 +65,6 @@ describe('agency-shared', () => {
 
   it('lists the agent types and harnesses the schemas use', () => {
     expect(AGENT_TYPES).toEqual(['planner', 'implementer', 'researcher', 'reviewer', 'design-reviewer', 'code-reviewer']);
-    expect(HARNESSES).toEqual(['claude-code', 'codex', 'grok', 'opencode']);
+    expect(HARNESSES).toEqual(['claude-code', 'codex', 'grok', 'opencode', 'antigravity']);
   });
 });

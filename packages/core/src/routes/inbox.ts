@@ -32,7 +32,8 @@ import { pathPolicyFor } from '../files/path-policy-default.js';
 import { isActiveContent } from '../http/active-content.js';
 import { PROJECT_FILE_MIME, sendProjectFile } from '../plugins/files.js';
 import { privsep } from '../privsep/config.js';
-import { snapshotPath, removeSnapshot } from '../plugins/snapshots.js';
+import { snapshotPath } from '../plugins/snapshots.js';
+import { deleteInboxDrop } from '../inbox/auto-delete.js';
 import { platform } from '../platform/index.js';
 
 /** The bundled Inbox plugin's id (kept: clients and threads match on it). */
@@ -101,8 +102,8 @@ export function createInboxRouter(db: Database.Database, deps: InboxDeps = {}): 
   const secretRoots = (): SecretRoots => (roots ??= defaultSecretRoots(dataDir()));
   const filePolicy = pathPolicyFor(db);
   const now = () => (deps.now ? deps.now() : Date.now());
-  const broadcast = (key: string, deleted = false) => {
-    try { deps.broadcast?.({ type: 'plugin:data', id: INBOX_PLUGIN, key, ...(deleted ? { deleted: true } : {}) }); } catch { /* best effort */ }
+  const broadcast = (key: string) => {
+    try { deps.broadcast?.({ type: 'plugin:data', id: INBOX_PLUGIN, key }); } catch { /* best effort */ }
   };
 
   /** One stored document as the view reads it. Live thread and project names win over the ones stored at post time. */
@@ -214,16 +215,10 @@ export function createInboxRouter(db: Database.Database, deps: InboxDeps = {}): 
 
   // Delete a drop and its files (their references and snapshots), as the native Inbox does.
   router.delete('/inbox/drops/:dropId', ownerOnly, (req, res) => {
+    // One function for this route and the auto-delete sweep (inbox/auto-delete.ts).
     const doc = one(req.params.dropId);
     if (!doc) return void notFound(res);
-    for (const f of Array.isArray(doc.files) ? doc.files : []) {
-      const id = str((f as Record<string, unknown> | null)?.fileId);
-      if (!id) continue;
-      const snap = pluginData.getFileSnapshot(db, INBOX_PLUGIN, id);
-      if (pluginData.removeFile(db, INBOX_PLUGIN, id)) removeSnapshot(dataDir(), INBOX_PLUGIN, snap);
-    }
-    pluginData.deleteDoc(db, INBOX_PLUGIN, `${DOC_PREFIX}${doc.id}`);
-    broadcast(`${DOC_PREFIX}${doc.id}`, true);
+    deleteInboxDrop(db, dataDir(), doc.id, deps.broadcast);
     res.status(204).end();
   });
 

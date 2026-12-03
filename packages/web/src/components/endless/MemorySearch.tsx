@@ -17,7 +17,7 @@ const when = (ms: number) => new Date(ms).toLocaleString(undefined, { year: 'num
  * "Chat search": full-text search of Chat's log, for the human only (spec section 7); the model has no
  * search tool. Named "Chat", not "Memory", since the Memory tab (spec 2026-11-17-memory-design.md, 4.8).
  */
-export function MemorySearch() {
+export function MemorySearch({ autoFocus = false, onPicked }: { autoFocus?: boolean; /** A result was opened: the header closes the field. */ onPicked?: () => void } = {}) {
   const [q, setQ] = useState('');
   const [results, setResults] = useState<EndlessSearchHit[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -40,13 +40,14 @@ export function MemorySearch() {
   const open = (i: number) => {
     setQ('');
     setResults(null);
+    onPicked?.();
     void useEndless.getState().openAt(i).catch(() => {});
   };
 
   return (
     <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
       <MagnifyingGlass size={15} style={{ position: 'absolute', left: 10, top: 9, color: 'var(--color-text-tertiary)' }} />
-      <input aria-label="Search chat" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search chat"
+      <input aria-label="Search chat" autoFocus={autoFocus} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search chat"
         style={{ width: '100%', height: 32, padding: '0 10px 0 30px', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', background: 'var(--color-elevated)', color: 'var(--color-text-primary)', fontSize: fontVarInput(16) }} />
       {results && (
         <div role="listbox" aria-label="Chat search results"

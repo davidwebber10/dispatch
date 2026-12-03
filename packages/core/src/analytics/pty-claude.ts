@@ -1,6 +1,6 @@
 import fs from 'fs';
-import type { Measurement } from '../db/telemetry.js';
-import { usageFromFrame, toolCallsInFrame } from './frames.js';
+import { toolNameOf, type Measurement } from '../db/telemetry.js';
+import { usageFromFrame, SYNTHETIC_MODEL } from './frames.js';
 
 export interface TailResult {
   input: number; output: number; cacheRead: number; cacheCreate: number;
@@ -10,7 +10,10 @@ export interface TailResult {
 }
 
 /**
- * Sum the usage in a Claude transcript from `fromOffset` to the end.
+ * Sum the usage in a Claude transcript from `fromOffset` to the end. `measurements` also holds
+ * one tool fact for each tool call and one compaction fact for each compaction of the context.
+ * The reader does not know which file it reads: for a subagent transcript, the caller leaves the
+ * compaction measurements out (analytics/pty-capture.ts readSubagents).
  *
  * A Claude transcript carries per-message usage and no running total, so a turn's
  * usage is the sum of the messages written since the previous read — which is why
@@ -52,11 +55,38 @@ export function readClaudeTail(file: string, fromOffset: number): TailResult | n
     if (!ln.trim()) continue;
     let ev: unknown;
     try { ev = JSON.parse(ln); } catch { out.incomplete = true; continue; }
-    out.toolCalls += toolCallsInFrame(ev);
+    const native = (ev && typeof ev === 'object' ? ev : {}) as any;
+    // One compaction fact per `compact_boundary` line: the harness summarized the context of the
+    // thread (`compactMetadata.trigger` is `auto` or `manual`). The fact holds a count only: no
+    // tokens, and nothing of the text or the metadata of the line. The event id is `compaction:`
+    // and the uuid of the line, the scheme of a Claude Pretty thread (normalize.ts
+    // claudeCompaction), so a second read of the line is the same fact. A line with no uuid
+    // cannot be known again on a second read, and the capture does read lines again (the late
+    // sweep): it is skipped.
+    if (native.type === 'system' && native.subtype === 'compact_boundary') {
+      if (typeof native.uuid === 'string' && native.uuid) out.measurements.push({ input: 0, output: 0, cacheRead: 0, cacheCreate: 0,
+        model: '', eventId: `compaction:${native.uuid}`, source: 'pty', kind: 'compaction', coverage: 'reported' });
+      continue;
+    }
+    const lineId = native.message?.id ?? native.uuid ?? `byte:${offset}`;
+    // One tool fact per tool_use block, with the NAME of the tool (never its input, and never a
+    // value that is not a name: db/telemetry.ts toolNameOf). The event id
+    // is the block id, so the lines of one message (Claude writes one line per content block, each
+    // with the message id and its usage) and a second read of a line never count a call twice.
+    const content = Array.isArray(native?.message?.content) ? native.message.content : [];
+    content.forEach((block: any, index: number) => {
+      if (block?.type !== 'tool_use') return;
+      out.toolCalls += 1;
+      const toolName = toolNameOf(block.name);
+      out.measurements.push({ input: 0, output: 0, cacheRead: 0, cacheCreate: 0,
+        model: typeof native.message?.model === 'string' && native.message.model !== SYNTHETIC_MODEL ? native.message.model : '',
+        eventId: typeof block.id === 'string' && block.id ? block.id : `${lineId}:tool:${index}`,
+        source: 'pty', kind: 'tool', toolCalls: 1, coverage: 'reported', ...(toolName ? { toolName } : {}) });
+    });
     const usage = usageFromFrame(ev);
     if (!usage) continue;
-    const native = ev as any;
-    out.measurements.push({ ...usage, eventId: native.message?.id ?? native.uuid ?? `byte:${offset}`, source: 'pty', toolCalls: toolCallsInFrame(ev), coverage: native.message?.id || native.uuid ? 'reported' : 'partial' });
+    // The usage fact holds no tool count: the tool facts above do, and the turn sums its facts.
+    out.measurements.push({ ...usage, eventId: lineId, source: 'pty', coverage: native.message?.id || native.uuid ? 'reported' : 'partial' });
     out.input += usage.input;
     out.output += usage.output;
     out.cacheRead += usage.cacheRead;

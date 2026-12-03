@@ -198,6 +198,16 @@ describe('agents db', () => {
     expect(byId.a3.run_count).toBe(0);
     expect(byId.a3.active_runs).toBe(0);
     expect(byId.a3.project_name).toBe('other');
+    // The newest run's status and model, and the schedule's own fields, for the Automations list.
+    expect(byId.a1.last_run_status).toBe('succeeded');
+    expect(byId.a1.last_run_model).toBe('m');
+    expect(byId.a2.last_run_status).toBe('working');
+    expect(byId.a2.last_run_model).toBeNull();
+    expect(byId.a3.last_run_status).toBeNull();
+    expect(byId.a3.schedule_kind).toBe('recurring');
+    expect(JSON.parse(byId.a3.recurrence_rule!)).toEqual({ type: 'daily', time: '08:00' });
+    expect(byId.a3.consecutive_failures).toBe(0);
+    expect(typeof byId.a3.created_at).toBe('string');
   });
 
   it('finds a role-backed schedule by role_name and round-trips consecutive_failures', () => {

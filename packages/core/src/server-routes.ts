@@ -47,7 +47,8 @@ import { createServersRouter } from './routes/servers.js';
 import { createSecretsRouter } from './routes/secrets.js';
 import { createHarnessSettingsRouter } from './routes/harness-settings.js';
 import { createTelemetrySettingsRouter } from './routes/telemetry-settings.js';
-import { createDictationSettingsRouter, createCoordinatorSettingsRouter } from './routes/shared-settings.js';
+import { createInboxSettingsRouter } from './routes/inbox-settings.js';
+import { createDictationSettingsRouter, createCoordinatorSettingsRouter, createToolCallSettingsRouter } from './routes/shared-settings.js';
 import { fillerCleanupEnabled } from './settings/shared-settings.js';
 import { createUsageLimitSettingsRouter } from './routes/usage-limit-settings.js';
 import { createTranscribeRouter } from './routes/transcribe.js';
@@ -63,6 +64,7 @@ import { ThreadConfigStore } from './sessions/thread-config.js';
 import { readClaudeToken, fetchClaudeProfile } from './limits/claude-usage.js';
 import { createStateRouter } from './routes/state.js';
 import { createIntegrationsRouter } from './routes/integrations.js';
+import type { SharedIntegrations } from './integrations/shared-proxy.js';
 import { createPushRouter } from './routes/push.js';
 import { createToolsRouter } from './routes/tools.js';
 import { createUpdateRouter } from './routes/update.js';
@@ -75,6 +77,8 @@ import { createAnalyticsRouter } from './routes/analytics.js';
 import { createEndlessRouter } from './routes/endless.js';
 import { createMemoryRouter } from './routes/memory.js';
 import type { MemoryService } from './memory/service.js';
+import { createVoiceRouter } from './routes/voice.js';
+import type { VoiceService } from './voice/service.js';
 import { createUsageLimitsRouter } from './routes/usage-limits.js';
 import { createBootstrapRouter } from './routes/bootstrap.js';
 import { hostContextResponse, type HostContext } from './profile/host-context.js';
@@ -98,6 +102,8 @@ export interface ApiRouteDeps {
   assistAccounts?: Pick<AccountsStore, 'has' | 'defaultId'>;
   secretsService: SecretsService;
   integrationsService: IntegrationsService;
+  /** The daemon's shared copy of remote integrations (integrations/shared-proxy.ts); absent in a bare app. */
+  sharedIntegrations?: SharedIntegrations | null;
   pushService: PushService;
   ledgerService: LedgerService;
   toolsBase: string;
@@ -129,6 +135,8 @@ export interface ApiRouteDeps {
   endless?: EndlessService;
   /** Memory (spec 2026-11-17-memory-design.md). Absent in a bare createApp: `/api/memory` is not mounted. */
   memory?: MemoryService;
+  /** Chat voice mode. Absent (a test app with no Chat): `/api/voice` answers 503. */
+  voice?: VoiceService;
   /** Daemon only: the account limit figures behind `/api/usage-limits`. `createApp` leaves it unset, as main does. */
   /** Catches a watch up with a target that already settled; absent in tests that do not need it. */
   watchCatchUp?: (watchId: string) => string | null;
@@ -241,8 +249,10 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/secrets', createSecretsRouter(d.secretsService, d.refreshPtyEnv));
   mount('/api/settings/harnesses', createHarnessSettingsRouter(d.db, d.secretsService, d.refreshPtyEnv));
   mount('/api/settings/telemetry', createTelemetrySettingsRouter(d.db));
+  mount('/api/settings/inbox', createInboxSettingsRouter(d.db));
   mount('/api/settings/dictation', createDictationSettingsRouter(d.db));
   mount('/api/settings/coordinator', createCoordinatorSettingsRouter(d.db));
+  mount('/api/settings/tool-calls', createToolCallSettingsRouter(d.db));
   mount('/api/settings/usage-limits', createUsageLimitSettingsRouter(d.db, { onChange: () => d.usageLimits?.onSettingsChange?.() }));
   mount('/api/transcribe', createTranscribeRouter(new TranscriptionService(d.secretsService), { cleanFillers: () => fillerCleanupEnabled(d.db) }));
   mount('/api/setup', createSetupRouter(d.db, d.secretsService));
@@ -293,7 +303,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
     }));
   }
   mount('/api/state', createStateRouter(d.db));
-  mount('/api/integrations', createIntegrationsRouter(d.integrationsService));
+  mount('/api/integrations', createIntegrationsRouter(d.integrationsService, d.sharedIntegrations ?? null));
   mount('/api/push', createPushRouter(d.pushService));
   mount('/api/tools', createToolsRouter({ base: d.toolsBase, prober: d.toolsAuth }));
   mount('/api/update', createUpdateRouter(d.broadcaster, d.repoRoot, d.db));
@@ -305,6 +315,8 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   if (d.endless) mount('/api/endless', createEndlessRouter(d.endless));
   if (d.memory) mount('/api/memory', createMemoryRouter(d.memory));
   else app.use('/api/endless', ownerOnly, (_req, res) => { res.status(503).json({ error: 'Chat is unavailable' }); });
+  if (d.voice) mount('/api/voice', createVoiceRouter(d.voice));
+  else app.use('/api/voice', ownerOnly, (_req, res) => { res.status(503).json({ error: 'Voice is unavailable' }); });
   mount('/api/bootstrap', createBootstrapRouter(app)); // W2-H: the launch calls in one answer, each part read through its own route
 }
 

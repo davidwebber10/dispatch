@@ -22,6 +22,25 @@ describe('usage_pty_state', () => {
     expect(n).toBe(1);
   });
 
+  it('keeps a byte offset per subagent file, and a put without offsets keeps the stored ones', () => {
+    ptyDb.putState(d, S);
+    expect(ptyDb.getState(d, 'term1')!.aux_offsets).toBeNull(); // not seeded: the capture must not read from 0
+    ptyDb.putState(d, { ...S, aux_offsets: JSON.stringify({ 'agent-a.jsonl': 40 }) });
+    expect(JSON.parse(ptyDb.getState(d, 'term1')!.aux_offsets!)).toEqual({ 'agent-a.jsonl': 40 });
+    ptyDb.putState(d, { ...S, byte_offset: 999 });
+    expect(JSON.parse(ptyDb.getState(d, 'term1')!.aux_offsets!)).toEqual({ 'agent-a.jsonl': 40 });
+  });
+
+  it('adds the aux_offsets column to a database made before it existed', () => {
+    const old = new Database(':memory:');
+    old.exec(`CREATE TABLE usage_pty_state (terminal_id TEXT PRIMARY KEY, transcript_path TEXT NOT NULL,
+      byte_offset INTEGER NOT NULL DEFAULT 0, last_total_input INTEGER NOT NULL DEFAULT 0,
+      last_total_output INTEGER NOT NULL DEFAULT 0, last_total_cached INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
+      INSERT INTO usage_pty_state VALUES ('term1', '/tmp/a.jsonl', 128, 0, 0, 0, '2026-08-14T10:00:00.000Z');`);
+    initSchema(old); initSchema(old);
+    expect(ptyDb.getState(old, 'term1')).toMatchObject({ byte_offset: 128, aux_offsets: null });
+  });
+
   it('returns null for a thread it has never seen', () => {
     expect(ptyDb.getState(d, 'nope')).toBeNull();
   });

@@ -195,11 +195,16 @@ COPY --from=build --chown=root:root /out/policy/ /opt/dispatch/policy/
 # (packages/core/src/os/hosted-mcp-policy.ts); nobody else can write it. A missing target is no policy.
 # The forced Claude login (`forceLoginMethod`) is a drop-in there too, baked in below and written again
 # by the entrypoint; the daemon lifts it only for a company-billed person (packages/core/src/os/login-policy.ts).
+# .claude/skills: Claude Code's MANAGED skills folder, a link to a root-owned folder on the run volume. The
+# daemon (root, with privilege separation) writes the platform's connection skills there
+# (packages/core/src/os/os-skills.ts); the agent user can read them and cannot change them.
 RUN install -d -m 755 /etc/claude-code /etc/codex \
     && install -m 644 /opt/dispatch/policy/claude-managed-settings.json /etc/claude-code/managed-settings.json \
     && install -m 644 /opt/dispatch/policy/codex-requirements.toml /etc/codex/requirements.toml \
     && install -m 644 /opt/dispatch/policy/codex-config.toml /etc/codex/config.toml \
     && ln -s /run/dispatch/claude-policy /etc/claude-code/managed-settings.d \
+    && install -d -m 755 /etc/claude-code/.claude \
+    && ln -s /run/dispatch/claude-skills /etc/claude-code/.claude/skills \
     && chmod -R a-w /opt/dispatch/policy
 
 COPY --chown=root:root docker/hosted/entrypoint.sh /usr/local/bin/entrypoint.sh
@@ -220,7 +225,7 @@ RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
 # /run/dispatch is declared a volume so that a platform volume mounted there (a read-only root file
 # system) takes these folders' owner and mode.
 RUN install -d -o root -g root -m 0700 /var/lib/dispatch /var/lib/dispatch/state \
-    && install -d -o root -g root -m 0755 /run/dispatch /run/dispatch/agent /run/dispatch/claude-policy \
+    && install -d -o root -g root -m 0755 /run/dispatch /run/dispatch/agent /run/dispatch/claude-policy /run/dispatch/claude-skills \
     && install -d -o root -g root -m 0700 /run/dispatch/private \
     && install -m 644 /opt/dispatch/policy/claude-login-dropin.json /run/dispatch/claude-policy/10-dispatch-login.json
 VOLUME ["/run/dispatch"]
@@ -248,6 +253,13 @@ ENV DISPATCH_WEB_DIST=/app/packages/web/dist \
 # switch does nothing. REMOVE THIS LINE when every box has been rebuilt by platform code that mints two.
 # (The name holds the word TOKEN; the value is a switch, not a secret.)
 ENV DISPATCH_ALLOW_SHARED_BOX_TOKEN=1
+
+# The image version (hosted-image.yml passes it): `<base>` for a release tag, `<base>-box.<n>` for a box
+# tag (docs/hosted.md, "Box releases"). The daemon reports it to the platform only when it names the
+# code in this image (update/version.ts, getReportedVersion); empty or anything else reports package.json.
+# Last in the stage, so a new value changes the config and no layer.
+ARG DISPATCH_IMAGE_VERSION=""
+ENV DISPATCH_IMAGE_VERSION=${DISPATCH_IMAGE_VERSION}
 
 # The default user is the runtime user: the daemon, `docker exec` and any other command run as uid 1000.
 # The entrypoint needs root for nothing in the standard mode. (It can still be STARTED as root, with

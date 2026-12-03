@@ -8,6 +8,12 @@ import { ToolCall, readableToolName } from '../ToolCall';
 import { UserBubble } from './timeline/leaves';
 import { PillComposer } from '../../composer/PillComposer';
 import { askLook } from './askLook';
+import { setToolLookForTest as pinToolLook } from './timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 const dictation = { state: 'idle', error: null, recordingId: null, start: async () => {}, stop: () => {}, cancel: () => {}, retry: async () => {}, reset: () => {}, insert: () => {} } as never;
 const tool: ConvItem = { kind: 'tool', toolId: 't1', toolName: 'mcp__shopify__get_order', toolInput: '{"order_id":"PW1"}' } as ConvItem;
@@ -36,7 +42,8 @@ describe('the OS look of the Pretty thread', () => {
     expect(screen.getByText('2 lines')).toBeTruthy();
     cleanup();
     render(<UserBubble text="hello" />);
-    expect(screen.getByText('YOU')).toBeTruthy();
+    // No label above the owner's own bubble (owner 2026-11-29), in either look.
+    expect(screen.queryByText('YOU')).toBeNull();
     expect(screen.getByTestId('user-bubble').style.borderRadius).toBe('var(--radius-md)');
     cleanup();
     render(composer());
@@ -63,10 +70,10 @@ describe('the OS look of the Pretty thread', () => {
     expect(screen.queryByRole('button', { name: 'Input' })).toBeNull();
   });
 
-  it('business preview: the bubble keeps its label and takes OS type; the composer is an OS input', () => {
+  it('business preview: the bubble has no label and takes OS type; the composer is an OS input', () => {
     setHostContextForTest({}, true);
     render(<UserBubble text="hello" />);
-    expect(screen.getByText('YOU')).toBeTruthy();
+    expect(screen.queryByText('YOU')).toBeNull();
     const b = screen.getByTestId('user-bubble');
     expect(b.style.borderRadius).toBe('var(--radius-lg)');
     // 14px text on a 20px line at 100%; both are text-scale variables, so the lines grow with the text.

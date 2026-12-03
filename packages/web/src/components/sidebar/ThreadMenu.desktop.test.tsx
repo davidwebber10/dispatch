@@ -46,7 +46,7 @@ describe('the desktop thread fly-out', () => {
   it('leads with the same quick-action tiles as the phone', () => {
     open();
     const tiles = within(screen.getByRole('group', { name: 'Quick actions' })).getAllByRole('button');
-    expect(tiles.map((b) => b.getAttribute('aria-label'))).toEqual(['Rename thread', 'Branch thread', 'Switch account…', 'Enable alerts']);
+    expect(tiles.map((b) => b.getAttribute('aria-label'))).toEqual(['Rename thread', 'Branch thread', 'Hand off to…', 'Switch account…', 'Enable alerts']);
     for (const b of tiles) expect(b.querySelector('svg')).not.toBeNull();
   });
 

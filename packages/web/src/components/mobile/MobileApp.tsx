@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { Gear, CaretLeft, CaretRight, Plus, ChartBar, ChatCircleDots, TerminalWindow } from '@phosphor-icons/react';
-import { PROJECTS_ICON, THREADS_ICON } from '../common/viewIcons';
+import { Gear, CaretLeft, CaretRight, ChartBar, ChatCircleDots, TerminalWindow, DotsSixVertical } from '@phosphor-icons/react';
+import { viewIcon } from '../common/viewIcons';
 import { ConnectionStatus } from '../layout/ConnectionStatus';
 import { BrandSwitcher } from '../layout/BrandSwitcher';
 import { AlertBell } from '../layout/AlertBell';
@@ -25,9 +25,10 @@ import { useShownStatus } from '../../stores/connection';
 import { useThreadStatus } from '../../stores/threadStatus';
 import { ProjectCard } from '../sidebar/ProjectCard';
 import { SortMenu } from '../sidebar/SortMenu';
-import { AllAgentsView } from '../agents/AllAgentsView';
+import { AllAutomationsView } from '../agents/LazyAllAutomationsView';
 import { AllThreadsView } from './AllThreadsView';
-import { useProjectsView } from '../../stores/projectsView';
+import { PHONE_HEADER_BTN, PHONE_HEADER_ICON_SIZE, PhoneHeaderPlus } from './PhoneHeaderButtons';
+import { PROJECTS_VIEWS, shownProjectsViews, useProjectsView, useShownProjectsView } from '../../stores/projectsView';
 import { NewProjectModal } from '../sidebar/NewProjectModal';
 import { FilesPane } from '../inspector/FilesPane';
 import { TabHost } from '../tabs/LazyTabHost';
@@ -91,7 +92,7 @@ export function MobileApp() {
   // The Projects tab shows either the project list or every thread across projects (2026-10-28,
   // replaced the Pinned tab). Remembered per device.
   // Projects ⇄ Threads: one switch shared with the desktop's left panel (stores/projectsView.ts).
-  const projectsView = useProjectsView((st) => st.view);
+  const projectsView = useShownProjectsView();
   const setProjectsView = useProjectsView.getState().setView;
   // Dispatch mode (mobile): the coordinator view opens as a full-screen overlay
   // over the active project (mirrors browseFiles). Closing returns to the project.
@@ -167,6 +168,11 @@ export function MobileApp() {
   const phoneHeaderUsage = useSettings((s) => s.phoneHeaderUsage);
   const menuBadge = useThreadMenuBadge(leafTab ?? null);
 
+  // Chat's header row lives in this app header (one row at the top of Chat, 2026-11-27): ChatMode portals into it.
+  const chatHeader = level === 0 && bottomTab === 'chat';
+  const [chatHeaderSlot, setChatHeaderSlot] = useState<HTMLDivElement | null>(null);
+  const [threadsHeaderSlot, setThreadsHeaderSlot] = useState<HTMLDivElement | null>(null);
+
   const slot: React.CSSProperties = { flex: '0 0 100%', height: '100%', minWidth: 0 };
   const scrollSlot: React.CSSProperties = { ...slot, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain', touchAction: 'pan-y' };
 
@@ -197,28 +203,34 @@ export function MobileApp() {
           onPick: (tab) => setPluginSheet({ key: p.key, terminalId: tab.id, sessionId: tab.sessionId }),
         }))} />
       <PluginTabSheet tabKey={pluginSheet?.key ?? null} terminalId={pluginSheet?.terminalId ?? null} sessionId={pluginSheet?.sessionId ?? null} onClose={() => setPluginSheet(null)} />
-      <header style={{ position: 'relative', height: `calc(${PHONE_HEADER_H} + env(safe-area-inset-top))`, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', paddingTop: 'env(safe-area-inset-top)', background: 'var(--color-pane)' }}>
+      {/* Sticky, not relative (owner, 2026-11-28: "fix the gradient at the top"). iOS 26 lays a soft
+          dark scroll-edge band over the top of a web app and dims the header under it, unless a
+          fixed or sticky element with an opaque background touches the top edge: then WebKit draws a
+          hard edge in that element's color. The header stays in flow, so nothing moves. */}
+      <header data-testid="phone-app-header" style={{ position: 'sticky', top: 0, zIndex: 'var(--z-sticky)', height: `calc(${PHONE_HEADER_H} + env(safe-area-inset-top))`, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', paddingTop: 'env(safe-area-inset-top)', background: 'var(--color-pane)' }}>
         {level === 0 ? (
           <>
             <BrandSwitcher variant="header" />
+            {chatHeader && <div ref={setChatHeaderSlot} data-testid="chat-header-slot" style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center' }} />}
             {/* One-line top bar: the project search lives IN the header beside the app icon
                 (it used to be a second full-width row below it). Sized down to the header's
                 50px; fontSize stays 16 — anything smaller makes iOS zoom the page on focus. */}
             {bottomTab === 'projects' && (
               <>
-                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={projectsView === 'threads' ? 'Search threads' : 'Search projects'}
+                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={projectsView === 'threads' ? 'Search threads' : projectsView === 'automations' ? 'Search automations' : 'Search projects'}
                   style={{ flex: 1, minWidth: 0, height: 36, padding: '0 12px', background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', fontSize: fontVarInput(16) }} />
                 {projectsView === 'projects' && <SortMenu
                   value={projectSort}
                   options={PROJECT_SORTS}
                   onChange={(v) => setProjectSort(v as ProjectSort)}
                   isMobile
-                  iconSize={18}
-                  buttonStyle={{ width: 36, height: 36, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-secondary)', cursor: 'pointer' }}
+                  iconSize={PHONE_HEADER_ICON_SIZE}
+                  buttonStyle={PHONE_HEADER_BTN}
                 />}
-                {projectsView === 'projects' && <button onClick={() => setNewProject(true)} title="New project" style={{ width: 36, height: 36, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--color-accent)', border: 'none', borderRadius: 'var(--radius-md)', color: 'var(--color-on-accent)', cursor: 'pointer' }}>
-                  <Plus size={18} weight="bold" />
-                </button>}
+                {projectsView === 'projects' && <PhoneHeaderPlus label="New project" onClick={() => setNewProject(true)} />}
+                {/* The Threads list puts its Filters and + here, as Projects does (owner, 2026-11-27). */}
+                {/* Automations does the same (2026-11-28); one slot, remounted with the view. */}
+                {projectsView !== 'projects' && <div key={projectsView} ref={setThreadsHeaderSlot} data-testid={`${projectsView}-header-slot`} style={{ display: 'contents' }} />}
               </>
             )}
           </>
@@ -242,9 +254,12 @@ export function MobileApp() {
           </button>
           )
         )}
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: leafTab ? 0 : 8 }}>
+        {/* On the Projects/Threads tab the search box fills the row, so this group must not hold a
+            gap of its own while it is empty: the box then ends on the 10 px edge (owner, 2026-11-27). */}
+        <div style={level === 0 && bottomTab === 'projects' ? { display: 'contents' } : { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: leafTab ? 0 : 8 }}>
           {/* Account usage (#127): always shown once a provider has reported, on every screen. */}
-          <UsageChip variant="phone" hideAll={!phoneHeaderUsage} only={leafTab ? { provider: leafTab.type, accountId: leafAccount?.id ?? 'cli', model: typeof leafTab.config?.model === 'string' ? leafTab.config.model : null } : null} />
+          {/* On Chat the ring of Chat's own account is part of its header row. */}
+          {!chatHeader && <UsageChip variant="phone" hideAll={!phoneHeaderUsage} only={leafTab ? { provider: leafTab.type, accountId: leafAccount?.id ?? 'cli', model: typeof leafTab.config?.model === 'string' ? leafTab.config.model : null } : null} />}
           {/* Inside a project (its threads list): the same shape as a thread's header, usage then ⋯.
               Previews (spec 2026-10-28) and the project's own actions live in that menu. */}
           {level === 1 && !inSettings && !inPlugins && project && !leafTab && <Slot name="project.header.actions" session={project} />}
@@ -281,7 +296,7 @@ export function MobileApp() {
           {/* Level 0 — projects / agents, switched by the bottom tab bar */}
           <div ref={level0Ref} style={{ ...slot, display: 'flex', flexDirection: 'column' }}>
             {bottomTab === 'chat' ? (
-              <ChatMode mobile />
+              <ChatMode mobile toolbarHost={chatHeaderSlot} />
             ) : bottomTab === 'analytics' && can('analytics') ? (
               <Suspense fallback={analyticsFallback}><AnalyticsView /></Suspense>
             ) : bottomTab === 'settings' ? (
@@ -291,12 +306,12 @@ export function MobileApp() {
             ) : bottomTab.startsWith('plugin:') && can('settings.plugins') ? (
               <PluginView viewKey={bottomTab} />
             ) : bottomTab === 'agents' ? (
-              <AllAgentsView onOpenAgent={openAgentFromList} />
+              <AllAutomationsView onOpenAgent={openAgentFromList} />
             ) : (
             <>
-            {/* Projects ⇄ Threads: a segmented switch at the top of the tab. */}
-            <div role="tablist" aria-label="Projects view" style={{ display: 'flex', margin: '8px 12px 2px', padding: 3, background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', flexShrink: 0 }}>
-              {([['projects', 'Projects'], ['threads', 'Threads']] as const).map(([key, label]) => {
+            {/* Projects ⇄ Threads ⇄ Automations: a segmented switch at the top of the tab. */}
+            <div role="tablist" aria-label="Projects view" style={{ display: 'flex', margin: '8px 10px 2px', padding: 3, background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', flexShrink: 0 }}>
+              {shownProjectsViews().map(([key, label]) => {
                 const on = projectsView === key;
                 return (
                   <button key={key} type="button" role="tab" aria-selected={on} onClick={() => setProjectsView(key)}
@@ -306,22 +321,39 @@ export function MobileApp() {
                 );
               })}
             </div>
-            {projectsView === 'threads' ? (
-              <AllThreadsView onOpenThread={openThreadFromList} query={query} />
+            {projectsView === 'automations' ? (
+              <AllAutomationsView onOpenAgent={openAgentFromList} query={query} headerActionsHost={threadsHeaderSlot} />
+            ) : projectsView === 'threads' ? (
+              <AllThreadsView onOpenThread={openThreadFromList} query={query} headerActionsHost={threadsHeaderSlot} />
             ) : (
             <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain', touchAction: 'pan-y', padding: '6px 4px 12px' }}>
               {/* The attention queue across all projects (W2-F): a list above the projects, hidden when empty.
                   Only while this list shows: the rail keeps level 0 mounted under a project or a thread. */}
               <SortableList
                 items={sortedProjects}
-                disabled={!!query}
-                onReorder={(orderedIds) => { if (projectSort !== 'custom') setProjectSort('custom'); void useProjects.getState().reorder(orderedIds); }}
-                renderItem={(p) => {
+                // Only the Custom sort is an order a hand sets (owner 2026-11-28): any other sort
+                // hides the grip and turns the drag off. A search fixes the order too.
+                disabled={!!query || projectSort !== 'custom'}
+                handle
+                onReorder={(orderedIds) => { void useProjects.getState().reorder(orderedIds); }}
+                renderItem={(p, { dragging, handle }) => {
                   const tabs = byProject[p.id] ?? [];
                   const working = p.status === 'working' || tabs.some((t) => t.status === 'working');
+                  // The grip (owner 2026-11-27): a press and hold on the row never lifted it on a phone,
+                  // because the finger scrolled the list and the browser cancelled the pointer. The row
+                  // now moves from this grip, which keeps the pointer. A search or a non-custom sort hides it.
+                  const { ref: gripRef, style: gripStyle, ...gripProps } = handle ?? { ref: undefined, style: undefined };
+                  const showGrip = !!handle || dragging;
                   return (
+                    <div data-testid="phone-project-row" style={{ display: 'flex', alignItems: 'stretch', borderBottom: '1px solid var(--color-border)' }}>
+                    {showGrip && (
+                      <span ref={gripRef} {...gripProps} data-testid="phone-project-grip" aria-label={`Move ${p.name}`} title="Drag to change the order"
+                        style={{ ...gripStyle, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, flexShrink: 0, color: 'var(--color-text-tertiary)', borderRadius: 'var(--radius-sm)' }}>
+                        <DotsSixVertical size={18} weight="bold" />
+                      </span>
+                    )}
                     <button onClick={() => openProject(p.id)}
-                      style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%', textAlign: 'left', padding: '15px 12px', background: 'transparent', border: 'none', borderBottom: '1px solid var(--color-border)', cursor: 'pointer' }}>
+                      style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1, minWidth: 0, textAlign: 'left', padding: showGrip ? '15px 12px 15px 0' : '15px 12px', background: 'transparent', border: 'none', cursor: 'pointer' }}>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <span style={{ fontSize: fontVar(16), fontWeight: 600, color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{p.name}</span>
                         {can('projects.path') && <div style={{ font: `400 ${fontVar(12)} var(--font-mono)`, color: 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>{homePath(p.workingDir)}</div>}
@@ -331,6 +363,7 @@ export function MobileApp() {
                         : <span style={{ flexShrink: 0, font: `400 ${fontVar(12)} var(--font-mono)`, color: 'var(--color-text-tertiary)' }}>{timeAgo(p.lastActivityAt)}</span>}
                       <CaretRight size={18} color="var(--color-text-tertiary)" />
                     </button>
+                    </div>
                   );
                 }}
               />
@@ -379,7 +412,7 @@ export function MobileApp() {
         <div data-testid="bottom-tabs" style={{ flexShrink: 0, display: 'flex', borderTop: '1px solid var(--color-border)', background: 'var(--color-pane)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
           {/* The first tab follows the Projects ⇄ Threads switch: its label and icon name
               whichever list it opens to. */}
-          {([['projects', projectsView === 'threads' ? 'Threads' : 'Projects', projectsView === 'threads' ? THREADS_ICON : PROJECTS_ICON], ...(can('endless') ? [['chat', 'Chat', ChatCircleDots] as const] : []), ...(can('analytics') ? [['analytics', 'Analytics', ChartBar] as const] : []), ...(can('settings.plugins') ? promotedViews.map((v) => [v.key, v.label, pluginIcon(v.icon)] as const) : []), ...(anyPlugin && can('settings.plugins') ? [['plugins', 'Plugins', PuzzlePiece] as const] : []), ['settings', 'Settings', Gear]] as readonly (readonly [BottomTab, string, Icon])[]).map(([key, label, Icon]) => {
+          {([['projects', PROJECTS_VIEWS.find(([k]) => k === projectsView)![1], viewIcon(projectsView)], ...(can('endless') ? [['chat', 'Chat', ChatCircleDots] as const] : []), ...(can('analytics') ? [['analytics', 'Analytics', ChartBar] as const] : []), ...(can('settings.plugins') ? promotedViews.map((v) => [v.key, v.label, pluginIcon(v.icon)] as const) : []), ...(anyPlugin && can('settings.plugins') ? [['plugins', 'Plugins', PuzzlePiece] as const] : []), ['settings', 'Settings', Gear]] as readonly (readonly [BottomTab, string, Icon])[]).map(([key, label, Icon]) => {
             const on = bottomTab === key || (key === 'plugins' && bottomTab.startsWith('plugin:') && !promotedViews.some((v) => v.key === bottomTab));
             return (
               <button key={key} onClick={() => onTab(key)}
@@ -404,7 +437,7 @@ export function MobileApp() {
       )}
 
       {newProject && <NewProjectModal open onClose={() => setNewProject(false)} />}
-      {editing && <EditAgentModal scheduleId={editing.scheduleId} presetProjectId={editing.preset} onClose={() => useAgentUI.getState().closeEdit()} onSaved={(id) => openAgent(id)} />}
+      {editing && <EditAgentModal scheduleId={editing.scheduleId} presetProjectId={editing.preset} onClose={() => useAgentUI.getState().closeEdit()} onSaved={(id, pid) => (level === 0 && pid ? openAgentFromList(pid, id) : openAgent(id))} />}
       <PluginDialogs onAgentSaved={(id) => openAgent(id)} onThreadCreated={(pid, id) => openThreadFromList(pid, id)} />
 
       {browseFiles && project && (

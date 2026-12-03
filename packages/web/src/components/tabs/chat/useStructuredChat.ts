@@ -36,10 +36,12 @@ export interface CompactResult {
 
 /** A signed-out login, as core's auth/auth-failure.ts reports it. */
 export interface AuthRequired {
-  provider: 'claude' | 'codex' | 'grok' | 'opencode';
+  provider: 'claude' | 'codex' | 'grok' | 'opencode' | 'antigravity';
   accountId?: string;
   reason: string;
   detail?: string;
+  /** When the daemon saw the failure (epoch ms); a sign-in made after it already answers the card. */
+  at?: number;
 }
 
 export interface StructuredChat {

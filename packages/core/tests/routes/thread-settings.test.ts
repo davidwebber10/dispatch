@@ -1,5 +1,8 @@
 // POST /api/terminals/:id/effort, GET /api/codex/model-efforts and the typed /model guard on POST /message (slash menu).
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../../src/db/schema.js';
@@ -51,6 +54,22 @@ describe('thread settings routes', () => {
     expect(res.body).toEqual({ live: { 'gpt-6-luna': ['low', 'max'] }, defaults: { 'gpt-6-luna': 'low' } });
     spy.mockResolvedValue(null);
     expect((await request(app).get('/api/codex/model-efforts').expect(200)).body).toEqual({ live: null, defaults: null });
+  });
+
+  it('GET /codex/model-efforts answers from the installed Codex\'s model cache when no app-server runs', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-'));
+    const prior = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = dir;
+    try {
+      fs.writeFileSync(path.join(dir, 'models_cache.json'), JSON.stringify({ models: [
+        { slug: 'gpt-9.2-nova', visibility: 'list', default_reasoning_level: 'low', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'ultra' }] },
+      ] }));
+      const res = await request(app).get('/api/codex/model-efforts').expect(200);
+      expect(res.body).toEqual({ live: { 'gpt-9.2-nova': ['low', 'ultra'] }, defaults: { 'gpt-9.2-nova': 'low' } });
+    } finally {
+      if (prior === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prior;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('POST /message: a typed command is run, answers 200 and is not sent', async () => {

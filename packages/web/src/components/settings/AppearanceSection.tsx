@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { PLATFORM_NAME } from '../../lib/hostCopy';
 import { Check, Palette } from '@phosphor-icons/react';
 import { useSettings, ACCENTS, formatSidebarLimit, stepSidebarLimit, type DocEditor, type Density } from '../../stores/settings';
@@ -10,8 +10,12 @@ import { SettingsPage, SettingsGroup, SettingsRow, Toggle, Stepper, Sheet, Slide
 import { Select } from '../common/Select';
 import { Segmented } from '../common/Segmented';
 import { fontVar } from '../../lib/fontSize';
+import { hasToggleIconParam } from '../tabs/chat/ToolCallsToggleLazy';
+// The icon options load in the toggle's own chunk (ToolCallsToggleLazy.tsx says why).
+const ToolCallsIconGallery = lazy(() => import('../tabs/chat/ToolCallsToggle').then((m) => ({ default: m.ToolCallsIconGallery })));
 
 const DOC_EDITORS = [{ value: '', label: 'None' }, { value: 'vscode', label: 'VS Code' }, { value: 'cursor', label: 'Cursor' }, { value: 'zed', label: 'Zed' }];
+const TOOL_CALLS: { value: 'hidden' | 'shown'; label: string }[] = [{ value: 'hidden', label: 'Hidden' }, { value: 'shown', label: 'Shown' }];
 const DENSITIES: { value: Density; label: string }[] = [{ value: 'compact', label: 'Compact' }, { value: 'cozy', label: 'Cozy' }, { value: 'roomy', label: 'Roomy' }];
 
 const tileGrid: React.CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: 8 };
@@ -156,6 +160,7 @@ export function AppearanceSection() {
   const ptyAutocorrect = useSettings((s) => s.ptyAutocorrect);
   const multiPane = useSettings((s) => s.multiPane);
   const editor = useSettings((s) => s.editor);
+  const toolCalls = useSettings((s) => s.toolCallsDefault);
   const set = useSettings.getState;
   const [themesOpen, setThemesOpen] = useState(false);
   // Profile gates (lib/profile.ts): the accent belongs to the full theme choice; the terminal
@@ -214,6 +219,13 @@ export function AppearanceSection() {
         <SettingsRow label="Pretty hint" hint="The “Read best in Pretty” bar on CLI threads."
           control={<Toggle on={showPrettyHint} label="Pretty hint" onClick={() => set().setShowPrettyHint(!showPrettyHint)} />} />
       </SettingsGroup>}
+
+      <SettingsGroup title="Tool calls" footer="The same on every device. A thread can show or hide its own tool calls from its menu.">
+        <SettingsRow label="Tool calls" hint="Hidden folds the calls into one summary line. Shown lists every call, one row each. Tap a row to see its input and output.">
+          <Segmented ariaLabel="Tool calls" value={toolCalls} options={TOOL_CALLS} onChange={(v) => set().setToolCallsDefault(v === 'shown' ? 'shown' : 'hidden')} />
+        </SettingsRow>
+        {hasToggleIconParam() && <SettingsRow label="Toggle icons (preview)" hint="The options for the thread toggle. Pick one with ?toggleIcon=A to F."><Suspense fallback={null}><ToolCallsIconGallery /></Suspense></SettingsRow>}
+      </SettingsGroup>
 
       <SettingsGroup title="Workspace">
         <SettingsRow label="Multi-pane tabs (Operator)" hint="Drag tabs to rearrange or split them."

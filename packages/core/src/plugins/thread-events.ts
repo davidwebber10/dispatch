@@ -162,6 +162,7 @@ export class ThreadEvents {
     } else if (e.type === 'usage.observed') {
       const t = this.turns.get(id) ?? { startedAt: this.now(), input: 0, output: 0, cost: null, sawUsage: false };
       for (const m of e.measurements) {
+        if (m.kind === 'compaction') continue; // an event of the thread, not usage of the turn
         t.input += (m.input ?? 0) + (m.cacheRead ?? 0) + (m.cacheCreate ?? 0);
         t.output += m.output ?? 0;
         if (typeof m.reportedCostUsd === 'number') t.cost = (t.cost ?? 0) + m.reportedCostUsd;

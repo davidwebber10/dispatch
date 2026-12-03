@@ -68,6 +68,29 @@ describe('the Codex manager on a hosted box', () => {
     expect(lines.find((l) => l.event === 'thread.model')).toMatchObject({ harness: 'codex', serviceTier: 'priority', serviceTierAsked: 'priority' });
   });
 
+  // Analytics (usage_turns.fast): the manager says the speed of a session from the tier the app-server REPORTED.
+  const speedOf = (id: string): unknown => (m as unknown as { reportedFastOf?: (id: string) => unknown }).reportedFastOf?.(id);
+  it('the session is fast when the app-server reported the fast tier', async () => {
+    await start();
+    expect(speedOf('t1')).toBe(true);
+    expect(speedOf('no-such-thread')).toBeNull();
+  });
+  it('the session is not fast when the app-server reported no tier in effect', async () => {
+    await start({ CODEX_FAKE_NO_TIER: '1' });
+    expect(speedOf('t1')).toBe(false);
+  });
+  it('the speed is not known when the answer had no tier field', async () => {
+    await start({ CODEX_FAKE_OMIT_TIER: '1' });
+    expect(speedOf('t1')).toBeNull();
+  });
+  it('the speed is not known for a tier that is neither the fast tier nor the standard tier', async () => {
+    for (const k of Object.keys(HOSTED)) delete process.env[k]; // a local install: a resume keeps the tier saved with the thread
+    m.spawn('t1', { command: process.execPath, args: [fake], workDir: process.cwd(), model: 'gpt-6.1-sol', resumeId: 'cx-thread-1', env: { CODEX_FAKE_LOG: logPath, CODEX_FAKE_SAVED_TIER: 'ultrafast' } });
+    await until(() => lines.some((l) => l.event === 'thread.model'), 'thread.model');
+    expect(lines.find((l) => l.event === 'thread.model')).toMatchObject({ serviceTier: 'ultrafast' });
+    expect(speedOf('t1')).toBeNull();
+  });
+
   it('a tier the account does not offer is dropped by Codex without an error: logged as refused, reported null', async () => {
     await start({ CODEX_FAKE_NO_TIER: '1' });
     expect(lines.find((l) => l.event === 'thread.fast.refused')).toMatchObject({ level: 'warn', tier: 'priority', reported: null });
@@ -137,6 +160,47 @@ describe('the Codex manager on a hosted box', () => {
     expect(starts[0].params.serviceTier).toBe('priority');
     expect(starts[1].params).not.toHaveProperty('serviceTier');
     expect(lines.find((l) => l.event === 'thread.fast.refused')).toMatchObject({ level: 'warn', tier: 'priority', reason: 'request rejected' });
+    expect(m.getEvents('t1').some((e: any) => e.subtype === 'spawn_error')).toBe(false);
+  });
+});
+
+// Chat's fast mode (Settings > Chat, 2026-11-28) on a LOCAL install: the spawner asks for the tier itself.
+describe('the Codex manager with a requested service tier (Chat fast mode), not hosted', () => {
+  let m: CodexStructuredSessionManager; let logPath: string; const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const k of [...Object.keys(HOSTED), 'DISPATCH_CODEX_SERVICE_TIER']) { saved[k] = process.env[k]; delete process.env[k]; }
+    m = new CodexStructuredSessionManager();
+    logPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-chat-fast-')), 'requests.jsonl');
+  });
+  afterEach(() => {
+    m.killAll();
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  });
+  const logged = (method: string): any[] => fs.existsSync(logPath)
+    ? fs.readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.method === method) : [];
+  async function until(pred: () => boolean, what: string): Promise<void> {
+    const t0 = Date.now();
+    while (!pred()) { if (Date.now() - t0 > 5000) throw new Error(`timeout waiting for ${what}`); await new Promise((r) => setTimeout(r, 20)); }
+  }
+  const start = (serviceTier: string | undefined, env: Record<string, string> = {}) => {
+    m.spawn('t1', { command: process.execPath, args: [fake], workDir: process.cwd(), model: 'gpt-6.1-sol', ...(serviceTier ? { serviceTier } : {}), env: { CODEX_FAKE_LOG: logPath, ...env } });
+    return until(() => m.getEvents('t1').some((e: any) => e.type === 'system' && e.subtype === 'init'), 'init');
+  };
+
+  it('thread/start carries the requested tier (priority)', async () => {
+    await start(CODEX_FAST_TIER);
+    expect(logged('thread/start')[0].params).toMatchObject({ model: 'gpt-6.1-sol', serviceTier: 'priority' });
+  });
+  it('no requested tier: a local thread asks for none, as before', async () => {
+    await start(undefined);
+    expect(logged('thread/start')[0].params).not.toHaveProperty('serviceTier');
+  });
+  it('a refused tier: the thread starts again at standard speed and does not fail', async () => {
+    await start(CODEX_FAST_TIER, { CODEX_FAKE_REJECT_TIER: '1' });
+    const starts = logged('thread/start');
+    expect(starts).toHaveLength(2);
+    expect(starts[0].params.serviceTier).toBe('priority');
+    expect(starts[1].params).not.toHaveProperty('serviceTier');
     expect(m.getEvents('t1').some((e: any) => e.subtype === 'spawn_error')).toBe(false);
   });
 });

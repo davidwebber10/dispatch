@@ -7,6 +7,13 @@ import { useUI } from '../../stores/ui';
 import { api } from '../../api/client';
 import * as open from './openThread';
 import type { EndlessMessage } from '../../api/types';
+import { setFoldsOpenForTest } from '../tabs/chat/timeline/activityFold';
+import { setToolLookForTest as pinToolLook } from '../tabs/chat/timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 // Wrap the real scroller hook so a test sees the calls EndlessColumn makes.
 const scroller = vi.hoisted(() => ({ toMessage: vi.fn(), toEnd: vi.fn() }));
@@ -37,6 +44,8 @@ const msg = (i: number, kind: EndlessMessage['kind'], text: string, over: Partia
 afterEach(() => { useUI.setState({ view: 'chat' }); });
 
 beforeEach(() => {
+  // A tool strip folds under one row (activityFold.tsx); these tests read the rows inside it.
+  setFoldsOpenForTest(true);
   localStorage.clear(); // drafts persist in local storage; each case starts with none
   vi.restoreAllMocks();
   scroller.toMessage.mockClear();
@@ -55,6 +64,22 @@ beforeEach(() => {
 });
 
 describe('EndlessColumn', () => {
+  // At the bottom, between the messages and the composer (owner, 2026-11-28: "should be at the bottom not the top").
+  it('shows Chat\'s sign-in pill under the messages, above the composer, while an account is signed out for Chat', () => {
+    const { container, unmount } = render(<EndlessColumn />);
+    expect(screen.queryByTestId('chat-signin-pill')).toBeNull();
+    unmount();
+    useEndless.setState({ signedOut: [{ provider: 'claude', accountId: 'cli', signedOut: true, at: 1, reason: 'The login expired', chat: true, threads: [] }] });
+    const second = render(<EndlessColumn />);
+    const pill = screen.getByTestId('chat-signin-pill');
+    const viewport = second.container.querySelector('[data-chat-viewport]')!;
+    expect(viewport.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const composer = second.container.querySelector('[data-testid="pill-composer"]')!;
+    expect(pill.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container).toBeDefined();
+    useEndless.setState({ signedOut: [] });
+  });
+
   it('folds a tool call and its result into one row and marks a zoom as recalled', () => {
     const { container } = render(<EndlessColumn />);
     // One row per message, a result folded into its call: the user turn, Bash, the recall, the reply.

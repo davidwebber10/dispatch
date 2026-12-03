@@ -137,6 +137,28 @@ docker logs "$NAME" 2>&1 | grep -q 'privilege separation is ON' && fok "the entr
 docker logs "$NAME" 2>&1 | grep -q 'box tokens: split' && fok "two different tokens: each has one job (split mode)" || fbad "two different tokens: split mode" "$(docker logs "$NAME" 2>&1 | grep 'box tokens' | tail -1)"
 [ "$(inbox ps -o user= -p "$(inbox pgrep -f dist/server.js | head -1)" | tr -d ' ')" = root ] && fok "the daemon runs as root (bounded capability set)" "CapBnd $(inbox sh -c 'sed -n "s/^CapBnd:[[:space:]]*//p" /proc/$(pgrep -f dist/server.js | head -1)/status')" || fbad "the daemon runs as root"
 grep -q '"p":"/api/dispatch/connections".*"tokenOk":true' "$WORK/stub.log" && fok "the daemon reached the platform with the outbound token" || fbad "the daemon reached the platform with the outbound token"
+# Connection skills (packages/core/src/os/os-skills.ts): the daemon (root) writes the platform's skill into
+# Claude Code's managed skills folder; the agent user can read it and cannot change the folder, the skill or the link.
+MSK=/run/dispatch/claude-skills; MLINK=/etc/claude-code/.claude/skills
+wait_file "$MSK/os-proof-skill/SKILL.md" 30 >/dev/null
+grep -q '"p":"/api/dispatch/skills".*"tokenOk":true' "$WORK/stub.log" && fok "the daemon asked the platform for its connection skills" || fbad "the daemon asked the platform for its connection skills"
+[ "$(inbox stat -c '%U:%G %a' "$MSK" 2>/dev/null)" = "root:root 755" ] && [ "$(inbox stat -c '%U:%G %a' /etc/claude-code/.claude 2>/dev/null)" = "root:root 755" ] \
+  && [ "$(inbox readlink "$MLINK" 2>/dev/null)" = "$MSK" ] && [ "$(inbox stat -c '%U' "$MLINK" 2>/dev/null)" = root ] \
+  && [ "$(inbox stat -c '%U:%G %a' "$MSK/os-proof-skill" "$MSK/os-proof-skill/SKILL.md" "$MSK/os-proof-skill/.os-skill.json" 2>/dev/null | tr '\n' ' ')" = "root:root 755 root:root 644 root:root 644 " ] \
+  && fok "the managed skills folder, its link and the skill belong to root (755/644)" "$(inbox stat -c '%U %a %N' "$MLINK" 2>/dev/null)" \
+  || fbad "the managed skills folder, its link and the skill belong to root" "$(inbox ls -la "$MSK" /etc/claude-code/.claude "$MSK/os-proof-skill" 2>&1 | tr '\n' ' ')"
+AS_AGENT="docker exec -u 1000:1000 $NAME"
+$AS_AGENT sh -c "grep -q PROOF-SKILL-BODY '$MLINK/os-proof-skill/SKILL.md' && grep -q '^name: os-proof-skill\$' '$MLINK/os-proof-skill/SKILL.md' && grep -q '\"managed_by\":\"os\"' '$MLINK/os-proof-skill/.os-skill.json'" \
+  && fok "the agent user reads the skill through Claude Code's managed skills path" || fbad "the agent user reads the skill through the managed skills path" "$($AS_AGENT ls -la "$MLINK/" 2>&1 | tr '\n' ' ')"
+SKW=""
+$AS_AGENT sh -c "mkdir '$MLINK/os-forged'" 2>/dev/null && SKW="$SKW create-folder"
+$AS_AGENT sh -c ": > '$MSK/os-forged.md'" 2>/dev/null && SKW="$SKW create-file"
+$AS_AGENT sh -c "echo x >> '$MLINK/os-proof-skill/SKILL.md'" 2>/dev/null && SKW="$SKW edit-skill"
+$AS_AGENT sh -c "echo '{}' > '$MSK/os-proof-skill/.os-skill.json'" 2>/dev/null && SKW="$SKW edit-marker"
+$AS_AGENT rm -rf "$MSK/os-proof-skill" 2>/dev/null; inbox test -e "$MSK/os-proof-skill/SKILL.md" || SKW="$SKW remove-skill"
+$AS_AGENT sh -c "mv '$MSK' /tmp/moved-skills" 2>/dev/null && SKW="$SKW move-folder"
+$AS_AGENT sh -c "rm -f '$MLINK' || ln -sfn /tmp '$MLINK'" 2>/dev/null; [ "$(inbox readlink "$MLINK" 2>/dev/null)" = "$MSK" ] || SKW="$SKW replace-link"
+[ -z "$SKW" ] && fok "the agent user cannot add, change or remove a managed skill, nor move the folder or its link" || fbad "the agent user cannot change the managed skills" "succeeded:$SKW"
 # The two calls the platform's provisioner makes before it calls a box ready.
 [ "$(apic GET /api/sessions)" = 200 ] && PROV="$(api GET /api/providers)" && echo "$PROV" | grep -q '"name":"claude-code"' && echo "$PROV" | grep -q '"name":"codex"' && fok "the platform's readiness calls pass (/api/sessions, /api/providers: claude-code, codex)" || fbad "the platform's readiness calls pass" "sessions $(apic GET /api/sessions); providers $(api GET /api/providers | head -c 160)"
 # What the hardened image removed stays removed, and its default user is not root.

@@ -53,7 +53,7 @@ export const FEATURES = {
   'threads.cli': hide(), // CLI/terminal mode, the Pretty <-> CLI switch, the CLI sign-in shell
   'threads.shell': hide(), // Shell threads
   'threads.browser': hide(), // Browser threads
-  'threads.git': hide(), // Worktree, git and branch options (new-thread worktree, branch a thread)
+  'threads.git': hide(), // Worktree, git and branch options (new-thread worktree, branch or hand off a thread)
   'review.diff': hide(), // Diff review
   'control-plane': hide(), // Control Plane: overseer, coordinator, ledger, recaps, decision cards
   missions: hide(), // Missions and agent types

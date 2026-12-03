@@ -9,8 +9,9 @@ import { SortableList } from '../common/SortableList';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { useStableOrder } from '../../hooks/useStableOrder';
 import { revealIn } from '../../lib/reveal';
-import { useProjectsView } from '../../stores/projectsView';
+import { shownProjectsViews, useProjectsView, useShownProjectsView } from '../../stores/projectsView';
 import { AllThreadsView } from '../mobile/AllThreadsView';
+import { AllAutomationsView } from '../agents/LazyAllAutomationsView';
 import { useAgentUI } from '../../stores/agentUI';
 import { fontVar } from '../../lib/fontSize';
 
@@ -49,10 +50,13 @@ export function ProjectSidebar({ onSelectTab, onSelectAgent, onNewAgent, onDispa
   const newAgent = useCallback((projectId: string) => handlers.current.onNewAgent?.(projectId), []);
   const dispatch = useCallback((projectId: string) => handlers.current.onDispatch?.(projectId), []);
   const isMobile = useIsMobile();
-  const view = useProjectsView((s) => s.view);
-  const threads = view === 'threads';
+  const view = useShownProjectsView();
+  // Threads and Automations each own their search row (the shared FilterBar) and a column layout.
+  const threads = view !== 'projects';
   // A thread from any project: make its project active, then select the thread.
   const openFromList = (projectId: string, tabId: string) => { useProjects.getState().setActive(projectId); useAgentUI.getState().blur(); onSelectTab(tabId); };
+  // An automation from any project: make its project active, then show the automation in the main pane.
+  const openAutomation = (projectId: string, scheduleId: string) => { useProjects.getState().setActive(projectId); onSelectAgent?.(scheduleId); };
 
   /* Keep the highlighted row visible.
 
@@ -134,9 +138,9 @@ export function ProjectSidebar({ onSelectTab, onSelectAgent, onNewAgent, onDispa
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      {/* Projects ⇄ Threads, above the search line (2026-11-07). */}
+      {/* Projects ⇄ Threads ⇄ Automations, above the search line (2026-11-07; Automations 2026-11-28). */}
       <div role="tablist" aria-label="Projects view" style={{ display: 'flex', margin: '8px 8px 0', padding: 3, background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', flexShrink: 0 }}>
-        {([['projects', 'Projects'], ['threads', 'Threads']] as const).map(([key, label]) => {
+        {shownProjectsViews().map(([key, label]) => {
           const on = view === key;
           return (
             <button key={key} type="button" role="tab" aria-selected={on} onClick={() => useProjectsView.getState().setView(key)}
@@ -169,13 +173,15 @@ export function ProjectSidebar({ onSelectTab, onSelectAgent, onNewAgent, onDispa
         </div>
         <button title="New project" onClick={() => setShowNew(true)} style={{ ...icon, background: 'var(--color-accent)', border: 'none', color: 'var(--color-on-accent)' }}><Plus size={16} weight="bold" /></button>
       </div>}
-      {threads ? <AllThreadsView onOpenThread={openFromList} query={query} onQueryChange={setQuery} /> : (
+      {view === 'automations' ? <AllAutomationsView onOpenAgent={openAutomation} query={query} onQueryChange={setQuery} />
+        : threads ? <AllThreadsView onOpenThread={openFromList} query={query} onQueryChange={setQuery} /> : (
       <div style={{ padding: '0 8px 8px' }}>
       {/* The attention queue across all projects (W2-F): a list in the navigation, hidden when empty. */}
       <SortableList
         items={filtered}
-        disabled={!!query || isMobile}
-        onReorder={(orderedIds) => { if (sort !== 'custom') setSort('custom'); useProjects.getState().reorder(orderedIds); }}
+        // A row moves only under the Custom sort (owner 2026-11-28): the other sorts come from the data.
+        disabled={!!query || isMobile || sort !== 'custom'}
+        onReorder={(orderedIds) => { useProjects.getState().reorder(orderedIds); }}
         renderItem={(s) => (
           <ProjectCard session={s} active={s.id === activeId} open={expanded.has(s.id)} onToggle={toggleExpand} onSelectTab={selectTab} onSelectAgent={onSelectAgent ? selectAgent : undefined} onNewAgent={onNewAgent ? newAgent : undefined} onDispatch={onDispatch ? dispatch : undefined} />
         )}

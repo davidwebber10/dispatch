@@ -43,7 +43,7 @@ export function UsageTable({ summary, now }: { summary: UsageSummary | null; now
 }
 
 /** The brand mark for a provider id (`claude-code` → the Claude mark). */
-const MARK_KEY: Record<string, string> = { 'claude-code': 'claude', codex: 'codex', grok: 'grok', opencode: 'opencode' };
+const MARK_KEY: Record<string, string> = { 'claude-code': 'claude', codex: 'codex', grok: 'grok', opencode: 'opencode', antigravity: 'antigravity' };
 
 /**
  * One tool's ring (2026-11-06): a circle that fills with the window closest to its limit, the

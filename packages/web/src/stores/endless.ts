@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '../api/client';
 import type { ServerEvent } from '../api/events-socket';
-import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, ChatSettings } from '../api/types';
+import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, ChatSettings, EndlessSignedOutEntry } from '../api/types';
 
 const PAGE = 60;
 
@@ -30,6 +30,10 @@ interface EndlessStoreState {
   liveText: string;
   liveThinking: string;
   turn: { status: EndlessTurnStatus; error: string | null };
+  /** The accounts signed out for Chat (the sign-in pill). Kept live by `endless:signed-out` and the state load. */
+  signedOut: EndlessSignedOutEntry[];
+  /** Take the daemon's list (an answer of the pill's own calls). */
+  setSignedOut: (entries: EndlessSignedOutEntry[]) => void;
   /** Chat's one model and effort (the chip); null until loaded. Kept live by `endless:settings` and a reload when the chip opens. */
   settings: ChatSettings | null;
   projects: EndlessProject[];
@@ -38,6 +42,8 @@ interface EndlessStoreState {
   /** In-progress docs per project (the pane's "Docs (N)"); loaded on the first watch and the 60 s timer only. */
   docCounts: Record<string, number>;
   loadTail: () => Promise<void>;
+  /** Chat's mount: the first time, loadTail; after a return to Chat, add newer messages and keep the window shown. */
+  refreshTail: () => Promise<void>;
   loadOlder: () => Promise<void>;
   openAt: (i: number) => Promise<void>;
   setFilter: (project: string | null) => Promise<void>;
@@ -47,7 +53,7 @@ interface EndlessStoreState {
   refreshState: () => Promise<void>;
   loadSettings: () => Promise<void>;
   /** Save Chat's model/effort (PUT). Resolves with what the daemon holds; the store takes it unless something newer arrived meanwhile. */
-  saveSettings: (change: { model?: string | null; effort?: string | null }) => Promise<ChatSettings>;
+  saveSettings: (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null; accountId?: string | null; fast?: boolean }) => Promise<ChatSettings>;
   loadProjects: () => Promise<void>;
   /** Errors are ignored: the old counts stay. */
   loadDocCounts: (ids: string[]) => Promise<void>;
@@ -152,6 +158,8 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
     liveText: '',
     liveThinking: '',
     turn: { status: 'idle', error: null },
+    signedOut: [],
+    setSignedOut: (entries) => set({ signedOut: entries }),
     settings: null,
     projects: [],
     threads: [],
@@ -169,6 +177,29 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
           const last = page.messages.length ? page.messages[page.messages.length - 1].i : -1;
           const newer = atTail ? messages.filter((m) => m.i > last && (filter === null || m.project === filter)) : [];
           set({ messages: [...page.messages, ...newer], hasMore: page.hasMore, atTail: true, focus: null, loaded: true });
+        },
+        g,
+      );
+    },
+    refreshTail: () => {
+      const { loaded, messages, atTail } = get();
+      if (!loaded || messages.length === 0) return get().loadTail();
+      // A search window stays as it is: "Back to latest" goes to the tail.
+      if (!atTail) return Promise.resolve();
+      const g = ++gen;
+      return load(
+        () => api.endlessMessages({ limit: PAGE, project: get().filter }),
+        (page) => {
+          const cur = get();
+          const last = cur.messages.length ? cur.messages[cur.messages.length - 1].i : -1;
+          // No overlap with what is shown: messages are missing in between, so take the page as loadTail does.
+          if (!cur.atTail || !page.messages.length || page.messages[0].i > last) {
+            set({ messages: page.messages, hasMore: page.hasMore, atTail: true, focus: null, loaded: true });
+            return;
+          }
+          // Keep the older pages the reader loaded and add only what is newer: the rows on screen stay.
+          const newer = page.messages.filter((m) => m.i > last);
+          if (newer.length) set({ messages: [...cur.messages, ...newer] });
         },
         g,
       );
@@ -221,7 +252,8 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
     },
     retry: async () => { await api.endlessRetry(); },
     stop: async () => { await api.endlessStop(); },
-    refreshState: () => load(() => api.endlessState(), (s) => set({ turn: s.turn })),
+    // An older daemon has no signedOut: the pill stays off.
+    refreshState: () => load(() => api.endlessState(), (s) => set({ turn: s.turn, signedOut: Array.isArray(s.signedOut) ? s.signedOut : [] })),
     // An older daemon has no setting: the chip then stays off. A failed reload keeps what is shown.
     loadSettings: async () => {
       const mine = ++getGen;
@@ -302,7 +334,11 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
       }
       if (e.type === 'endless:settings') {
         broadcastGen++; writeGen++; // anything sent before this broadcast is older than it
-        set({ settings: { model: typeof e.model === 'string' ? e.model : null, effort: typeof e.effort === 'string' ? e.effort : null, defaultModel: String(e.defaultModel ?? 'opus') } });
+        set({ settings: { ...(e.harness === 'claude' || e.harness === 'codex' ? { harness: e.harness } : {}), ...(Array.isArray(e.harnesses) ? { harnesses: e.harnesses.filter((h: unknown): h is 'claude' | 'codex' => h === 'claude' || h === 'codex') } : {}), model: typeof e.model === 'string' ? e.model : null, effort: typeof e.effort === 'string' ? e.effort : null, defaultModel: String(e.defaultModel ?? 'opus'), ...(e.accountId === undefined ? {} : { accountId: typeof e.accountId === 'string' ? e.accountId : null }) } });
+        return;
+      }
+      if (e.type === 'endless:signed-out') {
+        set({ signedOut: Array.isArray(e.entries) ? (e.entries as EndlessSignedOutEntry[]) : [] });
         return;
       }
       if (e.type === 'endless:turn') {

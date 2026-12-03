@@ -8,6 +8,13 @@ import type { ConvItem } from '../../api/types';
 import { useOverseer } from './store';
 import { useProjects } from '../../stores/projects';
 import { ConversationStream } from './components/Stream';
+import { setFoldsOpenForTest } from '../tabs/chat/timeline/activityFold';
+import { setToolLookForTest as pinToolLook } from '../tabs/chat/timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 beforeAll(() => {
   class Noop { observe() {} unobserve() {} disconnect() {} }
@@ -18,6 +25,8 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  // A tool strip folds under one row (activityFold.tsx); these tests read the rows inside it.
+  setFoldsOpenForTest(true);
   useProjects.setState({ activeId: 'proj-1' });
   useOverseer.setState({
     coordinatorId: 'coord-1',
@@ -57,9 +66,10 @@ describe('message attribution', () => {
     expect(el.closest('[style*="align-self: flex-end"]')).toBeNull();
   });
 
-  it('user text is the human\'s bubble (YOU) and assistant text is the coordinator\'s prose, with no speaker label', () => {
+  it('user text is the human\'s bubble (no label) and assistant text is the coordinator\'s prose, with no speaker label', () => {
     show([{ kind: 'user', text: 'do the thing' }, { kind: 'assistant', text: 'on it' }]);
-    expect(screen.getByText('YOU')).toBeInTheDocument();
+    expect(screen.getByTestId('user-bubble').textContent).toBe('do the thing');
+    expect(screen.queryByText('YOU')).not.toBeInTheDocument();
     expect(screen.getByText('do the thing')).toBeInTheDocument();
     expect(screen.getByText('on it')).toBeInTheDocument();
     expect(screen.queryByText('Control Plane')).not.toBeInTheDocument();
@@ -160,6 +170,21 @@ describe('render parity (machinery, thinking, status, footer, notice)', () => {
     expect(screen.getByText(/weighing options/)).toBeInTheDocument();
     expect(screen.getByText(/150 tok/)).toBeInTheDocument();
     expect(screen.getByText('Background task finished')).toBeInTheDocument();
+  });
+});
+
+describe('the activity fold in the Control Plane', () => {
+  it('a plain tool strip folds under one row; an agent card stays outside the fold', () => {
+    setFoldsOpenForTest(false);
+    show([
+      call('cp-r1', 'Read', { file_path: '/a.ts' }), res('cp-r1'),
+      call('cp-b1', 'Bash', { command: 'ls' }), res('cp-b1'),
+      call('cp-s1', 'mcp__dispatch__spawn_agent', { agentType: 'researcher' }), res('cp-s1', { agentId: 'cp-a1', label: 'Digger', mission: 'Delta' }),
+    ]);
+    expect(screen.getByTestId('activity-fold-row')).toHaveTextContent('2 steps · 1 read');
+    expect(screen.queryByText('command: ls')).toBeNull();
+    expect(screen.getByText('Digger')).toBeInTheDocument();
+    expect(screen.getByTestId('activity-fold').contains(screen.getByText('Digger'))).toBe(false);
   });
 });
 

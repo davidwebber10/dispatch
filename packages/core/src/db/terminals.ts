@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 
 import { THREAD_TYPES, type TerminalType as HarnessTerminalType } from '../providers/agent-types.js';
 import type { TerminalConfig } from '../sessions/thread-config.js';
+import { HANDOFF_REPLAY_KEY } from '../handoff/builder.js';
 
 /** A parsed config: the known keys typed (TerminalConfig), every other key of the row kept. */
 export type ParsedConfig = TerminalConfig & Record<string, any>;
@@ -72,7 +73,8 @@ export function rowToTerminal(row: TerminalRow): Terminal {
     status: row.status || 'waiting',
     createdAt: row.created_at,
     lastActivityAt: row.last_activity_at ?? row.created_at,
-    config,
+    // A handoff's replay (up to about 64 KB) is the daemon's, for the system prompt: never sent to a client.
+    config: HANDOFF_REPLAY_KEY in config ? (({ [HANDOFF_REPLAY_KEY]: _r, ...rest }) => rest)(config) : config,
     archivedAt: row.archived_at,
     sortOrder: row.sort_order ?? 0,
     labelSource: (row.label_source ?? 'user') as 'user' | 'default' | 'auto',

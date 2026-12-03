@@ -1,4 +1,6 @@
 import { threadViewCache } from '../../../lib/threadViewCache';
+import { ToolCallsScope } from '../../../lib/toolCallsMode';
+import { ImageViewerHost } from '../../ChatImage';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SignedOutCard } from './SignedOutCard';
 import { ConnectClaudeCard } from '../../connections/ConnectClaudeCard';
@@ -40,13 +42,13 @@ export function ChatView({ terminalId }: { terminalId: string }) {
   // A thread Chat started shows Chat's messages as "VIA CHAT", not the Control Plane's name.
   const relayName = relayNameFor(tab);
   const connStatus = useConnection((s) => s.status);
-  // The ACP harnesses (grok, opencode) have no pageable REST transcript (getConversation →
+  // The ACP harnesses (grok, opencode) and antigravity have no pageable REST transcript (getConversation →
   // unsupported): their full ws-ring replay IS the whole recoverable history, so the
   // older-pages machinery stays off — no phantom "Load earlier messages" on a thread with
   // nothing earlier to load. An unresolved tab keeps the pageable default (claude-code is
   // the common case).
   const { items, stale, busy, model, authRequired, send, retrySend, pending, answer, replyFromCard, denyFromCard, contextTokens, contextWindow, compacting, compactResult, apiRetry, compact, hasMore, loadingOlder, loadOlder } =
-    useStructuredChat(terminalId, sessionId, { pageableHistory: tab?.type !== 'grok' && tab?.type !== 'opencode' });
+    useStructuredChat(terminalId, sessionId, { pageableHistory: tab?.type !== 'grok' && tab?.type !== 'opencode' && tab?.type !== 'antigravity' });
   const loginItem = useMemo(() => loginItemFor(tab?.type, items, !!authRequired), [tab?.type, items, authRequired]);
   // Retry after a sign-in: the last message the owner sent, again (SignedOutCard says why it is a button).
   const retryLast = useCallback(() => {
@@ -59,7 +61,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
   const shown = useCallback((list: ConvItem[]) => (authHidden.size ? list.filter((it) => !authHidden.has(it)) : list), [authHidden]);
   // `retrySend` (W2-I): the Retry button of a bubble whose POST failed.
   const signedOutExt = useMemo(() => (authRequired && tab ? { authCard: <SignedOutCard tab={tab} auth={authRequired} onRetry={retryLast} /> } : undefined), [authRequired, tab, retryLast]);
-  const authExt = useMemo(() => ({ retrySend, ...signedOutExt }), [retrySend, signedOutExt]);
+  const authExt = useMemo(() => ({ retrySend, turnRunning: busy, ...signedOutExt }), [retrySend, busy, signedOutExt]);
 
   // Advice is about THIS resume, so "not now" lives in component state rather than
   // storage: a later resume of the same thread (older and larger still) should ask again.
@@ -221,6 +223,9 @@ export function ChatView({ terminalId }: { terminalId: string }) {
   useLayoutEffect(() => setReady(opensFromCache()), [terminalId]);
 
   return (
+    // The photo viewer lives above the rows (owner, 2026-11-20): a new line redraws an assistant turn,
+    // and a viewer held by a row closed with it. Chat mode does the same (EndlessColumn).
+    <ImageViewerHost>
     <ThreadDocsContext.Provider value={threadDocs}>
     <div className="chat-scope" style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, background: 'var(--color-base)' }}>
       <MessageScroller.Provider autoScroll defaultScrollPosition="end" scrollEdgeThreshold={48}>
@@ -248,7 +253,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
                   showing "send a message to start" over a thread that may be full of
                   messages is a lie, so that state gets a centered reconnect spinner. */}
               {items.length === 0 && !busy && !compacting && (connStatus === 'open' ? <EmptyState model={model} /> : <ReconnectingState />)}
-              {timeline}
+              <ToolCallsScope threadId={terminalId}>{timeline}</ToolCallsScope>
               {pending?.questions && pending.questions.length > 0 && (
                 <MessageScroller.Item messageId="__ask" style={{ display: 'flex' }}>
                   {/* Interactive AskUserQuestion — answering unblocks the CLI (which is
@@ -336,6 +341,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
       <DocViewer owner={terminalId} />
     </div>
     </ThreadDocsContext.Provider>
+    </ImageViewerHost>
   );
 }
 

@@ -29,8 +29,29 @@ export const BUDGETS = {
    * JS and CSS of a first-paint path, brotli. Set a little over the sizes at W2-E; lower them when the path gets smaller.
    * Phone: 285_000 until 2026-11-12, then 286_000 for the text scale (the --fs-N variables and the
    * fontVar() calls on the phone's first screen took the path to 285_052; owner decision).
+   * 2026-11-27, release 4.15.0: phone 295_000 and desktop 353_000 (286_000 and 340_000 before). The
+   * Chat header, the Inbox rows and cards, the Working pill and the Threads header took the paths
+   * to 293_825 and 352_008; the owner chose to raise the budget and not to trim.
+   * 2026-11-28, look G as the default tool-call look everywhere: desktop 363_000 (353_000 before).
+   * The look views and the Inbox card took the desktop path to 362_153 (phone 293_976, still under);
+   * the owner said to raise the limit and not to cut code.
+   * 2026-11-28, release 4.16.0: desktop 364_000 (363_000 before). Look G with the other 4.16.0
+   * merges (Automations, Hand off, Inbox, Codex for Chat) took the desktop path to 363_077; the
+   * owner said to raise it to the measured size, rounded up to the next 1_000, and not to cut code.
+   * 2026-11-28, release 4.16.0: desktop 365_000 (364_000 before). The tool-call toggle (tool calls shown
+   * or hidden, per thread) took the desktop path to 364_628 on the 4.16.0 tip 84b53cdd (363_906 without it; phone 294_555, still under); the owner's rule
+   * again: the measured size, rounded up to the next 1_000. The toggle's icons load in a chunk of their own.
+   * 2026-11-28, Chat voice mode in 4.16.0: phone 296_000 (295_000 before) and desktop 366_000 (365_000
+   * before). Voice (the Talk key's icon, the Voice entry of the Settings list, the voice event) took the
+   * paths to 295_054 and 365_248 on the 4.16.0 tip 38fbc08a (294_555 and 364_628 without it); the owner
+   * said to raise each limit to the measured size, rounded up to the next 1_000, with no lazy load.
+   * 2026-11-28, Antigravity in 4.16.0: phone 297_000 (296_000 before) and desktop 367_000 (366_000
+   * before). The Antigravity harness (its New Thread entry, model list and sign-in card rule) took the
+   * paths to 296_248 and 366_472 on the 4.16.0 tip 71dfd101 (294_8xx and 364_9xx brotli without it, per the check), with the
+   * install and sign-in controls already loading on demand; the owner's rule: the measured size,
+   * rounded up to the next 1_000.
    */
-  firstPaintBrotli: { phone: 286_000, desktop: 340_000 },
+  firstPaintBrotli: { phone: 297_000, desktop: 367_000 },
   /**
    * JS files of a first-paint path. The daemon serves HTTP/1.1: a browser has six connections, and
    * theme-boot.js and the stylesheet use two. A fifth JS file waits one round trip for a free connection.

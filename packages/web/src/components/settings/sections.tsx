@@ -2,7 +2,8 @@ import { lazy, Suspense, useMemo, type ComponentType } from 'react';
 import { usePluginRegistry, type PluginSettingsSection } from '../../plugins/registry';
 import { pluginIcon } from '../../plugins/sdk';
 import { PluginBoundary } from '../../plugins/PluginBoundary';
-import { PaintBrush, Bell, Microphone, Robot, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap, Brain } from '@phosphor-icons/react';
+import { PaintBrush, Bell, Microphone, Robot, ChatCircle, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap, Brain } from '@phosphor-icons/react';
+import { WaveformIcon } from '../common/WaveformIcon';
 import type { Icon } from '@phosphor-icons/react';
 import { Spinner } from '../common/Spinner';
 import { can, type Feature } from '../../lib/profile';
@@ -30,7 +31,9 @@ export function preloadSettingsSections(): void { void import('./allSections').c
 const AppearanceSection = lazySection('AppearanceSection');
 const NotificationsSection = lazySection('NotificationsSection');
 const DictationSection = lazySection('DictationSection');
+const VoiceSection = lazySection('VoiceSection');
 const AgentsSection = lazySection('AgentsSection');
+const ChatSection = lazySection('ChatSection');
 const AccountsSection = lazySection('AccountsSection');
 const UsageLimitsSection = lazySection('UsageLimitsSection');
 const IntegrationsSection = lazySection('IntegrationsSection');
@@ -56,8 +59,8 @@ const MemorySection = () => <Suspense fallback={sectionFallback}><MemoryImpl /><
  * (at most 32 characters, so it never wraps on a phone) under the label in the phone's list.
  */
 export type SettingsSectionKey =
-  | 'appearance' | 'notifications' | 'dictation' | 'memory'
-  | 'agents' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
+  | 'appearance' | 'notifications' | 'dictation' | 'voice' | 'memory'
+  | 'agents' | 'chat' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
   | 'devices' | 'servers' | 'plugins' | 'skills' | 'about';
 
 export type SettingsGroup = 'YOU' | 'AGENTS' | 'THIS MAC' | 'PLUGINS';
@@ -81,7 +84,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: 'notifications', group: 'YOU', label: 'Notifications', blurb: 'Push alerts and which ones', icon: Bell, Component: NotificationsSection, feature: 'settings.notifications' },
   { key: 'memory', group: 'YOU', label: 'Memory', blurb: 'What threads keep', icon: Brain, Component: MemorySection, feature: 'memory' },
   { key: 'dictation', group: 'YOU', label: 'Dictation', blurb: 'Speech-to-text provider', icon: Microphone, Component: DictationSection, feature: 'settings.dictation' },
+  // Voice is Chat's voice mode: it shows to the people who see Chat. The icon is the Talk key's.
+  { key: 'voice', group: 'YOU', label: 'Voice', blurb: 'Talk to Chat out loud', icon: WaveformIcon, Component: VoiceSection, feature: 'endless' },
   { key: 'agents', group: 'AGENTS', label: 'Agents', blurb: 'Defaults for each harness', icon: Robot, Component: AgentsSection, feature: 'settings.agents' },
+  { key: 'chat', group: 'AGENTS', label: 'Chat', blurb: 'Fast mode for Chat replies', icon: ChatCircle, Component: ChatSection, feature: 'endless' },
   { key: 'accounts', group: 'AGENTS', label: 'Accounts', blurb: 'Signed-in accounts', icon: UserCircle, Component: AccountsSection, feature: 'accounts' },
   { key: 'usage', group: 'AGENTS', label: 'Usage limits', blurb: 'Warnings and current use', icon: Gauge, Component: UsageLimitsSection, feature: 'settings.usage' },
   { key: 'integrations', group: 'AGENTS', label: 'Integrations', blurb: 'MCP tools for your agents', icon: PlugsConnected, Component: IntegrationsSection, feature: 'settings.integrations' },
@@ -122,13 +128,27 @@ export function settingsGroupLabel(g: SettingsGroup): string {
 // Plugins (docs/superpowers/specs/2026-11-07-plugins-design.md, section 2.3): a plugin's sections join
 // the list under a PLUGINS group, each inside a boundary so a throwing section stays a card in Settings.
 const pluginSectionCache = new WeakMap<PluginSettingsSection, SettingsSection>();
+// One wrapper for each plugin component. A plugin that registers again with the same component (to
+// change its other contributions) keeps the screen that is open: a new wrapper would be a new
+// component type, and React would mount the screen again, losing its state and the focused field.
+const pluginBodyCache = new WeakMap<object, Map<string, ComponentType<SectionProps>>>();
+function pluginBody(p: PluginSettingsSection): ComponentType<SectionProps> {
+  const C = p.Component;
+  let byPlugin = pluginBodyCache.get(C);
+  if (!byPlugin) { byPlugin = new Map(); pluginBodyCache.set(C, byPlugin); }
+  let Wrapped = byPlugin.get(p.plugin);
+  if (!Wrapped) {
+    const plugin = p.plugin;
+    Wrapped = (props: SectionProps) => <PluginBoundary plugin={plugin}><C {...props} /></PluginBoundary>;
+    byPlugin.set(plugin, Wrapped);
+  }
+  return Wrapped;
+}
 function pluginSections(list: PluginSettingsSection[]): SettingsSection[] {
   return list.map((p) => {
     let s = pluginSectionCache.get(p);
     if (!s) {
-      const C = p.Component;
-      const Wrapped = (props: { onDone?: () => void }) => <PluginBoundary plugin={p.plugin}><C {...props} /></PluginBoundary>;
-      s = { key: p.key, group: 'PLUGINS', label: p.label, blurb: p.blurb ?? '', icon: pluginIcon(p.icon), Component: Wrapped, feature: 'settings.plugins' };
+      s = { key: p.key, group: 'PLUGINS', label: p.label, blurb: p.blurb ?? '', icon: pluginIcon(p.icon), Component: pluginBody(p), feature: 'settings.plugins' };
       pluginSectionCache.set(p, s);
     }
     return s;

@@ -66,7 +66,7 @@ export interface SessionProvider {
   name: string;
   displayName: string;
   telemetry: ProviderTelemetry;
-  structured: { protocol: 'claude-json' | 'codex-rpc'; disabledBy?: string }
+  structured: { protocol: 'claude-json' | 'codex-rpc' | 'agy-json'; disabledBy?: string }
     | { protocol: 'acp'; dialect: 'grok' | 'opencode'; disabledBy?: string };
   statusStrategy?: 'hooks' | 'pty-timing';
   /**
@@ -122,6 +122,8 @@ export interface SessionProvider {
    * `autoMemoryDirectory` (Claude only) points the session's auto memory at that folder via
    * `--settings {"autoMemoryDirectory": …}`: the overseer's own memory folder (overseer
    * memory scope spec 2026-10-07, Unit 1). Omitted → the CLI's per-project memory folder.
+   * `antigravityDir` (Antigravity only) is the per-thread folder with the system prompt and the MCP
+   * servers, passed as `--add-dir` (providers/antigravity-home.ts).
    */
-  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null } }): { command: string; args: string[] };
+  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; antigravityDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null } }): { command: string; args: string[] };
 }

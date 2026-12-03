@@ -9,15 +9,15 @@ import * as sessionsDb from '../db/sessions.js';
 import * as terminalsDb from '../db/terminals.js';
 import * as messageSourceDb from '../db/message-source.js';
 import { getProvider } from '../providers/registry.js';
-import { dispatchClaudeSettings } from '../providers/claude-code.js';
+import { dispatchClaudeSettings, businessClaudeEnv } from '../providers/claude-code.js';
 import { PTYManager } from '../pty/manager.js';
 import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
-import { composeInjection, type McpServerSpec } from '../mcp/injection.js';
+import { composeInjection, unkeyedSpecs, type McpServerSpec } from '../mcp/injection.js';
 import { readCodexSessionModel } from './codex-sessions.js';
 import { platform } from '../platform/index.js';
 import { maxLiveThreadsPerProject } from '../caps.js';
 import { systemPromptFor, modelFor } from '../overseer/prompts.js';
-import { approvalsFor, claudeSmartAskRules, claudeSmartSettings } from '../os/approvals.js';
+import { approvalsFor, claudeSmartAllowRules, claudeSmartAskRules, claudeSmartSettings } from '../os/approvals.js';
 import { osServerNames } from '../os/os-servers.js';
 import { currentProfile } from '../os/profile.js';
 import { businessMayDrive, NOT_A_CHAT } from '../profile/business-gate.js';
@@ -34,6 +34,7 @@ import { resolveTranscriptPath } from './transcript-path.js';
 import { privsep } from '../privsep/config.js';
 import { MessageJournal } from '../journal/journal.js';
 import { journalRecap } from '../journal/recap.js';
+import { handoffSystemContext } from '../handoff/builder.js';
 import { readSessionBackfill, readSessionSettings, applyDurableSources, resumeAdvice as readResumeAdvice } from './cc-sessions.js';
 import { randomUUID } from 'crypto';
 import { effectiveSpawnDepth } from '../auth/key-scope.js';
@@ -42,9 +43,11 @@ import { writeGrokHome } from '../providers/grok-home.js';
 import { writeOpencodeConfig } from '../providers/opencode-config.js';
 import { modelSupportsToolsCached } from '../settings/model-capabilities.js';
 import { OPENCODE_DEFAULT_MODEL } from '../providers/opencode.js';
+import { antigravityHomesDir, writeAntigravityHome } from '../providers/antigravity-home.js';
 import { readHarnessSettings } from '../settings/harness-settings.js';
 import { TERMINAL_ID_ENV_VAR } from '../auth/shim.js';
 import { LOGIN_ARGV, isProviderName } from '../setup/install.js';
+import { agyCommand } from '../setup/agy-path.js';
 import { reportsStatus, ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import type { SessionWiring } from './session-wiring.js';
 import { AGENCY_MCP_SERVER, type SpawnInjection } from './spawn-injection.js';
@@ -119,6 +122,9 @@ export function hostedClaudeEnv(type: string, hosted: boolean = isHostedBox()): 
   if (type === 'opencode') return { ...OPENCODE_HOSTED_ENV };
   return {};
 }
+
+// The business auto-compact window lives beside the other Claude settings Dispatch pins (providers/claude-code.ts).
+export { BUSINESS_AUTO_COMPACT_WINDOW, businessClaudeEnv } from '../providers/claude-code.js';
 
 /** What ThreadSpawner needs. Every field is required. */
 export interface ThreadSpawnerDeps {
@@ -279,7 +285,7 @@ export class ThreadSpawner {
       // whose output Dispatch is watching for a sign-in URL.
       const signIn = typeof config.signIn === 'string' && isProviderName(config.signIn) ? LOGIN_ARGV[config.signIn] : null;
       if (signIn) {
-        command = signIn.command;
+        command = signIn.command === 'agy' ? agyCommand() : signIn.command;
         args = signIn.args;
       } else {
         const shell = platform.defaultShell();
@@ -292,8 +298,9 @@ export class ThreadSpawner {
       const prompts: string[] = [];
       const sec = this.wiring.secretsServerSpec?.();
       if (sec?.spec) { specs.push(sec.spec); if (sec.prompt) prompts.push(sec.prompt); }
+      // A thread with no key of its own cannot call the daemon's shared integrations: it runs its own copy.
       const intgSpecs = this.wiring.integrationsSpecs?.() ?? [];
-      specs.push(...intgSpecs);
+      specs.push(...(sk ? intgSpecs : unkeyedSpecs(intgSpecs)));
       if (this.isPeerEligible(terminal.type)) {
         specs.push(this.agencyServerSpec(terminalId, terminal.session_id, effectiveSpawnDepth(config), !!sk, reportsStatus(config)));
         prompts.push(this.peerPromptFor(terminal));
@@ -354,7 +361,7 @@ export class ThreadSpawner {
     // (new, resume, relaunch), and the per-process keys below can never be shadowed by it.
     const loginEnv = terminal.type === 'shell' ? (this.wiring.accountEnv?.(terminal.type, config) ?? {})
       : claudeLoginEnv(terminal.type, config, this.wiring.accountEnv?.(terminal.type, config) ?? {}, { daemonApi: this.wiring.daemonApi, key: sk && !sk.keyFile ? sk.key : null });
-    const spawnEnv: Record<string, string> = { ...loginEnv, ...hostedClaudeEnv(terminal.type), ...(terminal.type === 'claude-code' ? { MCP_TIMEOUT: dispatchClaudeSettings().env.MCP_TIMEOUT } : {}), [TERMINAL_ID_ENV_VAR]: terminalId };
+    const spawnEnv: Record<string, string> = { ...loginEnv, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), ...(terminal.type === 'claude-code' ? { MCP_TIMEOUT: dispatchClaudeSettings().env.MCP_TIMEOUT } : {}), [TERMINAL_ID_ENV_VAR]: terminalId };
     if (grokHomeDir) spawnEnv.GROK_HOME = grokHomeDir;
     // The key travels in the environment of this one process, never in argv and never in the shared
     // default env. The Codex CLI view writes its environment to a snapshot file, so it gets the path
@@ -482,7 +489,7 @@ export class ThreadSpawner {
     const sec = this.wiring.secretsServerSpec?.();
     if (sec?.spec) { specs.push(sec.spec); if (sec.prompt) prompts.push(sec.prompt); }
     const intgSpecs = this.wiring.integrationsSpecs?.() ?? [];
-    specs.push(...intgSpecs);
+    specs.push(...(sk ? intgSpecs : unkeyedSpecs(intgSpecs)));
     if (this.isPeerEligible(terminal.type)) {
       specs.push(this.agencyServerSpec(terminal.id, terminal.session_id, effectiveSpawnDepth(config), !!sk, reportsStatus(config)));
       prompts.push(this.peerPromptFor(terminal));
@@ -544,10 +551,13 @@ export class ThreadSpawner {
     const coordinatorDirs = coordinatorFolders
       ? [coordinatorFolders.own, coordinatorFolders.shared].filter((d): d is string => d !== null)
       : null;
-    const persona = systemPromptFor(
+    // A handoff thread (handoff/builder.ts) gets the source's replay with its persona: in the system
+    // prompt of every harness (Claude and Grok argv, OpenCode config, Codex developerInstructions),
+    // never as a message, so it starts no turn and waits for the user's first message.
+    const persona = [systemPromptFor(
       config, terminal.type,
       coordinatorFolders ? { memoryFolders: { own: coordinatorFolders.own, shared: coordinatorFolders.shared } } : {},
-    );
+    ), handoffSystemContext(config)].filter(Boolean).join('\n\n') || undefined;
 
     // Resolve the model up front (harness-aware) and persist it into the terminal's config if it
     // wasn't already pinned there — so it survives a daemon-restart resume and is
@@ -583,6 +593,19 @@ export class ThreadSpawner {
     const approvals = approvalsFor(config, currentProfile());
     const smart = approvals === 'smart' && !config.role;
     const smartForCommand = smart && terminal.type === 'claude-code';
+    let antigravityDir: string | undefined;
+    if (terminal.type === 'antigravity' && this.wiring.statusContext) {
+      try {
+        antigravityDir = writeAntigravityHome({
+          dir: path.join(antigravityHomesDir(this.wiring.statusContext.hooksDir), terminal.id),
+          workDir,
+          systemPrompt: [persona, structuredMcp?.systemPrompt].filter(Boolean).join('\n\n') || undefined,
+          // The key reference is dropped by the writer: the CLI's own environment has the key.
+          mcpServers: this.mcpEntries(specs, ''),
+        });
+      } catch { /* best-effort: a thread without injections still runs */ }
+    }
+
     let sc: { command: string; args: string[] };
     if (this.wiring.structuredCommandOverride) {
       // Test seam: spawn the fake instead of real claude. Still surface `-r <id>` on
@@ -596,7 +619,7 @@ export class ThreadSpawner {
       // toolset is the enforcement; the policy deny remains as a backstop.
       // A Claude overseer loads only its own memory folder (overseer memory scope spec, Unit 1).
       const autoMemoryDirectory = this.overseerMemoryFor(terminal, config, workDir, coordinatorFolders);
-      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules()) } } : {}) });
+      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, antigravityDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules(), claudeSmartAllowRules(specs)) } } : {}) });
       if (!built) throw new Error('structured transport not supported for this provider');
       sc = built;
     }
@@ -751,7 +774,7 @@ export class ThreadSpawner {
       // thread always runs on the CLI login; an added Codex account is for CLI-mode threads.
       env: terminal.type === 'codex'
         ? {}
-        : { ...claudeLoginEnv(terminal.type, config, this.wiring.accountEnv?.(terminal.type, config) ?? {}, { daemonApi: this.wiring.daemonApi, key: sk?.key ?? null }), ...hostedClaudeEnv(terminal.type), [TERMINAL_ID_ENV_VAR]: terminal.id, ...(sk ? { DISPATCH_AUTH: sk.key } : {}), ...(opencodeEnv ?? {}) },
+        : { ...claudeLoginEnv(terminal.type, config, this.wiring.accountEnv?.(terminal.type, config) ?? {}, { daemonApi: this.wiring.daemonApi, key: sk?.key ?? null }), ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), [TERMINAL_ID_ENV_VAR]: terminal.id, ...(sk ? { DISPATCH_AUTH: sk.key } : {}), ...(opencodeEnv ?? {}) },
       // A hosted Claude Code thread: the box logs the servers its init frame names and warns about any
       // it did not pass (os/hosted-mcp-policy.ts).
       ...(isHostedBox() && terminal.type === 'claude-code' ? { mcpExpected: specs.map((s) => s.name) } : {}),

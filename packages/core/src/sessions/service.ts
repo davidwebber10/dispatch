@@ -46,9 +46,16 @@ import { resumeAdvice as readResumeAdvice, type ResumeAdvice } from './cc-sessio
 import { DeliveryOutbox, type DeliverResult, type OutboxKind } from '../delivery/outbox.js';
 import { isAgentType, type AgentType } from '../providers/agent-types.js';
 import { findLiveCoordinator } from '../auth/key-scope.js';
-import { DEFAULT_AUTO_ARCHIVE_MS } from './auto-archive.js';
+import { DEFAULT_AUTO_ARCHIVE_MS, withChatThreadAutoArchive } from './auto-archive.js';
 import { ThreadConfigStore, pickClientSettable } from './thread-config.js';
 import { agentMkdir } from '../privsep/agent-fs.js';
+import { MessageJournal } from '../journal/journal.js';
+import { HARNESSES } from '../providers/catalog.js';
+import { buildHandoffPrompt, DEFAULT_HANDOFF_TOKENS } from '../handoff/builder.js';
+import { loadHandoffItems } from '../handoff/source.js';
+
+/** What a handoff replay holds: entries in it, entries left out for the budget, its size in tokens. */
+export type HandoffStats = { included: number; omitted: number; estTokens: number };
 
 export { disallowedToolsFor, type SpawnKey } from './thread-spawner.js';
 
@@ -218,6 +225,7 @@ export class SessionService {
         isStructuredTerminal: (row) => this.isStructuredTerminal(row),
         sendStructuredMessage: (id, content, source, logAs) => this.sendStructuredMessage(id, content, source, logAs),
         noteThreadTouched: (id, source, logAs) => this.noteThreadTouched(id, source, logAs),
+        stopTerminal: (id) => this.stopTerminal(id),
       },
     });
     this.bootRecovery = new BootRecovery({
@@ -505,9 +513,9 @@ export class SessionService {
     if (type === 'grok' && !config?.transport && this.structuredManagerFor('grok')) {
       config = { ...(config ?? {}), transport: 'structured' };
     }
-    // OpenCode is Pretty-ONLY — there is no PTY provider at all, so unlike Grok this is
-    // not conditional on a transport already being named: every opencode row is structured.
-    if (type === 'opencode') {
+    // OpenCode and Antigravity are Pretty-ONLY: there is no PTY provider at all, so unlike Grok
+    // this is not conditional on a transport already being named: every such row is structured.
+    if (type === 'opencode' || type === 'antigravity') {
       config = { ...(config ?? {}), transport: 'structured' };
     }
 
@@ -520,7 +528,7 @@ export class SessionService {
       skipPermissions,
       workingDir: resolvedDir,
       externalId,
-      config: withRootSpawnDepth(config),
+      config: withRootSpawnDepth(withChatThreadAutoArchive(config)),
     });
 
     try {
@@ -559,7 +567,7 @@ export class SessionService {
       label: displayLabel,
       labelSource,
       workingDir: session.working_dir,
-      config: withRootSpawnDepth({ ...(config ?? {}), queued: true, queuedTask: task }),
+      config: withRootSpawnDepth({ ...(withChatThreadAutoArchive(config) ?? {}), queued: true, queuedTask: task }),
     });
     this.setTerminalStatus(terminalId, 'queued');
 
@@ -697,6 +705,66 @@ export class SessionService {
       throw new Error(`Failed to branch: ${clientMessage(err)}`);
     }
     return terminalsDb.rowToTerminal(terminalsDb.getById(this.db, terminalId)!);
+  }
+
+  private handoffJournal?: MessageJournal;
+
+  /**
+   * "Hand off to" (CH-1 = B, CH-2 = A, 2026-11-28): a NEW thread on another harness, in the same
+   * project and folder, whose system prompt carries a budgeted replay of the source's history
+   * (handoff/builder.ts). It starts no turn: it waits for the user's first message. The source thread
+   * stays as it is; the new one keeps a link to it in `config.handoffFrom`. The new thread runs Pretty.
+   * Throws with `.status` 404 / 409 / 422 for a missing source, a harness that cannot take it, or
+   * a source with no history.
+   */
+  async handoffTerminal(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number; config?: Record<string, unknown> } = {}): Promise<{ terminal: terminalsDb.Terminal; handoff: HandoffStats }> {
+    const prep = await this.prepareHandoff(sourceTerminalId, targetType, opts);
+    // No label: the thread gets the normal title of a new thread. Its only handoff marker is the link
+    // back to the source (config.handoffFrom), as the owner asked (2026-11-28: "just show link back").
+    const terminal = this.createTerminal(prep.sessionId, targetType as TerminalType, undefined, undefined, prep.workingDir, undefined, { ...(opts.config ?? {}), ...prep.config });
+    return { terminal, handoff: prep.stats };
+  }
+
+  /**
+   * The checks and the replay of a handoff, before any thread exists. The new-thread route uses it
+   * when its body names `handoffFrom` (the New Thread dialog in handoff mode, 2026-11-28), so a
+   * handoff takes the same model, account and harness checks as any new thread.
+   */
+  async prepareHandoff(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number } = {}): Promise<{
+    sessionId: string; workingDir: string; text: string; stats: HandoffStats;
+    /** The config keys the new thread must have: Pretty, the link to the source, and the replay (its system prompt). */
+    config: { transport: 'structured'; handoffFrom: { terminalId: string; type: string; label: string }; handoffReplay: string };
+  }> {
+    const fail = (status: number, message: string): never => { const e: any = new Error(message); e.status = status; throw e; };
+    const source = terminalsDb.getById(this.db, sourceTerminalId);
+    if (!source) return fail(404, 'Thread not found');
+    if (!isAgentType(source.type)) return fail(422, 'Only an agent thread can be handed off');
+    if (!isAgentType(targetType)) return fail(400, 'Unknown harness');
+    if (targetType === source.type) return fail(400, 'The thread runs on this harness already. Use Branch.');
+    if (!this.structuredManagerFor(targetType)) return fail(409, 'That harness has no Pretty transport on this server');
+    const dir = source.working_dir || sessionsDb.getById(this.db, source.session_id)?.working_dir;
+    if (!dir) return fail(404, 'Session not found');
+
+    const items = await loadHandoffItems({
+      getConversation: (id, o) => this.getConversation(id, o),
+      journalPage: (id, o) => (this.handoffJournal ??= new MessageJournal(this.db)).page(id, o),
+    }, sourceTerminalId, source.type);
+    if (!items.some((it) => it.kind === 'user' || it.kind === 'assistant')) return fail(422, 'The thread has no history to hand off yet');
+
+    const harnessName = (type: string) => HARNESSES.find((h) => h.type === type)?.label ?? type;
+    const built = buildHandoffPrompt(
+      { label: source.label, harness: harnessName(source.type), folder: dir, terminalId: source.id },
+      items, opts.budgetTokens ?? DEFAULT_HANDOFF_TOKENS,
+    );
+    return {
+      sessionId: source.session_id,
+      workingDir: dir,
+      text: built.text,
+      stats: { included: built.included, omitted: built.omitted, estTokens: built.estTokens },
+      // The replay is the new thread's context, not a message: it starts no turn, and the thread
+      // waits for the user's first message (owner, 2026-11-28). The spawner adds it to the system prompt.
+      config: { transport: 'structured', handoffFrom: { terminalId: source.id, type: source.type, label: source.label }, handoffReplay: built.text },
+    };
   }
 
   // Create a non-PTY tab (browser, notes)
@@ -1178,6 +1246,7 @@ export class SessionService {
       case 'codex': return sameType.length > 0 ? `Codex #${sameType.length + 1}` : 'Codex';
       case 'grok': return sameType.length > 0 ? `Grok #${sameType.length + 1}` : 'Grok';
       case 'opencode': return sameType.length > 0 ? `OpenCode #${sameType.length + 1}` : 'OpenCode';
+      case 'antigravity': return sameType.length > 0 ? `Antigravity #${sameType.length + 1}` : 'Antigravity';
       case 'shell': return sameType.length > 0 ? `Terminal #${sameType.length + 1}` : 'Terminal';
     }
   }

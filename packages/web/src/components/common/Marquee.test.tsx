@@ -51,6 +51,26 @@ describe('Marquee (2026-11-07)', () => {
     expect(text.style.transform).toBe('translateX(-90px)');
   });
 
+  it('a new text snaps back to the start with no slide, and waits the full delay again (the live step of a fold row)', () => {
+    widths(200, 290);
+    const { container, rerender } = render(<Marquee text="Reading the first long file name here" />);
+    const box = container.querySelector('[data-marquee="box"]') as HTMLElement;
+    act(() => { vi.advanceTimersByTime(3_100); }); // part-way through the scroll out
+    expect(screen.getByText('Reading the first long file name here').style.transform).toBe('translateX(-90px)');
+    rerender(<Marquee text="Running the second long command here" />);
+    const text = screen.getByText('Running the second long command here');
+    expect(text.style.transform).toBe(''); // at the start
+    expect(text.style.transition).toBe(''); // no slide back
+    expect(edges(box)).toEqual(['0px', '22px']);
+    // A text change while at rest restarts the wait, so a step that changes often never starts to move.
+    act(() => { vi.advanceTimersByTime(2_000); });
+    rerender(<Marquee text="Editing the third long file name here" />);
+    act(() => { vi.advanceTimersByTime(2_000); });
+    expect(screen.getByText('Editing the third long file name here').style.transform).toBe('');
+    act(() => { vi.advanceTimersByTime(1_100); });
+    expect(screen.getByText('Editing the third long file name here').style.transform).toBe('translateX(-90px)');
+  });
+
   it('with Reduce Motion on, a long name keeps its fade and never moves', () => {
     reducedMotion(true);
     widths(200, 290);

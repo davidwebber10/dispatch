@@ -3,7 +3,9 @@
 export { AppearanceSection } from './AppearanceSection';
 export { NotificationsSection } from './NotificationsSection';
 export { DictationSection } from './DictationSection';
+export { VoiceSection } from './VoiceSection';
 export { AgentsSection } from './AgentsSection';
+export { ChatSection } from './ChatSection';
 export { AccountsSection } from './AccountsSection';
 export { UsageLimitsSection } from './UsageLimitsSection';
 export { IntegrationsSection } from './IntegrationsSection';

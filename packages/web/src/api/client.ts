@@ -3,12 +3,12 @@ import type { harnessCapabilities } from '../../../core/src/providers/capabiliti
 import { apiPath, BASE } from '../lib/basePath';
 import type { AccountsView, AccountThread, AccountProvider, ClaudeLoginSession as ClaudeLoginSessionT, CodexLoginSession, PluginRow, PluginDoc, PluginDocMeta, WorkerStats, Marketplace, CatalogEntry, PluginUpdate, MarketVersion, SkillRow } from './types';
 import { reloadForSignIn } from '../lib/signInReload';
-import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, SessionStats, InboxUpload, AgentSchedule, AgentRun, CreateScheduleInput, RunStep, AgentOverview, DopplerStatus, DopplerTokenScope, DopplerSecret, DopplerProject, DopplerConfig, Conversation, SearchMatch, SetupState, ProviderStatus, TailscaleStatus, HarnessSettingsResponse, CcRecentSession, CodexRecentSession, Integration, AddIntegrationInput, IntegrationsExport, ToolsResponse, PendingPermission, UpdateState, ProviderName, InstallResult, AnalyticsRange, AnalyticsMetric, AnalyticsGroupBy, AnalyticsDimension, AnalyticsSummary, AnalyticsPoint, AnalyticsTopRow, AnalyticsRecords, AnalyticsTracking, ControlPlaneAnalytics, OpencodeModel, OpencodeCatalogEntry, LedgerCard, LedgerSource } from './types';
+import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, SessionStats, InboxUpload, AgentSchedule, AgentRun, CreateScheduleInput, RunStep, AgentOverview, DopplerStatus, DopplerTokenScope, DopplerSecret, DopplerProject, DopplerConfig, Conversation, SearchMatch, SetupState, ProviderStatus, TailscaleStatus, HarnessSettingsResponse, CcRecentSession, CodexRecentSession, Integration, AddIntegrationInput, IntegrationsExport, IntegrationAuth, IntegrationStatus, ToolsResponse, PendingPermission, UpdateState, ProviderName, InstallResult, InstallProgress, CliSignInSession, AnalyticsRange, AnalyticsMetric, AnalyticsGroupBy, AnalyticsDimension, AnalyticsSummary, AnalyticsPoint, AnalyticsTopRow, AnalyticsRecords, AnalyticsTracking, ControlPlaneAnalytics, OverviewAnalytics, OpencodeModel, OpencodeCatalogEntry, LedgerCard, LedgerSource } from './types';
 import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from './types';
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
 import type { MemoryScopeInfo, MemoryPageSummary, MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryTurnHit, MemorySettings, MemoryProviderInfo, MemoryEntry } from './types';
-import type { EndlessPage, EndlessState, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings } from './types';
+import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings } from './types';
 
 /**
  * A content block for a structured `user` turn (mirrors the daemon's wire shape). A
@@ -57,11 +57,15 @@ export interface PushSubscriptionInfo {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  /** `code`: the server's machine-readable `{ code }`, when its answer had one. */
+  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
 }
 
 export interface DictationSettings { provider?: string; model?: string; secretName?: string; /** Missing means on. */ cleanFillers?: boolean; saved: boolean }
 export interface CoordinatorSettings { name?: string; saved: boolean }
+/** Tool calls in the Pretty views: the Settings default (missing = hidden) and each thread's own choice. */
+export type ToolCallsMode = 'hidden' | 'shown';
+export interface ToolCallSettings { default?: ToolCallsMode; threads?: Record<string, ToolCallsMode>; saved: boolean }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiPath(path), {
@@ -86,13 +90,17 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     // Carry the server's { error } text when there is one: a bare "failed: 404" cannot tell
     // a deleted file from a directory or a refused path.
     let detail = '';
-    try { const b = await res.json(); if (typeof b?.error === 'string') detail = b.error; } catch { /* not JSON */ }
+    let code: string | undefined;
+    try { const b = await res.json(); if (typeof b?.error === 'string') detail = b.error; if (typeof b?.code === 'string') code = b.code; } catch { /* not JSON */ }
     if (res.status === 401 && detail === 'auth_required') reloadForSignIn();
-    throw new ApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status}${detail ? ` — ${detail}` : ''}`, res.status);
+    throw new ApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status}${detail ? ` — ${detail}` : ''}`, res.status, code);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
+
+/** The one request helper, for a view that loads on demand and keeps its own calls (voice mode: api/voice.ts). */
+export { req as apiRequest };
 
 const body = (data: unknown) => JSON.stringify(data);
 
@@ -202,6 +210,9 @@ const qs = (o: QueryParams): string => {
 
 /** A saved Endless Chat image (`EndlessMessage.media` holds file names). */
 export const endlessMediaUrl = (name: string): string => apiPath(`/api/endless/media/${encodeURIComponent(name)}`);
+/** Settings > Inbox (GET/PUT /api/settings/inbox). Off by default; the period is 30 days until changed. */
+export interface InboxSettings { autoDelete: { enabled: boolean; days: number; includeUnread: boolean }; periods: number[] }
+
 export const api = {
   // Endless Chat (spec 2026-10-13).
   endlessMessages: (p: { before?: number; around?: number; limit?: number; project?: string | null } = {}) => {
@@ -216,8 +227,17 @@ export const api = {
   endlessStop: () => req<{ ok: true }>('/api/endless/stop', { method: 'POST' }),
   claudeAuthStatus: () => req<{ authenticated: boolean; session: ClaudeLoginSession | null; method?: 'claude-auth-login'; account?: { email: string | null; plan: string | null; orgName: string | null } | null }>('/api/claude-auth'),
   claudeLoginStart: () => req<ClaudeLoginSession>('/api/claude-auth/login', { method: 'POST' }),
-  claudeLoginCode: (code: string) => req<ClaudeLoginSession>('/api/claude-auth/login/code', { method: 'POST', body: body({ code }) }),
+  /** End the sign-in that waits for a code (the person chose another way). */
+  claudeLoginCancel: () => req<void>('/api/claude-auth/login/cancel', { method: 'POST' }),
+  /** `id`: the attempt the screen shows, so a code from a stale screen reaches no other sign-in. */
+  claudeLoginCode: (code: string, id?: string) => req<ClaudeLoginSession>('/api/claude-auth/login/code', { method: 'POST', body: body({ code, ...(id ? { id } : {}) }) }),
   endlessState: () => req<EndlessState>('/api/endless/state'),
+  /** Chat's sign-in pill: a sign-in flow of the page finished for this account. */
+  endlessSignedOutSignedIn: (provider: 'claude' | 'codex', accountId: string) =>
+    req<{ signedOut: EndlessSignedOutEntry[] }>('/api/endless/signed-out/signed-in', { method: 'POST', body: body({ provider, accountId }) }),
+  /** Chat's sign-in pill: the X (until the next failure). */
+  endlessSignedOutDismiss: (provider: 'claude' | 'codex', accountId: string) =>
+    req<{ signedOut: EndlessSignedOutEntry[] }>('/api/endless/signed-out/dismiss', { method: 'POST', body: body({ provider, accountId }) }),
   endlessSearch: (q: string, project: string | null) =>
     req<{ results: EndlessSearchHit[] }>(`/api/endless/search?q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
   endlessView: () => req<EndlessView>('/api/endless/view'),
@@ -254,11 +274,14 @@ export const api = {
   /** The plan section a ledger item comes from, its file's outline, or only its path (read-only). `heading`: a click in the outline. */
   getLedgerSource: (sessionId: string, seq: number, heading: string | undefined) =>
     req<LedgerSource>(`/api/sessions/${sessionId}/ledger/N${seq}/source${heading ? `?heading=${encodeURIComponent(heading)}` : ''}`),
-  createTerminal: (sessionId: string, input: { type: string; label?: string; workingDir?: string; externalId?: string; config?: Record<string, unknown> }) =>
+  createTerminal: (sessionId: string, input: { type: string; label?: string; workingDir?: string; externalId?: string; config?: Record<string, unknown>; handoffFrom?: string }) =>
     req<Terminal>(`/api/sessions/${sessionId}/terminals`, { method: 'POST', body: body(input) }),
   recentCcSessions: (sessionId: string) => req<CcRecentSession[]>(`/api/sessions/${sessionId}/cc-recent`),
   recentCodexSessions: (sessionId: string) => req<CodexRecentSession[]>(`/api/sessions/${sessionId}/codex-recent`),
   branchTerminal: (terminalId: string) => req<Terminal>(`/api/terminals/${terminalId}/branch`, { method: 'POST' }),
+  /** "Hand off to": a new thread on another harness, seeded with a budgeted replay of this one's history. */
+  handoffTerminal: (terminalId: string, type: string) =>
+    req<Terminal & { handoff?: { included: number; omitted: number; estTokens: number } }>(`/api/terminals/${terminalId}/handoff`, { method: 'POST', body: body({ type }) }),
   getTerminal: (id: string) => req<Terminal>(`/api/terminals/${id}`),
   getUsageLimits: (terminalId: string) => req<ThreadUsageLimits>(`/api/usage-limits?terminalId=${encodeURIComponent(terminalId)}`),
   getUsageSummary: () => req<UsageSummary>('/api/usage-limits/summary'),
@@ -337,7 +360,7 @@ export const api = {
   codexModelEfforts: () => req<{ live: Record<string, string[]> | null; defaults?: Record<string, string> | null }>('/api/codex/model-efforts'),
   // Chat-wide model and effort (slash menu). null = the default. A change applies from the next turn.
   endlessSettings: () => req<ChatSettings>('/api/endless/settings'),
-  setEndlessSettings: (change: { model?: string | null; effort?: string | null }) =>
+  setEndlessSettings: (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null; accountId?: string | null; fast?: boolean }) =>
     req<ChatSettings>('/api/endless/settings', { method: 'PUT', body: body(change) }),
   // Move a Claude Code / Codex thread to another signed-in account (multi-account): pins
   // config.accountId server-side and restarts a running thread. 404 unknown account, 409 when the
@@ -363,6 +386,12 @@ export const api = {
   getCoordinatorSettings: () => req<CoordinatorSettings>('/api/settings/coordinator'),
   putCoordinatorSettings: (patch: { name: string | null }) =>
     req<CoordinatorSettings>('/api/settings/coordinator', { method: 'PUT', body: body(patch) }),
+  getToolCallSettings: () => req<ToolCallSettings>('/api/settings/tool-calls'),
+  putToolCallSettings: (patch: { default?: ToolCallsMode | null; thread?: { id: string; mode: ToolCallsMode | null } }) =>
+    req<ToolCallSettings>('/api/settings/tool-calls', { method: 'PUT', body: body(patch) }),
+  getInboxSettings: () => req<InboxSettings>('/api/settings/inbox'),
+  putInboxSettings: (autoDelete: { enabled?: boolean; days?: number; includeUnread?: boolean }) =>
+    req<InboxSettings>('/api/settings/inbox', { method: 'PUT', body: body({ autoDelete }) }),
   getTelemetrySetting: () => req<{ enabled: boolean }>('/api/settings/telemetry'),
   setTelemetrySetting: (enabled: boolean) => req<{ enabled: boolean }>('/api/settings/telemetry', { method: 'PUT', body: body({ enabled }) }),
   putHarnessSettings: (patch: Record<string, Partial<Record<'defaultModel' | 'defaultMode' | 'keySecret', string | null>> & { models?: OpencodeModel[] | null; skipAgentSummaries?: boolean | null; autoArchiveMs?: number | null; spinnerVerbs?: SpinnerVerbs | null; spinnerSets?: SpinnerSet[] | null }>) =>
@@ -374,6 +403,12 @@ export const api = {
   completeSetup: () => req<{ ok: true }>(`/api/setup/complete`, { method: 'POST' }),
   /** Runs that CLI's own install one-liner on the daemon host. Slow — minutes, not seconds. */
   installProvider: (name: ProviderName) => req<InstallResult>(`/api/setup/install/${name}`, { method: 'POST' }),
+  installProgress: (name: ProviderName) => req<InstallProgress>(`/api/setup/install/${name}`),
+  // Sign-in inside the app (Antigravity): start gives a link, then the person pastes the code.
+  cliSignInStatus: (name: ProviderName) => req<{ session: CliSignInSession | null }>(`/api/setup/signin/${name}`),
+  cliSignInStart: (name: ProviderName) => req<CliSignInSession>(`/api/setup/signin/${name}`, { method: 'POST' }),
+  cliSignInCode: (name: ProviderName, code: string, id?: string) => req<CliSignInSession>(`/api/setup/signin/${name}/code`, { method: 'POST', body: body({ code, ...(id ? { id } : {}) }) }),
+  cliSignInCancel: (name: ProviderName) => req<void>(`/api/setup/signin/${name}`, { method: 'DELETE' }),
   updateTerminal: (id: string, fields: { label?: string; config?: Record<string, unknown> }) =>
     req<Terminal>(`/api/terminals/${id}`, { method: 'PATCH', body: body(fields) }),
   /** Spend one banked limit reset (Codex). Owner only. */
@@ -539,7 +574,8 @@ export const api = {
   refreshOsConnections: () => req<OsConnections>('/api/os/connections/refresh', { method: 'POST' }),
   getOsTools: () => req<OsToolsList>('/api/os/tools'),
   /** A new Claude account; with `accountId`, "Sign in again" for that saved account (its token is replaced in place). */
-  accountsClaudeLogin: (label: string, accountId?: string) => req<ClaudeLoginSessionT>('/api/accounts/claude/login', { method: 'POST', body: body({ label, ...(accountId ? { accountId } : {}) }) }),
+  /** `kind: 'folder'`: a full sign-in for a NEW account, in a folder of its own (it keeps the claude.ai connectors). */
+  accountsClaudeLogin: (label: string, accountId?: string, kind?: 'folder') => req<ClaudeLoginSessionT>('/api/accounts/claude/login', { method: 'POST', body: body({ label, ...(accountId ? { accountId } : {}), ...(kind ? { kind } : {}) }) }),
   /** "Check again": the daemon reads that Claude account's usage and profile now, whatever its wait. */
   accountsCheckUsage: (id: string) => req<{ ok: boolean }>(`/api/accounts/claude/${encodeURIComponent(id)}/check`, { method: 'POST' }),
   accountsAddCodex: (label: string) => req<{ id: string; label: string }>('/api/accounts/codex', { method: 'POST', body: body({ label }) }),
@@ -694,6 +730,8 @@ export const api = {
   listIntegrations: () => req<{ integrations: Integration[] }>('/api/integrations'),
   addIntegration: (input: AddIntegrationInput) => req<Integration>('/api/integrations', { method: 'POST', body: body(input) }),
   setIntegrationEnabled: (id: string, enabled: boolean) => req<Integration>(`/api/integrations/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ enabled }) }),
+  setIntegrationAuth: (id: string, auth: IntegrationAuth | null) => req<Integration>(`/api/integrations/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ auth }) }),
+  signInIntegration: (id: string) => req<{ status: IntegrationStatus | null }>(`/api/integrations/${encodeURIComponent(id)}/sign-in`, { method: 'POST' }),
   removeIntegration: (id: string) => req<{ removed: boolean }>(`/api/integrations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   exportIntegrations: () => req<IntegrationsExport>('/api/integrations/export'),
   importIntegrations: (doc: IntegrationsExport) => req<{ added: string[]; skipped: string[]; reasons?: { name: string; reason: string }[] }>('/api/integrations/import', { method: 'POST', body: body(doc) }),
@@ -757,6 +795,7 @@ export const api = {
   analyticsRecords: () => req<AnalyticsRecords>('/api/analytics/records'),
   analyticsTracking: () => req<AnalyticsTracking>('/api/analytics/tracking'),
   analyticsControlPlane: (r: AnalyticsRange) => req<ControlPlaneAnalytics>(`/api/analytics/control-plane${qs(r)}`),
+  analyticsOverview: (r: AnalyticsRange) => req<OverviewAnalytics>(`/api/analytics/overview${qs(r)}`),
 
   // The status snapshot of a thread (W3-C): what the `system/status` frame of the structured socket carries.
   getTerminalStatus: (id: string) => req<import('./types').StatusSnapshot>(`/api/terminals/${encodeURIComponent(id)}/status`),
@@ -787,6 +826,11 @@ export const api = {
   // Refused by the daemon when the worktree has uncommitted work or a live thread. The branch stays.
   removeWorktree: (sessionId: string, path: string) =>
     req<{ removed: true; path: string; branch: string }>(`/api/sessions/${sessionId}/worktrees/remove`, { method: 'POST', body: body({ path }) }),
+
+  // The Threads view of Analytics (core analytics/threads.ts): the threads of a range, and one thread.
+  analyticsThreads: (o: AnalyticsThreadsQuery) => req<import('./types').ThreadsAnalytics>(`/api/analytics/threads${qs(o)}`),
+  analyticsThread: (terminalId: string, r: AnalyticsRange) =>
+    req<import('./types').ThreadAnalytics>(`/api/analytics/threads/${encodeURIComponent(terminalId)}${qs(r)}`),
 };
 
 /** What OS last said about the person's company connections (GET /api/os/connections). No secrets. */
@@ -814,3 +858,14 @@ export interface OsToolsList {
 /** An action the harness blocked by itself (Claude's classifier, Codex's reviewer). */
 export interface BlockedAction { id: string; toolName: string; title: string; detail: string | null; reason: string | null; riskLevel?: string | null; at: number }
 export interface ThreadApprovals { mode: 'auto' | 'ask' | 'smart'; blocked: BlockedAction[]; pending: import('./types').PendingPermission | null }
+
+/**
+ * The payload of the Usage view of Analytics (GET /api/analytics/usage): what the summary, the
+ * series and the top lists do not give. It takes the filters and the surface of those routes.
+ */
+export const usageApi = {
+  analyticsUsage: (r: AnalyticsRange) => req<import('./types').UsageView>(`/api/analytics/usage${qs(r)}`),
+};
+
+/** The request of the Threads list: the shared filters, an order and a page (the daemon gives 50 rows by default, 200 at most). */
+export type AnalyticsThreadsQuery = AnalyticsRange & { sort?: import('./types').ThreadsSort; limit?: number; offset?: number };

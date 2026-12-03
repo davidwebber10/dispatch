@@ -59,6 +59,35 @@ describe('estimateShare', () => {
     expect(estimateShare(db, null, { pluginId: 'coach', accountId: 'cli', window: 'five_hour', now: NOW })).toBeNull();
   });
 
+  // Analytics tracking (2026-11-28): the ledger also holds one turn for each plugin call (surface `assist`)
+  // and Chat's own turns (surface `chat`). The share adds the plugin calls from `plugin_assist` itself.
+  const surfaceTurn = (id: string, surface: string, terminal: string, input: number, output: number) =>
+    db.prepare(`INSERT INTO usage_turns (id, terminal_id, project_id, provider, model, started_at, ended_at, outcome, input_tokens, output_tokens, surface, account_id)
+      VALUES (?, ?, '', 'claude-code', 'claude-opus-5', ?, ?, 'idle', ?, ?, ?, 'cli')`).run(id, terminal, new Date(NOW - H).toISOString(), new Date(NOW - H).toISOString(), input, output, surface);
+  it('a plugin call that is also in the ledger (surface assist) is counted one time', () => {
+    term('t1', {});
+    turn('u1', 't1', 'claude-opus-5', 3000, 600);
+    call('coach', 'claude-opus-5', 1000, 200);
+    call('other', 'claude-opus-5', 1000, 200);
+    const s = summary([{ windows: { five_hour: win(40, 4 * H) } }]);
+    const before = estimateShare(db, s, { pluginId: 'coach', accountId: 'cli', window: 'five_hour', now: NOW })!;
+    surfaceTurn('a1', 'assist', 'assist:coach', 1000, 200);
+    surfaceTurn('a2', 'assist', 'assist:other', 1000, 200);
+    const after = estimateShare(db, s, { pluginId: 'coach', accountId: 'cli', window: 'five_hour', now: NOW })!;
+    expect(after.accountTokens).toBe(6000); // not 8,400
+    expect(after.pluginPercent).toBeCloseTo(8, 6);
+    expect(after).toEqual(before);
+  });
+  it('the share of a plugin is the same with Chat turns in the ledger: only thread turns count beside the plugin calls', () => {
+    term('t1', {});
+    turn('u1', 't1', 'claude-opus-5', 3000, 600);
+    call('coach', 'claude-opus-5', 1000, 200);
+    const s = summary([{ windows: { five_hour: win(40, 4 * H) } }]);
+    const before = estimateShare(db, s, { pluginId: 'coach', accountId: 'cli', window: 'five_hour', now: NOW })!;
+    surfaceTurn('c1', 'chat', 'chat', 50_000, 9_000);
+    expect(estimateShare(db, s, { pluginId: 'coach', accountId: 'cli', window: 'five_hour', now: NOW })).toEqual(before);
+  });
+
   it('a thread pinned to another account, and one on the default account, count where they belong', () => {
     term('pinned', { accountId: 'work' });
     term('plain', {});

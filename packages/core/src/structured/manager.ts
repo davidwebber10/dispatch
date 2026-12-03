@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import * as readline from 'readline';
 import { looksLikeQuestion } from '../status/question.js';
-import { broadKillDenial } from './broad-kill-guard.js';
+import { autonomousRule } from './shared/autonomous-rule.js';
 import { childEnv } from '../platform/inherited-env.js';
 import { redactKeys } from '../auth/redact-keys.js';
 import { detectClaudeLimit, pauseLabel, type UsageLimit } from '../limits/detect.js';
@@ -228,6 +228,11 @@ export interface StructuredSpawnOpts {
   /** Codex only: the effort the owner picked earlier (config.effort), sent with each turn. Claude carries it in argv. */
   effort?: string;
   /**
+   * Codex only: the service tier this thread asks for on thread/start and thread/resume (Chat's fast mode:
+   * `priority`). Unset: the hosted-box rule of codex-fast.ts. A refused tier falls back to standard speed.
+   */
+  serviceTier?: string;
+  /**
    * Persona/system prompt for harnesses that inject it out-of-band rather than via argv, e.g.
    * Codex's `thread/start` `developerInstructions` param. Argv-based harnesses (Claude
    * `--append-system-prompt`, Grok `--rules`, OpenCode's config file) already receive the
@@ -258,6 +263,26 @@ export interface StructuredSpawnOpts {
    * config wins over an app-server `-c`, and thread/resume applies it. Ignored by other managers.
    */
   threadConfig?: Record<string, unknown>;
+  /**
+   * Codex only: start the thread with `ephemeral: true` (no rollout on disk, like Claude's
+   * `--no-session-persistence`). Used by Chat turns: every turn is a new thread. Such a thread
+   * cannot be resumed after an app-server crash; the turn then fails. Ignored by other managers.
+   */
+  ephemeral?: boolean;
+  /**
+   * Codex only, fail closed: the thread may have MCP tools from these servers ONLY. Before
+   * thread/start the manager reads the effective config (`config/read`) and turns every other
+   * configured server off (`mcp_servers.<name>.enabled = false`); after the start it lists the
+   * thread's servers (`mcpServerStatus/list`) and fails the start when any other server has a tool.
+   * A config that cannot be read also fails the start. Chat's report turns use it (SEC-07).
+   */
+  onlyMcpServers?: readonly string[];
+  /**
+   * Codex only: pin `approvalsReviewer: 'user'` on thread/start, so a config.toml `approvals_reviewer`
+   * (Codex's own auto-reviewer) can never answer a request in place of Dispatch. A thread with a
+   * toolPolicy is always pinned; this pins a thread with none (Chat's user turns). Ignored by other managers.
+   */
+  approvalsReviewer?: 'user';
   /**
    * The account the thread runs on (config.accountId, else the harness default). Only stamped on a
    * `system/auth_required` event, so the chat can name the signed-out account. Absent for Grok/OpenCode.
@@ -351,6 +376,11 @@ export interface IStructuredManager extends EventEmitter {
   answerPermission(terminalId: string, requestId: string, decision: PermissionDecision): boolean;
   setEscalate(terminalId: string, escalate: boolean): boolean;
   interrupt(terminalId: string): boolean;
+  /**
+   * One stream-json control request of the daemon's own (`mcp_status`, `mcp_call`), answered with the
+   * CLI's `control_response`. Claude Code only; other managers have none. Voice tools (4.17.0) use it.
+   */
+  controlRequest?(terminalId: string, request: Record<string, unknown>, what: string, timeoutMs?: number): Promise<any>;
   compact(terminalId: string): void;
   noteDeclaredStatus(terminalId: string, decl: StatusDeclaration): void;
   getPending(terminalId: string): PendingPermission | null;
@@ -539,6 +569,11 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     child.stdin.on('error', () => {}); // Fix 2: suppress EPIPE if child closes stdin while alive
 
     const counterScope = randomUUID(); // Claude result counters restart with each CLI invocation.
+    // A resumed CLI (`-r <session>`, also a fork) reports its whole session lifetime in its first
+    // result: the usage normalizer (analytics/normalize.ts) must take that frame as a baseline, so
+    // the frame carries a mark. A new conversation starts at zero and its first result is true.
+    const resumed = opts.args.includes('-r') || opts.args.includes('--resume');
+    let resultSeen = false;
     const rl = readline.createInterface({ input: child.stdout });
     const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null };
     // subagents-v1: each state change of a subagent is one frame in the thread. The CLI wakes its main
@@ -620,11 +655,12 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // supervised membrane); otherwise it's auto-allowed.
         const isAsk = r?.tool_name === 'AskUserQuestion' || questions !== undefined;
         const toolName = typeof r?.tool_name === 'string' ? r.tool_name : '';
-        // Every thread first refuses a kill by name or pattern (see broad-kill-guard.ts), then
-        // applies its own policy, if any.
+        // Every thread first applies the autonomous rule (shared/autonomous-rule.ts: a kill by name or
+        // pattern is refused), then its own policy, if any. Chat's Codex user turns use the same rule.
+        const rule = isAsk ? null : autonomousRule(toolName, r?.input);
         const denied = isAsk
           ? null
-          : broadKillDenial(toolName, r?.input) ?? (session.toolPolicy ? session.toolPolicy(toolName, r?.input) : null);
+          : (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(toolName, r?.input) : null);
         if (denied && !denied.allow) {
           // Policy deny: answer the CLI immediately with the instructive message — the model
           // sees it as the tool result and can redirect (spawn an agent) within the same turn.
@@ -690,7 +726,9 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         this.fire('busy', terminalId);
       }
       // Deliver the final frame before settle listeners close analytics or start another turn.
-      this.fire('event', terminalId, { ...event, telemetry: { counterScope } });
+      const firstResult = resumed && event?.type === 'result' && !resultSeen;
+      if (event?.type === 'result') resultSeen = true;
+      this.fire('event', terminalId, { ...event, telemetry: firstResult ? { counterScope, firstResult } : { counterScope } });
       // A signed-out or expired login: say so as a typed event right after the error frame, so the
       // chat shows a sign-in card instead of the raw error (auth/auth-failure.ts).
       const auth = authRequiredFrame(event, 'claude', session.accountId);
@@ -1424,14 +1462,18 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     this.fire('event', terminalId, ev);
   }
 
+  controlRequest(terminalId: string, request: Record<string, unknown>, what: string, timeoutMs?: number): Promise<any> {
+    return this.control(terminalId, request, what, timeoutMs);
+  }
+
   /** One of our own control requests, answered through `controls` (see the control_response branch in spawn()). */
-  private control(terminalId: string, request: Record<string, unknown>, what: string): Promise<any> {
+  private control(terminalId: string, request: Record<string, unknown>, what: string, timeoutMs = CONTROL_TIMEOUT_MS): Promise<any> {
     const s = this.sessions.get(terminalId);
     if (!s || s.exitCode !== undefined || !s.child.stdin.writable) return Promise.reject(new Error('This thread is not running'));
     const requestId = `ctl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     s.controls ??= new Map();
     const answer = new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => { s.controls?.delete(requestId); reject(new Error(`The CLI did not answer the ${what} in time. It may still take it: check the model and effort shown.`)); }, CONTROL_TIMEOUT_MS);
+      const timer = setTimeout(() => { s.controls?.delete(requestId); reject(new Error(`The CLI did not answer the ${what} in time. It may still take it: check the model and effort shown.`)); }, timeoutMs);
       s.controls!.set(requestId, { resolve, reject, timer });
     });
     this.write(terminalId, { type: 'control_request', request_id: requestId, request });

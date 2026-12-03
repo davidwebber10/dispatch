@@ -20,6 +20,10 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/os/mcp/:system',
   'GET /api/os/mcp/:system',
   'DELETE /api/os/mcp/:system',
+  // The shared integrations (integrations/shared-proxy.ts): a thread, role run, Chat or Talk key on loopback only.
+  'POST /api/integrations/mcp/:name',
+  'GET /api/integrations/mcp/:name',
+  'DELETE /api/integrations/mcp/:name',
   // The company model relay (os/model-relay.ts): a company-model thread's own key on loopback only.
   'POST /api/os-model/anthropic/v1/messages',
   'POST /api/os-model/anthropic/v1/messages/count_tokens',
@@ -36,6 +40,10 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'GET /api/analytics/top',
   'GET /api/analytics/records',
   'GET /api/analytics/control-plane',
+  'GET /api/analytics/overview',
+  'GET /api/analytics/usage',
+  'GET /api/analytics/threads',
+  'GET /api/analytics/threads/:terminalId',
   'GET /api/analytics/tracking',
   'GET /api/plugins/:id/data',
   'GET /api/plugins/:id/data/:key',
@@ -44,6 +52,8 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'GET /api/plugins/:id/settings',
   'PUT /api/plugins/:id/settings',
   'POST /api/plugins/:id/files',
+  // The Inbox `preview` tool's kind=code with one path (2026-11-26): the daemon reads the file for the thread.
+  'POST /api/plugins/:id/files/text',
   // Inbox → Send a secret (2026-11-12): a thread uses a secret the owner sent it, by its ID (the daemon writes it).
   'POST /api/plugins/previews/secrets/use',
   'GET /api/skills',
@@ -56,6 +66,8 @@ const EXPECTED_KEY_ROUTES: string[] = [
   // Task 8: terminal and session routes
   'GET /api/sessions',
   'GET /api/sessions/:id/terminals',
+  // A plugin with read:threads reads a project's archived threads too (a plugin key only; no thread key).
+  'GET /api/sessions/:id/terminals/archived',
   'POST /api/sessions/:id/terminals',
   'GET /api/sessions/:id/overseer/worker-defaults',
   'GET /api/terminals/:terminalId',
@@ -73,6 +85,9 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/terminals/:terminalId/report-status',
   'POST /api/terminals/:terminalId/start',
   'DELETE /api/terminals/:terminalId',
+  // 4.15.0: Chat switches the model of a thread it started, and sets the overseer worker matrix.
+  'POST /api/terminals/:terminalId/model',
+  'PUT /api/settings/harnesses/overseer-workers',
   // Task 9: watches, ledger, events, auth requests
   'POST /api/watches',
   'GET /api/watches',

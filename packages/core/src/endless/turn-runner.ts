@@ -6,17 +6,20 @@
  * Messages sent while a turn runs reach the process between tool calls. Thinking is
  * streamed to the UI and never logged. Nothing carries over between turns but the log.
  */
-import type { ContentBlock, IStructuredManager, PendingPermission } from '../structured/manager.js';
+import type { ContentBlock, IStructuredManager, PendingPermission, StructuredSpawnOpts } from '../structured/manager.js';
 import type { EndlessMessage, EndlessStore } from './store.js';
 import type { ViewKeeper } from './view-keeper.js';
 import type { Compactor } from './compactor.js';
 import type { LogInput } from './log.js';
 import type { ZoomImage } from './recall.js';
-import { endlessClaudeArgs, FIXED_CONTEXT_ENV, TURN_MODEL } from './claude-args.js';
+import { endlessClaudeArgs, TURN_ENV, TURN_MODEL } from './claude-args.js';
 import { clipToolOutput, messageLine } from './text.js';
-import { usageOf, type Usage } from './summarizer.js';
+import { usageOf, type Usage, type UsageMeta } from './summarizer.js';
+import { SYNTHETIC_MODEL } from '../analytics/frames.js';
+import { claudeReportedFast } from '../providers/telemetry.js';
 import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
 import { untrustedBlock } from '../security/untrusted-text.js';
+import { CODEX_REPORT_TURN_NOTE, type ChatHarness } from './codex-turn.js';
 
 export const TURN_WAIT_MS = 30_000;
 /** After a `result`, wait this long for more events (a queued message starts a second turn). */
@@ -24,7 +27,19 @@ export const RESULT_GRACE_MS = 1_500;
 /** A result that leaves a handed-off message unanswered waits this long for the next result. */
 export const HANDOFF_RESULT_CEILING_MS = 120_000;
 
-export interface UserInput { text: string; project: string | null; media: string[] }
+export interface UserInput {
+  text: string; project: string | null; media: string[];
+  /** The owner said this in voice mode (2026-11-28): its row carries the voice mark (`ref: 'voice'`). */
+  voice?: boolean;
+}
+/** The `ref` of a user row that came from voice mode. A user row has no other use for `ref`. */
+export const VOICE_REF = 'voice';
+/**
+ * What became of a message at the moment it was sent: it started a turn, joined the one that
+ * starts or runs, or waits behind a report turn for a turn of its own. Voice mode reads it to know
+ * which turn end carries the answer.
+ */
+export type SendDisposition = 'started' | 'joined' | 'deferred';
 
 /** The line that names a message's non-image attachments for the model. */
 export function attachedFilesLine(files: string[]): string {
@@ -68,7 +83,8 @@ export interface TurnDeps {
   log: (input: LogInput) => EndlessMessage[];
   emit: (e: EndlessEvent) => void;
   readImage: (file: string) => ZoomImage | null;
-  onUsage?: (u: Usage) => void;
+  /** `meta` is for the usage ledger only; the Usage is what it always was. */
+  onUsage?: (u: Usage, meta?: UsageMeta) => void;
   waitMs?: number;
   graceMs?: number;
   handoffCeilingMs?: number;
@@ -76,9 +92,57 @@ export interface TurnDeps {
   commandArgs?: string[];
   /** The daemon's key registry, read at each turn (it can be set after construction). */
   keys?: () => KeyRegistry | undefined;
-  /** The owner's Chat-wide model and effort (slash menu), read at each turn: every turn is a new process. */
-  settings?: () => { model?: string; effort?: string };
+  /** The login of Chat's account, as environment variables, for the process of this id. None in a test: the process inherits. */
+  loginEnv?: (processId: string) => Record<string, string>;
+  /** The owner's Chat-wide model, effort (slash menu) and fast mode (Settings > Chat), read at each turn: every turn is a new process. */
+  settings?: () => { model?: string; effort?: string; fast?: boolean };
+  /** The clock of the timing marks (ms). Default: performance.now. */
+  now?: () => number;
+  /** Receives each turn's timing marks when the turn ends. Default: one `[endless] turn timing` log line. */
+  onTiming?: (t: TurnTiming) => void;
+  /**
+   * A turn that spawned a process has ended, not by a Stop: its process id, its harness and its error
+   * (none: it worked). Chat's sign-in record reads it (signed-out.ts). Called before the `endless:turn` emit.
+   */
+  onTurnEnded?: (t: { processId: string; harness: ChatHarness; error?: string }) => void;
+  /** The harness that runs the next turn (the Chat setting), read at each turn. Absent: Claude. */
+  harness?: () => ChatHarness;
+  /**
+   * Chat's own Codex manager and the spawn options of one Codex turn (codex-turn.ts). Absent: every
+   * turn runs on Claude, whatever `harness` says. Compactions never use it (they stay on Claude Haiku).
+   */
+  codex?: {
+    manager: IStructuredManager;
+    spawn: (o: { reportTurn: boolean; key: string | null; model?: string; effort?: string; fast?: boolean; systemPrompt: string }) => StructuredSpawnOpts;
+  };
 }
+
+/**
+ * Where a turn's time went, in ms from the message's arrival (review 2026-11-28). `settled`: the compactor
+ * wait ended (`settleTimedOut` when it gave up). `spawned`: the CLI process was started. `init`: the CLI's
+ * system init event (its MCP servers are connected). `firstOutput`: the first model event after it. A
+ * mark the turn never reached (a stop, a failure) is absent.
+ */
+export interface TurnTiming {
+  settled?: number;
+  settleTimedOut?: boolean;
+  spawned?: number;
+  init?: number;
+  firstOutput?: number;
+  ended: number;
+  reduced: boolean;
+  failed: boolean;
+}
+
+/** One log line: `[endless] turn timing: settle 12 ms, spawn 15 ms, init 4210 ms, first output 6400 ms, end 9100 ms`. */
+export function formatTurnTiming(t: TurnTiming): string {
+  const ms = (v: number | undefined) => (v === undefined ? '-' : `${Math.round(v)} ms`);
+  return `[endless] turn timing: settle ${ms(t.settled)}${t.settleTimedOut ? ' (timed out)' : ''}, spawn ${ms(t.spawned)}, ` +
+    `init ${ms(t.init)}, first output ${ms(t.firstOutput)}, end ${ms(t.ended)}${t.reduced ? ', report turn' : ''}${t.failed ? ', failed' : ''}`;
+}
+
+/** The marks of the running turn, as absolute clock values. */
+interface TimingMarks { arrived: number; settled?: number; settleTimedOut?: boolean; spawned?: number; init?: number; firstOutput?: number }
 
 function toolResultText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -116,6 +180,10 @@ export class TurnRunner {
   /** User messages that came in during a report turn (it has no shell): logged at once, they start their own full turn after it. */
   private deferredUsers: { input: UserInput; at: number[] }[] = [];
   private turnId: string | null = null;
+  /** The manager of the running turn: Claude's, or Codex's when the turn runs on Codex. */
+  private m: IStructuredManager;
+  /** The running turn runs on Codex. */
+  private onCodex = false;
   private turnProject: string | null = null;
   private n = 0;
   private done: Promise<void> | null = null;
@@ -125,8 +193,33 @@ export class TurnRunner {
   private afterHandOff: (() => void) | null = null;
   /** Set by stop(): ends the current turn at once, in the wait or while the process runs. */
   private stopTurn: (() => void) | null = null;
+  /** The timing marks of the running turn (null between turns). */
+  private marks: TimingMarks | null = null;
 
-  constructor(private readonly d: TurnDeps) {}
+  constructor(private readonly d: TurnDeps) { this.m = d.manager; }
+
+  private now(): number { return (this.d.now ?? performance.now.bind(performance))(); }
+
+  private mark(k: 'spawned' | 'init' | 'firstOutput'): void {
+    if (this.marks && this.marks[k] === undefined) this.marks[k] = this.now();
+  }
+
+  /** Hand the running turn's marks to onTiming (or the log). A timing failure never fails the turn. */
+  private reportTiming(failed: boolean): void {
+    const m = this.marks;
+    this.marks = null;
+    if (!m) return;
+    try {
+      const rel = (v: number | undefined) => (v === undefined ? undefined : v - m.arrived);
+      const t: TurnTiming = {
+        settled: rel(m.settled), ...(m.settleTimedOut ? { settleTimedOut: true } : {}),
+        spawned: rel(m.spawned), init: rel(m.init), firstOutput: rel(m.firstOutput),
+        ended: this.now() - m.arrived, reduced: this.turnReduced, failed,
+      };
+      if (this.d.onTiming) this.d.onTiming(t);
+      else console.info(formatTurnTiming(t));
+    } catch { /* timing is a diagnostic only */ }
+  }
 
   get status(): 'idle' | 'waiting' | 'running' { return this.state; }
 
@@ -138,7 +231,7 @@ export class TurnRunner {
 
   whenIdle(): Promise<void> { return this.done ?? Promise.resolve(); }
 
-  send(input: UserInput): void { this.accept({ logged: false, input }); }
+  send(input: UserInput): SendDisposition { return this.accept({ logged: false, input }); }
 
   /**
    * A message the service already logged (a thread report). It starts a turn when Chat is idle,
@@ -147,15 +240,16 @@ export class TurnRunner {
    */
   deliver(input: LoggedInput): void { this.accept({ logged: true, input }); }
 
-  private accept(p: Pending): void {
+  private accept(p: Pending): SendDisposition {
     // A report must not reach a process that has the user's shell and connectors. It is already
     // in the log; it waits here and starts its own (reduced) turn when this one ends.
-    if (this.state !== 'idle' && p.logged && isReduced(p.input) && !this.turnReduced) { this.deferred.push(p.input); return; }
+    if (this.state !== 'idle' && p.logged && isReduced(p.input) && !this.turnReduced) { this.deferred.push(p.input); return 'deferred'; }
     // The mirror rule: a user message must not run in the reduced turn. It waits for its own full turn.
-    if (this.state !== 'idle' && !p.logged && this.turnReduced) { this.deferredUsers.push({ input: p.input, at: this.logUserRows(p.input) }); return; }
-    if (this.state === 'running' && this.turnId) { this.handOff(p); return; }
-    if (this.state === 'waiting') { this.queued.push(p); return; }
+    if (this.state !== 'idle' && !p.logged && this.turnReduced) { this.deferredUsers.push({ input: p.input, at: this.logUserRows(p.input) }); return 'deferred'; }
+    if (this.state === 'running' && this.turnId) { this.handOff(p); return 'joined'; }
+    if (this.state === 'waiting') { this.queued.push(p); return 'joined'; }
     this.start(p, true);
+    return 'started';
   }
 
   /**
@@ -180,6 +274,7 @@ export class TurnRunner {
 
   private start(first: Pending, logIt: boolean): void {
     this.state = 'waiting';
+    this.marks = { arrived: this.now() };
     this.turnReduced = first.logged && isReduced(first.input);
     this.lastReduced = this.turnReduced;
     try { this.d.store.setState('last_turn_reduced', this.turnReduced ? '1' : '0'); } catch { /* the flag is a safety net; the turn goes on */ }
@@ -216,7 +311,7 @@ export class TurnRunner {
 
   /** Log a user message; returns the index of every row it takes. */
   private logUserRows(input: UserInput): number[] {
-    const rows = this.d.log({ kind: 'user', text: input.text, project: input.project, media: input.media }).map((m) => m.i);
+    const rows = this.d.log({ kind: 'user', text: input.text, project: input.project, media: input.media, ...(input.voice ? { ref: VOICE_REF } : {}) }).map((m) => m.i);
     return rows.length ? rows : [this.d.store.count()];
   }
 
@@ -225,7 +320,7 @@ export class TurnRunner {
     if (logIt && !p.logged && !p.at) this.logUser(p.input);
     this.handoffPending = true;
     this.afterHandOff?.();
-    this.d.manager.sendMessage(this.turnId!, this.content(p, []));
+    this.m.sendMessage(this.turnId!, this.content(p, []));
   }
 
   private async run(first: Pending, logIt: boolean): Promise<void> {
@@ -239,7 +334,8 @@ export class TurnRunner {
     this.stopTurn = () => { stopped = true; onStop(); };
     try {
       const upTo = first.logged ? first.input.i : d.store.count();
-      await Promise.race([d.compactor.waitForSettled(upTo, d.waitMs ?? TURN_WAIT_MS), stopSignal]);
+      const settled = await Promise.race([d.compactor.waitForSettled(upTo, d.waitMs ?? TURN_WAIT_MS), stopSignal.then(() => true)]);
+      if (this.marks) { this.marks.settled = this.now(); if (!settled) this.marks.settleTimedOut = true; }
       if (stopped) {
         // Stopped before the message was logged: log it, so that it is not lost.
         if (logIt && !first.logged) this.logUser(first.input);
@@ -269,20 +365,32 @@ export class TurnRunner {
       order.sort((a, b) => a.at - b.at);
       const id = `endless-turn-${++this.n}-${Date.now()}`;
       this.turnId = id;
+      // The harness is fixed for the whole turn: a change of the setting applies from the next one.
+      this.onCodex = !!d.codex && d.harness?.() === 'codex';
+      this.m = this.onCodex ? d.codex!.manager : d.manager;
       const w = this.watch(id);
       cancel = w.cancel;
       const keys = d.keys?.();
       const minted = keys?.mint({ kind: 'chat', startedBy: first.logged ? 'report' : 'user' });
       if (minted) keyHandle = minted.handle;
-      d.manager.spawn(id, {
-        command: d.command ?? 'claude',
-        args: [...(d.commandArgs ?? []), ...endlessClaudeArgs({ model: d.settings?.().model ?? TURN_MODEL, effort: d.settings?.().effort, systemPrompt: d.systemPrompt(), mcpConfigPath: this.turnReduced ? d.mcpConfigPath : (d.toolsMcpConfigPath?.() ?? d.mcpConfigPath), userTools: true, reportTurn: this.turnReduced })],
-        workDir: d.chatDir,
-        env: minted ? { ...FIXED_CONTEXT_ENV, DISPATCH_AUTH: minted.key } : FIXED_CONTEXT_ENV,
-      });
+      const settings = d.settings?.() ?? {};
+      if (this.onCodex) {
+        // Codex: the key rides the thread config (the app-server env is shared); Codex runs on its CLI login.
+        this.m.spawn(id, d.codex!.spawn({ reportTurn: this.turnReduced, key: minted?.key ?? null, model: settings.model, effort: settings.effort, fast: settings.fast, systemPrompt: d.systemPrompt() }));
+      } else {
+        this.m.spawn(id, {
+          command: d.command ?? 'claude',
+          args: [...(d.commandArgs ?? []), ...endlessClaudeArgs({ model: settings.model ?? TURN_MODEL, effort: settings.effort, systemPrompt: d.systemPrompt(), mcpConfigPath: this.turnReduced ? d.mcpConfigPath : (d.toolsMcpConfigPath?.() ?? d.mcpConfigPath), userTools: true, reportTurn: this.turnReduced, fast: settings.fast })],
+          workDir: d.chatDir,
+          // The login of Chat's account (its own, else the default one), read at each turn.
+          env: { ...TURN_ENV, ...(d.loginEnv?.(id) ?? {}), ...(minted ? { DISPATCH_AUTH: minted.key } : {}) },
+        });
+      }
+      this.mark('spawned');
       this.state = 'running';
       d.emit({ type: 'endless:turn', status: 'running' });
-      d.manager.sendMessage(id, this.content(order[0].p, [...view, status, ...(this.turnReduced ? [REPORT_TURN_NOTE] : [])]));
+      const note = this.turnReduced ? [this.onCodex ? CODEX_REPORT_TURN_NOTE : REPORT_TURN_NOTE] : [];
+      this.m.sendMessage(id, this.content(order[0].p, [...view, status, ...note]));
       for (const o of order.slice(1)) this.handOff(o.p, false);
       const result = await Promise.race([w.ended, stopSignal.then(() => null)]);
       if (result) error = result.error;
@@ -293,7 +401,7 @@ export class TurnRunner {
       cancel?.();
       const id = this.turnId;
       try {
-        if (id && d.manager.isAlive(id)) d.manager.kill(id);
+        if (id && this.m.isAlive(id)) this.m.kill(id);
       } catch { /* the process is gone or unkillable; the turn still ends */ }
       if (keyHandle) d.keys?.()?.revoke(keyHandle);
       try {
@@ -307,6 +415,11 @@ export class TurnRunner {
       this.handoffPending = false;
       this.state = 'idle';
       if (stopped) error = undefined; // a stop is not a failure, even when the kill makes the process fail
+      if (id && !stopped) {
+        try { d.onTurnEnded?.({ processId: id, harness: this.onCodex ? 'codex' : 'claude', ...(error ? { error } : {}) }); }
+        catch (err) { console.warn('[endless] a turn-end listener failed:', err); }
+      }
+      this.reportTiming(!!error);
       d.emit(error ? { type: 'endless:turn', status: 'failed', error } : { type: 'endless:turn', status: 'idle' });
       this.startDeferred(stopped);
     }
@@ -347,7 +460,22 @@ export class TurnRunner {
    */
   private watch(id: string): { ended: Promise<{ error?: string }>; cancel: () => void } {
     const d = this.d;
-    const m = d.manager;
+    const m = this.m;
+    const codex = this.onCodex;
+    /** Codex: the turn's billable usage, the sum of its usage frames (the `result` carries only the last call, with no cache split). */
+    let codexUsage: Usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+    let codexModel: string | undefined;
+    /** For the usage ledger: the model of Claude's reply, whether a subagent ran, and when this work began. */
+    let claudeModel: string | undefined;
+    let sawSubagent = false;
+    let workSince = Date.now();
+    const usageMeta = (ev: any, extra: UsageMeta): UsageMeta => {
+      const meta: UsageMeta = { ...(typeof ev?.uuid === 'string' && ev.uuid ? { id: ev.uuid } : {}), durationMs: Math.max(0, Date.now() - workSince), ...(ev?.is_error ? { error: true } : {}), ...extra };
+      workSince = Date.now(); sawSubagent = false;
+      return meta;
+    };
+    /** The reason a Codex thread could not start (its spawn_error), for the failure line. */
+    let startError: string | undefined;
     let timer: NodeJS.Timeout | null = null;
     let phase: 'working' | 'grace' | 'ceiling' = 'working';
     let sawResult = false;
@@ -386,14 +514,34 @@ export class TurnRunner {
         // Our own user-message echo is not progress: it must not cancel the grace or ceiling timer.
         const echo = ev?.type === 'user' && !toolResult;
         if (!echo) { clear(); phase = 'working'; }
+        if (ev?.type === 'system' && ev?.subtype === 'init') this.mark('init');
+        else if (!echo && ev?.type !== 'system') this.mark('firstOutput');
+        if (codex && ev?.type === 'assistant' && ev.subtype === 'usage_delta') {
+          // Sub-thread calls are billed too, so they count (parent_tool_use_id or not).
+          const u = usageOf(ev.message?.usage);
+          if (u) codexUsage = { input: codexUsage.input + u.input, cacheRead: codexUsage.cacheRead + u.cacheRead, cacheWrite: codexUsage.cacheWrite + u.cacheWrite, output: codexUsage.output + u.output };
+          if (typeof ev.message?.model === 'string' && ev.message.model) codexModel = ev.message.model;
+        }
+        if (!codex && ev?.type === 'assistant') {
+          if (ev.parent_tool_use_id != null) sawSubagent = true;
+          else if (typeof ev.message?.model === 'string' && ev.message.model && ev.message.model !== SYNTHETIC_MODEL) claudeModel = ev.message.model;
+        }
+        if (ev?.type === 'system' && ev.subtype === 'spawn_error' && typeof ev.message === 'string') startError = ev.message;
         this.record(ev);
         if (ev?.parent_tool_use_id == null && (ev?.type === 'assistant' || toolResult)) this.handoffPending = false;
         // A sub-thread's `result` (parent_tool_use_id) is never this turn's end (final review N8).
         if (ev?.type === 'result' && ev?.parent_tool_use_id == null) {
           sawResult = true;
           failure = ev.is_error ? String(ev.result || ev.subtype || 'the turn failed') : undefined;
-          const u = usageOf(ev.usage);
-          if (u) d.onUsage?.(u);
+          if (codex) {
+            d.onUsage?.({ ...codexUsage, harness: 'codex', ...(codexModel ? { model: codexModel } : {}) }, usageMeta(ev, {}));
+            codexUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+          } else {
+            const u = usageOf(ev.usage);
+            // The usage of a Claude result is the main agent's: with a subagent in the turn it is partial.
+            const fast = claudeReportedFast(ev);
+            if (u) d.onUsage?.({ ...u, harness: 'claude' }, usageMeta(ev, { ...(claudeModel ? { model: claudeModel } : {}), ...(sawSubagent ? { partial: true } : {}), ...(fast !== null ? { fast } : {}) }));
+          }
           if (this.handoffPending) waitForNextResult();
           else { phase = 'grace'; timer = setTimeout(() => finish(failure), d.graceMs ?? RESULT_GRACE_MS); }
         }
@@ -406,7 +554,7 @@ export class TurnRunner {
       if (phase === 'ceiling' || this.handoffPending) finish(`the turn process exited (code ${code}) before it answered a message sent during the turn`);
       else finish(sawResult ? failure : `the turn process exited (code ${code}) before it finished`);
     };
-    const onFailed = (tid: string) => { if (tid === id && !sawResult) finish('the turn process failed'); };
+    const onFailed = (tid: string) => { if (tid === id && !sawResult) finish(startError ?? 'the turn process failed'); };
     const onPermission = (tid: string, p: PendingPermission) => {
       if (tid !== id || settled) return;
       try {
@@ -428,6 +576,11 @@ export class TurnRunner {
     if (ev?.parent_tool_use_id != null) return; // a sub-agent's own steps stay out of the log
     const project = this.turnProject;
     if (ev?.type === 'stream_event') {
+      // Codex sends no whole assistant text: a reply is whole at its block's stop (codex-translate.ts, final_text).
+      if (this.onCodex && ev.event?.type === 'content_block_stop' && typeof ev.event.final_text === 'string') {
+        if (ev.event.final_text.trim()) d.log({ kind: 'unii', text: ev.event.final_text, project });
+        return;
+      }
       const delta = ev.event?.type === 'content_block_delta' ? ev.event.delta : null;
       if (delta?.type === 'text_delta' && delta.text) d.emit({ type: 'endless:delta', kind: 'text', text: delta.text });
       if (delta?.type === 'thinking_delta' && delta.thinking) d.emit({ type: 'endless:delta', kind: 'thinking', text: delta.thinking });
@@ -447,7 +600,8 @@ export class TurnRunner {
     }
     if (ev?.type === 'user' && Array.isArray(ev.message?.content)) {
       for (const b of ev.message.content) {
-        if (b?.type === 'tool_result') d.log({ kind: 'echo', text: clipToolOutput(toolResultText(b.content)), project, ref: idOrNull(b.tool_use_id) });
+        // The error flag rides along (owner 2026-11-28): a failed tool-server call has no text sign, only is_error.
+        if (b?.type === 'tool_result') d.log({ kind: 'echo', text: clipToolOutput(toolResultText(b.content)), project, ref: idOrNull(b.tool_use_id), ...(b.is_error === true ? { isError: true } : {}) });
       }
     }
   }

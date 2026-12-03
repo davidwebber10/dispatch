@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { syncAppIcons, applyHostedFavicon } from '../lib/appIcon';
-import { api } from '../api/client';
+import { api, type ToolCallsMode } from '../api/client';
 import { setThemeSetting, useActiveTheme } from '../themes/apply';
 import { defaultThemeSetting, pickableThemes, type ThemeSetting } from '../themes';
 import { can } from '../lib/profile';
@@ -116,6 +116,16 @@ interface SettingsState {
   usageRingCenter: 'logo' | 'percent';
   /** The phone header shows every account's ring outside a thread (2026-11-07). A thread always shows its own. */
   phoneHeaderUsage: boolean;
+  /**
+   * Tool calls in the Pretty views (owner 2026-11-28): 'hidden' (the compact rows, the default) or 'shown'
+   * (every call listed, one compact row each). The same on every device: stored on the daemon (/api/settings/tool-calls), cached here.
+   */
+  toolCallsDefault: ToolCallsMode;
+  /** A thread's own choice, by thread id ('chat' for Chat). No entry: the thread follows the default. */
+  toolCallsThreads: Record<string, ToolCallsMode>;
+  setToolCallsDefault: (mode: ToolCallsMode) => void;
+  /** Set a thread's choice. A choice equal to the default is stored as none, so the thread follows the default. */
+  setThreadToolCalls: (id: string, mode: ToolCallsMode) => void;
   setCoordinatorName: (name: string) => void;
   setFontSize: (n: number) => void;
   setScrollback: (n: number) => void;
@@ -195,6 +205,19 @@ const effectiveAccent = () => useActiveTheme.getState().accent;
 // another device may have changed it since) — re-sync once per boot.
 if (effectiveAccent().toUpperCase() !== ACCENTS[0]) scheduleIconSync(effectiveAccent());
 
+const TOOL_CALLS_KEY = 'dispatch:toolCalls';
+const isMode = (v: unknown): v is ToolCallsMode => v === 'hidden' || v === 'shown';
+/** The cached or daemon value, made safe: a missing or bad default is Hidden. */
+function toolCallsFrom(raw: unknown): Pick<SettingsState, 'toolCallsDefault' | 'toolCallsThreads'> {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as { default?: unknown; threads?: unknown };
+  const threads = r.threads && typeof r.threads === 'object' ? Object.entries(r.threads as Record<string, unknown>).filter((e): e is [string, ToolCallsMode] => isMode(e[1])) : [];
+  return { toolCallsDefault: r.default === 'shown' ? 'shown' : 'hidden', toolCallsThreads: Object.fromEntries(threads) };
+}
+function saveToolCalls() {
+  const s = useSettings.getState();
+  save(TOOL_CALLS_KEY, { default: s.toolCallsDefault, threads: s.toolCallsThreads });
+}
+
 export const STT_DEFAULTS = { provider: 'groq', model: 'whisper-large-v3-turbo' } as const;
 
 export const useSettings = create<SettingsState>((set, get) => ({
@@ -222,6 +245,18 @@ export const useSettings = create<SettingsState>((set, get) => ({
   showUsageBanner: load<boolean>('dispatch:usageBanner', true) !== false,
   usageRingCenter: load<string>('dispatch:usageRingCenter', 'logo') === 'percent' ? 'percent' : 'logo',
   phoneHeaderUsage: load<boolean>('dispatch:phoneHeaderUsage', true) !== false,
+  ...toolCallsFrom(load<unknown>(TOOL_CALLS_KEY, null)),
+  setToolCallsDefault: (mode) => {
+    set({ toolCallsDefault: mode }); saveToolCalls();
+    putShared(() => api.putToolCallSettings({ default: mode === 'shown' ? 'shown' : null }));
+  },
+  setThreadToolCalls: (id, mode) => {
+    const toolCallsThreads = { ...get().toolCallsThreads };
+    const own = mode === get().toolCallsDefault ? null : mode;
+    if (own) toolCallsThreads[id] = own; else delete toolCallsThreads[id];
+    set({ toolCallsThreads }); saveToolCalls();
+    putShared(() => api.putToolCallSettings({ thread: { id, mode: own } }));
+  },
   setFontSize: (n) => { const fontSize = Math.max(9, Math.min(22, Math.round(n))); save('dispatch:fontSize', fontSize); set({ fontSize }); },
   setScrollback: (n) => { const scrollback = Math.max(1000, Math.min(100000, Math.round(n))); save('dispatch:scrollback', scrollback); set({ scrollback }); },
   setSidebarFontSize: (n) => { const sidebarFontSize = Math.max(10, Math.min(18, Math.round(n))); save('dispatch:sidebarFontSize', sidebarFontSize); set({ sidebarFontSize }); },
@@ -281,7 +316,7 @@ const STT_KEYS = ['dispatch:sttProvider', 'dispatch:sttModel', 'dispatch:sttSecr
 const hasLocal = (key: string) => { try { return localStorage.getItem(key) != null; } catch { return false; } };
 
 /**
- * Load the two same-on-every-device settings (Dictation, the Control Plane name) from the daemon,
+ * Load the same-on-every-device settings (Dictation, the Control Plane name, tool calls) from the daemon,
  * once at launch. They used to be per device, in localStorage: when the daemon has none yet
  * (`saved: false`) and this device has its own, they are uploaded once, and the daemon's copy is
  * used from then on. localStorage stays as a cache, so the first paint and an offline page keep the
@@ -314,6 +349,12 @@ export async function loadSharedSettings(): Promise<void> {
       const coordinatorName = c.name ?? '';
       save('dispatch:coordinatorName', coordinatorName);
       setState({ coordinatorName });
+    })().catch(() => { /* keep the cached value */ }),
+    (async () => {
+      // No per-device values to upload: the setting was born on the daemon.
+      const t = await api.getToolCallSettings();
+      setState(toolCallsFrom(t));
+      saveToolCalls();
     })().catch(() => { /* keep the cached value */ }),
   ]);
 }

@@ -9,6 +9,9 @@ import { fontVar } from '../../lib/fontSize';
 import { askLook } from './chat/askLook';
 import { ConnectCard } from '../connections/ConnectCard';
 import { notConnectedOf } from '../../stores/osConnections';
+import { toolLook } from './chat/timeline/toolLook';
+import { LookToolRow, callFrameStyle, shelfMargin } from './chat/timeline/toolLookViews';
+import { useToolCallsView } from '../../lib/toolCallsMode';
 
 /**
  * One mono glyph per tool family (2026-08-16 pretty-chat redesign): the leading column of a
@@ -98,7 +101,10 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
   // share one expansion key — expanding one expands all of them, including members of
   // sibling ToolGroups (which key off `toolId ?? uuid` for the same reason).
   const id = uiKeyOf(tool);
-  const [open, setOpen] = useToolExpanded(id, false);
+  // Shown (lib/toolCallsMode.ts) lists every call as its row; the shelf stays closed until a tap (owner
+  // 2026-11-28: an open shelf on every call was too much). The epoch still resets the rows on a switch.
+  const mode = useToolCallsView();
+  const [open, setOpen] = useToolExpanded(id, false, mode.epoch);
   const [tab, setTab] = useToolTab(id, 'output');
   const name = tool.toolTitle ?? tool.toolName ?? 'Tool';
   const input = tool.toolInput ?? '';
@@ -127,8 +133,11 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
       ? { text: `+${diff.add} −${diff.del}`, color: 'color-mix(in srgb, var(--color-status-green) 60%, var(--color-text-primary))' }
       : { text: `${lines} line${lines !== 1 ? 's' : ''}`, color: 'var(--color-text-tertiary)' }
     : null;
+  // A tool-call look direction (toolLook.ts): its own row and frame; the shelf below is the same.
+  const look = toolLook();
   return (
-    <div style={{ overflow: 'hidden' }}>
+    <div style={look === 'current' ? { overflow: 'hidden' } : callFrameStyle(look, tool, result)}>
+      {look !== 'current' ? <LookToolRow look={look} tool={tool} result={result} open={open} expandable={expandable} onToggle={() => setOpen((o) => !o)} /> : <>
       {/* Machinery row (2026-08-16 redesign): 30px mono line — caret · glyph · name · arg ·
           meta — reading like terminal output rather than a card. Expansion behavior and the
           shelf below are unchanged. */}
@@ -167,10 +176,11 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
           ? <span style={{ marginLeft: 'auto', flexShrink: 0, font: `400 ${fontVar(11)} var(--font-mono)`, color: meta.color }}>{meta.text}</span>
           : <span className="chat-shimmer" style={{ marginLeft: 'auto', flexShrink: 0, fontSize: fontVar(11) }}>running…</span>}
       </button>
+      </>}
       {/* A company tool that needs the person's consent first (a company system's `not_connected`): the Connect card, inline. */}
       {(() => { const nc = err ? notConnectedOf(out) : null; return nc ? <ConnectCard compact label={nc.label} connect={nc.connect} /> : null; })()}
       {open && expandable && (
-        <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-elevated)', overflow: 'hidden', margin: '4px 20px 8px' }}>
+        <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-elevated)', overflow: 'hidden', margin: look === 'current' ? '4px 20px 8px' : shelfMargin(look, result, tool) }}>
           {view ? view.expanded(tool, result) : (
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '6px 8px 0', background: 'var(--color-pane)' }}>
@@ -220,7 +230,8 @@ export function readableToolName(name: string): string {
 export function ToolResult({ item }: { item: ConvItem }) {
   // Keyed like ToolCall (tool id first): a stray result's uuid is upgraded mid-turn, which used to
   // reset an open shelf (2026-11-06).
-  const [open, setOpen] = useToolExpanded(uiKeyOf(item), false);
+  const mode = useToolCallsView();
+  const [open, setOpen] = useToolExpanded(uiKeyOf(item), false, mode.epoch);
   const text = item.text ?? '';
   if (!text.trim() || !can('tool-json')) return null;
   const lines = text.split('\n').length;

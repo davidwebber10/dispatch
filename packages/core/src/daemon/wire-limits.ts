@@ -92,12 +92,16 @@ export function wireLimits(i: LimitInputs): LimitServices {
       const dir = accounts.codexHome(accountId);
       return (dir && codexAccountId({ ...i.env, CODEX_HOME: dir })) || `acct:${accountId}`;
     }
-    return (provider === 'claude-code' && tokenAccountId(claudeLogin.getToken())) || accountIdFor(provider);
+    // The identity of the CLI login is the CLI's own credential, never a saved token (spec 2026-11-23):
+    // with the old token here, the figures of this login were filed under another account.
+    return accountIdFor(provider);
   };
   for (const m of [i.claudeManager, endlessManager] as EventEmitter[]) {
     m.on('rate-limit', (id: string, info: unknown) => {
       // A thread with no account of its own runs on the daemon's default env, so its figures belong to the Claude default account.
-      const acc = threadAccountId(terminalsDb.getById(db, id)?.config) ?? accounts.defaultId('claude');
+      // A Chat process is no thread: Chat knows which account it started on (Chat can have its own).
+      const own = m === endlessManager ? endless.accountOfProcess(id) : threadAccountId(terminalsDb.getById(db, id)?.config);
+      const acc = own ?? accounts.defaultId('claude');
       limitSnapshots.record('claude-code', limitAccount('claude-code', acc), parseClaudeRateLimit(info), now(), undefined, false, undefined, acc);
     });
   }
@@ -123,7 +127,8 @@ export function wireLimits(i: LimitInputs): LimitServices {
   // An added account runs it with its own token: its `setup-token` token cannot read the usage endpoint (2026-11-07).
   const probeClaude = createClaudeProbe({
     snapshots: limitSnapshots, accountFor: limitAccount,
-    env: (accountId = 'cli') => childEnv(i.spawnEnv(), accountId === 'cli' ? {} : accounts.spawnEnv('claude-code', { accountId })),
+    // `cli` too gets its overlay (an empty token): a probe of the CLI login must not run on another login (spec 2026-11-23).
+    env: (accountId = 'cli') => childEnv(i.spawnEnv(), accounts.spawnEnv('claude-code', { accountId })),
   });
   // Claude's usage as claude.ai shows it (claude-usage.ts): every window, Fable included, and the extra-usage
   // spend. `cli` reads with the CLI's own login (file or keychain); an added account with its saved token.
@@ -142,12 +147,18 @@ export function wireLimits(i: LimitInputs): LimitServices {
   const tokenless = usageWithoutToken(i.env);
   const getUsage = createClaudeGetUsageProbe({
     snapshots: limitSnapshots, accountFor: limitAccount,
-    env: (accountId = 'cli') => childEnv(i.spawnEnv(), accountId === 'cli' ? {} : accounts.spawnEnv('claude-code', { accountId })),
+    // `cli` too gets its overlay (an empty token): a probe of the CLI login must not run on another login (spec 2026-11-23).
+    env: (accountId = 'cli') => childEnv(i.spawnEnv(), accounts.spawnEnv('claude-code', { accountId })),
   });
   const remote = !i.network ? {}
     : tokenless
       ? { pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), probeClaude: getUsage }
-      : { pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), claudeCredits: (accountId?: string) => readClaudeUsage.credits(accountId), probeClaude, readClaudeUsage };
+      : {
+        pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), claudeCredits: (accountId?: string) => readClaudeUsage.credits(accountId), readClaudeUsage,
+        // An account with a login folder (a full sign-in, spec 2026-11-24) holds no token here: its
+        // figures come from Claude Code's own get_usage request, with no model turn, as on a hosted box.
+        probeClaude: (accountId?: string) => (accountId && accountId !== 'cli' && accounts.claudeConfigDir(accountId) ? getUsage(accountId) : probeClaude(accountId)),
+      };
   const usageGauge = new UsageGauge({
     db, snapshots: limitSnapshots, broadcast: (e) => broadcaster.broadcast(e as { type: string }), push: i.pushService, accountFor: limitAccount, accounts: accountRefs,
     refreshCodex, ...remote, claudeTokenStamp: (accountId) => accounts.claudeTokenStamp(accountId), ...(i.clock ? { now: i.clock } : {}),

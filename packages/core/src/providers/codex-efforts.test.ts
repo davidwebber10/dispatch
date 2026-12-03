@@ -18,6 +18,15 @@ describe('codexEffortsFor', () => {
   });
 });
 
+describe('a model id that is also an Object key', () => {
+  it('never finds a function on the prototype', () => {
+    expect(codexEffortsFor('constructor', {})).toEqual(CODEX_COMMON_EFFORTS);
+    expect(codexEffortsFor('toString')).toEqual(CODEX_COMMON_EFFORTS);
+    expect(codexDefaultEffortFor('constructor', {})).toBe('medium');
+    expect(codexDefaultEffortFor('toString')).toBe('medium');
+  });
+});
+
 describe('codexDefaultEffortFor', () => {
   it('prefers the app-server\'s default, then the table, then medium', () => {
     expect(codexDefaultEffortFor('gpt-6-luna', { 'gpt-6-luna': 'high' })).toBe('high');

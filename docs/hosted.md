@@ -89,6 +89,8 @@ of a business person). See `packages/core/src/os/approvals.ts`.
   script against the shell served now): new sockets and a state reload in place, so drafts, tabs and
   the grid stay. Back on a new build: one reload, only after the shell answered 200 HTML
   (`web/src/lib/boxRestart.ts`).
+- **Connection skills.** The platform's skills for the person, written as Claude Code skills and kept
+  current ("Connection skills" below).
 - **Updates.** From OS (`/api/dispatch/box/update`), one step: the workspace moves to the new image.
 - **Projects.** A name alone makes `~/projects/<name>`.
 - **Box log.** One JSON line per event on stdout (`os/box-log.ts`): `daemon.start` (version, profile,
@@ -143,6 +145,81 @@ servers are fixed at thread start, so it reaches new threads only. For Codex, a 
 the app-server unloaded it (`thread/unsubscribe`, then `thread/resume` after
 `thread_unload_delay_secs`) does load the new tools with its history (measured); Dispatch does not do
 that by itself yet.
+
+## Connection skills
+
+The platform keeps a skills library. A skill can belong to a connection; the person gets it while they
+hold that connection's tools. The box writes the person's set as Claude Code skills
+(`packages/core/src/os/os-skills.ts`, contract 1 of the platform's "connection skills" document).
+
+- **The request.** `GET {OS_BASE_URL}/api/dispatch/skills?contract=1` with the box headers of the
+  connections fetch (`x-dispatch-box-token`, `x-dispatch-owner`) and `If-None-Match` after the first
+  answer. A locked box reaches it through the same gateway listener as `/api/dispatch/connections`.
+- **When.** At daemon start (timer `os-skills`), every 15 minutes, before each thread spawn (in the
+  background, coalesced, at most once per 5 s), and after a failure (30 s, doubling to 15 minutes).
+  A local install never asks.
+- **The answers.** 200: the COMPLETE set. Each skill becomes `<folder>/SKILL.md` (frontmatter `name`,
+  and `description` as a YAML double-quoted string) and `<folder>/.os-skill.json` (the marker:
+  `managed_by`, `id`, `etag`, `contract`). A folder is written only when its marker or its `SKILL.md`
+  differs, in a staging folder beside the skills folder and then renamed into place. Every marked folder
+  that is not in the set is removed. 304: the last set is checked again (a changed or missing folder is
+  written again, a marked folder outside the set is removed). 404 with the body
+  `{"contract":1,"skills_off":true}`: every marked folder is removed. A 404 without that body (a missing
+  route, a rollback, a proxy's page), 401, 400, 5xx, a redirect (never followed: it would carry the box
+  headers to another address), a timeout, a network error, an unknown `contract`, a body over 2 MiB or
+  with more than 200 skills: nothing changes. `omitted` is ignored.
+- **The checks.** `folder` must match `^os-[a-z0-9]+(-[a-z0-9]+)*$` and be at most 64 characters, and
+  `name` must equal it; no path is ever made from `id` or `title`. A body over 48 KiB, a bad `id`, an
+  empty or long description, or a duplicate is left out. A folder
+  without the marker, or a link, is never written, replaced or removed in the person's own folder: a
+  person's own skill named `os-...` blocks the platform skill of that name until it is renamed, and the
+  box logs `os.skills.blocked` (warn, once per change) and a line on the daemon's output. In the managed
+  folder (privilege separation) nothing but this sync writes, so everything there without the marker
+  (an unmarked folder, a file, a link) is removed (`strays` in the log) and never followed. That removal
+  runs only when the folder is exactly `/run/dispatch/claude-skills`, a real directory (not a link),
+  root-owned with mode `0755`, and the target of `/etc/claude-code/.claude/skills`; otherwise the box
+  logs `straysRefused` (warn) and leaves unmarked entries alone, so a wrong `DISPATCH_CLAUDE_SKILLS_DIR`
+  cannot make the daemon empty another folder.
+- **A rejected update keeps the installed skill.** When a 200 carries an entry the box rejects (a body
+  over 48 KiB, a bad folder, a bad etag) for an id the box already has, the installed folder stays
+  (`keptRejected` in the log, warn) until a good entry arrives or the id leaves `skills`. Only an id
+  absent from `skills` is removed.
+- **Where.** With privilege separation: Claude Code's MANAGED skills folder. The image links
+  `/etc/claude-code/.claude/skills` to `/run/dispatch/claude-skills` (root, `0755`, made again by the
+  entrypoint; a start stops when it is not root-owned and closed to others). The daemon (root) writes
+  there with plain file calls, because no part of that path is the agent's. The agent user can read the
+  skills and cannot change, add or remove one. One folder serves every Claude account of the box.
+  Without privilege separation (one user): `skills/` of the primary Claude config dir
+  (`CLAUDE_CONFIG_DIR`, else `~/.claude`), which every added account links to
+  (`auth/claude-config-dirs.ts`).
+- **The limit of the one-user layout.** There the agent is the daemon's user and can write the skills
+  folder. It can edit a platform skill or make a folder with a forged marker. The next refresh (at the
+  latest the next spawn, or 15 minutes) writes the edited folder again and removes the forged one, so a
+  forgery does not reach a new thread through the sync. It can still write a skill under any other name,
+  as on every install. A business person runs only on a box with privilege separation.
+- **What the managed folder does not stop.** The agent can still write its own skills in
+  `~/.claude/skills`, as any person can; such a skill is not a platform skill and does not carry the
+  platform's authority. A user skill with the SAME name as a managed platform skill does not replace
+  it: measured 2026-12-02 in the image (Claude Code 2.1.322), the skill list sent to the model held only
+  the managed one.
+- **Box log.** `os.skills` (outcome, trigger, target `managed` or `user`, status, counts of written and
+  removed folders, the folders in `conflicts` and `failed`, `rejected`): a line when the result changes
+  or a folder was written or removed. No skill text, no header.
+- **The proof.** `docker/hosted/privsep-proof/run-proof.sh` gives the box one skill from its stand-in
+  platform and checks: the folder, the link and the skill belong to root (`755`/`644`); the agent user
+  reads the skill through `/etc/claude-code/.claude/skills`; the agent user cannot add, edit or remove a
+  skill, nor move the folder or replace the link. `attack.sh` tries the same from a workload.
+- **To measure on the first start with the image.** Claude Code must load the managed folder (measured
+  2026-12-02 in a local build of the image, Claude Code 2.1.322: `managed=/etc/claude-code/.claude/skills`,
+  and a managed skill reached the model's skill list). As the agent user, in a project folder:
+
+  ```sh
+  claude --debug -p 'list your skills' 2>&1 | grep 'Loading skills from'
+  ```
+
+  The line must start `Loading skills from: managed=/etc/claude-code/.claude/skills`, and the answer
+  must name `os-...` skills the platform sent. If the managed path differs, Claude Code does not see the
+  platform's skills on a box with privilege separation: change the image link, not the daemon.
 
 ## Idle thread processes
 
@@ -456,12 +533,45 @@ stored in this repository.
 **How to release an image.**
 
 1. Cut the release as `docs/RELEASING.md` describes. The tag is `v<version>`, for example `v4.7.0`.
-   A tag with a label (`v4.7.0-os.1`) is also accepted. The `X.Y.Z` part of the tag must equal the
-   version in the root `package.json` on the tagged commit.
+   (For an image without a desktop release, see "Box releases" below.)
+   Only a plain `v<X.Y.Z>` tag builds an image (no label: a `v` tag never names a box build), and
+   `X.Y.Z` must equal the version in the root `package.json` on the tagged commit.
 2. The tag push starts `hosted-image`. Watch it: `gh run watch` on the run in the Actions tab.
 3. When the run is green, copy the digest from the run summary (`sha256:…`).
 4. To build again for a tag that exists (for example after a runner failure), run the workflow
    on the tag with `push` ticked: `gh workflow run hosted-image.yml --ref v4.7.0 -f push=true`.
+
+### Box releases
+
+A box release ships a new hosted image from `main` WITHOUT a desktop release: no `v` tag, no change
+to `package.json`, no GitHub Release, and no desktop install is offered anything.
+
+- **The tag** is `box-<base>-<n>`, for example `box-4.14.1-1`. `<base>` is the version in the root
+  `package.json` and in `packages/core/package.json` on the tagged commit (the last desktop release;
+  the workflow refuses the tag when the two differ, because the daemon checks its image version
+  against `packages/core/package.json`), and `<n>` counts box builds of that base, from 1. The tagged commit must be on `main`; the workflow refuses a tag on any other commit, a
+  tag whose base is not `package.json`, and a `box-` tag of any other shape.
+- **The image version** is `<base>-box.<n>`, for example `4.14.1-box.1`. It is the image tag
+  (`ghcr.io/davidwebber10/dispatch-box:4.14.1-box.1`), the `org.opencontainers.image.version` label,
+  and `DISPATCH_IMAGE_VERSION` in the image. The daemon reports it in its heartbeat, its start log line
+  and its update page (`getReportedVersion`, `packages/core/src/update/version.ts`). Release code
+  paths (the desktop updater, release notes, plugins, telemetry) still use the `package.json` version.
+- **Order:** `4.14.1 < 4.14.1-box.1 < 4.14.1-box.2 < 4.14.2`. A box build is newer than its base and
+  older than the next release (`compareVersions`).
+- **Never a desktop update:** the desktop updater offers only published `v<X.Y.Z>` releases whose
+  commit is on `main` (`TAG_SHAPE`, `update/target.ts`), and `dispatch release` reads only `v*` tags.
+
+To cut one:
+
+```bash
+git fetch origin && git checkout origin/main
+BASE="$(node -p 'require("./package.json").version')"
+git ls-remote --tags origin "box-${BASE}-*"     # the next <n> is one above the highest here
+git tag "box-${BASE}-1" && git push origin "box-${BASE}-1"
+```
+
+The push starts `hosted-image`; the run summary gives the version and the digest to promote. To verify
+a box image, pass `--source-ref refs/tags/box-<base>-<n>` to the command below.
 
 **How to verify an image.** Anyone can check that a digest came from this workflow, on a tag, from
 this repository:
@@ -491,7 +601,7 @@ every user, project and command-line setting, so they also hold for a harness an
 | Harness | File | What it does |
 | --- | --- | --- |
 | Claude Code 2.1.322 | `/etc/claude-code/managed-settings.json` | `permissions.disableBypassPermissionsMode: "disable"`; `allowManagedHooksOnly: true`; `allowManagedPermissionRulesOnly: true`; `disableClaudeAiConnectors: true`; `spinnerVerbs` (the POLYWOOD set, mode `replace`, added at build from `packages/web/src/lib/spinnerWords.ts`) |
-| Claude Code 2.1.322 | `/etc/claude-code/managed-settings.d/` | a link to `/run/dispatch/claude-policy` (root, `0755`); `10-dispatch-login.json` (`forceLoginMethod: "claudeai"`) is there by default, and the daemon lifts it only for a company-billed person (see "Company models"); under the business profile the daemon writes `50-dispatch-business-mcp.json` there (see "Company systems only through the platform") |
+| Claude Code 2.1.322 | `/etc/claude-code/managed-settings.d/` | a link to `/run/dispatch/claude-policy` (root, `0755`); `10-dispatch-login.json` (`forceLoginMethod: "claudeai"`) is there by default, and the daemon lifts it only for a company-billed person (see "Company models"); under the business profile the daemon writes `50-dispatch-business-mcp.json` there (see "Company systems only through the platform"); that file also carries the smart-approvals `permissions.allow` rules for the box's own card-only and state-only tools (`mcp__<system>__connect`, `mcp__connections__list`, `mcp__connections__refresh`), because `allowManagedPermissionRulesOnly` makes Claude Code ignore rules from `--settings` |
 | Codex 0.167.0 | `/etc/codex/requirements.toml` | `allowed_approval_policies = ["untrusted", "on-request"]`; `allowed_sandbox_modes = ["read-only", "workspace-write", "danger-full-access"]` (the box is the sandbox, above); `[features] apps = false`, `plugins = false` |
 | OpenCode 1.19.5 | none | It has a managed config folder (`/etc/opencode`), but an environment variable moves it, and its effect on the flag that skips permissions was not measured (that needs a model). No policy is shipped for it |
 
@@ -764,4 +874,5 @@ What the self-check cannot see. Measure each once, at the first start on the rea
 | Task volumes at `/run/dispatch` and `/tmp` take the image's owner and mode (`/tmp`: `1777`) | A chat thread answers a turn; `stat -c '%a' /tmp` prints `1777` | The harnesses cannot write scratch files |
 | A workload cannot learn the path of the task's credential endpoint | As uid 1000: the task metadata address without its identifier gives no credential path (assumption 2 covers the environments) | An agent can use the box's own role: its own two access points, nothing of another box |
 | `fs.protected_symlinks` is 1 | `cat /proc/sys/fs/protected_symlinks` | A 0 matters only for `/tmp`, which the daemon does not trust |
+| Claude Code reads its managed skills from `/etc/claude-code/.claude/skills` (the platform's connection skills) | As uid 1000: `claude --debug -p 'list your skills' 2>&1 \| grep 'Loading skills from'` prints `managed=/etc/claude-code/.claude/skills` ("Connection skills") | Threads do not get the platform's skills; nothing else changes |
 | A workload cannot make a user namespace (the platform's default seccomp filter refuses it; the sysctl `user.max_user_namespaces` cannot be set on Fargate) | `unshare -Ur true` as uid 1000 must fail; the box log has no self-check failure `userns`; the capabilities include `privsep-v1` | A user namespace is NOT harmless: in one a workload mounts an empty folder over `/etc/claude-code` and a nested harness runs with no managed policy. The self-check fails, `privsep-v1` is not reported, and the platform gives the box no business person |

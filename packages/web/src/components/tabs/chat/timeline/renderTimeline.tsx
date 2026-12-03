@@ -7,10 +7,13 @@ import { noticeHidden, type NoticeFilter } from '../../../../stores/dismissedNot
 import { isReportStatusTool, parseReportStatus, reportStatusKey } from '../reportStatus';
 import { ModelNotice } from '../ModelSwitcher';
 import { ChatImage } from '../../../ChatImage';
-import { ToolCall, ToolResult } from '../../ToolCall';
+import { ToolResult } from '../../ToolCall';
 import { uiKeyOf } from '../../../../hooks/useToolUIState';
-import { stableId } from './stableId';
-import { AssistantTurn, MachineryBlock, ToolGroup, UserBubble, AssistantText, Thinking, ResultFooter, TaskNotice } from './leaves';
+import { rowKey } from './stableId';
+import { AssistantTurn, MachineryBlock, ToolGroup, UserBubble, AssistantText, Thinking, ResultFooter, TaskNotice, type ToolPair } from './leaves';
+import { ActivityFold, foldsActivity } from './activityFold';
+import { inboxCardOn, isInboxSend } from './toolLook';
+import { InboxSentCard } from './InboxSentCard';
 
 /**
  * Surface-specific hooks into renderTimeline, so one renderer serves every transcript view.
@@ -46,6 +49,12 @@ export interface TimelineExtensions {
   frame?(items: ConvItem[], node: ReactNode): ReactNode;
   /** Send again the message of a failed local bubble (W2-I). Absent: the bubble shows "Not sent" with no button. */
   retrySend?(localId: string): void;
+  /** True to hold a folded activity strip open, given the calls and results it folds. Chat: the strip
+   *  holds the search focus, so its message anchors must be in the page for the scroll to reach. */
+  foldOpen?(items: ConvItem[]): boolean;
+  /** The surface's turn still runs. The strip at the very end of the timeline then stays live (the
+   *  spinner and the clock) in the pause between two calls, when none of its calls is open. */
+  turnRunning?: boolean;
 }
 
 /**
@@ -76,7 +85,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
 
   const rows: React.ReactNode[] = [];
   // Whether the previously RENDERED row was part of the human's turn (bubble or attached
-  // image). Consecutive user rows group: one YOU label on the first, no separators between.
+  // image). Consecutive user rows group: no separators between.
   // Strict adjacency (David's final rule): grouped when NOTHING rendered between them,
   // split when ANYTHING did — including a tool strip.
   let lastRowWasUser = false;
@@ -84,16 +93,27 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
   // Consecutive machinery nodes (tool calls/groups/orphan results) coalesce into ONE
   // hairline-bordered block per the redesign — a run of calls reads as a single strip of
   // terminal output between prose paragraphs, not a stack of standalone cards.
-  let mach: { key: string; nodes: React.ReactNode[] } | null = null;
-  const flushMach = () => {
+  let mach: { key: string; nodes: React.ReactNode[]; pairs: ToolPair[] } | null = null;
+  // A strip of tool calls folds under one row (ActivityFold, owner 2026-11-27), except where the
+  // fold is switched off (foldsActivity: the OS look, for now). A strip of only orphan results has
+  // no calls to sum up and stays the plain strip.
+  const fold = foldsActivity();
+  // The Inbox card direction (toolLook.ts): a call that posts an Inbox card draws the card it sent.
+  const inboxCards = inboxCardOn();
+  // `tail`: the strip is the last thing in the timeline (only the final flush passes it).
+  // `turnFailed`: the item that closes the strip is a turn that ended in error (a `result` with
+  // isError): the one case its fold row is red (owner 2026-11-30).
+  const flushMach = (tail = false, turnFailed = false) => {
     if (mach && mach.nodes.length > 0 && group) {
-      group.nodes.push(<MachineryBlock key={`m-${mach.key}`} nodes={mach.nodes} />);
-      group.key = mach.key;
+      const pairs = mach.pairs;
+      group.nodes.push(fold && pairs.length > 0
+        ? <ActivityFold key={`m-${mach.key}`} foldKey={mach.key} nodes={mach.nodes} pairs={pairs} onViewFile={onViewFile} live={tail && !!ext?.turnRunning} turnFailed={turnFailed} forceOpen={!!ext?.foldOpen?.(pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool])))} />
+        : <MachineryBlock key={`m-${mach.key}`} nodes={mach.nodes} />);
     }
     mach = null;
   };
-  const flushGroup = () => {
-    flushMach();
+  const flushGroup = (tail = false) => {
+    flushMach(tail);
     if (group && group.nodes.length > 0) {
       rows.push(
         <MessageScroller.Item key={group.key} messageId={group.key} style={{ display: 'flex' }}>
@@ -104,17 +124,22 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     }
     group = null;
   };
-  const pushMach = (id: string, node: React.ReactNode) => {
+  // The group and the strip take the key of their FIRST item and keep it (see the note at the
+  // end of the walk): a later call in the same strip must not build the strip again.
+  const pushMach = (id: string, node: React.ReactNode, pairs: ToolPair[] = []) => {
     if (!group) group = { key: id, nodes: [] };
-    group.key = id;
-    if (!mach) mach = { key: id, nodes: [] };
-    mach.key = id;
+    if (!mach) mach = { key: id, nodes: [], pairs: [] };
     mach.nodes.push(<div key={id}>{node}</div>);
+    mach.pairs.push(...pairs);
   };
 
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
-    const id = stableId(it);
+    const id = rowKey(it);
+
+    // A page boundary closes the group even when its item draws nothing (a blank block, below):
+    // the group keys rely on a group never growing at its start.
+    if (pageBoundaries.has(it)) flushGroup();
 
     // A blank assistant/thinking item (a streamed message whose text block is empty —
     // the common shape when a message only carries tool calls) renders nothing, but if
@@ -122,8 +147,6 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     // flex-gap slot — the "inconsistent tool-call spacing" bug: hollow hairline bands
     // between blocks that should have been one strip. Skip it before it breaks anything.
     if ((it.kind === 'assistant' || it.kind === 'thinking') && !(it.text ?? '').trim()) continue;
-
-    if (pageBoundaries.has(it)) flushGroup();
 
     if (it.kind === 'user') {
       const custom = ext?.userRow?.(it);
@@ -142,7 +165,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
       // Turn separator: a hairline between the previous assistant block and this user turn,
       // so long threads read as clearly delimited exchanges (redesign). Not before the
       // first row, and not between CONSECUTIVE user rows — back-to-back sends read as one
-      // turn: one YOU label on the first, the rest grouped tight beneath it.
+      // turn: the rest grouped tight beneath the first.
       if (rows.length > 0 && !lastRowWasUser) {
         rows.push(<div key={`sep-${id}`} aria-hidden style={{ height: 1, background: 'var(--color-hover)', flexShrink: 0 }} />);
       }
@@ -170,7 +193,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
           ))}
         </MessageScroller.Item>,
       );
-      // Part of the human's turn: a following caption/text send groups under the same YOU.
+      // Part of the human's turn: a following caption/text send groups with it.
       lastRowWasUser = true;
       continue;
     }
@@ -191,7 +214,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     // Look ahead for a run of consecutive same-tool calls (ignoring their interleaved
     // results, which are rendered paired). A run of 2+ collapses into one ToolGroup.
     // AskUserQuestion is excluded — it has live-overlay special-casing below.
-    if (custom === undefined && it.kind === 'tool' && it.toolName !== 'AskUserQuestion' && !isReportStatusTool(it.toolName)) {
+    if (custom === undefined && it.kind === 'tool' && it.toolName !== 'AskUserQuestion' && !isReportStatusTool(it.toolName) && !(inboxCards && isInboxSend(it.toolName, it.toolTitle))) {
       const run: ConvItem[] = [it];
       // Tool-result items encountered while scanning the run, IN ENCOUNTER ORDER — used
       // below for en-bloc pairing of toolId-less members (see the `pairs` comment). Not
@@ -236,9 +259,10 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
           tool: t,
           result: t.toolId ? resultById.get(t.toolId) : runResults[toolIdLessSeen++],
         }));
-        const lastId = stableId(run[run.length - 1]);
         const runItems = pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool]));
-        pushMach(lastId, frame(runItems, <ToolGroup pairs={pairs} onViewFile={onViewFile} />));
+        // Keyed by the run's FIRST call (`id`), which stays while the run grows: the key of its
+        // last call changed with each new call, and an open call inside lost its scroll position.
+        pushMach(id, frame(runItems, <ToolGroup pairs={pairs} onViewFile={onViewFile} />), pairs);
         // Skip past the run's members; their paired results are skipped by the
         // existing `toolIds.has(...)` guard on the 'tool-result' branch.
         i = lastIdx;
@@ -273,6 +297,10 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
           try { questions = JSON.parse(it.toolInput ?? '{}')?.questions ?? []; } catch { /* malformed */ }
           if (questions.length) node = <AnsweredQuestionCard questions={questions} resultText={result.text ?? ''} />;
         }
+      } else if (inboxCards && isInboxSend(it.toolName, it.toolTitle) && !result?.isError) {
+        // Not machinery: the card it sent, in the turn's column like a report_status card. A failed
+        // post stays a tool row (below), so its error is in sight.
+        node = <InboxSentCard tool={it} result={result} />;
       } else if (isReportStatusTool(it.toolName) && parseReportStatus(it.toolInput)) {
         // Surface the buried status inline instead of the collapsed tool row: the model's
         // findings/question (report_status summary/ask/blocker) become visible in thread view.
@@ -286,8 +314,10 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
         node = <DismissableStatusNotice scope={notices?.scope} input={it.toolInput} renderText={ext?.plainText} />;
       } else {
         // Generic machinery — routes through pushMach so consecutive calls share one
-        // bordered block, and so the header's Hide-tool-calls toggle can drop it.
-        pushMach(id, frame(covered, <ToolCall tool={it} result={result} onViewFile={onViewFile} />));
+        // strip, which folds under one row (ActivityFold).
+        // A group of one, not a bare <ToolCall>: a second call of the same tool then grows this
+        // same component, and an open call keeps its DOM node and scroll (see ToolGroup).
+        pushMach(id, frame(covered, <ToolGroup pairs={[{ tool: it, result }]} onViewFile={onViewFile} />), [{ tool: it, result }]);
         continue;
       }
     } else if (it.kind === 'tool-result') {
@@ -308,18 +338,18 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
 
     // A non-machinery node closes any open machinery strip first, so the bordered block
     // ends exactly where the prose resumes.
-    flushMach();
+    flushMach(false, it.kind === 'result' && !!it.isError);
     if (!group) group = { key: id, nodes: [] };
-    // Anchor the group's React key to its LAST item, re-set on every push (not just at
-    // creation). A group's start can move earlier when loadOlder() prepends older history
-    // that merges into it (no `user` boundary between them) — keying by the first item would
-    // then change the key every time, forcing React to unmount+remount the node and breaking
-    // MessageScroller's preserveScrollOnPrepend (it tracks anchor position by DOM node
-    // identity). The group's LAST item is untouched by anything prepended before it, so
-    // keying there keeps the node — and the reader's scroll position — stable across a page.
-    group.key = id;
+    // The group's React key is its FIRST item's key, set once (owner 2026-11-27). It was the
+    // LAST item's key, set again on every push, so each new line of a turn that still streams
+    // changed the key: React built the whole turn again, and an open tool call lost its scroll
+    // position (its open state came back from useToolUIState, its scroll did not). The last
+    // item was chosen because a loadOlder() page could merge into the start of a group. That
+    // cannot occur now: usePageBoundaries makes each older page its own group, so a group grows
+    // only at its end, and its first item keeps the node (and MessageScroller's
+    // preserveScrollOnPrepend, which follows DOM node identity) through a page and a new line.
     group.nodes.push(<div key={id}>{frame(covered, node)}</div>);
   }
-  flushGroup();
+  flushGroup(true);
   return rows;
 }

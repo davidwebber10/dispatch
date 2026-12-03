@@ -32,7 +32,9 @@ import { RolesService } from '../roles/service.js';
 import { AuthRequestService } from '../auth/service.js';
 import { ClaudeLoginService } from '../auth/claude-login.js';
 import { CodexLoginService } from '../auth/codex-login.js';
-import { AccountsStore, adoptClaudeLoginToken, type AccountProvider } from '../auth/accounts.js';
+import { AccountsStore, adoptClaudeLoginToken, genericClaudeSignInTarget, type AccountProvider } from '../auth/accounts.js';
+import { claudeLoginSources, makeBoxClaudeAuthenticated, makeClaudeSignedIn, setClaudeSignedInSource } from '../auth/claude-login-sources.js';
+import { seedAccountClaudeState } from '../auth/claude-account-state.js';
 import type { KeyRegistry } from '../auth/principals.js';
 import type { AccessGate, GateDeps } from '../auth/access-gate.js';
 import type { PairCodes } from '../auth/pair-code.js';
@@ -52,13 +54,15 @@ import { principalOf } from '../auth/request-principal.js';
 import { createJsonBody } from '../http/json-body.js';
 import { jsonCompression } from '../http/compress.js';
 import { OsConnectionsProvider } from '../integrations/os-provider.js';
+import { OsSkillsSync, osSkillsTarget } from '../os/os-skills.js';
 import { notePersonMessage } from '../os/idle-info.js';
 import { createOsToolsRouter, OsToolCatalog, osSystemServerSpecs, systemsForSpawn } from '../os/tools-proxy.js';
+import { SharedIntegrations, noBrowserDir } from '../integrations/shared-proxy.js';
 import { ClaudeCliLogin, planOf } from '../auth/claude-cli-login.js';
 import { useCleanClaudeLogin, isHostedBox } from '../os/hosted-mode.js';
 import { boxLog } from '../os/box-log.js';
 import { createProcessReaper, type ProcessReaper } from '../os/process-reaper.js';
-import { wireStopOnAuthFailure } from '../os/auth-stop.js';
+import { wireStopOnAuthFailure, wireRestartOnAuthFailure } from '../os/auth-stop.js';
 import { createApprovalsRouter } from '../os/approvals-routes.js';
 import { createContinuityRouter } from '../os/continuity.js';
 import { setProfileSource, resolveProfile } from '../os/profile.js';
@@ -70,11 +74,12 @@ import { IntegrationsService, type IntegrationLauncher } from '../integrations/s
 import { HeartbeatService } from '../platform/heartbeat.js';
 import { bestEffort, compactLimits, diskUse } from '../platform/fleet-stats.js';
 import { imageToolsNote } from '../tools/image-tools.js';
-import { childEnv } from '../platform/inherited-env.js';
+import { childEnv, inheritedEnv } from '../platform/inherited-env.js';
 import { platform } from '../platform/index.js';
 import { UsageRecorder } from '../usage/recorder.js';
 import { closeInterruptedTurns } from '../analytics/recorder.js';
 import { attachPtyCapture } from '../analytics/pty-capture.js';
+import { repairResumedClaudeTurns } from '../analytics/repair-resume.js';
 import { trackingStartedAt } from '../routes/analytics.js';
 import { opencodeKeySecretName } from '../settings/harness-settings.js';
 import { toolStatuses, awarenessNote } from '../tools/status.js';
@@ -85,6 +90,7 @@ import { wireThreadSettledPush } from '../push/notify.js';
 import { StatusService } from '../status/service.js';
 import { createEventsBroadcaster, type EventBroadcaster } from '../ws/events.js';
 import { ClaudeStructuredSessionManager, type IStructuredManager } from '../structured/manager.js';
+import { CodexStructuredSessionManager } from '../structured/codex-manager.js';
 import type { UsageLimitService } from '../limits/service.js';
 import type { LimitSnapshots } from '../limits/snapshot.js';
 import type { UsageGauge } from '../limits/gauge.js';
@@ -112,6 +118,8 @@ import { MemoryService, projectsFromDb } from '../memory/service.js';
 import { TurnIndexer } from '../memory/turn-indexer.js';
 import { buildProviders } from '../memory/providers/index.js';
 import { ThreadTranscripts } from '../sessions/thread-transcripts.js';
+import { VoiceService } from '../voice/service.js';
+import { wireChatThreadSignedOut } from '../endless/signed-out.js';
 import { normalizeBasePath, stripBasePath } from './base-path.js';
 import { NoopPTYManager, type PtyLike } from './noop-pty.js';
 import { wireAuth } from './wire-auth.js';
@@ -160,6 +168,8 @@ export interface BuildDaemonOptions {
   shimEnv?: Record<string, string>;
 
   // Test seams, as `createApp` always had them.
+  /** Test seam: run the shared integrations (integrations/shared-proxy.ts) with this bridge path and server command. */
+  sharedIntegrations?: { bridgePath: string; command: { command: string; args: string[] }; mcpRemoteConfigDir?: string };
   /** Directory for bundled CLI tools (defaults to <dataDir>/tools). */
   toolsDir?: string;
   /** The plugins folder (defaults to <dataDir>/plugins). */
@@ -240,6 +250,8 @@ export interface DaemonServices {
   secretsService: SecretsService;
   integrationsService: IntegrationsService;
   osConnections: OsConnectionsProvider;
+  /** The platform's connection skills, written as Claude Code skills (os/os-skills.ts). Hosted only. */
+  osSkills: OsSkillsSync;
   toolsAuth: ToolAuthProber;
   /** Build the spawn env of the threads again (after a secrets, sign-in or settings change). */
   refreshSpawnEnv: () => void;
@@ -287,6 +299,12 @@ export function resolveRepoRoot(): string {
  * when the compiled launcher.js isn't there (a tsx dev run), so those integrations keep
  * their plain spec rather than point a harness at a missing file.
  */
+/** The stdio bridge a harness without loopback HTTP runs for a shared integration (os/os-mcp-bridge.ts); null under tsx. */
+function integrationBridgePath(): string | null {
+  const p = fileURLToPath(new URL('../os/os-mcp-bridge.js', import.meta.url));
+  return fs.existsSync(p) ? p : null;
+}
+
 function integrationLauncher(secretsDir: string): IntegrationLauncher | null {
   const launcherPath = fileURLToPath(new URL('../integrations/launcher.js', import.meta.url));
   return fs.existsSync(launcherPath) ? { nodePath: process.execPath, launcherPath, secretsDir } : null;
@@ -299,7 +317,7 @@ function integrationLauncher(secretsDir: string): IntegrationLauncher | null {
  * stamped lazily on first read, it would record "the first time someone opened
  * the Analytics view", not the instant recording actually began.
  */
-function bootAnalytics(db: Database.Database): void {
+function bootAnalytics(db: Database.Database, dataDir: string): void {
   // A daemon that died mid-turn left rows open; close them before anything reads them.
   closeInterruptedTurns(db);
   // The history importer was removed by decision: analytics is live recording
@@ -312,6 +330,11 @@ function bootAnalytics(db: Database.Database): void {
   // Stamp the recording start at the instant recording begins. Written once;
   // every later boot reads back the original value.
   trackingStartedAt(db);
+  // The one-time correction of turns that counted a resumed Claude thread more than one
+  // time. It backs up first, runs one time, and records a failure instead of throwing;
+  // the guard here is the second line of defence: analytics history must never stop a start.
+  try { repairResumedClaudeTurns(db, { backupDir: path.join(dataDir, 'backups') }); }
+  catch (err) { console.warn('Analytics repair failed:', err instanceof Error ? err.message : String(err)); }
 }
 
 /**
@@ -422,7 +445,13 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     catch { return null; }
   };
   const accounts = new AccountsStore(dataDir);
-  const titleCliDeps = { env: () => childEnv(spawnEnv.current()) };
+  // THE source of a Claude login for every process that is not a thread (spec 2026-11-23): the
+  // account overlay on the base env. Titles, assist, Chat and the probes all take it from here.
+  const claudeLogins = claudeLoginSources(accounts, () => spawnEnv.current());
+  const titleCliDeps = { env: (accountId?: string) => claudeLogins.processEnv(accountId) };
+  const threadConfig = (terminalId: string): Record<string, unknown> | null => {
+    try { return JSON.parse(terminalsDb.getById(db, terminalId)?.config || '{}'); } catch { return null; }
+  };
   /** Every account assist may sign in as, the default of each harness first; OpenRouter last, when a key is set. */
   const assistSignedIn = async (): Promise<{ harness: AssistHarness; accountId: string }[]> => {
     const out: { harness: AssistHarness; accountId: string }[] = [];
@@ -430,7 +459,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       const ids = accounts.list(h).map((a) => a.id);
       const def = accounts.defaultId(h);
       // The CLI's own login (`cli`) needs the CLI signed in; an added account needs the CLI installed and its own login.
-      const cliOk = (await usable(h, titleCliDeps).catch(() => null)) !== null;
+      const cliOk = (await usable(h, titleCliDeps, 'cli').catch(() => null)) !== null;
       const installed = (await usable(h, { ...titleCliDeps, signedIn: async () => true }).catch(() => null)) !== null;
       for (const id of [def, ...ids.filter((x) => x !== def)]) {
         const ok = id === 'cli' ? cliOk : installed && (h === 'claude' ? !!accounts.claudeToken(id) : accounts.codexSignedIn(id));
@@ -453,7 +482,12 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         pickAuto: async () => pickHarness(limits.usageGauge.summary(), await assistSignedIn()),
       });
   const threadAutoNamer = new ThreadAutoNamer(db, broadcaster, network
-    ? { getApiKey: resolveOpenRouterKey, cliTitle: firstTitle([claudeTitleGenerator(titleCliDeps), codexTitleGenerator(titleCliDeps)]) }
+    ? {
+      getApiKey: resolveOpenRouterKey,
+      // A title is made on the Claude account of its thread (owner decision 2, spec 2026-11-23).
+      cliTitle: (text, terminalId) => firstTitle([claudeTitleGenerator(titleCliDeps), codexTitleGenerator(titleCliDeps)])(
+        text, { accountId: claudeLogins.accountOf(threadConfig(terminalId)) }),
+    }
     : {});
 
   // ── Threads: SessionService, agents, roles, delivery, status ────────────────
@@ -531,10 +565,17 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // ── Chat (spec 2026-10-13): its own Claude manager, so its turn and compaction
   // processes never reach SessionService's thread listeners. ───────────────────
   const endlessManager: IStructuredManager = new ClaudeStructuredSessionManager();
+  // Chat on Codex (owner, 2026-11-28): its own app-server, started at the first Codex turn, so a Chat
+  // turn never shares a process (or its argv and env) with a Pretty Codex thread.
+  const endlessCodexManager: IStructuredManager = new CodexStructuredSessionManager();
   const ledgerService = wireLedger(db, sessionService, broadcaster);
   const endless = new EndlessService({
     ledger: ledgerService,
-    db, broadcaster, manager: endlessManager,
+    db, broadcaster, manager: endlessManager, codexManager: endlessCodexManager,
+    // Chat runs on the account it was switched to, else the default Claude account (spec 2026-11-23,
+    // changed 2026-11-27), read at each turn.
+    claudeLoginEnv: (accountId) => claudeLogins.overlay(accountId),
+    claudeAccounts: { has: (id) => accounts.has('claude', id), defaultId: () => accounts.defaultId('claude') },
     chatDir: agentDirFor(dataDir, 'chat'),
     home: os.homedir(),
     // A turn the user starts gets the servers a thread gets from Dispatch (owner, 2026-11-13: "all
@@ -542,6 +583,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // the build, so the services declared below exist by then.
     toolSpecs: () => {
       const sec = secretsService.getServerSpec();
+      osSkills.beforeSpawn();
       return [...(sec ? [sec] : []), ...integrationsService.getServerSpecs(), ...osConnections.getServerSpecs()];
     },
     limits: limitsFromEnv(env.DISPATCH_ENDLESS_LIMITS),
@@ -559,6 +601,10 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     if (sessionId) setImmediate(() => { try { memory.syncProviders({ sessionId }); } catch (err) { console.warn('[memory] provider sync failed:', err); } });
   });
   onEndlessStatus = (terminalId, status) => endless.onThreadStatus(terminalId, status);
+  // Chat voice mode (2026-11-28): a voice model in front of Chat. It holds the voice key and the open session.
+  const voice = new VoiceService({ db, secrets: secretsService, broadcaster, chat: () => opts.endless ?? endless, env });
+  // Chat's sign-in pill (endless/signed-out.ts): a thread Chat started that stops on its login is recorded.
+  const stopChatSignedOut = wireChatThreadSignedOut({ db, managers: harnesses.managers.values(), record: endless.signedOut });
 
   // ── Sign-ins, accounts and limits ───────────────────────────────────────────
   // Terminal-free Claude login (design doc §11.2). Its token is injected by the spawn-env refresh,
@@ -568,10 +614,22 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // no token is read, kept or injected (auth/claude-cli-login.ts). A local install keeps setup-token.
   if (useCleanClaudeLogin(env)) {
     claudeLogin.useCleanLogin(new ClaudeCliLogin({ env: () => childEnv(spawnEnv.current()) }), { ownerEmail: env.DISPATCH_OWNER_EMAIL });
-    claudeLogin.onAccountConfigDir = ({ id, label, configDir, status }) => {
-      accounts.upsertClaudeConfigDir({ id, label, configDir, ...(status.email ? { email: status.email } : {}), ...(planOf(status) ? { plan: planOf(status)! } : {}) });
-    };
+  } else {
+    // A local install: one account can be signed in the same way, in a folder of its own, so that it
+    // keeps its claude.ai connectors (spec 2026-11-24). Every other sign-in stays setup-token.
+    claudeLogin.useFolderLogin(new ClaudeCliLogin({ env: () => childEnv(spawnEnv.current()) }));
   }
+  // An account signed in with a folder of its own (a hosted added account, or a local full sign-in).
+  const localInstall = !useCleanClaudeLogin(env);
+  claudeLogin.onAccountConfigDir = ({ id, label, configDir, status }) => {
+    // A local install: the new folder takes over "the first run is done" and the trusted project
+    // folders of this computer, so its first interactive thread does not open on Claude Code's
+    // first-run screen (auth/claude-account-state.ts). A hosted box has its own image state.
+    // Only for a NEW account: "Sign in again" must not change what the account already says.
+    if (localInstall && !accounts.has('claude', id)) seedAccountClaudeState(configDir);
+    accounts.upsertClaudeConfigDir({ id, label, configDir, ...(status.email ? { email: status.email } : {}), ...(planOf(status) ? { plan: planOf(status)! } : {}) });
+    endless.signedOut.signedIn('claude', id); // Chat's sign-in pill: this account works again
+  };
   // Added Codex accounts sign in with `codex login --device-auth` under the threads' spawn env
   // (PATH with the bundled tools), so it runs the same `codex` the threads do.
   const codexLogin = new CodexLoginService({
@@ -583,10 +641,14 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     accounts, claudeLogin, pushService, broadcaster, spawnEnv: () => spawnEnv.current(), network, clock: opts.clock,
   });
   const { usageLimits, limitSnapshots, usageGauge } = limits;
-  // A hosted box: a chat thread whose CLI is signed out gives its process back (os/auth-stop.ts).
+  // A thread whose login failed (os/auth-stop.ts). Hosted: its process is stopped once the turn ends (~185 MB
+  // each). Local: the process stays, so the chat keeps its sign-in card; the next message replaces it first,
+  // because a running `claude` keeps the login it started with ("Sign in again" on an added account saves a
+  // NEW token that only a new process receives). Only Claude: the other harnesses share a process or hold no
+  // login in their env.
   const stopAuthWatch = isHostedBox(env) || useCleanClaudeLogin(env)
     ? wireStopOnAuthFailure({ managers: harnesses.managers.values(), stop: (id) => sessionService.stopTerminal(id), onAuthFailure: () => claudeLogin.noteAuthFailure() })
-    : () => {};
+    : wireRestartOnAuthFailure([harnesses.claude]);
   // Fleet totals are a read-only projection of the canonical analytics ledger.
   const usage = new UsageRecorder(db);
   wireThreadSettledPush(db, statusService, pushService);
@@ -596,21 +658,77 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // versions becomes the account `saved`; a login started for a new account lands here, and the
   // profile call fills in its email, account id and plan.
   accounts.migrateSavedClaudeToken(claudeLogin.getToken());
+  // "Is this Claude account signed in", for the account a process will run on (spec 2026-11-23).
+  // A token account: a token is stored. A hosted account: Claude Code's own status in its folder.
+  // The CLI login: the CLI's own answer, and never the old saved token (it is no longer a login
+  // of its own: the migration above made it an account).
+  const claudeAccountSignedIn = makeClaudeSignedIn({
+    accounts, usesCleanLogin: () => claudeLogin.usesCleanLogin,
+    cliStatus: (o) => claudeLogin.cliStatus(o ?? {}),
+    machine: async () => (await detectProvider('claude')).signedIn,
+  });
+  setClaudeSignedInSource(claudeAccountSignedIn);
+  const boxAuthenticated = makeBoxClaudeAuthenticated({
+    usesCleanLogin: () => claudeLogin.usesCleanLogin, cleanAuthenticated: () => claudeLogin.isAuthenticated(),
+    signedIn: () => claudeAccountSignedIn(),
+  });
   claudeLogin.onAccountToken = async (token, label, accountId) => {
     // Profile first, so signing an existing account in again updates it (adoptClaudeLoginToken).
     // With an account id ("Sign in again", W1-H) that account's token is replaced in place.
-    await adoptClaudeLoginToken(accounts, token, label, fetchClaudeProfile, accountId);
+    const account = await adoptClaudeLoginToken(accounts, token, label, fetchClaudeProfile, accountId);
+    endless.signedOut.signedIn('claude', account.id); // Chat's sign-in pill: this account works again
+    // The page shows the account and, when it is not the default, asks before the default changes.
+    return { id: account.id, label: account.label, isDefault: accounts.defaultId('claude') === account.id };
   };
+  // A sign-in from the generic card lands in an account too (spec 2026-11-23): the old single
+  // file is not written any more, so no login exists that the Accounts page does not show.
+  claudeLogin.genericTarget = () => genericClaudeSignInTarget(accounts);
 
   // ── Secrets, integrations, tools and the spawn env ──────────────────────────
   // Doppler secrets: token-backed connection + per-spawn injection (DOPPLER_* env +
   // an MCP server) so Claude Code / Codex agents can add & retrieve secrets.
-  const integrationsService = new IntegrationsService(db, integrationLauncher(dataDir), () => { const st = secretsService.status(); return st.connected && st.enabled; });
+  const sharedSeam = opts.sharedIntegrations;
+  const integrationsService = new IntegrationsService(db, integrationLauncher(dataDir), () => { const st = secretsService.status(); return st.connected && st.enabled; },
+    { ...(sharedSeam?.mcpRemoteConfigDir ? { mcpRemoteConfigDir: () => sharedSeam.mcpRemoteConfigDir! } : {}), noBrowserDir: () => noBrowserDir(dataDir) });
+  // One shared copy of each remote integration (integrations/shared-proxy.ts). Only with the built bridge
+  // (a tsx dev run keeps the per-thread servers) and once the daemon's address is known.
+  const sharedBridge = sharedSeam?.bridgePath ?? integrationBridgePath();
+  const sharedIntegrations = sharedBridge ? new SharedIntegrations({
+    list: () => integrationsService.list(),
+    signInOf: (i) => integrationsService.signInOf(i),
+    signInDirOf: (i) => integrationsService.signInDirOf(i),
+    resolve: async (names) => {
+      const st = secretsService.status();
+      const out: Record<string, string> = {};
+      for (const n of names) {
+        let v: string | null = null;
+        if (st.connected && st.enabled) { try { v = await secretsService.getSecret(n); } catch { v = null; } }
+        // The fallback is the environment a child gets, never a credential of the daemon's own.
+        if (typeof v !== 'string') v = inheritedEnv(env)[n] ?? null;
+        if (typeof v === 'string') out[n] = v;
+      }
+      return out;
+    },
+    dataDir,
+    env,
+    ...(sharedSeam ? { command: sharedSeam.command } : {}),
+    serving: () => env.DISPATCH_SHARED_INTEGRATIONS !== '0',
+  }) : null;
+  // DISPATCH_SHARED_INTEGRATIONS=0 puts every thread back on its own copy (the way back, docs/integrations.md).
+  if (sharedIntegrations && sharedBridge) {
+    integrationsService.setShared({ specFor: (i) => (daemonApi && env.DISPATCH_SHARED_INTEGRATIONS !== '0' ? sharedIntegrations.specFor(i, daemonApi, sharedBridge) : null) });
+  }
   // Tools brokered by OS, resolved per spawn (design §4.2.1).
   const osConnections = new OsConnectionsProvider({ baseUrl: env.OS_BASE_URL, boxToken: osBoxToken(env), ownerEmail: env.DISPATCH_OWNER_EMAIL });
   // OS's tool list: which company systems get a server (os/tools-proxy.ts). Follows every change of OS's answer.
   const osToolCatalog = new OsToolCatalog({ provider: osConnections });
   if (osConnections.enabled) osToolCatalog.start();
+  // The platform's connection skills (os/os-skills.ts): at start and every 15 minutes (timers.ts), and
+  // before each spawn. Same box headers as the connections fetch. Nothing on a local install.
+  const osSkills = new OsSkillsSync({
+    baseUrl: osConnections.osBaseUrl(), headers: () => osConnections.boxHeaders(),
+    enabled: osConnections.enabled && network, target: osSkillsTarget(env),
+  });
   // Claude Code's forced login (os/login-policy.ts): a root-owned drop-in, present unless the platform's
   // CURRENT answer grants a company Claude model and turns the person's own login off. Fail closed: it is
   // written at start, before the platform answers. Hosted boxes only; a daemon that is not root changes nothing.
@@ -636,18 +754,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   setCompanyModelSource({
     access: () => osConnections.modelAccess(),
     proxy: () => osConnections.modelProxy(),
-    personalClaudeSignedIn: async (config) => {
-      const wanted = typeof config.accountId === 'string' && config.accountId ? config.accountId : accounts.defaultId('claude');
-      const id = accounts.has('claude', wanted) ? wanted : accounts.defaultId('claude');
-      if (id !== 'cli') {
-        const dir = accounts.claudeConfigDir(id);
-        if (dir) return (await claudeLogin.cliStatus({ configDir: dir }).catch(() => null))?.loggedIn === true;
-        return accounts.claudeToken(id) !== null;
-      }
-      if (claudeLogin.usesCleanLogin) return (await claudeLogin.cliStatus().catch(() => null))?.loggedIn === true;
-      if (claudeLogin.isAuthenticated()) return true;
-      return (await detectProvider('claude').catch(() => null))?.signedIn === true;
-    },
+    personalClaudeSignedIn: async (config) => (await claudeAccountSignedIn(claudeLogins.accountOf(config))) === true,
   });
   profileRef = profileNow;
   const hostContext = () => liveHostContext(bootHostContext, { profile: profileNow(), osPublicUrl: osConnections.snapshot().osPublicUrl });
@@ -705,6 +812,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // loopback route (os/tools-proxy.ts). A running thread keeps the SET of servers it started with;
     // the tools of each change live (list_changed). A new system reaches the next spawn.
     integrationsSpecs: () => {
+      // Called once per spawn: the platform's skills are asked for again behind it (coalesced).
+      osSkills.beforeSpawn();
       const specs = [...integrationsService.getServerSpecs(), ...osConnections.getServerSpecs()];
       if (osConnections.osToolsUrl() && daemonApi) specs.push(...osSystemServerSpecs(daemonApi, systemsForSpawn(osConnections, osToolCatalog)));
       return specs;
@@ -721,7 +830,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const spawnEnv = wireSpawnEnv({
     db, dataDir, env, toolsBase, shimEnv: () => shimEnv, daemonApi: () => daemonApi,
     claudeLogin, osConnections, secretsService, toolsAuth, ptyManager,
-    managers: () => [harnesses.claude, endlessManager, ...harnesses.extra.values()],
+    managers: () => [harnesses.claude, endlessManager, endlessCodexManager, ...harnesses.extra.values()],
     opencode: () => harnesses.extra.get('opencode'),
   });
   secretsService.onChange(spawnEnv.refresh);
@@ -744,7 +853,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   app.locals.pendingQuestions = { get: (id: string) => pendingQuestionsDb.get(db, id) };
   // Per-box state projection for the OS control plane (design §4.4.5); started by the timers.
   const boxHeartbeat = new HeartbeatService(db, () => ({
-    authenticated: claudeLogin.isAuthenticated(),
+    // Token mode: the sign-in is an account now, so the old single file no longer says it (review of #189).
+    authenticated: boxAuthenticated(),
     toolsReachable: osConnections.snapshot().reachable,
     usage7d: usage.total(7),
     usageByModel7d: usage.byModel(7),
@@ -790,16 +900,16 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     createApprovalsRouter(db, sessionService),
     createContinuityRouter(db, sessionService),
   ];
-  bootAnalytics(db);
+  bootAnalytics(db, dataDir);
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
-    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, pushService, ledgerService,
+    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, ledgerService,
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
     reachableAddresses: auth.reachableAddresses, refreshPtyEnv: spawnEnv.refresh,
-    endless: opts.endless ?? endless, memory, usageLimits: opts.usageLimits ?? limits.routeDeps,
+    endless: opts.endless ?? endless, memory, voice, usageLimits: opts.usageLimits ?? limits.routeDeps,
     watchCatchUp: (id) => watchDispatcher.catchUp(id), outbox, journal: journalWiring.journal, osRouters,
     hostContext,
   });
@@ -820,7 +930,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     authRequestService, claudeLogin, codexLogin, accounts, sockets, broadcaster, ptyManager, sessionService, statusService,
     harnessManagers: harnesses.managers, structuredManager: harnesses.claude, terminalMonitor, threadAutoNamer, stallWatchdog, processReaper,
     agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, endless, endlessManager, memory, memoryTurns,
-    usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, toolsAuth,
+    usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, osSkills, toolsAuth,
     refreshSpawnEnv: spawnEnv.refresh, plugins, marketplaces, installer, skills, threadEvents, pluginHooks, pluginWorkers, assistRunner,
   };
 
@@ -885,10 +995,16 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       usageGauge.stop();
       boxHeartbeat.stop();
       osConnections.stop();
+      osSkills.stop();
+      sharedIntegrations?.stopAll();
       stopAuthWatch();
+      stopChatSignedOut();
       threadAutoNamer.dispose();
+      // The open voice call ends at the provider: it must not bill after the daemon is gone.
+      void voice.shutdown();
       endless.stop();
       endlessManager.killAll();
+      endlessCodexManager.killAll();
       ptyManager.killAll();
       // Each manager kill settles its thread to `waiting` synchronously; keep the mid-turn overseer
       // threads `working` so the next boot's kickstart resumes them.

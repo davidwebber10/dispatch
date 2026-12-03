@@ -46,11 +46,13 @@ export function Marquee({ text, style, delayMs = 3000, pauseMs = 2000, pxPerSeco
   }, [text]);
 
   // rest → (wait) → out → end → (pause) → back → rest …
+  // `text` is a dependency so a new text waits the full delay again: the live step of a fold row
+  // changes every few seconds, and an old wait must not start the scroll of the next step early.
   useEffect(() => {
     if (!hidden || reduce) return;
     if (phase === 'rest') { const id = setTimeout(() => setPhase('out'), delayMs); return () => clearTimeout(id); }
     if (phase === 'end') { const id = setTimeout(() => setPhase('back'), pauseMs); return () => clearTimeout(id); }
-  }, [phase, hidden, reduce, delayMs, pauseMs]);
+  }, [phase, hidden, reduce, delayMs, pauseMs, text]);
 
   const moving = phase === 'out' || phase === 'back';
   const atEnd = phase === 'out' || phase === 'end';

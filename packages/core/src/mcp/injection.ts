@@ -30,6 +30,24 @@ export interface McpServerSpec {
   bundled?: boolean;
   /** Set on a server the platform attaches itself (integrations/os-provider.ts, `servers` of its answer). */
   platform?: boolean;
+  /** Set on an integration's server: the integration's name. */
+  integration?: string;
+  /**
+   * Set on an integration served by the daemon's shared copy (integrations/shared-proxy.ts): the
+   * per-thread server to use instead when the thread has no key of its own. Null: leave the server out
+   * for such a thread (an OAuth row with no sign-in, which would open a browser tab).
+   */
+  sharedFallback?: McpServerSpec | null;
+}
+
+/** The servers of a thread that has no key: a shared integration becomes its per-thread fallback, or is left out. */
+export function unkeyedSpecs(specs: readonly McpServerSpec[]): McpServerSpec[] {
+  const out: McpServerSpec[] = [];
+  for (const s of specs) {
+    if (s.sharedFallback === undefined) out.push(s);
+    else if (s.sharedFallback) out.push(s.sharedFallback);
+  }
+  return out;
 }
 
 /** The variable that carries the key into a server; the Codex CLI view carries a key-file path. */

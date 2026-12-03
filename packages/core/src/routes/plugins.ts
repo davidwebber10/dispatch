@@ -17,14 +17,14 @@ import { platform } from '../platform/index.js';
 import * as sessionsDb from '../db/sessions.js';
 import { PATH_REFUSALS } from '../files/path-policy.js';
 import { pathPolicyFor } from '../files/path-policy-default.js';
-import { checkProjectFile, ProjectFileError, PROJECT_FILE_MIME, sendProjectFile } from '../plugins/files.js';
+import { checkProjectFile, ProjectFileError, PROJECT_FILE_MIME, readProjectCodeFile, sendProjectFile } from '../plugins/files.js';
 import { INBOX_PLUGIN } from './inbox.js';
 import { currentProfile } from '../os/profile.js';
 import { boxLog } from '../os/box-log.js';
 import { SNAPSHOT_MAX_BYTES, takeSnapshot, snapshotPath, removeSnapshot, removeAllSnapshots } from '../plugins/snapshots.js';
 import type { PluginRegistry } from '../plugins/registry.js';
 import { ASSIST_HARNESSES, ASSIST_CLAUDE_MODEL, ASSIST_OPENROUTER_MODEL, type AssistRunner, type AssistHarness, type AssistResult } from '../assist/run.js';
-import { notionalValueUsd } from '../analytics/pricing.js';
+import { budgetValueUsd } from '../analytics/pricing.js';
 import { estimateShare, tokenWeight, FIVE_HOUR_FLOOR_PERCENT, WEEKLY_TOKENS_PER_PERCENT } from '../plugins/assist-share.js';
 import type { UsageSummary } from '../limits/gauge.js';
 import type { PluginWorkers } from '../plugins/workers.js';
@@ -97,7 +97,7 @@ function meterOf(result: AssistResult, asked: string, started: number, account?:
   const cacheReadTokens = u.cacheReadTokens ?? 0;
   const cacheCreateTokens = u.cacheCreateTokens ?? 0;
   let costUsd = typeof result.costUsd === 'number' ? result.costUsd
-    : notionalValueUsd({ model: result.model, input: u.inputTokens, output: u.outputTokens, cacheRead: cacheReadTokens, cacheCreate: cacheCreateTokens });
+    : budgetValueUsd({ model: result.model, input: u.inputTokens, output: u.outputTokens, cacheRead: cacheReadTokens, cacheCreate: cacheCreateTokens });
   // OpenRouter's cap is dollars: a call with no cost must still count, at a conservative estimate.
   let costEstimated = false;
   if (costUsd === null && (result.harness ?? asked) === 'openrouter') {
@@ -109,6 +109,8 @@ function meterOf(result: AssistResult, asked: string, started: number, account?:
     model: result.model, harness: result.harness ?? asked, accountId: result.accountId ?? (result.harness === 'openrouter' ? null : account ?? null),
     inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens, cacheCreateTokens,
     costUsd, ...(costEstimated ? { costEstimated } : {}), ms: typeof result.ms === 'number' ? result.ms : Date.now() - started, ok: true,
+    // For the usage ledger: only a figure of the harness is reported dollars. A cost priced here from the tokens is an estimate.
+    costReported: typeof result.costUsd === 'number',
   };
 }
 
@@ -471,6 +473,25 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
       }
     }
     res.status(201).json(ref);
+  });
+
+  // The Inbox `preview` tool's kind=code with one file in `paths` (2026-11-26): the text of ONE source file of the
+  // thread's own project, read here with the daemon's path policy and credential checks (plugins/files.ts
+  // readProjectCodeFile), never by the plugin's own process. A thread only (its project is its own).
+  router.post('/plugins/:id/files/text', dataWrite, async (req, res) => {
+    if (!known(req, res)) return;
+    let principal: ReturnType<typeof principalOf> | null = null;
+    try { principal = principalOf(req); } catch { principal = null; }
+    if (principal?.kind !== 'thread') return void res.status(403).json({ error: 'Only a thread reads a file of its own project here.' });
+    const sessionId = scopeOf(req).caller(principal.terminalId)?.sessionId ?? null;
+    const session = sessionId ? sessionsDb.getById(db, sessionId) : null;
+    if (!session) return void res.status(400).json({ error: 'bad_body', message: 'The thread has no project.' });
+    try {
+      res.json(await readProjectCodeFile(session.working_dir, (req.body ?? {}).path, { policy: filePolicy, secretRoots: secretRoots() }));
+    } catch (e) {
+      if (e instanceof ProjectFileError) return void res.status(e.status).json({ error: e.message });
+      res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+    }
   });
 
   // The bytes, for the owner only. Re-checked against the project's CURRENT folder: a project moved

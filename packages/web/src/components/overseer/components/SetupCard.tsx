@@ -30,7 +30,7 @@ const BORDER = 'var(--color-border-strong)';
  * (`claude-code`/`codex`/`grok`/`opencode`). Map on selection; the strip's own `value` is
  * derived by the reverse lookup below.
  */
-const WIRE: Record<string, string> = { claude: 'claude-code', codex: 'codex', grok: 'grok', opencode: 'opencode' };
+const WIRE: Record<string, string> = { claude: 'claude-code', codex: 'codex', grok: 'grok', opencode: 'opencode', antigravity: 'antigravity' };
 const CATALOG_ID: Record<string, string> = Object.fromEntries(Object.entries(WIRE).map(([id, wire]) => [wire, id]));
 
 // The pills the strip always offers — every agent harness, never the plain shell (a

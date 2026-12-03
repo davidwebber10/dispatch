@@ -203,6 +203,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${T}/relaunch`]: onChat(),
   [`POST ${T}/reset-status`]: allow(),
   [`POST ${T}/branch`]: refuse('thread.branch'),
+  [`POST ${T}/handoff`]: refuse('thread.handoff'), // starts a thread on another harness, as Branch does
   [`POST ${T}/restore`]: onChat(),
   [`POST ${T}/send-file-reference`]: onChat(),
   [`PATCH ${T}/auto-archive`]: allow(),
@@ -251,6 +252,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`GET ${P}/settings`]: allow(AGENT),
   [`PUT ${P}/settings`]: allow(AGENT),
   [`POST ${P}/files`]: allow(AGENT), // a thread hands the person a file of its own project (the Inbox)
+  [`POST ${P}/files/text`]: allow(AGENT), // the Inbox `preview` tool's kind=code: the daemon reads one file of the thread's own project
   [`GET ${P}/files/:fileId`]: allow(),
   [`DELETE ${P}/files/:fileId`]: allow(AGENT),
   [`GET ${P}/export`]: pluginChange('plugin.export'),
@@ -333,10 +335,15 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'PUT /api/settings/harnesses/overseer-workers': managed,
   'GET /api/settings/telemetry': allow(),
   'PUT /api/settings/telemetry': managed,
+  'GET /api/settings/inbox': allow(),
+  'PUT /api/settings/inbox': managed,
   'GET /api/settings/dictation': allow(),
   'PUT /api/settings/dictation': managed,
   'GET /api/settings/coordinator': allow(),
   'PUT /api/settings/coordinator': managed,
+  // A view choice (tool calls shown or hidden), not a setting of the workspace.
+  'GET /api/settings/tool-calls': allow(),
+  'PUT /api/settings/tool-calls': allow(),
   'GET /api/settings/usage-limits': allow(),
   'PUT /api/settings/usage-limits': managed,
   'POST /api/transcribe': allow(), // voice input in the composer
@@ -346,12 +353,22 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/setup/tailscale': managed,
   'POST /api/setup/complete': allow(),
   'POST /api/setup/install/:provider': refuse('setup.install'), // runs an installer on the machine
+  'GET /api/setup/install/:provider': refuse('setup.install'),
+  'GET /api/setup/signin/:provider': refuse('setup.signin'), // the answer holds a sign-in link
+  'POST /api/setup/signin/:provider': refuse('setup.signin'),
+  'POST /api/setup/signin/:provider/code': refuse('setup.signin'),
+  'DELETE /api/setup/signin/:provider': refuse('setup.signin'),
   'GET /api/integrations': allow(), // every header and env value is masked
   'POST /api/integrations': refuse('integration.create', NO_INTEGRATIONS),
   'PATCH /api/integrations/:id': refuse('integration.update', NO_INTEGRATIONS),
   'DELETE /api/integrations/:id': refuse('integration.delete', NO_INTEGRATIONS),
   'GET /api/integrations/export': refuse('integration.export', NO_INTEGRATIONS),
   'POST /api/integrations/import': refuse('integration.import', NO_INTEGRATIONS),
+  'POST /api/integrations/:id/sign-in': refuse('integration.update', NO_INTEGRATIONS),
+  // A business thread gets no integration of the person's own (os/hosted-mcp-policy.ts), so no thread calls these there.
+  'POST /api/integrations/mcp/:name': refuse('integration.use', NO_INTEGRATIONS),
+  'GET /api/integrations/mcp/:name': refuse('integration.use', NO_INTEGRATIONS),
+  'DELETE /api/integrations/mcp/:name': refuse('integration.use', NO_INTEGRATIONS),
   'GET /api/tools': allow(),
   'PUT /api/appearance/icons': allow(),
 
@@ -431,6 +448,10 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/analytics/top': analytics,
   'GET /api/analytics/records': analytics,
   'GET /api/analytics/control-plane': analytics,
+  'GET /api/analytics/overview': analytics,
+  'GET /api/analytics/usage': analytics,
+  'GET /api/analytics/threads': analytics,
+  'GET /api/analytics/threads/:terminalId': analytics,
   'GET /api/analytics/tracking': analytics,
 
   // ── Chat ("Endless"): its turns run a harness with every tool allowed, so it stays off ──────────
@@ -439,6 +460,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'POST /api/endless/stop': allow(),
   'POST /api/endless/send': chat,
   'POST /api/endless/retry': chat,
+  'POST /api/endless/signed-out/signed-in': chat,
+  'POST /api/endless/signed-out/dismiss': chat,
   'GET /api/endless/search': chat,
   'GET /api/endless/view': chat,
   'GET /api/endless/projects': chat,
@@ -485,6 +508,13 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/memory/entries/:id': memory,
   'PUT /api/memory/entries/:id': memory,
   'DELETE /api/memory/entries/:id': memory,
+  // ── Chat voice mode: it talks to Chat, and Chat is not in a business workspace ──
+  'GET /api/voice/status': chat,
+  'PUT /api/voice/settings': chat,
+  'POST /api/voice/session': chat,
+  'POST /api/voice/session/:id/ping': chat,
+  'POST /api/voice/session/:id/interrupt': chat,
+  'POST /api/voice/session/:id/end': chat,
 
   // ── the page itself ─────────────────────────────────────────────────────────────────────────────
   'GET /plugins/:id/*': allow(),

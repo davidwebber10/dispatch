@@ -6,7 +6,7 @@ import { Button } from '../../ui';
 import { fontVar } from '../../../lib/fontSize';
 
 /**
- * "This thread was interrupted": a Grok or OpenCode chat that a restart stopped mid-turn. These
+ * "This thread was interrupted": a Grok, OpenCode or Antigravity chat that a restart stopped mid-turn. These
  * harnesses cannot resume a turn by themselves (Claude and Codex continue on their own after a
  * restart), so the person presses Continue. The stamp is `config.interruptedAt` (core os/continuity.ts).
  */
@@ -15,7 +15,7 @@ export function InterruptedCard({ tab }: { tab: Terminal }) {
   const [error, setError] = useState<string | null>(null);
   const cfg = (tab.config ?? {}) as Record<string, unknown>;
   if (state === 'done' || typeof cfg.interruptedAt !== 'string') return null;
-  if (tab.type !== 'grok' && tab.type !== 'opencode') return null;
+  if (tab.type !== 'grok' && tab.type !== 'opencode' && tab.type !== 'antigravity') return null;
   const go = async () => {
     setState('busy'); setError(null);
     try { await api.continueThread(tab.id); setState('done'); }

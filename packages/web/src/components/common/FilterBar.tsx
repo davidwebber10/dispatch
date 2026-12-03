@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { CaretDown, Check, FunnelSimple, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { Modal } from './Modal';
 import { useIsMobile } from '../../hooks/useIsMobile';
@@ -17,8 +18,14 @@ export interface FilterFacet {
   id: string;
   /** The section's heading and the pill's prefix: "Project". */
   title: string;
-  /** The current pick; null is "no filter" (the All row). */
+  /** The current pick; null is "no filter" (the All row). A multi-select facet passes null here and uses `values`. */
   value: string | null;
+  /**
+   * Multi-select (the Automations list's projects, 2026-11-28): the picked values. With it, a row
+   * click calls `onChange(value)` and the caller toggles that value; the All row and Clear call
+   * `onChange(null)`, which empties the set.
+   */
+  values?: string[];
   options: FilterOption[];
   onChange(value: string | null): void;
   /** The All row's label. Default "All". */
@@ -40,6 +47,8 @@ export interface FilterBarProps {
   placeholder?: string;
   /** Takes the search's place left of the button (the phone's ACTIVE / ARCHIVED tabs). */
   leading?: ReactNode;
+  /** Right of the Filters button (the Threads list's green + for a new thread, 2026-11-20). */
+  trailing?: ReactNode;
   /** Called by Clear after every facet is reset (to reset state the facets don't hold). */
   onClear?(): void;
   /** The panel footer's close button. Default "Done"; "Show 12 threads" says what a pick leaves. */
@@ -52,6 +61,23 @@ export interface FilterBarProps {
   rowStyle?: React.CSSProperties;
   pillsStyle?: React.CSSProperties;
   rowTestId?: string;
+  /** One dense row: a 44px search and an icon-only Filters button (the Inbox). */
+  compact?: boolean;
+  /** The search field takes the focus as it appears (a search opened by a button). */
+  autoFocus?: boolean;
+  /**
+   * The Filters button and `trailing` render into this element instead of the row (the phone's
+   * Threads list puts them in the app header, beside the search, as Projects does: owner, 2026-11-27).
+   * Null while the host is not mounted: they show nowhere until it is.
+   */
+  buttonHost?: HTMLElement | null;
+  /**
+   * The Filters button shows the icon alone, a square of the row's height, with no change to the
+   * search (the desktop's Threads list: owner, 2026-11-27). The name stays for a screen reader and as a tooltip.
+   */
+  iconOnly?: boolean;
+  /** The Filters button's height, when it must match other buttons (the phone header's 36 px). It also takes their round corners. */
+  buttonHeight?: number;
 }
 
 /**
@@ -61,15 +87,14 @@ export interface FilterBarProps {
  * show as pills under the row, each with ×, and Clear. Derived from the Threads list's filters;
  * the Threads list (desktop and phone) and the Previews plugin (`d.ui.FilterBar`) use it.
  */
-export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Search', leading, onClear, doneLabel = 'Done', variant, size, style, rowStyle, pillsStyle, rowTestId }: FilterBarProps) {
+export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Search', leading, trailing, onClear, doneLabel = 'Done', variant, size, style, rowStyle, pillsStyle, rowTestId, compact, iconOnly, autoFocus, buttonHost, buttonHeight }: FilterBarProps) {
   const isMobile = useIsMobile();
   const sheet = (variant ?? (isMobile ? 'sheet' : 'popover')) === 'sheet';
   const lg = (size ?? (isMobile ? 'lg' : 'md')) === 'lg';
   const [open, setOpen] = useState(false);
-  const on = facets.filter((f) => f.value !== null);
+  const on = facets.filter(isPicked);
   const n = on.length;
-  const clear = () => { for (const f of facets) if (f.value !== null) f.onChange(null); onClear?.(); };
-  const labelOf = (f: FilterFacet) => f.options.find((o) => o.value === f.value)?.label ?? f.value ?? f.allLabel ?? 'All';
+  const clear = () => { for (const f of facets) if (isPicked(f)) f.onChange(null); onClear?.(); };
 
   useEffect(() => {
     if (!open || sheet) return;
@@ -78,20 +103,28 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
     return () => document.removeEventListener('keydown', onKey);
   }, [open, sheet]);
 
-  const h = lg ? 36 : 32;
+  const h = compact ? 44 : lg ? 36 : 32;
+  const bh = buttonHeight ?? h;
+  // Icon alone: the dense row (`compact`) or the caller's choice (`iconOnly`).
+  const bare = compact || iconOnly;
   const button = (
-    <button type="button" aria-expanded={open} aria-haspopup="dialog" aria-label={n ? `Filters, ${n} on` : 'Filters'} onClick={() => setOpen((v) => !v)}
+    <button type="button" aria-expanded={open} aria-haspopup="dialog" aria-label={n ? `Filters, ${n} on` : 'Filters'} title={iconOnly ? 'Filters' : undefined} onClick={() => setOpen((v) => !v)}
       style={{
-        height: h, padding: '0 10px', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer',
-        fontSize: fontVar(lg ? 14 : 13), borderRadius: lg ? 'var(--radius-md)' : 'var(--radius-sm)',
+        height: bh, padding: compact ? 0 : iconOnly ? (n ? '0 6px' : 0) : '0 10px', width: bare && !n ? bh : undefined, minWidth: bare ? bh : undefined, justifyContent: 'center', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: bare ? 3 : 6, cursor: 'pointer',
+        fontSize: fontVar(lg ? 14 : 13), borderRadius: lg || buttonHeight ? 'var(--radius-md)' : 'var(--radius-sm)',
         border: `1px solid ${n ? 'color-mix(in srgb, var(--color-accent) 55%, transparent)' : 'var(--color-border-strong)'}`,
         background: n || open ? 'color-mix(in srgb, var(--color-accent) 10%, var(--color-elevated))' : 'var(--color-elevated)',
         color: n ? 'var(--color-accent)' : 'var(--color-text-secondary)',
       }}>
-      <FunnelSimple size={lg ? 16 : 15} weight="bold" />Filters
+      <FunnelSimple size={compact ? 18 : lg || iconOnly ? 16 : 15} weight="bold" />{bare ? null : 'Filters'}
       {n > 0 && <span aria-hidden style={{ minWidth: 18, height: 18, padding: '0 5px', borderRadius: 'var(--radius-pill)', background: 'var(--color-accent)', color: 'var(--color-on-accent)', font: `600 ${fontVar(11)} var(--font-sans)`, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>{n}</span>}
     </button>
   );
+
+  const actions = <>
+    <span style={{ display: 'flex', flexShrink: 0, marginLeft: onQueryChange || leading ? undefined : 'auto' }}>{button}</span>
+    {trailing}
+  </>;
 
   const body = (
     <div data-testid="filters-panel" style={{ display: 'flex', flexDirection: 'column', margin: sheet ? '0 -4px' : 0 }}>
@@ -115,12 +148,12 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
         {onQueryChange && (
           <span style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
             <MagnifyingGlass aria-hidden size={lg ? 16 : 14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-tertiary)', pointerEvents: 'none' }} />
-            <input type="search" role="searchbox" aria-label={placeholder} placeholder={placeholder} value={query} onChange={(e) => onQueryChange(e.target.value)}
+            <input type="search" role="searchbox" autoFocus={autoFocus} aria-label={placeholder} placeholder={placeholder} value={query} onChange={(e) => onQueryChange(e.target.value)}
               style={{ flex: 1, minWidth: 0, height: h, padding: `0 10px 0 ${lg ? 32 : 30}px`, background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: lg ? 'var(--radius-md)' : 'var(--radius-sm)', color: 'var(--color-text-primary)', fontSize: lg ? fontVarInput(16) : fontVar(13), boxSizing: 'border-box' }} />
           </span>
         )}
         {!onQueryChange && leading}
-        <span style={{ display: 'flex', flexShrink: 0, marginLeft: onQueryChange || leading ? undefined : 'auto' }}>{button}</span>
+        {buttonHost === undefined ? actions : buttonHost ? createPortal(actions, buttonHost) : null}
         {/* Anchored to the row, not the button, so a narrow row (the desktop's left panel) keeps the
             whole panel inside it: right-aligned, never wider than the row. */}
         {open && !sheet && <>
@@ -149,18 +182,29 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   );
 }
 
+/** Whether a facet filters now: a single pick, or at least one value of a multi-select. */
+const isPicked = (f: FilterFacet) => (f.values ? f.values.length > 0 : f.value !== null);
+/** Whether one choice is pressed; null is the All row. */
+const isPressed = (f: FilterFacet, value: string | null) => (f.values ? (value === null ? !f.values.length : f.values.includes(value)) : f.value === value);
+/** The current pick in words: the All label, one label, or the labels joined ("Alpha, Beta"). */
+function labelOf(f: FilterFacet): string {
+  const name = (v: string) => f.options.find((o) => o.value === v)?.label ?? v;
+  if (f.values) return f.values.length ? f.values.map(name).join(', ') : f.allLabel ?? 'All';
+  return f.value === null ? f.allLabel ?? 'All' : name(f.value);
+}
+
 /** One facet in the panel: a header that names the current pick, and the choices under it when unfolded. */
 function Section({ facet: f, few, lg }: { facet: FilterFacet; few: boolean; lg: boolean }) {
-  const [open, setOpen] = useState(() => f.defaultOpen ?? (few || f.value !== null));
+  const [open, setOpen] = useState(() => f.defaultOpen ?? (few || isPicked(f)));
   const [q, setQ] = useState('');
   const allLabel = f.allLabel ?? 'All';
-  const summary = f.value === null ? allLabel : f.options.find((o) => o.value === f.value)?.label ?? f.value;
+  const summary = labelOf(f);
   const searchable = f.display !== 'segmented' && (f.searchable ?? f.options.length > 8);
   const needle = q.trim().toLowerCase();
-  // The picked option always stays, even when the search would hide it.
-  const shown = needle ? f.options.filter((o) => o.value === f.value || `${o.label} ${o.note ?? ''}`.toLowerCase().includes(needle)) : f.options;
+  // The picked options always stay, even when the search would hide them.
+  const shown = needle ? f.options.filter((o) => isPressed(f, o.value) || `${o.label} ${o.note ?? ''}`.toLowerCase().includes(needle)) : f.options;
   const row = (value: string | null, label: string, note?: string, count?: number) => {
-    const pressed = f.value === value;
+    const pressed = isPressed(f, value);
     return (
       <button key={value ?? '__all__'} type="button" aria-pressed={pressed} aria-label={label} onClick={() => f.onChange(value)}
         style={{
@@ -179,7 +223,7 @@ function Section({ facet: f, few, lg }: { facet: FilterFacet; few: boolean; lg: 
       <button type="button" aria-expanded={open} aria-label={`${f.title}: ${summary}`} onClick={() => setOpen((v) => !v)}
         style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', minHeight: lg ? 46 : 40, padding: '0 12px 0 14px', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
         <span style={{ fontSize: fontVar(lg ? 14.5 : 13.5), fontWeight: 600, color: 'var(--color-text-primary)', flexShrink: 0 }}>{f.title}</span>
-        <span style={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: fontVar(lg ? 13.5 : 12.5), color: f.value !== null ? 'var(--color-accent)' : 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary}</span>
+        <span style={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: fontVar(lg ? 13.5 : 12.5), color: isPicked(f) ? 'var(--color-accent)' : 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary}</span>
         <CaretDown size={14} weight="bold" style={{ color: 'var(--color-text-tertiary)', flexShrink: 0, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 120ms' }} />
       </button>
       {open && f.display === 'segmented' && (

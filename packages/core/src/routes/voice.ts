@@ -1,0 +1,52 @@
+import type { Router } from 'express';
+import { policyRouter, ownerOnlyStrict } from '../auth/route-policy.js';
+import { VoiceError, type VoiceService } from '../voice/service.js';
+
+/**
+ * Chat voice mode (2026-11-28). Every route is owner only: a thread key, a plugin key or Chat's own
+ * key cannot open a voice session, read its state or change its settings. The routes that start,
+ * steer or end a session are owner-strict, like `/api/endless/send`.
+ *
+ *   GET  /api/voice/status                  key set or not, settings, the open session, usage
+ *   PUT  /api/voice/settings                { provider?, model?, secretName? }   (the NAME of a secret, never a value)
+ *   POST /api/voice/session                 { sdp, project } -> 201 { id, sdp (the answer), provider, model }
+ *   POST /api/voice/session/:id/ping        the browser's heartbeat
+ *   POST /api/voice/session/:id/interrupt   stop the voice mid-sentence
+ *   POST /api/voice/session/:id/end         end the session (also sent as a beacon when the page closes)
+ *
+ * The browser sends its SDP offer and gets the SDP answer. It never gets the key or a token.
+ */
+export function createVoiceRouter(svc: VoiceService): Router {
+  const router = policyRouter();
+  const fail = (res: any, err: unknown) => {
+    if (err instanceof VoiceError) { res.status(err.status).json({ error: err.message, code: err.code }); return; }
+    console.error('[voice] request failed:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  };
+
+  router.get('/status', async (_req, res) => {
+    try { res.json(await svc.status()); } catch (err) { fail(res, err); }
+  });
+
+  router.put('/settings', ownerOnlyStrict, (req, res) => {
+    try { res.json({ settings: svc.setSettings(req.body ?? {}) }); } catch (err) { fail(res, err); }
+  });
+
+  router.post('/session', ownerOnlyStrict, async (req, res) => {
+    try { res.status(201).json(await svc.start({ sdp: req.body?.sdp, project: req.body?.project ?? null })); } catch (err) { fail(res, err); }
+  });
+
+  router.post('/session/:id/ping', ownerOnlyStrict, (req, res) => {
+    try { res.json(svc.ping(req.params.id)); } catch (err) { fail(res, err); }
+  });
+
+  router.post('/session/:id/interrupt', ownerOnlyStrict, (req, res) => {
+    try { res.json(svc.interrupt(req.params.id)); } catch (err) { fail(res, err); }
+  });
+
+  router.post('/session/:id/end', ownerOnlyStrict, async (req, res) => {
+    try { res.json(await svc.end(req.params.id)); } catch (err) { fail(res, err); }
+  });
+
+  return router;
+}

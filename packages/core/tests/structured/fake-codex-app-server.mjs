@@ -84,6 +84,8 @@ async function replayFile(tid, file) {
   }
 }
 
+/** The `config` of the last thread/start (mcpServerStatus/list reads which servers it turned off). */
+let lastStartConfig = null;
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   let msg;
@@ -143,6 +145,7 @@ rl.on('line', (line) => {
 
   if (msg.method === 'thread/start') {
     logRequest('thread/start', msg.params);
+    lastStartConfig = msg.params?.config ?? null;
     // CODEX_FAKE_START_HANG_ONCE=<marker file>: same as the resume variant below, for a fresh start.
     const startMarker = process.env.CODEX_FAKE_START_HANG_ONCE;
     if (startMarker && !fs.existsSync(startMarker)) { fs.writeFileSync(startMarker, '1'); return; }
@@ -213,7 +216,9 @@ rl.on('line', (line) => {
       return;
     }
     respond(msg.id, { turn: { id: TURN, items: [], itemsView: 'notLoaded', status: 'inProgress' } });
-    const text = (msg.params?.input ?? []).filter((i) => i.type === 'text').map((i) => i.text).join(' ');
+    const texts = (msg.params?.input ?? []).filter((i) => i.type === 'text').map((i) => i.text);
+    // CODEX_FAKE_CHAT_LINE=1: a Chat turn (view, status, then `user: <message>`): the trigger is the message of the last line.
+    const text = process.env.CODEX_FAKE_CHAT_LINE ? String(texts.at(-1) ?? '').replace(/^\w+(?: \([^)]*\))?: /, '') : texts.join(' ');
     logRequest('turn/start:text', { threadId: tid, text });
     notify('turn/started', { threadId: tid, turn: { id: TURN, items: [], itemsView: 'notLoaded', status: 'inProgress' } });
     // `hang` — a turn that starts and never ends: the thread stays `working` until it is killed
@@ -380,6 +385,26 @@ rl.on('line', (line) => {
       { model: 'gpt-6.1-sol', id: 'gpt-6.1-sol', defaultReasoningEffort: 'low', supportedReasoningEfforts: eff(['low', 'medium', 'high']),
         serviceTiers: process.env.CODEX_FAKE_NO_FAST_TIER ? [] : [{ id: 'priority', name: 'Fast', description: '' }] },
     ], nextCursor: null });
+    return;
+  }
+  // CODEX_FAKE_MCP_SERVERS=a,b: the servers config.toml names (config/read). Absent: config/read answers {} (no config).
+  if (msg.method === 'config/read' && process.env.CODEX_FAKE_MCP_SERVERS !== undefined) {
+    logRequest('config/read', msg.params);
+    const names = process.env.CODEX_FAKE_MCP_SERVERS.split(',').filter(Boolean);
+    respond(msg.id, { config: { mcp_servers: Object.fromEntries(names.map((n) => [n, { command: 'x' }])) }, origins: {}, layers: null });
+    return;
+  }
+  // CODEX_FAKE_MCP_TOOLS=memory:2,google:3: the tools each server of the thread offers. A server the last thread/start
+  // config turned off (`mcp_servers.<name>.enabled: false`) offers none, as codex-cli 0.170.0 does (live probe).
+  if (msg.method === 'mcpServerStatus/list' && process.env.CODEX_FAKE_MCP_TOOLS !== undefined) {
+    logRequest('mcpServerStatus/list', msg.params);
+    const cfg = lastStartConfig ?? {};
+    const data = process.env.CODEX_FAKE_MCP_TOOLS.split(',').filter(Boolean).map((pair) => {
+      const [name, n] = pair.split(':');
+      const off = cfg[`mcp_servers.${name}.enabled`] === false;
+      return { name, tools: Object.fromEntries(Array.from({ length: off ? 0 : Number(n) }, (_, k) => [`t${k}`, { name: `t${k}` }])), resources: [], resourceTemplates: [], authStatus: 'unsupported' };
+    });
+    respond(msg.id, { data, nextCursor: null });
     return;
   }
   // Unknown requests still need a response so the client's pending map drains (logged for the tests).

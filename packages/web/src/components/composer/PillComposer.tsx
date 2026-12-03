@@ -9,6 +9,7 @@ import { InputActionsMenu } from '../dictation/InputActionsMenu';
 import { RecordingsSheet } from '../dictation/RecordingsSheet';
 import { useUI } from '../../stores/ui';
 import { useSettings } from '../../stores/settings';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
 
 /**
@@ -38,6 +39,8 @@ export interface PillComposerProps {
   menuExtra?: (close: () => void) => ReactNode;
   /** A control right of the + (the CLI composer's keyboard button, 2026-11-07). */
   afterPlus?: ReactNode;
+  /** A key left of the mic, in the mic's own shape (Chat's Talk key). Not shown while a dictation runs. */
+  beforeMic?: ReactNode;
   /** Which composer this is, for plugin composer actions (docs/superpowers/specs/2026-11-07-plugins-design.md). */
   pluginContext?: { surface: ComposerCtx['surface']; terminalId?: string; sessionId?: string };
   dictation: Dictation;
@@ -81,7 +84,7 @@ const MAX_FRACTION = 0.5;
 const FLASH_RING = '0 0 0 3px color-mix(in srgb, var(--color-accent) 45%, transparent)';
 
 export function PillComposer({
-  value, onChange, onSend, canSend, stopMode = false, onStop, placeholder, onAddFile, menuExtra, afterPlus, pluginContext,
+  value, onChange, onSend, canSend, stopMode = false, onStop, placeholder, onAddFile, menuExtra, afterPlus, beforeMic, pluginContext,
   dictation, sttConfigured, textareaRef, textareaProps, dragActive = false, mobile = false, sendLabel = 'Send',
   maxLines, maxHeight, onTallChange, handle, floating, slash, look, focusSignal = 0,
 }: PillComposerProps) {
@@ -148,6 +151,28 @@ export function PillComposer({
   const recording = dictation.state === 'recording' || dictation.state === 'uploading' || dictation.state === 'transcribing';
   const expandable = mobile && long && !recording;
   const failed = dictation.state === 'error';
+  // When a dictation ends, the text box comes back as a new element with no focus, so the focus was lost
+  // (owner, 2026-11-23: "I have to click again into the box"). Give it back, with the caret at the end of
+  // the returned text, ready to type on. Desktop only: a focus on a phone opens the keyboard. A failure
+  // leaves the focus alone: its line above the box has the Retry. The way back from a failure (a Retry
+  // that works, a transcript inserted from Recordings, Dismiss) gives it back too. Never taken from a
+  // field the user moved to while the text was on its way (the command palette, another thread's box).
+  const isPhone = useIsMobile();
+  const busy = recording || failed;
+  const wasBusy = useRef(busy);
+  useEffect(() => {
+    const was = wasBusy.current;
+    wasBusy.current = busy;
+    if (!was || busy || mobile || isPhone) return;
+    const el = own.current;
+    if (!el) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && !boxRef.current?.contains(active)) return;
+    el.focus({ preventScroll: true });
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+    el.scrollTop = el.scrollHeight;
+  }, [busy, mobile, isPhone]);
   const [recordingsOpen, setRecordingsOpen] = useState(false);
   const circle = { flex: 'none', width: key, height: key, padding: 0, borderRadius: ask ? 'var(--radius-md)' : '50%', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' } as const;
   // Once there is text, it gets its own full-width line above the + / mic / send row (2026-11-05:
@@ -186,19 +211,69 @@ export function PillComposer({
   const [micHint, setMicHint] = useState(false);
   // Plugin buttons above the pill (the composer-favorites example): each gets the composer's context.
   const pluginActions = useContributions('composerActions');
+  // A button can send (v4.15.0). The host owns the text, so the text goes to the host first and the
+  // send waits for the render that hands it back as `value`: the host then sends what the button
+  // meant. A wait that is not answered within a second is dropped, so no later edit sends by itself.
+  const pendingSend = useRef<{ text: string; at: number } | null>(null);
+  useEffect(() => {
+    const p = pendingSend.current;
+    if (!p) return;
+    if (value !== p.text) { if (Date.now() - p.at > 1000) pendingSend.current = null; return; }
+    pendingSend.current = null;
+    if (canSend) onSend();
+  });
   const composerCtx: ComposerCtx = {
     surface: pluginContext?.surface ?? 'unknown', terminalId: pluginContext?.terminalId, sessionId: pluginContext?.sessionId, value,
     insert: (t) => onChange(value ? `${value}${/\s$/.test(value) ? '' : ' '}${t}` : t),
     set: (t) => onChange(t),
+    send: (t) => {
+      if (t === undefined || t === value) { if (canSend) onSend(); return; }
+      pendingSend.current = { text: t, at: Date.now() };
+      onChange(t);
+    },
   };
   const shownActions = pluginActions.filter((a) => !a.when || a.when(composerCtx));
+  // The row slides (v4.15.0): a fade on the side that has more buttons, and a mouse wheel moves it.
+  const actionsRow = useRef<HTMLDivElement | null>(null);
+  const [actionsFade, setActionsFade] = useState({ left: false, right: false });
+  const measureActions = () => {
+    const el = actionsRow.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1, right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setActionsFade((f) => (f.left === left && f.right === right ? f : { left, right }));
+  };
+  const actionsKey = shownActions.map((a) => `${a.plugin}:${a.id}:${a.label}`).join('|');
+  useEffect(() => {
+    measureActions();
+    const el = actionsRow.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measureActions);
+    ro.observe(el);
+    return () => ro.disconnect();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionsKey]);
+  const actionsMask = actionsFade.left || actionsFade.right
+    ? `linear-gradient(to right, ${actionsFade.left ? 'transparent, currentColor 28px' : 'currentColor'}, ${actionsFade.right ? 'currentColor calc(100% - 28px), transparent' : 'currentColor'})`
+    : undefined;
+
+  const mic = (
+    <button type="button" aria-label="Dictate"
+      title={sttConfigured ? 'Dictate' : 'Dictation: set up in Settings → Dictation'}
+      onMouseDown={(e) => e.preventDefault() /* keep the keyboard up */}
+      onClick={() => { if (sttConfigured) void dictation.start(); else setMicHint((v) => !v); }}
+      style={{ ...circle, gridArea: 'mic', background: 'transparent', color: sttConfigured ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)', cursor: 'pointer', opacity: sttConfigured ? 1 : 0.5 }}>
+      <Microphone size={mobile ? 21 : ask ? 16 : 18} />
+    </button>
+  );
 
   return (
     <>
     {/* The one slot this slice mounts: a form or a note above the composer (a template picker). */}
     <Slot name="composer.before" {...composerCtx} />
     {shownActions.length > 0 && (
-      <div data-testid="composer-plugin-actions" style={{ display: 'flex', gap: 6, padding: '0 2px 6px', overflowX: 'auto', scrollbarWidth: 'none' }}>
+      <div ref={actionsRow} data-testid="composer-plugin-actions" onScroll={measureActions}
+        onWheel={(e) => { const el = e.currentTarget; if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY; }}
+        style={{ display: 'flex', gap: 6, padding: '0 2px 6px', overflowX: 'auto', scrollbarWidth: 'none', overscrollBehaviorX: 'contain', WebkitOverflowScrolling: 'touch', touchAction: 'pan-x', maskImage: actionsMask, WebkitMaskImage: actionsMask }}>
         {shownActions.map((a) => (
           <button key={`${a.plugin}:${a.id}`} type="button" onClick={() => a.onClick(composerCtx)}
             style={{ flexShrink: 0, height: 28, padding: '0 11px', borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-border)', background: 'var(--color-elevated)', color: 'var(--color-text-secondary)', fontSize: fontVar(12.5), cursor: 'pointer', whiteSpace: 'nowrap' }}>{a.label}</button>
@@ -292,15 +367,8 @@ export function PillComposer({
         <FullComposer value={value} onChange={onChange} onSend={onSend} canSend={canSend} onClose={() => setFull(false)}
           placeholder={placeholder} sendLabel={sendLabel} textareaProps={{ autoCapitalize: textareaProps?.autoCapitalize, autoCorrect: textareaProps?.autoCorrect, spellCheck: textareaProps?.spellCheck }} />
       )}
-      {!recording && (
-        <button type="button" aria-label="Dictate"
-          title={sttConfigured ? 'Dictate' : 'Dictation: set up in Settings → Dictation'}
-          onMouseDown={(e) => e.preventDefault() /* keep the keyboard up */}
-          onClick={() => { if (sttConfigured) void dictation.start(); else setMicHint((v) => !v); }}
-          style={{ ...circle, gridArea: 'mic', background: 'transparent', color: sttConfigured ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)', cursor: 'pointer', opacity: sttConfigured ? 1 : 0.5 }}>
-          <Microphone size={mobile ? 21 : ask ? 16 : 18} />
-        </button>
-      )}
+      {/* A host key shares the mic's place. With none, the mic is the grid item itself, as before. */}
+      {!recording && (beforeMic ? <div style={{ gridArea: 'mic', display: 'flex', gap: 4 }}>{beforeMic}{mic}</div> : mic)}
       {stopMode ? (
         <button type="button" aria-label="Stop" title="Stop" onClick={onStop}
           style={{ ...circle, gridArea: 'send', background: 'var(--color-text-primary)', color: 'var(--color-base)', cursor: 'pointer' }}>

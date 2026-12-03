@@ -42,6 +42,10 @@ export function subscribeHarnessEvents(manager: EventEmitter, providerFor: (id: 
       sessionId: s.sessionId, turnId: s.turnId, nativeTurnId: s.nativeTurnId, ...extra } as HarnessEvent);
     return s;
   };
+  const sessionReportedFast = (id: string): boolean | null => {
+    const value = (manager as { reportedFastOf?: (id: string) => unknown }).reportedFastOf?.(id);
+    return typeof value === 'boolean' ? value : null;
+  };
   on('session', (id: string, sessionId: string) => {
     emit(id, { type: 'session.identified' }, { sessionId });
   });
@@ -51,7 +55,10 @@ export function subscribeHarnessEvents(manager: EventEmitter, providerFor: (id: 
     emit(id, { type: 'turn.started' }, { turnId, nativeTurnId: detail?.turnId ?? (old?.active ? old.nativeTurnId : undefined) });
   });
   on('event', (id: string, frame: any) => {
-    if (!frame || (!frame.message?.usage && !frame.message?.content && frame.type !== 'result')) return;
+    // Frames with usage, content or a result, and the one system frame that ends a compaction
+    // (analytics/normalize.ts claudeCompaction). No other system frame passes.
+    const compactionEnd = frame?.type === 'system' && frame.subtype === 'status' && typeof frame.compact_result === 'string';
+    if (!frame || (!frame.message?.usage && !frame.message?.content && frame.type !== 'result' && !compactionEnd)) return;
     const type = providerFor(id); if (!type) return;
     const provider = getProvider(type);
     const s = streams.get(id);
@@ -61,7 +68,10 @@ export function subscribeHarnessEvents(manager: EventEmitter, providerFor: (id: 
     if (cost !== null || total !== null) measurements.push({ input: 0, output: 0, cacheRead: 0, cacheCreate: 0,
       model: '', source: transport, kind: 'cost', reportedCostUsd: cost, eventId: `turn:${s?.turnId}:cost`,
       ...(total !== null ? { counter: { key: 'reported-cost', unit: 'usd' as const, final: true, totals: { input: total, output: 0, cacheRead: 0, cacheCreate: 0 } } } : {}) });
-    if (measurements.length) emit(id, { type: 'usage.observed', measurements: measurements.map(m => ({ ...m, source: transport })) }, {
+    // The speed of the turn: the frame states it (Claude's result), or the manager knows the
+    // speed of the session (Codex's reported service tier) and is asked when usage arrives.
+    const fast = provider.telemetry.reportedFast(frame) ?? (measurements.length ? sessionReportedFast(id) : null);
+    if (measurements.length || fast !== null) emit(id, { type: 'usage.observed', measurements: measurements.map(m => ({ ...m, source: transport })), ...(fast !== null ? { fast } : {}) }, {
       sessionId: frame?.session_id ?? frame?.telemetry?.sessionId ?? s?.sessionId,
       nativeTurnId: frame?.telemetry?.turnId ?? s?.nativeTurnId,
     });

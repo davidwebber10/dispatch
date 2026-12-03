@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { DownloadSimple, SignIn, WarningCircle } from '@phosphor-icons/react';
+import { SignIn, WarningCircle } from '@phosphor-icons/react';
 import { Modal } from '../common/Modal';
 import { Spinner } from '../common/Spinner';
 import { SearchSelect } from '../common/SearchSelect';
@@ -11,11 +11,14 @@ import { useTabs } from '../../stores/tabs';
 import { timeAgo } from '../../lib/time';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { DEFAULT_AUTO_ARCHIVE_MS, fromDuration, toDuration, type DurationUnit } from '../../lib/autoArchive';
-import type { CcRecentSession, CodexRecentSession, HarnessSettingsResponse, ProviderName, ProviderStatus } from '../../api/types';
-import { HARNESSES, INSTALL_COMMAND, LOGIN_COMMAND, defaultModeFor, type Harness as Harnesses } from '../../lib/harnesses';
+import type { CcRecentSession, CodexRecentSession, HarnessSettingsResponse, ProviderName, ProviderStatus, Terminal } from '../../api/types';
+import { HARNESSES, LOGIN_COMMAND, IN_APP_SIGN_IN, defaultModeFor, harnessModels, type Harness as Harnesses } from '../../lib/harnesses';
 import type { AccountsView, AccountProvider } from '../../api/types';
 import { Select } from '../common/Select';
+import { useProjects } from '../../stores/projects';
 import { startCliSignIn } from '../../lib/cliSignIn';
+import { CliInstall } from '../setup/LazyCliSetup';
+import { CliAppSignIn } from '../setup/LazyCliSetup';
 import { fontVar } from '../../lib/fontSize';
 import { can } from '../../lib/profile';
 import { hostCopy } from '../../lib/hostCopy';
@@ -68,23 +71,48 @@ function Row({ mobile, last, children }: { mobile: boolean; last?: boolean; chil
   );
 }
 
-export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
+/**
+ * The harnesses a thread can be handed to (2026-11-28): agents that run a model in a chat (Pretty),
+ * never the plain shell, never a harness with no chat transport, and never the source's own.
+ */
+export function handoffHarnesses<H extends Pick<Harnesses, 'type' | 'provider' | 'modes'>>(list: H[], sourceType: string): H[] {
+  return list.filter((h) => h.provider !== null && h.type !== 'shell' && h.modes.includes('pretty') && h.type !== sourceType);
+}
+
+export function NewThreadModal({ sessionId: initialSession, prompts, onClose, onCreated, pickProject = false, handoff }: {
   sessionId: string;
+  /**
+   * "Hand off to" (2026-11-28): the source thread. The dialog then offers only the harnesses that can
+   * take its replayed conversation (handoffHarnesses), always Pretty, in the source's folder; Start
+   * makes a new thread linked to the source, with the replay as its first message (the daemon builds it).
+   */
+  handoff?: Terminal;
+  /**
+   * A Project picker at the top (owner, 2026-11-20: the Threads list's +). `sessionId` is the project it
+   * starts on; the thread is created in the project picked, which `onCreated` names.
+   */
+  pickProject?: boolean;
   /**
    * A plugin's "Split into N threads" (coach spec section 4.1): one thread per prompt, each sent
    * its prompt once the person presses Start. The dialog lists them first; nothing starts before.
    */
   prompts?: string[];
   onClose: () => void;
-  onCreated: (id: string) => void;
+  onCreated: (id: string, sessionId: string) => void;
 }) {
+  const [chosen, setChosen] = useState(initialSession);
+  const sessionId = pickProject ? chosen : initialSession;
+  const projects = useProjects((s) => s.sessions);
   const batch = prompts && prompts.length > 0 ? prompts : null;
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(!!api.getHarnessCapabilities);
   // Profile (lib/profile.ts): without the CLI a person gets chat (Pretty) threads only, so the plain
   // shell and every harness with no Pretty mode leave the list, and the mode row and the model,
   // worktree and CLI sign-in options go too. The daemon refuses them as well (business-gate.ts).
   const cli = can('threads.cli');
-  const chatOnly = <H extends Harnesses>(list: H[]): H[] => (cli ? list : list.filter((h) => h.id !== 'terminal' && h.modes.includes('pretty')));
+  const chatOnly = <H extends Harnesses>(list: H[]): H[] => {
+    const shown = cli ? list : list.filter((h) => h.id !== 'terminal' && h.modes.includes('pretty'));
+    return handoff ? handoffHarnesses(shown, handoff.type) : shown;
+  };
   const [harnesses, setHarnesses] = useState<(Harnesses & { capabilities?: { resume: boolean } })[]>(() => chatOnly(HARNESSES));
   useEffect(() => {
     let live = true;
@@ -98,10 +126,10 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
     return () => { live = false; };
   }, []);
   const isMobile = useIsMobile();
-  const [harness, setHarness] = useState<Harness>('claude');
+  const [harness, setHarness] = useState<Harness>(() => (handoff ? chatOnly(HARNESSES)[0]?.id ?? 'claude' : 'claude'));
   // The initial harness is claude, so the initial mode is claude's default (pretty —
   // see defaultModeFor); a saved per-harness preference overrides it once settings load.
-  const [mode, setMode] = useState<Mode>(defaultModeFor(HARNESSES.find((h) => h.id === 'claude')!));
+  const [mode, setMode] = useState<Mode>(handoff ? 'pretty' : defaultModeFor(HARNESSES.find((h) => h.id === 'claude')!));
   const [model, setModel] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [autoArchive, setAutoArchive] = useState(false);
@@ -113,6 +141,8 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
 
   // Which agent CLIs are actually on the box. `null` = not asked yet: until the answer
   // arrives every card stays enabled, so a slow probe never makes the modal look broken.
+  // The CLI this window installed, so the next card can say so.
+  const [justInstalled, setJustInstalled] = useState<ProviderStatus | null>(null);
   const [providers, setProviders] = useState<ProviderStatus[] | null>(null);
   // Per-harness defaults + the opencode key status, from the daemon. `null` until loaded;
   // the modal works without it (defaults simply don't apply, the key step stays hidden).
@@ -132,8 +162,6 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
   const [keyDraft, setKeyDraft] = useState('');
   const [keySaving, setKeySaving] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
-  const [installing, setInstalling] = useState<ProviderName | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   // W3-G: "Run in a new worktree". The row shows only in a git repository; off by default.
   const [inRepo, setInRepo] = useState(false);
@@ -148,7 +176,8 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
 
   const spec = harnesses.find((h) => h.id === harness)!;
   const accountProvider: AccountProvider | null = spec.type === 'claude-code' ? 'claude' : spec.type === 'codex' ? 'codex' : null;
-  const accountList = accountProvider ? accounts?.[accountProvider] ?? [] : [];
+  // A handoff runs Pretty, and a Codex Pretty thread runs only on the CLI login (see prettyDisabled below).
+  const accountList = (accountProvider ? accounts?.[accountProvider] ?? [] : []).filter((a) => !(handoff && accountProvider === 'codex' && !a.isCli));
   const effectiveAccountId = accountProvider ? (accountId && accountList.some((a) => a.id === accountId) ? accountId : accounts?.defaults[accountProvider] ?? 'cli') : null;
 
   /** After a Claude login finished: reload the list and pick the account that was not there before. */
@@ -200,11 +229,20 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
   /** Is the harness you have selected actually runnable on this machine? */
   const selectedAvailable = isAvailable(spec);
   const currentStatus = statusFor(spec.provider);
+  const inAppSignIn = cli && spec.provider !== null && IN_APP_SIGN_IN.includes(spec.provider);
   // Installed but not signed in: still startable. The CLI prompts inside the terminal,
   // which is exactly what a CLI-mode thread is for. OpenCode is exempt: its "sign-in" is
   // an OpenRouter API key resolved from Doppler at spawn (needsKey below), not a login
   // command — its own auth-store state is irrelevant when the daemon injects the key.
-  const needsLogin = currentStatus?.installed === true && currentStatus.signedIn === false && harness !== 'opencode';
+  // The machine's own Claude login gates a thread only when the thread will run on it. A thread on a
+  // saved sign-in (picked here, or the default) starts whatever the machine login says (one source
+  // for the Claude login, spec 2026-11-23): an install can have a working account and no machine login.
+  const onOtherClaudeAccount = harness === 'claude' && effectiveAccountId !== null && effectiveAccountId !== 'cli';
+  // For Claude the daemon gives two answers: `signedIn` is the default account's, `machineSignedIn`
+  // the machine login's. A thread on the CLI login asks the machine's, so it never borrows the
+  // answer of a saved default. An older daemon sends one answer: the machine's.
+  const loginStatus = harness === 'claude' && currentStatus?.machineSignedIn !== undefined ? currentStatus.machineSignedIn : currentStatus?.signedIn;
+  const needsLogin = currentStatus?.installed === true && loginStatus === false && harness !== 'opencode' && !onOtherClaudeAccount;
   // OpenCode's gate: installed, but the configured Doppler secret doesn't resolve. Until
   // settings load, assume the key is fine — a slow probe never blocks the modal.
   const needsKey = harness === 'opencode' && selectedAvailable && harnessSettings !== null && !harnessSettings.opencodeKey.present;
@@ -214,23 +252,23 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
   // Resuming an on-disk session only makes sense for the harnesses that take an
   // externalId today: Claude Code and Codex. Grok captures no session id yet, and the
   // plain shell has no sessions.
-  const canResume = spec.capabilities?.resume ?? (harness === 'claude' || harness === 'codex');
+  const canResume = !handoff && (spec.capabilities?.resume ?? (harness === 'claude' || harness === 'codex'));
   // Without the CLI the mode is always Pretty: `showMode` still sends the transport, the row is hidden.
   const showMode = harness !== 'terminal';
-  /** The models a harness offers. OpenCode's list is a daemon-side setting (Settings →
-   *  Harnesses → OpenCode) that arrives with the harness settings; every other harness
-   *  ships its list in HARNESSES. */
+  /** The models a harness offers. OpenCode's list (a daemon setting) and Codex's (what the
+   *  installed CLI offers) arrive with the harness settings; the others ship in HARNESSES. */
   const modelsFor = useCallback(
-    (h: Harnesses, hs: HarnessSettingsResponse | null) => (h.id === 'opencode' ? hs?.opencodeModels ?? [] : h.models),
+    (h: Harnesses, hs: HarnessSettingsResponse | null) => harnessModels(h, hs),
     [],
   );
-  const models = modelsFor(spec, harnessSettings);
+  // An added Codex account has its own folder and no config of the CLI login: its "Default" is not that login's model.
+  const models = modelsFor(spec, accountProvider === 'codex' && effectiveAccountId !== 'cli' && harnessSettings ? { ...harnessSettings, codexDefaultModel: null } : harnessSettings);
   // A Codex Pretty thread runs on the shared app-server, which cannot take a per-thread login: an added Codex account is CLI-mode only.
   const prettyDisabled = !spec.modes.includes('pretty') || (accountProvider === 'codex' && effectiveAccountId !== 'cli');
   const cliDisabled = !spec.modes.includes('cli');
   // A stale pick from a previously-selected harness must never survive onto one that
   // doesn't offer it (Grok is pretty-only; the shell is cli-only).
-  const effectiveMode: Mode = !cli && spec.modes.includes('pretty') ? 'pretty' : spec.modes.includes(mode) ? mode : spec.modes[0];
+  const effectiveMode: Mode = (handoff || !cli) && spec.modes.includes('pretty') ? 'pretty' : spec.modes.includes(mode) ? mode : spec.modes[0];
 
   const loadProviders = useCallback(async () => {
     try { setProviders(await api.recheckProviders()); } catch { setProviders(null); }
@@ -272,7 +310,6 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
     // Every card selects, including one whose CLI is missing — selecting it is how you
     // reach its install prompt.
     setHarness(h.id);
-    setInstallError(null);
     setKeyError(null);
     setResumeOpen(false);
     // Model lists are harness-specific: reset to the harness's configured default.
@@ -295,23 +332,9 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
     setSigningIn(true);
     try {
       const id = await startCliSignIn(sessionId, name, spec.label);
-      onCreated(id);
+      onCreated(id, sessionId);
       onClose();
     } catch { setSigningIn(false); }
-  }
-
-  async function install(name: ProviderName) {
-    if (installing) return;
-    setInstalling(name);
-    setInstallError(null);
-    try {
-      const result = await api.installProvider(name);
-      setProviders((prev) => (prev ?? []).filter((p) => p.name !== name).concat(result.status));
-      if (!result.ok) setInstallError(result.output.trim().split('\n').slice(-2).join(' ') || 'Install failed.');
-    } catch (err) {
-      setInstallError(err instanceof Error ? err.message : 'Install failed.');
-    }
-    setInstalling(null);
   }
 
   useEffect(() => {
@@ -359,7 +382,7 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
       // stays in the project directory: the CLI keys its sessions by directory.
       setWorktreeError(null);
       const ownDir = async (): Promise<{ workingDir?: string }> => {
-        if (!worktree || !inRepo || externalId) return {};
+        if (!worktree || !inRepo || externalId || handoff) return {};
         try { return { workingDir: (await api.createWorktree(sessionId, {})).path }; } catch (err) {
           const text = err instanceof Error ? err.message : String(err);
           setWorktreeError(`Could not make the worktree. ${text.includes(' — ') ? text.slice(text.indexOf(' — ') + 3) : text}`);
@@ -377,19 +400,20 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
         }
         await useTabs.getState().loadTabs(sessionId);
         for (const id of ids) useTabs.getState().markLoading(id);
-        onCreated(ids[0]);
+        onCreated(ids[0], sessionId);
         onClose();
         return;
       }
       const t = await api.createTerminal(sessionId, {
         type: spec.type,
         externalId,
+        ...(handoff ? { handoffFrom: handoff.id } : {}),
         ...(await ownDir()),
         ...(Object.keys(config).length ? { config } : {}),
       });
       await useTabs.getState().loadTabs(sessionId);
       useTabs.getState().markLoading(t.id);
-      onCreated(t.id);
+      onCreated(t.id, sessionId);
       onClose();
     } catch { setBusy(false); }
   }
@@ -445,7 +469,7 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
   }, [isMobile]);
 
   return (
-    <Modal open onClose={onClose} sheet={isMobile} anchor="top">
+    <Modal open onClose={onClose} sheet={isMobile} anchor="top" title={handoff ? 'Hand off to' : undefined}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: m ? 14 : 16 }}>
       <div ref={mainRef} style={{ display: 'flex', flexDirection: 'column', gap: m ? 14 : 16, minHeight: m && floor ? floor : undefined }}>
         {/* HARNESS. Desktop: one segmented strip, every harness a column. Phone: a row of
@@ -453,6 +477,11 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
             missing is dimmed and tagged "Install", but stays SELECTABLE: picking it swaps
             the options below for an install prompt, so the fix sits exactly where you hit
             the problem. */}
+        {handoff && (
+          <p data-testid="handoff-intro" style={{ margin: 0, fontSize: fontVar(m ? 13.5 : 12.5), lineHeight: 1.45, color: 'var(--color-text-secondary)' }}>
+            A new thread starts in the same folder with a record of the latest messages and tool calls of “{handoff.label}”. That thread stays as it is.
+          </p>
+        )}
         <HarnessStrip
           harnesses={harnesses}
           value={harness}
@@ -460,6 +489,21 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
           isAvailable={(id) => { const h = harnesses.find(x => x.id === id); return h ? isAvailable(h) : true; }}
           mobile={m}
         />
+
+        {/* The project, as a settings row like Mode, Account and Model (owner, 2026-11-20), below the tools
+            (owner, later the same day: "maybe put project below the provider list"). */}
+        {/* Not while the harness is missing: a project has no use before the install (owner,
+            2026-11-27). The pick is kept, and the row comes back when the install completes. */}
+        {pickProject && !handoff && selectedAvailable && (
+          <Row mobile={m} last>
+            <span style={rowLabel}>Project</span>
+            <div style={{ width: controlWidth }}>
+              <SearchSelect ariaLabel="Project" size={m ? 'lg' : 'md'} value={sessionId}
+                options={projects.filter((p) => !p.archivedAt || p.id === sessionId).map((p) => ({ value: p.id, label: p.name }))}
+                onChange={(v) => { if (v) setChosen(v); }} />
+            </div>
+          </Row>
+        )}
 
         {/* The selected harness has no CLI: everything below the picker is replaced by the
             one action that matters. No point offering a model, a mode, or a Start button for
@@ -473,18 +517,27 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
               </span>
             </div>
             <div style={{ marginTop: 6, fontSize: fontVar(12), lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
-              {cli
-                ? <>Dispatch can run the sign-in for you and hand you the link. A thread that starts
-              without this just stops at a login screen you can't finish from a phone.</>
-                : <>Connect your {spec.label} account first. Then start the chat.</>}
+              {justInstalled?.name === spec.provider && <>{spec.label} is installed{justInstalled.version ? ` (version ${justInstalled.version})` : ''}. </>}
+              {!cli ? <>Connect your {spec.label} account first. Then start the chat.</>
+                : inAppSignIn ? <>Dispatch can run the sign-in for you and hand you the link.</>
+                  : <>Dispatch can run the sign-in for you and hand you the link. A thread that starts
+              without this just stops at a login screen you can't finish from a phone.</>}
             </div>
-            {cli && <div style={gateCommand}>{LOGIN_COMMAND[spec.provider!]}</div>}
-            {/* No CLI sign-in shell without the CLI: Settings > Accounts signs in without a terminal. */}
+            {cli && !inAppSignIn && <div style={gateCommand}>{LOGIN_COMMAND[spec.provider!]}</div>}
+            {/* A CLI that Dispatch can drive over pipes signs in here, in this card: no sign-in thread. */}
+            {inAppSignIn ? (
+              <div style={{ marginTop: 12 }}>
+                <CliAppSignIn key={spec.provider} provider={spec.provider!} label={spec.label}
+                  onDone={() => { void api.recheckProviders(true).then(setProviders).catch(() => {}); }} />
+              </div>
+            ) : (
+            /* No CLI sign-in shell without the CLI: Settings > Accounts signs in without a terminal. */
             <button type="button" disabled={signingIn}
               onClick={() => { if (cli) void signIn(spec.provider!); else { onClose(); useNavigation.getState().navigate({ view: 'settings', section: 'accounts' }); } }}
               style={gateButton(signingIn)}>
               {signingIn ? (<><Spinner size={13} /> Opening…</>) : cli ? (<><SignIn size={15} weight="bold" /> Sign in to {spec.label}</>) : (<><SignIn size={15} weight="bold" /> Sign in under Settings › Accounts</>)}
             </button>
+            )}
           </div>
         ) : selectedAvailable && needsKey ? (
           <div style={gateCard}>
@@ -521,26 +574,22 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
                 {spec.label} isn't installed
               </span>
             </div>
-            <div style={{ marginTop: 6, fontSize: fontVar(12), lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
+            <div style={{ marginTop: 6, marginBottom: 9, fontSize: fontVar(12), lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
               Dispatch can install it here, on the machine running the daemon. It takes a few
               minutes, and you can leave this open.
             </div>
-            <div style={gateCommand}>{INSTALL_COMMAND[spec.provider!]}</div>
-            {installError && (
-              <div style={{ marginTop: 9, fontSize: fontVar(11.5), lineHeight: 1.5, color: 'var(--color-status-red)' }}>{installError}</div>
-            )}
-            <button type="button" disabled={installing !== null} onClick={() => void install(spec.provider!)} style={gateButton(installing !== null)}>
-              {installing === spec.provider
-                ? (<><Spinner size={13} /> Installing {spec.label}…</>)
-                : (<><DownloadSimple size={15} weight="bold" /> Install {spec.label}</>)}
-            </button>
+            <CliInstall key={spec.provider} provider={spec.provider!} label={spec.label}
+              onStatus={(status) => {
+                if (status.installed) setJustInstalled(status);
+                setProviders((prev) => (prev ?? []).filter((p) => p.name !== status.name).concat(status));
+              }} />
           </div>
         ) : (
         <>
         {/* OPTIONS — a short settings list. Mode and Model only for an agent harness; the
             plain shell says so in their place. Auto-archive is always the last row. */}
         <div style={{ display: 'flex', flexDirection: 'column' }}>
-          {showMode && cli && (
+          {showMode && cli && !handoff && (
             <Row mobile={m}>
               <span style={rowLabel}>Mode</span>
               <div style={{ display: 'flex', background: 'var(--color-elevated)', border: `1px solid ${BORDER}`, borderRadius: m ? 'var(--radius-md)' : 'var(--radius-sm)', padding: m ? 3 : 2, gap: m ? 3 : 2, width: controlWidth, boxSizing: 'border-box' }}>
@@ -584,7 +633,8 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
                   }}
                   options={[
                     ...accountList.map((a) => ({ value: a.id, label: a.label, hint: a.email ?? (a.isCli ? hostCopy('accounts.cli.hint', 'this computer') : undefined) })),
-                    { value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` },
+                    // A new Codex account is CLI-mode only, and a handoff runs Pretty.
+                    ...(handoff && accountProvider === 'codex' ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
                   ]} />
               </div>
             </Row>
@@ -654,7 +704,7 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
             </Row>
           )}
           {/* WORKTREE (W3-G) — one option row, only in a git repository. */}
-          {inRepo && can('threads.git') && (
+          {inRepo && can('threads.git') && !handoff && (
             <Row mobile={m}>
               <span onClick={() => setWorktree((v) => !v)} style={{ display: 'flex', flexDirection: 'column', gap: 2, cursor: 'pointer', flex: 1 }}>
                 <span style={rowLabel}>Run in a new worktree</span>
@@ -704,7 +754,7 @@ export function NewThreadModal({ sessionId, prompts, onClose, onCreated }: {
 
         <button type="button" disabled={busy || capabilitiesLoading} onClick={() => void create()}
           style={{ height: m ? 48 : 40, width: '100%', flex: 'none', background: ACCENT, border: 'none', borderRadius: m ? 'var(--radius-lg)' : 'var(--radius-md)', color: 'var(--color-on-accent)', fontWeight: 600, fontSize: fontVar(m ? 15 : 14), cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1, boxShadow: GLOW }}>
-          {batch ? `Start ${batch.length} thread${batch.length === 1 ? '' : 's'}` : 'Start new thread'}
+          {batch ? `Start ${batch.length} thread${batch.length === 1 ? '' : 's'}` : handoff ? `Hand off to ${spec.label}` : 'Start new thread'}
         </button>
 
         {/* RESUME — folded behind one line that names the harness and counts what's there.

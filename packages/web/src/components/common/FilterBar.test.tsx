@@ -111,8 +111,52 @@ describe('FilterBar', () => {
     expect(onChange).toHaveBeenCalledWith('mine');
   });
 
+  it('`iconOnly` shows the icon alone in a square of the row height, keeps the name, and leaves the search as it was', () => {
+    const facet = (value: string | null): FilterFacet[] => [{ id: 'project', title: 'Project', allLabel: 'All projects', value, options: PROJECTS, onChange: () => {} }];
+    const { rerender } = render(<FilterBar variant="popover" size="md" iconOnly query="" onQueryChange={() => {}} facets={facet(null)} />);
+    const button = screen.getByRole('button', { name: 'Filters' });
+    expect(button.textContent).toBe('');
+    expect(button).toHaveAttribute('title', 'Filters');
+    expect(button.style.width).toBe('32px');
+    expect(button.style.height).toBe('32px');
+    expect(screen.getByRole('searchbox').style.height).toBe('32px');
+    // With a filter on, the count shows beside the icon and the button grows to hold it.
+    rerender(<FilterBar variant="popover" size="md" iconOnly query="" onQueryChange={() => {}} facets={facet('a')} />);
+    const on = screen.getByRole('button', { name: 'Filters, 1 on' });
+    expect(on.textContent).toBe('1');
+    expect(on.style.width).toBe('');
+    expect(on.style.minWidth).toBe('32px');
+  });
+
+  it('without `iconOnly` the button keeps the word', () => {
+    render(<Harness />);
+    expect(screen.getByRole('button', { name: 'Filters' }).textContent).toBe('Filters');
+  });
+
   it('`leading` takes the search\'s place in the row', () => {
     render(<FilterBar variant="popover" leading={<span>Tabs here</span>} facets={[]} />);
     expect(screen.getByText('Tabs here').closest('[data-filterbar-row]')).toBe(screen.getByRole('button', { name: 'Filters' }).closest('[data-filterbar-row]'));
+  });
+});
+
+describe('<FilterBar> multi-select facet (2026-11-28)', () => {
+  it('presses each picked value, names them in the header and the pill, and All / Clear empty the set', () => {
+    const onChange = vi.fn();
+    const facet = { id: 'project', title: 'Project', allLabel: 'All projects', value: null, values: ['a', 'b'], onChange,
+      options: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }, { value: 'c', label: 'Gamma' }] };
+    const { rerender } = render(<FilterBar variant="popover" facets={[facet]} />);
+    expect(screen.getByTestId('applied-filters')).toHaveTextContent('Alpha, Beta');
+    fireEvent.click(screen.getByRole('button', { name: /^Filters, 1 on/ }));
+    expect(screen.getByRole('button', { name: 'Project: Alpha, Beta' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Alpha' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Gamma' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'All projects' })).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'Gamma' }));
+    expect(onChange).toHaveBeenLastCalledWith('c');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    rerender(<FilterBar variant="popover" facets={[{ ...facet, values: [] }]} />);
+    expect(screen.getByRole('button', { name: 'All projects' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Filters' })).toBeInTheDocument();
   });
 });
