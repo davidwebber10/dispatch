@@ -78,7 +78,7 @@ describe('memory routes', () => {
     const refused = await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'x' });
     expect(refused.status).toBe(403);
     expect(refused.body.error).toMatch(/off the record/);
-    expect((await request(app).get('/api/memory/threads/cA')).body).toEqual({ offRecord: true });
+    expect((await request(app).get('/api/memory/threads/cA')).body).toEqual({ offRecord: true, logEvents: 0 });
     expect((await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'y' })).status).toBe(201);
     await request(app).put('/api/memory/settings').send({ paused: true });
     expect((await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'z' })).body.error).toMatch(/paused/);

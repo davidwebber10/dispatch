@@ -306,6 +306,9 @@ export class MemoryService {
 
   offRecord(terminalId: string): boolean { return store.isOffRecord(this.db, terminalId); }
 
+  /** How many events the log holds for this thread (the thread menu asks before off the record erases them). */
+  threadLogEvents(terminalId: string): number { return this.log?.threadEvents(terminalId) ?? 0; }
+
   /** Off the record: nothing of the thread is kept from now on, and what its log holds is erased. */
   setOffRecord(terminalId: string, off: boolean): void {
     const t = terminalsDb.getById(this.db, terminalId);

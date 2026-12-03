@@ -713,7 +713,7 @@ export const api = {
   memoryDeleteEntry: (id: number, expectedSha: string) => req<{ ok: true }>(`/api/memory/entries/${id}?expectedSha=${encodeURIComponent(expectedSha)}`, { method: 'DELETE' }),
   memorySettings: () => req<MemorySettings>('/api/memory/settings'),
   memoryUpdateSettings: (p: Partial<Omit<MemorySettings, 'available'>>) => req<MemorySettings>('/api/memory/settings', { method: 'PUT', body: body(p) }),
-  memoryThread: (terminalId: string) => req<{ offRecord: boolean }>(`/api/memory/threads/${encodeURIComponent(terminalId)}`),
+  memoryThread: (terminalId: string) => req<{ offRecord: boolean; logEvents?: number }>(`/api/memory/threads/${encodeURIComponent(terminalId)}`),
   memorySetOffRecord: (terminalId: string, offRecord: boolean) => req<{ offRecord: boolean }>(`/api/memory/threads/${encodeURIComponent(terminalId)}`, { method: 'PUT', body: body({ offRecord }) }),
   listSkills: (project?: string) => req<{ skills: SkillRow[] }>(`/api/skills${project ? `?project=${encodeURIComponent(project)}` : ''}`),
   installSkill: (marketplace: string, id: string) => req<SkillRow>('/api/skills/install', { method: 'POST', body: JSON.stringify({ marketplace, id }) }),

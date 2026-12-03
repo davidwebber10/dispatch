@@ -193,7 +193,11 @@ export class EventLog {
     try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = NORMAL');
+    // An erase (off the record) overwrites what it deletes: freed pages are zeroed, and the full-text index
+    // drops the terms of a deleted event at once instead of keeping them until a merge.
+    db.pragma('secure_delete = ON');
     db.exec(SCHEMA);
+    db.prepare("INSERT INTO events_fts(events_fts, rank) VALUES ('secure-delete', 1)").run();
     for (const [table, column, type] of ADDED_COLUMNS) {
       const has = (db.prepare(`SELECT COUNT(*) AS n FROM pragma_table_info('${table}') WHERE name = ?`).get(column) as { n: number }).n > 0;
       if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
@@ -369,11 +373,21 @@ export class EventLog {
   eraseThread(project: string, threadId: string): number {
     const db = this.handle(project, false);
     if (!db) return 0;
-    return db.transaction(() => {
-      const n = db.prepare('DELETE FROM events WHERE thread_id = ?').run(threadId).changes;
+    const n = db.transaction(() => {
+      const gone = db.prepare('DELETE FROM events WHERE thread_id = ?').run(threadId).changes;
       db.prepare('DELETE FROM threads WHERE thread_id = ?').run(threadId);
-      return n;
+      return gone;
     })();
+    // The WAL still holds the pages as they were before the erase: copy back and empty it.
+    try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (err) { console.warn('[memory] could not checkpoint the log after an erase:', err); }
+    return n;
+  }
+
+  /** How many events of this thread the log holds, across the projects' files. */
+  threadEvents(threadId: string, projects: string[] = this.projects()): number {
+    let n = 0;
+    for (const p of projects) n += this.thread(p, threadId)?.events ?? 0;
+    return n;
   }
 
   /** The person forgets a project's log: the file and its side files are deleted. */
