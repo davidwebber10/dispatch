@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { ftsQuery, SNIPPET_OPEN, SNIPPET_CLOSE } from '../db/memory.js';
+import { redactKeys } from '../auth/redact-keys.js';
 
 /**
  * The event log, layer L2 of memory (spec 2026-11-17-memory-design.md, decision 9 and section 4.2).
@@ -190,6 +191,7 @@ export class EventLog {
   /**
    * Append events of one thread, in order, and refresh the thread's row. Returns how many were added.
    * Never changes an event that is there. A tool result with no tool name takes its call's name.
+   * Dispatch keys (a thread that ran `env` prints its DISPATCH_AUTH) are redacted before anything is stored.
    */
   append(project: string, thread: ThreadSnapshot, events: LogEventInput[]): number {
     const rows = events.filter((e) => LOG_KINDS.includes(e.kind) && typeof e.text === 'string');
@@ -203,7 +205,7 @@ export class EventLog {
       let firstAt: string | null = null;
       let lastAt: string | null = null;
       for (const e of rows) {
-        const { text, cut } = cutMiddle(e.text);
+        const { text, cut } = cutMiddle(redactKeys(e.text));
         let tool = e.toolName ?? null;
         if (!tool && e.kind === 'tool_result' && e.callId) tool = (callName.get(thread.id, e.callId) as { tool_name: string | null } | undefined)?.tool_name ?? null;
         ord += 1;
