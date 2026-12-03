@@ -21,7 +21,7 @@ import { SENT_MARK } from '../conversation/task-notification.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { failedInitServers, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
 import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
-import { approvalAnswer, approvalForm, elicitationTool, type ApprovalForm } from './elicitation.js';
+import { approvalAnswer, approvalForm, elicitationTool, formShape, formTitles, type ApprovalForm } from './elicitation.js';
 import { StructuredEmitter, type AnyStructuredListener, type StructuredListener, type StructuredManagerEventName, type StructuredManagerEvents } from './shared/events.js';
 
 /**
@@ -1030,7 +1030,13 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const form = approvalForm(r);
     const toolName = form ? elicitationTool(r) : null;
     if (!form || !toolName) {
-      this.answerForm(terminalId, rid, { action: 'decline' }, `${server} sent a form that is not a tool approval: declined (Dispatch cannot fill it in)`);
+      this.answerForm(terminalId, rid, { action: 'decline' }, `${server} sent a form that is not a tool approval: declined (Dispatch cannot fill it in). The form: ${formShape(r)}`);
+      // Not silent: the person sees in the thread why the call failed. The model sees only the server's
+      // reply (for Google: "Action canceled. The user declined the confirmation request.").
+      this.postEvent(terminalId, {
+        type: 'system', subtype: 'dispatch_notice', level: 'warning',
+        message: `${server} asked a question that Dispatch cannot answer${formTitles(r)}, so Dispatch declined it and the call failed. Run that step yourself in the app, or tell the thread to use another tool.`,
+      });
       return;
     }
     // The calls of this tool that may run now. The form does not say which one it is about. A call whose

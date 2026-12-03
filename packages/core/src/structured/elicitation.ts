@@ -15,7 +15,12 @@
  *
  * Such a form is a tool approval, so the manager answers it by the thread's own permission rule (the
  * same rule as a `can_use_tool` request). Any other form asks for data Dispatch cannot fill in, so it
- * is declined at once.
+ * is declined at once, with a notice in the thread and the form's redacted shape in the log (formShape).
+ *
+ * Later on 2026-12-03 Google's Docs server asked "Allow this app to use update_doc for this file?" on
+ * every edit of a doc shared with others (ALLOW_ONCE, ALLOW_RESOURCE_ALWAYS, ALLOW_TOOL_ALWAYS,
+ * DENY_ONCE). The old title rule did not take the file scope, so the form was declined and every edit
+ * failed with "Action canceled. The user declined the confirmation request."
  */
 
 type Json = Record<string, any>;
@@ -31,8 +36,12 @@ export interface ApprovalForm {
 const ALLOW_ONCE = /^(allow|approve)[_ -]?once$/i;
 /** "Deny", "Deny once", "Don't allow", "Reject". */
 const DENY = /^(deny|reject|refuse|decline|don'?t[_ -]?allow|do[_ -]not[_ -]allow)([_ -]?once)?$/i;
-/** The whole field title asks to allow the tool: "Allow claude-code to use search_threads?". */
-const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)\s*\?\s*$/i;
+/**
+ * The whole field title asks to allow the tool: "Allow claude-code to use search_threads?" (Gmail, Drive),
+ * or the same for one file: "Allow this app to use update_doc for this file?" (Docs, on a doc shared with
+ * others, 2026-12-03). The file scope is the only addition taken: any other words make it another question.
+ */
+const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)(?:\s+(?:for|on|in)\s+(?:this|these)\s+(?:files?|documents?|docs?|spreadsheets?|sheets?|presentations?|slides?|items?))?\s*\?\s*$/i;
 
 function onlyField(r: Json | null): { field: string; prop: Json; schema: Json } | null {
   if (!r || (r.mode !== undefined && r.mode !== 'form')) return null;
@@ -74,6 +83,55 @@ export function elicitationTool(request: unknown): string | null {
   const server = typeof r?.mcp_server_name === 'string' ? r.mcp_server_name.replace(/[^A-Za-z0-9_-]/g, '_') : '';
   const tool = typeof one?.prop.title === 'string' ? TOOL_TITLE.exec(one.prop.title)?.[1] : undefined;
   return server && tool ? `mcp__${server}__${tool}` : null;
+}
+
+/**
+ * Hide what a server may quote from the person's data: quoted text, **bold** text (Google puts item
+ * names there) and links. Whitespace collapses, and the text is cut to `max` characters.
+ */
+function redact(text: string, max: number): string {
+  const out = text
+    .replace(/https?:\/\/\S+/g, '<link>')
+    .replace(/\*\*[^*]*\*\*/g, '**…**')
+    .replace(/"[^"]*"|“[^”]*”|'[^'\s][^']*'|`[^`]*`/g, '"…"')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return out.length > max ? `${out.slice(0, max)}…` : out;
+}
+
+/**
+ * A short, redacted description of a form, for the daemon log: its mode, its message, and for each field
+ * the name, type, title, enum values and labels, and whether it is required. Never the person's data:
+ * quoted and bold text and links are hidden (redact()), and a default value is left out.
+ */
+export function formShape(request: unknown): string {
+  const r = request && typeof request === 'object' ? (request as Json) : {};
+  const schema = r.requested_schema ?? r.requestedSchema;
+  const props: Json = schema && typeof schema === 'object' && schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+  const required: unknown[] = Array.isArray(schema?.required) ? schema.required : [];
+  const short = (v: unknown) => redact(String(v), 60);
+  const fields = Object.entries(props).slice(0, 8).map(([name, p]) => {
+    const f: Json = p && typeof p === 'object' ? p : {};
+    const parts = [`${short(name)}: ${short(f.type ?? '?')}`];
+    if (typeof f.title === 'string') parts.push(`title "${redact(f.title, 120)}"`);
+    if (Array.isArray(f.enum)) parts.push(`enum ${f.enum.slice(0, 8).map(short).join('|')}`);
+    if (Array.isArray(f.enumNames)) parts.push(`labels ${f.enumNames.slice(0, 8).map(short).join('|')}`);
+    if (Array.isArray(f.oneOf)) parts.push(`oneOf ${f.oneOf.slice(0, 8).map((o: any) => `${short(o?.const)}=${short(o?.title)}`).join('|')}`);
+    if (required.includes(name)) parts.push('required');
+    return parts.join(', ');
+  });
+  const mode = typeof r.mode === 'string' ? r.mode : 'form';
+  const message = typeof r.message === 'string' ? redact(r.message, 200) : '';
+  return `mode ${short(mode)}, message "${message}", fields [${fields.join('; ')}]`;
+}
+
+/** The form's field titles (else names) for a notice, redacted: ` ("Account", "Region")`, or '' with none. */
+export function formTitles(request: unknown): string {
+  const r = request && typeof request === 'object' ? (request as Json) : {};
+  const schema = r.requested_schema ?? r.requestedSchema;
+  const props: Json = schema && typeof schema === 'object' && schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+  const titles = Object.entries(props).slice(0, 3).map(([name, p]) => redact(typeof p?.title === 'string' && p.title.trim() ? p.title : name, 80));
+  return titles.length ? ` (${titles.map((t) => `"${t}"`).join(', ')}${Object.keys(props).length > 3 ? ', …' : ''})` : '';
 }
 
 /** The answer to an approval form: allow this call once, or refuse it. */

@@ -8,7 +8,7 @@ import { it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StructuredSessionManager } from '../../src/structured/manager.js';
-import { approvalForm, elicitationTool } from '../../src/structured/elicitation.js';
+import { approvalForm, elicitationTool, formShape } from '../../src/structured/elicitation.js';
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude-elicit.mjs');
 let m: StructuredSessionManager;
@@ -108,6 +108,35 @@ it('any other form is declined at once (Dispatch cannot fill it in), never left 
   expect(await elicited()).toEqual({ action: 'decline' });
   expect(surfaced).toBe(false);
   expect(logs.some((l) => l.includes('declined'))).toBe(true);
+});
+
+it("Google Docs' approval form for a shared doc (\"Allow this app to use update_doc for this file?\") is a tool approval: answered \"Allow once\", never \"always\"", async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'DOCS_APPROVAL');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(logs.some((l) => l.includes('mcp__google-docs__update_doc') && l.includes('ALLOW_ONCE'))).toBe(true);
+  m.kill('t1');
+  m = new StructuredSessionManager();
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'DOCS_APPROVAL');
+  expect(await card).toMatchObject({ toolName: 'mcp__google-docs__update_doc', elicitation: { allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' } });
+});
+
+it('a declined form is not silent: the thread shows a notice that names the server and the form, and the log has its redacted shape', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'ELICIT_OTHER');
+  expect(await elicited()).toEqual({ action: 'decline' });
+  const notice = await waitForEvent((e) => e.type === 'system' && e.subtype === 'dispatch_notice');
+  expect(notice.level).toBe('warning');
+  expect(notice.message).toContain('gmail');
+  expect(notice.message).toContain('Account');
+  expect(notice.message).toMatch(/declined/i);
+  const line = logs.find((l) => l.includes('declined'));
+  expect(line).toContain('fields [account: string, title "Account", required]');
 });
 
 it('consent covers one call only: a later call with the same input that the person did not allow gets a card', async () => {
@@ -303,4 +332,34 @@ it('approvalForm reads the allow and deny values of a tool approval form, and no
   expect(approvalForm({ requested_schema: { type: 'object', properties: { approval_choice: { ...schema.properties.approval_choice, title: 'Allow this?' } }, required: ['approval_choice'] } })).toBeNull();
   expect(approvalForm({ requested_schema: { type: 'object', properties: schema.properties } })).toBeNull();
   expect(approvalForm({ requested_schema: { ...schema, properties: { approval_choice: { ...schema.properties.approval_choice, enum: ['ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } } } })).toBeNull();
+});
+
+it("approvalForm reads Google Docs' file-scoped approval form, and still refuses a title that asks for more", () => {
+  const field = (title: string) => ({ type: 'string', title, enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'], enumNames: ['Allow once', 'Always allow for this file', 'Always allow this tool', "Don't allow"] });
+  const form = (title: string) => ({ mode: 'form', mcp_server_name: 'google-docs', requested_schema: { type: 'object', properties: { approval_choice: field(title) }, required: ['approval_choice'] } });
+  // The form Google's Docs server sent on 2026-12-03 for a doc shared with others.
+  expect(approvalForm(form('Allow this app to use update_doc for this file?'))).toEqual({ field: 'approval_choice', allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });
+  expect(elicitationTool(form('Allow this app to use update_doc for this file?'))).toBe('mcp__google-docs__update_doc');
+  // The same scope wording for other kinds of Google item.
+  for (const scope of ['for this document', 'on this file', 'for this spreadsheet', 'for this presentation', 'for this item', 'for these files'])
+    expect(elicitationTool(form(`Allow this app to use update_doc ${scope}?`))).toBe('mcp__google-docs__update_doc');
+  // Anything more than the file scope is a different question: declined.
+  expect(approvalForm(form('Allow this app to use update_doc for this file and share it with the vendor?'))).toBeNull();
+  expect(approvalForm(form('Allow this app to use update_doc for all files?'))).toBeNull();
+  expect(approvalForm(form('Allow this app to use update_doc for this file forever?'))).toBeNull();
+  // The subject is at most two words, as before.
+  expect(approvalForm(form('Allow any app on the web to use update_doc for this file?'))).toBeNull();
+});
+
+it('formShape describes a form for the log without the data a server quotes', () => {
+  const shape = formShape({
+    mode: 'form',
+    message: 'You are about to update the document "Pay plan 2027", with **3 private items**. See https://docs.google.com/d/abc',
+    requested_schema: { type: 'object', properties: { approval_choice: { type: 'string', title: 'Allow this app to use update_doc for this file?', enum: ['ALLOW_ONCE', 'DENY_ONCE'], enumNames: ['Allow once', "Don't allow"], default: 'secret default' } }, required: ['approval_choice'] },
+  });
+  expect(shape).toBe('mode form, message "You are about to update the document "…", with **…**. See <link>", fields [approval_choice: string, title "Allow this app to use update_doc for this file?", enum ALLOW_ONCE|DENY_ONCE, labels Allow once|Don\'t allow, required]');
+  expect(shape).not.toContain('Pay plan');
+  expect(shape).not.toContain('private items');
+  expect(shape).not.toContain('secret default');
+  expect(formShape(null)).toBe('mode form, message "", fields []');
 });

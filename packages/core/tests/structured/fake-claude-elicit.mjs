@@ -28,6 +28,26 @@ const approval = (tool) => ({
   },
   property_order: ['approval_choice'],
 });
+// The form Google's Docs MCP server sent on 2026-12-03 for update_doc on a doc shared with others
+// (captured live on a test daemon; a private doc gets no form). The title names the file scope.
+const docsApproval = {
+  subtype: 'elicitation',
+  mcp_server_name: 'google-docs',
+  message: 'You are about to update the document "Plan", with the following update requests: (replaceAllText).',
+  mode: 'form',
+  requested_schema: {
+    type: 'object',
+    properties: {
+      approval_choice: {
+        type: 'string',
+        title: 'Allow this app to use update_doc for this file?',
+        enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'],
+        enumNames: ['Allow once', 'Always allow for this file', 'Always allow this tool', "Don't allow"],
+      },
+    },
+    required: ['approval_choice'],
+  },
+};
 const otherForm = {
   subtype: 'elicitation',
   mcp_server_name: 'gmail',
@@ -50,7 +70,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.type === 'user') {
     const text = typeof m.message?.content === 'string' ? m.message.content : JSON.stringify(m.message?.content);
     const id = `tu-${++n}`;
-    if (text.includes('ELICIT_APPROVAL')) {
+    if (text.includes('DOCS_APPROVAL')) {
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__update_doc', input: { documentId: 'd1', requests: [{ replaceAllText: {} }] } }] }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: docsApproval });
+    } else if (text.includes('ELICIT_APPROVAL')) {
       toolUse(id);
       waiting.set(`el-${n}`, { toolUseId: id });
       send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
