@@ -229,6 +229,13 @@ describe('memory routes', () => {
     expect(log.exists('B')).toBe(false);
   });
 
+  it('mounting memory does not take the place of the Chat fallback: /api/endless still answers 503 without a Chat', async () => {
+    expect((await request(app).get('/api/memory/settings')).status).toBe(200);
+    const r = await request(app).get('/api/endless/state');
+    expect(r.status).toBe(503);
+    expect(r.body).toEqual({ error: 'Chat is unavailable' });
+  });
+
   it('off by default: no block, a thread key gets nothing; the person can still turn it on', async () => {
     updateMemorySettings(db, { enabled: null });
     expect((await request(app).get('/api/memory/settings')).body).toMatchObject({ enabled: false, available: false });

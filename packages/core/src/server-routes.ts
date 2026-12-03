@@ -313,8 +313,8 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/analytics', createAnalyticsRouter(d.db));
   if (d.usageLimits) mount('/api', createUsageLimitsRouter(d.db, d.usageLimits.snapshots, { accountFor: d.usageLimits.accountFor, refreshCodex: d.usageLimits.refreshCodex, summary: d.usageLimits.summary, refresh: d.usageLimits.refresh, useResetCredit: d.usageLimits.useResetCredit }));
   if (d.endless) mount('/api/endless', createEndlessRouter(d.endless));
-  if (d.memory) mount('/api/memory', createMemoryRouter(d.memory));
   else app.use('/api/endless', ownerOnly, (_req, res) => { res.status(503).json({ error: 'Chat is unavailable' }); });
+  if (d.memory) mount('/api/memory', createMemoryRouter(d.memory));
   if (d.voice) mount('/api/voice', createVoiceRouter(d.voice));
   else app.use('/api/voice', ownerOnly, (_req, res) => { res.status(503).json({ error: 'Voice is unavailable' }); });
   mount('/api/bootstrap', createBootstrapRouter(app)); // W2-H: the launch calls in one answer, each part read through its own route
