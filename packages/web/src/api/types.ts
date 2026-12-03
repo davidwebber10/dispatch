@@ -886,17 +886,21 @@ export type MemoryScopeKey = string;
 export interface MemoryScopeInfo { scope: MemoryScopeKey; label: string; projectId: string | null; pages: number; newNotes: number; remembered: boolean; archived: boolean }
 export interface MemoryPageSummary {
   id: number; scope: MemoryScopeKey; slug: string; description: string; pinned: boolean; status: 'active' | 'retired' | 'deleted';
-  createdAt: string; updatedAt: string; updatedBy: 'user' | 'dream' | 'import'; verifiedAt: string | null; readCount: number; lastReadAt: string | null; sha: string; bytes: number;
+  createdAt: string; updatedAt: string; updatedBy: 'user' | 'import'; verifiedAt: string | null; readCount: number; lastReadAt: string | null; sha: string; bytes: number;
 }
 export type MemoryPage = Omit<MemoryPageSummary, 'bytes'> & { body: string };
 export interface MemoryNote {
   id: number; scope: MemoryScopeKey; text: string; aboutSlug: string | null; origin: 'thread' | 'user' | 'analyzer' | 'import';
   terminalId: string | null; harness: string | null; askedByUser: boolean; externalContext: boolean; sourceRef: string | null;
   createdAt: string; status: 'new' | 'used' | 'deleted';
+  /** The log events the note rests on. */
+  cites?: { thread: string; from: number; to: number }[];
 }
 export interface MemoryVersion { id: number; pageId: number; body: string; description: string; status: string; op: string; actor: string; at: string }
 export interface MemorySearchHit { kind: 'page' | 'note' | 'entry'; id: number; scope: MemoryScopeKey; slug: string | null; snippet: string; source: string }
-export interface MemoryTurnHit { id: number; terminalId: string; sessionId: string; thread: string; role: string; ref: string | null; at: string | null; snippet: string }
+/** One event of a project's event log (memory decision 9): words, a tool call, or a tool result. `ord` is its number in the thread. */
+export type MemoryLogKind = 'user' | 'assistant' | 'tool_call' | 'tool_result';
+export interface MemoryLogHit { project: string; seq: number; thread: string; threadName: string; ord: number; kind: MemoryLogKind; tool: string | null; at: string | null; snippet: string }
 export interface MemorySettings { enabled: boolean; paused: boolean; blockChars: number; projectsOff: string[]; providers?: Record<string, boolean>; available: boolean }
 export type MemoryProviderId = 'dispatch' | 'claude' | 'codex' | 'grok' | 'opencode';
 export interface MemoryProviderInfo {

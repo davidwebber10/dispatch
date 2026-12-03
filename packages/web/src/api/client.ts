@@ -7,7 +7,7 @@ import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, Se
 import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from './types';
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
-import type { MemoryScopeInfo, MemoryPageSummary, MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryTurnHit, MemorySettings, MemoryProviderInfo, MemoryEntry } from './types';
+import type { MemoryScopeInfo, MemoryPageSummary, MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryLogHit, MemorySettings, MemoryProviderInfo, MemoryEntry } from './types';
 import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings } from './types';
 
 /**
@@ -672,7 +672,9 @@ export const api = {
   memoryAddNote: (p: { scope: string; text: string; about?: string }) => req<MemoryNote>('/api/memory/notes', { method: 'POST', body: body(p) }),
   memoryDeleteNote: (id: number) => req<{ ok: true }>(`/api/memory/notes/${id}`, { method: 'DELETE' }),
   memorySearch: (q: string, scope?: string) => req<{ results: MemorySearchHit[] }>(`/api/memory/search?q=${encodeURIComponent(q)}${scope ? `&scope=${encodeURIComponent(scope)}` : ''}`),
-  memorySearchConversations: (q: string, project?: string | null) => req<{ results: MemoryTurnHit[] }>(`/api/memory/search?in=conversations&q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
+  memorySearchLog: (q: string, project?: string | null) => req<{ results: MemoryLogHit[] }>(`/api/memory/search?in=log&q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
+  /** Forget a project's event log (the file is deleted). */
+  memoryForgetLog: (project: string) => req<{ erased: string[] }>(`/api/memory/log?project=${encodeURIComponent(project)}`, { method: 'DELETE' }),
   memoryBlock: (project: string | null) => req<{ text: string; chars: number; cap: number }>(`/api/memory/block${project ? `?project=${encodeURIComponent(project)}` : ''}`),
   memoryProviders: (project: string | null) => req<{ providers: MemoryProviderInfo[] }>(`/api/memory/providers${project ? `?project=${encodeURIComponent(project)}` : ''}`),
   memorySetProviderRead: (id: string, reading: boolean) => req<{ providers: MemoryProviderInfo[] }>(`/api/memory/providers/${encodeURIComponent(id)}`, { method: 'PUT', body: body({ reading }) }),

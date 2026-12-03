@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Brain, PushPin, Trash, ChatCircleText, Note } from '@phosphor-icons/react';
+import { Brain, PushPin, Trash, ChatCircleText, Note, Wrench, ArrowBendDownLeft } from '@phosphor-icons/react';
 import { api } from '../../api/client';
-import type { MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryTurnHit, MemoryEntry, MemoryProviderInfo } from '../../api/types';
+import type { MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryLogHit, MemoryEntry, MemoryProviderInfo } from '../../api/types';
 import { ApiError } from '../../api/client';
 import { Select } from '../common/Select';
 import { useMemory, projectOfScope } from '../../stores/memory';
@@ -28,6 +28,14 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function Snippet({ text }: { text: string }) {
   const parts = text.split(/(\u0002[^\u0003]*\u0003)/g);
   return <>{parts.map((p, k) => (p.startsWith('\u0002') ? <mark key={k}>{p.slice(1, -1)}</mark> : <span key={k}>{p}</span>))}</>;
+}
+
+/** A log event's kind, in words: who spoke, or which tool was called or answered. */
+const LOG_ICON: Record<MemoryLogHit['kind'], typeof Note> = { user: ChatCircleText, assistant: ChatCircleText, tool_call: Wrench, tool_result: ArrowBendDownLeft };
+function logKindLabel(h: Pick<MemoryLogHit, 'kind' | 'tool'>): string {
+  if (h.kind === 'user') return 'you';
+  if (h.kind === 'assistant') return 'agent';
+  return `${h.kind === 'tool_call' ? 'tool call' : 'tool result'}${h.tool ? ` ${h.tool}` : ''}`;
 }
 
 const ORIGIN: Record<string, string> = { thread: 'a thread', user: 'you', analyzer: 'Dispatch', import: 'an import' };
@@ -91,7 +99,20 @@ export function MemoryScopePanel() {
       </SettingsGroup>
       <EntriesGroup entries={entries} providers={providers} onOpen={setOpenEntry} />
       <ProvidersGroup providers={providers} run={run} />
+      {projectId && <ForgetLog projectId={projectId} label={info?.label ?? 'this project'} run={run} />}
     </div>
+  );
+}
+
+/** The person erases a project's event log (the file is deleted). New events of its threads come in again. */
+function ForgetLog({ projectId, label, run }: { projectId: string; label: string; run: (fn: () => Promise<unknown>) => Promise<void> }) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <SettingsGroup footer="The log holds every turn of this project's threads, word for word, with tool calls and results. Threads search it; nothing in it is ever changed.">
+      <SettingsRow label="Forget this project's log" ariaLabel="Forget this project's log" danger onClick={() => setConfirm(true)} />
+      <ConfirmModal open={confirm} title={`Forget the log of ${label}?`} message="Dispatch deletes every event that threads of this project said and did. Pages and notes stay. New turns go into a new log."
+        confirmLabel="Forget" danger onConfirm={() => { setConfirm(false); void run(() => api.memoryForgetLog(projectId)); }} onCancel={() => setConfirm(false)} />
+    </SettingsGroup>
   );
 }
 
@@ -165,13 +186,13 @@ function PagesGroup({ scope, pages, onOpen, run }: { scope: string; pages: Retur
 function Search({ scope, projectId, onOpenPage }: { scope: string; projectId: string | null; onOpenPage: (id: number) => void }) {
   const [q, setQ] = useState('');
   const [where, setWhere] = useState<'memory' | 'conversations'>('memory');
-  const [hits, setHits] = useState<MemorySearchHit[] | MemoryTurnHit[] | null>(null);
+  const [hits, setHits] = useState<MemorySearchHit[] | MemoryLogHit[] | null>(null);
   useEffect(() => {
     const query = q.trim();
     if (!query) { setHits(null); return; }
     let live = true;
     const t = setTimeout(() => {
-      const p = where === 'memory' ? api.memorySearch(query, scope) : api.memorySearchConversations(query, projectId);
+      const p = where === 'memory' ? api.memorySearch(query, scope) : api.memorySearchLog(query, projectId);
       p.then((r) => { if (live) setHits(r.results); }).catch(() => { if (live) setHits([]); });
     }, 250);
     return () => { live = false; clearTimeout(t); };
@@ -192,10 +213,10 @@ function Search({ scope, projectId, onOpenPage }: { scope: string; projectId: st
                 hint={<><span style={{ font: `500 ${fontVar(10.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)' }}>{h.source}</span> <Snippet text={h.snippet} /></>}
                 onClick={h.kind === 'page' ? () => onOpenPage(h.id) : undefined} />
             ))
-            : (hits as MemoryTurnHit[]).map((h) => (
-              <SettingsRow key={h.id} icon={ChatCircleText} label={`${h.thread} · ${h.role === 'user' ? 'you' : 'agent'}`} ariaLabel={`Open thread ${h.thread}`}
-                hint={<><span style={{ display: 'block' }}>{when(h.at)}</span><Snippet text={h.snippet} /></>}
-                onClick={() => useUI.getState().requestOpenThread({ sessionId: h.sessionId, terminalId: h.terminalId })} />
+            : (hits as MemoryLogHit[]).map((h) => (
+              <SettingsRow key={`${h.project}-${h.seq}`} icon={LOG_ICON[h.kind]} label={`${h.threadName} · ${logKindLabel(h)}`} ariaLabel={`Open thread ${h.threadName}`}
+                hint={<><span style={{ display: 'block' }}>{when(h.at)} · event {h.ord}</span><Snippet text={h.snippet} /></>}
+                onClick={() => useUI.getState().requestOpenThread({ sessionId: h.project, terminalId: h.thread })} />
             ))}
         </SettingsGroup>
       )}
@@ -203,7 +224,7 @@ function Search({ scope, projectId, onOpenPage }: { scope: string; projectId: st
   );
 }
 
-const ACTOR: Record<string, string> = { user: 'you', dream: 'a dream', import: 'an import' };
+const ACTOR: Record<string, string> = { user: 'you', import: 'an import' };
 
 /** One page: the text, edit (with the sha the editor started from), pin, delete, newer notes, history. */
 function PageView({ id, onBack }: { id: number; onBack: () => void }) {
@@ -253,12 +274,12 @@ function PageView({ id, onBack }: { id: number; onBack: () => void }) {
         </SettingsGroup>
       )}
       {notes.length > 0 && (
-        <SettingsGroup title="Newer notes about this page" footer="A dream merges them into the page later. Until then, threads that read the page see them under it.">
+        <SettingsGroup title="Newer notes about this page" footer="Threads that read the page see these notes under it, so a correction counts at once. Edit the page to fold one in.">
           {notes.map((n) => <SettingsRow key={n.id} icon={Note} label={n.text} hint={noteSource(n)} />)}
         </SettingsGroup>
       )}
       <SettingsGroup>
-        <SettingsRow label="Pin" hint="A pinned page is named first in “Where to start”." control={<Toggle on={page.pinned} label="Pin" onClick={() => void act(() => api.memoryUpdatePage(page.id, { pinned: !page.pinned }))} />} />
+        <SettingsRow label="Pin" hint="A pinned page is named in the text that every new thread gets." control={<Toggle on={page.pinned} label="Pin" onClick={() => void act(() => api.memoryUpdatePage(page.id, { pinned: !page.pinned }))} />} />
         <SettingsRow label="Delete page" ariaLabel="Delete page" danger onClick={() => setConfirm(true)} />
       </SettingsGroup>
       <SettingsDisclosure label="History" hint="Every version. Restore puts one back as the newest version." testId="memory-history">

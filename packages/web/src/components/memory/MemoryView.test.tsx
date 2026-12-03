@@ -69,6 +69,27 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
     await waitFor(() => expect(api.memoryUpdateSettings).toHaveBeenCalledWith({ projectsOff: ['p1'] }));
   });
 
+  it('Conversations search shows the kind of each log event and opens its thread', async () => {
+    vi.spyOn(api, 'memorySearchLog').mockResolvedValue({ results: [
+      { project: 'p1', seq: 3, thread: 't1', threadName: 'Deploy thread', ord: 3, kind: 'tool_result', tool: 'Bash', at: '2026-12-01T10:00:00Z', snippet: 'rolled \u0002out\u0003' },
+      { project: 'p1', seq: 1, thread: 't1', threadName: 'Deploy thread', ord: 1, kind: 'user', tool: null, at: '2026-12-01T09:59:00Z', snippet: 'roll \u0002out\u0003 please' },
+    ] });
+    render(<MemoryView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Conversations' }));
+    fireEvent.change(screen.getByPlaceholderText('Search past conversations…'), { target: { value: 'out' } });
+    expect(await screen.findByText('Deploy thread · tool result Bash')).toBeTruthy();
+    expect(screen.getByText('Deploy thread · you')).toBeTruthy();
+    expect(api.memorySearchLog).toHaveBeenCalledWith('out', 'p1');
+  });
+
+  it('forgets a project\'s log after a confirmation', async () => {
+    vi.spyOn(api, 'memoryForgetLog').mockResolvedValue({ erased: ['p1'] });
+    render(<MemoryView />);
+    fireEvent.click(await screen.findByRole('button', { name: "Forget this project's log" }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget' }));
+    await waitFor(() => expect(api.memoryForgetLog).toHaveBeenCalledWith('p1'));
+  });
+
   it('off (the default): one row with its switch and one sentence; the switch turns memory on', async () => {
     settings = { ...settings, enabled: false, available: false };
     render(<MemoryView />);
