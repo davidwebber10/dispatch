@@ -273,7 +273,7 @@ export function EventRow({ e, lit }: { e: MemoryLogEvent; lit: boolean }) {
     <div data-testid="memory-event" data-ord={e.ord} data-kind={e.kind} data-lit={lit ? 'true' : undefined}
       style={{
         display: 'flex', flexWrap: 'wrap', gap: '4px 10px', padding: '8px 10px', marginBottom: 4, borderRadius: 'var(--radius-sm)',
-        borderLeft: `2px solid ${lit ? 'var(--color-accent)' : 'transparent'}`,
+        boxShadow: lit ? 'inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 55%, transparent)' : undefined,
         background: lit ? 'color-mix(in srgb, var(--color-accent) 9%, transparent)' : e.kind === 'user' ? 'var(--color-pane)' : 'transparent',
       }}>
       {/* On a narrow pane (the phone) the label goes above the text. */}
