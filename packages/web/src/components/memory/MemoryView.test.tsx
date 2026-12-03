@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MemoryView, MemorySection } from './MemoryView';
 import { api } from '../../api/client';
 import { useMemory } from '../../stores/memory';
+import { useMemoryBrowser } from '../../stores/memoryBrowser';
 import type { MemoryNote, MemoryPage, MemoryPageSummary, MemorySettings, MemoryProviderInfo, MemoryEntry } from '../../api/types';
 import { ApiError } from '../../api/client';
 import { pickOption } from '../../test/select';
@@ -23,6 +24,8 @@ const entry: MemoryEntry = { id: 5, provider: 'claude', scope: 'project:p1', rel
 beforeEach(() => {
   settings = { enabled: true, paused: false, blockChars: 4000, projectsOff: [], available: true };
   useMemory.setState({ scopes: null, settings: null, scope: 'project:p1', pages: null, notes: null, block: null, error: null });
+  useMemoryBrowser.setState({ projects: null, selection: { kind: 'scope' }, threads: null, thread: null, events: [], highlight: null, hits: null, query: '', error: null });
+  vi.spyOn(api, 'memoryLogProjects').mockResolvedValue({ projects: [] });
   vi.spyOn(api, 'memoryScopes').mockResolvedValue({ scopes: [
     { scope: 'you', label: 'You', projectId: null, pages: 0, newNotes: 0, remembered: true, archived: false },
     { scope: 'project:p1', label: 'web-app', projectId: 'p1', pages: 1, newNotes: 1, remembered: true, archived: false },
@@ -47,7 +50,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 describe('the Memory view (spec 2026-11-17, part 5)', () => {
   it('shows the scopes, what threads see, the pages and the new notes of the scope', async () => {
     render(<MemoryView />);
-    const nav = await screen.findByRole('navigation', { name: 'Memory scopes' });
+    const nav = await screen.findByRole('navigation', { name: 'Memory' });
     expect(within(nav).getByText('You')).toBeTruthy();
     expect(within(nav).getByRole('button', { name: /web-app/ }).getAttribute('aria-current')).toBe('page');
     expect(await screen.findByText(/What threads see \(1,234 of 4,000 characters\)/)).toBeTruthy();
@@ -69,7 +72,7 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
     await waitFor(() => expect(api.memoryUpdateSettings).toHaveBeenCalledWith({ projectsOff: ['p1'] }));
   });
 
-  it('Conversations search shows the kind of each log event and opens its thread', async () => {
+  it('Conversations search shows the kind of each log event and opens the browser at that event', async () => {
     vi.spyOn(api, 'memorySearchLog').mockResolvedValue({ results: [
       { project: 'p1', seq: 3, thread: 't1', threadName: 'Deploy thread', ord: 3, kind: 'tool_result', tool: 'Bash', at: '2026-12-01T10:00:00Z', snippet: 'rolled \u0002out\u0003' },
       { project: 'p1', seq: 1, thread: 't1', threadName: 'Deploy thread', ord: 1, kind: 'user', tool: null, at: '2026-12-01T09:59:00Z', snippet: 'roll \u0002out\u0003 please' },
@@ -80,6 +83,9 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
     expect(await screen.findByText('Deploy thread · tool result Bash')).toBeTruthy();
     expect(screen.getByText('Deploy thread · you')).toBeTruthy();
     expect(api.memorySearchLog).toHaveBeenCalledWith('out', 'p1');
+    const open = vi.spyOn(useMemoryBrowser.getState(), 'openCite').mockResolvedValue();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Deploy thread at event 3' }));
+    expect(open).toHaveBeenCalledWith({ project: 'p1', thread: 't1', from: 3, to: 3 });
   });
 
   it('forgets a project\'s log after a confirmation', async () => {
@@ -94,11 +100,11 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
     settings = { ...settings, enabled: false, available: false };
     render(<MemoryView />);
     expect(await screen.findByText(/When memory is on, threads keep notes between threads/)).toBeTruthy();
-    expect(screen.queryByRole('navigation', { name: 'Memory scopes' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Memory' })).toBeNull();
     expect(screen.queryByText(/What threads see/)).toBeNull();
     fireEvent.click(screen.getByRole('switch', { name: 'Memory' }));
     await waitFor(() => expect(api.memoryUpdateSettings).toHaveBeenCalledWith({ enabled: true }));
-    expect(await screen.findByRole('navigation', { name: 'Memory scopes' })).toBeTruthy();
+    expect(await screen.findByRole('navigation', { name: 'Memory' })).toBeTruthy();
   });
 
   it('Settings > Memory (the phone) is the same: off shows only the switch', async () => {

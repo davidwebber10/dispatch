@@ -5,7 +5,7 @@ import type { MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryLogH
 import { ApiError } from '../../api/client';
 import { Select } from '../common/Select';
 import { useMemory, projectOfScope } from '../../stores/memory';
-import { useUI } from '../../stores/ui';
+import { useMemoryBrowser } from '../../stores/memoryBrowser';
 import { Markdown } from '../Markdown';
 import { ConfirmModal } from '../common/ConfirmModal';
 import {
@@ -214,9 +214,9 @@ function Search({ scope, projectId, onOpenPage }: { scope: string; projectId: st
                 onClick={h.kind === 'page' ? () => onOpenPage(h.id) : undefined} />
             ))
             : (hits as MemoryLogHit[]).map((h) => (
-              <SettingsRow key={`${h.project}-${h.seq}`} icon={LOG_ICON[h.kind]} label={`${h.threadName} · ${logKindLabel(h)}`} ariaLabel={`Open thread ${h.threadName}`}
+              <SettingsRow key={`${h.project}-${h.seq}`} icon={LOG_ICON[h.kind]} label={`${h.threadName} · ${logKindLabel(h)}`} ariaLabel={`Open ${h.threadName} at event ${h.ord}`}
                 hint={<><span style={{ display: 'block' }}>{when(h.at)} · event {h.ord}</span><Snippet text={h.snippet} /></>}
-                onClick={() => useUI.getState().requestOpenThread({ sessionId: h.project, terminalId: h.thread })} />
+                onClick={() => void useMemoryBrowser.getState().openCite({ project: h.project, thread: h.thread, from: h.ord, to: h.ord })} />
             ))}
         </SettingsGroup>
       )}
