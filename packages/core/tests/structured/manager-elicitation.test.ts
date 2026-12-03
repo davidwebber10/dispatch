@@ -270,6 +270,19 @@ it('a call with no tool_result is forgotten at the end of the turn, so a later f
   expect(await card).toMatchObject({ input: { query: 'newer_than:1d', pageSize: 3 } });
 });
 
+it("a subagent's result does not end the main call's form: its card stays", async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'SUB_RESULT');
+  const p = await card;
+  await waitForEvent((e) => e.type === 'result' && e.result === 'sub done');
+  expect(m.getPending('t1')).toMatchObject({ requestId: p.requestId });
+  const answer = elicited();
+  m.answerPermission('t1', p.requestId, { behavior: 'allow' });
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+});
+
 it('approvalForm reads the allow and deny values of a tool approval form, and nothing else', () => {
   const schema = { type: 'object', properties: { approval_choice: { type: 'string', title: 'Allow claude-code to use trash_file?', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] };
   expect(approvalForm({ mode: 'form', requested_schema: schema })).toEqual({ field: 'approval_choice', allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });

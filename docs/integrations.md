@@ -149,6 +149,11 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   - a form for a tool with no call running gets "Don't allow". A call whose own permission card is
     still open has not run, so it is not counted.
 
+  Known limits: the form does not name its call, so Dispatch matches it to the open calls of its
+  tool. A form whose call Dispatch never saw gets "Don't allow" (the call fails, it does not hang).
+  When the person allowed two calls of one tool and one call asks twice, the second form can use the
+  other call's consent.
+
   Dispatch never picks "Always allow". A form that is not exactly such an approval (one required
   choice with an "allow once" value, a refusing value, and a title that names the tool) is declined at
   once. Each answer is a timestamped line in the daemon log. A server that sends its own

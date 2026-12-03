@@ -90,6 +90,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}` });
       send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:a' }, tool_use_id: id } });
       send({ type: 'control_request', request_id: `req-${n}-b`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:b' }, tool_use_id: `${id}-b` } });
+    } else if (text.includes('SUB_RESULT')) {
+      // A subagent's result (it carries its parent id) while the main call's form waits for its card.
+      toolUse(id);
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
+      setTimeout(() => send({ type: 'result', subtype: 'success', is_error: false, result: 'sub done', session_id: 's1', parent_tool_use_id: 'agent-1' }), 50);
     } else if (text.includes('SERIAL_CALLS')) {
       // Two calls of one tool; only A asks for permission now. B asks after A ends (never, here).
       toolUse(id, { query: 'from:a' });

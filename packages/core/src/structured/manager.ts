@@ -795,18 +795,23 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // stale. Cleared before the settle emits below, so the status sees it while the turn is open.
         // A background subagent's request is not: it outlives the main turn (subagents-v1).
         const keep = (p: PendingPermission) => !!(p.agentId && session.subagents?.isRunning(p.agentId));
-        // A call with no tool_result by now (an interrupt) is over, unless a running subagent owns it.
-        for (const id of [...(session.mcpOpen?.keys() ?? [])]) {
-          const owner = session.toolOwner?.get(id);
-          if (!(owner && session.subagents?.isRunning(owner))) session.mcpOpen?.delete(id);
+        // Only the main turn's result ends its calls and forms (a subagent's result carries its parent id).
+        if (event?.parent_tool_use_id == null) {
+          // A call with no tool_result by now (an interrupt) is over, unless a running subagent owns it.
+          for (const id of [...(session.mcpOpen?.keys() ?? [])]) {
+            const owner = session.toolOwner?.get(id);
+            if (!(owner && session.subagents?.isRunning(owner))) session.mcpOpen?.delete(id);
+          }
+          // A server's form may come from a background call whose owner is not known: it is answered
+          // ("Don't allow") before its card goes, never left for the CLI to wait on.
+          for (const p of [...(session.pendingQueue ?? []), ...(session.pending ? [session.pending] : [])]) {
+            if (p.elicitation && !keep(p)) this.answerForm(terminalId, p.requestId, approvalAnswer(p.elicitation, false), `${p.toolName}: answered ${p.elicitation.deny} (its card was still open when the turn ended)`);
+          }
         }
-        // A server's form may come from a background call whose owner is not known: it is answered
-        // ("Don't allow") before its card goes, never left for the CLI to wait on.
-        for (const p of [...(session.pendingQueue ?? []), ...(session.pending ? [session.pending] : [])]) {
-          if (p.elicitation && !keep(p)) this.answerForm(terminalId, p.requestId, approvalAnswer(p.elicitation, false), `${p.toolName}: answered ${p.elicitation.deny} (its card was still open when the turn ended)`);
-        }
-        if (session.pendingQueue?.length) session.pendingQueue = session.pendingQueue.filter(keep);
-        if (session.pending && !keep(session.pending)) this.clearPending(terminalId, session);
+        // A subagent's result never drops a form card: nothing would answer the form then.
+        const stays = (p: PendingPermission) => keep(p) || (!!p.elicitation && event?.parent_tool_use_id != null);
+        if (session.pendingQueue?.length) session.pendingQueue = session.pendingQueue.filter(stays);
+        if (session.pending && !stays(session.pending)) this.clearPending(terminalId, session);
         // A subagent that was not sent to the background ends with its call; one still running at the
         // main turn's end was cut off with it.
         session.subagents?.stopAll(undefined, (a) => a.background !== true && a.parentId === null && event.is_error === true);
@@ -1039,7 +1044,8 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
       return;
     }
-    const refusal = calls.map((c) => c.input).map((input) => {
+    // The policy sees every call the form can be about, also one that runs with no can_use_tool.
+    const refusal = open.map((c) => c.input).map((input) => {
       const rule = autonomousRule(toolName, input);
       return (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(toolName, input) : null);
     }).find((v) => v && !v.allow);
@@ -1053,6 +1059,8 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const allowedOnce = !!session.allowOnce?.known && calls.every((c) => sameToolCall(session.allowOnce!, { toolName, input: c.input }));
     if (allowedByPerson || allowedOnce) {
       if (unused) unused.call.formAnswered = true;
+      // "Allow this" covers one use, as in the can_use_tool path.
+      else if (allowedOnce) void this.endAllowOnce(terminalId, session);
       this.answerForm(terminalId, rid, approvalAnswer(form, true), `${toolName}: answered ${form.allow} (the person allowed this call)`);
       return;
     }
