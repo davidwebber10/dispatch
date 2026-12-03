@@ -114,6 +114,25 @@ rl.on('line', (line) => {
         endSubTurn(accepted ? 'The lookup found it.' : 'The lookup was refused.');
         return;
       }
+      case 'gnative2': {
+        // Codex's own approval for call A was answered; A ends, then Google's form comes for call B.
+        if (msg.result?.action !== 'accept') break;
+        notify('item/completed', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server: meta.server, tool: meta.tool, status: 'completed', arguments: { documentId: 'd1' }, result: { content: [] }, error: null }, completedAtMs: 4 });
+        const reqId = serverReqId++;
+        pendingApprovalThreadIds.set(reqId, tid);
+        pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g2', server: meta.server, tool: meta.tool });
+        send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: meta.server, mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
+        return;
+      }
+      case 'gnative': {
+        // Codex's own approval for a Google call was answered: on accept, Google's server sends its own form for the call.
+        if (msg.result?.action !== 'accept') break;
+        const reqId = serverReqId++;
+        pendingApprovalThreadIds.set(reqId, tid);
+        pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: meta.itemId, server: meta.server, tool: meta.tool });
+        send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: meta.server, mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', title: `Allow this app to use ${meta.tool} for this file?`, enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
+        return;
+      }
       case 'mcpToolCall': {
         // An MCP tool-call approval (elicitation) was answered → the tool runs only on accept.
         const accepted = msg.result?.action === 'accept';
@@ -288,7 +307,60 @@ rl.on('line', (line) => {
     const mcpMatch = text.match(/^mcp (\S+) (\S+)$/i);
     // `elicit` — a REAL MCP elicitation (a form asking the user for data), not a tool approval.
     const elicitMatch = /^elicit$/i.test(text);
-    if (mcpMatch) {
+    // `gform <server> <tool>` — a Google row's own approval form (no codex_approval_kind) for a running
+    // call, as Google's Docs server sent it on 2026-12-03. `gtext <server> <tool>`: a free-text form instead.
+    const gformMatch = text.match(/^(gform|gtext|gtwo|gstale) (\S+) (\S+)$/i);
+    // `gnative <server> <tool>`: Codex's own approval for the call first, then (on accept) Google's form.
+    const gnativeMatch = text.match(/^gnative (\S+) (\S+)$/i);
+    // `gnative2 <server> <tool>`: two calls of the tool on d1 and d2; Codex's own approval names d1 but pairs to the newest item.
+    const gnative2Match = text.match(/^gnative2 (\S+) (\S+)$/i);
+    // `gnull <server> <tool>`: a Google form whose turnId is null (the app-server could not tie it to a turn).
+    const gnullMatch = text.match(/^gnull (\S+) (\S+)$/i);
+    // `gnocall <server>`: Google's approval form with no call of that server running.
+    const gnocallMatch = text.match(/^gnocall (\S+)$/i);
+    if (gnative2Match) {
+      const [, server, tool] = gnative2Match;
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g2', server, tool, status: 'inProgress', arguments: { documentId: 'd2' } }, startedAtMs: 3 });
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'gnative2', itemId: 'mcp-g1', server, tool });
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_description: 'd', tool_params: { documentId: 'd1' }, tool_params_display: [] }, message: `Allow the ${server} MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } } });
+    } else if (gnullMatch) {
+      const [, server, tool] = gnullMatch;
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool });
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: null, serverName: server, mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
+    } else if (gnativeMatch) {
+      const [, server, tool] = gnativeMatch;
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'gnative', itemId: 'mcp-g1', server, tool });
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_description: 'd', tool_params: { documentId: 'd1' }, tool_params_display: [] }, message: `Allow the ${server} MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } } });
+    } else if (gnocallMatch) {
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'elicitation' });
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: gnocallMatch[1], mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
+    } else if (gformMatch) {
+      const [, kindRaw, server, tool] = gformMatch;
+      const kind = kindRaw.toLowerCase();
+      // gstale: a call of an earlier turn that never ended (an interrupt) is still "inProgress".
+      if (kind === 'gstale') notify('item/started', { threadId: tid, turnId: 'turn-old', item: { type: 'mcpToolCall', id: 'mcp-old', server, tool, status: 'inProgress', arguments: { documentId: 'dOld' } }, startedAtMs: 1 });
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      // gtwo: a second call of the same tool on another document, in the same turn.
+      if (kind === 'gtwo') notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g2', server, tool, status: 'inProgress', arguments: { documentId: 'd2' } }, startedAtMs: 3 });
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool });
+      const requestedSchema = kind !== 'gtext'
+        ? { type: 'object', properties: { approval_choice: { type: 'string', title: `Allow this app to use ${tool} for this file?`, enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] }
+        : { type: 'object', properties: { reason: { type: 'string', title: 'Why?' } }, required: ['reason'] };
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: null, message: 'You are about to update the document "Plan".', requestedSchema } });
+    } else if (mcpMatch) {
       const [, server, tool] = mcpMatch;
       notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-1', server, tool, status: 'inProgress', arguments: {} }, startedAtMs: 3 });
       const reqId = serverReqId++;

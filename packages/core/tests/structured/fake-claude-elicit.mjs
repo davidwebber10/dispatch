@@ -28,6 +28,26 @@ const approval = (tool) => ({
   },
   property_order: ['approval_choice'],
 });
+// The form Google's Docs MCP server sent on 2026-12-03 for update_doc on a doc shared with others
+// (captured live on a test daemon; a private doc gets no form). The title names the file scope.
+const docsApproval = {
+  subtype: 'elicitation',
+  mcp_server_name: 'google-docs',
+  message: 'You are about to update the document "Plan", with the following update requests: (replaceAllText).',
+  mode: 'form',
+  requested_schema: {
+    type: 'object',
+    properties: {
+      approval_choice: {
+        type: 'string',
+        title: 'Allow this app to use update_doc for this file?',
+        enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'],
+        enumNames: ['Allow once', 'Always allow for this file', 'Always allow this tool', "Don't allow"],
+      },
+    },
+    required: ['approval_choice'],
+  },
+};
 const otherForm = {
   subtype: 'elicitation',
   mcp_server_name: 'gmail',
@@ -50,7 +70,33 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.type === 'user') {
     const text = typeof m.message?.content === 'string' ? m.message.content : JSON.stringify(m.message?.content);
     const id = `tu-${++n}`;
-    if (text.includes('ELICIT_APPROVAL')) {
+    if (text.includes('DOCS_APPROVAL') || text.includes('ODD_WORDING')) {
+      // ODD_WORDING: the same Google form in words Dispatch has never seen (a Google row is not read by its wording).
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__update_doc', input: { documentId: 'd1', requests: [{ replaceAllText: {} }] } }] }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: id });
+      const request = text.includes('ODD_WORDING')
+        ? { ...docsApproval, message: 'Heads up: the vendor wants to proceed.', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Let the vendor go ahead with this change?' } } } }
+        : docsApproval;
+      send({ type: 'control_request', request_id: `el-${n}`, request });
+    } else if (text.includes('DOCS_READ_ALLOWED')) {
+      // The person allows a read (can_use_tool); an edit of the same server runs with no can_use_tool (the CLI's
+      // own rules let it run). Then a form whose title names the edit: the read's yes must not answer it.
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-u`, name: 'mcp__google-docs__update_doc', input: { documentId: 'd2' } }] }, parent_tool_use_id: null });
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, formToolUseId: `${id}-u`, thenRequest: docsApproval });
+      send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' }, tool_use_id: id } });
+    } else if (text.includes('DOCS_TWO_TOOLS')) {
+      // A read and an edit of the same Docs server run; the form's title names no tool and its message
+      // quotes a document called "get_doc". The form may be about either call.
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-u`, name: 'mcp__google-docs__update_doc', input: { documentId: 'd2' } }] }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, message: 'You are about to change the document "get_doc".', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Go ahead?' } } } } });
+    } else if (text.includes('ACME_FORM') || text.includes('ACME_208')) {
+      // A form from a server that is not a Google row: the #208 rule (the title must ask to allow the tool).
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__acme__lookup', input: { q: 1 } }] }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: id });
+      const title = text.includes('ACME_208') ? 'Allow claude-code to use lookup?' : 'Allow this app to use lookup for this file?';
+      send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, mcp_server_name: 'acme', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title } } } } });
+    } else if (text.includes('ELICIT_APPROVAL')) {
       toolUse(id);
       waiting.set(`el-${n}`, { toolUseId: id });
       send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
@@ -87,7 +133,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       // A runs and its server sends a form while B's card is still open.
       toolUse(id, { query: 'from:a' });
       toolUse(`${id}-b`, { query: 'from:b' });
-      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}` });
+      // No turn end after A's answer: B's card must stay open (a result would end the turn and clear it).
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, noResult: true });
       send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:a' }, tool_use_id: id } });
       send({ type: 'control_request', request_id: `req-${n}-b`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:b' }, tool_use_id: `${id}-b` } });
     } else if (text.includes('SUB_RESULT')) {
@@ -115,6 +162,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       // A call that never gets its tool_result (an interrupt), then the turn ends.
       toolUse(id, { query: 'stale' });
       send({ type: 'result', subtype: 'success', is_error: false, result: 'interrupted', session_id: 's1' });
+    } else if (text.includes('PRIVATE_FORM')) {
+      // A data form whose field title quotes a doc name and an email address.
+      toolUse(id);
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: { ...otherForm, requested_schema: { type: 'object', properties: { send_to: { type: 'string', title: 'Send "Pay plan 2027" to pat@example.com?' } }, required: ['send_to'] } } });
     } else if (text.includes('ELICIT_OTHER')) {
       toolUse(id);
       waiting.set(`el-${n}`, { toolUseId: id });
@@ -137,8 +189,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: w.toolUseId, content: 'DENIED' }] }, parent_tool_use_id: null });
         return;
       }
-      waiting.set(w.then, w.thenAgain ? { toolUseId: w.toolUseId, again: w.thenAgain } : { toolUseId: w.toolUseId });
-      send({ type: 'control_request', request_id: w.then, request: approval('search_threads') });
+      waiting.set(w.then, w.thenAgain ? { toolUseId: w.toolUseId, again: w.thenAgain } : { toolUseId: w.formToolUseId ?? w.toolUseId, ...(w.noResult ? { noResult: true } : {}) });
+      send({ type: 'control_request', request_id: w.then, request: w.thenRequest ?? approval('search_threads') });
       return;
     }
     if (w.again) {

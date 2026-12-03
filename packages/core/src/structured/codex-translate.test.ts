@@ -251,6 +251,39 @@ describe('CodexTranslator — approvals (the escalate/auto-allow membrane input)
     expect((out[0] as any).pending.toolName).toBe('mcp__probe__ping');
   });
 
+  it("a Google form for a call that had Codex's own approval gets a card id of its own: the first answer cannot resolve it", () => {
+    const t = new CodexTranslator();
+    t.translate({ method: 'item/started', params: { threadId: 'th', turnId: 'tu', item: { type: 'mcpToolCall', id: 'exec-9', server: 'google-docs', tool: 'update_doc', status: 'inProgress', arguments: { documentId: 'd1' } } } } as any);
+    const native = t.translate({ method: 'mcpServer/elicitation/request', id: 61, params: { threadId: 'th', turnId: 'tu', serverName: 'google-docs', mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: {} }, message: 'Allow the google-docs MCP server to run tool "update_doc"?', requestedSchema: { type: 'object', properties: {} } } } as any);
+    const google = t.translate({ method: 'mcpServer/elicitation/request', id: 62, params: { threadId: 'th', turnId: 'tu', serverName: 'google-docs', mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] } } } as any);
+    const a = native[0] as any;
+    const g = google[0] as any;
+    expect(g.pending.toolUseId).toBe('exec-9');
+    expect(g.pending.requestId).not.toBe(a.pending.requestId);
+    expect(g.pending.elicitation).toEqual({ field: 'approval_choice', allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });
+    expect(g.autoApprove).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
+    expect(buildApprovalResponse('mcpServer/elicitation/request', { behavior: 'deny', message: 'no' }, g.pending)).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
+  });
+
+  it('a Google form is about calls of its own turn: an earlier call that never ended is not a candidate; a null turnId means the turn that runs now', () => {
+    const t = new CodexTranslator();
+    const form = (turnId: string | null) => t.translate({ method: 'mcpServer/elicitation/request', id: 70, params: { threadId: 'th', turnId, serverName: 'google-docs', mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } } } } } as any);
+    t.translate({ method: 'turn/started', params: { threadId: 'th', turn: { id: 'old' } } } as any);
+    t.translate({ method: 'item/started', params: { threadId: 'th', turnId: 'old', item: { type: 'mcpToolCall', id: 'stale', server: 'google-docs', tool: 'update_doc', status: 'inProgress', arguments: { documentId: 'dOld' } } } } as any);
+    t.translate({ method: 'turn/started', params: { threadId: 'th', turn: { id: 'new' } } } as any);
+    expect(form('new')).toEqual([]);
+    expect(form(null)).toEqual([]);
+    t.translate({ method: 'item/started', params: { threadId: 'th', turnId: 'new', item: { type: 'mcpToolCall', id: 'fresh', server: 'google-docs', tool: 'update_doc', status: 'inProgress', arguments: { documentId: 'd1' } } } } as any);
+    expect((form('new')[0] as any).candidates).toEqual([{ toolName: 'mcp__google-docs__update_doc', input: { documentId: 'd1' } }]);
+    expect((form(null)[0] as any).pending.toolUseId).toBe('fresh');
+  });
+
+  it('a Google form with no running call of its server is no approval (the manager declines it with a notice)', () => {
+    const t = new CodexTranslator();
+    const out = t.translate({ method: 'mcpServer/elicitation/request', id: 63, params: { threadId: 'th', turnId: 'tu', serverName: 'google-docs', mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } } } } } as any);
+    expect(out).toEqual([]);
+  });
+
   it('a REAL MCP elicitation (a form asking for data) is not an approval — nothing to auto-answer', () => {
     const t = new CodexTranslator();
     const out = t.translate({ method: 'mcpServer/elicitation/request', id: 53, params: { threadId: 'th', turnId: 'tu', serverName: 'x', mode: 'form', _meta: null, message: 'What is your email?', requestedSchema: { type: 'object', properties: { email: { type: 'string' } } } } } as any);

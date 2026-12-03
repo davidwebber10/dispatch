@@ -8,7 +8,7 @@ import { it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StructuredSessionManager } from '../../src/structured/manager.js';
-import { approvalForm, elicitationTool } from '../../src/structured/elicitation.js';
+import { approvalForm, elicitationTool, formStructure, formTitleNamesTool, googleApprovalForm, googleServer } from '../../src/structured/elicitation.js';
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude-elicit.mjs');
 let m: StructuredSessionManager;
@@ -108,6 +108,109 @@ it('any other form is declined at once (Dispatch cannot fill it in), never left 
   expect(await elicited()).toEqual({ action: 'decline' });
   expect(surfaced).toBe(false);
   expect(logs.some((l) => l.includes('declined'))).toBe(true);
+});
+
+it("Google Docs' approval form for a shared doc (\"Allow this app to use update_doc for this file?\") is a tool approval: answered \"Allow once\", never \"always\"", async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'DOCS_APPROVAL');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(logs.some((l) => l.includes('mcp__google-docs__update_doc') && l.includes('ALLOW_ONCE'))).toBe(true);
+  m.kill('t1');
+  m = new StructuredSessionManager();
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'DOCS_APPROVAL');
+  expect(await card).toMatchObject({ toolName: 'mcp__google-docs__update_doc', elicitation: { allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' } });
+});
+
+it('a Google form in words Dispatch has never seen is still a tool approval: decided by the server, not the wording', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'ODD_WORDING');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+});
+
+it("a Google form for a tool the thread's policy refuses is answered DENY_ONCE", async () => {
+  spawn({ toolPolicy: (name: string) => (name.startsWith('mcp__google-docs__') ? { allow: false, message: 'no docs here' } : { allow: true }) });
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'DOCS_APPROVAL');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+});
+
+it('a Google form whose call is unclear is checked against every running call of the server: the message cannot steer it to the read', async () => {
+  spawn({ toolPolicy: (name: string) => (name === 'mcp__google-docs__update_doc' ? { allow: false, message: 'no edits here' } : { allow: true }) });
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'DOCS_TWO_TOOLS');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  m.kill('t1');
+  m = new StructuredSessionManager();
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  let surfaced = false;
+  m.on('permission', () => { surfaced = true; });
+  m.sendMessage('t1', 'DOCS_TWO_TOOLS');
+  // Two different calls and no tool in the title: no card can say which one, so it is refused.
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  expect(surfaced).toBe(false);
+});
+
+it("a person's yes to one Google call does not answer a form about another tool of the server that runs without asking", async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const first = waitForPermission();
+  m.sendMessage('t1', 'DOCS_READ_ALLOWED');
+  const p = await first;
+  expect(p.toolName).toBe('mcp__google-docs__get_doc');
+  const card = waitForPermission();
+  m.answerPermission('t1', p.requestId, { behavior: 'allow' });
+  expect(await card).toMatchObject({ toolName: 'mcp__google-docs__update_doc', input: { documentId: 'd2' }, elicitation: { allow: 'ALLOW_ONCE' } });
+});
+
+it('a form from a server that is not a Google row keeps the #208 rule: its wording must ask to allow the tool', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'ACME_FORM');
+  expect(await elicited()).toEqual({ action: 'decline' });
+  expect(await waitForEvent((e) => e.type === 'system' && e.subtype === 'dispatch_notice')).toMatchObject({ level: 'warning' });
+  m.kill('t1');
+  m = new StructuredSessionManager();
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'ACME_208');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+});
+
+it('a declined form is not silent: the thread shows a notice with the server and the form structure, never its text', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'PRIVATE_FORM');
+  expect(await elicited()).toEqual({ action: 'decline' });
+  const notice = await waitForEvent((e) => e.type === 'system' && e.subtype === 'dispatch_notice');
+  expect(notice.level).toBe('warning');
+  expect(notice.message).toContain('gmail');
+  expect(notice.message).toContain('form, 1 field (string, required)');
+  expect(notice.message).toMatch(/declined/i);
+  for (const text of [notice.message, ...logs]) {
+    expect(text).not.toContain('Pay plan');
+    expect(text).not.toContain('pat@example.com');
+    expect(text).not.toContain('Which account');
+    expect(text).not.toContain('send_to');
+  }
+  expect(logs.some((l) => l.includes('gmail sent a form: form, 1 field (string, required)'))).toBe(true);
+});
+
+it('the log of an answered Google form has its structure and the answer, never its text', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'DOCS_APPROVAL');
+  await elicited();
+  expect(logs.some((l) => l.includes('google-docs sent a form: form, 1 field (string choice of 4, required)'))).toBe(true);
+  for (const l of logs) {
+    expect(l).not.toContain('Plan');
+    expect(l).not.toContain('this file');
+  }
 });
 
 it('consent covers one call only: a later call with the same input that the person did not allow gets a card', async () => {
@@ -303,4 +406,46 @@ it('approvalForm reads the allow and deny values of a tool approval form, and no
   expect(approvalForm({ requested_schema: { type: 'object', properties: { approval_choice: { ...schema.properties.approval_choice, title: 'Allow this?' } }, required: ['approval_choice'] } })).toBeNull();
   expect(approvalForm({ requested_schema: { type: 'object', properties: schema.properties } })).toBeNull();
   expect(approvalForm({ requested_schema: { ...schema, properties: { approval_choice: { ...schema.properties.approval_choice, enum: ['ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } } } })).toBeNull();
+});
+
+it('googleApprovalForm reads any one-choice form with "allow once" and a refusing value, whatever the wording, and nothing else', () => {
+  const field = (extra: Record<string, unknown> = {}) => ({ type: 'string', title: 'Anything at all?', enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'], ...extra });
+  const form = (props: Record<string, unknown>, rest: Record<string, unknown> = {}) => ({ mode: 'form', requested_schema: { type: 'object', properties: props }, ...rest });
+  expect(googleApprovalForm(form({ approval_choice: field() }))).toEqual({ field: 'approval_choice', allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });
+  // Codex's camelCase schema key, and the oneOf style of choice.
+  expect(googleApprovalForm({ mode: 'form', requestedSchema: { type: 'object', properties: { c: field() } } })).toEqual({ field: 'c', allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });
+  expect(googleApprovalForm(form({ c: { type: 'string', oneOf: [{ const: 'ALLOW_ONCE', title: 'Allow once' }, { const: 'DENY_ONCE', title: 'No' }] } }))).toEqual({ field: 'c', allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });
+  // Never an "always" value: a form with only "always" values to allow is no approval Dispatch can give.
+  expect(googleApprovalForm(form({ c: field({ enum: ['ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] }) }))).toBeNull();
+  // Free text, a number, two fields, no refusing value, a URL form: Dispatch cannot fill them.
+  expect(googleApprovalForm(form({ reason: { type: 'string', title: 'Why?' } }))).toBeNull();
+  expect(googleApprovalForm(form({ n: { type: 'number' } }))).toBeNull();
+  expect(googleApprovalForm(form({ a: field(), b: { type: 'string' } }))).toBeNull();
+  expect(googleApprovalForm(form({ c: field({ enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS'] }) }))).toBeNull();
+  expect(googleApprovalForm(form({ c: field() }, { mode: 'url' }))).toBeNull();
+  expect(googleApprovalForm(null)).toBeNull();
+  // Other servers keep the #208 parser: a oneOf choice there is not taken.
+  expect(approvalForm({ mode: 'form', requested_schema: { type: 'object', properties: { c: { type: 'string', title: 'Allow claude-code to use lookup?', oneOf: [{ const: 'ALLOW_ONCE' }, { const: 'DENY_ONCE' }] } }, required: ['c'] } })).toBeNull();
+  expect(googleServer('google-docs')).toBe(true);
+  expect(googleServer('claude.ai Google Docs')).toBe(false);
+  expect(googleServer('acme')).toBe(false);
+  // The #208 rule for other servers did not change: the Docs wording is not taken there.
+  expect(approvalForm(form({ approval_choice: field({ title: 'Allow this app to use update_doc for this file?' }) }, { requested_schema: { type: 'object', properties: { approval_choice: field({ title: 'Allow this app to use update_doc for this file?' }) }, required: ['approval_choice'] } }))).toBeNull();
+});
+
+it('formStructure describes a form by its shape only, never its text', () => {
+  const shape = formStructure({
+    mode: 'form',
+    message: 'You are about to update the document "Pay plan 2027" for pat@example.com',
+    requested_schema: { type: 'object', properties: { approval_choice: { type: 'string', title: 'Secret title', enum: ['ALLOW_ONCE', 'Pay plan 2027', 'DENY_ONCE'] }, note: { type: 'string', default: 'secret default' } }, required: ['approval_choice'] },
+  });
+  expect(shape).toBe('form, 2 fields (string choice of 3, required; string)');
+  expect(formStructure(null)).toBe('form, 0 fields');
+  expect(formStructure({ mode: 'url' })).toBe('url, 0 fields');
+  expect(formStructure({ requested_schema: { type: 'object', properties: { x: { type: 'Pay plan' } } } })).toBe('form, 1 field (other)');
+  expect(formStructure({ requested_schema: { type: 'object', properties: { x: { type: 'payroll' } } } })).toBe('form, 1 field (other)');
+  expect(formTitleNamesTool({ requested_schema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc for this file?' } } } }, 'update_doc')).toBe(true);
+  expect(formTitleNamesTool({ requested_schema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc_v2?' } } } }, 'update_doc')).toBe(false);
+  // Only the title counts: the message may quote a document named like a tool.
+  expect(formTitleNamesTool({ message: 'Change the document "get_doc"?', requested_schema: { type: 'object', properties: { c: { title: 'Go ahead?' } } } }, 'get_doc')).toBe(false);
 });
