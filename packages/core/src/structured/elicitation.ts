@@ -31,8 +31,8 @@ export interface ApprovalForm {
 const ALLOW_ONCE = /^(allow|approve)[_ -]?once$/i;
 /** "Deny", "Deny once", "Don't allow", "Reject". */
 const DENY = /^(deny|reject|refuse|decline|don'?t[_ -]?allow|do[_ -]not[_ -]allow)([_ -]?once)?$/i;
-/** The field title names the tool: "Allow claude-code to use search_threads?". */
-const TOOL_TITLE = /\buse\s+([A-Za-z0-9_.-]+)\s*\?\s*$/;
+/** The whole field title asks to allow the tool: "Allow claude-code to use search_threads?". */
+const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)\s*\?\s*$/i;
 
 function onlyField(r: Json | null): { field: string; prop: Json; schema: Json } | null {
   if (!r || (r.mode !== undefined && r.mode !== 'form')) return null;

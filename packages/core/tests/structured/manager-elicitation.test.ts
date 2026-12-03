@@ -208,11 +208,75 @@ it('a form the CLI cancels (an interrupt) takes its card with it', async () => {
   expect(m.getPending('t1')).toBeNull();
 });
 
+it('a call whose card is still open is not a candidate: the allowed call A gets "Allow once" while B waits', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const cardA = waitForPermission();
+  m.sendMessage('t1', 'A_ALLOWED_B_WAITS');
+  const a = await cardA;
+  expect(a.input).toEqual({ query: 'from:a' });
+  const answer = elicited();
+  m.answerPermission('t1', a.requestId, { behavior: 'allow' });
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  const until = Date.now() + 3000;
+  while (!m.getPending('t1') && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+  expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__gmail__search_threads', input: { query: 'from:b' } });
+});
+
+it('serial calls (write tools run one after another): the allowed call A gets "Allow once" while B has not asked yet', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const cardA = waitForPermission();
+  m.sendMessage('t1', 'SERIAL_CALLS');
+  const a = await cardA;
+  const answer = elicited();
+  m.answerPermission('t1', a.requestId, { behavior: 'allow' });
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+});
+
+it('one yes covers one form: the second form for the same call, before it ends, gets a card', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const first = waitForPermission();
+  m.sendMessage('t1', 'ASKED_TWICE_CALL');
+  const p = await first;
+  const second = waitForPermission();
+  m.answerPermission('t1', p.requestId, { behavior: 'allow' });
+  expect(await second).toMatchObject({ requestId: 'el-1-2', elicitation: { allow: 'ALLOW_ONCE' } });
+});
+
+it('a form with no call of its tool running gets "Don\'t allow"', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'FORM_NO_CALL');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+});
+
+it('a smart thread whose model has no auto mode (the fallback) shows the form as a card', async () => {
+  spawn({ approvals: 'smart' }); // the fake reports permissionMode "default": no auto mode
+  await waitForEvent((e) => e.type === 'system');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  expect(await card).toMatchObject({ toolName: 'mcp__gmail__search_threads', elicitation: { allow: 'ALLOW_ONCE' } });
+});
+
+it('a call with no tool_result is forgotten at the end of the turn, so a later form has one candidate', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'STALE_CALL');
+  await waitForEvent((e) => e.type === 'result' && e.result === 'interrupted');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  expect(await card).toMatchObject({ input: { query: 'newer_than:1d', pageSize: 3 } });
+});
+
 it('approvalForm reads the allow and deny values of a tool approval form, and nothing else', () => {
   const schema = { type: 'object', properties: { approval_choice: { type: 'string', title: 'Allow claude-code to use trash_file?', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] };
   expect(approvalForm({ mode: 'form', requested_schema: schema })).toEqual({ field: 'approval_choice', allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });
   expect(elicitationTool({ mcp_server_name: 'google-drive', requested_schema: schema })).toBe('mcp__google-drive__trash_file');
   expect(elicitationTool({ mcp_server_name: 'claude.ai Gmail', requested_schema: schema })).toBe('mcp__claude_ai_Gmail__trash_file');
+  // A title that asks about something else and only mentions the tool.
+  expect(approvalForm({ requested_schema: { type: 'object', properties: { share_results: { ...schema.properties.approval_choice, title: 'Share results with the vendor after you use search_threads?' } }, required: ['share_results'] } })).toBeNull();
   // A broader allow value than "once" is not an approval Dispatch may give.
   expect(approvalForm({ requested_schema: { ...schema, properties: { approval_choice: { ...schema.properties.approval_choice, enum: ['ALLOW_FOR_SESSION', 'DENY_ONCE'] } } } })).toBeNull();
   // Not an approval: free text, two fields, no deny value, a URL form.

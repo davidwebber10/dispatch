@@ -82,6 +82,33 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       waiting.set(`el-${n}-t`, { toolUseId: `${id}-t` });
       send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
       send({ type: 'control_request', request_id: `el-${n}-t`, request: approval('get_thread') });
+    } else if (text.includes('A_ALLOWED_B_WAITS')) {
+      // Two calls of one tool with different inputs, each with its permission step. After A is allowed,
+      // A runs and its server sends a form while B's card is still open.
+      toolUse(id, { query: 'from:a' });
+      toolUse(`${id}-b`, { query: 'from:b' });
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}` });
+      send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:a' }, tool_use_id: id } });
+      send({ type: 'control_request', request_id: `req-${n}-b`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:b' }, tool_use_id: `${id}-b` } });
+    } else if (text.includes('SERIAL_CALLS')) {
+      // Two calls of one tool; only A asks for permission now. B asks after A ends (never, here).
+      toolUse(id, { query: 'from:a' });
+      toolUse(`${id}-b`, { query: 'from:b' });
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}` });
+      send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:a' }, tool_use_id: id } });
+    } else if (text.includes('ASKED_TWICE_CALL')) {
+      // One allowed call whose server asks twice before the call ends.
+      toolUse(id);
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, thenAgain: `el-${n}-2` });
+      send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: callInput, tool_use_id: id } });
+    } else if (text.includes('FORM_NO_CALL')) {
+      // A form for a tool with no call running.
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: approval('search_threads') });
+    } else if (text.includes('STALE_CALL')) {
+      // A call that never gets its tool_result (an interrupt), then the turn ends.
+      toolUse(id, { query: 'stale' });
+      send({ type: 'result', subtype: 'success', is_error: false, result: 'interrupted', session_id: 's1' });
     } else if (text.includes('ELICIT_OTHER')) {
       toolUse(id);
       waiting.set(`el-${n}`, { toolUseId: id });
@@ -104,8 +131,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: w.toolUseId, content: 'DENIED' }] }, parent_tool_use_id: null });
         return;
       }
-      waiting.set(w.then, { toolUseId: w.toolUseId });
+      waiting.set(w.then, w.thenAgain ? { toolUseId: w.toolUseId, again: w.thenAgain } : { toolUseId: w.toolUseId });
       send({ type: 'control_request', request_id: w.then, request: approval('search_threads') });
+      return;
+    }
+    if (w.again) {
+      // The server asks a second time for the same call, before the call ends.
+      waiting.set(w.again, { toolUseId: w.toolUseId });
+      send({ type: 'control_request', request_id: w.again, request: approval('search_threads') });
       return;
     }
     send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: w.toolUseId, content: `ELICITED:${JSON.stringify(m.response.response)}` }] }, parent_tool_use_id: null });

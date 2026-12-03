@@ -171,13 +171,14 @@ class Connection {
 
   send(m: Json): void { try { this.child?.stdin?.write(JSON.stringify(m) + '\n'); } catch { /* the exit handler ends the pending */ } }
 
-  request(method: string, params: unknown, timeoutMs: number, meta: { caller?: string } = {}): Promise<Json> {
+  request(method: string, params: unknown, timeoutMs: number, meta: { caller?: string; callerId?: unknown } = {}): Promise<Json> {
     // One shared session serves every thread: a bound on what may wait at once.
     if (this.pending.size >= MAX_PENDING) return Promise.resolve({ error: { code: -32000, message: `Too many requests to the ${this.name} server at once. Try again shortly.` } });
     return new Promise((resolve) => {
       const id = this.nextId++;
-      const tool = method === 'tools/call' && typeof (params as Json | undefined)?.name === 'string' ? ` ${logSafe((params as Json).name)}` : '';
-      const what = `${logSafe(method)}${tool}${meta.caller ? ` from ${meta.caller}` : ''}`;
+      const tool = method === 'tools/call' && typeof (params as Json | undefined)?.name === 'string' ? ` ${this.safe((params as Json).name)}` : '';
+      const who = meta.caller ? ` from ${meta.caller}${'callerId' in meta ? ` id ${this.safe(meta.callerId)}` : ''}` : '';
+      const what = `${this.safe(method)}${tool}${who}`;
       const at = Date.now();
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -194,13 +195,23 @@ class Connection {
     });
   }
 
+  /** Redacts the row's resolved secret values (set at each start). */
+  redact: (text: string) => string = (text) => text;
+
+  /** A caller's value for a log line: redacted first (a cut secret would not match), then one short line. */
+  safe(v: unknown): string {
+    let t: string;
+    try { t = typeof v === 'string' ? v : JSON.stringify(v) ?? String(v); } catch { t = '?'; }
+    return logSafe(this.redact(t));
+  }
+
   /** One timestamped line in the shared copy's log. */
   note(text: string): void { try { this.trace?.(`${new Date().toISOString()} [dispatch] ${text}\n`); } catch { /* logging never breaks a call */ } }
 
   /** The daemon id of a request a thread sent, for `notifications/cancelled`. */
   answer(m: Json): boolean {
     const p = typeof m.id === 'number' ? this.pending.get(m.id) : undefined;
-    if (!p) { this.note(`<- a reply for #${logSafe(m.id)} that nothing waits for (answered late, or not a daemon id)`); return false; }
+    if (!p) { this.note(`<- a reply for #${this.safe(m.id)} that nothing waits for (answered late, or not a daemon id)`); return false; }
     clearTimeout(p.timer);
     this.pending.delete(m.id);
     this.note(`<- #${m.id} ${p.what} in ${Date.now() - p.at} ms: ${m.error ? `error ${typeof m.error.code === 'number' ? m.error.code : ''}`.trim() : m.result?.isError ? 'tool error' : 'ok'}`);
@@ -256,8 +267,11 @@ export class SharedIntegrations {
     return this.deps.list().find((r) => r.name === name && r.enabled && r.type === 'remote' && !!r.url) ?? null;
   }
 
-  /** One timestamped line in a row's shared-copy log (the route: a caller that left before its reply). */
-  note(i: Integration, text: string): void { this.conns.get(i.id)?.note(text); }
+  /** A log line for a caller that hung up before its answer (the route): its request ids, redacted and cut. */
+  noteClosed(i: Integration, caller: string, ids: unknown[]): void {
+    const c = this.conns.get(i.id);
+    c?.note(`${caller} closed its request (id ${ids.slice(0, 8).map((x) => c.safe(x)).join(', ')}) before the answer was sent`);
+  }
 
   onListChanged(cb: (name: string) => void): () => void { this.listeners.add(cb); return () => this.listeners.delete(cb); }
   private listChanged(name: string): void { for (const cb of this.listeners) { try { cb(name); } catch { /* a listener never breaks the proxy */ } } }
@@ -575,6 +589,7 @@ export class SharedIntegrations {
     const redact = redactor(Object.values(values));
     log?.write(`--- ${new Date().toISOString()} ${mode === 'sign_in' ? 'sign-in run' : 'shared copy'} started ---\n`);
     c.trace = (line) => log?.write(redact(line));
+    c.redact = redact;
     if (child.stderr) {
       pipeRedacted(child.stderr, redact, (text) => {
         log?.write(text);
@@ -610,7 +625,6 @@ export class SharedIntegrations {
       child.once('close', () => log?.close());
       child.once('exit', (code, signal) => {
         log?.write(`--- ${new Date().toISOString()} exited ${signal ? `on ${signal}` : `with code ${code}`} ---\n`);
-        log?.close();
         if (c.child === child) {
           c.child = null;
           c.init = null;
@@ -623,6 +637,7 @@ export class SharedIntegrations {
             this.listChanged(i.name);
           }
         }
+        log?.close(); // after failAll: the ended calls get their log lines
         resolve();
       });
     });
@@ -687,7 +702,7 @@ export class SharedIntegrations {
     if (typeof m.method !== 'string') return;
     if (m.id !== undefined && m.id !== null) {
       // A request from the server. The daemon declared no client capability, so only ping and roots answer.
-      if (m.method !== 'ping') c.note(`server asked ${logSafe(m.method)} (id ${logSafe(m.id)}): ${m.method === 'roots/list' ? 'answered with no roots' : 'refused, method not found'}`);
+      if (m.method !== 'ping') c.note(`server asked ${c.safe(m.method)} (id ${c.safe(m.id)}): ${m.method === 'roots/list' ? 'answered with no roots' : 'refused, method not found'}`);
       const reply = m.method === 'ping' ? { result: {} } : m.method === 'roots/list' ? { result: { roots: [] } } : { error: { code: -32601, message: 'Method not found' } };
       if (c.child === child) c.send({ jsonrpc: '2.0', id: m.id, ...reply });
       return;
@@ -727,7 +742,7 @@ export class SharedIntegrations {
     if (id === undefined || id === null) return null; // notifications (initialized, cancelled) end here
     const ok = (result: Json): Json => ({ jsonrpc: '2.0', id, result });
     // For the log: the caller and its own JSON-RPC id, so a line matches the thread's request.
-    caller = `${caller ?? 'a caller'} id ${logSafe(id)}`;
+    const who = { caller: caller ?? 'a caller', callerId: id };
     const toolError = (text: string): Json => ok({ isError: true, content: [{ type: 'text', text }] });
 
     if (method === 'ping') return ok({});
@@ -757,7 +772,7 @@ export class SharedIntegrations {
     const live = c.state === 'connected' && !!c.child;
     if (method === 'tools/list') {
       if (!live) return ok({ tools: [] });
-      const a = await c.request('tools/list', msg.params ?? {}, this.callTimeoutMs, { caller });
+      const a = await c.request('tools/list', msg.params ?? {}, this.callTimeoutMs, who);
       return a.result ? ok(this.visibleTools(i, a.result)) : { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: 'tools/list failed' } };
     }
     if (method === 'tools/call') {
@@ -768,7 +783,7 @@ export class SharedIntegrations {
           ? `The ${i.name} integration needs a sign-in. ${signInNeededMessage(i.name)}`
           : `The ${i.name} integration is not connected: ${c.message ?? 'it did not start'}.`);
       }
-      const a = await c.request('tools/call', msg.params ?? {}, this.toolCallTimeoutMs, { caller });
+      const a = await c.request('tools/call', msg.params ?? {}, this.toolCallTimeoutMs, who);
       if (a.result) return ok(a.result);
       return { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: 'tools/call failed' } };
     }
@@ -777,7 +792,7 @@ export class SharedIntegrations {
       if (emptyLists[method]) return ok(emptyLists[method]);
       return { jsonrpc: '2.0', id, error: { code: -32000, message: `The ${i.name} integration is not connected.` } };
     }
-    const a = await c.request(method, msg.params, this.callTimeoutMs, { caller });
+    const a = await c.request(method, msg.params, this.callTimeoutMs, who);
     if (a.result !== undefined) return ok(a.result);
     if (emptyLists[method] && a.error?.code === -32601) return ok(emptyLists[method]);
     return { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: `${method} failed` } };

@@ -114,10 +114,11 @@ interface Session {
   lastToolUse?: { name: string; input: unknown };
   /**
    * MCP tool calls in flight (tool_use id -> call), from the tool_use until its tool_result. A server's
-   * approval form names only the tool, so it is matched to these. `allowed`: the person allowed this
-   * call (its form is not asked again); `formAnswered`: a form already used that consent.
+   * approval form names only the tool, so it is matched to these. `perm`: its can_use_tool waits for an
+   * answer, or was allowed (absent: none came, the CLI's own rules let it run); `allowed`: the person
+   * allowed it (its form is not asked again); `formAnswered`: a form already used that consent.
    */
-  mcpOpen?: Map<string, { name: string; input: unknown; allowed?: boolean; formAnswered?: boolean }>;
+  mcpOpen?: Map<string, { name: string; input: unknown; perm?: 'waiting' | 'granted'; allowed?: boolean; formAnswered?: boolean }>;
   /**
    * The `source` of the turn most recently sent to this session, awaiting resolution to a
    * real transcript uuid once its `result` boundary fires (see the `result` handler below
@@ -663,8 +664,9 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // here (this membrane fires even when auto-allowing), so it's a reliable "last tool
         // called this turn" signal for the result-boundary wake check further down.
         if (typeof r?.tool_name === 'string') session.lastToolUse = { name: r.tool_name, input: r?.input };
-        if (typeof r?.tool_name === 'string' && r.tool_name.startsWith('mcp__') && typeof r?.tool_use_id === 'string' && !session.mcpOpen?.has(r.tool_use_id)) {
-          (session.mcpOpen ??= new Map()).set(r.tool_use_id, { name: r.tool_name, input: r?.input });
+        if (typeof r?.tool_name === 'string' && r.tool_name.startsWith('mcp__') && typeof r?.tool_use_id === 'string') {
+          const open = session.mcpOpen?.get(r.tool_use_id);
+          (session.mcpOpen ??= new Map()).set(r.tool_use_id, { ...open, name: r.tool_name, input: r?.input, perm: 'waiting' });
         }
         const questions = Array.isArray(r?.input?.questions) ? r.input.questions : undefined;
         // AskUserQuestion can't be auto-allowed — it needs a real `answers` map written back —
@@ -689,7 +691,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
           });
         } else if (!isAsk && session.allowOnce?.known && sameToolCall(session.allowOnce, { toolName, input: r?.input })) {
           // The ONE call the person allowed ("Allow this", see allowOnce()): answered by the daemon, once.
-          this.markAllowed(session, r?.tool_use_id);
+          this.markAllowed(session, r?.tool_use_id, true);
           this.write(terminalId, {
             type: 'control_response',
             response: { subtype: 'success', request_id: event.request_id, response: { behavior: 'allow', updatedInput: r?.input } },
@@ -719,6 +721,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
           }
         } else {
           // Auto-allow tool permission requests — parity with --dangerously-skip-permissions.
+          this.markAllowed(session, r?.tool_use_id, false);
           this.write(terminalId, {
             type: 'control_response',
             response: { subtype: 'success', request_id: event.request_id, response: { behavior: 'allow', updatedInput: event.request.input } },
@@ -792,6 +795,11 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // stale. Cleared before the settle emits below, so the status sees it while the turn is open.
         // A background subagent's request is not: it outlives the main turn (subagents-v1).
         const keep = (p: PendingPermission) => !!(p.agentId && session.subagents?.isRunning(p.agentId));
+        // A call with no tool_result by now (an interrupt) is over, unless a running subagent owns it.
+        for (const id of [...(session.mcpOpen?.keys() ?? [])]) {
+          const owner = session.toolOwner?.get(id);
+          if (!(owner && session.subagents?.isRunning(owner))) session.mcpOpen?.delete(id);
+        }
         // A server's form may come from a background call whose owner is not known: it is answered
         // ("Don't allow") before its card goes, never left for the CLI to wait on.
         for (const p of [...(session.pendingQueue ?? []), ...(session.pending ? [session.pending] : [])]) {
@@ -988,7 +996,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     if (requestId && s.pending.requestId !== requestId) return false;
     const rid = s.pending.requestId;
     const allowed = decision.behavior === 'allow';
-    if (allowed && !s.pending.questions && !s.pending.elicitation) this.markAllowed(s, s.pending.toolUseId);
+    if (allowed && !s.pending.questions && !s.pending.elicitation) this.markAllowed(s, s.pending.toolUseId, true);
     const response = s.pending.elicitation
       ? approvalAnswer(s.pending.elicitation, allowed)
       : allowed
@@ -1020,10 +1028,18 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       this.answerForm(terminalId, rid, { action: 'decline' }, `${server} sent a form that is not a tool approval: declined (Dispatch cannot fill it in)`);
       return;
     }
-    // The calls of this tool in flight. The form does not say which one it is about.
-    const calls = [...(session.mcpOpen ?? new Map()).entries()].filter(([, c]) => c.name === toolName).map(([id, c]) => ({ id, ...c }));
-    const inputs = calls.length ? calls.map((c) => c.input) : [{}];
-    const refusal = inputs.map((input) => {
+    // The calls of this tool that may run now. The form does not say which one it is about. A call whose
+    // can_use_tool still waits has not run. A call allowed through can_use_tool runs; one with no
+    // can_use_tool yet may wait its turn (Claude Code runs write tools one after another), so it counts
+    // only when no allowed call of the tool is open (the CLI's own rules may have let it run).
+    const open = [...(session.mcpOpen ?? new Map()).entries()].filter(([, c]) => c.name === toolName && c.perm !== 'waiting').map(([id, c]) => ({ id, call: c, input: c.input }));
+    const granted = open.filter((c) => c.call.perm === 'granted');
+    const calls = granted.length ? granted : open;
+    if (!calls.length) {
+      this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
+      return;
+    }
+    const refusal = calls.map((c) => c.input).map((input) => {
       const rule = autonomousRule(toolName, input);
       return (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(toolName, input) : null);
     }).find((v) => v && !v.allow);
@@ -1031,18 +1047,20 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (the thread's policy refuses this tool)`);
       return;
     }
-    // Every call it can be about was allowed by the person: that consent covers its form, once.
-    const unused = calls.find((c) => c.allowed && !c.formAnswered);
-    const allowedByPerson = calls.length > 0 && calls.every((c) => c.allowed) && !!unused;
-    const allowedOnce = !!session.allowOnce?.known && calls.length > 0 && calls.every((c) => sameToolCall(session.allowOnce!, { toolName, input: c.input }));
+    // Every call it can be about was allowed by the person: that consent covers one form, once.
+    const unused = calls.find((c) => c.call.allowed && !c.call.formAnswered);
+    const allowedByPerson = calls.every((c) => c.call.allowed) && !!unused;
+    const allowedOnce = !!session.allowOnce?.known && calls.every((c) => sameToolCall(session.allowOnce!, { toolName, input: c.input }));
     if (allowedByPerson || allowedOnce) {
-      if (unused) unused.formAnswered = true;
+      if (unused) unused.call.formAnswered = true;
       this.answerForm(terminalId, rid, approvalAnswer(form, true), `${toolName}: answered ${form.allow} (the person allowed this call)`);
       return;
     }
     // A thread that asks before a call shows the form. Smart approvals do not: the classifier already let
     // this call run (a call it holds back comes to Dispatch as can_use_tool, and the person's yes covers it).
-    if (session.escalate && !session.smart) {
+    // A smart thread whose model has no auto mode (the fallback) asks, and so does an "Allow this" window.
+    const smartRuns = session.smart && !session.smartFallback;
+    if ((session.escalate && !smartRuns) || session.allowOnce) {
       // A card must show the call it allows. Two calls of the tool with different inputs: no way to tell.
       const distinct = new Set(calls.map((c) => stableJson(c.input)));
       if (distinct.size > 1) {
@@ -1051,7 +1069,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       }
       const owners = new Set(calls.map((c) => session.toolOwner?.get(c.id)));
       const agentId = this.agentOfRequest(session, r) ?? (owners.size === 1 ? [...owners][0] : undefined);
-      const pending: PendingPermission = { requestId: rid, toolName, input: calls[0]?.input ?? {}, elicitation: form, ...(calls[0] ? { toolUseId: calls[0].id } : {}), ...(agentId ? { agentId } : {}) };
+      const pending: PendingPermission = { requestId: rid, toolName, input: calls[0].input, elicitation: form, toolUseId: calls[0].id, ...(agentId ? { agentId } : {}) };
       this.noteElicitation(terminalId, `${toolName}: shown to the person`);
       if (agentId) session.subagents?.update(agentId, { state: 'needs_input' });
       if (session.pending) (session.pendingQueue ??= []).push(pending);
@@ -1088,10 +1106,12 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     }
   }
 
-  /** The person allowed this MCP call: its server's approval form, if one comes, is answered the same. */
-  private markAllowed(s: Session, toolUseId: unknown): void {
+  /** This MCP call's can_use_tool was allowed (`byPerson`: by the person, so its server's form is answered the same). */
+  private markAllowed(s: Session, toolUseId: unknown, byPerson: boolean): void {
     const c = typeof toolUseId === 'string' ? s.mcpOpen?.get(toolUseId) : undefined;
-    if (c) c.allowed = true;
+    if (!c) return;
+    c.perm = 'granted';
+    if (byPerson) c.allowed = true;
   }
 
   /**
@@ -1130,6 +1150,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       for (const p of s.pendingQueue.filter((q) => !q.questions)) {
         this.write(terminalId, { type: 'control_response', response: { subtype: 'success', request_id: p.requestId, response: p.elicitation ? approvalAnswer(p.elicitation, true) : { behavior: 'allow', updatedInput: p.input } } });
         if (p.elicitation) this.noteElicitation(terminalId, `${p.toolName}: answered ${p.elicitation.allow} (the thread now runs tools without asking)`);
+        else this.markAllowed(s, p.toolUseId, false);
         if (p.agentId) s.subagents?.update(p.agentId, { state: 'working' });
       }
       s.pendingQueue = s.pendingQueue.filter((q) => !!q.questions);
@@ -1142,6 +1163,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         response: { subtype: 'success', request_id: rid, response: s.pending.elicitation ? approvalAnswer(s.pending.elicitation, true) : { behavior: 'allow', updatedInput } },
       });
       if (s.pending.elicitation) this.noteElicitation(terminalId, `${s.pending.toolName}: answered ${s.pending.elicitation.allow} (the thread now runs tools without asking)`);
+      else this.markAllowed(s, s.pending.toolUseId, false);
       this.clearPending(terminalId, s);
     }
     return true;

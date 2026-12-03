@@ -92,6 +92,19 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '2147483648' })).toBe(120_000);
   });
 
+  it('a secret in a caller value is redacted before the value is cut for the log', async () => {
+    const secret = `s3cr3t${'q'.repeat(100)}`;
+    values = { TOKEN: secret };
+    const row = svc.add({ type: 'remote', name: 'docs', url: URL1, headers: { Authorization: 'Bearer ${TOKEN}' } });
+    await proxy.handle(row, { jsonrpc: '2.0', id: 'i', method: 'initialize', params: {} }, 'thread abcd1234');
+    const r = await proxy.handle(row, { jsonrpc: '2.0', id: `x-${secret}`, method: 'tools/call', params: { name: 'readThing', arguments: {} } }, 'thread abcd1234');
+    expect(r?.result).toBeTruthy();
+    const dir = path.join(root, 'logs', 'integrations');
+    const log = fs.readdirSync(dir).filter((f) => f.startsWith('docs-shared.')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('');
+    expect(log).toMatch(/tools\/call readThing from thread abcd1234 id x-/);
+    expect(log).not.toContain('s3cr3tqqqq');
+  });
+
   it('a log line holds a caller value on one short line', () => {
     expect(logSafe('a\nb\rc')).toBe('a b c');
     expect(logSafe('x'.repeat(200))).toHaveLength(80);

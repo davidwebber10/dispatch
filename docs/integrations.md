@@ -140,11 +140,14 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   - a thread that runs tools without asking, or one with smart approvals (its classifier already let
     the call run), answers "Allow once";
   - a call the person allowed in its permission card answers "Allow once", without a second card;
-  - a thread that asks before each call shows the form as a card;
+  - a thread that asks before each call shows the form as a card (also a smart thread whose model has
+    no auto mode, and a smart thread during an "Allow this" wait);
   - a tool the thread's policy refuses gets "Don't allow";
   - two calls of the tool with different inputs at once, in a thread that asks: "Don't allow", since a
     card could not say which call it allows;
-  - a card still open when the turn ends gets "Don't allow".
+  - a card still open when the turn ends gets "Don't allow";
+  - a form for a tool with no call running gets "Don't allow". A call whose own permission card is
+    still open has not run, so it is not counted.
 
   Dispatch never picks "Always allow". A form that is not exactly such an approval (one required
   choice with an "allow once" value, a refusing value, and a title that names the tool) is declined at
