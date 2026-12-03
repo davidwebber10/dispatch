@@ -818,8 +818,8 @@ function initializeSchema(db: Database.Database): void {
   `));
   // Memory (docs/superpowers/specs/2026-11-17-memory-design.md, section 4.2). The daemon is the
   // only writer. A scope is 'you' or 'project:<session id>'. Pages are never changed without a
-  // version row; a deleted page keeps its row (status 'deleted') so a later dream does not make it
-  // again. One FTS5 index holds the active pages (rowid = page id) and the live notes (rowid =
+  // version row; a deleted page keeps its row (status 'deleted') so its slug keeps one
+  // history. One FTS5 index holds the active pages (rowid = page id) and the live notes (rowid =
   // minus the note id); triggers keep it in step. A version row is never updated. `source_ref` on
   // a note makes an import idempotent. `memory_cursors.off_record` keeps one thread out of memory.
   migrate(db, 'memory-1', () => db.exec(`

@@ -14,7 +14,7 @@ import type Database from 'better-sqlite3';
 /** 'you' (the person, every thread) or 'project:<session id>' (the threads of one project). */
 export type MemoryScope = string;
 export type PageStatus = 'active' | 'retired' | 'deleted';
-export type PageActor = 'user' | 'dream' | 'import';
+export type PageActor = 'user' | 'import';
 export type PageOp = 'create' | 'edit' | 'pin' | 'unpin' | 'delete' | 'restore';
 export type NoteOrigin = 'thread' | 'user' | 'analyzer' | 'import';
 export type NoteStatus = 'new' | 'used' | 'deleted';
