@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { initSchema } from '../../src/db/schema.js';
 import { IntegrationsService } from '../../src/integrations/service.js';
-import { SharedIntegrations, noBrowserDir } from '../../src/integrations/shared-proxy.js';
+import { SharedIntegrations, logSafe, noBrowserDir, toolCallTimeoutMs } from '../../src/integrations/shared-proxy.js';
 import { serverUrlHash } from '../../src/integrations/remote-auth.js';
 import type { RemoteAuth } from '../../src/integrations/remote-auth.js';
 
@@ -55,6 +55,61 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     make();
   });
   afterEach(() => { proxy.stopAll(); fs.rmSync(root, { recursive: true, force: true }); });
+
+  it('a tool call with no answer ends at the call time limit with a clear error, tells the server, and the log matches call and outcome', async () => {
+    proxy = new SharedIntegrations({
+      list: () => svc.list(), signInOf: (i) => svc.signInOf(i), signInDirOf: (i) => svc.signInDirOf(i),
+      resolve: async () => ({}), dataDir: root, env: { PATH: process.env.PATH }, spawn: spawnSpy as never,
+      command: { command: process.execPath, args: [FAKE] }, startTimeoutMs: 5_000, callTimeoutMs: 5_000, retryAfterMs: 0, toolCallTimeoutMs: 300,
+    });
+    const row = add('docs');
+    await proxy.handle(row, { jsonrpc: '2.0', id: 'i', method: 'initialize', params: {} }, 'thread abcd1234');
+    const started = Date.now();
+    const stuck = await proxy.handle(row, { jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'stall', arguments: {} } }, 'thread abcd1234');
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(stuck).toMatchObject({ jsonrpc: '2.0', id: 41, error: { code: -32001 } });
+    expect(stuck?.error.message).toMatch(/No answer from the docs server in 300 ms.*may still finish/s);
+    // The next call still works: one stuck call does not block the shared copy.
+    const ok = await proxy.handle(row, { jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'readThing', arguments: {} } }, 'thread abcd1234');
+    expect(ok?.result).toBeTruthy();
+    const logFile = fs.readdirSync(path.join(root, 'logs', 'integrations')).find((f) => f.startsWith('docs-shared.'))!;
+    let log = '';
+    await until(() => (log = fs.readFileSync(path.join(root, 'logs', 'integrations', logFile), 'utf8')).includes('cancelled'));
+    const ts = '\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z';
+    expect(log).toMatch(new RegExp(`${ts} \\[dispatch\\] -> #(\\d+) tools/call stall from thread abcd1234 id 41`));
+    expect(log).toMatch(new RegExp(`${ts} \\[dispatch\\] no answer to #\\d+ tools/call stall from thread abcd1234 id 41 after \\d+ ms: gave up`));
+    expect(log).toMatch(new RegExp(`${ts} \\[dispatch\\] <- #\\d+ tools/call readThing from thread abcd1234 id 42 in \\d+ ms: ok`));
+    expect(log).toMatch(/cancelled \d+ \(/);
+  });
+
+  it('the tool call time limit is 2 minutes, and DISPATCH_INTEGRATION_CALL_TIMEOUT_MS changes it', () => {
+    expect(toolCallTimeoutMs({})).toBe(120_000);
+    expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '300000' })).toBe(300_000);
+    expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: 'soon' })).toBe(120_000);
+    expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '5' })).toBe(120_000);
+    // Above 2^31 - 1 ms Node would fire the timer at once.
+    expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '2147483647' })).toBe(2_147_483_647);
+    expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '2147483648' })).toBe(120_000);
+  });
+
+  it('a secret in a caller value is redacted before the value is cut for the log', async () => {
+    const secret = `s3cr3t${'q'.repeat(100)}`;
+    values = { TOKEN: secret };
+    const row = svc.add({ type: 'remote', name: 'docs', url: URL1, headers: { Authorization: 'Bearer ${TOKEN}' } });
+    await proxy.handle(row, { jsonrpc: '2.0', id: 'i', method: 'initialize', params: {} }, 'thread abcd1234');
+    const r = await proxy.handle(row, { jsonrpc: '2.0', id: `x-${secret}`, method: 'tools/call', params: { name: 'readThing', arguments: {} } }, 'thread abcd1234');
+    expect(r?.result).toBeTruthy();
+    const dir = path.join(root, 'logs', 'integrations');
+    const log = fs.readdirSync(dir).filter((f) => f.startsWith('docs-shared.')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('');
+    expect(log).toMatch(/tools\/call readThing from thread abcd1234 id x-/);
+    expect(log).not.toContain('s3cr3tqqqq');
+  });
+
+  it('a log line holds a caller value on one short line', () => {
+    expect(logSafe('a\nb\rc')).toBe('a b c');
+    expect(logSafe('x'.repeat(200))).toHaveLength(80);
+    expect(logSafe({ a: 1 })).toBe('{"a":1}');
+  });
 
   it('many requests share ONE child; ids go back as the thread sent them; hidden tools are left out and refused', async () => {
     const row = add('docs', { hiddenTools: ['delete*'] });

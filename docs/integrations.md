@@ -103,7 +103,7 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   which can read `mcp-remote`'s token files anyway (the guards here target mistakes, not an attacker).
 - **Bounds:** at most 32 messages in one batch, and at most 256 requests held for one row at once
   (also while the row starts). A known limit: a request whose caller went away keeps its place until
-  the server answers (at most 30 minutes for a tool call).
+  the server answers (at most 2 minutes for a tool call, see below).
 - **A thread with no key of its own** (a CLI coordinator) keeps its own per-thread copy, as before.
 - **The daemon answers each thread's `initialize`** from the shared session's answer, maps the
   JSON-RPC ids, and passes `notifications/tools/list_changed` on through the route's event stream
@@ -114,7 +114,14 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   daemon stops every copy when it stops.
 - **Its stderr** goes to `~/.dispatch/logs/integrations/<name>-shared.<child pid>.log`, one file per
   start (0600, redacted, rotated and pruned like the per-thread logs: the 5 newest finished runs stay).
-- **Limits of one request:** a tool call may take up to 30 minutes; other requests 3 minutes. The
+  The daemon adds one timestamped `[dispatch]` line per request and per answer: the daemon id, the
+  method and tool name, the caller (thread id) with its own JSON-RPC id, and how long the answer took.
+  A caller that hangs up before its answer, and an answer that nothing waits for, get a line too.
+  Arguments and results are never logged.
+- **Limits of one request:** a tool call may take up to 2 minutes (`DISPATCH_INTEGRATION_CALL_TIMEOUT_MS`
+  in the daemon's environment changes it); other requests 3 minutes. A tool call with no answer by then
+  returns an error to the thread that says the call may still finish on the server, and the daemon
+  sends the server `notifications/cancelled` for it. The
   route takes the large JSON body cap, as a per-thread server had no cap. The stdio bridge posts with
   `node:http`, which has no deadline of its own (Node's `fetch` gives up after five minutes).
 - **The way back:** set `DISPATCH_SHARED_INTEGRATIONS=0` in the daemon's environment and restart it.
@@ -124,6 +131,33 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   requests other than `ping` and `roots/list` (the daemon declares no client capability), and resource
   subscriptions, prompt and resource change notices and log messages. A thread's `initialize` answer
   names only what is passed on, with the protocol version the shared session agreed with the server.
+- **Approval forms:** some servers ask before a call runs. Google's Gmail and Drive servers send
+  "Allow claude-code to use search_threads?" (Allow once, Always allow this tool, Don't allow) on some
+  calls, for example a Gmail search whose results hold items Google marks as external, or a Drive
+  trash. The form comes back inside the call's answer, so it reaches the thread through the shared
+  copy too. Claude Code passes it to Dispatch, and the call waits until Dispatch answers (before this,
+  it waited forever). Dispatch answers by the thread's own rule for tool calls:
+  - a thread that runs tools without asking, or one with smart approvals (its classifier already let
+    the call run), answers "Allow once";
+  - a call the person allowed in its permission card answers "Allow once", without a second card;
+  - a thread that asks before each call shows the form as a card (also a smart thread whose model has
+    no auto mode, and a smart thread during an "Allow this" wait);
+  - a tool the thread's policy refuses gets "Don't allow";
+  - two calls of the tool with different inputs at once, in a thread that asks: "Don't allow", since a
+    card could not say which call it allows;
+  - a card still open when the turn ends gets "Don't allow";
+  - a form for a tool with no call running gets "Don't allow". A call whose own permission card is
+    still open has not run, so it is not counted.
+
+  Known limits: the form does not name its call, so Dispatch matches it to the open calls of its
+  tool. A form whose call Dispatch never saw gets "Don't allow" (the call fails, it does not hang).
+  When the person allowed two calls of one tool and one call asks twice, the second form can use the
+  other call's consent.
+
+  Dispatch never picks "Always allow". A form that is not exactly such an approval (one required
+  choice with an "allow once" value, a refusing value, and a title that names the tool) is declined at
+  once. Each answer is a timestamped line in the daemon log. A server that sends its own
+  `elicitation/create` request to the shared copy still gets "method not found" (a line in the row's log).
 - **Its environment** is the daemon's, without the daemon's own credentials (the same rule as every
   process the daemon starts). A `${NAME}` that Doppler does not have falls back to that environment.
 

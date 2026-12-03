@@ -121,12 +121,18 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
     const row = rowFor(req, res);
     if (!row || !shared) return;
     const body = req.body;
+    // Who asked, for the shared copy's log: the thread id (its first 8 characters) or the chat key.
+    let caller = 'unknown';
+    try { const p = principalOf(req); caller = p.kind === 'thread' ? `thread ${p.terminalId.slice(0, 8)}` : p.kind; } catch { /* stays unknown */ }
+    const ids = (Array.isArray(body) ? body : [body]).map((m) => (m && typeof m === 'object' ? m.id : undefined)).filter((x) => x !== undefined && x !== null).slice(0, 8);
+    // A caller that hangs up before its answer: the answer has nowhere to go. Say so in the log.
+    res.on('close', () => { if (!res.writableFinished && ids.length) shared.noteClosed(row, caller, ids); });
     if (Array.isArray(body)) {
       if (body.length > MAX_BATCH) return void res.status(400).json({ error: 'batch_too_large', message: `At most ${MAX_BATCH} messages in one batch.` });
-      const out = (await Promise.all(body.map((m) => shared.handle(row, m)))).filter((x) => x !== null);
+      const out = (await Promise.all(body.map((m) => shared.handle(row, m, caller)))).filter((x) => x !== null);
       return void (out.length ? res.json(out) : res.status(202).end());
     }
-    const one = await shared.handle(row, body);
+    const one = await shared.handle(row, body, caller);
     if (one === null) return void res.status(202).end();
     res.json(one);
   });
