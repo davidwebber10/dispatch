@@ -556,6 +556,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/memory/entries/:id': memory,
   'PUT /api/memory/entries/:id': memory,
   'DELETE /api/memory/entries/:id': memory,
+  'GET /api/memory/log/projects': memory,
+  'GET /api/memory/log/threads': memory,
   'GET /api/memory/log/describe': memory,
   'GET /api/memory/log/read': memory,
   'POST /api/memory/log/sql': memory,

@@ -20,6 +20,7 @@ describe('memory routes', () => {
   let tmp: string;
   let log: EventLog;
   const key = (terminalId: string) => ({ Authorization: `Bearer ${app.locals.keys.mint({ kind: 'thread', terminalId }).key}` });
+  const chatKey = (startedBy: 'user' | 'report' | 'summarizer' = 'user') => ({ Authorization: `Bearer ${app.locals.keys.mint({ kind: 'chat', startedBy }).key}` });
   const shellKey = (terminalId: string) => ({ Authorization: `Bearer ${app.locals.keys.mint({ kind: 'shell', terminalId }).key}` });
 
   beforeEach(() => {
@@ -181,6 +182,71 @@ describe('memory routes', () => {
     // A project that is not remembered has no log for its threads.
     updateMemorySettings(db, { projectsOff: ['A'] });
     expect((await request(app).get('/api/memory/log/describe').set(key('xA'))).status).toBe(403);
+  });
+
+  it('Chat\'s key reads every remembered project\'s log and memory (Ask your memory, spec 5.5); a thread key still reads its own project only', async () => {
+    seed();
+    await request(app).post('/api/memory/pages').send({ scope: 'project:B', slug: 'b-plan', body: 'B page' });
+    const projects = await request(app).get('/api/memory/log/projects').set(chatKey());
+    expect(projects.status).toBe(200);
+    expect(projects.body.projects.map((p: any) => [p.id, p.name, p.threads, p.events]).sort()).toEqual([['A', 'proj-A', 1, 3], ['B', 'proj-B', 1, 1]]);
+    // memory_describe with no project: the list; with a project (id or name): that log.
+    expect((await request(app).get('/api/memory/log/describe').set(chatKey())).body.projects).toHaveLength(2);
+    const dB = await request(app).get('/api/memory/log/describe').query({ project: 'proj-B' }).set(chatKey());
+    expect(dB.body).toMatchObject({ project: { id: 'B', name: 'proj-B' }, counts: { events: 1 } });
+    const r = await request(app).get('/api/memory/log/read').query({ project: 'B', thread: 'cB' }).set(chatKey('report'));
+    expect(r.body).toMatchObject({ project: { id: 'B', name: 'proj-B' }, thread: { id: 'cB' } });
+    expect(r.body.events.map((e: any) => e.text)).toEqual(['the rollout plan for B']);
+    const hits = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log' }).set(chatKey());
+    expect([...new Set(hits.body.results.map((h: any) => h.projectName))].sort()).toEqual(['proj-A', 'proj-B']);
+    const narrowed = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log', project: 'A' }).set(chatKey());
+    expect([...new Set(narrowed.body.results.map((h: any) => h.project))]).toEqual(['A']);
+    expect((await request(app).get('/api/memory/read').query({ slug: 'b-plan' }).set(chatKey())).body).toMatchObject({ page: { body: 'B page' }, scopeName: 'proj-B' });
+    const sql = await request(app).post('/api/memory/log/sql').set(chatKey()).send({ project: 'B', query: 'SELECT text FROM events' });
+    expect(sql.body.rows).toEqual([['the rollout plan for B']]);
+    expect((await request(app).post('/api/memory/log/sql').set(chatKey()).send({ query: 'SELECT 1' })).status).toBe(400);
+    // A thread key still cannot read another project, by any route.
+    expect((await request(app).get('/api/memory/log/read').query({ project: 'B', thread: 'cB' }).set(key('xA'))).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/describe').query({ project: 'B' }).set(key('xA'))).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/projects').set(key('xA'))).status).toBe(403);
+    // A project that is not remembered is out of Chat's reach too.
+    updateMemorySettings(db, { projectsOff: ['B'] });
+    expect((await request(app).get('/api/memory/log/projects').set(chatKey())).body.projects.map((p: any) => p.id)).toEqual(['A']);
+    expect((await request(app).get('/api/memory/log/read').query({ project: 'B', thread: 'cB' }).set(chatKey())).status).toBe(403);
+    // Memory off: Chat reads nothing.
+    updateMemorySettings(db, { enabled: false });
+    expect((await request(app).get('/api/memory/log/projects').set(chatKey())).status).toBe(403);
+    expect((await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log' }).set(chatKey())).status).toBe(403);
+  });
+
+  it('Chat\'s key writes nothing and reads only the read routes; a summarizer key (compaction, voice lookup) reads nothing', async () => {
+    seed();
+    const chat = chatKey();
+    expect((await request(app).post('/api/memory/notes').set(chat).send({ text: 'x' })).status).toBe(403);
+    expect((await request(app).post('/api/memory/pages').set(chat).send({ scope: 'you', slug: 'x' })).status).toBe(403);
+    expect((await request(app).delete('/api/memory/log').query({ project: 'A' }).set(chat)).status).toBe(403);
+    expect((await request(app).put('/api/memory/settings').set(chat).send({ paused: true })).status).toBe(403);
+    expect((await request(app).put('/api/memory/threads/cA').set(chat).send({ offRecord: true })).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/threads').query({ project: 'A' }).set(chat)).status).toBe(403);
+    expect((await request(app).get('/api/memory/block').set(chat)).status).toBe(403);
+    const sum = chatKey('summarizer');
+    expect((await request(app).get('/api/memory/log/projects').set(sum)).status).toBe(403);
+    expect((await request(app).get('/api/memory/search').query({ q: 'rollout' }).set(sum)).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/describe').set(sum)).status).toBe(403);
+  });
+
+  it('the Memory browser: projects with a log (the person sees every log), and the threads of one log, owner only', async () => {
+    seed();
+    updateMemorySettings(db, { projectsOff: ['B'] });
+    const p = await request(app).get('/api/memory/log/projects');
+    expect(p.body.projects.map((x: any) => [x.id, x.remembered]).sort()).toEqual([['A', true], ['B', false]]);
+    const t = await request(app).get('/api/memory/log/threads').query({ project: 'A' });
+    expect(t.status).toBe(200);
+    expect(t.body).toMatchObject({ project: { id: 'A', name: 'proj-A' }, more: 0 });
+    expect(t.body.threads).toEqual([expect.objectContaining({ id: 'cA', name: 'claude in A', harness: 'claude-code', events: 3 })]);
+    expect((await request(app).get('/api/memory/log/threads')).status).toBe(400);
+    expect((await request(app).get('/api/memory/log/threads').query({ project: '../x' })).status).toBe(400);
+    expect((await request(app).get('/api/memory/log/threads').query({ project: 'A' }).set(key('cA'))).status).toBe(403);
   });
 
   it('remember can cite log events; memory_read shows the cites under the page; a cite must exist', async () => {
