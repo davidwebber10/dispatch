@@ -66,6 +66,7 @@ export const LOG_SCHEMA_DESCRIPTION = [
   '  created_at TEXT              -- when the thread was made (ISO 8601)',
   '  first_at   TEXT, last_at TEXT -- the time of its first and newest event',
   '  events     INTEGER           -- how many events it has',
+  '  src TEXT, src_offset INTEGER -- where the reader stopped in the harness file (or "journal" and its seq)',
   '',
   'TABLE events -- append-only; never changed',
   '  seq        INTEGER PRIMARY KEY -- order of arrival across the whole project',
@@ -99,7 +100,9 @@ const SCHEMA = `
     created_at TEXT,
     first_at   TEXT,
     last_at    TEXT,
-    events     INTEGER NOT NULL DEFAULT 0
+    events     INTEGER NOT NULL DEFAULT 0,
+    src        TEXT,
+    src_offset INTEGER
   );
   CREATE TABLE IF NOT EXISTS events (
     seq        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,6 +144,15 @@ interface EventRow { seq: number; thread_id: string; ord: number; kind: LogKind;
 const toEvent = (r: EventRow): LogEvent => ({
   seq: r.seq, thread: r.thread_id, ord: r.ord, kind: r.kind, tool: r.tool_name, callId: r.call_id, error: r.is_error === 1, cut: r.cut, text: r.text, ref: r.ref, at: r.at,
 });
+/** Where a thread's newest appended chunk ended in its source: a harness file and a byte offset, or 'journal' and a seq. */
+export interface LogPosition { src: string; offset: number }
+
+/** Columns added after the first files were made; each is added to an older file when it opens. */
+const ADDED_COLUMNS: Array<[table: string, column: string, type: string]> = [
+  ['threads', 'src', 'TEXT'],
+  ['threads', 'src_offset', 'INTEGER'],
+];
+
 interface ThreadRow { thread_id: string; label: string; harness: string; created_at: string | null; first_at: string | null; last_at: string | null; events: number }
 const toThread = (r: ThreadRow): LogThread => ({ id: r.thread_id, name: r.label, harness: r.harness, createdAt: r.created_at, firstAt: r.first_at, lastAt: r.last_at, events: r.events });
 
@@ -178,6 +190,10 @@ export class EventLog {
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = NORMAL');
     db.exec(SCHEMA);
+    for (const [table, column, type] of ADDED_COLUMNS) {
+      const has = (db.prepare(`SELECT COUNT(*) AS n FROM pragma_table_info('${table}') WHERE name = ?`).get(column) as { n: number }).n > 0;
+      if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
     this.handles.set(project, db);
     return db;
   }
@@ -192,8 +208,12 @@ export class EventLog {
    * Append events of one thread, in order, and refresh the thread's row. Returns how many were added.
    * Never changes an event that is there. A tool result with no tool name takes its call's name.
    * Dispatch keys (a thread that ran `env` prints its DISPATCH_AUTH) are redacted before anything is stored.
+   *
+   * `pos`: where this chunk ends in the thread's source. It is written in the SAME transaction as the
+   * events, so after a stop between this write and the reader's cursor move, the reader sees that the log
+   * already holds the chunk (position()) and only moves its cursor: no event goes in twice.
    */
-  append(project: string, thread: ThreadSnapshot, events: LogEventInput[]): number {
+  append(project: string, thread: ThreadSnapshot, events: LogEventInput[], pos?: LogPosition): number {
     const rows = events.filter((e) => LOG_KINDS.includes(e.kind) && typeof e.text === 'string');
     if (!rows.length) return 0;
     const db = this.handle(project, true)!;
@@ -212,12 +232,21 @@ export class EventLog {
         ins.run(thread.id, ord, e.kind, tool, e.callId ?? null, e.isError ? 1 : 0, text, cut, e.ref ?? null, e.at ?? null);
         if (e.at) { firstAt ??= e.at; lastAt = e.at; }
       }
-      db.prepare(`INSERT INTO threads (thread_id, label, harness, created_at, first_at, last_at, events) VALUES (@id, @label, @harness, @created, @first, @last, @n)
+      db.prepare(`INSERT INTO threads (thread_id, label, harness, created_at, first_at, last_at, events, src, src_offset) VALUES (@id, @label, @harness, @created, @first, @last, @n, @src, @offset)
         ON CONFLICT(thread_id) DO UPDATE SET label = @label, harness = @harness, created_at = COALESCE(threads.created_at, @created),
-          first_at = COALESCE(threads.first_at, @first), last_at = COALESCE(@last, threads.last_at), events = threads.events + @n`)
-        .run({ id: thread.id, label: thread.label, harness: thread.harness, created: thread.createdAt, first: firstAt, last: lastAt, n: rows.length });
+          first_at = COALESCE(threads.first_at, @first), last_at = COALESCE(@last, threads.last_at), events = threads.events + @n,
+          src = COALESCE(@src, threads.src), src_offset = CASE WHEN @src IS NULL THEN threads.src_offset ELSE @offset END`)
+        .run({ id: thread.id, label: thread.label, harness: thread.harness, created: thread.createdAt, first: firstAt, last: lastAt, n: rows.length, src: pos?.src ?? null, offset: pos?.offset ?? null });
       return rows.length;
     })();
+  }
+
+  /** Where the newest chunk appended for this thread ended (null: no row, or no position kept). */
+  position(project: string, threadId: string): LogPosition | null {
+    if (!isLogProject(project)) return null;
+    const db = this.handle(project, false);
+    const r = db?.prepare('SELECT src, src_offset FROM threads WHERE thread_id = ?').get(threadId) as { src: string | null; src_offset: number | null } | undefined;
+    return r?.src != null && r.src_offset != null ? { src: r.src, offset: r.src_offset } : null;
   }
 
   /** Counts for the information scent; null when the project has no log. */

@@ -3,7 +3,7 @@ import * as store from '../db/memory.js';
 import type { TranscriptLocation } from '../conversation/reader.js';
 import type { MessageJournal } from '../journal/journal.js';
 import { readFileIncrement, readJournalIncrement } from './transcript-source.js';
-import type { EventLog, LogEventInput, ThreadSnapshot } from './event-log.js';
+import type { EventLog, LogEventInput, LogPosition, ThreadSnapshot } from './event-log.js';
 
 /**
  * The writer of the event log, L2 (spec 2026-11-17-memory-design.md, decision 9). It appends the new
@@ -75,13 +75,25 @@ export class TurnIndexer {
   }
 
   /** Append events to the thread's project log, unless the thread is kept out. Returns how many went in. */
-  private keep(terminalId: string, events: LogEventInput[]): number {
+  private keep(terminalId: string, events: LogEventInput[], pos: LogPosition): number {
     if (!events.length || this.deps.skip(terminalId)) return 0;
     const row = this.deps.db.prepare('SELECT session_id, type, label, created_at FROM terminals WHERE id = ?').get(terminalId) as
       { session_id: string; type: string; label: string; created_at: string } | undefined;
     if (!row) return 0;
     const thread: ThreadSnapshot = { id: terminalId, label: row.label, harness: row.type, createdAt: row.created_at };
-    return this.deps.log.append(row.session_id, thread, events);
+    return this.deps.log.append(row.session_id, thread, events, pos);
+  }
+
+  /**
+   * Where the log says this thread's newest chunk ended, when that is AFTER the cursor in the same source:
+   * the daemon stopped between the log write and the cursor move. The reader then moves the cursor there and
+   * does not append the chunk again.
+   */
+  private logAhead(terminalId: string, src: string | null, at: number): number | null {
+    if (!src) return null;
+    const row = this.deps.db.prepare('SELECT session_id FROM terminals WHERE id = ?').get(terminalId) as { session_id: string } | undefined;
+    const pos = row ? this.deps.log.position(row.session_id, terminalId) : null;
+    return pos && pos.src === src && pos.offset > at ? pos.offset : null;
   }
 
   /** Read the thread to its end. Returns the number of events kept. */
@@ -96,11 +108,14 @@ export class TurnIndexer {
       if (!loc || loc === 'unsupported') return 0;
       for (;;) {
         const cur = store.getCursor(db, terminalId);
+        const ahead = this.logAhead(terminalId, cur.source, cur.fileOffset);
+        if (ahead !== null) { store.moveCursor(db, terminalId, { fileOffset: ahead }); continue; }
         const inc = await readFileIncrement(loc, cur.source, cur.fileOffset);
         if (!inc || !db.open) return kept;
         if (inc.source === cur.source && inc.offset === cur.fileOffset) return kept;
-        // The log first, then the cursor: a stop in between reads the chunk again (never loses it).
-        kept += this.keep(terminalId, inc.events);
+        // The log first (with the chunk's end, in one transaction), then the cursor: a stop in between
+        // finds the log ahead of the cursor next time, and the chunk is not appended again.
+        kept += this.keep(terminalId, inc.events, { src: inc.source, offset: inc.offset });
         store.moveCursor(db, terminalId, { source: inc.source, fileOffset: inc.offset });
         if (!inc.more) return kept;
         await yieldToLoop();
@@ -110,9 +125,11 @@ export class TurnIndexer {
     if (!journal) return 0;
     for (;;) {
       const cur = store.getCursor(db, terminalId);
+      const ahead = this.logAhead(terminalId, 'journal', cur.lastSeq);
+      if (ahead !== null) { store.moveCursor(db, terminalId, { lastSeq: ahead, source: 'journal' }); continue; }
       const inc = readJournalIncrement(journal, terminalId, cur.lastSeq);
       if (inc.lastSeq === cur.lastSeq) return kept;
-      kept += this.keep(terminalId, inc.events);
+      kept += this.keep(terminalId, inc.events, { src: 'journal', offset: inc.lastSeq });
       store.moveCursor(db, terminalId, { lastSeq: inc.lastSeq, source: 'journal' });
       if (!inc.more) return kept;
       await yieldToLoop();

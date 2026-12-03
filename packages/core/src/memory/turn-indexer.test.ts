@@ -107,6 +107,26 @@ describe('event log writer', () => {
     expect(log.read('A', 'claudeA', 7, 7).events[0]).toMatchObject({ ord: 7, text: 'fresh start' });
   });
 
+  it('a stop between the log write and the cursor move does not put a chunk in twice (file and journal)', async () => {
+    await indexer.catchUp();
+    expect(log.thread('A', 'claudeA')?.events).toBe(4);
+    expect(log.thread('A', 'grokA')?.events).toBe(3);
+    // The crash: the log holds the chunk, the cursor never moved (it is where it was before the read).
+    store.moveCursor(db, 'claudeA', { fileOffset: 0 });
+    store.moveCursor(db, 'grokA', { lastSeq: 0 });
+    expect(await indexer.indexThread('claudeA')).toBe(0);
+    expect(await indexer.indexThread('grokA')).toBe(0);
+    expect(log.thread('A', 'claudeA')?.events).toBe(4);
+    expect(log.thread('A', 'grokA')?.events).toBe(3);
+    expect(store.getCursor(db, 'claudeA').fileOffset).toBe(fs.statSync(files.claudeA.file).size);
+    // The same crash, and the file grew meanwhile: only the new line goes in.
+    store.moveCursor(db, 'claudeA', { fileOffset: 0 });
+    fs.appendFileSync(files.claudeA.file, claudeLine('user', 'after the crash', 'u7') + '\n');
+    expect(await indexer.indexThread('claudeA')).toBe(1);
+    expect(log.read('A', 'claudeA', 1, 100).events.map((e) => e.ord)).toEqual([1, 2, 3, 4, 5]);
+    expect(log.search('A', 'billing')).toHaveLength(2);
+  });
+
   it('is append-only: an event cannot be changed, and a deleted thread keeps its events and its name', async () => {
     await indexer.catchUp();
     const raw = new Database(log.pathOf('A'));
