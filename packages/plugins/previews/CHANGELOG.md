@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.0
+
+Dispatch 4.19.0.
+
+**Unread only.** Filters has a third choice beside Project and Thread: Show **Unread** or **All**. When it is
+on, its pill shows under the top row, like the other filters. The Inbox keeps the choice when you leave and
+come back, also on your other devices. An item that you tap while the filter is on stays in place until you
+leave the Inbox or change the filter.
+
+**Mark all as read.** Above the list, "Mark all N as read" marks the unread items of the list on the screen,
+with its filters (all pages, not only the first 20). Items in other projects or threads stay unread. A notice
+with **Undo** stays for 10 seconds; Undo makes exactly those items unread again. The project's sheet and the
+thread's tab have the same button for their own items.
+
 ## 1.3.1
 
 An item is marked read only when you tap it. Before, opening and then leaving the Inbox, the project's

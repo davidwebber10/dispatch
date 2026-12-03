@@ -55,6 +55,8 @@ export const ICONS: Record<string, Icon> = {
   'text-t': Icons.TextT, paperclip: Icons.Paperclip, 'arrow-square-out': Icons.ArrowSquareOut, tray: Icons.Tray,
   // The Inbox's two views (2026-11-27).
   rows: Icons.List, cards: Icons.Rows, search: Icons.MagnifyingGlass,
+  // Inbox 1.4.0: Mark all as read.
+  checks: Icons.Checks,
   // Send Secret (the owner's pick).
   'paper-plane': Icons.PaperPlaneTilt,
   // Voice sends (4.17.0): the voice mark. Waveform is already in the app (common/WaveformIcon.tsx).
