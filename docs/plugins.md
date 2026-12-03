@@ -607,7 +607,9 @@ model calls the `skill_read({ id })` tool, which returns the name, folder, path 
 `SKILL.md` (and the skill's other files in the same folder). Under privilege separation
 (docs/hosted-privilege-separation.md) the agent user cannot open the skills folder, so the index
 lines have no path, the prompt names only `skill_read`, and a key's `skill_read` answer has no
-folder or path. With no enabled skill, the section is left out. Write a clear `description`: it
+folder or path. A plugin key with `read:projects` gets the thread shape from `GET /api/skills` and
+`GET /api/skills/:id`: only enabled skills, with no folder, path, marketplace URL or project ids;
+`?project=` limits both to the skills that project gets. With no enabled skill, the section is left out. Write a clear `description`: it
 decides when a thread uses the skill. A skill is now loaded only when its description matches the
 task, so put a standing rule (one that applies to every task) in the description, or write the
 description so that it matches every task where the rule applies. A thread started before a change keeps its prompt until it restarts. Dispatch

@@ -28,6 +28,8 @@ describe('marketplace routes', () => {
     db = new Database(':memory:'); initSchema(db);
     fs.mkdirSync(path.join(tmp, 'plugins', 'local-one'), { recursive: true });
     fs.writeFileSync(path.join(tmp, 'plugins', 'local-one', 'plugin.json'), JSON.stringify({ id: 'local-one', name: 'Local', version: '1.0.0' }));
+    fs.mkdirSync(path.join(tmp, 'plugins', 'reader'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'plugins', 'reader', 'plugin.json'), JSON.stringify({ id: 'reader', name: 'Reader', version: '1.0.0', permissions: ['read:projects'] }));
     const mgr = new KeysManager();
     app = createApp({ db, skipPty: true, pluginsDir: path.join(tmp, 'plugins'), secretsDir: tmp, managers: new Map([['claude-code', mgr.asManager()]]) });
     sessionsDb.create(db, { id: 'A', provider: 'claude-code', name: 'Alpha', workingDir: tmp });
@@ -164,6 +166,51 @@ describe('marketplace routes', () => {
     expect((await request(app).get('/api/skills/b-only?project=B')).body.skill.text).toBe('b only');
     expect((await request(app).get('/api/skills/off-here?project=A')).status).toBe(404);
     expect((await request(app).get('/api/skills/off-here?project=B')).status).toBe(200);
+  });
+
+  const skill = (id: string, text: string, extra: Record<string, unknown> = {}) => {
+    fs.mkdirSync(path.join(tmp, 'skills', id), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'skills', id, 'skill.json'), JSON.stringify({ id, name: `Skill ${id}`, version: '1', description: `${id} helps`, ...extra }));
+    fs.writeFileSync(path.join(tmp, 'skills', id, 'SKILL.md'), text);
+  };
+
+  it('GET /api/skills with a plugin key (read:projects): only enabled skills, no folder, path, install or projects; ?project= filters to that project', async () => {
+    const slug = (await post('/api/plugins/marketplaces', { url: m.url })).body.slug as string;
+    await post('/api/skills/install', { marketplace: slug, id: 'tidy' });
+    skill('b-only', 'b only', { projects: ['B'] });
+    skill('off-all', 'off all');
+    skill('off-here', 'off here');
+    await post('/api/skills/off-all/disable');
+    await post('/api/skills/off-here/disable', { project: 'A' });
+    const all = await request(app).get('/api/skills').set(asPlugin('reader'));
+    expect(all.status).toBe(200);
+    expect(all.body.skills.map((s: any) => s.id)).toEqual(['b-only', 'off-here', 'tidy']);
+    for (const s of all.body.skills) {
+      expect(Object.keys(s).sort()).toEqual(['description', 'enabled', 'enabledHere', 'harnesses', 'id', 'name', 'text', 'version']);
+    }
+    expect(JSON.stringify(all.body)).not.toContain(tmp);
+    expect(JSON.stringify(all.body)).not.toContain(m.url);
+    const a = await request(app).get('/api/skills?project=A').set(asPlugin('reader'));
+    expect(a.body.skills.map((s: any) => s.id)).toEqual(['tidy']);
+    const b = await request(app).get('/api/skills?project=B').set(asPlugin('reader'));
+    expect(b.body.skills.map((s: any) => s.id)).toEqual(['b-only', 'off-here', 'tidy']);
+    // Without read:projects the list is refused.
+    expect((await request(app).get('/api/skills').set(asPlugin('local-one'))).status).toBe(403);
+  });
+
+  it('GET /api/skills/:id with a plugin key: the text without the folder or path, only an enabled skill, ?project= filters', async () => {
+    skill('review', '# Review\n');
+    skill('b-only', 'b only', { projects: ['B'] });
+    skill('off-all', 'off all');
+    await post('/api/skills/off-all/disable');
+    const r = await request(app).get('/api/skills/review').set(asPlugin('reader'));
+    expect(r.status).toBe(200);
+    expect(r.body.skill).toEqual({ id: 'review', name: 'Skill review', text: '# Review\n', truncated: false });
+    expect((await request(app).get('/api/skills/off-all').set(asPlugin('reader'))).status).toBe(404);
+    expect((await request(app).get('/api/skills/b-only?project=A').set(asPlugin('reader'))).status).toBe(404);
+    const b = await request(app).get('/api/skills/b-only?project=B').set(asPlugin('reader'));
+    expect(b.body.skill).toEqual({ id: 'b-only', name: 'Skill b-only', text: 'b only', truncated: false });
+    expect((await request(app).get('/api/skills/review').set(asPlugin('local-one'))).status).toBe(403);
   });
 
   it('GET /api/skills/:id under privilege separation: a thread key gets the text without the folder or path; the owner still gets them', async () => {

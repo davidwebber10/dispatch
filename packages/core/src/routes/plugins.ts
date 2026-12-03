@@ -717,13 +717,15 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
     let principal: ReturnType<typeof principalOf> | null = null;
     try { principal = principalOf(req); } catch { principal = null; }
     res.setHeader('Cache-Control', 'no-store');
-    if (principal?.kind === 'thread') {
-      // A thread sees the skills its own project gets (what is in its prompt), and no paths or marketplace URLs.
-      const own = scopeOf(req).caller(principal.terminalId)?.sessionId;
-      const rows = (skillsOf(req)?.list(own) ?? []).filter((s) => s.enabled && s.enabledHere !== false && !s.error);
+    const project = typeof req.query.project === 'string' && req.query.project ? req.query.project : undefined;
+    if (principal?.kind === 'thread' || principal?.kind === 'plugin') {
+      // A thread sees the skills its own project gets (what is in its prompt); a plugin key
+      // (`read:projects` is the project list, not the skills dir) sees the enabled ones, for
+      // `?project=` when given. Neither gets folders, paths, marketplace URLs or project ids.
+      const scope = principal.kind === 'thread' ? scopeOf(req).caller(principal.terminalId)?.sessionId : project;
+      const rows = (skillsOf(req)?.list(scope) ?? []).filter((s) => s.enabled && s.enabledHere !== false && !s.error);
       return void res.json({ skills: rows.map((s) => ({ id: s.id, name: s.name, version: s.version, description: s.description, harnesses: s.harnesses, enabled: true, enabledHere: true, text: s.text.length > 400 ? `${s.text.slice(0, 400)}…` : s.text })) });
     }
-    const project = typeof req.query.project === 'string' ? req.query.project : undefined;
     // The text stays short in the list; the owner's page shows it on demand.
     res.json({ skills: (skillsOf(req)?.list(project) ?? []).map((s) => ({ ...s, text: s.text.length > 400 ? `${s.text.slice(0, 400)}…` : s.text })) });
   });
@@ -731,6 +733,7 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
   // project gets on its own harness (what the prompt's `## Skills` index names); the owner names one
   // with `?project=`. An unknown, disabled or other-project skill is the same 404 for a key. Under
   // privilege separation a key gets no folder or path: the agent user cannot open the skills dir.
+  // A plugin key names the project with `?project=` like the owner, and never gets a folder or path.
   router.get('/skills/:id', keyRoute({ thread: projectListRule, roleRun: projectListRule, plugin: needs('read:projects') }), (req, res) => {
     const sv = skillsOf(req);
     if (!sv) return void res.status(503).json({ error: 'no_skills' });
@@ -746,7 +749,7 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
       project = typeof req.query.project === 'string' && req.query.project ? req.query.project : null;
     }
     const isKey = principal !== null && principal.kind !== 'owner' && principal.kind !== 'none';
-    const skill = sv.read(req.params.id, project, harness, !isKey || privsep() === null);
+    const skill = sv.read(req.params.id, project, harness, principal?.kind === 'plugin' ? false : !isKey || privsep() === null);
     if (!skill) return void res.status(404).json({ error: 'unknown skill', message: `No skill "${req.params.id}" is enabled for this project. Call skill_list to see the ones that are.` });
     res.json({ skill });
   });
