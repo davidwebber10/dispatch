@@ -99,6 +99,11 @@ interface SettingsState {
    * prose only.
    */
   ptyAutocorrect: boolean;
+  /**
+   * On a phone, a send that succeeds closes the keyboard (the composer's text box gives up the
+   * focus). On by default (owner, 2026-12-04). Off keeps the focus in the box, as before. Per device.
+   */
+  closeKeyboardOnSend: boolean;
   editor: DocEditor;
   /**
    * The one-line "Long responses read best in Pretty" nudge above a CLI thread
@@ -148,6 +153,7 @@ interface SettingsState {
   setSttSecretName: (name: string) => void;
   setSttCleanFillers: (on: boolean) => void;
   setPtyAutocorrect: (b: boolean) => void;
+  setCloseKeyboardOnSend: (b: boolean) => void;
   setEditor: (e: DocEditor) => void;
   setShowPrettyHint: (b: boolean) => void;
   setShowUsageBanner: (b: boolean) => void;
@@ -240,6 +246,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   sttSecretName: load('dispatch:sttSecretName', ''),
   sttCleanFillers: load<boolean>('dispatch:sttCleanFillers', true),
   ptyAutocorrect: load<boolean>('dispatch:ptyAutocorrect', true),
+  closeKeyboardOnSend: load<boolean>('dispatch:closeKeyboardOnSend', true) !== false,
   editor: ((e) => (EDITORS.includes(e) ? e : ''))(load<DocEditor>('dispatch:editor', '')),
   showPrettyHint: load<boolean>('dispatch:showPrettyHint', legacyPrettyHintShown()),
   showUsageBanner: load<boolean>('dispatch:usageBanner', true) !== false,
@@ -281,6 +288,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   setSttSecretName: (name) => { save('dispatch:sttSecretName', name); set({ sttSecretName: name }); putShared(() => api.putDictationSettings({ secretName: name })); },
   setSttCleanFillers: (on) => { save('dispatch:sttCleanFillers', on); set({ sttCleanFillers: on }); putShared(() => api.putDictationSettings({ cleanFillers: on })); },
   setPtyAutocorrect: (b) => { save('dispatch:ptyAutocorrect', b); set({ ptyAutocorrect: b }); },
+  setCloseKeyboardOnSend: (b) => { save('dispatch:closeKeyboardOnSend', b); set({ closeKeyboardOnSend: b }); },
   setEditor: (e) => { const editor = EDITORS.includes(e) ? e : ''; save('dispatch:editor', editor); set({ editor }); },
   setShowPrettyHint: (b) => { save('dispatch:showPrettyHint', b); set({ showPrettyHint: b }); },
   setShowUsageBanner: (b) => { save('dispatch:usageBanner', b); set({ showUsageBanner: b }); },

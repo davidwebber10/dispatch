@@ -1047,12 +1047,14 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   // text and the Enter as SEPARATE writes — "text\r" in one write makes the agent
   // TUI treat the \r as a literal newline (message staged, not submitted); a
   // standalone Enter is recognized as submit.
-  function sendMobileInput() {
+  // False: nothing went out (an empty box, no socket): the phone keeps its keyboard for a retry.
+  function sendMobileInput(): boolean {
     const v = mobileInput;
-    if (!v) return;
-    sockRef.current?.send(v);
+    if (!v || !sockRef.current) return false;
+    sockRef.current.send(v);
     setTimeout(() => sockRef.current?.send('\r'), 80);
     clearMobileInput();
+    return true;
   }
 
   const { slash: slashCmds } = keysFor(meta?.type);

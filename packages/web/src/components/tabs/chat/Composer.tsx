@@ -69,11 +69,12 @@ export const Composer = memo(function Composer({ terminalId, sessionId, tab, bus
     draftRef.current = next; setDraft(next);
   });
 
-  function doSend() {
+  // False: nothing went to the model (a typed command ran, or the box was empty): a phone keeps its keyboard.
+  function doSend(): boolean {
     // A command typed in the box (/model, /compact…) is Dispatch's to run, never the model's.
-    if (slash.interceptSend()) return;
+    if (slash.interceptSend()) return false;
     const v = textToSend(draft);
-    if (!v && stagedImages.length === 0) return;
+    if (!v && stagedImages.length === 0) return false;
     // Text + any staged images go out as ONE turn: a leading text block (when there's a
     // caption) followed by the image blocks. Falls back to a plain string turn when nothing
     // is staged, matching the previous behavior for text-only sends.
@@ -84,6 +85,7 @@ export const Composer = memo(function Composer({ terminalId, sessionId, tab, bus
       onSend(v);
     }
     clearDraft();
+    return true;
   }
 
   // Upload each picked file to the project inbox. An IMAGE is then STAGED as a REAL base64
