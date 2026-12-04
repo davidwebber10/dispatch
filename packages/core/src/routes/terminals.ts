@@ -807,12 +807,20 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
     }
   });
 
-  // POST /api/terminals/:terminalId/move — move tab to another project
-  router.post('/terminals/:terminalId/move', (req, res) => {
-    const { sessionId } = req.body;
-    if (!sessionId) return res.status(400).json({ error: 'sessionId is required' });
+  // POST /api/terminals/:terminalId/move — move tab to another project. A thread in its project's
+  // folder takes the new project's folder (files stay where they were written); 409 while it works
+  // or waits for an answer. See SessionService.moveTab.
+  router.post('/terminals/:terminalId/move', async (req, res) => {
+    const { sessionId } = req.body ?? {};
+    if (typeof sessionId !== 'string' || !sessionId) return res.status(400).json({ error: 'sessionId is required' });
     const previous = sessionService.getTerminal(req.params.terminalId);
-    const terminal = sessionService.moveTab(req.params.terminalId, sessionId);
+    let terminal: Awaited<ReturnType<typeof sessionService.moveTab>>;
+    try {
+      terminal = await sessionService.moveTab(req.params.terminalId, sessionId);
+    } catch (e: any) {
+      const status = [404, 409, 500].includes(e?.status) ? e.status : 400;
+      return res.status(status).json({ error: clientMessage(e) });
+    }
     if (!terminal) return res.status(404).json({ error: 'Terminal not found' });
     if (previous && previous.sessionId !== terminal.sessionId) {
       broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: previous.sessionId });

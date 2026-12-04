@@ -209,6 +209,10 @@ export function updateSessionId(db: Database.Database, id: string, sessionId: st
   db.prepare('UPDATE terminals SET session_id = ? WHERE id = ?').run(sessionId, id);
 }
 
+export function updateWorkingDir(db: Database.Database, id: string, workingDir: string): void {
+  db.prepare('UPDATE terminals SET working_dir = ? WHERE id = ?').run(workingDir, id);
+}
+
 export function touchActivity(db: Database.Database, id: string): void {
   db.prepare('UPDATE terminals SET last_activity_at = ? WHERE id = ?')
     .run(new Date().toISOString(), id);
