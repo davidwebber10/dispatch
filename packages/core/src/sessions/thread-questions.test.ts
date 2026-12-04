@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ThreadQuestions } from './thread-questions.js';
 import { questionReplyMessage, QUESTION_DISCUSS_MESSAGE } from './question-reply.js';
+import { UNATTENDED_ANSWER } from './thread-origin.js';
 
 class FakeManager {
   repliesToQuestions = true;
@@ -62,6 +63,26 @@ describe('ThreadQuestions', () => {
     expect(q.answerQuestionInChat('t', 'r2', 'sqlite', 0, 'chat')).toBe('delivered');
     expect(logs).toEqual([['t', 'pg', 'user'], ['t', 'sqlite', 'coordinator']]);
     expect(notes).toEqual([['t', 'pg', 2, undefined]]);
+  });
+
+  it('an unattended answer (automation run): the fixed text on the deny path, and an automation_answer event for the record', () => {
+    const posted: unknown[] = [];
+    (mgr as any).postEvent = (id: string, ev: unknown) => { posted.push([id, ev]); };
+    mgr.pending = { requestId: 'r1', toolName: 'AskUserQuestion', questions: QUESTIONS };
+    expect(q.answerUnattended('t', 'r2')).toBe('not-found'); // another request: never "whatever is pending"
+    expect(q.answerUnattended('t', 'r1')).toBe('delivered');
+    expect(mgr.answered[0]).toEqual(['t', 'r1', { behavior: 'deny', message: UNATTENDED_ANSWER }]);
+    expect(posted).toEqual([['t', { type: 'system', subtype: 'automation_answer', source: 'automation', requestId: 'r1', message: UNATTENDED_ANSWER }]]);
+    expect(logs).toEqual([]); // not the user's words, not a coordinator's
+    expect(notes).toEqual([]);
+    // A plain gated tool is not a question: left for the approval path.
+    mgr.pending = { requestId: 'r3', toolName: 'Bash', input: {} };
+    expect(q.answerUnattended('t', 'r3')).toBe('not-found');
+    // A harness that drops a deny's message: a plain deny, and the caller sends the text.
+    mgr.repliesToQuestions = false;
+    mgr.pending = { requestId: 'r4', toolName: 'AskUserQuestion', questions: QUESTIONS };
+    expect(q.answerUnattended('t', 'r4')).toBe('unsupported');
+    expect(mgr.answered[1]).toEqual(['t', 'r4', { behavior: 'deny', message: 'Denied' }]);
   });
 
   it('the saved questions are read at each answer, so a late wire is seen', () => {

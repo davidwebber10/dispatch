@@ -23,7 +23,7 @@ describe('collectHeartbeat', () => {
     addThread(d, 't3', 'waiting', '2026-07-25T09:00:00Z');
     addThread(d, 't4', 'error', null);
     const h = collectHeartbeat(d, { authenticated: true, toolsReachable: true, ownerEmail: 'a@b.c' });
-    expect(h.threads).toEqual({ total: 4, working: 1, needsInput: 1, error: 1 });
+    expect(h.threads).toEqual({ total: 4, working: 1, needsInput: 1, error: 1, automationRuns: 0 });
     expect(h.lastActivityAt).toBe('2026-07-25T12:00:00Z');
     expect(h.ownerEmail).toBe('a@b.c');
     expect(h.authenticated).toBe(true);
@@ -34,6 +34,31 @@ describe('collectHeartbeat', () => {
     addThread(d, 't1', 'needs_input', '2026-07-25T10:00:00Z');
     addThread(d, 't2', 'needs_input', '2026-07-25T11:00:00Z', '2026-07-25T11:30:00Z');
     expect(collectHeartbeat(d, { authenticated: true, toolsReachable: true }).threads.needsInput).toBe(1);
+  });
+
+  test('a working automation-origin thread is activity NOW and counts as an automation run, never as a box automation', () => {
+    const d = db();
+    addThread(d, 't1', 'waiting', '2026-07-25T10:00:00Z');
+    const origin = JSON.stringify({ kind: 'automation', id: 'daily-report', runId: 'run_1' });
+    d.prepare(`INSERT INTO terminals (id, session_id, type, label, status, created_at, last_activity_at, origin)
+               VALUES ('auto','s1','claude-code','auto','working','t','2026-07-25T11:00:00Z',?)`).run(origin);
+    const before = Date.now();
+    const h = collectHeartbeat(d, { authenticated: true, toolsReachable: true });
+    expect(h.threads).toEqual({ total: 2, working: 1, needsInput: 0, error: 0, automationRuns: 1 });
+    // A long turn changes no status, so the newest stamp is old; the run in flight still reads as busy.
+    expect(Date.parse(h.lastActivityAt!)).toBeGreaterThanOrEqual(before);
+    expect(h.automations).toEqual({ enabled: 0, nextRunAt: null, kinds: { schedules: 0, pluginJobs: 0, parkedThreads: 0 } });
+    // When the run ends (any status but working), the stamp is the thread's own again.
+    d.prepare(`UPDATE terminals SET status = 'waiting' WHERE id = 'auto'`).run();
+    const after = collectHeartbeat(d, { authenticated: true, toolsReachable: true });
+    expect(after.threads.automationRuns).toBe(0);
+    expect(after.lastActivityAt).toBe('2026-07-25T11:00:00Z');
+    // An archived run, or a normal working thread, is not an automation run.
+    d.prepare(`UPDATE terminals SET status = 'working', archived_at = 'x' WHERE id = 'auto'`).run();
+    d.prepare(`UPDATE terminals SET status = 'working' WHERE id = 't1'`).run();
+    const other = collectHeartbeat(d, { authenticated: true, toolsReachable: true });
+    expect(other.threads.automationRuns).toBe(0);
+    expect(other.lastActivityAt).toBe('2026-07-25T11:00:00Z');
   });
 
   test('a broken query yields an empty reading rather than throwing', () => {

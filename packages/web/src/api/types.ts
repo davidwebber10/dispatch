@@ -39,6 +39,11 @@ export interface Terminal {
   config: Record<string, unknown>;
   archivedAt: string | null;
   sortOrder: number;
+  /** Who started the thread from outside the box (core sessions/thread-origin.ts): a host's automation run, or a host that shows it as its own assistant. Null or absent: a normal thread. */
+  origin?:
+    | { kind: 'automation'; id: string; runId: string; hostName?: string; assistantName?: string }
+    | { kind: 'host'; hostName: string; assistantName: string }
+    | null;
 }
 
 /**

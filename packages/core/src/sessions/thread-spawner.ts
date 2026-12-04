@@ -54,7 +54,7 @@ import { AGENCY_MCP_SERVER, type SpawnInjection } from './spawn-injection.js';
 import { grokHomeDir } from '../providers/grok-home.js';
 import { COMPANY_DISALLOWED_TOOLS, companyClaudeEnv, isCompanyClaudeThread } from '../os/company-model.js';
 import { opencodeHomesDir } from '../providers/opencode-config.js';
-import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostOrigin } from './thread-origin.js';
+import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -150,7 +150,7 @@ export interface ThreadSpawnerDeps {
  * The injected prompts of a thread: for a host thread (sessions/thread-origin.ts) its identity first and
  * every prompt with no product name of this box; for any other thread, the prompts as they are.
  */
-export function hostPrompts(host: HostOrigin | null, prompts: string[]): string[] {
+export function hostPrompts(host: HostIdentity | null, prompts: string[]): string[] {
   return host ? [hostIdentityPrompt(host), ...prompts.map((p) => presentAsHost(host, p))] : prompts;
 }
 

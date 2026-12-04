@@ -1,57 +1,90 @@
 // packages/core/src/sessions/thread-origin.ts
-// Who started a thread from outside the box (docs/headless-api.md, "Thread origin").
+// Who started a thread from outside the box (docs/headless-api.md section 13, "Thread origin").
 //
-// A host that shows the box's chats inside its own product starts a thread with a top-level `origin`
-// in the create body of POST /api/sessions/:id/terminals:
+// A host names it in a top-level `origin` field of POST /api/sessions/:id/terminals. One field, one
+// column (`terminals.origin`, never `config`: `config.origin` is already the Chat marker 'endless'),
+// two kinds:
 //
-//   { "type": "claude-code", "config": { … }, "origin": { "kind": "host", "hostName": "Acme Hub", "assistantName": "Ask" } }
+//   { "kind": "host", "hostName": "Acme Hub", "assistantName": "Ask" }
+//       A host shows the box's chats inside its own product, as its own assistant.
+//   { "kind": "automation", "id": "<automation>", "runId": "<run>" [, "hostName": "…", "assistantName": "…"] }
+//       A host's automation run. The two names are optional, and come together or not at all: with
+//       them the run also presents as the host's assistant.
 //
-// The daemon keeps it in its own column (`terminals.origin`), never in `config`: `config.origin` is
-// already the Chat marker ('endless'), and a thread cannot change its own origin through a config patch.
-//
-// What a host origin changes (nothing else):
-//   - the thread's system prompt starts with who the agent is and what the person sees
-//     (hostIdentityPrompt): two sentences of fact, no rules;
-//   - the rest of the text the daemon injects into that thread names no product of its own
-//     (presentAsHost): the person never sees this box's name, so the agent must not say it.
+// What a host identity changes (kind "host", or "automation" with the names):
+//   - the system prompt starts with two sentences of fact (hostIdentityPrompt): who the agent is and
+//     what the person sees. No rules;
+//   - the rest of the injected text names no product of this box (presentAsHost).
+// What an automation origin changes:
+//   - the thread shows a small "Automation" label in the web client;
+//   - nobody watches the run, so the daemon answers the agent's question card itself (UNATTENDED_ANSWER);
+//   - a working automation thread counts as activity for the host's idle sleep (os/idle-info.ts).
+//   It is NOT a box automation: `automations.enabled` counts only the work the box starts by itself.
 // A thread made in this box's own client has no origin and runs exactly as before.
-//
-// `origin` is a union on `kind` so that other origins (for example a host's automation run) fit the
-// same field, column and parser.
 
-export interface HostOrigin {
-  kind: 'host';
+/** What the person calls the product and the assistant. */
+export interface HostIdentity {
   /** The product the person uses, e.g. "Acme Hub". */
   hostName: string;
   /** What the person calls the assistant, e.g. "Ask". */
   assistantName: string;
 }
 
-export type ThreadOrigin = HostOrigin;
+export interface HostOrigin extends HostIdentity {
+  kind: 'host';
+}
+
+export interface AutomationOrigin extends Partial<HostIdentity> {
+  kind: 'automation';
+  id: string;
+  runId: string;
+}
+
+export type ThreadOrigin = HostOrigin | AutomationOrigin;
+
+/** An automation id or run id: short, and safe in a log line, a URL or a file name. */
+export const ORIGIN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** A host or assistant name: 1 to 64 characters, letters and digits first, one line, no markup. */
 export const ORIGIN_NAME = /^[\p{L}\p{N}][\p{L}\p{N} .&'()_-]{0,63}$/u;
 
+/** What the daemon answers, at once, to a question card in an automation thread. */
+export const UNATTENDED_ANSWER = "This is a scheduled run; nobody is watching, so questions can't be answered live.";
+
 export type OriginCheck = { ok: true; origin: ThreadOrigin | null } | { ok: false; error: string };
 
-const HOST_ERROR = 'origin must be { kind: "host", hostName, assistantName } (names: 1 to 64 letters, digits, spaces or . & \' ( ) _ -)';
+const ORIGIN_ERROR =
+  'origin must be { kind: "host", hostName, assistantName } or { kind: "automation", id, runId } with, optionally, ' +
+  'both hostName and assistantName (ids: 1 to 128 of A-Z a-z 0-9 _ -; names: 1 to 64 letters, digits, spaces or . & \' ( ) _ -)';
+
+const sameKeys = (o: Record<string, unknown>, keys: string[]): boolean => {
+  const have = Object.keys(o).sort();
+  const want = [...keys].sort();
+  return have.length === want.length && have.every((k, i) => k === want[i]);
+};
+const isName = (v: unknown): v is string => typeof v === 'string' && ORIGIN_NAME.test(v);
+const isId = (v: unknown): v is string => typeof v === 'string' && ORIGIN_ID.test(v);
 
 /**
  * The `origin` of a create body. `undefined` (absent): a normal thread. Anything else must be exactly
- * one of the known shapes, with no other key.
+ * one of the shapes above, with no other key.
  */
 export function parseThreadOrigin(value: unknown): OriginCheck {
   if (value === undefined) return { ok: true, origin: null };
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: HOST_ERROR };
+  const bad = { ok: false as const, error: ORIGIN_ERROR };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return bad;
   const o = value as Record<string, unknown>;
   if (o.kind === 'host') {
-    const keys = Object.keys(o).sort();
-    if (keys.length !== 3 || keys[0] !== 'assistantName' || keys[1] !== 'hostName' || keys[2] !== 'kind') return { ok: false, error: HOST_ERROR };
-    if (typeof o.hostName !== 'string' || !ORIGIN_NAME.test(o.hostName)) return { ok: false, error: HOST_ERROR };
-    if (typeof o.assistantName !== 'string' || !ORIGIN_NAME.test(o.assistantName)) return { ok: false, error: HOST_ERROR };
+    if (!sameKeys(o, ['kind', 'hostName', 'assistantName']) || !isName(o.hostName) || !isName(o.assistantName)) return bad;
     return { ok: true, origin: { kind: 'host', hostName: o.hostName, assistantName: o.assistantName } };
   }
-  return { ok: false, error: HOST_ERROR };
+  if (o.kind === 'automation') {
+    if (!isId(o.id) || !isId(o.runId)) return bad;
+    if (sameKeys(o, ['kind', 'id', 'runId'])) return { ok: true, origin: { kind: 'automation', id: o.id, runId: o.runId } };
+    if (!sameKeys(o, ['kind', 'id', 'runId', 'hostName', 'assistantName']) || !isName(o.hostName) || !isName(o.assistantName)) return bad;
+    return { ok: true, origin: { kind: 'automation', id: o.id, runId: o.runId, hostName: o.hostName, assistantName: o.assistantName } };
+  }
+  return bad;
 }
 
 /** The origin saved on a thread row (its JSON column). Anything unreadable reads as none. */
@@ -65,17 +98,23 @@ export function originOfColumn(raw: string | null | undefined): ThreadOrigin | n
   }
 }
 
-/** The host identity of a thread row, or null for a thread made on the box. */
-export function hostIdentityOf(raw: string | null | undefined): HostOrigin | null {
+/** True when the row's origin is an automation run. */
+export function isAutomationOrigin(raw: string | null | undefined): boolean {
+  return originOfColumn(raw)?.kind === 'automation';
+}
+
+/** The host identity of a thread row (a host thread, or an automation run that names one), or null. */
+export function hostIdentityOf(raw: string | null | undefined): HostIdentity | null {
   const origin = originOfColumn(raw);
-  return origin?.kind === 'host' ? origin : null;
+  if (!origin?.hostName || !origin.assistantName) return null;
+  return { hostName: origin.hostName, assistantName: origin.assistantName };
 }
 
 /**
  * The first lines of a host thread's system prompt: facts the model cannot know (who it is, what the
  * person sees). No rules. It names only the host's words.
  */
-export function hostIdentityPrompt(host: HostOrigin): string {
+export function hostIdentityPrompt(host: HostIdentity): string {
   const { hostName, assistantName } = host;
   return `You are ${assistantName}, the assistant in ${hostName}. The person sees this thread, their workspace and their ` +
     `Inbox in ${hostName}, not the software or machine that runs you.`;
@@ -86,7 +125,7 @@ export function hostIdentityPrompt(host: HostOrigin): string {
  * "the workspace". Paths, server and tool names are lower case and stay as they are. A thread with no
  * host identity gets the text unchanged.
  */
-export function presentAsHost<T extends string | null | undefined>(host: HostOrigin | null, text: T): T {
+export function presentAsHost<T extends string | null | undefined>(host: HostIdentity | null, text: T): T {
   if (!host || !text) return text;
   return text
     .replace(/\b(?:the|a|an|this|your) Dispatch\b/g, (m) => (m[0] === m[0].toUpperCase() ? 'The workspace' : 'the workspace'))

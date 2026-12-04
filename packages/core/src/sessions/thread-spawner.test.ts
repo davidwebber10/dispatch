@@ -262,6 +262,12 @@ describe('a hosted chat thread: no status tool, the reply rule', () => {
     expect(native).not.toContain('You are Ask');
     expect(native).toContain('Dispatch can be extended with plugins');
     expect(native).toContain('## CLI tools available via Dispatch');
+    // An automation run that names the host identity presents the same way.
+    terminalsDb.create(db, { id: 'run', sessionId: 's1', type: 'claude-code', label: 'run', config: { transport: 'structured' }, origin: { kind: 'automation', id: 'digest', runId: 'r1', ...{ hostName: 'Acme Hub', assistantName: 'Ask' } } });
+    spawner.spawnTerminal('run');
+    const run = systemPromptOf(mgr.spawns.find((s) => s.id === 'run')!);
+    expect(run).toContain('You are Ask, the assistant in Acme Hub.');
+    expect(run).not.toMatch(/Dispatch/);
     // Server names do not change: allow-lists keep working.
     expect(Object.keys(JSON.parse(fs.readFileSync(mcpFile('host'), 'utf8')).mcpServers)).toEqual([AGENCY_MCP_SERVER]);
   });

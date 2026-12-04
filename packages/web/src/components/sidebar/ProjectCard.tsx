@@ -1,4 +1,5 @@
 import { StallBadge } from '../common/StallBadge';
+import { AutomationTag, isAutomationThread } from '../common/AutomationTag';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SortableList } from '../common/SortableList';
@@ -161,6 +162,7 @@ export function ThreadRow({ tab, active, fadeKey, subtitle, onClick, onMiddle, o
           <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, fontWeight: 400, color: 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{subtitle}</span>
         </span>
       ) : <ThreadLabel tab={tab} />}
+      {isAutomationThread(tab) && <span style={{ marginLeft: 4, display: 'inline-flex' }}><AutomationTag size={isMobile ? 11 : 9.5} /></span>}
       {AGENT_TYPES.includes(tab.type) && (tab.config as { alertsEnabled?: boolean })?.alertsEnabled && canReceiveAlerts() && (
         <Bell size={13} weight="fill" color="var(--color-text-tertiary)" style={{ flexShrink: 0, marginLeft: 4 }} />
       )}

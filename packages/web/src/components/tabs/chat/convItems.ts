@@ -123,6 +123,10 @@ export function daemonSystemItems(e: any): ConvItem[] | null {
     const b = e.block ?? {};
     return [{ kind: 'notice', text: `Blocked by the safety check: ${typeof b.title === 'string' ? b.title.replace(/^Wants to /, '') : 'an action'}${typeof b.detail === 'string' && b.detail ? ` (${b.detail.slice(0, 120)})` : ''}` }];
   }
+  // An automation run that nobody watches: the daemon answered the agent's question itself.
+  if (e.subtype === 'automation_answer') {
+    return [{ kind: 'notice', text: `Answered automatically: ${typeof e.message === 'string' && e.message ? e.message : 'nobody is watching this run.'}` }];
+  }
   if (e.subtype === 'permission_blocked_resolved') {
     return [{ kind: 'notice', text: e.decision === 'allow' ? 'You allowed the blocked action.' : 'You kept the action blocked.' }];
   }
