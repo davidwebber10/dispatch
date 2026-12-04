@@ -65,7 +65,7 @@ export interface StructuredManagerEvents {
   /** The process or connection behind the thread ended. `detail` is the CLI's stderr tail (Claude). */
   exit: [terminalId: string, code: number, detail?: string];
   /** The result of a tagged turn landed: persist who sent it. Claude only. */
-  'message-source': [terminalId: string, source: MessageSource];
+  'message-source': [terminalId: string, source: MessageSource, viewerName?: string];
   /** A turn stopped on a usage limit. */
   'usage-limit': [terminalId: string, limit: UsageLimit];
   /** The account's current limit figures (a Claude rate_limit_event). */

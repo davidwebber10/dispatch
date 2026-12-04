@@ -15,7 +15,9 @@ describe('plugin data (2026-11-07)', () => {
     expect(getDoc(db, 'p', 'pins')).toEqual(doc);
     expect(getDoc(db, 'p', 'nope')).toBeNull();
     expect(getDoc(db, 'other', 'pins')).toBeNull();
-    expect(setDoc(db, 'p', 'pins', 1, null).writer).toBeNull();
+    // A write with no writer (the owner, a plugin key) keeps the thread that made the document (share tabs).
+    expect(setDoc(db, 'p', 'pins', 1, null).writer).toEqual(writer);
+    expect(setDoc(db, 'p', 'fresh', 1, null).writer).toBeNull();
     expect(getDoc(db, 'p', 'pins')!.value).toBe(1);
   });
 

@@ -208,7 +208,7 @@ export function businessGuard(method: string): RequestHandler {
 // ── WebSockets ───────────────────────────────────────────────────────────────────────────────────────
 
 export interface SocketRoute {
-  id: 'events' | 'structured' | 'terminal' | 'terminal-legacy';
+  id: 'events' | 'structured' | 'terminal' | 'terminal-legacy' | 'share';
   /** Matched against the PATH (no query, mount prefix stripped), anchored at both ends. */
   path: RegExp;
   business: 'allow' | 'refuse';
@@ -223,6 +223,8 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { id: 'structured', path: /^\/api\/terminals\/([^/]+)\/structured-ws$/, business: 'allow' },
   { id: 'terminal', path: /^\/api\/terminals\/([^/]+)\/ws$/, business: 'refuse' },
   { id: 'terminal-legacy', path: /^\/api\/sessions\/([^/]+)\/terminal$/, business: 'refuse' },
+  // Share a thread live (spec 2026-12-01): the owner's presence and drafts for a shared thread.
+  { id: 'share', path: /^\/api\/terminals\/([^/]+)\/share\/ws$/, business: 'refuse' },
 ];
 
 /** The socket a path names, with its id parameter; null when it names none. */

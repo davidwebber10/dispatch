@@ -365,7 +365,9 @@ export class ThreadSpawner {
       const company = companyDisallowedTools(terminal.type, config, undefined);
       args = hostedClaudeArgs(terminal.type, company ? ['--disallowedTools', ...company, ...cmd.args] : cmd.args);
       // A CLI (PTY) Claude thread: the same MCP timeout and transcript retention as a Pretty one (see dispatchClaudeSettings).
-      if (terminal.type === 'claude-code' && runnerPrompt === undefined) args = [...args, '--settings', JSON.stringify(dispatchClaudeSettings())];
+      // The CLI keeps only the LAST --settings flag: when the thread has a hooks file, Dispatch's settings are
+      // inside it (spawn-injection.ts); a second flag here would drop every hook, the share gate included.
+      if (terminal.type === 'claude-code' && runnerPrompt === undefined && !args.includes('--settings')) args = [...args, '--settings', JSON.stringify(dispatchClaudeSettings())];
     }
 
     // GROK_HOME is how Grok's hooks and MCP servers reach the thread — argv cannot carry
@@ -638,7 +640,10 @@ export class ThreadSpawner {
       // toolset is the enforcement; the policy deny remains as a backstop.
       // A Claude overseer loads only its own memory folder (overseer memory scope spec, Unit 1).
       const autoMemoryDirectory = this.overseerMemoryFor(terminal, config, workDir, coordinatorFolders);
-      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, antigravityDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules(), claudeSmartAllowRules(specs)) } } : {}) });
+      // The share tool gate's PreToolUse command hook (share/gate-hook.ts): only when the gate is set up.
+      const gateCommand = terminal.type === 'claude-code' ? this.deps.injection.gateCommand(terminal.id) : undefined;
+      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, antigravityDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules(), claudeSmartAllowRules(specs)) } } : {}), ...(gateCommand ? { gateHook: { command: gateCommand } } : {}) });
+      if (gateCommand && built) this.wiring.statusContext?.shareGate?.ready.mark(terminal.id);
       if (!built) throw new Error('structured transport not supported for this provider');
       sc = built;
     }
@@ -654,10 +659,12 @@ export class ThreadSpawner {
     // Merge back any durably-stored `source` tags (see db/message-source.ts) — the
     // transcript itself carries none, so a revived thread would otherwise lose the "via
     // Dispatch" badge on every turn sent before the CLI process last exited.
+    const seedUuids = rawSeedEvents?.map((e) => (e as any)?.uuid).filter((u): u is string => typeof u === 'string') ?? [];
     const seedEvents = rawSeedEvents?.length
       ? applyDurableSources(
           rawSeedEvents,
-          messageSourceDb.getForUuids(this.db, terminal.id, rawSeedEvents.map((e) => (e as any)?.uuid).filter((u): u is string => typeof u === 'string')),
+          messageSourceDb.getForUuids(this.db, terminal.id, seedUuids),
+          messageSourceDb.getNamesForUuids(this.db, terminal.id, seedUuids),
         )
       : rawSeedEvents;
 

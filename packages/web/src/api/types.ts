@@ -244,7 +244,10 @@ export interface ConvItem {
   // Who actually sent this turn (kind 'user' only): the human directly, or the coordinator
   // acting on their behalf (spawn_agent / message_agent). Undefined ⇒ untagged/legacy —
   // render exactly like 'user' (mirrors the imageFromUser default-false-like fallback).
-  source?: 'user' | 'coordinator';
+  // 'viewer': a person the owner shared the thread with sent it (share a thread live, 2026-12-01);
+  // `viewerName` is their name, from the echo's `meta.viewerName`.
+  source?: 'user' | 'coordinator' | 'viewer';
+  viewerName?: string;
   toolName?: string;
   toolTitle?: string;
   toolDetail?: string;

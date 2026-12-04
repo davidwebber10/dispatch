@@ -135,7 +135,17 @@ export class MessageJournal {
    * A repeated `idemKey` throws JournalDuplicateKeyError and writes nothing.
    */
   append(terminalId: string, item: JournalInput): number {
-    return this.appendTx(terminalId, item);
+    const seq = this.appendTx(terminalId, item);
+    // After the commit: a listener reads the row it is told about (share/service.ts forwards it to viewers).
+    for (const l of this.appendListeners) { try { l(terminalId, seq); } catch { /* a listener never fails a write */ } }
+    return seq;
+  }
+
+  private readonly appendListeners = new Set<(terminalId: string, seq: number) => void>();
+  /** Called after each append with the row's sequence (a new row, or a row its native id updated). The answer removes it. */
+  onAppend(listener: (terminalId: string, seq: number) => void): () => void {
+    this.appendListeners.add(listener);
+    return () => { this.appendListeners.delete(listener); };
   }
 
   private appendNow(terminalId: string, item: JournalInput): number {

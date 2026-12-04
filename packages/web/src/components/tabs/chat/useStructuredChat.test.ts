@@ -31,7 +31,7 @@ function flushRaf() {
   act(() => { for (const cb of due) cb(0); });
 }
 // Assistant/thinking text now reveals gradually across several frames (each frame
-// closes ~30% of the remaining gap — see REVEAL_CATCHUP in useStructuredChat.ts)
+// closes ~30% of the remaining gap — see REVEAL_CATCHUP in reveal.ts)
 // instead of snapping to the full text in one flush. Tests that only care about the
 // FINAL settled text should drain every frame the reveal animation schedules.
 function drainRaf(maxFrames = 50) {

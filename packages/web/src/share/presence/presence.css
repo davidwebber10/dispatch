@@ -1,0 +1,35 @@
+/* Presence layer (share a thread): pointers and highlights of the other people on a share.
+   Colours: each person's own colour comes inline (who.color); the rest are tokens. */
+.presence-layer { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; z-index: var(--z-sticky); }
+.presence-sel { position: absolute; top: 0; left: 0; border-radius: 3px; transition: opacity .3s ease; }
+.presence-sel--idle { opacity: .4; }
+.presence-pointer { position: absolute; top: 0; left: 0; width: 0; height: 0; will-change: transform; transition: opacity .3s ease; }
+.presence-pointer--idle { opacity: .4; }
+/* The arrow's tip is the anchor point: the SVG path starts at (1.7, 2); shift it so the tip sits on (0, 0). */
+.presence-arrow { position: absolute; left: -2px; top: -2px; overflow: visible; filter: drop-shadow(0 1px 2px var(--color-shadow)) drop-shadow(0 2px 6px var(--color-shadow)); }
+.presence-arrow path { stroke: var(--color-on-media); stroke-width: 1.5; stroke-linejoin: round; paint-order: stroke; }
+/* The name: a small pill under the pointer, a little down and right of the tip. */
+.presence-tag { position: absolute; left: 0; top: 0; padding: 2px 7px; border-radius: var(--radius-pill); color: var(--color-on-media); font: 600 var(--fs-11)/15px var(--font-sans); letter-spacing: .1px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 0 0 1.5px var(--color-on-media), 0 2px 6px var(--color-shadow); }
+@media not (prefers-reduced-motion: reduce) { .presence-tag { transition: transform .15s ease; } }
+
+/* Someone is inside a row that is closed here: a thin ring of the row in their colour (clicks pass through
+   to the row) and their initials circles at the row's right end, stacked. A click on a circle opens the row here. */
+.presence-inside { position: absolute; top: 0; left: 0; border-radius: var(--radius-sm); pointer-events: none; transition: opacity .3s ease; }
+.presence-inside--idle { opacity: .45; }
+.presence-inside__dot { position: absolute; top: 0; left: 0; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: var(--radius-pill); color: var(--color-on-media); font: 600 var(--fs-10)/1 var(--font-sans); letter-spacing: .2px; cursor: pointer; pointer-events: auto; box-shadow: 0 0 0 1.5px var(--color-pane), 0 1px 3px var(--color-shadow); transition: opacity .3s ease; }
+.presence-inside__dot--idle { opacity: .55; }
+.presence-inside__dot:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+
+/* People above or below the view: a circle with initials and an arrow, pinned to the scroller's edge. */
+.presence-edges { position: fixed; top: 0; left: 0; width: 0; height: 0; z-index: var(--z-sticky); }
+.presence-edge { position: fixed; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 0; border: none; background: none; cursor: pointer; pointer-events: auto; transition: opacity .3s ease; }
+.presence-edge--below { transform: translateY(-100%); }
+.presence-edge--idle { opacity: .55; }
+.presence-edge__dot { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-pill); color: var(--color-on-media); font: 600 var(--fs-11)/1 var(--font-sans); letter-spacing: .2px; box-shadow: 0 0 0 2px var(--color-on-media), 0 2px 8px var(--color-shadow); }
+.presence-edge__arrow { filter: drop-shadow(0 0 1px var(--color-on-media)) drop-shadow(0 1px 2px var(--color-shadow)); }
+.presence-edge:hover .presence-edge__dot { transform: scale(1.06); }
+.presence-edge:focus-visible { outline: none; }
+.presence-edge:focus-visible .presence-edge__dot { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+/* No presence on a phone or a touch screen (spec, Non-goals; owner 2026-12-02): the viewer page does not draw the
+   layer there (usePointerScreen); this rule is the backstop, for the edge markers too. */
+@media (max-width: 600px), (pointer: coarse) { .presence-layer, .presence-edges { display: none; } }

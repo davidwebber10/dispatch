@@ -1,3 +1,6 @@
+import { gateHookEntry } from '../share/gate-hook.js';
+import { sharedViewerSystemNote } from '../share/viewer-prefix.js';
+import { ownerDisplayName } from '../share/owner-name.js';
 import { currentProfile } from '../os/profile.js';
 import { claudeMeasurements } from '../analytics/normalize.js';
 import { normalizeClaude } from '../status/events.js';
@@ -24,8 +27,9 @@ function hookArgs(statusHooks?: StatusHooksInjection): string[] {
 // Appends a standing instruction (e.g. "use Doppler for secrets") to the system
 // prompt so the agent just knows it, without touching the user's prompt. A private
 // file when the installed Claude supports it (see claude-prompt-file.ts).
-function systemPromptArgs(secretsMcp?: SecretsMcpInjection): string[] {
-  return appendSystemPromptArgs([secretsMcp?.systemPrompt]);
+// A thread with the share tool gate also learns what a shared viewer's text is (share review 2, H3).
+function systemPromptArgs(secretsMcp?: SecretsMcpInjection, statusHooks?: StatusHooksInjection): string[] {
+  return appendSystemPromptArgs([secretsMcp?.systemPrompt, statusHooks?.shareGate ? sharedViewerSystemNote(ownerDisplayName()) : undefined]);
 }
 
 // Pins the model tier for an interactive (PTY) thread. `--model` accepts an alias
@@ -120,20 +124,20 @@ export const claudeCodeProvider: SessionProvider = {
   statusStrategy: 'hooks',
 
   buildNewCommand({ prompt, secretsMcp, statusHooks, model, effort }) {
-    const args: string[] = ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort)];
+    const args: string[] = ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort)];
     if (prompt) args.push(prompt);
     return { command: 'claude', args };
   },
 
   buildResumeCommand({ externalSessionId, secretsMcp, statusHooks, model, effort }) {
-    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort), '-r', externalSessionId] };
+    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort), '-r', externalSessionId] };
   },
 
   // Branch = resume the source session but fork it to a NEW session id (the
   // original transcript is left untouched). `captureSessionId` then records the
   // forked id as this terminal's external_id so future relaunches resume it.
   buildBranchCommand({ sourceSessionId, secretsMcp, statusHooks }) {
-    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp), ...hookArgs(statusHooks), '-r', sourceSessionId, '--fork-session'] };
+    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), '-r', sourceSessionId, '--fork-session'] };
   },
 
   buildRunnerCommand({ prompt, secretsMcp }) {
@@ -154,7 +158,7 @@ export const claudeCodeProvider: SessionProvider = {
     };
   },
 
-  buildStructuredCommand({ workDir, secretsMcp, appendSystemPrompt, resumeSessionId, model, effort, disallowedTools, autoMemoryDirectory, smartApprovals }: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; /** Smart approvals (os/approvals.ts): auto mode, plus the inline `ask` rules settings when there are rules. */ smartApprovals?: { settings: string | null } }) {
+  buildStructuredCommand({ workDir, secretsMcp, appendSystemPrompt, resumeSessionId, model, effort, disallowedTools, autoMemoryDirectory, smartApprovals, gateHook }: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; /** Smart approvals (os/approvals.ts): auto mode, plus the inline `ask` rules settings when there are rules. */ smartApprovals?: { settings: string | null }; /** Share a thread live: the PreToolUse COMMAND hook of the viewer tool gate (share/gate-hook.ts). */ gateHook?: { command: string } }) {
     // The spike-verified stream-json control protocol. Parity permissions come from
     // the StructuredSessionManager's auto-allow loop, NOT --dangerously-skip-permissions.
     const args: string[] = [
@@ -173,7 +177,7 @@ export const claudeCodeProvider: SessionProvider = {
       ...mcpArgs(secretsMcp),
       // The secrets/roster note, then the Overseer persona (coordinator / typed agent):
       // one private file when the installed Claude supports it, else two text flags.
-      ...appendSystemPromptArgs([secretsMcp?.systemPrompt, appendSystemPrompt]),
+      ...appendSystemPromptArgs([secretsMcp?.systemPrompt, appendSystemPrompt, gateHook ? sharedViewerSystemNote(ownerDisplayName()) : undefined]),
     ];
     // Resume an existing claude conversation (revive after a daemon restart). `-r <id>`
     // continues the same session id (no fork), so the thread's external_id stays stable.
@@ -198,11 +202,19 @@ export const claudeCodeProvider: SessionProvider = {
     const inline: Record<string, unknown> = { ...dispatchClaudeSettings() };
     if (autoMemoryDirectory) Object.assign(inline, JSON.parse(autoMemorySettingsArg(autoMemoryDirectory)));
     if (smartApprovals?.settings) Object.assign(inline, JSON.parse(smartApprovals.settings));
+    // The share tool gate (share/tool-gate.ts): a blocking PreToolUse COMMAND hook for every tool. It
+    // allows at once with no viewer turn; in one it asks the daemon and denies on anything but an allow
+    // (FAIL CLOSED: an HTTP hook would let the tool run when the daemon is down). The permission path
+    // cannot stop a tool that runs with no can_use_tool request; this hook can.
+    if (gateHook) {
+      const hooks = (inline.hooks && typeof inline.hooks === 'object' ? inline.hooks : {}) as Record<string, unknown[]>;
+      inline.hooks = { ...hooks, PreToolUse: [...(Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []), gateHookEntry(gateHook.command)] };
+    }
     args.push('--settings', JSON.stringify(inline));
     return { command: 'claude', args };
   },
 
-  buildStatusHooks({ serverUrl, terminalId, keyed }) {
+  buildStatusHooks({ serverUrl, terminalId, keyed, gateCommand }) {
     // HTTP hooks POST each lifecycle event's payload to the events route, which
     // normalizes it (status + activity) and captures session_id on the first hit.
     // `*` matchers fire for every tool; the un-matched events fire once each.
@@ -222,7 +234,8 @@ export const claudeCodeProvider: SessionProvider = {
         hooks: {
           SessionStart: always,
           UserPromptSubmit: always,
-          PreToolUse: everyTool,
+          // The share tool gate rides on PreToolUse as a COMMAND hook (fails closed; share/gate-hook.ts).
+          PreToolUse: gateCommand ? [...everyTool, gateHookEntry(gateCommand)] : everyTool,
           PostToolUse: everyTool,
           Notification: always,
           Stop: always,

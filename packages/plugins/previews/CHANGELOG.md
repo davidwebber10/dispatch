@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.0
+
+Dispatch 4.20.0.
+
+The Inbox can show on a shared thread. In the Share dialog, turn on **Show Inbox** for a link. The people
+with the link then get an Inbox tab next to the thread. The tab shows the items that this thread put in
+your Inbox, newest first. Secret items never show. With **Include earlier messages** off, only items made
+after the link started show. Turn the switch off and the tab leaves the viewers at once.
+
+A viewer's message cannot drop files into your Inbox: the share gate refuses a preview with `paths` in a
+viewer's turn.
+
 ## 1.4.0
 
 Dispatch 4.19.0.

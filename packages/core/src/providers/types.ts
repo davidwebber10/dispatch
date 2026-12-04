@@ -32,6 +32,8 @@ export interface StatusHooksContext {
   keyed?: boolean;
   /** Absolute path to the Codex notify helper script (POSTs the notify payload). */
   codexHelperPath: string;
+  /** Claude: the share tool gate's PreToolUse COMMAND hook line (share/gate-hook.ts). */
+  gateCommand?: string;
   /** Absolute path to the Grok hook helper script (POSTs the hook payload from stdin). */
   grokHelperPath?: string;
 }
@@ -60,6 +62,8 @@ export interface StatusHooksInjection {
   codexNotifyArgs?: string[];
   /** Per-thread GROK_HOME, exported into the spawn env. Holds this thread's plugin. */
   grokHomeDir?: string;
+  /** The thread has the share tool gate: its system prompt says what shared-viewer text is (share review 2, H3). */
+  shareGate?: boolean;
 }
 
 export interface SessionProvider {
@@ -125,5 +129,5 @@ export interface SessionProvider {
    * `antigravityDir` (Antigravity only) is the per-thread folder with the system prompt and the MCP
    * servers, passed as `--add-dir` (providers/antigravity-home.ts).
    */
-  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; antigravityDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null } }): { command: string; args: string[] };
+  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; antigravityDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null }; gateHook?: { command: string } }): { command: string; args: string[] };
 }

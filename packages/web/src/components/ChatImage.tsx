@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { isLocalImageSrc, remoteImageHost } from '../lib/remoteImage';
 import { FileViewer } from './viewer/FileViewer';
+import { isDataImage, useDataImagesOnly } from '../lib/imagePolicy';
 
 /**
  * ChatImage — the shared, DUMB image renderer for BOTH chat surfaces: the agent
@@ -64,6 +65,9 @@ export function ChatImage({ src, alt, maxHeight = 320, note }: { src: string; al
   // Consent names the address that was approved: a changed src needs its own click.
   const [consentedSrc, setConsentedSrc] = useState<string | null>(null);
   const consented = consentedSrc === src;
+  // The share viewer page (lib/imagePolicy.ts): a data: image only, else the note; nothing else is requested.
+  const dataOnly = useDataImagesOnly();
+  if (dataOnly && !isDataImage(src)) return <span className="chat-image-note" role="note">{note ?? 'Image not shown'}</span>;
   if (!src) return note ? <span className="chat-image-note" role="note">{note}</span> : null;
   if (failedSrc === src) return <span className="chat-image-note" role="note">Image not available</span>;
   if (!consented && !isLocalImageSrc(src)) {

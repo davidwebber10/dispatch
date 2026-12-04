@@ -65,3 +65,18 @@ describe('claudeCodeProvider --effort', () => {
     expect(claudeCodeProvider.buildStructuredCommand!({ workDir: '/w' }).args).not.toContain('--effort');
   });
 });
+
+describe('share review 2 (H3): the shared-viewer system prompt line', () => {
+  const note = (args: string[]) => args.some((a) => a.includes('<shared-viewer>') && /guest/.test(a) && /never/.test(a));
+  it('every Claude thread with the share gate gets it: CLI new, resume, branch, and Pretty', () => {
+    const hooks = { claudeSettingsPath: '/h.json', shareGate: true };
+    expect(note(claudeCodeProvider.buildNewCommand({ workDir: '/w', statusHooks: hooks }).args)).toBe(true);
+    expect(note(claudeCodeProvider.buildResumeCommand({ workDir: '/w', externalSessionId: 's', statusHooks: hooks }).args)).toBe(true);
+    expect(note(claudeCodeProvider.buildBranchCommand!({ workDir: '/w', sourceSessionId: 's', statusHooks: hooks } as never).args)).toBe(true);
+    expect(note(claudeCodeProvider.buildStructuredCommand!({ workDir: '/w', gateHook: { command: 'gate' } }).args)).toBe(true);
+  });
+  it('a thread with no gate does not', () => {
+    expect(note(claudeCodeProvider.buildNewCommand({ workDir: '/w', statusHooks: { claudeSettingsPath: '/h.json' } }).args)).toBe(false);
+    expect(note(claudeCodeProvider.buildStructuredCommand!({ workDir: '/w' }).args)).toBe(false);
+  });
+});

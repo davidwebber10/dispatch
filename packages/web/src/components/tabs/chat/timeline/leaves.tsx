@@ -1,4 +1,5 @@
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useState, type ReactNode } from 'react';
+import { TOGGLE_ATTR } from '../../../../share/presence/parts';
 import { Sparkle, Brain, CaretRight, CheckCircle, WarningCircle, ArrowBendDownRight, ArrowClockwise } from '@phosphor-icons/react';
 import type { ConvItem } from '../../../../api/types';
 import { friendlyModelName } from '../../../../lib/modelName';
@@ -6,7 +7,7 @@ import { ClaudeLogin } from '../../../endless/ClaudeLogin';
 import { useDispatchName } from '../../../../stores/settings';
 import { InsightText } from '../../../InsightText';
 import type { LedgerChips } from '../../../../lib/ledgerRefs';
-import { useThreadDocs } from '../../../threadDocs';
+import { useThreadDocs } from '../../../threadDocsContext';
 import { Spinner } from '../../../common/Spinner';
 import { ToolCall, editDiffStat } from '../../ToolCall';
 import { useToolExpanded, useToolGroupExpanded, useThoughtExpanded, uiKeyOf } from '../../../../hooks/useToolUIState';
@@ -18,6 +19,8 @@ import { askLook } from '../askLook';
 import { toolLook } from './toolLook';
 import { LookGroupHeader, LookStrip, groupFrameStyle } from './toolLookViews';
 import { useToolCallsView } from '../../../../lib/toolCallsMode';
+import { ShareNameRows, ViewerBubble, ViewerSender, humanMessageBox } from '../../../../share/ViewerBubble';
+import { useViewerColorByName } from '../../../share/useViewerColor';
 
 // The leaf rows are memoized (W1-F): renderTimeline builds new elements on every walk, and a walk
 // happens for each streamed delta. A row whose props are equal (the same text, the same item) is
@@ -116,7 +119,7 @@ export type ToolPair = { tool: ConvItem; result?: ConvItem };
  * groups within one settled parallel-tool turn would otherwise collide on the same
  * `group:<uuid>` key and share one expansion toggle. `toolId` is unique per tool_use.
  */
-export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile: (p: string) => void }) {
+export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile?: (p: string) => void }) {
   const firstId = uiKeyOf(pairs[0].tool);
   const running = pairs.some((p) => !p.result);
   // Shown (lib/toolCallsMode.ts): an untouched group is open, settled or not.
@@ -177,6 +180,7 @@ function GroupHeader({ toolName, count, lines, diff, running, open, onClick }: {
       type="button"
       aria-expanded={open}
       onClick={onClick}
+      {...{ [TOGGLE_ATTR]: '' }}
       style={{ width: '100%', textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', padding: '0 20px', height: 30, display: 'flex', gap: 10, alignItems: 'center' }}
       onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--color-hover)'; }}
       onMouseLeave={(e) => { e.currentTarget.style.background = 'none'; }}
@@ -206,11 +210,12 @@ export function ReconnectingState() {
   );
 }
 
-export function EmptyState({ model }: { model?: string }) {
+/** `text`: the line under the icon (the share viewer cannot send, so it says "No messages yet."). */
+export function EmptyState({ model, text = 'Send a message to start the conversation.' }: { model?: string; text?: string }) {
   return (
     <div style={{ color: 'var(--color-text-tertiary)', fontSize: fontVar(13.5), textAlign: 'center', padding: '48px 0' }}>
       <Sparkle size={28} weight="duotone" color="var(--color-accent)" style={{ marginBottom: 10 }} />
-      <div style={{ color: 'var(--color-text-secondary)' }}>Send a message to start the conversation.</div>
+      <div style={{ color: 'var(--color-text-secondary)' }}>{text}</div>
       {model && <div style={{ marginTop: 6, fontSize: fontVar(11.5), fontFamily: 'var(--font-mono)', color: 'var(--color-text-tertiary)' }}>{friendlyModelName(model) ?? model}</div>}
     </div>
   );
@@ -225,12 +230,29 @@ export function EmptyState({ model }: { model?: string }) {
 // `relayName` overrides the Dispatch name: a thread Chat started reads "via Chat".
 // `sendState` (W2-I): the bubble was added at Send, before the daemon's echo. 'sending' dims it;
 // 'failed' adds a "Not sent" line and, when the surface can send again, a Retry button.
-export const UserBubble = memo(function UserBubble({ text, source, grouped = false, relayName, renderText, sendState, onRetry }: { text: string; source?: 'user' | 'coordinator'; grouped?: boolean; relayName?: string; renderText?: (text: string) => ReactNode; sendState?: 'sending' | 'failed'; onRetry?: () => void }) {
+// A shared viewer's prompt (`source === 'viewer'`, 2026-12-01) is another person's message: the
+// ViewerBubble (accent tint and border, the sender's name and initials dot in their pointer color),
+// also inside a run, since a run may mix the owner and viewers.
+export const UserBubble = memo(function UserBubble({ text, source, grouped = false, relayName, viewerName, renderText, sendState, onRetry }: { text: string; source?: 'user' | 'coordinator' | 'viewer'; grouped?: boolean; relayName?: string; viewerName?: string; renderText?: (text: string) => ReactNode; sendState?: 'sending' | 'failed'; onRetry?: () => void }) {
   const dispatchName = useDispatchName();
+  const fromViewer = source === 'viewer';
+  // Not the owner's own words: the muted bubble and a label above it.
   const viaCoordinator = source === 'coordinator';
   const ask = askLook();
+  const viewerColor = useViewerColorByName(fromViewer ? viewerName : undefined);
+  // A shared thread: a name row on every message ("You" on my own), one box for every sender (ViewerBubble.tsx).
+  const nameRows = useContext(ShareNameRows);
+  const named = !!nameRows && !viaCoordinator;
+  if (fromViewer) {
+    return (
+      <div data-human-message="" style={humanMessageBox(grouped)}>
+        <ViewerBubble name={viewerName ?? 'A viewer'} color={viewerColor} compact={ask}>{renderText ? renderText(text) : text}</ViewerBubble>
+      </div>
+    );
+  }
   return (
-    <div style={{ alignSelf: 'flex-end', maxWidth: '82%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, padding: grouped ? '0 0 4px' : '8px 0 4px' }}>
+    <div data-human-message="" style={named ? humanMessageBox(grouped) : { alignSelf: 'flex-end', maxWidth: '82%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, padding: grouped ? '0 0 4px' : '8px 0 4px' }}>
+      {named && <ViewerSender name="You" color={nameRows.youColor} />}
       {/* Turn meta: the relay attribution above a coordinator-sent turn. The owner's own bubble
           has no label (owner 2026-11-29: no "YOU" above their own messages); its accent colour
           and right alignment already say whose it is. A `grouped` bubble (back-to-back sends with
@@ -239,7 +261,7 @@ export const UserBubble = memo(function UserBubble({ text, source, grouped = fal
       {grouped || !viaCoordinator ? null : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '1.3px', color: 'var(--color-accent)' }}>
           <ArrowBendDownRight size={11} weight="bold" />
-          VIA {(relayName ?? dispatchName).toUpperCase()}
+          {`VIA ${(relayName ?? dispatchName).toUpperCase()}`}
         </div>
       )}
       <div

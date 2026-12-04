@@ -234,7 +234,15 @@ describe('a swap between the check and the open never leaks an outside file', ()
 
   /** Replace `rel` with a symlink to `target` (and back). */
   const swapIn = (rel: string, target: string) => { const p = path.join(workDir, rel); fs.renameSync(p, `${p}.bak`); fs.symlinkSync(target, p); };
-  const swapOut = (rel: string) => { const p = path.join(workDir, rel); fs.rmSync(p, { force: true }); fs.renameSync(`${p}.bak`, p); };
+  // unlinkSync, not rmSync: Node 23 rmSync (no `recursive`) follows a link to a folder and throws ERR_FS_EISDIR.
+  // The throw came out of the mocked open, so the route answered 400/404 for the test's own error, not for the swap.
+  const swapOut = (rel: string) => { const p = path.join(workDir, rel); fs.unlinkSync(p); fs.renameSync(`${p}.bak`, p); };
+  /** The swap really ran and was undone: the folder is a real folder again and no copy is left. */
+  const swappedBack = (rel: string) => {
+    const p = path.join(workDir, rel);
+    expect(fs.lstatSync(p).isDirectory()).toBe(true);
+    expect(fs.existsSync(`${p}.bak`)).toBe(false);
+  };
 
   it('a download whose file becomes a link to an outside file is refused', async () => {
     const realOpen = fs.promises.open.bind(fs.promises);
@@ -278,13 +286,17 @@ describe('a swap between the check and the open never leaks an outside file', ()
   });
   it.each(['read', 'download'])('%s: a parent folder swapped just before the open and put back after it is refused', async (route) => {
     const realOpen = fs.promises.open.bind(fs.promises);
+    let opens = 0;
     vi.spyOn(fs.promises, 'open').mockImplementation((async (p: any, ...rest: any[]) => {
+      opens++;
       swapIn('docs', path.join(outside, 'docs'));
       const fh = await (realOpen as any)(p, ...rest);
       swapOut('docs');
       return fh;
     }) as any);
     const res = await get(makeApp(workDir), route, 'docs/a.py');
+    expect(opens).toBe(1);
+    swappedBack('docs');
     expect(res.status).toBe(403);
     expect(bodyText(res)).not.toContain('top secret');
   });

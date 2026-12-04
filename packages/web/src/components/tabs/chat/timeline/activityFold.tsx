@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { TOGGLE_ATTR } from '../../../../share/presence/parts';
 import { CaretRight, CheckCircle, WarningCircle } from '@phosphor-icons/react';
 import type { ConvItem } from '../../../../api/types';
 import { Marquee } from '../../../common/Marquee';
@@ -217,7 +218,7 @@ const HAIR = '1px solid color-mix(in srgb, var(--color-hover) 55%, transparent)'
 /** `live`: the surface's turn still runs and this strip ends the timeline, so it counts as running
  *  in the pause between two calls (no call open, the model choosing the next step).
  *  `turnFailed`: the turn ended in error right after this strip, the one case the row is red. */
-export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = false, live: turnLive = false, turnFailed = false }: { foldKey: string; nodes: ReactNode[]; pairs: ToolPair[]; onViewFile: (p: string) => void; forceOpen?: boolean; live?: boolean; turnFailed?: boolean }) {
+export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = false, live: turnLive = false, turnFailed = false }: { foldKey: string; nodes: ReactNode[]; pairs: ToolPair[]; onViewFile?: (p: string) => void; forceOpen?: boolean; live?: boolean; turnFailed?: boolean }) {
   const stats = foldStats(pairs);
   const s = turnLive && !stats.running ? { ...stats, running: true } : stats;
   const secs = useSeenClock(foldKey, s.steps, s.running);
@@ -252,6 +253,7 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
         aria-expanded={open}
         aria-label={s.running ? `Working: ${live}, ${meta}` : summary}
         onClick={toggle}
+        {...{ [TOGGLE_ATTR]: '' }}
         data-testid="activity-fold-row"
         style={{ width: '100%', minHeight: 44, textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', padding: '0 20px', display: 'flex', gap: 10, alignItems: 'center', color: 'var(--color-text-secondary)' }}
         onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--color-hover)'; }}
@@ -288,7 +290,7 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
 }
 
 /** The fold of a look direction (toolLook.ts), given the state ActivityFold holds. */
-function LookFoldFor({ look, open, toggle, s, secs, live, summary, pairs, nodes, onViewFile, turnFailed }: { look: ToolLook; open: boolean; toggle: () => void; s: FoldStats; secs?: number; live: string; summary: string; pairs: ToolPair[]; nodes: ReactNode[]; onViewFile: (p: string) => void; turnFailed: boolean }) {
+function LookFoldFor({ look, open, toggle, s, secs, live, summary, pairs, nodes, onViewFile, turnFailed }: { look: ToolLook; open: boolean; toggle: () => void; s: FoldStats; secs?: number; live: string; summary: string; pairs: ToolPair[]; nodes: ReactNode[]; onViewFile?: (p: string) => void; turnFailed: boolean }) {
   const lc = liveCallOf(pairs);
   return (
     <LookFold

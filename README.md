@@ -20,6 +20,9 @@ couch, or your phone — including as an installable PWA. Put it behind a
 
 Agents run with your full user rights and with approvals off. That is by design: it lets them work unattended. See [Security notes](docs/security.md).
 
+> **Setup:** [docs/setup.md](docs/setup.md) is the full install and setup guide: requirements,
+> install, agent sign-in, first run, phone access, sharing, secrets and troubleshooting.
+
 > **Setting this up with an AI agent?** Point it at [`AGENTS.md`](AGENTS.md) — it contains
 > step-by-step, idempotent setup instructions written for a coding agent.
 
@@ -53,8 +56,8 @@ curl -fsSL https://raw.githubusercontent.com/davidwebber10/dispatch/main/scripts
 This checks prerequisites (git, Node 22.13+, pnpm), clones Dispatch to `~/.dispatch/app`, builds it,
 starts the background daemon (launchd), puts `dispatch` on your `PATH`, and opens
 `http://localhost:3456`. A first-run **setup wizard** then walks you through your agents
-(Claude Code / Codex), mobile access (Tailscale), and optional secrets (Doppler). Run
-`dispatch doctor` anytime to re-check that status from the terminal.
+(Claude Code / Codex), mobile access (Tailscale), and optional secrets (Doppler). Reopen the
+wizard anytime from **Settings → About & updates → Re-run setup wizard**.
 
 <details>
 <summary>Prefer to do it by hand?</summary>
@@ -62,8 +65,7 @@ starts the background daemon (launchd), puts `dispatch` on your `PATH`, and open
 ```bash
 git clone https://github.com/davidwebber10/dispatch.git
 cd dispatch
-./bin/dispatch build      # install deps + build server + web client
-./bin/dispatch install    # install + start the launchd daemon
+./scripts/install.sh      # prerequisites, install deps + build, start the launchd daemon
 open http://localhost:3456
 ln -s "$PWD/bin/dispatch" /usr/local/bin/dispatch   # optional: dispatch on PATH
 ```
@@ -203,7 +205,7 @@ the tip of `main`. The release notes you read in the update prompt describe exac
 
 Usage reporting is on by default. Dispatch sends a small anonymous report (counts only, plus a random
 install ID; never text, paths or names) to `dispatchd.app` about every 6 hours. Turn it off in
-**Settings**, or start the daemon with `DISPATCH_TELEMETRY=0`.
+**Settings → About & updates**.
 
 ## Uninstalling
 

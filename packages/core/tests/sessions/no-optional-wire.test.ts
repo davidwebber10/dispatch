@@ -31,6 +31,7 @@ const CYCLE: Record<string, string> = {
   setOsPrompt: 'the OS connections provider is built after SessionService',
   setIntegrationsSpecs: 'the connections service is built after SessionService',
   setToolsAwareness: 'the tools-auth service is built after SessionService',
+  setAutoResumeGuard: 'the share service (it closes a viewer turn before an auto-resume) is built after SessionService',
 };
 
 /** Kept for the callers that exist: the daemon entry point and the tests set these by name. */

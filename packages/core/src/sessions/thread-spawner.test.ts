@@ -175,6 +175,22 @@ describe('ThreadSpawner', () => {
     expect(terminalsDb.getById(db, 'a')!.pid).toBe(4242);
   });
 
+  // The CLI keeps only the LAST --settings flag (claude-code.ts). A second inline flag after the hooks
+  // file dropped every hook of a CLI thread: no status, no share gate (E2E 2026-12-01; on main since 30e77da0).
+  it('a CLI Claude thread with a hooks file gets ONE --settings: the file, holding the hooks and Dispatch\'s settings', () => {
+    wiring.statusContext = { serverUrl: 'http://127.0.0.1:9', hooksDir: path.join(tmp, 'hooks'), codexHelperPath: '/x' };
+    terminalsDb.create(db, { id: 'h', sessionId: 's1', type: 'claude-code', label: 'h' });
+    spawner.spawnTerminal('h');
+    const args: string[] = pty.spawns[0].args;
+    expect(args.filter((a) => a === '--settings')).toHaveLength(1);
+    const file = args[args.indexOf('--settings') + 1];
+    expect(file).toBe(path.join(tmp, 'hooks', 'h.json'));
+    const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(settings.hooks?.Stop).toBeTruthy();
+    expect(settings.env).toMatchObject({ MCP_TIMEOUT: '30000' });
+    expect(settings.cleanupPeriodDays).toBe(3650);
+  });
+
   it('a coordinator is never started on the CLI transport', () => {
     terminalsDb.create(db, { id: 'co', sessionId: 's1', type: 'claude-code', label: 'co', config: { role: 'coordinator' } });
     expect(() => spawner.spawnTerminal('co')).toThrow(/without a governed coordinator-capable structured transport/);
