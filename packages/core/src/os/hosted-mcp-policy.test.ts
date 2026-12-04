@@ -7,10 +7,10 @@ import type { McpServerSpec } from '../mcp/injection.js';
 import { composeInjection } from '../mcp/injection.js';
 import {
   allowListFor, applyBusinessDropIn, BUSINESS_DROPIN_FILE, businessDropIn, dropInFolderProblem, hostedServerSpecs,
-  failedInitServers, mcpFailures, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, CLAUDE_HOSTED_MCP_ARGS, CLAUDE_HOSTED_MCP_ENV,
+  failedInitServers, mcpFailures, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE, CLAUDE_HOSTED_MCP_ARGS, CLAUDE_HOSTED_MCP_ENV,
 } from './hosted-mcp-policy.js';
 import { BUSINESS_MCP_POLICY_MISSING, enforceHostedMcp } from '../sessions/spawn-injection.js';
-import { hostedClaudeArgs, hostedClaudeEnv } from '../sessions/thread-spawner.js';
+import { COMPANY_MODEL_NO_RELAY, hostedClaudeArgs, hostedClaudeEnv } from '../sessions/thread-spawner.js';
 import { claudeChildEnv } from '../structured/manager.js';
 import { completeClaudePolicies } from './hosted-claude-policy.js';
 import { hostedSpinnerVerbs, parseWordSet, webWordSetsFile } from '../settings/word-sets.js';
@@ -211,7 +211,10 @@ describe('the init-frame check', () => {
     expect(unexpectedInitMcpTools(['dispatch', 'plugin-previews', 'claude.ai x'], { tools: ['Bash', 'mcp__dispatch__read_thread', 'mcp__plugin-previews__preview', 'mcp__claude_ai_x__a', 'mcp__claude_ai_Gmail__send', 'mcp__evil__go'] }))
       .toEqual(['mcp__claude_ai_Gmail__send', 'mcp__evil__go']);
     expect(unexpectedInitMcpTools(['dispatch'], {})).toEqual([]);
-    expect(unexpectedServersNotice(['claude.ai Gmail'])).toMatchInlineSnapshot(`"This thread's agent program loaded tools that the workspace did not give it: claude.ai Gmail. Do not use them for company data. Tell your administrator."`);
+    expect(unexpectedServersNotice(['claude.ai Gmail'])).toMatchInlineSnapshot(`"This thread's agent program loaded tools that were not given to it: claude.ai Gmail. Do not use them for company data. Tell your administrator."`);
+    expect(NO_SERVER_LIST_NOTICE).toBe("This thread's agent program did not report which tools it loaded, so they could not be checked. Do not use tools you do not recognise for company data. Tell your administrator.");
+    // OS names a folder panel Workspace: these notices do not use the word for the machine.
+    expect(`${unexpectedServersNotice(['x'])} ${NO_SERVER_LIST_NOTICE} ${COMPANY_MODEL_NO_RELAY}`).not.toMatch(/workspace/i);
   });
 });
 

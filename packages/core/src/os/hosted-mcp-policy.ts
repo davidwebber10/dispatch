@@ -251,7 +251,7 @@ export function unexpectedInitMcpTools(expected: readonly string[], event: unkno
 }
 
 /** The line a thread shows when its harness's init frame names no MCP server list at all. */
-export const NO_SERVER_LIST_NOTICE = "This thread's agent program did not report which tools it loaded, so the workspace could not check them. "
+export const NO_SERVER_LIST_NOTICE = "This thread's agent program did not report which tools it loaded, so they could not be checked. "
   + 'Do not use tools you do not recognise for company data. Tell your administrator.';
 
 /** The servers in `reported` that Dispatch did not pass. */
@@ -262,6 +262,6 @@ export function unexpectedServers(expected: readonly string[], reported: readonl
 
 /** The line a thread shows when its harness reports a server Dispatch did not pass. */
 export function unexpectedServersNotice(names: readonly string[]): string {
-  return `This thread's agent program loaded tools that the workspace did not give it: ${names.join(', ')}. `
+  return `This thread's agent program loaded tools that were not given to it: ${names.join(', ')}. `
     + 'Do not use them for company data. Tell your administrator.';
 }

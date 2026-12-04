@@ -71,7 +71,7 @@ export function disallowedToolsFor(config: Record<string, any>): string[] | unde
 }
 
 /** The sentence of a company-model thread that cannot reach the relay (no key registry, no address). */
-export const COMPANY_MODEL_NO_RELAY = 'This thread runs on the company model, and this daemon cannot give it the way there. Restart the workspace.';
+export const COMPANY_MODEL_NO_RELAY = 'This thread runs on the company model, and this daemon cannot give it the way there. Restart the app.';
 
 /**
  * The env of one Claude Code process: the account overlay (the thread's own login), or, for a thread on
