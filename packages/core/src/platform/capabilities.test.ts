@@ -5,7 +5,7 @@ import { createOsToolsRouter } from '../os/tools-proxy.js';
 
 describe('the advertised capabilities are true of this tree', () => {
   test('the list', () => {
-    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1']);
+    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1']);
     // company-claude-v1 is a fact of the moment (os/login-policy.ts, login-policy.test.ts), like privsep-v1.
   });
   test('inbox-v1: the Inbox routes exist, each has a row in the business table, and the secret value is refused there', async () => {
@@ -56,6 +56,12 @@ describe('the advertised capabilities are true of this tree', () => {
       expect(BUSINESS_ROUTES[id]?.keys, id).toEqual(['thread']);
     }
     expect(companyClaudeEnv('http://127.0.0.1:3456', 'dtk_x', 'claude-x').ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3456/api/os-model/anthropic');
+  });
+  test('host-identity-v1: the create route takes a host origin and the spawner gives it its identity', async () => {
+    const { parseThreadOrigin, hostIdentityPrompt } = await import('../sessions/thread-origin.js');
+    const ok = parseThreadOrigin({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' });
+    expect(ok.ok && ok.origin).toEqual({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' });
+    expect(hostIdentityPrompt({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' })).toMatch(/You are Ask, the assistant in Acme Hub/);
   });
   test('base-path', () => {
     expect(normalizeBasePath('/dispatch/')).toBe('/dispatch');

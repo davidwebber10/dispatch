@@ -33,7 +33,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 
 ```json
 {"profile":"business","hosted":true,"osBaseUrl":"http://127.0.0.1:48812","ownerEmail":"person@example.com",
- "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","company-claude-v1","privsep-v1"]}
+ "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","company-claude-v1","privsep-v1"]}
 ```
 
 | Capability | Meaning |
@@ -48,6 +48,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 | `live-tools-v1` | A running thread learns of a changed tool list: `POST /api/os/connections/refresh` is the platform's signal, and a system that is not connected has a `connect` tool (`docs/hosted.md`, "Live tool changes"). |
 | `subagents-v1` | A thread's subagents: lifecycle frames, routed Codex sub-threads, the routes of section 12. |
 | `codex-signout-v1` | The person signs the box's own Codex login out: `DELETE /api/accounts/codex/cli` → `{"signedIn":false}`; `409 {"error":"A Codex thread is working. Stop it or wait until it ends, then sign out."}` while a Codex thread works. Every Codex chat thread ends (it starts again, signed out, on its next message), `codex logout` runs as the agent, and that login's usage figures are forgotten. Owner only (never a thread key). Claude: `DELETE /api/claude-auth` → `{"authenticated":false}` once `claude auth logout` ran. |
+| `host-identity-v1` | A new thread may carry a host identity: `origin: {"kind":"host","hostName":"…","assistantName":"…"}` in the create body, or on an automation run (section 13). |
 | `company-claude-v1` | Reported only while no managed Claude Code file forces the person's own login (on a hosted box: while the platform grants a company Claude model and `subscriptions.claude` is `false`). A Claude Code thread may run on a company model the platform grants (`modelAccess` in the broker answer). `POST …/terminals` takes `config.modelSource` (`company` or `subscription`); a model that is not granted gets `403 {"error":"This model is not available to you."}`. `GET /api/chats` reports `modelSource`. The thread's Messages traffic goes through the daemon's loopback relay with its own key (`docs/hosted.md`, "Company models"). |
 | `privsep-v1` | Only when THIS START proved privilege separation (`docs/hosted-privilege-separation.md`): absent on a box that runs as one user. Require it for a business person. |
 
@@ -505,24 +506,46 @@ sub-threads of a stopped thread are interrupted, let go and never bound again.
 The reads have the key rules of the journal route; the stops are owner only. Under the business
 profile all four are allowed (a stop only takes power away).
 
-## 13. Thread origin: a host's automation run
+## 13. Thread origin: who started a thread from outside the box
 
-A host that owns automations runs each one as an ordinary chat thread. It names the run in a
-top-level `origin` field of the create body (not in `config`: `config.origin` is the Chat marker):
+One top-level `origin` field in the create body (not in `config`: `config.origin` is the Chat
+marker), kept on the thread row (`terminals.origin`). Two kinds:
+
+| `kind` | Keys | Means |
+|---|---|---|
+| `"host"` | `hostName`, `assistantName` | A host shows this box's chats inside its own product, as its own assistant (capability `host-identity-v1`). |
+| `"automation"` | `id`, `runId`, and optionally BOTH `hostName` and `assistantName` | A host's automation run. With the names, the run also presents as the host's assistant (capability `host-identity-v1`). |
 
 ```json
 POST /api/sessions/:projectId/terminals
+{"type":"claude-code","config":{"transport":"structured","approvals":"smart"},
+ "origin":{"kind":"host","hostName":"Acme Hub","assistantName":"Ask"}}
+
 {"type":"claude-code","label":"Weekly digest","config":{"transport":"structured","approvals":"smart"},
- "origin":{"kind":"automation","id":"weekly-digest","runId":"run_2026-12-03_01"}}
+ "origin":{"kind":"automation","id":"weekly-digest","runId":"run_2026-12-03_01",
+           "hostName":"Acme Hub","assistantName":"Ask"}}
 ```
 
-- `origin` is checked strictly: exactly the keys `kind`, `id` and `runId`; `kind` is `"automation"`;
-  `id` and `runId` match `^[A-Za-z0-9_-]{1,128}$`. Anything else, `null` included, is `400`, and no
-  thread is made. An `origin` on a tab (notes, file), a queued thread or a handoff is `400`. Absent:
-  a normal thread.
-- The daemon keeps it on the thread row (`terminals.origin`). `GET /api/terminals/:id` and
-  `GET /api/sessions/:projectId/terminals` return `origin` (`null` on a normal thread);
-  `GET /api/chats` returns `origin` only on such a thread.
+- `origin` is checked strictly: exactly the keys of one row above, no other key; `id` and `runId`
+  match `^[A-Za-z0-9_-]{1,128}$`; each name is 1 to 64 letters, digits, spaces or `. & ' ( ) _ -`,
+  starting with a letter or digit; an automation run has both names or neither. Anything else, `null`
+  included, is `400`, and no thread is made. An `origin` on a tab (notes, file), a queued thread or a
+  handoff is `400`. Absent: a normal thread. A thread key may not send it.
+- `GET /api/terminals/:id` and `GET /api/sessions/:projectId/terminals` return `origin` (`null` on a
+  normal thread); `GET /api/chats` returns `origin` only on a thread that has one. It never changes.
+
+### A host identity (kind `host`, or `automation` with the names)
+
+- On every spawn and resume, on every harness, the system prompt starts with two sentences of fact:
+  `You are <assistantName>, the assistant in <hostName>. The person sees this thread, their workspace
+  and their Inbox in <hostName>, not the software or machine that runs you.` No rules.
+- The rest of the text the daemon injects (thread context, plugin instructions, CLI tools, recap)
+  names no product of this box. MCP server and tool names do not change, so allow-lists keep working.
+- A thread made in this box's own client has no origin and runs exactly as before.
+- A host sends a host identity only to a box that reports `host-identity-v1`.
+
+### An automation run (kind `automation`)
+
 - The web client shows a small "Automation" label on the thread row and on its tab.
 - Nobody watches the run, so a question card (AskUserQuestion) never waits: the daemon answers it at
   once with the fixed text `This is a scheduled run; nobody is watching, so questions can't be answered live.`

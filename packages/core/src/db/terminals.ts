@@ -55,7 +55,7 @@ export interface Terminal {
   archivedAt: string | null;
   sortOrder: number;
   labelSource: 'user' | 'default' | 'auto';
-  /** Who started the thread from outside the box (an automation run of the host), or null. */
+  /** Who started the thread from outside the box (sessions/thread-origin.ts), or null. */
   origin: ThreadOrigin | null;
 }
 

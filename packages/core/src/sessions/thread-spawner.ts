@@ -54,6 +54,7 @@ import { AGENCY_MCP_SERVER, type SpawnInjection } from './spawn-injection.js';
 import { grokHomeDir } from '../providers/grok-home.js';
 import { COMPANY_DISALLOWED_TOOLS, companyClaudeEnv, isCompanyClaudeThread } from '../os/company-model.js';
 import { opencodeHomesDir } from '../providers/opencode-config.js';
+import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -143,6 +144,14 @@ export interface ThreadSpawnerDeps {
     /** The effort a Codex thread starts with, checked against the efforts of its model. */
     codexEffortFor(config: Record<string, any>, model?: string): string | undefined;
   };
+}
+
+/**
+ * The injected prompts of a thread: for a host thread (sessions/thread-origin.ts) its identity first and
+ * every prompt with no product name of this box; for any other thread, the prompts as they are.
+ */
+export function hostPrompts(host: HostIdentity | null, prompts: string[]): string[] {
+  return host ? [hostIdentityPrompt(host), ...prompts.map((p) => presentAsHost(host, p))] : prompts;
 }
 
 /** What the person is told when a thread's earlier conversation could not be loaded. */
@@ -306,9 +315,10 @@ export class ThreadSpawner {
         prompts.push(this.peerPromptFor(terminal));
       }
       this.applyPluginInjection(terminalId, terminal.type, specs, prompts);
-      const developerNote = this.wiring.toolsAwareness?.() ?? null;
+      const host = hostIdentityOf(terminal.origin);
+      const developerNote = presentAsHost(host, this.wiring.toolsAwareness?.() ?? null);
       const secretsMcp = composeInjection(specs, {
-        configPath: this.perTerminalMcpConfigPath(terminalId), prompts, developerNote,
+        configPath: this.perTerminalMcpConfigPath(terminalId), prompts: hostPrompts(host, prompts), developerNote,
         // The Codex CLI view passes the key-file path through; every other harness the key variable.
         authVar: sk?.keyFile ? 'DISPATCH_AUTH_FILE' : 'DISPATCH_AUTH',
       });
@@ -495,9 +505,12 @@ export class ThreadSpawner {
       prompts.push(this.peerPromptFor(terminal));
     }
     this.applyPluginInjection(terminal.id, terminal.type, specs, prompts);
-    const developerNote = this.wiring.toolsAwareness?.() ?? null;
+    // A thread a host started as its own assistant (sessions/thread-origin.ts): its identity first,
+    // and no product name of this box in anything injected below. Null: unchanged.
+    const host = hostIdentityOf(terminal.origin);
+    const developerNote = presentAsHost(host, this.wiring.toolsAwareness?.() ?? null);
     const structuredMcp = composeInjection(specs, {
-      configPath: this.perTerminalMcpConfigPath(terminal.id), prompts, developerNote,
+      configPath: this.perTerminalMcpConfigPath(terminal.id), prompts: hostPrompts(host, prompts), developerNote,
       // Codex Pretty: the thread config (a pipe to the app-server) holds the literal key.
       ...(terminal.type === 'codex' && sk ? { codexAuthLiteral: sk.key } : {}),
     });
@@ -530,7 +543,7 @@ export class ThreadSpawner {
     if (terminal.type === 'claude-code' && resumeSessionId && !this.wiring.structuredCommandOverride && transcriptIsGone(workDir, resumeSessionId)) {
       const lostId = resumeSessionId;
       resumeSessionId = undefined;
-      lostNotice = CONVERSATION_LOST_NOTICE;
+      lostNotice = presentAsHost(host, CONVERSATION_LOST_NOTICE);
       this.configStore.patch(terminal.id, { lostConversation: { externalId: lostId, at: new Date().toISOString() } });
       terminalsDb.updateExternalId(this.db, terminal.id, null);
       console.warn(`[structured] thread ${terminal.id}: conversation ${lostId} has no transcript on disk; starting a new one`);
@@ -538,9 +551,9 @@ export class ThreadSpawner {
     }
     // A new conversation that replaces a lost one (here, or after a resume Claude refused).
     if (terminal.type === 'claude-code' && !resumeSessionId && (lostNotice || config.lostConversation)) {
-      lostNotice ??= CONVERSATION_LOST_NOTICE;
+      lostNotice ??= presentAsHost(host, CONVERSATION_LOST_NOTICE);
       const skip = this.recoveringMessages.get(terminal.id) ?? [];
-      recap = journalRecap((this.journal ??= new MessageJournal(this.db)), terminal.id, skip);
+      recap = presentAsHost(host, journalRecap((this.journal ??= new MessageJournal(this.db)), terminal.id, skip));
     }
 
     // An overseer may write only to its own memory and to this project's shared memory folder
@@ -554,10 +567,10 @@ export class ThreadSpawner {
     // A handoff thread (handoff/builder.ts) gets the source's replay with its persona: in the system
     // prompt of every harness (Claude and Grok argv, OpenCode config, Codex developerInstructions),
     // never as a message, so it starts no turn and waits for the user's first message.
-    const persona = [systemPromptFor(
+    const persona = presentAsHost(host, [systemPromptFor(
       config, terminal.type,
       coordinatorFolders ? { memoryFolders: { own: coordinatorFolders.own, shared: coordinatorFolders.shared } } : {},
-    ), handoffSystemContext(config)].filter(Boolean).join('\n\n') || undefined;
+    ), handoffSystemContext(config)].filter(Boolean).join('\n\n') || undefined);
 
     // Resolve the model up front (harness-aware) and persist it into the terminal's config if it
     // wasn't already pinned there — so it survives a daemon-restart resume and is

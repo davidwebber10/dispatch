@@ -77,7 +77,8 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       // A `skipPermissions` field in the body is ignored: it was stored and never read. Agents run with approvals off by design.
       const { type, label, externalId, queued, task } = req.body;
       let { config, workingDir } = req.body;
-      // A host's automation run (sessions/thread-origin.ts): a top-level `origin`, checked strictly. Absent: a normal thread.
+      // Who started the thread from outside the box (sessions/thread-origin.ts): a top-level `origin`,
+      // checked strictly. Absent: a normal thread. Only a new agent thread takes one.
       const originCheck = parseThreadOrigin(req.body.origin);
       if (!originCheck.ok) return res.status(400).json({ error: originCheck.error });
       const origin = originCheck.origin;
