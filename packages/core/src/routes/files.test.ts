@@ -785,3 +785,117 @@ describe('read refuses a path that holds credentials', () => {
     expect(res.body).toEqual(REFUSAL);
   });
 });
+
+describe('copy', () => {
+  let workDir: string;
+  let outside: string;
+  const copy = (app: express.Express, body: Record<string, unknown>) => request(app).post('/api/sessions/s1/files/copy').send(body);
+  beforeEach(() => {
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-files-cp-'));
+    outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-files-cp-out-'));
+    fs.writeFileSync(path.join(workDir, 'a.txt'), 'alpha');
+    fs.mkdirSync(path.join(workDir, 'folder/sub'), { recursive: true });
+    fs.writeFileSync(path.join(workDir, 'folder/one.txt'), 'one');
+    fs.writeFileSync(path.join(workDir, 'folder/sub/two.txt'), 'two');
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'outside');
+  });
+  afterEach(() => { fs.rmSync(workDir, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); });
+
+  it('copies a file and returns the new entry; the source stays', async () => {
+    const res = await copy(makeApp(workDir), { from: 'a.txt', to: 'b.txt' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, path: 'b.txt', entry: { name: 'b.txt', isDirectory: false, path: 'b.txt', size: 5 } });
+    expect(fs.readFileSync(path.join(workDir, 'b.txt'), 'utf8')).toBe('alpha');
+    expect(fs.readFileSync(path.join(workDir, 'a.txt'), 'utf8')).toBe('alpha');
+  });
+
+  it('copies a file into an existing sub folder', async () => {
+    const res = await copy(makeApp(workDir), { from: 'a.txt', to: 'folder/sub/a.txt' });
+    expect(res.status).toBe(200);
+    expect(res.body.entry.path).toBe(path.join('folder', 'sub', 'a.txt'));
+  });
+
+  it('copies a folder recursively', async () => {
+    const res = await copy(makeApp(workDir), { from: 'folder', to: 'folder-copy' });
+    expect(res.status).toBe(200);
+    expect(res.body.entry).toEqual({ name: 'folder-copy', isDirectory: true, path: 'folder-copy', size: null });
+    expect(fs.readFileSync(path.join(workDir, 'folder-copy/one.txt'), 'utf8')).toBe('one');
+    expect(fs.readFileSync(path.join(workDir, 'folder-copy/sub/two.txt'), 'utf8')).toBe('two');
+  });
+
+  it('refuses with 409 when the target exists, and overwrites a file only with the flag', async () => {
+    fs.writeFileSync(path.join(workDir, 'b.txt'), 'old');
+    const app = makeApp(workDir);
+    const res = await copy(app, { from: 'a.txt', to: 'b.txt' });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('exists');
+    expect(fs.readFileSync(path.join(workDir, 'b.txt'), 'utf8')).toBe('old');
+    // A non-boolean flag is not the flag.
+    expect((await copy(app, { from: 'a.txt', to: 'b.txt', overwrite: 'true' })).status).toBe(409);
+    const ok = await copy(app, { from: 'a.txt', to: 'b.txt', overwrite: true });
+    expect(ok.status).toBe(200);
+    expect(fs.readFileSync(path.join(workDir, 'b.txt'), 'utf8')).toBe('alpha');
+  });
+
+  it('never merges into or replaces a folder, even with the flag', async () => {
+    fs.mkdirSync(path.join(workDir, 'other'));
+    const app = makeApp(workDir);
+    expect((await copy(app, { from: 'folder', to: 'other', overwrite: true })).status).toBe(409);
+    expect((await copy(app, { from: 'a.txt', to: 'folder', overwrite: true })).status).toBe(409);
+    expect(fs.existsSync(path.join(workDir, 'other/one.txt'))).toBe(false);
+  });
+
+  it('refuses a missing body, the project root, the same path, and a folder into itself', async () => {
+    const app = makeApp(workDir);
+    expect((await copy(app, { from: 'a.txt' })).status).toBe(400);
+    expect((await copy(app, { from: ['a.txt'], to: 'b.txt' })).status).toBe(400);
+    expect((await copy(app, { from: 'a.txt', to: '.' })).status).toBe(400);
+    expect((await copy(app, { from: 'a.txt', to: 'a.txt', overwrite: true })).status).toBe(400);
+    expect((await copy(app, { from: 'folder', to: 'folder/sub/inner' })).status).toBe(400);
+    expect((await copy(app, { from: '.', to: 'folder/root-copy' })).status).toBe(400);
+    expect(fs.existsSync(path.join(workDir, 'folder/sub/inner'))).toBe(false);
+  });
+
+  it('answers 404 for a source that does not exist', async () => {
+    expect((await copy(makeApp(workDir), { from: 'nope.txt', to: 'b.txt' })).status).toBe(404);
+  });
+
+  it('refuses path traversal in the source and the target', async () => {
+    const app = makeApp(workDir);
+    const rel = path.relative(workDir, path.join(outside, 'keep.txt'));
+    for (const body of [
+      { from: '../x.txt', to: 'b.txt' },
+      { from: rel, to: 'stolen.txt' },
+      { from: path.join(outside, 'keep.txt'), to: 'stolen.txt' },
+      { from: 'a.txt', to: '../a.txt' },
+      { from: 'a.txt', to: path.join(outside, 'a.txt') },
+      { from: 'folder/../../x', to: 'b.txt' },
+    ]) {
+      expect((await copy(app, body)).status, JSON.stringify(body)).toBe(403);
+    }
+    expect(fs.existsSync(path.join(workDir, 'stolen.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(outside, 'a.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(path.dirname(workDir), 'a.txt'))).toBe(false);
+  });
+
+  it('refuses a copy into, out of, or of a symlinked folder that leads outside the project', async () => {
+    fs.symlinkSync(outside, path.join(workDir, 'link'));
+    fs.symlinkSync(path.join(outside, 'keep.txt'), path.join(workDir, 'file-link.txt'));
+    const app = makeApp(workDir);
+    expect((await copy(app, { from: 'a.txt', to: 'link/a.txt' })).status).toBe(403);
+    expect((await copy(app, { from: 'link/keep.txt', to: 'k.txt' })).status).toBe(403);
+    expect((await copy(app, { from: 'link', to: 'linkcopy' })).status).toBe(403);
+    expect((await copy(app, { from: 'file-link.txt', to: 'k.txt' })).status).toBe(403);
+    expect(fs.existsSync(path.join(outside, 'a.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(workDir, 'k.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(workDir, 'linkcopy'))).toBe(false);
+  });
+
+  it('refuses a folder that holds a symbolic link, and writes nothing', async () => {
+    fs.symlinkSync(path.join(outside, 'keep.txt'), path.join(workDir, 'folder/sub/escape.txt'));
+    const res = await copy(makeApp(workDir), { from: 'folder', to: 'folder-copy' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/symbolic link/);
+    expect(fs.existsSync(path.join(workDir, 'folder-copy'))).toBe(false);
+  });
+});

@@ -17,7 +17,7 @@ import { GIT_NO_FSMONITOR } from '../docs/git.js';
 import { defaultSecretRoots, holdsSecret, isSecretPath, SECRET_PATH_ERROR, type SecretRoots } from '../files/secret-paths.js';
 import { PATH_REFUSALS, realAsFarAsItExists, type FileUse, type PathPolicy } from '../files/path-policy.js';
 import { pathPolicyFor } from '../files/path-policy-default.js';
-import { agentCopyFrom, agentMkdir, agentRemove, agentRename, agentWriteFile } from '../privsep/agent-fs.js';
+import { agentCopyFrom, agentMkdir, agentReadFile, agentRemove, agentRename, agentWriteFile } from '../privsep/agent-fs.js';
 
 /** Upper bound on a single reveal: no native file manager can usefully select more, and this is
  *  the only route that shells out — an unbounded argv is not worth the risk. */
@@ -27,6 +27,10 @@ const MAX_REVEAL_PATHS = 256;
 const MAX_READ_BYTES = 5 * 1024 * 1024;
 /** Cap on one upload into the project. The inbox keeps its own 50 MB cap. */
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+/** Caps on one copy: a file is held in memory while it is copied, and a folder copy is one request. */
+const MAX_COPY_FILE_BYTES = MAX_UPLOAD_BYTES;
+const MAX_COPY_TOTAL_BYTES = 1024 * 1024 * 1024;
+const MAX_COPY_ENTRIES = 10_000;
 
 /** Per-user temp folder for multer. A fixed shared name let another account create it first. DISPATCH_UPLOAD_DIR is for tests. */
 export const UPLOAD_TMP_DIR = process.env.DISPATCH_UPLOAD_DIR
@@ -702,6 +706,109 @@ export function createFilesRouter(db: Database.Database, opts: { secretRoots?: S
       agentRename(from, to);
       res.json({ ok: true, path: path.relative(session.workingDir, to) });
     } catch (err: any) {
+      res.status(400).json({ error: clientMessage(err) });
+    }
+  });
+
+  // POST /api/sessions/:id/files/copy — copy a file, or a folder with everything in it.
+  // Body: { from, to, overwrite? }. `to` that exists is a 409, unless `overwrite: true` and both
+  // `from` and `to` are regular files (a folder is never merged into or replaced).
+  // The same path checks as rename, and more, because a copy READS the source: the source itself
+  // (not only its parent) must be inside the real project, it must not hold credentials, and a folder
+  // that holds a symbolic link or a special file is refused (a link in the copy could lead out).
+  // The bytes are read and written as the agent (privsep/agent-fs.ts), never followed through a link.
+  router.post('/copy', async (req, res) => {
+    const session = (req as any).session;
+    const fromPath = req.body?.from;
+    const toPath = req.body?.to;
+    const overwrite = req.body?.overwrite === true;
+    if (typeof fromPath !== 'string' || typeof toPath !== 'string' || !fromPath || !toPath) {
+      return res.status(400).json({ error: 'Missing from or to path' });
+    }
+
+    const from = resolveSafe(session.workingDir, fromPath);
+    const to = resolveSafe(session.workingDir, toPath);
+    if (!from || !to) return res.status(403).json({ error: 'Path traversal not allowed' });
+    if (isRoot(session.workingDir, to)) return res.status(400).json({ error: 'Cannot copy over the project folder' });
+    if (from === to) return res.status(400).json({ error: 'The source and the target are the same' });
+    if (!insideRealRoot(session.workingDir, from) || !parentInsideRealRoot(session.workingDir, to)) {
+      return res.status(403).json({ error: 'Path traversal not allowed' });
+    }
+    if (refused(res, session, from, 'read') || refused(res, session, to, 'write', true)) return;
+    if (await holdsSecret(from, secretRoots).catch(() => true)) return res.status(403).json({ error: SECRET_PATH_ERROR });
+    if (isSecretPath(to, secretRoots) || isSecretPath(realAsFarAsItExists(to), secretRoots)) return res.status(403).json({ error: SECRET_PATH_ERROR });
+
+    let src: fs.Stats;
+    try { src = fs.lstatSync(from); } catch { return res.status(404).json({ error: 'File or folder not found' }); }
+    if (!src.isFile() && !src.isDirectory()) return res.status(400).json({ error: 'Only a file or a folder can be copied' });
+    if (src.isDirectory() && within(from, to)) return res.status(400).json({ error: 'Cannot copy a folder into itself' });
+
+    let dest: fs.Stats | null = null;
+    try { dest = fs.lstatSync(to); } catch { /* a new name */ }
+    if (dest && !(overwrite && src.isFile() && dest.isFile())) {
+      return res.status(409).json({ error: 'A file or folder with that name already exists', code: 'exists' });
+    }
+    if (dest && refusedOpen(res, dest, realAsFarAsItExists(to))) return;
+
+    // The whole plan first: every entry is checked before the first byte is written, so a refused
+    // entry deep in a folder does not leave half a copy behind.
+    type Step = { kind: 'dir' | 'file'; src: string; dest: string; mode: number };
+    const steps: Step[] = [];
+    let bytes = 0;
+    const plan = async (s: string, d: string, st: fs.Stats): Promise<string | null> => {
+      if (steps.length >= MAX_COPY_ENTRIES) return `The folder holds more than ${MAX_COPY_ENTRIES} entries`;
+      if (policy.problem(s, { project: session.workingDir, use: 'read' })) return 'The folder holds a path that cannot be read';
+      if (policy.problem(d, { project: session.workingDir, use: 'write' })) return 'The copy would write a path that is not allowed';
+      if (await holdsSecret(s, secretRoots).catch(() => true)) return SECRET_PATH_ERROR;
+      if (st.isDirectory()) {
+        steps.push({ kind: 'dir', src: s, dest: d, mode: st.mode & 0o777 });
+        for (const name of fs.readdirSync(s)) {
+          const cs = path.join(s, name);
+          const cst = fs.lstatSync(cs);
+          if (!cst.isFile() && !cst.isDirectory()) return 'The folder holds a symbolic link or a special file';
+          const why = await plan(cs, path.join(d, name), cst);
+          if (why) return why;
+        }
+        return null;
+      }
+      if (st.size > MAX_COPY_FILE_BYTES) return `A file is larger than ${MAX_COPY_FILE_BYTES / (1024 * 1024)} MB`;
+      bytes += st.size;
+      if (bytes > MAX_COPY_TOTAL_BYTES) return `The folder is larger than ${MAX_COPY_TOTAL_BYTES / (1024 * 1024)} MB`;
+      steps.push({ kind: 'file', src: s, dest: d, mode: st.mode & 0o777 });
+      return null;
+    };
+
+    try {
+      const why = await plan(from, to, src);
+      if (why) return res.status(why === SECRET_PATH_ERROR ? 403 : 400).json({ error: why });
+      for (const step of steps) {
+        if (step.kind === 'dir') {
+          // The top folder is a new name (checked above); a race that made it meanwhile is a 409.
+          if (step.dest === to && fs.existsSync(to)) return res.status(409).json({ error: 'A file or folder with that name already exists', code: 'exists' });
+          agentMkdir(step.dest);
+          continue;
+        }
+        // Read as the agent, without following a link at the last part: a file swapped for a link
+        // after the plan is not read (null), and the copy stops.
+        const data = await agentReadFile(step.src, MAX_COPY_FILE_BYTES);
+        if (data === null) return res.status(400).json({ error: 'A file changed or could not be read during the copy' });
+        // `wx` for every new name, so a name made meanwhile is never replaced; `w` only for the one
+        // file the caller asked to overwrite.
+        agentWriteFile(step.dest, data, { mode: step.mode, flag: overwrite && step.dest === to ? 'w' : 'wx' });
+      }
+      const st = fs.statSync(to);
+      res.json({
+        ok: true,
+        path: path.relative(session.workingDir, to),
+        entry: {
+          name: path.basename(to),
+          isDirectory: st.isDirectory(),
+          path: path.relative(session.workingDir, to),
+          size: st.isDirectory() ? null : st.size,
+        },
+      });
+    } catch (err: any) {
+      if (err?.code === 'EEXIST') return res.status(409).json({ error: 'A file or folder with that name already exists', code: 'exists' });
       res.status(400).json({ error: clientMessage(err) });
     }
   });

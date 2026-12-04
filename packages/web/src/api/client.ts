@@ -472,6 +472,10 @@ export const api = {
     req<{ ok: true; path: string }>(`/api/sessions/${sessionId}/files/mkdir?path=${encodeURIComponent(p)}`, { method: 'POST' }),
   renameFile: (sessionId: string, from: string, to: string) =>
     req<{ ok: true; path: string }>(`/api/sessions/${sessionId}/files/rename`, { method: 'POST', body: body({ from, to }) }),
+  // 409 (code 'exists') when `to` exists; `overwrite` replaces an existing FILE only.
+  copyFile: (sessionId: string, from: string, to: string, overwrite = false) =>
+    req<{ ok: true; path: string; entry: { name: string; isDirectory: boolean; path: string; size: number | null } }>(
+      `/api/sessions/${sessionId}/files/copy`, { method: 'POST', body: body({ from, to, overwrite }) }),
   deleteFile: (sessionId: string, p: string) =>
     req<{ ok: true }>(`/api/sessions/${sessionId}/files?path=${encodeURIComponent(p)}`, { method: 'DELETE' }),
   uploadInbox: async (sessionId: string, file: File): Promise<InboxUpload> => {

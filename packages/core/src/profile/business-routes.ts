@@ -382,6 +382,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${F}/inbox`]: allow(),
   [`POST ${F}/mkdir`]: allow(),
   [`POST ${F}/rename`]: allow(),
+  [`POST ${F}/copy`]: allow(),
   [`DELETE ${F}`]: allow(),
   [`GET ${S}/git`]: allow(),
   [`GET ${S}/git/status`]: allow(),
