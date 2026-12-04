@@ -12,6 +12,7 @@ import { stepKind, stepPhrase, fmtSecs, type FoldStats, type StepKind } from './
 import type { ToolPair } from './leaves';
 import { argPairs, callState, errorLine, exitCode, mcpParts, parseObj, quietExit, resultSize, stepFailed, toolLook, type CallState, type Chip, type ToolLook } from './toolLook';
 import { Marquee } from '../../../common/Marquee';
+import { useIsMobile } from '../../../../hooks/useIsMobile';
 
 /**
  * The drawn parts of the tool-call look directions (toolLook.ts). Each part takes the data the
@@ -495,6 +496,9 @@ export function FailedBadge({ count, turnFailed, plain = false }: { count: numbe
 }
 
 export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, pairs, body, liveCall, turnFailed = false }: LookFoldProps) {
+  // On a phone the title gets the whole first line and the rest goes to a small second line under
+  // it (owner 2026-12-04: the badge and the time left the live step a third of the row).
+  const phone = useIsMobile();
   const failed = s.errors.length > 0;
   const meta = [secs !== undefined ? fmtSecs(secs) : '', `${s.steps} step${s.steps !== 1 ? 's' : ''}`].filter(Boolean).join(' · ');
   const label = s.running ? `Working: ${live}, ${meta}` : summary;
@@ -504,24 +508,28 @@ export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, 
     : turnFailed
       ? <WarningCircle size={16} weight="fill" color={C_ERR} style={{ flexShrink: 0 }} />
       : <CheckCircle size={16} weight={look === 'rail' ? 'regular' : 'fill'} color="var(--color-text-tertiary)" style={{ flexShrink: 0 }} />;
-  const text = s.running
-    ? <>
-        {/* The live step and the settled line scroll to their end with a fade (Marquee), as in the shipped look (fe91b7ae). */}
-        <Marquee text={live} style={{ flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)' }} />
-        {badge}
-        <span style={{ flexShrink: 0, font: MONO(11.5), color: 'var(--color-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>
-      </>
-    : <>
-        <Marquee text={summary} style={{ flex: look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G' ? '0 1 auto' : '1 1 auto', font: SANS(13) }} />
-        {badge}
-        {s.diff && <span style={{ flexShrink: 0, font: MONO(11), color: C_ADD }}>+{s.diff.add} −{s.diff.del}</span>}
-        {look !== 'cards' && look !== 'labeled' && <KindStack pairs={pairs} />}
-        {(look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G') && <span style={{ flex: 1 }} />}
-      </>;
+  const spacer = look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G';
+  // The live step and the settled line scroll to their end with a fade (Marquee), as in the shipped look (fe91b7ae).
+  const title = s.running
+    ? <Marquee text={live} style={{ flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)' }} />
+    : <Marquee text={summary} style={{ flex: !phone && spacer ? '0 1 auto' : '1 1 auto', font: SANS(13) }} />;
+  const diff = !s.running && s.diff && <span style={{ flexShrink: 0, font: MONO(phone ? 10.5 : 11), color: C_ADD }}>+{s.diff.add} −{s.diff.del}</span>;
+  const kinds = !s.running && look !== 'cards' && look !== 'labeled' && <KindStack pairs={pairs} size={phone ? 11 : 12} />;
+  const time = s.running && <span style={{ flexShrink: 0, font: MONO(phone ? 10.5 : 11.5), color: 'var(--color-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>;
+  const text = <>{title}{badge}{time}{diff}{kinds}{!s.running && spacer && <span style={{ flex: 1 }} />}</>;
   const caret = <CaretRight size={11} weight="bold" style={{ flexShrink: 0, color: 'var(--color-text-tertiary)', transition: 'transform .12s ease', transform: open ? 'rotate(90deg)' : 'none' }} />;
   const row = (style: CSSProperties, extra?: ReactNode) => (
-    <button type="button" aria-expanded={open} aria-label={label} onClick={onToggle} data-testid="activity-fold-row" data-look={look} {...hover(look !== 'cards')} style={{ ...rowBtn, cursor: 'pointer', gap: 10, color: 'var(--color-text-secondary)', ...style }}>
-      {icon}{text}{extra}{caret}
+    <button type="button" aria-expanded={open} aria-label={label} onClick={onToggle} data-testid="activity-fold-row" data-look={look} data-layout={phone ? 'stacked' : undefined} {...hover(look !== 'cards')} style={{ ...rowBtn, cursor: 'pointer', gap: 10, color: 'var(--color-text-secondary)', ...style, ...(phone ? { paddingTop: 6, paddingBottom: 6 } : null) }}>
+      {phone
+        ? <>
+            {icon}
+            <span style={{ flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+              {title}
+              <span data-testid="fold-row-meta" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, color: 'var(--color-text-tertiary)' }}>{badge}{time}{diff}{kinds}{extra}</span>
+            </span>
+          </>
+        : <>{icon}{text}{extra}</>}
+      {caret}
     </button>
   );
   const shell = (style: CSSProperties, head: ReactNode) => (
