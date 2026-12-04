@@ -41,7 +41,8 @@ import {
 } from '@dnd-kit/core';
 import { SquaresFour, ArrowsSplit, Network } from '@phosphor-icons/react';
 import { useTabs, isDispatchTab } from '../../stores/tabs';
-import { useTerminalIsAutomation, useTerminalLabel, useTerminalLabels, useTerminalProjectId, useTabProjectId, useTabProjectIds } from '../../stores/tabsSelectors';
+import { useTerminalIsAutomation, useTerminalLabel, useTerminalLabels, useTerminalProjectId, useTabProjectId, useTabProjectIds, lookupTerminal } from '../../stores/tabsSelectors';
+import { ThreadMenu, type ThreadMenuAt } from '../sidebar/ThreadMenu';
 import { useProjects } from '../../stores/projects';
 import { useSettings, useDispatchName } from '../../stores/settings';
 import { useGroups } from './store';
@@ -127,6 +128,26 @@ function UnsavedDot({ title = 'Unsaved changes' }: { title?: string }) {
   );
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   Right-click on a tab opens the left column's thread menu (ThreadMenu, the same component and
+   items), for that tab's thread. The browser's own menu never shows on a tab. A tab with no
+   thread behind it (the Dispatch tab) and a group chip (several threads) open nothing.
+   ═══════════════════════════════════════════════════════════════════════ */
+type OnTabContext = (tabId: string | null, e: React.MouseEvent) => void;
+
+function useTabMenu() {
+  const [at, setAt] = useState<ThreadMenuAt | null>(null);
+  const onContext: OnTabContext = (tabId, e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const tab = tabId ? lookupTerminal(useTabs.getState().byProject, tabId) : undefined;
+    if (tab) setAt({ tab, x: e.clientX, y: e.clientY });
+  };
+  // onBranched opens the new thread, as the sidebar does (ProjectCard → onSelectTab).
+  const menu = <ThreadMenu at={at} onClose={() => setAt(null)} onBranched={(t) => useTabs.getState().setActiveTab(t.id)} />;
+  return { onContext, menu };
+}
+
 /* Pointer-precise collision: prefer the droppable under the pointer (a gap or a
    tab), falling back to nearest-center only when the pointer is in a dead zone. */
 const collisionDetection: CollisionDetection = (args) => {
@@ -147,6 +168,7 @@ function ClassicTabBar({ onSelect }: { onSelect?: () => void }) {
   const dirtyTabs   = useTabs((s) => s.dirtyTabs);
   const sessions    = useProjects((s) => s.sessions);
   const dispatchName = useDispatchName();
+  const { onContext, menu } = useTabMenu();
 
   // Keep the active tab visible: activating a thread from the sidebar can focus a chip sitting
   // outside this horizontally-scrolled strip, and the user would see nothing move. Hooks must sit
@@ -166,6 +188,7 @@ function ClassicTabBar({ onSelect }: { onSelect?: () => void }) {
       borderBottom: '1px solid var(--color-border)',
       ...(OS ? { alignItems: 'center', padding: '0 10px' } : {}),
     }}>
+      {menu}
       {openTabIds.map((id, i) => {
         const proj = sessions.find((s) => s.id === projectIds[i]);
         const act  = id === activeTabId;
@@ -177,6 +200,7 @@ function ClassicTabBar({ onSelect }: { onSelect?: () => void }) {
             tabIndex={-1}
             onClick={() => { onSelect?.(); useTabs.getState().setActiveTab(id); }}
             onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); useTabs.getState().closeTab(id); } }}
+            onContextMenu={(e) => onContext(dispatch ? null : id, e)}
             style={{
               display: 'flex', alignItems: 'center', gap: dispatch ? 8 : 10,
               padding: dispatch ? '0 10px 0 13px' : '0 10px 0 15px',
@@ -214,7 +238,7 @@ function ClassicTabBar({ onSelect }: { onSelect?: () => void }) {
    Dispatch (virtual) tab chip — static, non-draggable, never groupable. Lives
    in the strip like any other tab but has no backend terminal / drag behaviour.
    ═══════════════════════════════════════════════════════════════════════ */
-function DispatchChip({ tabId, onSelect }: { tabId: string; onSelect?: () => void }) {
+function DispatchChip({ tabId, onSelect, onContext }: { tabId: string; onSelect?: () => void; onContext: OnTabContext }) {
   const activeTabId = useTabs((s) => s.activeTabId);
   const projectId   = useTabProjectId(tabId);
   const sessions    = useProjects((s) => s.sessions);
@@ -227,6 +251,7 @@ function DispatchChip({ tabId, onSelect }: { tabId: string; onSelect?: () => voi
       tabIndex={-1}
       onClick={() => { onSelect?.(); useTabs.getState().setActiveTab(tabId); }}
       onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); useTabs.getState().closeTab(tabId); } }}
+      onContextMenu={(e) => onContext(null, e)}
       style={{
         display: 'flex', alignItems: 'center', gap: 8,
         padding: '0 10px 0 13px',
@@ -303,7 +328,7 @@ function DropGap({ index }: { index: number }) {
    Single-tab chip.  Idle: draggable + a MERGE dropzone. While THIS tab is the
    one being dragged it renders as its vacated-space REORDER dropzone instead.
    ═══════════════════════════════════════════════════════════════════════ */
-function SingleChip({ slot, index, onSelect }: { slot: SingleSlot; index: number; onSelect?: () => void }) {
+function SingleChip({ slot, index, onSelect, onContext }: { slot: SingleSlot; index: number; onSelect?: () => void; onContext: OnTabContext }) {
   const activeTabId = useTabs((s) => s.activeTabId);
   // Label and project only (W1-F); the activity glyph has its own narrow read (TabActivityIndicator).
   const label       = useTerminalLabel(slot.tabId);
@@ -360,6 +385,7 @@ function SingleChip({ slot, index, onSelect }: { slot: SingleSlot; index: number
       }}
       onClick={() => { onSelect?.(); useTabs.getState().setActiveTab(slot.tabId); }}
       onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); useTabs.getState().closeTab(slot.tabId); } }}
+      onContextMenu={(e) => onContext(slot.tabId, e)}
     >
       {isOver && <MergeOverlay label="Merge" />}
 
@@ -425,7 +451,7 @@ function SingleTabGhost({ slot }: { slot: SingleSlot }) {
    Group chip.  Idle: draggable + +pane dropzone; "N Tabs" title (renameable).
    While dragged: renders as its vacated-space reorder dropzone.
    ═══════════════════════════════════════════════════════════════════════ */
-function GroupChip({ slot, index, onSelect }: { slot: GroupSlot; index: number; onSelect?: () => void }) {
+function GroupChip({ slot, index, onSelect, onContext }: { slot: GroupSlot; index: number; onSelect?: () => void; onContext: OnTabContext }) {
   const activeTabId = useTabs((s) => s.activeTabId);
   const labels      = useTerminalLabels(slot.tabIds);
   // A group chip is the ONLY strip presence its member tabs have, so it has to speak for all of
@@ -489,6 +515,7 @@ function GroupChip({ slot, index, onSelect }: { slot: GroupSlot; index: number; 
         touchAction: 'none',
       }}
       onClick={() => { if (editing) return; onSelect?.(); useTabs.getState().setActiveTab(slot.tabIds[0]); }}
+      onContextMenu={(e) => onContext(null, e)}
     >
       {isOver && <MergeOverlay label="Add pane" />}
 
@@ -601,6 +628,7 @@ function GroupedTabBarInner({ onSelect }: { onSelect?: () => void }) {
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const [, setOverId]           = useState<string | null>(null); // re-render on over change (isOver reads live)
+  const { onContext, menu }     = useTabMenu();
 
   // Keep the active tab visible — but NEVER mid-drag. This bar's entire drag design rests on
   // "dropzones never move under the cursor" (see the header comment), and scrolling the strip moves
@@ -740,9 +768,9 @@ function GroupedTabBarInner({ onSelect }: { onSelect?: () => void }) {
               {dragging && i !== dragIdx && i !== dragIdx + 1 && <DropGap index={i} />}
               {slot.kind === 'single'
                 ? (isDispatchTab(slot.tabId)
-                    ? <DispatchChip tabId={slot.tabId} onSelect={onSelect} />
-                    : <SingleChip slot={slot} index={i} onSelect={onSelect} />)
-                : <GroupChip  slot={slot} index={i} onSelect={onSelect} />}
+                    ? <DispatchChip tabId={slot.tabId} onSelect={onSelect} onContext={onContext} />
+                    : <SingleChip slot={slot} index={i} onSelect={onSelect} onContext={onContext} />)
+                : <GroupChip  slot={slot} index={i} onSelect={onSelect} onContext={onContext} />}
             </Fragment>
           ))}
           {/* trailing reorder gap after the last slot */}
@@ -757,6 +785,7 @@ function GroupedTabBarInner({ onSelect }: { onSelect?: () => void }) {
           document.body,
         )}
       </DndContext>
+      {menu}
     </div>
   );
 }
