@@ -177,18 +177,47 @@ export function initServerNames(event: unknown): string[] | null {
   return list.map((m) => (m && typeof m === 'object' ? String((m as { name?: unknown }).name ?? '') : String(m))).filter(Boolean);
 }
 
-/** The servers an init frame reports as not connected (`failed`, `needs-auth`), with their status. */
-export function failedInitServers(event: unknown): { name: string; status: string }[] {
+/** The servers an init frame reports as not connected (`failed`, `needs-auth`), with their status and error text (when the CLI gives one). */
+export function failedInitServers(event: unknown): { name: string; status: string; error?: string }[] {
   const list = (event as { mcp_servers?: unknown } | null)?.mcp_servers;
   if (!Array.isArray(list)) return [];
-  const out: { name: string; status: string }[] = [];
+  const out: { name: string; status: string; error?: string }[] = [];
   for (const m of list) {
     if (!m || typeof m !== 'object') continue;
     const name = String((m as { name?: unknown }).name ?? '');
     const status = String((m as { status?: unknown }).status ?? '');
-    if (name && (status === 'failed' || status === 'needs-auth')) out.push({ name, status });
+    const error = (m as { error?: unknown }).error;
+    if (name && (status === 'failed' || status === 'needs-auth')) out.push({ name, status, ...(typeof error === 'string' && error ? { error: error.slice(0, 300) } : {}) });
   }
   return out;
+}
+
+/** One failed MCP server as the `thread.mcp.failed` event and log line give it. */
+export interface McpFailure {
+  server: string;
+  /** `timeout`: the server did not answer within the startup timeout. `error`: anything else (it exited, refused, needs a sign-in). */
+  reason: 'timeout' | 'error';
+  /** The CLI's own status for the server (`failed`, `needs-auth`). */
+  status: string;
+  /** From the process start to the init frame that reported the failure: an upper bound on the server's own time. */
+  durationMs: number;
+  /** The startup timeout in force (MCP_TIMEOUT). */
+  timeoutMs: number;
+  /** The CLI's error text, when it gives one (cut to 300 characters). */
+  error?: string;
+}
+
+/**
+ * Claude Code's init frame says only `failed`, so the reason is inferred: an error text that names a
+ * timeout, or (with no text) a failure reported no sooner than the startup timeout, is `timeout`;
+ * `needs-auth` and every other failure is `error`.
+ */
+export function mcpFailures(failed: { name: string; status: string; error?: string }[], durationMs: number, timeoutMs: number): McpFailure[] {
+  return failed.map((f) => {
+    const timedOut = f.status !== 'needs-auth'
+      && (f.error ? /time(d)?\s*out|timeout/i.test(f.error) : durationMs >= timeoutMs);
+    return { server: f.name, reason: timedOut ? 'timeout' : 'error', status: f.status, durationMs: Math.max(0, Math.round(durationMs)), timeoutMs, ...(f.error ? { error: f.error } : {}) };
+  });
 }
 
 /**

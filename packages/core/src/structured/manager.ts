@@ -19,7 +19,8 @@ import { boxLog } from '../os/box-log.js';
 import { logThreadModel } from './model-log.js';
 import { SENT_MARK } from '../conversation/task-notification.js';
 import { isHostedBox } from '../os/hosted-mode.js';
-import { failedInitServers, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
+import { mcpStartupTimeoutMs } from '../providers/claude-code.js';
+import { failedInitServers, mcpFailures, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
 import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
 import { approvalAnswer, approvalForm, elicitationTool, type ApprovalForm } from './elicitation.js';
 import { StructuredEmitter, type AnyStructuredListener, type StructuredListener, type StructuredManagerEventName, type StructuredManagerEvents } from './shared/events.js';
@@ -182,6 +183,8 @@ interface Session {
   mcpWarned?: Set<string>;
   /** MCP servers already named in a "did not connect" notice (once per name per process). */
   mcpFailedNoted?: Set<string>;
+  /** When the CLI process was started (ms): the start of the window an MCP failure is measured in. */
+  spawnedAt?: number;
 }
 
 /**
@@ -592,7 +595,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const resumed = opts.args.includes('-r') || opts.args.includes('--resume');
     let resultSeen = false;
     const rl = readline.createInterface({ input: child.stdout });
-    const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null };
+    const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null, spawnedAt: Date.now() };
     // subagents-v1: each state change of a subagent is one frame in the thread. The CLI wakes its main
     // agent by itself when a background agent ends; the release delay gives that turn time to start.
     session.subagents = new SubagentTracker('claude-code', {
@@ -1239,7 +1242,11 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     if (fresh.length === 0) return;
     for (const f of fresh) noted.add(f.name);
     const names = fresh.map((f) => (f.status === 'needs-auth' ? `${f.name} (needs sign-in)` : f.name)).join(', ');
-    boxLog('thread.mcp.failed', { thread: terminalId, harness: 'claude-code', servers: fresh.map((f) => f.name) }, 'warn');
+    const failures = mcpFailures(fresh, Date.now() - (session.spawnedAt ?? Date.now()), mcpStartupTimeoutMs());
+    boxLog('thread.mcp.failed', { thread: terminalId, harness: 'claude-code', servers: fresh.map((f) => f.name), failures }, 'warn');
+    // One machine-readable event per server, for a client that shows its own state (the OS Ask UI).
+    // It travels the same way as the notice: the live 'event' stream, the ring, and the journal.
+    for (const f of failures) this.postEvent(terminalId, { type: 'system', subtype: 'mcp_failed', event: 'thread.mcp.failed', harness: 'claude-code', ...f });
     this.postEvent(terminalId, {
       type: 'system', subtype: 'dispatch_notice', level: 'warning',
       message: `${fresh.length === 1 ? 'This tool server' : 'These tool servers'} did not connect: ${names}. The thread carries on without ${fresh.length === 1 ? 'it' : 'them'}. Fix or turn off the integration if you need ${fresh.length === 1 ? 'it' : 'them'}.`,

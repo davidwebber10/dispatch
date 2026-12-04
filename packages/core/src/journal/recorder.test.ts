@@ -102,6 +102,10 @@ describe('JournalRecorder: a harness that streams and sends no whole message (Co
     ring.push({ type: 'system', subtype: 'dispatch_notice', level: 'warning', message: 'tools the workspace did not give' });
     expect(rows().map((r) => r.kind)).toEqual(['notice', 'notice', 'notice', 'notice']);
     expect((rows()[3].payload as any).message).toBe('tools the workspace did not give');
+    // A failed MCP server (thread.mcp.failed) is kept too, with its fields.
+    ring.push({ type: 'system', subtype: 'mcp_failed', event: 'thread.mcp.failed', server: 'monarch', reason: 'timeout', status: 'failed', durationMs: 30100, timeoutMs: 30000 });
+    expect(rows().map((r) => r.kind)).toHaveLength(5);
+    expect(rows()[4].payload).toMatchObject({ subtype: 'mcp_failed', server: 'monarch', reason: 'timeout', durationMs: 30100 });
   });
 
   it('an empty or blank streamed block makes no row', () => {
