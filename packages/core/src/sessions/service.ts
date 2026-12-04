@@ -15,7 +15,8 @@ import { HarnessRegistry } from './harness-registry.js';
 import { ThreadFiles } from './thread-files.js';
 import { ThreadMessages } from './thread-messages.js';
 import { emptySessionWiring, type SessionWiring, type StatusContext } from './session-wiring.js';
-import { ThreadSettings } from './thread-settings-service.js';
+import { ThreadSettings, transportError } from './thread-settings-service.js';
+import { carryClaudeTranscript } from './move-transcript.js';
 import { redactKeysDeep } from '../auth/redact-keys.js';
 import { clientMessage } from '../http/client-message.js';
 import fs from 'fs';
@@ -80,6 +81,13 @@ function withRootSpawnDepth(config: Record<string, any> | undefined): Record<str
 function isWorktreeFolder(dir: string): boolean {
   return /(^|\/)(\.claude\/worktrees|\.worktrees)\/[^/]+(\/|$)/.test(dir.replace(/\\/g, '/'));
 }
+
+/**
+ * The harnesses whose conversation survives a change of folder, so a moved thread can follow its
+ * project's folder (SessionService.moveTab): Claude Code (its transcript is carried to the new
+ * folder's key) and Codex (it resumes by id, with the new folder). Other harnesses keep their folder.
+ */
+const FOLLOWS_PROJECT: ReadonlySet<string> = new Set(['claude-code', 'codex']);
 
 export class SessionService {
   /** How spawned CLIs phone home with lifecycle events; set by the server wiring. */
@@ -829,11 +837,69 @@ export class SessionService {
     }
   }
 
-  moveTab(tabId: string, toSessionId: string): terminalsDb.Terminal | null {
+  /**
+   * Move a thread to another project. A thread that works in its project's folder follows the project:
+   * its folder becomes the new project's folder, so what it writes from now on lands in the new
+   * project. Files it wrote before the move stay where they are (nothing is copied or moved). A thread
+   * with its own folder (a worktree, a folder picked at creation) keeps that folder.
+   *
+   * A Claude Code conversation is keyed by folder, so its transcript is copied to the new folder's
+   * key first (move-transcript.ts) and `--resume` finds it there. A Codex session resumes by id from
+   * any folder. A running thread is stopped and started again in the new folder, the same way an
+   * account switch restarts it. Refused with 409 while the thread works or waits for an answer.
+   * Other harnesses (and plain terminals) keep their folder: only the project changes.
+   */
+  async moveTab(tabId: string, toSessionId: string): Promise<terminalsDb.Terminal | null> {
     const row = terminalsDb.getById(this.db, tabId);
     if (!row) return null;
+    if (row.session_id === toSessionId) return terminalsDb.rowToTerminal(row);
+    const target = sessionsDb.getById(this.db, toSessionId);
+    if (!target) throw transportError(404, 'Project not found');
+    if (row.status === 'working' || row.status === 'needs_input') {
+      throw transportError(409, 'This thread is busy. Wait for it to finish, then move it.');
+    }
+
+    const source = sessionsDb.getById(this.db, row.session_id);
+    const norm = (dir: string | null | undefined) => (dir ? path.resolve(expandHome(dir)) : '');
+    const fromDir = norm(row.working_dir);
+    const toDir = norm(target.working_dir);
+    const follows = FOLLOWS_PROJECT.has(row.type)
+      && !!source && fromDir !== '' && fromDir === norm(source.working_dir)
+      && toDir !== '' && toDir !== fromDir && target.working_dir !== '~';
+
+    if (!follows) {
+      terminalsDb.updateSessionId(this.db, tabId, toSessionId);
+      return terminalsDb.rowToTerminal(terminalsDb.getById(this.db, tabId)!);
+    }
+
+    const current = this.isStructuredTerminal(row) ? ('structured' as const) : ('pty' as const);
+    const alive = current === 'pty' ? this.ptyManager.isAlive(tabId) : !!this.structuredManagerFor(row.type)?.isAlive(tabId);
+    if (alive) {
+      await this.killCurrentTransport(row.type, tabId, current);
+      this.revokeAllKeys(tabId);
+    }
+
+    try {
+      if (row.type === 'claude-code' && row.external_id) carryClaudeTranscript(fromDir, toDir, row.external_id);
+    } catch (err) {
+      // The thread stays in its project and folder; a thread that was running starts again there.
+      if (alive) this.respawnAfterMove(tabId);
+      throw transportError(500, `Could not carry the conversation to the new project: ${clientMessage(err)}`);
+    }
+
     terminalsDb.updateSessionId(this.db, tabId, toSessionId);
+    terminalsDb.updateWorkingDir(this.db, tabId, toDir);
+    if (alive) this.respawnAfterMove(tabId);
     return terminalsDb.rowToTerminal(terminalsDb.getById(this.db, tabId)!);
+  }
+
+  private respawnAfterMove(terminalId: string): void {
+    terminalsDb.updatePid(this.db, terminalId, null);
+    try {
+      this.spawnTerminal(terminalId);
+    } catch {
+      this.setTerminalStatus(terminalId, 'error');
+    }
   }
 
   listTerminals(sessionId: string): terminalsDb.Terminal[] {
