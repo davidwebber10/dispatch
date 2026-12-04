@@ -22,6 +22,11 @@ export interface StatusContext {
 export interface SessionWiring {
   /** Supplies the Doppler MCP spec for spawned CLIs; set by the server wiring. */
   secretsServerSpec: (() => { spec: McpServerSpec | null; prompt: string | null }) | null;
+  /**
+   * OS's standing instruction for every thread (the systemPrompt of /api/dispatch/connections), or
+   * null. Its own wire, not part of the Doppler one: a box with no Doppler connection still gets it.
+   */
+  osPrompt: (() => string | null) | null;
   /** Supplies the catalog MCP specs for spawned CLIs; set by the server wiring. */
   integrationsSpecs: (() => McpServerSpec[]) | null;
   /** Plugins' MCP servers and instruction blocks per harness (docs/superpowers/specs/2026-11-07-plugins-design.md, section 3). */
@@ -64,5 +69,5 @@ export interface SessionWiring {
 
 /** The wiring of a service that nothing was handed to yet. */
 export function emptySessionWiring(): SessionWiring {
-  return { secretsServerSpec: null, integrationsSpecs: null, pluginInjection: null, statusContext: null, overseerMemoryHome: null, daemonPort: null, daemonApi: null, threadKeys: null, onSpawned: null };
+  return { secretsServerSpec: null, osPrompt: null, integrationsSpecs: null, pluginInjection: null, statusContext: null, overseerMemoryHome: null, daemonPort: null, daemonApi: null, threadKeys: null, onSpawned: null };
 }

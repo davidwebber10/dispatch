@@ -116,19 +116,18 @@ export function hostIdentityOf(raw: string | null | undefined): HostIdentity | n
  */
 export function hostIdentityPrompt(host: HostIdentity): string {
   const { hostName, assistantName } = host;
-  return `You are ${assistantName}, the assistant in ${hostName}. The person sees this thread, their workspace and their ` +
+  return `You are ${assistantName}, the assistant in ${hostName}. The person sees this thread and their ` +
     `Inbox in ${hostName}, not the software or machine that runs you.`;
 }
 
 /**
  * Text the daemon injects into a host thread, with no product name of this box: "Dispatch" becomes
- * "the workspace". Paths, server and tool names are lower case and stay as they are. A thread with no
- * host identity gets the text unchanged.
+ * the assistant's name (for OS, "Ask"). Not "the workspace": the host names one folder panel
+ * Workspace (the thread's workspace/ folder), so the word must not also mean the whole machine.
+ * Paths, server and tool names are lower case and stay as they are. A thread with no host identity
+ * gets the text unchanged.
  */
 export function presentAsHost<T extends string | null | undefined>(host: HostIdentity | null, text: T): T {
   if (!host || !text) return text;
-  return text
-    .replace(/\b(?:the|a|an|this|your) Dispatch\b/g, (m) => (m[0] === m[0].toUpperCase() ? 'The workspace' : 'the workspace'))
-    .replace(/(^|[.!?:]\s+|\n\s*(?:[-*#]+\s*)?)Dispatch\b/g, '$1The workspace')
-    .replace(/\bDispatch\b/g, 'the workspace') as T;
+  return text.replace(/\bDispatch\b/g, host.assistantName) as T;
 }
