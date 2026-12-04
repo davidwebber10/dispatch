@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeCodeProvider, dispatchClaudeSettings } from './claude-code.js';
+import { claudeCodeProvider, dispatchClaudeSettings, mcpStartupTimeoutMs } from './claude-code.js';
 
 describe('claudeCodeProvider.buildStructuredCommand', () => {
   it('appends --disallowedTools with each name when disallowedTools is set', () => {
@@ -47,6 +47,8 @@ describe('claudeCodeProvider.buildStructuredCommand', () => {
   it('DISPATCH_MCP_TIMEOUT_MS changes the timeout; a junk value falls back to 30 seconds', () => {
     expect(dispatchClaudeSettings({ DISPATCH_MCP_TIMEOUT_MS: '45000' } as any).env.MCP_TIMEOUT).toBe('45000');
     expect(dispatchClaudeSettings({ DISPATCH_MCP_TIMEOUT_MS: 'abc' } as any).env.MCP_TIMEOUT).toBe('30000');
+    expect(mcpStartupTimeoutMs({} as any)).toBe(30_000);
+    expect(mcpStartupTimeoutMs({ DISPATCH_MCP_TIMEOUT_MS: '45000' } as any)).toBe(45_000);
     expect(dispatchClaudeSettings({} as any).env.MCP_TIMEOUT).toBe('30000');
   });
 });

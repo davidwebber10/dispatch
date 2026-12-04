@@ -7,7 +7,7 @@ import type { McpServerSpec } from '../mcp/injection.js';
 import { composeInjection } from '../mcp/injection.js';
 import {
   allowListFor, applyBusinessDropIn, BUSINESS_DROPIN_FILE, businessDropIn, dropInFolderProblem, hostedServerSpecs,
-  forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, CLAUDE_HOSTED_MCP_ARGS, CLAUDE_HOSTED_MCP_ENV,
+  failedInitServers, mcpFailures, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, CLAUDE_HOSTED_MCP_ARGS, CLAUDE_HOSTED_MCP_ENV,
 } from './hosted-mcp-policy.js';
 import { BUSINESS_MCP_POLICY_MISSING, enforceHostedMcp } from '../sessions/spawn-injection.js';
 import { hostedClaudeArgs, hostedClaudeEnv } from '../sessions/thread-spawner.js';
@@ -239,5 +239,31 @@ describe('the managed policy files the image installs (generated at build)', () 
     const mine = { 'claude-code': { spinnerVerbs: { mode: 'append' as const, verbs: ['Mine'] } } };
     expect(withHostedDefaults(mine, true, () => polywood)).toEqual(mine);
     expect(withHostedDefaults({ codex: { defaultModel: 'x' } }, true, () => polywood)).toMatchSnapshot();
+  });
+});
+
+describe('thread.mcp.failed: the failed servers of an init frame and their reason', () => {
+  test('failedInitServers keeps failed and needs-auth, with the error text when there is one', () => {
+    const frame = { mcp_servers: [
+      { name: 'ok', status: 'connected' },
+      { name: 'slow', status: 'failed', error: 'timed out' },
+      { name: 'login', status: 'needs-auth' },
+      { name: 'later', status: 'pending' },
+    ] };
+    expect(failedInitServers(frame)).toEqual([{ name: 'slow', status: 'failed', error: 'timed out' }, { name: 'login', status: 'needs-auth' }]);
+    expect(failedInitServers({})).toEqual([]);
+  });
+
+  test('mcpFailures: a timeout by the error text or by the duration; needs-auth and other failures are errors', () => {
+    const out = mcpFailures([
+      { name: 'a', status: 'failed', error: 'Connection timeout' },
+      { name: 'b', status: 'failed', error: 'spawn ENOENT' },
+      { name: 'c', status: 'failed' },
+      { name: 'd', status: 'needs-auth' },
+    ], 30_500, 30_000);
+    expect(out.map((f) => [f.server, f.reason])).toEqual([['a', 'timeout'], ['b', 'error'], ['c', 'timeout'], ['d', 'error']]);
+    expect(out[0]).toEqual({ server: 'a', reason: 'timeout', status: 'failed', durationMs: 30_500, timeoutMs: 30_000, error: 'Connection timeout' });
+    // Reported well before the timeout, with no text: an error, not a timeout.
+    expect(mcpFailures([{ name: 'c', status: 'failed' }], 1200, 30_000)[0]).toMatchObject({ reason: 'error', durationMs: 1200 });
   });
 });

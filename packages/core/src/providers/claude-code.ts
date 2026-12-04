@@ -103,8 +103,13 @@ export function businessClaudeEnv(type: string, profile: string = currentProfile
  *    (claude-retention.ts); this copy covers the threads Dispatch starts.
  */
 export function dispatchClaudeSettings(env: NodeJS.ProcessEnv = process.env, profile: string = currentProfile()): { env: { MCP_TIMEOUT: string; CLAUDE_CODE_AUTO_COMPACT_WINDOW?: string }; cleanupPeriodDays: number } {
+  return { env: { MCP_TIMEOUT: String(mcpStartupTimeoutMs(env)), ...businessClaudeEnv('claude-code', profile) }, cleanupPeriodDays: TRANSCRIPT_RETENTION_DAYS };
+}
+
+/** The MCP startup timeout a Claude thread gets: DISPATCH_MCP_TIMEOUT_MS (at least 1 s), else MCP_STARTUP_TIMEOUT_MS. */
+export function mcpStartupTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.DISPATCH_MCP_TIMEOUT_MS);
-  return { env: { MCP_TIMEOUT: String(Number.isFinite(n) && n >= 1000 ? Math.floor(n) : MCP_STARTUP_TIMEOUT_MS), ...businessClaudeEnv('claude-code', profile) }, cleanupPeriodDays: TRANSCRIPT_RETENTION_DAYS };
+  return Number.isFinite(n) && n >= 1000 ? Math.floor(n) : MCP_STARTUP_TIMEOUT_MS;
 }
 
 export const claudeCodeProvider: SessionProvider = {
