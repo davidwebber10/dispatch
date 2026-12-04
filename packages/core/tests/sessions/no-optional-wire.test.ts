@@ -28,6 +28,7 @@ const CYCLE: Record<string, string> = {
   setAccountEnv: 'the account store is built after SessionService',
   setAccountDirectory: 'the account store is built after SessionService',
   setSecretsServerSpec: 'the secrets service is built after SessionService',
+  setOsPrompt: 'the OS connections provider is built after SessionService',
   setIntegrationsSpecs: 'the connections service is built after SessionService',
   setToolsAwareness: 'the tools-auth service is built after SessionService',
 };

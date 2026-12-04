@@ -71,7 +71,7 @@ export function disallowedToolsFor(config: Record<string, any>): string[] | unde
 }
 
 /** The sentence of a company-model thread that cannot reach the relay (no key registry, no address). */
-export const COMPANY_MODEL_NO_RELAY = 'This thread runs on the company model, and this daemon cannot give it the way there. Restart the workspace.';
+export const COMPANY_MODEL_NO_RELAY = 'This thread runs on the company model, and this daemon cannot give it the way there. Restart the app.';
 
 /**
  * The env of one Claude Code process: the account overlay (the thread's own login), or, for a thread on
@@ -307,6 +307,9 @@ export class ThreadSpawner {
       const prompts: string[] = [];
       const sec = this.wiring.secretsServerSpec?.();
       if (sec?.spec) { specs.push(sec.spec); if (sec.prompt) prompts.push(sec.prompt); }
+      // OS's standing instruction does not depend on Doppler: every thread of a hosted box gets it.
+      const osPrompt = this.wiring.osPrompt?.();
+      if (osPrompt) prompts.push(osPrompt);
       // A thread with no key of its own cannot call the daemon's shared integrations: it runs its own copy.
       const intgSpecs = this.wiring.integrationsSpecs?.() ?? [];
       specs.push(...(sk ? intgSpecs : unkeyedSpecs(intgSpecs)));
@@ -498,6 +501,9 @@ export class ThreadSpawner {
     const prompts: string[] = [];
     const sec = this.wiring.secretsServerSpec?.();
     if (sec?.spec) { specs.push(sec.spec); if (sec.prompt) prompts.push(sec.prompt); }
+    // OS's standing instruction does not depend on Doppler: every thread of a hosted box gets it.
+    const osPrompt = this.wiring.osPrompt?.();
+    if (osPrompt) prompts.push(osPrompt);
     const intgSpecs = this.wiring.integrationsSpecs?.() ?? [];
     specs.push(...(sk ? intgSpecs : unkeyedSpecs(intgSpecs)));
     if (this.isPeerEligible(terminal.type)) {

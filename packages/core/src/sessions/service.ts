@@ -302,6 +302,10 @@ export class SessionService {
     this.wiring.secretsServerSpec = fn;
   }
 
+  setOsPrompt(fn: () => string | null): void {
+    this.wiring.osPrompt = fn;
+  }
+
   setPluginInjection(fn: (harness: string, sessionId: string | null) => { specs: McpServerSpec[]; prompts: string[]; toolNames: string[] }): void {
     this.wiring.pluginInjection = fn;
   }

@@ -768,10 +768,11 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       has: (type, id) => { const p = providerOfType(type); return p ? accounts.has(p, id) : false; },
       defaultId: (type) => { const p = providerOfType(type); return p ? accounts.defaultId(p) : 'cli'; },
     },
-    // OS's standing instruction (systemPrompt of /api/dispatch/connections) rides with the Doppler note,
-    // so every harness gets it the way it gets that one (Claude --append-system-prompt, Codex
-    // developerInstructions, Grok --rules, OpenCode's rules file).
-    secretsServerSpec: () => ({ spec: secretsService.getServerSpec(), prompt: [secretsService.getSystemPrompt(), osConnections.getSystemPrompt()].filter(Boolean).join('\n\n') || null }),
+    secretsServerSpec: () => ({ spec: secretsService.getServerSpec(), prompt: secretsService.getSystemPrompt() }),
+    // OS's standing instruction (systemPrompt of /api/dispatch/connections) goes into every thread's
+    // prompts the way the Doppler note does (Claude --append-system-prompt, Codex developerInstructions,
+    // Grok --rules, OpenCode's rules file), but on its own wire: a box with no Doppler gets it too.
+    osPrompt: () => osConnections.getSystemPrompt(),
     // The company tools (os/os-servers.ts): one server per company system that has a tool for this
     // person (a not-connected one has its `connect` tool), reaching OS only through this daemon's
     // loopback route (os/tools-proxy.ts). A running thread keeps the SET of servers it started with;

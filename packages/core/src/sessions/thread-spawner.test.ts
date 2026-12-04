@@ -300,3 +300,73 @@ describe('a hosted chat thread: no status tool, the reply rule', () => {
     }
   });
 });
+
+// Prod 2026-12-04: OS's standing instruction rode inside the Doppler wire, so a box with no Doppler
+// connection (every OS business box) dropped it from every thread. It has its own wire now.
+describe("OS's standing prompt does not depend on Doppler", () => {
+  const OS = 'OS STANDING PROMPT: you work for Acme.';
+  const DOPPLER = 'DOPPLER NOTE: use the doppler MCP tools.';
+  const dopplerSpec = { name: 'doppler', command: 'node', args: ['/x/doppler.js'] };
+  function promptOf(args: string[]): string {
+    const parts: string[] = [];
+    args.forEach((a, i) => {
+      if (args[i - 1] === '--append-system-prompt') parts.push(a);
+      if (args[i - 1] === '--append-system-prompt-file') parts.push(fs.readFileSync(a, 'utf8'));
+    });
+    return parts.join('\n');
+  }
+  const count = (text: string, needle: string) => text.split(needle).length - 1;
+  /** The appended prompt of a terminal (PTY) spawn and of a structured spawn. */
+  function spawnBoth(): { terminal: string; structured: string } {
+    terminalsDb.create(db, { id: 'pty', sessionId: 's1', type: 'claude-code', label: 'pty', config: {} });
+    terminalsDb.create(db, { id: 'st', sessionId: 's1', type: 'claude-code', label: 'st', config: { transport: 'structured' } });
+    spawner.spawnTerminal('pty');
+    spawner.spawnTerminal('st');
+    const p = pty.spawns.find((s) => s.id === 'pty');
+    const m = mgr.spawns.find((s) => s.id === 'st');
+    expect(p).toBeTruthy();
+    expect(m).toBeTruthy();
+    return { terminal: promptOf(p!.args), structured: promptOf(m!.opts.args) };
+  }
+
+  it('no Doppler, an OS prompt: the OS prompt reaches both spawn paths, once', () => {
+    wiring.secretsServerSpec = () => ({ spec: null, prompt: null });
+    wiring.osPrompt = () => OS;
+    const { terminal, structured } = spawnBoth();
+    expect(count(terminal, OS)).toBe(1);
+    expect(count(structured, OS)).toBe(1);
+    expect(terminal).not.toContain(DOPPLER);
+    expect(structured).not.toContain(DOPPLER);
+  });
+
+  it('Doppler on and an OS prompt: each prompt once, the doppler server once', () => {
+    wiring.secretsServerSpec = () => ({ spec: dopplerSpec, prompt: DOPPLER });
+    wiring.osPrompt = () => OS;
+    const { terminal, structured } = spawnBoth();
+    for (const text of [terminal, structured]) {
+      expect(count(text, OS)).toBe(1);
+      expect(count(text, DOPPLER)).toBe(1);
+    }
+    for (const id of ['pty', 'st']) expect(Object.keys(JSON.parse(fs.readFileSync(mcpFile(id), 'utf8')).mcpServers)).toContain('doppler');
+  });
+
+  it('neither: no OS prompt and no Doppler note in either path', () => {
+    wiring.secretsServerSpec = () => ({ spec: null, prompt: null });
+    wiring.osPrompt = () => null;
+    const { terminal, structured } = spawnBoth();
+    for (const text of [terminal, structured]) {
+      expect(text).not.toContain(OS);
+      expect(text).not.toContain(DOPPLER);
+    }
+  });
+
+  it('a Doppler note without the Doppler server is still not injected (unchanged gate)', () => {
+    wiring.secretsServerSpec = () => ({ spec: null, prompt: DOPPLER });
+    wiring.osPrompt = () => OS;
+    const { terminal, structured } = spawnBoth();
+    for (const text of [terminal, structured]) {
+      expect(text).not.toContain(DOPPLER);
+      expect(count(text, OS)).toBe(1);
+    }
+  });
+});

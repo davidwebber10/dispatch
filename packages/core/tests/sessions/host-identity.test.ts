@@ -57,8 +57,10 @@ describe('parseThreadOrigin', () => {
 describe('the text of a host thread', () => {
   test('the identity names the host and the assistant, and never this box', () => {
     const text = hostIdentityPrompt(HOST);
-    expect(text).toBe('You are Ask, the assistant in Acme Hub. The person sees this thread, their workspace and their Inbox in Acme Hub, not the software or machine that runs you.');
+    expect(text).toBe('You are Ask, the assistant in Acme Hub. The person sees this thread and their Inbox in Acme Hub, not the software or machine that runs you.');
     expect(text).not.toMatch(/dispatch/i);
+    // The host names a folder panel Workspace: the identity does not use the word for anything else.
+    expect(text).not.toMatch(/workspace/i);
   });
   test('presentAsHost removes the product name and keeps paths and server names', () => {
     const src = [
@@ -69,10 +71,12 @@ describe('the text of a host thread', () => {
     ].join('\n');
     const out = presentAsHost(HOST, src);
     expect(out).not.toMatch(/Dispatch/);
-    expect(out).toContain('## CLI tools available via the workspace');
-    expect(out).toContain('The workspace can be extended with plugins');
-    expect(out).toContain('in the workspace checkout');
-    expect(out).toContain('the workspace\'s own record');
+    expect(out).not.toMatch(/workspace/i);
+    expect(out).toContain('## CLI tools available via Ask');
+    expect(out).toContain('Ask can be extended with plugins');
+    expect(out).toContain('in the Ask checkout');
+    expect(out).toContain('in their **Inbox** in Ask');
+    expect(out).toContain('Ask\'s own record');
     expect(out).toContain('"dispatch" MCP server');
     expect(out).toContain('~/.dispatch/plugins');
     expect(out).toContain('mcp__dispatch__read_thread');

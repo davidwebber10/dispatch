@@ -155,6 +155,7 @@ export interface SessionServiceInputs {
   accountEnv: Setter<'setAccountEnv'>[0];
   accountDirectory: Setter<'setAccountDirectory'>[0];
   secretsServerSpec: Setter<'setSecretsServerSpec'>[0];
+  osPrompt: Setter<'setOsPrompt'>[0];
   integrationsSpecs: Setter<'setIntegrationsSpecs'>[0];
   toolsAwareness: Setter<'setToolsAwareness'>[0];
 }
@@ -176,6 +177,7 @@ export function wireSessionService(s: SessionService, i: SessionServiceInputs): 
   s.setAccountEnv(i.accountEnv);
   s.setAccountDirectory(i.accountDirectory);
   s.setSecretsServerSpec(i.secretsServerSpec);
+  s.setOsPrompt(i.osPrompt);
   s.setIntegrationsSpecs(i.integrationsSpecs);
   s.setToolsAwareness(i.toolsAwareness);
 }
