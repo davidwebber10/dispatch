@@ -17,7 +17,9 @@
 //   - the rest of the injected text names no product of this box (presentAsHost).
 // What an automation origin changes:
 //   - the thread shows a small "Automation" label in the web client;
-//   - nobody watches the run, so the daemon answers the agent's question card itself (UNATTENDED_ANSWER);
+//   - nobody watches the run, so the daemon answers the agent's question card itself (UNATTENDED_ANSWER),
+//     and refuses at once any other request that would wait for a person (a gated tool, an MCP approval
+//     form), with UNATTENDED_REFUSAL and an `automation_refused` notice the host reads from the journal;
 //   - a working automation thread counts as activity for the host's idle sleep (os/idle-info.ts).
 //   It is NOT a box automation: `automations.enabled` counts only the work the box starts by itself.
 // A thread made in this box's own client has no origin and runs exactly as before.
@@ -50,6 +52,15 @@ export const ORIGIN_NAME = /^[\p{L}\p{N}][\p{L}\p{N} .&'()_-]{0,63}$/u;
 
 /** What the daemon answers, at once, to a question card in an automation thread. */
 export const UNATTENDED_ANSWER = "This is a scheduled run; nobody is watching, so questions can't be answered live.";
+
+/**
+ * What the daemon answers, at once, to a gated tool in an automation thread: nobody can approve it, so
+ * it is refused instead of waiting until the host stops the run. The model reads it as the tool's
+ * result and goes on with what it can do.
+ */
+export const UNATTENDED_REFUSAL =
+  "This is a scheduled run; nobody is watching, so this action can't be approved live and was refused. " +
+  'Do what you can without it, and say in your answer what you could not do.';
 
 export type OriginCheck = { ok: true; origin: ThreadOrigin | null } | { ok: false; error: string };
 

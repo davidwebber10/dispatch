@@ -1124,21 +1124,32 @@ export class SessionService {
   answerQuestionInChat(terminalId: string, requestId: string, reply: string, imageCount = 0, from: 'user' | 'chat' = 'user'): 'delivered' | 'not-found' | 'unsupported' { return this.questions.answerQuestionInChat(terminalId, requestId, reply, imageCount, from); }
 
   /**
-   * A question card in a thread that a host's automation run started (sessions/thread-origin.ts): nobody
-   * watches it, so the daemon answers at once with UNATTENDED_ANSWER instead of waiting for a person.
-   * Returns true when it takes the question (the caller keeps the thread working); false for any other
-   * thread, or a pending request that is not a question (a plain gated tool is left as it is).
+   * A request that waits for a person, in a thread that a host's automation run started
+   * (sessions/thread-origin.ts): nobody watches it, so the daemon answers at once instead of waiting
+   * until the host stops the run.
+   *   - a question card: answered with UNATTENDED_ANSWER;
+   *   - anything else (a gated tool, an MCP approval form): refused with UNATTENDED_REFUSAL and an
+   *     `automation_refused` notice, so the host can tell the person what the run skipped.
+   * Approvals the host gives are not box prompts (they pass through the host's own tools), so no
+   * request in such a thread can be approved here.
+   * Returns true when it takes the request (the caller keeps the thread working); false for any other
+   * thread, or when nothing is pending.
    * The answer goes out on the next tick, after every other listener of the same 'permission' event has
    * run (the saved-question row is written first, then removed by the answer).
    */
-  answerUnattendedQuestion(terminalId: string): boolean {
+  answerUnattendedRequest(terminalId: string): boolean {
     const row = terminalsDb.getById(this.db, terminalId);
     if (!row || !isAutomationOrigin(row.origin)) return false;
     const pending = this.getPendingPermission(terminalId);
-    if (!pending?.questions?.length || !pending.requestId) return false;
+    if (!pending?.requestId) return false;
     const requestId = pending.requestId;
+    const question = !!pending.questions?.length;
     setImmediate(() => {
       try {
+        if (!question) {
+          this.questions.refuseUnattended(terminalId, requestId);
+          return;
+        }
         const result = this.questions.answerUnattended(terminalId, requestId);
         if (result === 'unsupported') this.sendStructuredMessage(terminalId, UNATTENDED_ANSWER, 'coordinator');
       } catch (err) {

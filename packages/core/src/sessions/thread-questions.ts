@@ -1,7 +1,7 @@
 import type * as coordinatorMessagesDb from '../db/coordinator-messages.js';
 import { QUESTION_CANNED_MESSAGES, questionReplyMessage, type QuestionCannedAction } from './question-reply.js';
 import type { RestoredQuestions } from './boot-reconcile.js';
-import { UNATTENDED_ANSWER } from './thread-origin.js';
+import { UNATTENDED_ANSWER, UNATTENDED_REFUSAL } from './thread-origin.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -160,6 +160,29 @@ export class ThreadQuestions {
       manager.postEvent?.(terminalId, { type: 'system', subtype: 'automation_answer', source: 'automation', requestId, message: UNATTENDED_ANSWER });
     } catch { /* the notice is for the record; the answer is already delivered */ }
     return replies ? 'delivered' : 'unsupported';
+  }
+
+  /**
+   * The daemon's own refusal of a gated tool (or an MCP approval form) in a thread that nobody watches:
+   * nobody can approve it, so it is denied at once with UNATTENDED_REFUSAL instead of waiting until the
+   * host stops the run. A `{ type: 'system', subtype: 'automation_refused', source: 'automation',
+   * requestId, toolName }` event goes into the thread (ring and journal, kind `notice`): the host reads
+   * it to tell the person what the run skipped.
+   *   'refused'   — denied with the text.
+   *   'not-found' — no gated tool pending with that requestId (a question has its own path).
+   */
+  refuseUnattended(terminalId: string, requestId: string): 'refused' | 'not-found' {
+    const manager = this.structuredManagerForTerminal(terminalId);
+    const pending = manager?.getPending(terminalId);
+    if (!manager || !pending || pending.questions?.length || !requestId || pending.requestId !== requestId) return 'not-found';
+    if (!manager.answerPermission(terminalId, requestId, { behavior: 'deny', message: UNATTENDED_REFUSAL })) return 'not-found';
+    try {
+      manager.postEvent?.(terminalId, {
+        type: 'system', subtype: 'automation_refused', source: 'automation', requestId,
+        toolName: typeof pending.toolName === 'string' ? pending.toolName.slice(0, 120) : 'tool', message: UNATTENDED_REFUSAL,
+      });
+    } catch { /* the notice is for the record; the refusal is already delivered */ }
+    return 'refused';
   }
 
   /**

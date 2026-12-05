@@ -160,6 +160,11 @@ export function daemonSystemItems(e: any): ConvItem[] | null {
   if (e.subtype === 'automation_answer') {
     return [{ kind: 'notice', text: `Answered automatically: ${typeof e.message === 'string' && e.message ? e.message : 'nobody is watching this run.'}` }];
   }
+  // An automation run that nobody watches: the daemon refused a tool that needed an approval.
+  if (e.subtype === 'automation_refused') {
+    const tool = typeof e.toolName === 'string' && e.toolName ? e.toolName : 'an action';
+    return [{ kind: 'notice', text: `Refused automatically: ${tool}. Nobody is watching this run to approve it.` }];
+  }
   if (e.subtype === 'permission_blocked_resolved') {
     return [{ kind: 'notice', text: e.decision === 'allow' ? 'You allowed the blocked action.' : 'You kept the action blocked.' }];
   }
