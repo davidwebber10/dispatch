@@ -35,9 +35,10 @@ function memVault(): SecretVault & { v: string | null } {
 }
 
 describe('the default share server', () => {
-  test('OFF by default until the owner switches it (Fable M6): DISPATCH_SHARE_HOSTED=1 or a URL turns it on', () => {
+  test('ON by default (v4.20.1: the relay built into Dispatch); DISPATCH_SHARE_HOSTED=0 turns it off, a URL points it at staging', () => {
     expect(HOSTED_SHARE_URL).toBe('https://lookwith.me');
-    expect(hostedShareUrl({})).toBeNull();
+    expect(hostedShareUrl({})).toBe('https://lookwith.me');
+    expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED: '0' })).toBeNull();
     expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED: '1' })).toBe('https://lookwith.me');
     expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED_URL: 'https://staging.lookwith.me/' })).toBe('https://staging.lookwith.me');
     expect(hostedShareUrl({ DISPATCH_SHARE_HOSTED: '0', DISPATCH_SHARE_HOSTED_URL: 'https://staging.lookwith.me' })).toBeNull();
@@ -68,6 +69,18 @@ describe('the default share server', () => {
     s.update({ url: 'https://mine.example', secret: OWN_SECRET });
     expect(s.settings()).toMatchObject({ configured: true, url: 'https://mine.example', hosted: false, hostedUrl: HOSTED });
     expect(s.effective()).toEqual({ url: 'https://mine.example', secret: OWN_SECRET, hosted: false });
+  });
+
+  test('a saved own server on the free relay\'s origin (the operator\'s owner-secret install before v4.20.1) moves to the free relay; the secret never goes there', () => {
+    const dir = tmp();
+    fs.writeFileSync(path.join(dir, 'share-server.json'), JSON.stringify({ url: `${HOSTED}/`, secret: OWN_SECRET }), { mode: 0o600 });
+    const s = new ShareServerConfigStore(dir, null, { hostedUrl: HOSTED });
+    expect(s.settings()).toMatchObject({ configured: true, url: null, hosted: true });
+    expect(s.effective()).toEqual({ url: HOSTED, secret: null, hosted: true });
+    s.saveInstallToken(TOKEN);
+    expect(s.effective()).toEqual({ url: HOSTED, secret: TOKEN, hosted: true });
+    // And nobody can save the free relay as an own server again.
+    expect(() => new ShareServerConfigStore(tmp(), null, { hostedUrl: HOSTED }).update({ url: HOSTED, secret: OWN_SECRET })).toThrow(/free relay built into Dispatch/);
   });
 
   test('a store without hosted mode keeps the old shape (CLI, older tests)', () => {
@@ -178,10 +191,11 @@ describe('registration', () => {
     expect(f).toHaveBeenCalledWith(`${HOSTED}/api/installs/me`, expect.objectContaining({ method: 'DELETE', headers: { Authorization: `Bearer ${TOKEN}` } }));
   });
 
-  test('the words name the way out', () => {
-    expect(RELAY_WORDS.relay_budget).toBe('The free relay is full today. Use your own: Settings → Sharing → Use my own server.');
+  test('the words say when the free relay opens again (it is built in: no self-host step)', () => {
+    expect(RELAY_WORDS.relay_budget).toBe('The free relay is full today. It opens again at 00:00 UTC.');
     expect(RELAY_WORDS.budget).toBe(RELAY_WORDS.relay_budget);
-    expect(RELAY_WORDS.install_quota).toMatch(/Use my own server/);
+    expect(RELAY_WORDS.install_quota).toMatch(/resets at 00:00 UTC/);
+    expect(Object.values(RELAY_WORDS).join(' ')).not.toMatch(/own server/);
   });
 });
 

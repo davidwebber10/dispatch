@@ -32,10 +32,11 @@ const relayTone = (t: ShareServerTest | null) => (!t ? 'muted' : !t.ok || t.rela
 const hostOf = (u: string | null | undefined) => { try { return u ? new URL(u).host : ''; } catch { return u ?? ''; } };
 
 /**
- * Settings > Sharing (share a thread live, spec 2026-12-01): the owner's own share server (its
- * address and owner secret), a connection test, the defaults of a new share, and the one command
- * that deploys a server. The secret is write-only: the daemon keeps it in ~/.dispatch and answers
- * only `configured`, so the field shows "Saved" and never the value.
+ * Settings > Sharing (share a thread live, spec 2026-12-01; hosted relay 2026-12-04): the free relay built
+ * into Dispatch (lookwith.me) is the default and needs no setup. The owner's own share server (its address,
+ * owner secret, connection test and deploy command) is an advanced option under "Advanced", shown only when
+ * the owner picks "Use my own server" or has one saved. The secret is write-only: the daemon keeps it in
+ * ~/.dispatch and answers only `configured`, so the field shows "Saved" and never the value.
  */
 export function SharingSection() {
   const phone = useIsMobile();
@@ -118,16 +119,14 @@ export function SharingSection() {
   const relayHost = hostOf(settings.hostedUrl);
 
   return (
-    <SettingsPage intro={settings.hostedUrl
-      ? `Share one live thread with another person: they open a link, type a PIN and watch. Shares go through the free relay, ${relayHost}, or your own share server.`
+    <SettingsPage intro={freeRelay
+      ? `Share one live thread with another person: they open a link, type a PIN and watch. Shares go through ${relayHost}, the relay built into Dispatch. There is nothing to set up.`
       : 'Share one live thread with another person: they open a link, type a PIN and watch. Shares go through your own share server.'}>
       {freeRelay ? (
       <SettingsGroup title="Share server">
-        <SettingsRow label="Server" hint="Free for every Dispatch install, with a small budget each day. When it is full, use your own server."
+        <SettingsRow label="Server" hint="Built into Dispatch and free for every install. Thread content is end-to-end encrypted. Each day has a small shared budget."
           control={<span data-testid="share-free-relay"><StatusMark tone="accent">{`Free relay: ${relayHost}`}</StatusMark></span>} />
         <SettingsRow label="Today" control={<span data-testid="share-relay-state"><StatusMark tone={relayTone(relay)}>{relayStateText(relay)}</StatusMark></span>} />
-        <SettingsRow label="Your own server" hint="A share server on your own Cloudflare account (deploy it below), with no shared budget."
-          control={<Button variant="ghost" size="sm" onClick={() => { setOwn(true); setTest(null); }}>Use my own server</Button>} />
         {saveError && <div role="alert" style={{ padding: '10px 12px', fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{saveError}</div>}
       </SettingsGroup>
       ) : (
@@ -193,6 +192,12 @@ export function SharingSection() {
           control={<Toggle on={d.maskSecrets !== false} label="Hide secrets" onClick={() => void put({ defaults: { maskSecrets: d.maskSecrets === false } })} />} />
       </SettingsGroup>
 
+      {freeRelay ? (
+      <SettingsGroup title="Advanced">
+        <SettingsRow label="Your own server" hint="Only if you run a share server on your own Cloudflare account. Most people never need this."
+          control={<Button variant="ghost" size="sm" onClick={() => { setOwn(true); setTest(null); }}>Use my own server</Button>} />
+      </SettingsGroup>
+      ) : (
       <SettingsGroup title="Deploy your own server">
         <SettingsRow label="One command" hint="Run it in the Dispatch folder on this Mac. It deploys a Cloudflare Worker on your domain and saves the address and secret here.">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -211,6 +216,7 @@ export function SharingSection() {
           </div>
         </SettingsRow>
       </SettingsGroup>
+      )}
     </SettingsPage>
   );
 }

@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Check, Copy, GithubLogo } from '@phosphor-icons/react';
+import { ArrowRight, GithubLogo } from '@phosphor-icons/react';
 import { PRESENCE_COLORS, SHARE_ID_RE } from './protocol';
 import { PointerGlyph } from './presence';
 import { useViewerTheme } from './theme';
 
-// The relay's home page. Generic: every Dispatch owner runs their own relay on their own domain, so
-// the page names the place by location.host and nothing else. Calm on purpose: one screen, the host
+// The relay's home page. lookwith.me is the relay built into Dispatch; a self-hosted relay serves the same
+// page, so the page names the place by location.host and nothing else. Calm on purpose: one screen, the host
 // name, one line, the code field, and one slow pointer as the only touch of the product.
 
 export const REPO_URL = 'https://github.com/davidwebber10/dispatch';
-export const DEPLOY_COMMAND = './bin/dispatch share-server deploy --domain <your-domain>';
 
 /** A share id from a pasted link ("https://x.y/abcdefgh2345") or a bare 12-character code; else null. */
 export function shareIdFrom(input: string): string | null {
@@ -41,21 +40,6 @@ function JoinField() {
   );
 }
 
-function CopyCommand() {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(DEPLOY_COMMAND); setCopied(true); setTimeout(() => setCopied(false), 1600); } catch { /* no clipboard */ }
-  };
-  return (
-    <span className="splash-cmd">
-      <code>{DEPLOY_COMMAND}</code>
-      <button type="button" className="splash-cmd__copy" onClick={() => void copy()} aria-label={copied ? 'Copied' : 'Copy the command'}>
-        {copied ? <Check size={13} weight="bold" /> : <Copy size={13} />}
-      </button>
-    </span>
-  );
-}
-
 export function Splash() {
   useViewerTheme();
   const host = typeof location !== 'undefined' ? location.host : '';
@@ -81,7 +65,7 @@ export function Splash() {
       <footer className="splash-footer">
         <span>Private by design: no accounts, no tracking. Links need a PIN.</span>
         <span className="splash-footer__own">
-          Run your own: <CopyCommand />
+          The share relay built into Dispatch.
           <a href={REPO_URL} target="_blank" rel="noopener noreferrer"><GithubLogo size={13} />GitHub</a>
         </span>
       </footer>

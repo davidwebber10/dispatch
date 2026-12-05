@@ -159,8 +159,8 @@ billable usage after one week and tune the levels.
    `_headers` into `dist-share`.
 5. `npx wrangler deploy --config wrangler.hosted.jsonc`.
 6. Point a test daemon at it: `DISPATCH_SHARE_HOSTED_URL=https://<staging host>` in the daemon's environment.
-   The daemon's free relay is OFF by default until the owner switches it on in a release (`HOSTED_DEFAULT_ON` in
-   `packages/core/src/share/config.ts`); `DISPATCH_SHARE_HOSTED=1` turns lookwith.me on for one daemon.
+   Since v4.20.1 the daemon's free relay is ON by default (`HOSTED_DEFAULT_ON` in
+   `packages/core/src/share/config.ts`); `DISPATCH_SHARE_HOSTED=0` turns it off for one daemon.
 7. Run the load test below.
 
 ### Staging load test (a plan; the owner runs it)

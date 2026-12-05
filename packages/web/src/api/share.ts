@@ -100,13 +100,13 @@ const SHARE_ERRORS: Record<string, string> = {
   bad_images: 'Images need an Interact link on a Pretty thread, with Ask me or AI filter.',
   prompt_changed: 'The message changed. Read it again before you approve.',
   bad_rev: 'Reload the page, then approve again.',
-  // The free relay (hosted, 2026-12-01): refusals no retry can fix, with the way out.
-  relay_budget: 'The free relay is full today. Use your own: Settings → Sharing → Use my own server.',
-  budget: 'The free relay is full today. Use your own: Settings → Sharing → Use my own server.',
-  install_quota: 'This Mac has used its part of the free relay for today. Use your own: Settings → Sharing → Use my own server.',
-  banned: 'The free relay stopped taking shares from this Mac. Use your own: Settings → Sharing → Use my own server.',
-  relay_closed: 'The free relay is not open yet. Use your own: Settings → Sharing → Use my own server.',
-  relay_signup_full: 'The free relay takes no new installs today. Try again tomorrow, or use your own: Settings → Sharing → Use my own server.',
+  // The free relay (hosted, 2026-12-01): refusals no retry can fix, and when it opens again.
+  relay_budget: 'The free relay is full today. It opens again at 00:00 UTC.',
+  budget: 'The free relay is full today. It opens again at 00:00 UTC.',
+  install_quota: 'This Mac has used its part of the free relay for today. It resets at 00:00 UTC.',
+  banned: 'The free relay stopped taking shares from this Mac.',
+  relay_closed: 'The free relay is not open right now. Try again later.',
+  relay_signup_full: 'The free relay takes no new installs today. Try again tomorrow.',
 };
 /** The machine code of a share error: the `error` field of the answer, which the client puts after " — ". */
 export function shareErrorCode(e: unknown): string | null {

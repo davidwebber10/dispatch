@@ -49,10 +49,11 @@ export const KEYCHAIN_INSTALL_ACCOUNT = 'install-token';
 export const HOSTED_SHARE_URL = 'https://lookwith.me';
 
 /**
- * The free relay is OFF until the owner switches it on in a release (Fable M6): set this to true then.
- * Until then DISPATCH_SHARE_HOSTED=1 (lookwith.me) or DISPATCH_SHARE_HOSTED_URL (a staging relay) turns it on.
+ * The free relay is the built-in default (v4.20.1, 2026-12-04): every install shares through lookwith.me with no
+ * setup, as a tenant with its own install token. DISPATCH_SHARE_HOSTED=0 turns it off for one daemon;
+ * DISPATCH_SHARE_HOSTED_URL points it at a staging relay.
  */
-export const HOSTED_DEFAULT_ON = false;
+export const HOSTED_DEFAULT_ON = true;
 
 /**
  * The free relay's URL, or null (off). DISPATCH_SHARE_HOSTED=0 always turns it off. A test run has it off unless
@@ -169,10 +170,21 @@ export class ShareServerConfigStore {
 
   // ---- the free relay ----
 
+  /**
+   * The owner's own server, or null. A saved URL on the free relay's own origin is not an own server: before
+   * v4.20.1 lookwith.me ran in owner-secret mode for its operator, and that install moves to an install token
+   * (the old owner secret never goes to the hosted relay).
+   */
+  private ownUrl(url: string | null): string | null {
+    if (!url || !this.hostedUrl) return url;
+    try { return new URL(url).origin === new URL(this.hostedUrl).origin ? null : url; } catch { return url; }
+  }
+
   /** Where share requests go now: the owner's own server, or the free relay with this install's token (or none yet). */
   effective(): { url: string | null; secret: string | null; hosted: boolean } {
     const c = this.read();
-    if (c.url || !this.hostedUrl) return { url: c.url, secret: c.secret, hosted: false };
+    const own = this.ownUrl(c.url);
+    if (own || !this.hostedUrl) return { url: c.url, secret: c.secret, hosted: false };
     return { url: this.hostedUrl, secret: this.installToken(), hosted: true };
   }
 
@@ -242,14 +254,18 @@ export class ShareServerConfigStore {
   settings(): ShareServerSettings {
     const c = this.read();
     if (!this.hostedUrl) return { configured: !!(c.url && c.secret), url: c.url, defaults: c.defaults };
-    const hosted = !c.url;
-    return { configured: hosted || !!(c.url && c.secret), url: c.url, defaults: c.defaults, hosted, hostedUrl: this.hostedUrl };
+    const own = this.ownUrl(c.url);
+    const hosted = !own;
+    return { configured: hosted || !!(own && c.secret), url: own, defaults: c.defaults, hosted, hostedUrl: this.hostedUrl };
   }
 
   update(body: ShareServerUpdate): ShareServerSettings {
     const cur = this.read();
     const next = { ...cur };
     if (body.url !== undefined) next.url = body.url === null || body.url === '' ? null : normalizeServerUrl(String(body.url));
+    if (next.url && body.url !== undefined && !this.ownUrl(next.url)) {
+      throw new ShareInputError('That is the free relay built into Dispatch. It needs no address or secret: choose "Use the free relay".');
+    }
     // Security review 2 (L2): the saved secret never goes to a new host. A URL with another origin needs the
     // secret of that server in the same request.
     if (next.url && cur.url && new URL(next.url).origin !== new URL(cur.url).origin && (typeof body.secret !== 'string' || !body.secret)) {

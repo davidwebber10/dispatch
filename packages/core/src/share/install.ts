@@ -1,20 +1,18 @@
 // The free hosted relay (lookwith.me for everybody, docs/superpowers/specs/2026-12-01-hosted-relay-design.md):
 // this install registers once, on its first share, and keeps the token like the owner secret (config.ts). The
-// relay's refusals that no retry can fix come back to the owner as plain words that name the way out.
+// relay's refusals that no retry can fix come back to the owner as plain words that say when it opens again.
 import { createHash } from 'node:crypto';
-
-const OWN = 'Use your own: Settings → Sharing → Use my own server.';
 
 /** The relay's final refusals (and the room end reasons of the hosted relay) as the owner reads them. */
 export const RELAY_WORDS: Record<string, string> = {
-  relay_budget: `The free relay is full today. ${OWN}`,
-  budget: `The free relay is full today. ${OWN}`,
-  install_quota: `This Mac has used its part of the free relay for today. ${OWN}`,
-  banned: `The free relay stopped taking shares from this Mac. ${OWN}`,
-  relay_closed: `The free relay is not open yet. ${OWN}`,
+  relay_budget: 'The free relay is full today. It opens again at 00:00 UTC.',
+  budget: 'The free relay is full today. It opens again at 00:00 UTC.',
+  install_quota: 'This Mac has used its part of the free relay for today. It resets at 00:00 UTC.',
+  banned: 'The free relay stopped taking shares from this Mac.',
+  relay_closed: 'The free relay is not open right now. Try again later.',
   e2e_upgrade: 'This link ended when Dispatch updated: links are now end-to-end encrypted. Make a new link.',
   relay_outdated: 'The share server runs an older version that cannot carry encrypted links. Update it, then share again.',
-  relay_signup_full: `The free relay takes no new installs today. Try again tomorrow, or use your own: Settings → Sharing → Use my own server.`,
+  relay_signup_full: 'The free relay takes no new installs today. Try again tomorrow.',
 };
 
 /** The registration proof of work's default: leading zero bits of SHA-256 (the relay says when it wants more). */

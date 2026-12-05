@@ -12,7 +12,7 @@ beforeEach(() => { vi.restoreAllMocks(); useShares.setState({ live: {}, started:
 
 describe('ShareThreadModal on the free relay', () => {
   it('a link the relay ended shows the words above the new-link form of its mode', async () => {
-    const message = 'The free relay is full today. Use your own: Settings → Sharing → Use my own server.';
+    const message = 'The free relay is full today. It opens again at 00:00 UTC.';
     vi.spyOn(shareApi, 'getShareServerSettings').mockResolvedValue(shareSettingsFixture({ url: null, hosted: true, hostedUrl: 'https://lookwith.me' }));
     vi.spyOn(shareApi, 'getThreadShares').mockResolvedValue({ view: null, interact: null, notice: { mode: 'view', code: 'budget', message, at: 1 } });
     render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);

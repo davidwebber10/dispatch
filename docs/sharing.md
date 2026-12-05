@@ -3,11 +3,37 @@
 You can share one thread with another person. They open a link, type a PIN, and see the thread
 live. If you let them, they can also send messages to the thread.
 
-Dispatch does not run a share service for you. You deploy your own small relay (a Cloudflare Worker,
-in `services/lookwith`) on a domain that you own. Your computer connects out to it. No port on your
-computer is opened.
+Shares go through **lookwith.me**, the share relay built into Dispatch. There is nothing to set up:
+no Cloudflare account, no domain, no secret. Select Share on a thread, and the link works. Your
+computer connects out to the relay. No port on your computer is opened.
 
-## Set up the share server
+## The built-in relay (lookwith.me)
+
+Every Dispatch install uses the same relay, free. Each install is a tenant of the relay: it can make
+and end its own shares, and nothing more. An install cannot deploy, configure or administer the relay,
+and it cannot see or change the shares of another install. The operator of lookwith.me keeps those
+powers.
+
+- **First share.** On the first share, Dispatch registers this install with the relay one time (a small
+  proof of work, about one second of one core) and gets an install token. On macOS the token lives in the
+  login Keychain (service `dispatch-share-server`, account `install-token`). On Linux and WSL it lives in
+  `~/.dispatch/share-server.json` with mode 0600.
+- **Privacy.** The thread content is end-to-end encrypted. The relay sees the routing fields, the sizes and
+  the times, not the text. See [End-to-end encryption](#end-to-end-encryption) for what the relay still sees.
+- **A daily budget.** The relay has a small cost budget for each UTC day, shared by all installs, and a part
+  of it for each install. When the relay is busy, pointers and drafts are slower. When it is full, new
+  shares wait until 00:00 UTC, and Dispatch tells you so. Settings → Sharing shows the state for today.
+- **Per install:** 3 live shares, 10 viewers a share, 50 new shares a day. A View only link ends within
+  24 hours, an Interact link within 8 hours.
+
+Settings → Sharing shows **Free relay: lookwith.me** and the state for today. It has no address and no
+secret to fill in.
+
+### Your own relay (advanced)
+
+Most people never need this. If you want a relay with no shared budget, on a domain that you own, you
+can deploy your own copy (a Cloudflare Worker, in `services/lookwith`) and pick **Use my own server** in
+Settings → Sharing → Advanced. **Use the free relay** goes back.
 
 You need a Cloudflare account with your domain on it. Run `npx wrangler login` one time.
 
@@ -33,7 +59,8 @@ where `ps` can show it. On macOS it lives in the login Keychain (service `dispat
 On Linux and WSL it lives in `~/.dispatch/share-server.json` with mode 0600. The web page never
 sees the secret.
 
-You can also set the URL and the secret in Settings → Sharing.
+You can also set the URL and the secret in Settings → Sharing → Advanced → Use my own server.
+`DISPATCH_SHARE_HOSTED=0` in the daemon's environment turns the built-in relay off for that daemon.
 
 ## Share a thread
 

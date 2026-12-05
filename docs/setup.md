@@ -198,10 +198,11 @@ still work, because they connect over loopback.
 DISPATCH_BIND=127.0.0.1 ./bin/dispatch install
 ```
 
-## 7. Optional: your own share server
+## 7. Optional: your own share server (advanced)
 
-A share server lets another person watch one thread live, with a link and a PIN. Dispatch runs no
-share service for you. You deploy a small Cloudflare Worker (`services/lookwith`) on a domain you own.
+Sharing a thread needs no setup: Dispatch shares through lookwith.me, the relay built into Dispatch
+(see [sharing.md](sharing.md)). Skip this step unless you want a relay of your own, with no shared
+budget, on a domain that you own. Then you deploy a small Cloudflare Worker (`services/lookwith`).
 
 You need:
 
@@ -238,7 +239,8 @@ To make a new owner secret (the old one stops working):
 ```
 
 The domain is a bare host name: no `https://`, no port, no path. On macOS the owner secret goes to
-the login Keychain. You can also set the URL and the secret in **Settings → Sharing**. How to share
+the login Keychain. You can also set the URL and the secret in **Settings → Sharing → Advanced → Use my
+own server**. How to share
 a thread: [sharing.md](sharing.md).
 
 ## 8. Optional: secrets (Doppler)
