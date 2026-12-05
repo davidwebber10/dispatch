@@ -549,8 +549,9 @@ export class ThreadRecorder {
       || (e.subtype === 'dispatch_notice' && e.level === 'warning') || e.subtype === 'subagent'
       // An MCP server that did not start (thread.mcp.failed): a client that loads the thread later still sees it.
       || e.subtype === 'mcp_failed'
-      // The daemon's own answer to a question in an automation run (sessions/thread-origin.ts): kept for the record.
-      || e.subtype === 'automation_answer') {
+      // The daemon's own answer to a question, or refusal of a gated tool, in an automation run
+      // (sessions/thread-origin.ts): kept for the record, and the host reads the refusals from here.
+      || e.subtype === 'automation_answer' || e.subtype === 'automation_refused') {
       this.write('notice', undefined, e, e);
     }
   }

@@ -29,8 +29,9 @@ function wirePermissionMembrane(manager: IStructuredManager, status: StatusServi
   subscribeHarnessEvents(manager, id => db.open ? terminalsDb.getById(db, id)?.type : undefined, event => { try { threadEvents.onHarnessEvent(event); } catch { /* observers never block */ } status.accept(event, committed => {
     const id = committed.terminalId;
     if (committed.type === 'permission.requested') {
-      // A host's automation run: nobody watches it, so the daemon answers the question itself (sessions/thread-origin.ts).
-      if (sessions.answerUnattendedQuestion(id)) status.markWorking(id, 'Working…');
+      // A host's automation run: nobody watches it, so the daemon answers a question and refuses a gated
+      // tool itself, at once (sessions/thread-origin.ts).
+      if (sessions.answerUnattendedRequest(id)) status.markWorking(id, 'Working…');
       else if (sessions.routeAgentQuestionToCoordinator(id, { toolName: committed.toolName, questions: committed.questions })) status.markWorking(id, 'Asking Control Plane…');
     } else if (committed.type === 'turn.completed') {
       const detail = committed.detail;

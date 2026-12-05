@@ -554,9 +554,16 @@ POST /api/sessions/:projectId/terminals
   `{"type":"system","subtype":"automation_answer","source":"automation","requestId":"…","message":"<the text>"}`,
   and (Claude Code) the `user` item with the `tool_result` that carries the same text. A harness that
   drops a reply's text (Codex) gets a plain deny, and the text follows as a message.
-- Approvals do not change. A gated tool that the thread's approvals send to a person (`smart`: the
-  calls its classifier holds back) still waits in `needs_input` (`GET /api/terminals/:id/permission`).
-  The host stops such a run with `POST /api/terminals/:id/interrupt`.
+- Nobody can approve anything in the run either, so a request that would wait for a person (a gated
+  tool the thread's approvals send to a person, or an MCP server's approval form) never waits: the
+  daemon refuses it at once with the fixed text `This is a scheduled run; nobody is watching, so this
+  action can't be approved live and was refused. Do what you can without it, and say in your answer
+  what you could not do.` on the deny path, and the run goes on. The journal then has a `notice` item
+  whose payload is
+  `{"type":"system","subtype":"automation_refused","source":"automation","requestId":"…","toolName":"…","message":"<the text>"}`.
+  A host reads these items to tell the person what the run skipped (and to mark the run as needing
+  them). Approvals that the host gives itself do not pass through the box: its own tools decide them.
+  The thread's approval setting is unchanged; only a request that would wait is answered.
 - Idle info (section 10): while such a thread is `working`, the heartbeat's `lastActivityAt` is the time
   of the beat, and `threads.automationRuns` counts them. They are not in `automations.enabled`, which
   counts only the work the box starts by itself.

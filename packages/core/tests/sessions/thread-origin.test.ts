@@ -8,7 +8,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import request from 'supertest';
 import { closeKits, kit, type Kit } from '../daemon/kit.js';
 import * as terminalsDb from '../../src/db/terminals.js';
-import { UNATTENDED_ANSWER, parseThreadOrigin } from '../../src/sessions/thread-origin.js';
+import { UNATTENDED_ANSWER, UNATTENDED_REFUSAL, parseThreadOrigin } from '../../src/sessions/thread-origin.js';
 
 afterEach(() => closeKits());
 
@@ -130,16 +130,35 @@ describe('a question in an automation run is answered by the daemon', () => {
     expect(pending.has(id)).toBe(true);
   });
 
-  test('a plain gated tool in an automation run is not answered (approvals are unchanged)', async () => {
+  test('a gated tool in an automation run is refused at once with the fixed text, and recorded; the run goes on', async () => {
     const k = kit();
     const sid = await project(k);
     const pending = withPending(k);
+    const posted: Array<[string, Record<string, unknown>]> = [];
+    (k.manager as unknown as Record<string, unknown>).postEvent = (tid: string, e: Record<string, unknown>) => { posted.push([tid, e]); };
     const id = (await create(k, sid, { origin: ORIGIN })).body.id as string;
-    const tool = { requestId: 'req-2', toolName: 'Bash', input: { command: 'ls' } };
+    const tool = { requestId: 'req-2', toolName: 'Bash', input: { command: 'rm -rf build' } };
+    k.manager.emit('busy', id);
+    pending.set(id, tool);
+    k.manager.emit('permission', id, tool);
+    await tick(); await tick();
+    expect(k.manager.answers).toEqual([{ id, requestId: 'req-2', decision: { behavior: 'deny', message: UNATTENDED_REFUSAL } }]);
+    expect(pending.has(id)).toBe(false);
+    expect(posted).toEqual([[id, { type: 'system', subtype: 'automation_refused', source: 'automation', requestId: 'req-2', toolName: 'Bash', message: UNATTENDED_REFUSAL }]]);
+    expect(terminalsDb.getById(k.db, id)!.status).not.toBe('needs_input');
+  });
+
+  test('a gated tool in a normal thread still waits for a person', async () => {
+    const k = kit();
+    const sid = await project(k);
+    const pending = withPending(k);
+    const id = (await create(k, sid, {})).body.id as string;
+    const tool = { requestId: 'req-3', toolName: 'Bash', input: { command: 'ls' } };
     k.manager.emit('busy', id);
     pending.set(id, tool);
     k.manager.emit('permission', id, tool);
     await tick(); await tick();
     expect(k.manager.answers).toEqual([]);
+    expect(pending.has(id)).toBe(true);
   });
 });
