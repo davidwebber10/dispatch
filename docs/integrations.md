@@ -142,21 +142,34 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   - a call the person allowed in its permission card answers "Allow once", without a second card;
   - a thread that asks before each call shows the form as a card (also a smart thread whose model has
     no auto mode, and a smart thread during an "Allow this" wait);
-  - a tool the thread's policy refuses gets "Don't allow";
-  - two calls of the tool with different inputs at once, in a thread that asks: "Don't allow", since a
-    card could not say which call it allows;
-  - a card still open when the turn ends gets "Don't allow";
+  - a tool the thread's policy refuses gets "Don't allow", also a tool a shared viewer's turn may not use;
+  - a Google form while two or more calls of that server are open: Dispatch never answers it, in any
+    thread. The person gets one card that lists the open calls and picks "Allow once" or "Don't allow".
+    Turning the thread autonomous does not answer that card. In a host's automation run, where nobody
+    watches, it gets "Don't allow", as every card there does. A call whose own permission card is still
+    open has not run, so it is not counted;
+  - two calls of the tool with different inputs at once from another server, in a thread that asks:
+    "Don't allow", since a card could not say which call it allows;
+  - a card still open when the turn ends gets "Don't allow" (Claude and Codex);
   - a form for a tool with no call running gets "Don't allow". A call whose own permission card is
     still open has not run, so it is not counted.
 
   Known limits: the form does not name its call, so Dispatch matches it to the open calls of its
-  tool. A form whose call Dispatch never saw gets "Don't allow" (the call fails, it does not hang).
-  When the person allowed two calls of one tool and one call asks twice, the second form can use the
-  other call's consent.
+  server (Google) or its tool (other servers). A form whose call Dispatch never saw gets "Don't allow"
+  (the call fails, it does not hang). Claude Code may hold a second call of one tool until the first
+  ends; Dispatch cannot tell, so it counts that call as open and shows the card.
 
-  Dispatch never picks "Always allow". A form that is not exactly such an approval (one required
-  choice with an "allow once" value, a refusing value, and a title that names the tool) is declined at
-  once. Each answer is a timestamped line in the daemon log. A server that sends its own
+  Google servers are matched by name, not by the form's words: the six Google rows (gmail,
+  google-drive, google-docs, google-sheets, google-calendar, google-chat) and the same six Google
+  connectors from claude.ai ("claude.ai Gmail", "claude.ai Google Drive", and so on). From these, any
+  form with one choice that has an "allow once" value and a refusing value is an approval, for example
+  Docs' "Allow this app to use update_doc for this file?" on a shared doc. The same rules apply in
+  Claude and Codex threads.
+
+  Dispatch never picks "Always allow". From any other server, a form is an approval only when it is
+  exactly one required choice with an "allow once" value, a refusing value, and a title that names the
+  tool. Any other form is declined at once, with a notice in the thread. The log keeps only the form's
+  structure, never its text. Each answer is a timestamped line in the daemon log. A server that sends its own
   `elicitation/create` request to the shared copy still gets "method not found" (a line in the row's log).
 - **Its environment** is the daemon's, without the daemon's own credentials (the same rule as every
   process the daemon starts). A `${NAME}` that Doppler does not have falls back to that environment.
