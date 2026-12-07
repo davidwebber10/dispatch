@@ -168,6 +168,51 @@ it("a person's yes to one Google call does not answer a form about another tool 
   expect(await card).toMatchObject({ toolName: 'mcp__google-docs__update_doc', input: { documentId: 'd2' }, elicitation: { allow: 'ALLOW_ONCE' } });
 });
 
+// The six Google connectors from claude.ai, as Claude Code names them in a form's mcp_server_name.
+const CLAUDE_AI_GOOGLE = ['claude.ai Gmail', 'claude.ai Google Docs', 'claude.ai Google Drive', 'claude.ai Google Sheets', 'claude.ai Google Calendar', 'claude.ai Google Chat'];
+
+it('a form from a claude.ai Google connector is decided by the server, not the wording: "Allow once" in a thread that runs tools without asking', async () => {
+  for (const server of CLAUDE_AI_GOOGLE) {
+    m.kill('t1');
+    m = new StructuredSessionManager();
+    spawn();
+    await waitForEvent((e) => e.type === 'system');
+    m.sendMessage('t1', `CONNECTOR_FORM ${server}|update_doc`);
+    expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+    const tool = `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}__update_doc`;
+    expect(logs.some((l) => l.includes(tool) && l.includes('ALLOW_ONCE'))).toBe(true);
+  }
+});
+
+it("a claude.ai Google connector's form follows the thread's own setting: refused by policy is DENY_ONCE, a thread that asks shows a card, never an \"always\" value", async () => {
+  spawn({ toolPolicy: (name: string) => (name.startsWith('mcp__claude_ai_Google_Docs__') ? { allow: false, message: 'no docs here' } : { allow: true }) });
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'CONNECTOR_FORM claude.ai Google Docs|update_doc');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  m.kill('t1');
+  m = new StructuredSessionManager();
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'CONNECTOR_FORM claude.ai Google Docs|update_doc');
+  const p = await card;
+  expect(p).toMatchObject({ toolName: 'mcp__claude_ai_Google_Docs__update_doc', elicitation: { allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' } });
+  const answer = elicited();
+  m.answerPermission('t1', p.requestId, { behavior: 'allow' });
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+});
+
+it('the same form from a server that is not one of the Google servers is not covered: declined, even when its name says Google', async () => {
+  for (const server of ['claude.ai Slack', 'claude.ai Google Slides', 'claude.ai Acme Google Chat', 'claude_ai_Gmail']) {
+    m.kill('t1');
+    m = new StructuredSessionManager();
+    spawn();
+    await waitForEvent((e) => e.type === 'system');
+    m.sendMessage('t1', `CONNECTOR_FORM ${server}|update_doc`);
+    expect(await elicited()).toEqual({ action: 'decline' });
+  }
+});
+
 it('a form from a server that is not a Google row keeps the #208 rule: its wording must ask to allow the tool', async () => {
   spawn();
   await waitForEvent((e) => e.type === 'system');
@@ -427,8 +472,10 @@ it('googleApprovalForm reads any one-choice form with "allow once" and a refusin
   // Other servers keep the #208 parser: a oneOf choice there is not taken.
   expect(approvalForm({ mode: 'form', requested_schema: { type: 'object', properties: { c: { type: 'string', title: 'Allow claude-code to use lookup?', oneOf: [{ const: 'ALLOW_ONCE' }, { const: 'DENY_ONCE' }] } }, required: ['c'] } })).toBeNull();
   expect(googleServer('google-docs')).toBe(true);
-  expect(googleServer('claude.ai Google Docs')).toBe(false);
   expect(googleServer('acme')).toBe(false);
+  // The claude.ai Google connectors, by their exact names; nothing else that only looks like one.
+  for (const name of CLAUDE_AI_GOOGLE) expect(googleServer(name)).toBe(true);
+  for (const name of ['claude.ai Google Slides', 'claude.ai Acme Google Chat', 'claude.ai Slack', 'claude_ai_Gmail', 'claude.ai gmail', 'claude.ai Gmail ', 'Gmail', 42, null]) expect(googleServer(name)).toBe(false);
   // The #208 rule for other servers did not change: the Docs wording is not taken there.
   expect(approvalForm(form({ approval_choice: field({ title: 'Allow this app to use update_doc for this file?' }) }, { requested_schema: { type: 'object', properties: { approval_choice: field({ title: 'Allow this app to use update_doc for this file?' }) }, required: ['approval_choice'] } }))).toBeNull();
 });

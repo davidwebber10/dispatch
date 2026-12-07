@@ -1068,7 +1068,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
    * call run) answers "allow once"; a thread that asks first (escalate) shows it as a card. Never an
    * "always" value.
    *
-   * Which form is an approval: from a Google row, any form whose one field is a choice with "allow once"
+   * Which form is an approval: from a Google row or claude.ai Google connector (googleServer()), any form whose one field is a choice with "allow once"
    * and a refusing value, whatever its wording; it is about the running call(s) of that server. From any
    * other server, only one whose title asks to allow a named tool (#208). Any other form is declined at
    * once, with a notice in the thread: Dispatch cannot fill it in, and an unanswered one holds the call

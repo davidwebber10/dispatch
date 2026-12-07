@@ -154,9 +154,17 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   When the person allowed two calls of one tool and one call asks twice, the second form can use the
   other call's consent.
 
-  Dispatch never picks "Always allow". A form that is not exactly such an approval (one required
-  choice with an "allow once" value, a refusing value, and a title that names the tool) is declined at
-  once. Each answer is a timestamped line in the daemon log. A server that sends its own
+  Google servers are matched by name, not by the form's words: the six Google rows (gmail,
+  google-drive, google-docs, google-sheets, google-calendar, google-chat) and the same six Google
+  connectors from claude.ai ("claude.ai Gmail", "claude.ai Google Drive", and so on). From these, any
+  form with one choice that has an "allow once" value and a refusing value is an approval, for example
+  Docs' "Allow this app to use update_doc for this file?" on a shared doc. Dispatch checks it against
+  every running call of that server, in Claude and Codex threads.
+
+  Dispatch never picks "Always allow". From any other server, a form is an approval only when it is
+  exactly one required choice with an "allow once" value, a refusing value, and a title that names the
+  tool. Any other form is declined at once, with a notice in the thread. The log keeps only the form's
+  structure, never its text. Each answer is a timestamped line in the daemon log. A server that sends its own
   `elicitation/create` request to the shared copy still gets "method not found" (a line in the row's log).
 - **Its environment** is the daemon's, without the daemon's own credentials (the same rule as every
   process the daemon starts). A `${NAME}` that Doppler does not have falls back to that environment.

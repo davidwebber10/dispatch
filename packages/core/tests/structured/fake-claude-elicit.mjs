@@ -90,6 +90,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-u`, name: 'mcp__google-docs__update_doc', input: { documentId: 'd2' } }] }, parent_tool_use_id: null });
       waiting.set(`el-${n}`, { toolUseId: id });
       send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, message: 'You are about to change the document "get_doc".', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Go ahead?' } } } } });
+    } else if (text.includes('CONNECTOR_FORM ')) {
+      // "CONNECTOR_FORM <server>|<tool>": the Docs form, in words Dispatch has never seen, from that server
+      // (for example a claude.ai connector, "claude.ai Google Docs"), about a running call of its tool.
+      const [server, tool] = text.slice(text.indexOf('CONNECTOR_FORM ') + 'CONNECTOR_FORM '.length).split(/["\\]/)[0].split('|');
+      const name = `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}__${tool}`;
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input: { documentId: 'd1' } }] }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, mcp_server_name: server, requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Let this app make the change?' } } } } });
     } else if (text.includes('ACME_FORM') || text.includes('ACME_208')) {
       // A form from a server that is not a Google row: the #208 rule (the title must ask to allow the tool).
       send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__acme__lookup', input: { q: 1 } }] }, parent_tool_use_id: null });

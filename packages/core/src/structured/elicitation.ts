@@ -16,9 +16,9 @@
  * server "Allow this app to use update_doc for this file?" on every edit of a doc shared with others.
  * The answers are one enum field: ALLOW_ONCE, ALLOW_RESOURCE_ALWAYS, ALLOW_TOOL_ALWAYS, DENY_ONCE.
  *
- * Google servers (googleServer()): the form is decided by WHO sent it, never by its wording (owner
- * decision 2026-12-03: "Accept any approval prompt from the Google connections, whatever the
- * wording"). A form whose one field is a choice with an "allow once" value and a refusing value is a
+ * Google servers (googleServer(): the six Google integration rows and the same six claude.ai Google
+ * connectors): the form is decided by WHO sent it, never by its wording (owner decision 2026-12-03:
+ * "Accept any approval prompt from the Google connections, whatever the wording"). A form whose one field is a choice with an "allow once" value and a refusing value is a
  * tool approval (googleApprovalForm()), answered by the thread's own permission rule for the call.
  * Dispatch never picks an "always" value.
  *
@@ -44,10 +44,19 @@ const DENY = /^(deny|reject|refuse|decline|don'?t[_ -]?allow|do[_ -]not[_ -]allo
 /** The whole field title asks to allow the tool: "Allow claude-code to use search_threads?". */
 const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)\s*\?\s*$/i;
 
-/** The Google integration rows whose approval forms are answered whatever their wording. */
-export const GOOGLE_SERVERS: ReadonlySet<string> = new Set(['gmail', 'google-docs', 'google-drive', 'google-sheets', 'google-calendar', 'google-chat']);
+/**
+ * The Google servers whose approval forms are answered whatever their wording, by their exact server
+ * name: the six Dispatch integration rows, and the same six Google connectors from claude.ai. Claude Code
+ * names a claude.ai connector "claude.ai <Name>" (its tools are mcp__claude_ai_<Name>__…) and puts that
+ * name, unchanged, in the form's mcp_server_name. A name that only contains "Google" (a connector of
+ * another company, "claude.ai Google Slides", a local server) is not one of them.
+ */
+export const GOOGLE_SERVERS: ReadonlySet<string> = new Set([
+  'gmail', 'google-docs', 'google-drive', 'google-sheets', 'google-calendar', 'google-chat',
+  'claude.ai Gmail', 'claude.ai Google Docs', 'claude.ai Google Drive', 'claude.ai Google Sheets', 'claude.ai Google Calendar', 'claude.ai Google Chat',
+]);
 
-/** True when the form came from one of the Google integration rows. */
+/** True when the form came from one of the Google servers (GOOGLE_SERVERS), by its exact name. */
 export function googleServer(name: unknown): boolean {
   return typeof name === 'string' && GOOGLE_SERVERS.has(name);
 }
