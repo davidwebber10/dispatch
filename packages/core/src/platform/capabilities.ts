@@ -36,11 +36,15 @@
 //                   loopback relay POST /api/os-model/anthropic/v1/messages[/count_tokens] (os/model-relay.ts)
 //                   with its own per-thread key, and the daemon forwards it with the box token. The person's
 //                   own Claude login keeps working for every other thread.
+//   host-identity-v1 a new thread may carry `origin: { kind: "host", hostName, assistantName }`
+//                   (sessions/thread-origin.ts, docs/headless-api.md section 13): its system prompt
+//                   then says it is the host's assistant inside the host's product, and the text the daemon
+//                   injects into it names no product of this box. Threads made without it are unchanged.
 // Served by GET /api/host-context (OS reads it at provisioning) and sent on every heartbeat.
 import { privsepProven } from '../privsep/selfcheck.js';
 import { companyClaudePermitted } from '../os/login-policy.js';
 
-export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1'] as const;
+export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1'] as const;
 export type BoxCapability = (typeof BOX_CAPABILITIES)[number];
 
 /**

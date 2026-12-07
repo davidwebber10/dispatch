@@ -303,6 +303,51 @@ test('a whole frame that comes after the next block started finishes its own blo
   expect(result.current.items.map((i) => i.uuid)).toEqual(['u-think', 'u-text']);
 });
 
+// ---- streamed items take the seq of the event that finished them (share pointer stops, 2026-12-01) ----
+// The owner's share pointer anchors on `seq` (timeline/shareAnchor.ts). A message that streamed in
+// live used to keep no seq until a reload, so a viewer's pointer over new text was never drawn in
+// the owner's chat ("the mouse is not showing anymore in dispatch" until a refresh).
+
+test('Claude: each streamed block takes the seq of its whole frame (text, thinking and a tool call)', () => {
+  const { result } = renderHook(() => useStructuredChat('t1'));
+  live({ ...userEvent('question'), seq: 1 });
+  live({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1' } } });
+  live(streamStart(0, { type: 'thinking', thinking: '' }));
+  live({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'let me think' } } });
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+  live(claudeWhole('msg_1', { type: 'thinking', thinking: 'let me think' }, { uuid: 'u-think', seq: 2 }));
+  live(streamStart(1, { type: 'text', text: '' }));
+  live(streamText(1, 'The answer.'));
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 1 } });
+  live(claudeWhole('msg_1', { type: 'text', text: 'The answer.' }, { uuid: 'u-text', seq: 3 }));
+  live(streamStart(2, { type: 'tool_use', id: 'toolu_9', name: 'Bash', input: {} }));
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 2 } });
+  live(claudeWhole('msg_1', { type: 'tool_use', id: 'toolu_9', name: 'Bash', input: { command: 'ls' } }, { uuid: 'u-tool', seq: 4 }));
+  expect(seqs(result.current.items)).toEqual([1, 2, 3, 4]);
+});
+
+test('Codex and ACP: a streamed block takes the seq of its stop', () => {
+  const { result } = renderHook(() => useStructuredChat('t1'));
+  live({ ...userEvent('question'), seq: 1 });
+  live({ type: 'stream_event', event: { type: 'message_start' } });
+  live(streamStart(0, { type: 'text', text: '' }));
+  live(streamText(0, 'The answer.'));
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 0, final_text: 'The answer.' }, seq: 2 });
+  expect(result.current.items.map((i) => i.kind)).toEqual(['user', 'assistant']);
+  expect(seqs(result.current.items)).toEqual([1, 2]);
+});
+
+test('a seq the view has already is not stamped on a second item', () => {
+  const { result } = renderHook(() => useStructuredChat('t1'));
+  journal(frame([row(1, userEvent('question')), row(2, claudeWhole('msg_1', { type: 'text', text: 'Old.' }, { uuid: 'u-old' }))]));
+  live({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_2' } } });
+  live(streamStart(0, { type: 'text', text: '' }));
+  live(streamText(0, 'New.'));
+  live({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+  live(claudeWhole('msg_2', { type: 'text', text: 'New.' }, { uuid: 'u-new', seq: 2 })); // a wrong, repeated seq
+  expect(seqs(result.current.items)).toEqual([1, 2, undefined]);
+});
+
 // ---- an image that the journal keeps outside its payload, or could not keep (final review of v4.5.0, I2) ----
 
 test('a journal image reference renders as a picture from the image route of its thread', () => {
@@ -552,5 +597,83 @@ describe('newest first', () => {
     act(() => cbs.onEvent({ type: 'permission', pending }));
     expect(result.current.items.some((i) => i.toolId === 'tu-old')).toBe(false); // its tool call is not in the window
     expect(result.current.pending?.requestId).toBe('r1');
+  });
+});
+
+// ---- helper agents (subagents-v1): the live view and the journal fold draw the same rows ----
+
+describe('a helper agent in the main timeline (viewer parity 2026-12-02)', () => {
+  // A Claude turn that starts a helper agent, as the CLI sends it: the main message streams (thinking,
+  // text, the Agent call), the helper's frames come WHOLE and tagged `parent_tool_use_id`, then the
+  // Agent result, the closing text and the turn end. The journal keeps the whole frames, not the stream.
+  const P = { parent_tool_use_id: 'toolu_agent', agent_id: 'a1' };
+  const se = (event: any) => ({ type: 'stream_event', event });
+  const whole = [
+    { type: 'user', uuid: 'h-u1', message: { role: 'user', content: [{ type: 'text', text: 'Probe the storage' }] } },
+    { type: 'assistant', uuid: 'h-a1', message: { id: 'msg_main', role: 'assistant', content: [{ type: 'thinking', thinking: 'plan it' }] } },
+    { type: 'assistant', uuid: 'h-a2', message: { id: 'msg_main', role: 'assistant', content: [{ type: 'text', text: 'I start a helper.' }] } },
+    { type: 'assistant', uuid: 'h-a3', message: { id: 'msg_main', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_agent', name: 'Agent', input: { description: 'Probe storage', prompt: 'go', subagent_type: 'general-purpose' } }] } },
+    { type: 'system', subtype: 'subagent', id: 'toolu_agent', state: 'working', title: 'Probe storage' },
+    { type: 'assistant', uuid: 'h-s1', ...P, message: { id: 'msg_s1', role: 'assistant', content: [{ type: 'thinking', thinking: 'helper thinks' }] } },
+    { type: 'assistant', uuid: 'h-s2', ...P, message: { id: 'msg_s1', role: 'assistant', content: [{ type: 'text', text: 'Helper prose: now the configs.' }] } },
+    { type: 'assistant', uuid: 'h-s3', ...P, message: { id: 'msg_s1', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_s1', name: 'Bash', input: { command: 'mkdir x', description: 'Write the probe configs' } }] } },
+    { type: 'user', uuid: 'h-s4', ...P, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_s1', content: 'ok' }] } },
+    { type: 'assistant', uuid: 'h-s5', ...P, message: { id: 'msg_s2', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_s2', name: 'Read', input: { file_path: '/w/a.ts' } }] } },
+    { type: 'user', uuid: 'h-s6', ...P, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_s2', content: 'a' }] } },
+    { type: 'assistant', uuid: 'h-s7', ...P, message: { id: 'msg_s3', role: 'assistant', content: [{ type: 'text', text: 'Helper report: all good.' }] } },
+    { type: 'result', subtype: 'success', is_error: false, ...P },
+    { type: 'system', subtype: 'subagent', id: 'toolu_agent', state: 'done', title: 'Probe storage' },
+    { type: 'user', uuid: 'h-u2', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_agent', content: [{ type: 'text', text: 'all good' }] }] } },
+    { type: 'assistant', uuid: 'h-a4', message: { id: 'msg_main2', role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } },
+    { type: 'result', subtype: 'success', is_error: false, duration_ms: 5900, num_turns: 1, total_cost_usd: 1.5, usage: { input_tokens: 500, output_tokens: 101 } },
+  ];
+  // The socket: the main messages stream first, then come whole (the CLI with partial messages on).
+  const socket = [
+    whole[0],
+    se({ type: 'message_start', message: { id: 'msg_main' } }),
+    se({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }),
+    se({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'plan it' } }),
+    whole[1],
+    se({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }),
+    se({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'I start a helper.' } }),
+    whole[2],
+    se({ type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'toolu_agent', name: 'Agent' } }),
+    whole[3], whole[4], whole[5], whole[6], whole[7], whole[8], whole[9], whole[10], whole[11], whole[12], whole[13], whole[14],
+    se({ type: 'message_start', message: { id: 'msg_main2' } }),
+    se({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+    se({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Done.' } }),
+    whole[15], whole[16],
+  ];
+  const shape = (items: ConvItem[]) => items
+    .filter((i) => !((i.kind === 'assistant' || i.kind === 'thinking') && !(i.text ?? '').trim()))
+    .map((i) => `${i.kind}:${i.toolId ?? ''}:${i.text ?? ''}`);
+
+  test("the owner's live view: the helper's steps join the main timeline, its prose and its turn end do not", () => {
+    const { result } = renderHook(() => useStructuredChat('t1'));
+    for (const e of socket) live(e);
+    act(() => { /* the rAF flush */ });
+    const s = shape(result.current.items);
+    expect(s).toContain('tool:toolu_s1:');
+    expect(s).toContain('tool-result:toolu_s2:a');
+    expect(s.join('\n')).not.toContain('Helper prose');
+    expect(s.join('\n')).not.toContain('Helper report');
+    expect(s.join('\n')).not.toContain('helper thinks');
+  });
+
+  test('the journal fold (a reload, a reconnect, the share viewer) gives the same rows as the live view', () => {
+    const { result } = renderHook(() => useStructuredChat('t1'));
+    for (const e of socket) live(e);
+    const liveShape = shape(result.current.items);
+    const folded = whole.flatMap((e, i) => itemsFromEvent(e, undefined, i + 1));
+    expect(shape(folded)).toEqual(liveShape);
+  });
+
+  test("itemsFromEvent: a helper's assistant frame gives its tool calls only", () => {
+    expect(itemsFromEvent(whole[6], undefined)).toEqual([]);
+    expect(itemsFromEvent(whole[5], undefined)).toEqual([]);
+    expect(itemsFromEvent(whole[7], undefined).map((i) => i.kind)).toEqual(['tool']);
+    expect(itemsFromEvent(whole[8], undefined).map((i) => i.kind)).toEqual(['tool-result']);
+    // The thread's own prose is untouched.
+    expect(itemsFromEvent(whole[2], undefined).map((i) => i.text)).toEqual(['I start a helper.']);
   });
 });

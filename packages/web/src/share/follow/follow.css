@@ -1,0 +1,4 @@
+/* Follow the owner's scroll (FollowToggle.tsx): the quiet line when the viewer scrolled away. The switch is in
+   the settings menu (settings/SettingsMenu.tsx). Tokens only. */
+.share-follow-stopped { padding-top: 4px; padding-bottom: 4px; font-size: var(--fs-12); }
+.share-follow-stopped__again { color: var(--color-accent); }

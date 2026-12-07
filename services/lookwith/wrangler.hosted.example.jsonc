@@ -1,0 +1,73 @@
+// The HOSTED relay (lookwith.me for everybody, docs/superpowers/specs/2026-12-01-hosted-relay-design.md) on a
+// STAGING hostname. The owner deploys it; nothing in Dispatch deploys it. Steps (README "Hosted mode"):
+//   cp wrangler.hosted.example.jsonc wrangler.hosted.jsonc        # git-ignored; set the hostname below
+//   npx wrangler secret put RELAY_KEY --config wrangler.hosted.jsonc        # 32+ random characters
+//   npx wrangler secret put OPERATOR_SECRET --config wrangler.hosted.jsonc  # 32+ random characters
+//   (cd ../../packages/web && npx vite build --config vite.share.config.ts) # writes dist-share with _headers
+//   npx wrangler deploy --config wrangler.hosted.jsonc
+// Never set OWNER_SECRET on a hosted Worker: the relay refuses to start with both (every route answers 500).
+{
+  "name": "lookwith-staging",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "staging.lookwith.me", "custom_domain": true }],
+  "vars": {
+    "VERSION": "1.0.0",
+    "HOSTED": "1",
+    // Registration: proof-of-work bits (20 ≈ 1 s of one core), 500 a day in total, 3 a day per IPv6 /64 or IPv4.
+    "POW_BITS": "20",
+    "REGISTRATIONS_PER_DAY": "500",
+    "REGISTRATIONS_PER_IP_PER_DAY": "3",
+    // Fable M3: also 10 a day per IPv6 /48 or IPv4 /24, and 100 a day per network operator (ASN). The proof of
+    // work asks one more bit per 100 registrations of the day (the daemon solves up to 28 bits).
+    "REGISTRATIONS_PER_NET_PER_DAY": "10",
+    "REGISTRATIONS_PER_ASN_PER_DAY": "100",
+    "REGISTRATIONS_PER_POW_BIT": "100",
+    // The day budget of the relay alone (UTC day; unused budget does not carry over). Levels at 8/15, 11/15,
+    // 13/15 of it: degraded $0.27, no new shares $0.37, every room ends $0.43.
+    "DAILY_BUDGET_USD": "0.50",
+    // Installs younger than 7 days share this smaller pool (same three levels).
+    "NEW_POOL_USD": "0.10",
+    // Prices (Cloudflare pricing page, 2026-12-01; included amounts are not subtracted, so the meter runs high).
+    "PRICE_REQUEST_PER_MILLION": "0.45",
+    "PRICE_WS_MESSAGE_PER_MILLION": "0.0075",
+    "PRICE_GB_SECOND_PER_MILLION": "12.5",
+    "DO_MEMORY_GB": "0.128",
+    "PRICE_WRITE_PER_MILLION": "1.00",
+    // Per install per UTC day, in dollars (Fable H4): 5 % of the day budget for an older install, 10 % of the
+    // new-install pool for one younger than 7 days. At 100 % no new share (429 install_quota); at 150 % its rooms end.
+    "INSTALL_SHARE_OF_DAY": "0.05",
+    "INSTALL_SHARE_OF_POOL": "0.1",
+    "INSTALL_HOST_BYTES_PER_DAY": "73400320",
+    // At most this many new shares per install per UTC day (3 live at a time).
+    "INSTALL_CREATES_PER_DAY": "50",
+    // A room writes its counts every 50 messages and reports them every 1000 (and at its end).
+    "METER_PERSIST_EVERY": "50",
+    "METER_FLUSH_EVERY": "1000"
+  },
+  // The viewer page never runs the Worker (Fable 2); /api/* and /assets/* do (Fable M1): a missing build file
+  // must be a 404, not the SPA page with the year-long cache of a build file. The page's headers come from _headers.
+  "assets": {
+    "directory": "../../packages/web/dist-share",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/assets/*"]
+  },
+  // Burst limits before any Durable Object work, keyed on the IPv6 /64 or the IPv4 address.
+  "ratelimits": [
+    { "name": "JOIN_LIMIT", "namespace_id": "4101", "simple": { "limit": 10, "period": 60 } },
+    { "name": "API_LIMIT", "namespace_id": "4102", "simple": { "limit": 300, "period": 60 } },
+    { "name": "REGISTER_LIMIT", "namespace_id": "4103", "simple": { "limit": 3, "period": 60 } }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "ShareRoom" },
+      { "name": "BUDGET", "class_name": "Budget" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ShareRoom"] },
+    { "tag": "v2", "new_sqlite_classes": ["Budget"] }
+  ]
+}

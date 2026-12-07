@@ -285,10 +285,11 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
   // it saves the text to the stored draft instead (appendToDraft), never into this dead composer.
   // Known trade-off: a reload during a slow send that then fails loses the text, since the draft
   // was already removed from local storage.
-  const submit = async () => {
+  // Resolves true when the message went out, false when it did not (the composer keeps the keyboard open then).
+  const submit = async (): Promise<boolean> => {
     const raw = text;
     const t = raw.trim();
-    if ((!t && images.length === 0 && files.length === 0) || sending.current || readsRef.current > 0) return;
+    if ((!t && images.length === 0 && files.length === 0) || sending.current || readsRef.current > 0) return false;
     const imgs = images;
     const docs = files;
     const proj = project;
@@ -303,12 +304,13 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
     setProject(null);
     try {
       await useEndless.getState().send(t, proj, imgs, docs);
+      return true;
     } catch (err) {
       if (!mounted.current) {
         if (raw.trim()) appendToDraft('chat', raw);
         const lost = imgs.length + docs.length;
         if (lost) { imagesLostCount += lost; imagesLostHadText ||= !!raw.trim(); window.dispatchEvent(new Event(IMAGES_LOST)); }
-        return;
+        return false;
       }
       const now = textRef.current;
       setText(now.trim() ? `${raw} ${now}` : raw);
@@ -316,6 +318,7 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
       setFiles((cur) => [...docs, ...cur]);
       setProject((cur) => cur ?? proj);
       setSendError(`Send failed: ${errorText(err)}`);
+      return false;
     } finally {
       sending.current = false;
       if (mounted.current) {
@@ -441,7 +444,7 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
             pluginContext={{ surface: 'chat' }}
           value={text}
           onChange={setText}
-          onSend={() => { if (slash.interceptSend()) return; void submit(); }}
+          onSend={() => (slash.interceptSend() ? false : submit())}
           canSend={canSend}
           stopMode={stopMode}
           onStop={stop}

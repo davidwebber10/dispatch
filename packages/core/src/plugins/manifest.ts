@@ -1,5 +1,6 @@
 import { parseCron } from './cron.js';
 import path from 'node:path';
+import { TAB_ICONS, TAB_LIMITS, type TabIcon } from '../share/protocol.js';
 
 /**
  * Plugins (docs/superpowers/specs/2026-11-07-plugins-design.md, section 1): the manifest a
@@ -47,7 +48,16 @@ export interface PluginManifest {
   worker?: PluginWorker;
   /** The model budget that holds until the owner sets one (coach review finding 5). */
   budget?: { percentWeekly: number | null; usdWeekly: number | null };
+  /** Tabs on a shared thread's viewer page (share tabs, 2026-12-02): cards only, no plugin code on that page. */
+  share?: PluginShare;
 }
+
+/** One viewer tab a plugin declares: its viewer-page id is `<plugin id>:<id>`. */
+export interface PluginShareTab { id: string; label: string; icon: TabIcon; hint?: string }
+export interface PluginShare { tabs: PluginShareTab[] }
+/** A plugin declares at most this many viewer tabs. */
+export const PLUGIN_SHARE_TABS_MAX = 4;
+const SHARE_TAB_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /** The worker (spec section 4): the command, started in the plugin folder, and its cron jobs. */
 export interface PluginWorker { command: string; args: string[]; env: Record<string, string>; jobs: { id: string; cron: string }[] }
@@ -102,7 +112,29 @@ export function parseManifest(raw: string, folderId: string): ParsedManifest {
     if (!w.ok) return w;
     m.worker = w.worker;
   }
+  if (data.share !== undefined) {
+    const sh = parseShare(data.share);
+    if (!sh.ok) return sh;
+    m.share = sh.share;
+  }
   return { ok: true, manifest: m };
+}
+
+/** The `share` block: tabs with an id, a short label, an icon from the SDK list and an optional short hint. */
+function parseShare(raw: unknown): { ok: true; share: PluginShare } | { ok: false; error: string } {
+  if (!isRecord(raw) || !Array.isArray(raw.tabs)) return { ok: false, error: 'plugin.json "share" needs "tabs": a list' };
+  if (raw.tabs.length > PLUGIN_SHARE_TABS_MAX) return { ok: false, error: `plugin.json "share.tabs" holds at most ${PLUGIN_SHARE_TABS_MAX} tabs` };
+  const tabs: PluginShareTab[] = [];
+  for (const [i, t] of raw.tabs.entries()) {
+    const at = `plugin.json "share.tabs[${i}]"`;
+    if (!isRecord(t) || typeof t.id !== 'string' || !SHARE_TAB_ID_RE.test(t.id)) return { ok: false, error: `${at} needs an id: lower-case letters, digits and dashes, up to 32` };
+    if (tabs.some((x) => x.id === t.id)) return { ok: false, error: `plugin.json "share.tabs" has the id "${t.id}" twice` };
+    if (!nonEmpty(t.label) || t.label.trim().length > TAB_LIMITS.labelMaxChars) return { ok: false, error: `${at} needs a label of 1 to ${TAB_LIMITS.labelMaxChars} characters` };
+    if (!(TAB_ICONS as readonly string[]).includes(t.icon as string)) return { ok: false, error: `${at}.icon must be one of: ${TAB_ICONS.join(', ')}` };
+    if (t.hint !== undefined && (typeof t.hint !== 'string' || t.hint.length > TAB_LIMITS.hintMaxChars)) return { ok: false, error: `${at}.hint is text of at most ${TAB_LIMITS.hintMaxChars} characters` };
+    tabs.push({ id: t.id, label: t.label.trim(), icon: t.icon as TabIcon, ...(typeof t.hint === 'string' && t.hint.trim() ? { hint: t.hint.trim() } : {}) });
+  }
+  return { ok: true, share: { tabs } };
 }
 
 /** `>=X.Y` or `>=X.Y.Z` against the running version; no range means any version; anything else is refused. */

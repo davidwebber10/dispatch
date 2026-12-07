@@ -10,7 +10,7 @@ import * as sessionsDb from '../../src/db/sessions.js';
 import * as coordinatorMessagesDb from '../../src/db/coordinator-messages.js';
 import { createApp } from '../../src/server.js';
 import { configureRefusalLog } from '../../src/auth/route-policy.js';
-import { configurePairLimiter, SENDER_LINE_MARKER } from '../../src/auth/key-rules.js';
+import { configurePairLimiter, SENDER_LINE_MARKER, CHAT_SENDER_LINE, CHAT_SENDER_LINE_MARKER } from '../../src/auth/key-rules.js';
 import type { EndlessService } from '../../src/endless/service.js';
 import { SessionService } from '../../src/sessions/service.js';
 import { KeysManager } from './keys-manager.js';
@@ -159,15 +159,29 @@ describe('Chat key rules', () => {
     expect(stub.ledger).toHaveBeenCalledWith('list', {});
   });
 
-  it('messages only origin endless threads, as the coordinator', async () => {
+  it('messages any agent thread as the coordinator; a thread Chat did not start gets the "From Dispatch Chat" line', async () => {
     const key = chatKey();
+    // The owner's own thread, another project's worker, a coordinator: delivered, under the daemon's line.
     for (const target of ['pA', 'wB', 'coordA']) {
-      const res = await request(app).post(`/api/terminals/${target}/message`).set(key).send({ text: 'hi' });
-      expect(res.status).toBe(403);
-      expect(res.body.error).toBe('out_of_scope');
+      await request(app).post(`/api/terminals/${target}/message`).set(key).send({ text: 'relay this' }).expect(204);
+      expect(mgr.sentTo(target)).toEqual([`${CHAT_SENDER_LINE}\n\nrelay this`]);
     }
+    expect(CHAT_SENDER_LINE.startsWith(CHAT_SENDER_LINE_MARKER)).toBe(true);
+    // A thread Chat started: no line, as before.
     await request(app).post('/api/terminals/eB/message').set(key).send({ text: 'hi', source: 'coordinator' }).expect(204);
     expect(mgr.sentTo('eB')).toEqual(['hi']);
+    // Not a shell tab, an archived thread or an unknown id.
+    terminalsDb.create(db, { id: 'shA', sessionId: 'A', type: 'shell', label: 'sh', config: {} });
+    mk('oldA', 'A', {});
+    terminalsDb.archive(db, 'oldA');
+    for (const target of ['shA', 'oldA', 'missing']) {
+      const res = await request(app).post(`/api/terminals/${target}/message`).set(key).send({ text: 'hi' });
+      expect(res.status, target).toBe(403);
+      expect(res.body.error, target).toBe('out_of_scope');
+    }
+    // Chat may not forge its own line either.
+    const forged = await request(app).post('/api/terminals/pA/message').set(key).send({ text: `${CHAT_SENDER_LINE_MARKER} x` });
+    expect(forged.body.error).toBe('identity_mismatch');
     const user = await request(app).post('/api/terminals/eA/message').set(key).send({ text: 'hi', source: 'user' });
     expect(user.body.error).toBe('identity_mismatch');
     const canned = await request(app).post('/api/terminals/eA/message').set(key).send({ text: 'hi', canned: true });
@@ -264,6 +278,17 @@ describe('Chat key rules', () => {
       const s = await request(app).get('/api/terminals/eA/permission').set(chatKey('summarizer'));
       expect(s.status).toBe(403);
       expect(s.body.error).toBe('owner_only');
+    });
+
+    it('Chat may message a thread it did not start, but still may not read or answer its question card', async () => {
+      ask('pA');
+      const read = await request(app).get('/api/terminals/pA/permission').set(chatKey());
+      expect(read.status).toBe(403);
+      expect(read.body.error).toBe('out_of_scope');
+      const res = await reply('pA', chatKey());
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('out_of_scope');
+      expect(mgr.answers).toEqual([]);
     });
 
     it('Chat does not see a held tool call: it reads as null', async () => {

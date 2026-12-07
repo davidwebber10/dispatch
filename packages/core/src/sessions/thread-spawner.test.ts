@@ -175,6 +175,22 @@ describe('ThreadSpawner', () => {
     expect(terminalsDb.getById(db, 'a')!.pid).toBe(4242);
   });
 
+  // The CLI keeps only the LAST --settings flag (claude-code.ts). A second inline flag after the hooks
+  // file dropped every hook of a CLI thread: no status, no share gate (E2E 2026-12-01; on main since 30e77da0).
+  it('a CLI Claude thread with a hooks file gets ONE --settings: the file, holding the hooks and Dispatch\'s settings', () => {
+    wiring.statusContext = { serverUrl: 'http://127.0.0.1:9', hooksDir: path.join(tmp, 'hooks'), codexHelperPath: '/x' };
+    terminalsDb.create(db, { id: 'h', sessionId: 's1', type: 'claude-code', label: 'h' });
+    spawner.spawnTerminal('h');
+    const args: string[] = pty.spawns[0].args;
+    expect(args.filter((a) => a === '--settings')).toHaveLength(1);
+    const file = args[args.indexOf('--settings') + 1];
+    expect(file).toBe(path.join(tmp, 'hooks', 'h.json'));
+    const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(settings.hooks?.Stop).toBeTruthy();
+    expect(settings.env).toMatchObject({ MCP_TIMEOUT: '30000' });
+    expect(settings.cleanupPeriodDays).toBe(3650);
+  });
+
   it('a coordinator is never started on the CLI transport', () => {
     terminalsDb.create(db, { id: 'co', sessionId: 's1', type: 'claude-code', label: 'co', config: { role: 'coordinator' } });
     expect(() => spawner.spawnTerminal('co')).toThrow(/without a governed coordinator-capable structured transport/);
@@ -234,6 +250,44 @@ describe('SpawnInjection', () => {
 // report a status; a thread with a role keeps both. On a local install (4.6.2) a thread the owner started
 // has no report_status either (DISPATCH_REPORT_STATUS=0, no rule), and gets no hosted reply rule.
 describe('a hosted chat thread: no status tool, the reply rule', () => {
+  // The whole system prompt a structured Claude thread starts with: the appended prompt (argv text or
+  // its prompt file) and the MCP prompt the provider adds.
+  function systemPromptOf(spawn: { opts: any }): string {
+    const args: string[] = spawn.opts.args;
+    const parts: string[] = [];
+    args.forEach((a, i) => {
+      if (args[i - 1] === '--append-system-prompt') parts.push(a);
+      if (args[i - 1] === '--append-system-prompt-file') parts.push(fs.readFileSync(a, 'utf8'));
+    });
+    return parts.join('\n');
+  }
+
+  it('host origin: the thread is told who it is, and nothing injected names Dispatch; a native thread is unchanged', () => {
+    const origin = { kind: 'host' as const, hostName: 'Acme Hub', assistantName: 'Ask' };
+    terminalsDb.create(db, { id: 'host', sessionId: 's1', type: 'claude-code', label: 'host', config: { transport: 'structured' }, origin });
+    terminalsDb.create(db, { id: 'native', sessionId: 's1', type: 'claude-code', label: 'native', config: { transport: 'structured' } });
+    wiring.toolsAwareness = () => '## CLI tools available via Dispatch\n\n- `gh` — GitHub';
+    spawner.spawnTerminal('host');
+    spawner.spawnTerminal('native');
+    const host = systemPromptOf(mgr.spawns.find((s) => s.id === 'host')!);
+    const native = systemPromptOf(mgr.spawns.find((s) => s.id === 'native')!);
+    expect(terminalsDb.getById(db, 'host')!.origin).toBe(JSON.stringify(origin));
+    expect(host).toContain('You are Ask, the assistant in Acme Hub.');
+    expect(host).toContain('PROJECT CONTEXT');
+    expect(host).not.toMatch(/Dispatch/);
+    expect(native).not.toContain('You are Ask');
+    expect(native).toContain('Dispatch can be extended with plugins');
+    expect(native).toContain('## CLI tools available via Dispatch');
+    // An automation run that names the host identity presents the same way.
+    terminalsDb.create(db, { id: 'run', sessionId: 's1', type: 'claude-code', label: 'run', config: { transport: 'structured' }, origin: { kind: 'automation', id: 'digest', runId: 'r1', ...{ hostName: 'Acme Hub', assistantName: 'Ask' } } });
+    spawner.spawnTerminal('run');
+    const run = systemPromptOf(mgr.spawns.find((s) => s.id === 'run')!);
+    expect(run).toContain('You are Ask, the assistant in Acme Hub.');
+    expect(run).not.toMatch(/Dispatch/);
+    // Server names do not change: allow-lists keep working.
+    expect(Object.keys(JSON.parse(fs.readFileSync(mcpFile('host'), 'utf8')).mcpServers)).toEqual([AGENCY_MCP_SERVER]);
+  });
+
   it('the dispatch server and the peer prompt, per thread kind', () => {
     terminalsDb.create(db, { id: 'chat', sessionId: 's1', type: 'claude-code', label: 'chat', config: { transport: 'structured' } });
     terminalsDb.create(db, { id: 'agent', sessionId: 's1', type: 'claude-code', label: 'agent', config: { transport: 'structured', role: 'agent' } });
@@ -259,6 +313,76 @@ describe('a hosted chat thread: no status tool, the reply rule', () => {
     } finally {
       if (saved.base === undefined) delete process.env.OS_BASE_URL; else process.env.OS_BASE_URL = saved.base;
       if (saved.token === undefined) delete process.env.OS_BOX_TOKEN; else process.env.OS_BOX_TOKEN = saved.token;
+    }
+  });
+});
+
+// Prod 2026-12-04: OS's standing instruction rode inside the Doppler wire, so a box with no Doppler
+// connection (every OS business box) dropped it from every thread. It has its own wire now.
+describe("OS's standing prompt does not depend on Doppler", () => {
+  const OS = 'OS STANDING PROMPT: you work for Acme.';
+  const DOPPLER = 'DOPPLER NOTE: use the doppler MCP tools.';
+  const dopplerSpec = { name: 'doppler', command: 'node', args: ['/x/doppler.js'] };
+  function promptOf(args: string[]): string {
+    const parts: string[] = [];
+    args.forEach((a, i) => {
+      if (args[i - 1] === '--append-system-prompt') parts.push(a);
+      if (args[i - 1] === '--append-system-prompt-file') parts.push(fs.readFileSync(a, 'utf8'));
+    });
+    return parts.join('\n');
+  }
+  const count = (text: string, needle: string) => text.split(needle).length - 1;
+  /** The appended prompt of a terminal (PTY) spawn and of a structured spawn. */
+  function spawnBoth(): { terminal: string; structured: string } {
+    terminalsDb.create(db, { id: 'pty', sessionId: 's1', type: 'claude-code', label: 'pty', config: {} });
+    terminalsDb.create(db, { id: 'st', sessionId: 's1', type: 'claude-code', label: 'st', config: { transport: 'structured' } });
+    spawner.spawnTerminal('pty');
+    spawner.spawnTerminal('st');
+    const p = pty.spawns.find((s) => s.id === 'pty');
+    const m = mgr.spawns.find((s) => s.id === 'st');
+    expect(p).toBeTruthy();
+    expect(m).toBeTruthy();
+    return { terminal: promptOf(p!.args), structured: promptOf(m!.opts.args) };
+  }
+
+  it('no Doppler, an OS prompt: the OS prompt reaches both spawn paths, once', () => {
+    wiring.secretsServerSpec = () => ({ spec: null, prompt: null });
+    wiring.osPrompt = () => OS;
+    const { terminal, structured } = spawnBoth();
+    expect(count(terminal, OS)).toBe(1);
+    expect(count(structured, OS)).toBe(1);
+    expect(terminal).not.toContain(DOPPLER);
+    expect(structured).not.toContain(DOPPLER);
+  });
+
+  it('Doppler on and an OS prompt: each prompt once, the doppler server once', () => {
+    wiring.secretsServerSpec = () => ({ spec: dopplerSpec, prompt: DOPPLER });
+    wiring.osPrompt = () => OS;
+    const { terminal, structured } = spawnBoth();
+    for (const text of [terminal, structured]) {
+      expect(count(text, OS)).toBe(1);
+      expect(count(text, DOPPLER)).toBe(1);
+    }
+    for (const id of ['pty', 'st']) expect(Object.keys(JSON.parse(fs.readFileSync(mcpFile(id), 'utf8')).mcpServers)).toContain('doppler');
+  });
+
+  it('neither: no OS prompt and no Doppler note in either path', () => {
+    wiring.secretsServerSpec = () => ({ spec: null, prompt: null });
+    wiring.osPrompt = () => null;
+    const { terminal, structured } = spawnBoth();
+    for (const text of [terminal, structured]) {
+      expect(text).not.toContain(OS);
+      expect(text).not.toContain(DOPPLER);
+    }
+  });
+
+  it('a Doppler note without the Doppler server is still not injected (unchanged gate)', () => {
+    wiring.secretsServerSpec = () => ({ spec: null, prompt: DOPPLER });
+    wiring.osPrompt = () => OS;
+    const { terminal, structured } = spawnBoth();
+    for (const text of [terminal, structured]) {
+      expect(text).not.toContain(DOPPLER);
+      expect(count(text, OS)).toBe(1);
     }
   });
 });

@@ -3,9 +3,10 @@ import { harnessCapabilities } from '../providers/capabilities.js';
 import type { Router } from 'express';
 import { needs, keyRoute, policyRouter, requireOwnerProof, ownerOnlyStrict } from '../auth/route-policy.js';
 import { principalOf } from '../auth/request-principal.js';
-import { allowRule, answerRule, chatAnswerRule, chatMessageRule, chatQuestionReadRule, chatTargetRule, archiveRule, createBodyRule, directRule, messageRule, readRule, readSessionRule, selfRule } from '../auth/key-rules.js';
+import { allowRule, answerRule, chatAnswerRule, chatMessageRule, chatQuestionReadRule, chatTargetRule, archiveRule, CHAT_SENDER_LINE, createBodyRule, directRule, messageRule, peerSenderLine, readRule, readSessionRule, selfRule, withSenderLine } from '../auth/key-rules.js';
 import type { SessionService } from '../sessions/service.js';
 import { isPtyType } from '../db/terminals.js';
+import { parseThreadOrigin } from '../sessions/thread-origin.js';
 import { TAB_ONLY_TYPES, THREAD_TYPES } from '../providers/agent-types.js';
 import type { EventBroadcaster } from '../ws/events.js';
 import type { StatusService } from '../status/service.js';
@@ -76,6 +77,14 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       // A `skipPermissions` field in the body is ignored: it was stored and never read. Agents run with approvals off by design.
       const { type, label, externalId, queued, task } = req.body;
       let { config, workingDir } = req.body;
+      // Who started the thread from outside the box (sessions/thread-origin.ts): a top-level `origin`,
+      // checked strictly. Absent: a normal thread. Only a new agent thread takes one.
+      const originCheck = parseThreadOrigin(req.body.origin);
+      if (!originCheck.ok) return res.status(400).json({ error: originCheck.error });
+      const origin = originCheck.origin;
+      if (origin && (queued || req.body.handoffFrom !== undefined || typeof type !== 'string' || !isPtyType(type))) {
+        return res.status(400).json({ error: 'origin is for a new agent thread: not a tab, a queued thread or a handoff' });
+      }
       // "Hand off to" through the New Thread dialog (2026-11-28): `handoffFrom` names the source thread.
       // The new thread gets the source's folder, the normal title of a new thread (the link to the
       // source is its only handoff marker), Pretty, and the replay in its system
@@ -135,7 +144,7 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
           broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: req.params.id });
           return res.status(201).json(terminal);
         }
-        const terminal = sessionService.createTerminal(req.params.id, type, label, undefined, workingDir, externalId, config);
+        const terminal = sessionService.createTerminal(req.params.id, type, label, undefined, workingDir, externalId, config, origin);
         broadcaster?.broadcast({ type: 'terminal:created', terminal });
         broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: req.params.id });
         res.status(201).json(handoff ? { ...terminal, handoff: handoff.stats } : terminal);
@@ -355,7 +364,13 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       const from = res.locals.fromProject as { sessionId: string; terminalId: string; thread?: string | null; overseer?: boolean } | undefined;
       // A worker thread writes to its overseer: its text is data, under a line that names the thread (SEC-25).
       const fromThread = res.locals.fromThread as { terminalId: string } | undefined;
-      const body = fromThread ? markThreadMessage(payload, fromThread.terminalId, sessionService.getTerminal(fromThread.terminalId)?.label) : payload;
+      // A same-project peer, or Chat, writes to a thread it did not start: one daemon line names the sender (v4.19.0).
+      const fromPeer = res.locals.fromPeer as { terminalId: string; label: string | null } | undefined;
+      const fromChat = res.locals.fromChat === true;
+      const body = fromThread ? markThreadMessage(payload, fromThread.terminalId, sessionService.getTerminal(fromThread.terminalId)?.label)
+        : fromPeer ? withSenderLine(payload, peerSenderLine(fromPeer.terminalId, fromPeer.label))
+        : fromChat ? withSenderLine(payload, CHAT_SENDER_LINE)
+        : payload;
       const logAs = canned === true ? 'canned' : undefined;
       const sent = from
         ? sessionService.sendThreadMessage(req.params.terminalId, body, source, logAs, {
@@ -367,7 +382,7 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       // Plugins hear every prompt with who sent it; the thread namer and the coordinator hear the owner's only.
       // They hear the text the receiver sees (the wrapped body, the sender line): a CLI thread's hook reports
       // that text again, and only an exact match is consumed (coach fix T1).
-      sessionService.noteUserPrompt(req.params.terminalId, sent.delivered ?? payload, from || fromThread ? 'thread' : source === 'user' ? 'user' : 'coordinator');
+      sessionService.noteUserPrompt(req.params.terminalId, sent.delivered ?? payload, from || fromThread || fromPeer || fromChat ? 'thread' : source === 'user' ? 'user' : 'coordinator');
       if (source === 'user') sessionService.noteUserMessageToAgent(req.params.terminalId, payload); // tell the coordinator
       // A structured send flips to working off its own stream events; a PTY write has no such
       // signal, so mark it here exactly like the /input route does for a submitted line.
@@ -792,12 +807,20 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
     }
   });
 
-  // POST /api/terminals/:terminalId/move — move tab to another project
-  router.post('/terminals/:terminalId/move', (req, res) => {
-    const { sessionId } = req.body;
-    if (!sessionId) return res.status(400).json({ error: 'sessionId is required' });
+  // POST /api/terminals/:terminalId/move — move tab to another project. A thread in its project's
+  // folder takes the new project's folder (files stay where they were written); 409 while it works
+  // or waits for an answer. See SessionService.moveTab.
+  router.post('/terminals/:terminalId/move', async (req, res) => {
+    const { sessionId } = req.body ?? {};
+    if (typeof sessionId !== 'string' || !sessionId) return res.status(400).json({ error: 'sessionId is required' });
     const previous = sessionService.getTerminal(req.params.terminalId);
-    const terminal = sessionService.moveTab(req.params.terminalId, sessionId);
+    let terminal: Awaited<ReturnType<typeof sessionService.moveTab>>;
+    try {
+      terminal = await sessionService.moveTab(req.params.terminalId, sessionId);
+    } catch (e: any) {
+      const status = [404, 409, 500].includes(e?.status) ? e.status : 400;
+      return res.status(status).json({ error: clientMessage(e) });
+    }
     if (!terminal) return res.status(404).json({ error: 'Terminal not found' });
     if (previous && previous.sessionId !== terminal.sessionId) {
       broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: previous.sessionId });

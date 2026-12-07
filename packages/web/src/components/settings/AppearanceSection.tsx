@@ -4,6 +4,7 @@ import { Check, Palette } from '@phosphor-icons/react';
 import { useSettings, ACCENTS, formatSidebarLimit, stepSidebarLimit, type DocEditor, type Density } from '../../stores/settings';
 import { pickableThemes, systemDark, systemLight, getTheme, resolveTokens, onAccent, type Theme } from '../../themes';
 import { useFeature } from '../../lib/profile';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { isBusinessPreview, realHostContext, setBusinessPreview } from '../../lib/hostContext';
 import { useActiveTheme } from '../../themes/apply';
 import { SettingsPage, SettingsGroup, SettingsRow, Toggle, Stepper, Sheet, Slider } from './ui';
@@ -158,6 +159,8 @@ export function AppearanceSection() {
   const showPinnedFiles = useSettings((s) => s.showPinnedFiles);
   const showPrettyHint = useSettings((s) => s.showPrettyHint);
   const ptyAutocorrect = useSettings((s) => s.ptyAutocorrect);
+  const closeKeyboardOnSend = useSettings((s) => s.closeKeyboardOnSend);
+  const phone = useIsMobile();
   const multiPane = useSettings((s) => s.multiPane);
   const editor = useSettings((s) => s.editor);
   const toolCalls = useSettings((s) => s.toolCallsDefault);
@@ -211,6 +214,14 @@ export function AppearanceSection() {
           <SettingsRow label="Files shown" control={<Stepper value={formatSidebarLimit(sidebarMaxFiles)} onDec={() => set().setSidebarMaxFiles(stepSidebarLimit(sidebarMaxFiles, -1))} onInc={() => set().setSidebarMaxFiles(stepSidebarLimit(sidebarMaxFiles, 1))} />} />
         )}
       </SettingsGroup>
+
+      {/* Phone only: a computer has no keyboard to close. */}
+      {phone && (
+        <SettingsGroup title="Composer">
+          <SettingsRow label="Close keyboard after sending" hint="The keyboard goes away when a message sends. A failed send keeps it open."
+            control={<Toggle on={closeKeyboardOnSend} label="Close keyboard after sending" onClick={() => set().setCloseKeyboardOnSend(!closeKeyboardOnSend)} />} />
+        </SettingsGroup>
+      )}
 
       {cli && <SettingsGroup title="Terminal">
         <SettingsRow label="Scrollback" control={<Stepper value={scrollback.toLocaleString()} unit=" lines" onDec={() => set().setScrollback(scrollback - 5000)} onInc={() => set().setScrollback(scrollback + 5000)} />} />

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeCodeProvider, dispatchClaudeSettings } from './claude-code.js';
+import { claudeCodeProvider, dispatchClaudeSettings, mcpStartupTimeoutMs } from './claude-code.js';
 
 describe('claudeCodeProvider.buildStructuredCommand', () => {
   it('appends --disallowedTools with each name when disallowedTools is set', () => {
@@ -47,6 +47,8 @@ describe('claudeCodeProvider.buildStructuredCommand', () => {
   it('DISPATCH_MCP_TIMEOUT_MS changes the timeout; a junk value falls back to 30 seconds', () => {
     expect(dispatchClaudeSettings({ DISPATCH_MCP_TIMEOUT_MS: '45000' } as any).env.MCP_TIMEOUT).toBe('45000');
     expect(dispatchClaudeSettings({ DISPATCH_MCP_TIMEOUT_MS: 'abc' } as any).env.MCP_TIMEOUT).toBe('30000');
+    expect(mcpStartupTimeoutMs({} as any)).toBe(30_000);
+    expect(mcpStartupTimeoutMs({ DISPATCH_MCP_TIMEOUT_MS: '45000' } as any)).toBe(45_000);
     expect(dispatchClaudeSettings({} as any).env.MCP_TIMEOUT).toBe('30000');
   });
 });
@@ -61,5 +63,20 @@ describe('claudeCodeProvider --effort', () => {
     expect(claudeCodeProvider.buildNewCommand(base).args).not.toContain('--effort');
     expect(claudeCodeProvider.buildResumeCommand({ ...base, externalSessionId: 's' }).args).not.toContain('--effort');
     expect(claudeCodeProvider.buildStructuredCommand!({ workDir: '/w' }).args).not.toContain('--effort');
+  });
+});
+
+describe('share review 2 (H3): the shared-viewer system prompt line', () => {
+  const note = (args: string[]) => args.some((a) => a.includes('<shared-viewer>') && /guest/.test(a) && /never/.test(a));
+  it('every Claude thread with the share gate gets it: CLI new, resume, branch, and Pretty', () => {
+    const hooks = { claudeSettingsPath: '/h.json', shareGate: true };
+    expect(note(claudeCodeProvider.buildNewCommand({ workDir: '/w', statusHooks: hooks }).args)).toBe(true);
+    expect(note(claudeCodeProvider.buildResumeCommand({ workDir: '/w', externalSessionId: 's', statusHooks: hooks }).args)).toBe(true);
+    expect(note(claudeCodeProvider.buildBranchCommand!({ workDir: '/w', sourceSessionId: 's', statusHooks: hooks } as never).args)).toBe(true);
+    expect(note(claudeCodeProvider.buildStructuredCommand!({ workDir: '/w', gateHook: { command: 'gate' } }).args)).toBe(true);
+  });
+  it('a thread with no gate does not', () => {
+    expect(note(claudeCodeProvider.buildNewCommand({ workDir: '/w', statusHooks: { claudeSettingsPath: '/h.json' } }).args)).toBe(false);
+    expect(note(claudeCodeProvider.buildStructuredCommand!({ workDir: '/w' }).args)).toBe(false);
   });
 });

@@ -4,9 +4,7 @@ import type { Account } from '../../api/types';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
 
 /** A turn error that a new Claude login fixes (expired OAuth, no login, a bad key). */
-export function isClaudeAuthError(text: string): boolean {
-  return /authenticat|oauth|not logged in|\/login|invalid api key|\b401\b|unauthorized/i.test(text);
-}
+export { isClaudeAuthError } from '../../lib/claudeAuthError';
 
 /** How often the code box asks the daemon whether this login is still going. */
 const STATUS_POLL_MS = 2000;

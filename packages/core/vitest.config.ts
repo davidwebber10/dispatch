@@ -17,7 +17,10 @@ export default defineConfig({
     // Fake HOME + stub agent CLIs for every test file, so the suite never writes into the
     // real home folder (~/.dispatch, ~/.claude.json). Guarded by tests/harness/isolated-home.test.ts.
     globalSetup: ['./tests/harness/isolated-home.global.ts'],
-    setupFiles: ['./tests/harness/isolated-home.ts'],
+    // A server that a test starts with no host listens on 127.0.0.1, not on every address, so a request to
+    // 127.0.0.1:<port> cannot reach another program that holds 127.0.0.1 on the same port (the random
+    // 404/501/"socket hang up" failures). Guarded by tests/harness/loopback-listen.test.ts.
+    setupFiles: ['./tests/harness/isolated-home.ts', './tests/harness/loopback-listen.ts'],
     // Vitest defaults to 5s. These suites do real work — sqlite files, spawned processes,
     // supertest servers — and with 130 files across every core the slowest occasionally
     // crossed that line, failing a DIFFERENT test on each run at ~5003ms. The tests were

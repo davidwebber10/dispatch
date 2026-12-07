@@ -268,12 +268,13 @@ function newestUnresolvedUserUuidIn(text: string, excludeUuids: Set<string>): st
  * unless this runs. Pure — the caller resolves `sourceByUuid` from SQLite. Leaves events
  * with no matching uuid untouched (graceful degradation for untagged/legacy turns).
  */
-export function applyDurableSources(events: unknown[], sourceByUuid: Map<string, string>): unknown[] {
+export function applyDurableSources(events: unknown[], sourceByUuid: Map<string, string>, nameByUuid: Map<string, string> = new Map()): unknown[] {
   if (!sourceByUuid.size) return events;
   return events.map((e) => {
     const o = e as any;
     if (o?.type === 'user' && typeof o.uuid === 'string' && sourceByUuid.has(o.uuid)) {
-      return { ...o, meta: { ...(o.meta ?? {}), source: sourceByUuid.get(o.uuid) } };
+      const viewerName = nameByUuid.get(o.uuid);
+      return { ...o, meta: { ...(o.meta ?? {}), source: sourceByUuid.get(o.uuid), ...(viewerName ? { viewerName } : {}) } };
     }
     return e;
   });

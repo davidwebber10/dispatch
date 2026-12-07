@@ -1,0 +1,20 @@
+{
+  "name": "dispatch-lookwith",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Share-a-thread relay for Dispatch: one Cloudflare Worker per owner. Deploy with ./bin/dispatch share-server deploy.",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p .",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261006.1",
+    "typescript": "5.6.3",
+    "vitest": "2.1.9",
+    "wrangler": "4.151.0",
+    "ws": "8.18.0"
+  }
+}

@@ -39,6 +39,11 @@ export interface Terminal {
   config: Record<string, unknown>;
   archivedAt: string | null;
   sortOrder: number;
+  /** Who started the thread from outside the box (core sessions/thread-origin.ts): a host's automation run, or a host that shows it as its own assistant. Null or absent: a normal thread. */
+  origin?:
+    | { kind: 'automation'; id: string; runId: string; hostName?: string; assistantName?: string }
+    | { kind: 'host'; hostName: string; assistantName: string }
+    | null;
 }
 
 /**
@@ -239,7 +244,10 @@ export interface ConvItem {
   // Who actually sent this turn (kind 'user' only): the human directly, or the coordinator
   // acting on their behalf (spawn_agent / message_agent). Undefined ⇒ untagged/legacy —
   // render exactly like 'user' (mirrors the imageFromUser default-false-like fallback).
-  source?: 'user' | 'coordinator';
+  // 'viewer': a person the owner shared the thread with sent it (share a thread live, 2026-12-01);
+  // `viewerName` is their name, from the echo's `meta.viewerName`.
+  source?: 'user' | 'coordinator' | 'viewer';
+  viewerName?: string;
   toolName?: string;
   toolTitle?: string;
   toolDetail?: string;

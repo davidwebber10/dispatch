@@ -32,9 +32,13 @@ export function toolCallsViewOf(threadId: string, shown: boolean): ToolCallsView
   return { shown, epoch: cur.epoch };
 }
 
-/** Wrap a Pretty view's timeline: its rows then follow the thread's mode. Without it a row is Hidden. */
-export function ToolCallsScope({ threadId, children }: { threadId: string | null | undefined; children: ReactNode }) {
-  const shown = useThreadToolCallsShown(threadId);
+/**
+ * Wrap a Pretty view's timeline: its rows then follow the thread's mode. Without it a row is Hidden.
+ * `shown`: the mode given by the page in place of this browser's choice (the share viewer follows the owner's).
+ */
+export function ToolCallsScope({ threadId, shown: given, children }: { threadId: string | null | undefined; shown?: boolean; children: ReactNode }) {
+  const own = useThreadToolCallsShown(threadId);
+  const shown = given ?? own;
   const epoch = threadId ? toolCallsViewOf(threadId, shown).epoch : 0;
   const value = useMemo(() => ({ shown: !!threadId && shown, epoch }), [threadId, shown, epoch]);
   return createElement(Ctx.Provider, { value }, children);

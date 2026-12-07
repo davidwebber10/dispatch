@@ -77,7 +77,7 @@ function SetupWizardSteps({ order: ORDER }: { order: Step[] }) {
             <SecretsSection />
           </div>
         )}
-        {step === 'done' && <div>You're all set. Reopen this anytime from Settings → Getting started.</div>}
+        {step === 'done' && <div>You're all set. Reopen this anytime from Settings → About & updates.</div>}
         <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 20 }}>
           <button onClick={back} disabled={idx === 0} style={btn(false)}>Back</button>
           {step === 'done'

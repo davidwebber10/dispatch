@@ -133,7 +133,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       // A runs and its server sends a form while B's card is still open.
       toolUse(id, { query: 'from:a' });
       toolUse(`${id}-b`, { query: 'from:b' });
-      // No turn end after A's answer: B's card must stay open (a result would end the turn and clear it).
+      // B's card is still open, so the turn cannot end when A's call ends: no `result` after A (a real
+      // CLI blocked on a request never sends one; the manager drops every open card at a result).
       waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, noResult: true });
       send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:a' }, tool_use_id: id } });
       send({ type: 'control_request', request_id: `req-${n}-b`, request: { subtype: 'can_use_tool', tool_name: 'mcp__gmail__search_threads', input: { query: 'from:b' }, tool_use_id: `${id}-b` } });
@@ -189,7 +190,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: w.toolUseId, content: 'DENIED' }] }, parent_tool_use_id: null });
         return;
       }
-      waiting.set(w.then, w.thenAgain ? { toolUseId: w.toolUseId, again: w.thenAgain } : { toolUseId: w.formToolUseId ?? w.toolUseId, ...(w.noResult ? { noResult: true } : {}) });
+      waiting.set(w.then, { toolUseId: w.thenAgain ? w.toolUseId : (w.formToolUseId ?? w.toolUseId), ...(w.thenAgain ? { again: w.thenAgain } : {}), ...(w.noResult ? { noResult: true } : {}) });
       send({ type: 'control_request', request_id: w.then, request: w.thenRequest ?? approval('search_threads') });
       return;
     }

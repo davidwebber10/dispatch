@@ -70,6 +70,7 @@ export const FEATURES = {
   'settings.plugins': hide(), // Settings > Plugins, plugin settings sections and plugin screens in the rail
   'settings.skills': hide(), // Settings > Skills marketplace
   'settings.telemetry': hide(), // Telemetry settings
+  share: hide(), // Share a thread live: the Share row, the Sharing chip and Settings > Sharing (it needs the owner's own share server)
   'model-picker': hide(), // The model picker (the default model applies)
   'effort-picker': hide(), // The effort picker
   'tool-json': hide(), // Raw tool-call JSON expanders (the one-line tool row stays)

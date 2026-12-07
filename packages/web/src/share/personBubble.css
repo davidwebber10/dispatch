@@ -1,0 +1,13 @@
+/* A human message in a shared thread (PersonBubble.tsx). Tokens only, so light and dark both work. */
+.person-msg { align-self: flex-end; max-width: 82%; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+.person-msg__from { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font: 600 var(--fs-12) var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-msg__dot { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; border-radius: 50%; color: var(--color-on-media); font: 600 var(--fs-7-5)/1 var(--font-sans); }
+.person-bubble {
+  padding: 10px 15px; border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-accent) 20%, var(--color-canvas));
+  border: 1px solid color-mix(in srgb, var(--color-accent) 40%, transparent);
+  color: var(--color-text-primary);
+  font: 400 var(--fs-14-5)/1.55 var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.person-bubble--own { background: var(--color-accent); border-color: transparent; color: var(--color-on-accent); font-weight: 500; }
+@media (max-width: 600px) { .person-msg { max-width: 92%; } }

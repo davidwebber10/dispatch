@@ -12,6 +12,7 @@ import { stepKind, stepPhrase, fmtSecs, type FoldStats, type StepKind } from './
 import type { ToolPair } from './leaves';
 import { argPairs, callState, errorLine, exitCode, mcpParts, parseObj, quietExit, resultSize, stepFailed, toolLook, type CallState, type Chip, type ToolLook } from './toolLook';
 import { Marquee } from '../../../common/Marquee';
+import { useIsMobile } from '../../../../hooks/useIsMobile';
 
 /**
  * The drawn parts of the tool-call look directions (toolLook.ts). Each part takes the data the
@@ -238,7 +239,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
 
   if (look === 'labeled') {
     return (
-      <button type="button" data-testid="tool-row" data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '8px 20px', gap: 10, alignItems: 'flex-start' }}>
+      <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '8px 20px', gap: 10, alignItems: 'flex-start' }}>
         <span style={{ paddingTop: 1 }}><KindIcon v={v} size={16} /></span>
         <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -261,7 +262,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
         ? <WarningCircle size={14} weight="fill" color={C_WARN} />
         : <span style={{ width: 8, height: 8, borderRadius: 'var(--radius-pill)', background: 'var(--color-pane)', border: '1.5px solid var(--color-text-tertiary)' }} />;
     return (
-      <button type="button" data-testid="tool-row" data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '6px 20px', gap: 12, alignItems: 'flex-start' }}>
+      <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '6px 20px', gap: 12, alignItems: 'flex-start' }}>
         {/* The dot sits on the rail MachineryBlock draws at x = 26px. */}
         <span style={{ width: 14, height: 18, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', zIndex: 1 }}>{dot}</span>
         <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -281,7 +282,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
   if (look === 'cards') {
     const tint = v.state === 'error' ? C_WARN : v.kind === 'mcp' ? 'var(--color-status-blue)' : v.kind === 'edit' ? 'var(--color-status-green)' : v.kind === 'run' ? 'var(--color-status-amber)' : 'var(--color-text-tertiary)';
     return (
-      <button type="button" data-testid="tool-row" data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 11, alignItems: 'flex-start' }}>
+      <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 11, alignItems: 'flex-start' }}>
         <span style={{ width: 30, height: 30, borderRadius: 'var(--radius-md)', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: `color-mix(in srgb, ${tint} 16%, transparent)` }}>
           <KindIcon v={v} size={16} color={`color-mix(in srgb, ${tint} 80%, var(--color-text-primary))`} />
         </span>
@@ -304,7 +305,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
     // The running call and a failed call are lit: a card with the whole command or args.
     const lit = v.state === 'running' ? ACCENT : C_WARN;
     return (
-      <button type="button" data-testid="tool-row" data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 10, alignItems: 'flex-start' }}>
+      <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} style={{ ...rowBtn, cursor, padding: '10px 12px', gap: 10, alignItems: 'flex-start' }}>
         <span style={{ paddingTop: 1 }}><KindIcon v={v} size={16} color={lit} /></span>
         <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -325,7 +326,7 @@ export function LookToolRow({ look, tool, result, open, expandable, onToggle }: 
 
   // compact (and a settled spotlight row): one dense line.
   return (
-    <button type="button" data-testid="tool-row" data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '0 20px', height: 28, gap: 8 }}>
+    <button type="button" data-testid="tool-row" data-share-toggle="" aria-expanded={expandable ? open : undefined} data-look={look} onClick={click} {...hover(true)} style={{ ...rowBtn, cursor, padding: '0 20px', height: 28, gap: 8 }}>
       <RailIcon on={look === 'G'}><KindIcon v={v} size={13} color="var(--color-text-tertiary)" /></RailIcon>
       <span style={{ ...ellipsis, flexShrink: 0, maxWidth: '60%', font: SANS(12.5, 500), color: 'var(--color-text-secondary)' }}>
         {v.server && <span style={{ fontWeight: 400, color: 'var(--color-text-tertiary)' }}>{v.server} · </span>}{v.title}
@@ -495,6 +496,9 @@ export function FailedBadge({ count, turnFailed, plain = false }: { count: numbe
 }
 
 export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, pairs, body, liveCall, turnFailed = false }: LookFoldProps) {
+  // On a phone the title gets the whole first line and the rest goes to a small second line under
+  // it (owner 2026-12-04: the badge and the time left the live step a third of the row).
+  const phone = useIsMobile();
   const failed = s.errors.length > 0;
   const meta = [secs !== undefined ? fmtSecs(secs) : '', `${s.steps} step${s.steps !== 1 ? 's' : ''}`].filter(Boolean).join(' · ');
   const label = s.running ? `Working: ${live}, ${meta}` : summary;
@@ -504,24 +508,28 @@ export function LookFold({ look, open, onToggle, stats: s, secs, live, summary, 
     : turnFailed
       ? <WarningCircle size={16} weight="fill" color={C_ERR} style={{ flexShrink: 0 }} />
       : <CheckCircle size={16} weight={look === 'rail' ? 'regular' : 'fill'} color="var(--color-text-tertiary)" style={{ flexShrink: 0 }} />;
-  const text = s.running
-    ? <>
-        {/* The live step and the settled line scroll to their end with a fade (Marquee), as in the shipped look (fe91b7ae). */}
-        <Marquee text={live} style={{ flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)' }} />
-        {badge}
-        <span style={{ flexShrink: 0, font: MONO(11.5), color: 'var(--color-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>
-      </>
-    : <>
-        <Marquee text={summary} style={{ flex: look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G' ? '0 1 auto' : '1 1 auto', font: SANS(13) }} />
-        {badge}
-        {s.diff && <span style={{ flexShrink: 0, font: MONO(11), color: C_ADD }}>+{s.diff.add} −{s.diff.del}</span>}
-        {look !== 'cards' && look !== 'labeled' && <KindStack pairs={pairs} />}
-        {(look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G') && <span style={{ flex: 1 }} />}
-      </>;
+  const spacer = look === 'compact' || look === 'rail' || look === 'spotlight' || look === 'G';
+  // The live step and the settled line scroll to their end with a fade (Marquee), as in the shipped look (fe91b7ae).
+  const title = s.running
+    ? <Marquee text={live} style={{ flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)' }} />
+    : <Marquee text={summary} style={{ flex: !phone && spacer ? '0 1 auto' : '1 1 auto', font: SANS(13) }} />;
+  const diff = !s.running && s.diff && <span style={{ flexShrink: 0, font: MONO(phone ? 10.5 : 11), color: C_ADD }}>+{s.diff.add} −{s.diff.del}</span>;
+  const kinds = !s.running && look !== 'cards' && look !== 'labeled' && <KindStack pairs={pairs} size={phone ? 11 : 12} />;
+  const time = s.running && <span style={{ flexShrink: 0, font: MONO(phone ? 10.5 : 11.5), color: 'var(--color-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>;
+  const text = <>{title}{badge}{time}{diff}{kinds}{!s.running && spacer && <span style={{ flex: 1 }} />}</>;
   const caret = <CaretRight size={11} weight="bold" style={{ flexShrink: 0, color: 'var(--color-text-tertiary)', transition: 'transform .12s ease', transform: open ? 'rotate(90deg)' : 'none' }} />;
   const row = (style: CSSProperties, extra?: ReactNode) => (
-    <button type="button" aria-expanded={open} aria-label={label} onClick={onToggle} data-testid="activity-fold-row" data-look={look} {...hover(look !== 'cards')} style={{ ...rowBtn, cursor: 'pointer', gap: 10, color: 'var(--color-text-secondary)', ...style }}>
-      {icon}{text}{extra}{caret}
+    <button type="button" aria-expanded={open} aria-label={label} onClick={onToggle} data-share-toggle="" data-testid="activity-fold-row" data-look={look} data-layout={phone ? 'stacked' : undefined} {...hover(look !== 'cards')} style={{ ...rowBtn, cursor: 'pointer', gap: 10, color: 'var(--color-text-secondary)', ...style, ...(phone ? { paddingTop: 6, paddingBottom: 6 } : null) }}>
+      {phone
+        ? <>
+            {icon}
+            <span style={{ flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+              {title}
+              <span data-testid="fold-row-meta" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, color: 'var(--color-text-tertiary)' }}>{badge}{time}{diff}{kinds}{extra}</span>
+            </span>
+          </>
+        : <>{icon}{text}{extra}</>}
+      {caret}
     </button>
   );
   const shell = (style: CSSProperties, head: ReactNode) => (

@@ -338,12 +338,12 @@ export const TOOLS = [
   // --- plugins and skills (read-only; docs/superpowers/specs/2026-11-07-plugins-design.md, section 9) ---
   {
     name: 'plugin_list',
-    description: 'The plugins this Dispatch has: id, name, version, enabled, and whether each is local, bundled or installed. Read-only. A new plugin folder is the owner\'s call: one that appears on its own stays disabled until the owner enables it.',
+    description: 'The plugins this workspace has: id, name, version, enabled, and whether each is local, bundled or installed. Read-only. A new plugin folder is the owner\'s call: one that appears on its own stays disabled until the owner enables it.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'skill_list',
-    description: 'The skills this Dispatch has: id, name, version, description, and whether each is enabled. Read-only. Enabled skills are already in your system prompt under "## Skill:".',
+    description: 'The skills this workspace has: id, name, version, description, and whether each is enabled. Read-only. Enabled skills are already in your system prompt under "## Skill:".',
     inputSchema: { type: 'object', properties: {} },
   },
   // --- peer/thread tools: every non-archived thread in the project, not just typed agents ---

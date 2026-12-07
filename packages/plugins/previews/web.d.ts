@@ -9,7 +9,9 @@ export function inferKind(p: Partial<PreviewDoc>): DropKind;
 export function maskSecret(v: string): string;
 export function expireSecret<T extends Partial<PreviewDoc>>(doc: T, now?: number): T | null;
 export function parseCsv(text: string): string[][];
-export function filterPreviews<T extends PreviewDoc>(items: T[], f: { project?: string | null; thread?: string | null; query?: string }, nameOf?: (id: string) => string | undefined): T[];
+export function filterPreviews<T extends PreviewDoc>(items: T[], f: { project?: string | null; thread?: string | null; query?: string; unread?: boolean; keep?: Set<string> | null }, nameOf?: (id: string) => string | undefined): T[];
+/** The ids of the unread items of a list (secrets are never unread). */
+export function unreadIds(items: Partial<PreviewDoc & { secret: unknown }>[]): string[];
 export function projectsWithPreviews(items: PreviewDoc[], nameOf?: (id: string) => string | undefined): { id: string; name: string; count: number }[];
 export function threadsWithPreviews(items: PreviewDoc[], project: string | null): { id: string; label: string; count: number }[];
 export function looksLikeMarkdown(text: string, title?: string): boolean;

@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, type ComponentType } from 'react';
 import { usePluginRegistry, type PluginSettingsSection } from '../../plugins/registry';
 import { pluginIcon } from '../../plugins/sdk';
 import { PluginBoundary } from '../../plugins/PluginBoundary';
-import { PaintBrush, Bell, Microphone, Robot, ChatCircle, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap } from '@phosphor-icons/react';
+import { PaintBrush, Bell, Microphone, Robot, ChatCircle, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap, ShareNetwork } from '@phosphor-icons/react';
 import { WaveformIcon } from '../common/WaveformIcon';
 import type { Icon } from '@phosphor-icons/react';
 import { Spinner } from '../common/Spinner';
@@ -41,6 +41,7 @@ const SecretsSection = lazySection('SecretsSection');
 const ToolsSection = lazySection('ToolsSection');
 const AccessSection = lazySection('AccessSection');
 const ServersSection = lazySection('ServersSection');
+const SharingSection = lazySection('SharingSection');
 const PluginsSection = lazySection('PluginsSection');
 const SkillsSection = lazySection('SkillsSection');
 const AboutSection = lazySection('AboutSection');
@@ -58,7 +59,7 @@ const AboutSection = lazySection('AboutSection');
 export type SettingsSectionKey =
   | 'appearance' | 'notifications' | 'dictation' | 'voice'
   | 'agents' | 'chat' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
-  | 'devices' | 'servers' | 'plugins' | 'skills' | 'about';
+  | 'devices' | 'servers' | 'sharing' | 'plugins' | 'skills' | 'about';
 
 export type SettingsGroup = 'YOU' | 'AGENTS' | 'THIS MAC' | 'PLUGINS';
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = ['YOU', 'AGENTS', 'THIS MAC'];
@@ -91,6 +92,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: 'tools', group: 'AGENTS', label: 'Tools', blurb: 'CLI tools and sign-ins', icon: Wrench, Component: ToolsSection, feature: 'settings.tools' },
   { key: 'devices', group: 'THIS MAC', label: 'Devices & access', blurb: 'Sign in a phone, your devices', icon: DeviceMobile, Component: AccessSection, feature: 'settings.devices' },
   { key: 'servers', group: 'THIS MAC', label: 'Servers', blurb: 'Other Dispatch machines', icon: HardDrives, Component: ServersSection, feature: 'settings.servers' },
+  { key: 'sharing', group: 'THIS MAC', label: 'Sharing', blurb: 'Share a live thread by link', icon: ShareNetwork, Component: SharingSection, feature: 'share' },
   { key: 'plugins', group: 'THIS MAC', label: 'Plugins', blurb: 'Plugins and marketplaces', icon: PuzzlePiece, Component: PluginsSection, feature: 'settings.plugins' },
   { key: 'skills', group: 'THIS MAC', label: 'Skills', blurb: 'Texts every thread gets', icon: GraduationCap, Component: SkillsSection, feature: 'settings.skills' },
   { key: 'about', group: 'THIS MAC', label: 'About & updates', blurb: 'Version, updates, setup', icon: Info, Component: AboutSection, feature: 'settings.about' },

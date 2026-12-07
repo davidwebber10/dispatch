@@ -28,7 +28,11 @@ import { fontVar, fontVarInput } from '../../lib/fontSize';
 export interface PillComposerProps {
   value: string;
   onChange: (value: string) => void;
-  onSend: () => void;
+  /**
+   * Sends the message. Return false, or a promise of false or a rejected one, when the send failed:
+   * on a phone the keyboard then stays open for a retry. Anything else counts as sent.
+   */
+  onSend: () => void | boolean | Promise<unknown>;
   /** False greys the ↑ out. Hosts count attachments as well as text. */
   canSend: boolean;
   stopMode?: boolean;
@@ -89,6 +93,16 @@ export function PillComposer({
   maxLines, maxHeight, onTallChange, handle, floating, slash, look, focusSignal = 0,
 }: PillComposerProps) {
   const own = useRef<HTMLTextAreaElement | null>(null);
+  // On a phone a send that succeeds closes the keyboard (owner, 2026-12-04; Settings → Appearance →
+  // Close keyboard after sending, on by default). A failed send keeps it open. The desktop keeps its focus.
+  const closeKeyboard = useSettings((s) => s.closeKeyboardOnSend);
+  const send = () => {
+    const r = onSend();
+    if (!mobile || !closeKeyboard || r === false) return;
+    const blur = () => { const el = own.current; if (el && document.activeElement === el) el.blur(); };
+    if (r && typeof (r as Promise<unknown>).then === 'function') (r as Promise<unknown>).then((v) => { if (v !== false) blur(); }, () => {});
+    else blur();
+  };
   // The open tab's composer takes the focus and pulses once (2026-11-16). Two frames late: a CLI view
   // gives its terminal the focus one frame after it opens, and the composer must be the last to take it.
   const [flash, setFlash] = useState(false);
@@ -220,14 +234,14 @@ export function PillComposer({
     if (!p) return;
     if (value !== p.text) { if (Date.now() - p.at > 1000) pendingSend.current = null; return; }
     pendingSend.current = null;
-    if (canSend) onSend();
+    if (canSend) send();
   });
   const composerCtx: ComposerCtx = {
     surface: pluginContext?.surface ?? 'unknown', terminalId: pluginContext?.terminalId, sessionId: pluginContext?.sessionId, value,
     insert: (t) => onChange(value ? `${value}${/\s$/.test(value) ? '' : ' '}${t}` : t),
     set: (t) => onChange(t),
     send: (t) => {
-      if (t === undefined || t === value) { if (canSend) onSend(); return; }
+      if (t === undefined || t === value) { if (canSend) send(); return; }
       pendingSend.current = { text: t, at: Date.now() };
       onChange(t);
     },
@@ -343,7 +357,7 @@ export function PillComposer({
           onKeyDown={(e) => {
             textareaProps?.onKeyDown?.(e);
             if (e.defaultPrevented || e.nativeEvent.isComposing) return;
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (stopMode && !canSend) return; if (canSend) onSend(); }
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (stopMode && !canSend) return; if (canSend) send(); }
           }}
           /* 16px on a phone: anything smaller makes iOS zoom the page on focus. */
           style={{
@@ -364,7 +378,7 @@ export function PillComposer({
         </button>
       )}
       {full && mobile && (
-        <FullComposer value={value} onChange={onChange} onSend={onSend} canSend={canSend} onClose={() => setFull(false)}
+        <FullComposer value={value} onChange={onChange} onSend={send} canSend={canSend} onClose={() => setFull(false)}
           placeholder={placeholder} sendLabel={sendLabel} textareaProps={{ autoCapitalize: textareaProps?.autoCapitalize, autoCorrect: textareaProps?.autoCorrect, spellCheck: textareaProps?.spellCheck }} />
       )}
       {/* A host key shares the mic's place. With none, the mic is the grid item itself, as before. */}
@@ -377,7 +391,7 @@ export function PillComposer({
       ) : (
         <button type="button" aria-label={sendLabel} title={sendLabel} disabled={!canSend}
           onMouseDown={(e) => e.preventDefault()}
-          onClick={onSend}
+          onClick={send}
           style={ask
             /* OS: the primary Button, at half opacity while disabled. */
             ? { ...circle, gridArea: 'send', background: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: canSend ? 1 : 0.5, cursor: canSend ? 'pointer' : 'default', transition: 'opacity .15s' }

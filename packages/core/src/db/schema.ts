@@ -695,4 +695,106 @@ function initializeSchema(db: Database.Database): void {
   // finds the tool facts of a turn with no read of a fact row. An index only: no column of
   // `usage_facts` changes. See db/telemetry.ts initToolTurnIndex.
   migrate(db, 'usage-facts-tool-turn-index', () => initToolTurnIndex(db));
+  // Thread origin (sessions/thread-origin.ts): who started a thread from outside the box, e.g. a host
+  // that shows its chats as its own assistant. JSON; NULL: a thread started on the box (every older row).
+  migrate(db, 'thread-origin', () => {
+    const cols = db.pragma('table_info(terminals)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'origin')) db.exec('ALTER TABLE terminals ADD COLUMN origin TEXT');
+  });
+  // Share a thread live (spec 2026-12-01): one row per share. The PIN stays on this computer so the
+  // owner can read it again in Thread details; the relay keeps only its salted hash. A live share has
+  // ended_at NULL. Times are epoch milliseconds; expires_at NULL is "until stopped".
+  migrate(db, 'thread-shares', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS thread_shares (
+      id          TEXT PRIMARY KEY,
+      terminal_id TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      mode        TEXT NOT NULL,
+      tools       TEXT NOT NULL DEFAULT '[]',
+      pin         TEXT NOT NULL,
+      expires_at  INTEGER,
+      created_at  INTEGER NOT NULL,
+      ended_at    INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS thread_shares_live ON thread_shares(terminal_id, ended_at);
+  `));
+  // The approval policy of a share's viewer prompts (owner request 2026-12-01): ask | filter | allow.
+  migrate(db, 'thread-shares-approval', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'approval')) db.exec("ALTER TABLE thread_shares ADD COLUMN approval TEXT NOT NULL DEFAULT 'filter'");
+  });
+  // Security review 2026-12-01: the history choice of a share (item 8), the journal position it began at,
+  // and the viewer turns that hold the tool gate (item 1: a daemon restart during one keeps it closed).
+  migrate(db, 'thread-shares-history', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'history')) db.exec('ALTER TABLE thread_shares ADD COLUMN history INTEGER NOT NULL DEFAULT 0');
+    if (!cols.some((c) => c.name === 'start_seq')) db.exec('ALTER TABLE thread_shares ADD COLUMN start_seq INTEGER NOT NULL DEFAULT 0');
+  });
+  // Hide secrets (owner decision 2026-12-01): 1 = the known secret values are masked for the viewers (the default).
+  migrate(db, 'thread-shares-mask-secrets', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'mask_secrets')) db.exec('ALTER TABLE thread_shares ADD COLUMN mask_secrets INTEGER NOT NULL DEFAULT 1');
+  });
+  // Allow images (spec 2026-12-01-share-viewer-images-design.md): 1 = an Interact viewer may attach an image (off by default).
+  migrate(db, 'thread-shares-images', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'images')) db.exec('ALTER TABLE thread_shares ADD COLUMN images INTEGER NOT NULL DEFAULT 0');
+  });
+  migrate(db, 'share-viewer-turns', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS share_viewer_turns (
+      terminal_id TEXT PRIMARY KEY,
+      share_id    TEXT NOT NULL,
+      nonce       TEXT NOT NULL,
+      name        TEXT NOT NULL,
+      tools       TEXT NOT NULL DEFAULT '[]',
+      phase       TEXT NOT NULL,
+      cwd         TEXT,
+      started_at  INTEGER NOT NULL
+    );
+  `));
+  // A shared viewer's message (spec 2026-12-01 "Viewer source on messages"): the viewer's name rides
+  // with the durable `viewer` source, so the history shows who wrote it. NULL for every other source.
+  migrate(db, 'message-source-name', () => {
+    const cols = db.pragma('table_info(message_source)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'name')) db.exec('ALTER TABLE message_source ADD COLUMN name TEXT');
+  });
+  // Share tabs (2026-12-02): the tabs a link shows (a JSON list, `files` and `<plugin>:<tab>`), and the cards a
+  // plugin published for one thread's tab (share/tabs.ts). The Inbox tab is built from its documents, not stored here.
+  migrate(db, 'thread-shares-tabs', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'tabs')) db.exec("ALTER TABLE thread_shares ADD COLUMN tabs TEXT NOT NULL DEFAULT '[]'");
+  });
+  // The owner's "show or hide tool calls" choice, as the owner's page last sent it (2026-12-02): the viewers follow it.
+  migrate(db, 'thread-shares-tool-calls', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'tool_calls')) db.exec('ALTER TABLE thread_shares ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0');
+  });
+  // End-to-end encryption (protocol 2, 2026-12-02): the share's key (base64url, 32 bytes; it goes only into the link's
+  // `#k=`), wiped when the share ends, and the last prompt counter seen per viewer (a JSON object), so a replayed old
+  // prompt is refused after a daemon restart. A live row with no key is from protocol 1: it ends at restore.
+  migrate(db, 'thread-shares-e2e', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'e2e_key')) db.exec('ALTER TABLE thread_shares ADD COLUMN e2e_key TEXT');
+    if (!cols.some((c) => c.name === 'e2e_seen')) db.exec("ALTER TABLE thread_shares ADD COLUMN e2e_seen TEXT NOT NULL DEFAULT '{}'");
+  });
+  // The host counter's high-water mark (Fable L9): a restart with the clock behind still counts above the last run.
+  migrate(db, 'thread-shares-e2e-hwm', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'e2e_hwm')) db.exec('ALTER TABLE thread_shares ADD COLUMN e2e_hwm INTEGER NOT NULL DEFAULT 0');
+  });
+  // The share server each share was made on (Fable L8): a settings change does not move an old link.
+  migrate(db, 'thread-shares-server-url', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'server_url')) db.exec('ALTER TABLE thread_shares ADD COLUMN server_url TEXT');
+  });
+  migrate(db, 'share-tab-cards', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS share_tab_cards (
+      plugin_id   TEXT NOT NULL,
+      tab         TEXT NOT NULL,
+      terminal_id TEXT NOT NULL,
+      cards       TEXT NOT NULL,
+      updated_at  INTEGER NOT NULL,
+      PRIMARY KEY (plugin_id, tab, terminal_id)
+    );
+  `));
 }

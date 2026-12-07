@@ -4,6 +4,7 @@ import { CARD_FIELDS_SCHEMA } from '../../src/overseer/agency-shared.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
+const ROW = { status: 'idle', config: { origin: 'endless' } };
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 describe('memory MCP server', () => {
@@ -100,19 +101,20 @@ describe('memory MCP server', () => {
 
   it('message_thread arms the report, looks for a pending question, then sends a normal turn; an unknown thread sends nothing', async () => {
     const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
       .mockResolvedValueOnce(json(200, { armed: true }))
       .mockResolvedValueOnce(json(200, null))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
     const r = await callTool('message_thread', { id: 't9', text: 'Also fix the logout.' });
     expect(JSON.parse((r.content[0] as any).text)).toEqual({ ok: true, id: 't9', path: 'turn' });
-    expect(calls(fetchMock)).toEqual([['/api/endless/arm', 'POST'], ['/api/terminals/t9/permission', 'GET'], ['/api/terminals/t9/message', 'POST']]);
+    expect(calls(fetchMock)).toEqual([['/api/terminals/t9', 'GET'], ['/api/endless/arm', 'POST'], ['/api/terminals/t9/permission', 'GET'], ['/api/terminals/t9/message', 'POST']]);
 
-    const bad = vi.fn().mockResolvedValueOnce(json(400, { error: 'unknown thread: nope' }));
+    const bad = vi.fn().mockResolvedValueOnce(json(404, { error: 'Thread not found' })).mockResolvedValueOnce(json(400, { error: 'unknown thread: nope' }));
     vi.stubGlobal('fetch', bad);
     const r2 = await callTool('message_thread', { id: 'nope', text: 'hi' });
     expect((r2.content[0] as any).text).toBe('Error: unknown thread: nope');
-    expect(bad).toHaveBeenCalledTimes(1);
+    expect(calls(bad)).toEqual([['/api/terminals/nope', 'GET'], ['/api/endless/arm', 'POST']]);
   });
 
   describe('message_thread on a thread parked on an AskUserQuestion card', () => {
@@ -123,14 +125,15 @@ describe('memory MCP server', () => {
 
     it('answers the card with the text (deny + reply + requestId) and sends no turn', async () => {
       const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
         .mockResolvedValueOnce(json(200, { armed: true }))
         .mockResolvedValueOnce(json(200, PENDING))
         .mockResolvedValueOnce(new Response(null, { status: 204 }));
       vi.stubGlobal('fetch', fetchMock);
       const r = await callTool('message_thread', { id: 't9', text: 'Outlet first.' });
       expect(r.isError).toBeUndefined();
-      expect(calls(fetchMock)).toEqual([['/api/endless/arm', 'POST'], ['/api/terminals/t9/permission', 'GET'], ['/api/terminals/t9/permission', 'POST']]);
-      expect(bodyOf(fetchMock, 2)).toEqual({ decision: 'deny', reply: 'Outlet first.', requestId: 'req-7' });
+      expect(calls(fetchMock)).toEqual([['/api/terminals/t9', 'GET'], ['/api/endless/arm', 'POST'], ['/api/terminals/t9/permission', 'GET'], ['/api/terminals/t9/permission', 'POST']]);
+      expect(bodyOf(fetchMock, 3)).toEqual({ decision: 'deny', reply: 'Outlet first.', requestId: 'req-7' });
       const out = JSON.parse((r.content[0] as any).text);
       expect(out).toMatchObject({ ok: true, id: 't9', path: 'question-answer' });
       expect(out.note).toMatch(/answered the question card/i);
@@ -138,6 +141,7 @@ describe('memory MCP server', () => {
 
     it('falls back to a normal turn when the harness cannot take a reply (409), and says so', async () => {
       const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
         .mockResolvedValueOnce(json(200, { armed: true }))
         .mockResolvedValueOnce(json(200, PENDING))
         .mockResolvedValueOnce(json(409, { error: 'this harness cannot take a reply to a question' }))
@@ -145,7 +149,7 @@ describe('memory MCP server', () => {
       vi.stubGlobal('fetch', fetchMock);
       const r = await callTool('message_thread', { id: 't9', text: 'Outlet first.' });
       expect(r.isError).toBeUndefined();
-      expect(calls(fetchMock).map((c) => c[0])).toEqual(['/api/endless/arm', '/api/terminals/t9/permission', '/api/terminals/t9/permission', '/api/terminals/t9/message']);
+      expect(calls(fetchMock).map((c) => c[0])).toEqual(['/api/terminals/t9', '/api/endless/arm', '/api/terminals/t9/permission', '/api/terminals/t9/permission', '/api/terminals/t9/message']);
       const out = JSON.parse((r.content[0] as any).text);
       expect(out).toMatchObject({ ok: true, id: 't9', path: 'turn' });
       expect(out.note).toMatch(/cannot take a reply/i);
@@ -153,6 +157,7 @@ describe('memory MCP server', () => {
 
     it('falls back to a normal turn when the question is gone (404) and no new question is pending', async () => {
       const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
         .mockResolvedValueOnce(json(200, { armed: true }))
         .mockResolvedValueOnce(json(200, PENDING))
         .mockResolvedValueOnce(json(404, { error: 'no pending question with that requestId' }))
@@ -161,11 +166,12 @@ describe('memory MCP server', () => {
       vi.stubGlobal('fetch', fetchMock);
       const r = await callTool('message_thread', { id: 't9', text: 'Outlet first.' });
       expect(JSON.parse((r.content[0] as any).text)).toMatchObject({ ok: true, path: 'turn' });
-      expect(calls(fetchMock)[4]).toEqual(['/api/terminals/t9/message', 'POST']);
+      expect(calls(fetchMock)[5]).toEqual(['/api/terminals/t9/message', 'POST']);
     });
 
     it('a 404 because a NEW question replaced the old one sends nothing, disarms, and tells Chat to read the new card', async () => {
       const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
         .mockResolvedValueOnce(json(200, { armed: true }))
         .mockResolvedValueOnce(json(200, PENDING))
         .mockResolvedValueOnce(json(404, { error: 'no pending question with that requestId' }))
@@ -176,11 +182,12 @@ describe('memory MCP server', () => {
       expect(r.isError).toBe(true);
       expect((r.content[0] as any).text).toMatch(/new question card is pending \(requestId req-8\)\. Nothing was sent/);
       expect(calls(fetchMock).map((c) => c[0])).not.toContain('/api/terminals/t9/message');
-      expect(calls(fetchMock)[4]).toEqual(['/api/endless/disarm', 'POST']);
+      expect(calls(fetchMock)[5]).toEqual(['/api/endless/disarm', 'POST']);
     });
 
     it('a 404 followed by a FAILED look at the card sends nothing, disarms, and returns the error', async () => {
       const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
         .mockResolvedValueOnce(json(200, { armed: true }))
         .mockResolvedValueOnce(json(200, PENDING))
         .mockResolvedValueOnce(json(404, { error: 'no pending question with that requestId' }))
@@ -191,22 +198,24 @@ describe('memory MCP server', () => {
       expect(r.isError).toBe(true);
       expect((r.content[0] as any).text).toBe('Error: daemon busy');
       expect(calls(fetchMock).map((c) => c[0])).not.toContain('/api/terminals/t9/message');
-      expect(calls(fetchMock)[4]).toEqual(['/api/endless/disarm', 'POST']);
+      expect(calls(fetchMock)[5]).toEqual(['/api/endless/disarm', 'POST']);
     });
 
     it('a held tool call (no questions) is not a question: the text goes as a normal turn', async () => {
       const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
         .mockResolvedValueOnce(json(200, { armed: true }))
         .mockResolvedValueOnce(json(200, { requestId: 'r1', toolName: 'Bash', input: { command: 'ls' } }))
         .mockResolvedValueOnce(new Response(null, { status: 204 }));
       vi.stubGlobal('fetch', fetchMock);
       const r = await callTool('message_thread', { id: 't9', text: 'go on' });
       expect(JSON.parse((r.content[0] as any).text)).toMatchObject({ path: 'turn' });
-      expect(calls(fetchMock).map((c) => c[0])).toEqual(['/api/endless/arm', '/api/terminals/t9/permission', '/api/terminals/t9/message']);
+      expect(calls(fetchMock).map((c) => c[0])).toEqual(['/api/terminals/t9', '/api/endless/arm', '/api/terminals/t9/permission', '/api/terminals/t9/message']);
     });
 
     it('a failed look at the card (an older daemon refuses it) still sends a normal turn', async () => {
       const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
         .mockResolvedValueOnce(json(200, { armed: true }))
         .mockResolvedValueOnce(json(403, { error: 'owner_only' }))
         .mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -217,6 +226,7 @@ describe('memory MCP server', () => {
 
     it('any other failure of the answer disarms and returns the error', async () => {
       const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
         .mockResolvedValueOnce(json(200, { armed: true }))
         .mockResolvedValueOnce(json(200, PENDING))
         .mockResolvedValueOnce(json(500, { error: 'boom' }))
@@ -225,7 +235,7 @@ describe('memory MCP server', () => {
       const r = await callTool('message_thread', { id: 't9', text: 'x' });
       expect(r.isError).toBe(true);
       expect((r.content[0] as any).text).toBe('Error: boom');
-      expect(calls(fetchMock).map((c) => c[0])).toEqual(['/api/endless/arm', '/api/terminals/t9/permission', '/api/terminals/t9/permission', '/api/endless/disarm']);
+      expect(calls(fetchMock).map((c) => c[0])).toEqual(['/api/terminals/t9', '/api/endless/arm', '/api/terminals/t9/permission', '/api/terminals/t9/permission', '/api/endless/disarm']);
     });
   });
 
@@ -308,13 +318,28 @@ describe('memory MCP server', () => {
     expect((list.content[0] as any).text).toBe('Open: N1\n\nProject rules:\n- N4 · Never deploy on Fridays');
   });
 
-  it('message_thread on a thread that Chat did not start returns the error and sends nothing', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(json(400, { error: 'not a Chat thread: t2' }));
+  it('message_thread on a thread that Chat did not start sends a plain turn: no arm, no look at its card (v4.19.0)', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, { status: 'idle', config: { origin: 'user' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
-    const r = await callTool('message_thread', { id: 't2', text: 'hi' });
+    const r = await callTool('message_thread', { id: 't2', text: 'The user says: ship it.' });
+    expect(r.isError).toBeUndefined();
+    const out = JSON.parse((r.content[0] as any).text);
+    expect(out).toMatchObject({ ok: true, id: 't2', path: 'turn' });
+    expect(out.note).toMatch(/did not start this thread/);
+    expect(calls(fetchMock)).toEqual([['/api/terminals/t2', 'GET'], ['/api/terminals/t2/message', 'POST']]);
+    expect(bodyOf(fetchMock, 1)).toEqual({ text: 'The user says: ship it.', source: 'coordinator' });
+  });
+
+  it('message_thread on a thread that Chat did not start returns a refused send as the error, with no arm', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, { status: 'idle', config: {} }))
+      .mockResolvedValueOnce(json(403, { error: 'out_of_scope', message: 'Chat may message an agent thread of any project, but not a shell tab.' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const r = await callTool('message_thread', { id: 'sh1', text: 'ls' });
     expect(r.isError).toBe(true);
-    expect((r.content[0] as any).text).toBe('Error: not a Chat thread: t2');
-    expect(calls(fetchMock)).toEqual([['/api/endless/arm', 'POST']]);
+    expect(calls(fetchMock).map((c) => c[0])).not.toContain('/api/endless/arm');
   });
 
   it('spawn_agent sends no task when the arm fails, and returns the error', async () => {
@@ -332,6 +357,7 @@ describe('memory MCP server', () => {
 
   it('message_thread: a failed send disarms, then returns the send error', async () => {
     const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, ROW))
       .mockResolvedValueOnce(json(200, { armed: true }))
       .mockResolvedValueOnce(json(200, null))
       .mockResolvedValueOnce(json(500, { error: 'boom' }))
@@ -340,8 +366,8 @@ describe('memory MCP server', () => {
     const r = await callTool('message_thread', { id: 't9', text: 'hi' });
     expect(r.isError).toBe(true);
     expect((r.content[0] as any).text).toMatch(/\/api\/terminals\/t9\/message -> 500/);
-    expect(calls(fetchMock)).toEqual([['/api/endless/arm', 'POST'], ['/api/terminals/t9/permission', 'GET'], ['/api/terminals/t9/message', 'POST'], ['/api/endless/disarm', 'POST']]);
-    expect(bodyOf(fetchMock, 3)).toEqual({ terminalId: 't9' });
+    expect(calls(fetchMock)).toEqual([['/api/terminals/t9', 'GET'], ['/api/endless/arm', 'POST'], ['/api/terminals/t9/permission', 'GET'], ['/api/terminals/t9/message', 'POST'], ['/api/endless/disarm', 'POST']]);
+    expect(bodyOf(fetchMock, 4)).toEqual({ terminalId: 't9' });
   });
 
   it('spawn_agent: a failed send disarms, then deletes the thread, and returns the send error even if both fail', async () => {

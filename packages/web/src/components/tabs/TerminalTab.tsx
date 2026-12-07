@@ -26,6 +26,7 @@ import { DocViewer } from '../endless/DocViewer';
 import { useThreadDocChips } from '../threadDocs';
 import { useActiveTheme } from '../../themes/apply';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
+import { OwnerPresence } from '../share/OwnerPresence';
 
 type SoftKey = { label: string; seq: string; title?: string; Icon?: Icon };
 // Slash commands live in a searchable sheet behind the "/" key. Run-commands end
@@ -279,6 +280,9 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   const scrollOverlayRef = useRef<HTMLDivElement>(null);
   const sockRef = useRef<ReturnType<typeof openTerminalSocket> | null>(null);
   const termRef = useRef<XTerm | null>(null);
+  // The terminal and its frame as state, for the share presence layer (viewers' pointers on cells).
+  const [presenceTerm, setPresenceTerm] = useState<XTerm | null>(null);
+  const [frameEl, setFrameEl] = useState<HTMLDivElement | null>(null);
   const [meta, setMeta] = useState<Terminal | null>(null);
   const cachedType = useTabs((s) => findTerminal(s.byProject, terminalId)?.type);
   const termType = cachedType ?? meta?.type;
@@ -384,6 +388,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     }
     termRef.current = term;
     if (hostRef.current) { try { term.open(hostRef.current); } catch { /* jsdom */ } }
+    setPresenceTerm(term);
 
     // --- Progressive scrollback ---
     // The phone attaches with 256 KB and steps up on a scroll to the top. Desktop attaches with
@@ -1008,6 +1013,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       // at unmount time, both the old and the new socket are in this set.
       openSockets.forEach((s) => s.close());
       openSockets.clear();
+      setPresenceTerm(null);
       term.dispose();
       sockRef.current = null;
       termRef.current = null;
@@ -1047,12 +1053,14 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   // text and the Enter as SEPARATE writes — "text\r" in one write makes the agent
   // TUI treat the \r as a literal newline (message staged, not submitted); a
   // standalone Enter is recognized as submit.
-  function sendMobileInput() {
+  // False: nothing went out (an empty box, no socket): the phone keeps its keyboard for a retry.
+  function sendMobileInput(): boolean {
     const v = mobileInput;
-    if (!v) return;
-    sockRef.current?.send(v);
+    if (!v || !sockRef.current) return false;
+    sockRef.current.send(v);
     setTimeout(() => sockRef.current?.send('\r'), 80);
     clearMobileInput();
+    return true;
   }
 
   const { slash: slashCmds } = keysFor(meta?.type);
@@ -1075,7 +1083,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
           drives the flex layout width (which previously blew the column out).
           On mobile the terminal is a rounded card with a thin frame (the pane bg
           shows through the 2px margin). */}
-      <div data-testid="term-frame" data-flash={flash || undefined} style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', background: isMobile ? 'var(--color-terminal)' : undefined, ...(isMobile && !grokFlush ? { margin: '2px 8px', borderRadius: 'var(--radius-xl)' } : {}) }}>
+      <div ref={setFrameEl} data-testid="term-frame" data-flash={flash || undefined} style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', background: isMobile ? 'var(--color-terminal)' : undefined, ...(isMobile && !grokFlush ? { margin: '2px 8px', borderRadius: 'var(--radius-xl)' } : {}) }}>
         {/* The pulse when the tab opens: a ring on the inside edge, over the terminal, then it fades. */}
         {!isMobile && <div aria-hidden style={{ position: 'absolute', inset: 0, zIndex: 4, pointerEvents: 'none', boxShadow: `inset 0 0 0 2px color-mix(in srgb, var(--color-accent) ${flash ? 80 : 0}%, transparent)`, transition: flash ? 'none' : 'box-shadow .5s ease-out' }} />}
         {/* inset (not padding): FitAddon measures the host's width, and padding on
@@ -1088,6 +1096,9 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
         {/* Stable transparent touch surface (mobile): the gesture lands here, never
             on the xterm spans that get destroyed on every repaint. Sits above the
             terminal but below the jump-to-latest button. */}
+        {/* Share a thread live: the viewers' pointers and highlights on the cells, and the owner's own
+            pointer out to them (desktop, live share only). */}
+        {!isMobile && <OwnerPresence terminalId={terminalId} kind="cli" container={frameEl} term={presenceTerm} />}
         {isMobile && <div ref={scrollOverlayRef} data-testid="term-scroll-overlay" style={{ position: 'absolute', inset: 0, zIndex: 3, touchAction: 'none' }} />}
         {loading && (
           <div style={{ position: 'absolute', inset: 0, zIndex: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--color-terminal)', pointerEvents: 'none' }}>

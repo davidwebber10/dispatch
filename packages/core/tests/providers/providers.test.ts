@@ -96,6 +96,19 @@ describe('claude-code provider', () => {
     expect(JSON.stringify(plain!.claudeSettings)).not.toContain('allowedEnvVars');
   });
 
+  it('adds the share gate as a PreToolUse COMMAND hook for every tool when given (it fails closed)', () => {
+    const cmd = "/bin/sh '/d/share-gate/gate-hook.sh' '/d/share-gate/term-1.turn' 'http://127.0.0.1:3456/api/events/claude/term-1?gate=1'";
+    const plan = claudeCodeProvider.buildStatusHooks!({ serverUrl: 'http://127.0.0.1:3456', terminalId: 'term-1', codexHelperPath: '/x', keyed: true, gateCommand: cmd });
+    const pre = (plan!.claudeSettings as any).hooks.PreToolUse;
+    expect(pre).toContainEqual({ matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 10 }] });
+    expect(pre.find((g: any) => g.hooks[0].type === 'http')).toBeDefined(); // the status hook stays
+    const none = claudeCodeProvider.buildStatusHooks!({ serverUrl: 'http://127.0.0.1:3456', terminalId: 'term-1', codexHelperPath: '/x' });
+    expect(JSON.stringify(none)).not.toContain('"command"');
+    const structured = claudeCodeProvider.buildStructuredCommand!({ workDir: '/tmp', gateHook: { command: cmd } });
+    const settings = JSON.parse(structured.args[structured.args.indexOf('--settings') + 1]);
+    expect(settings.hooks.PreToolUse).toContainEqual({ matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 10 }] });
+  });
+
   it('injects --settings when status hooks are provided', () => {
     const cmd = claudeCodeProvider.buildNewCommand({ workDir: '/tmp', statusHooks: { claudeSettingsPath: '/tmp/h.json' } });
     expect(cmd.args).toContain('--settings');

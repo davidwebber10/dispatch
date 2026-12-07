@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import DOMPurify from 'dompurify';
+import { sanitize } from '../lib/sanitizeMarkdown';
 import { renderMarkdown } from '../lib/markdown';
 import { loadLanguage } from '../lib/highlight';
 import { useThrottledValue } from '../hooks/useThrottledValue';
@@ -8,8 +8,9 @@ import { findDocPaths, docName } from '../lib/docPaths';
 import { isLocalImageSrc, remoteImageHost } from '../lib/remoteImage';
 import { classifyLink, type LinkAction } from '../lib/docLinks';
 import { useNavigation } from '../stores/navigation';
-import { useThreadDocs } from './threadDocs';
+import { useThreadDocs } from './threadDocsContext';
 import { ImageLightbox, useViewerHost } from './ChatImage';
+import { dropNonDataImages, useDataImagesOnly } from '../lib/imagePolicy';
 
 /**
  * Shared markdown surface for the agent chat and the coordinator stream. Routing both
@@ -28,31 +29,7 @@ import { ImageLightbox, useViewerHost } from './ChatImage';
 // dangerouslySetInnerHTML directly and must be swept the same way:
 //   ConversationView.tsx (L453, L459, L463, L464, L474) and toolviews/WebView.tsx (L16).
 // (Code-highlight sinks — ToolCall / QueryView / DiffView via highlightCode — are a separate pass.)
-/**
- * `keepFileLinks`: a surface that routes its links (docs.link) keeps `file://` and `plan.md:12` hrefs,
- * which DOMPurify drops. The click handler only opens one that lib/docLinks accepts; every other target does nothing.
- */
-/** `plan.md:12`: it reads as a scheme to the sanitizer, but it is a doc name and a line. */
-const BARE_DOC_LINE = /^[\w.@%-]+(?:\/[\w.@%-]+)*\.(?:md|markdown|txt):\d+(?::\d+)?$/i;
-const sanitize = (html: string, keepFileLinks = false): string => {
-  const keep = (_node: Element, data: { attrName: string; attrValue: string; forceKeepAttr?: boolean }) => {
-    if (data.attrName === 'href' && (/^\s*file:\/\//i.test(data.attrValue) || BARE_DOC_LINE.test(data.attrValue.trim()))) data.forceKeepAttr = true;
-  };
-  if (keepFileLinks) DOMPurify.addHook('uponSanitizeAttribute', keep);
-  // Forbidden: style (a fake screen, or a css url() fetch), forms and fields (a post to another
-  // site), media or <picture> sources (each one fetches a remote URL on its own), and SVG: its
-  // paint and filter attributes take CSS url() values in forms (escapes, entities) that no text
-  // match can screen, and each one is a request on render.
-  try {
-    return DOMPurify.sanitize(html, {
-      ADD_TAGS: ['img'],
-      ADD_ATTR: ['src', 'alt'],
-      FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'video', 'audio', 'source', 'track', 'picture', 'image', 'use', 'svg', 'math'],
-      FORBID_ATTR: ['style', 'srcset', 'poster', 'background', 'action', 'formaction'],
-    });
-  }
-  finally { if (keepFileLinks) DOMPurify.removeHook('uponSanitizeAttribute', keep); }
-};
+// sanitize(): lib/sanitizeMarkdown.ts (the same function the share viewer page uses).
 
 /**
  * A remote image is a way to send data out through the reader's browser (the address carries it), and
@@ -291,19 +268,22 @@ export const Markdown = React.memo(function Markdown({ source, ledger, docs: own
   // Changes when a highlight.js language that a code block here waited for is in (lib/highlight.ts).
   const [languages, setLanguages] = useState(0);
   const text = useThrottledValue(source, STREAM_RENDER_MS, streaming);
+  const dataOnly = useDataImagesOnly();
   const cache = useRef<BlockCache | null>(null);
   const { html, missing } = useMemo(() => {
     /** One block (or the full text): parse, ONE sanitize pass, then the chips and controls. */
     const toHtml = (md: string): BlockHtml => {
       const missing: string[] = [];
-      const safe = holdRemoteImages(sanitize(renderMarkdown(md, (l) => { if (!missing.includes(l)) missing.push(l); }), !!linkOf), loaded);
+      const clean0 = sanitize(renderMarkdown(md, (l) => { if (!missing.includes(l)) missing.push(l); }), !!linkOf);
+      // The share viewer page (lib/imagePolicy.ts): only data: images, never a "Load image" control.
+      const safe = holdRemoteImages(dataOnly ? dropNonDataImages(clean0) : clean0, loaded);
       const clean = openableImages(linkOf ? neutralizeLinks(safe, linkOf) : safe);
       const chipped = ledger ? chipifyHtml(clean, ledger.index) : clean;
       return { html: withDocs ? docifyHtml(chipped, accept) : chipped, missing };
     };
     if (!streaming) { cache.current = null; return toHtml(text); }
     // The kept HTML depends on everything that toHtml reads: a change of one of them empties it.
-    const deps = [ledger, withDocs, accept, linkOf, loaded, languages];
+    const deps = [ledger, withDocs, accept, linkOf, loaded, languages, dataOnly];
     const prev = cache.current && cache.current.deps.every((d, i) => d === deps[i]) ? cache.current.blocks : null;
     const blocks = splitMarkdownBlocks(text);
     const next = new Map<string, BlockHtml>();
@@ -319,7 +299,7 @@ export const Markdown = React.memo(function Markdown({ source, ledger, docs: own
     });
     cache.current = { deps, blocks: next };
     return { html, missing };
-  }, [text, streaming, ledger, withDocs, accept, linkOf, loaded, languages]);
+  }, [text, streaming, ledger, withDocs, accept, linkOf, loaded, languages, dataOnly]);
   // A code block in a language that is not loaded yet rendered plain: load it, then render again.
   const wanted = missing.join(' ');
   useEffect(() => {
@@ -396,7 +376,7 @@ export const Markdown = React.memo(function Markdown({ source, ledger, docs: own
   };
   return (
     <>
-      <div className="md-view" style={{ minWidth: 0 }} onClick={onClick} onAuxClick={onAuxClick} onKeyDown={onKeyDown} dangerouslySetInnerHTML={{ __html: html }} />
+      <div className="md-view" data-share-md="" style={{ minWidth: 0 }} onClick={onClick} onAuxClick={onAuxClick} onKeyDown={onKeyDown} dangerouslySetInnerHTML={{ __html: html }} />
       {lightbox && <ImageLightbox src={lightbox.src} alt={lightbox.alt} onClose={closeLightbox} />}
     </>
   );

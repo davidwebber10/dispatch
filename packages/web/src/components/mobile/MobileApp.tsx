@@ -10,6 +10,7 @@ import { UsageBanner } from '../layout/UsageBanner';
 import { UpdateDot } from '../update/UpdateDot';
 import { PuzzlePiece } from '@phosphor-icons/react';
 import { LeafHeaderTitle } from './LeafHeaderTitle';
+import { isAutomationThread } from '../common/AutomationTag';
 import type { Icon } from '@phosphor-icons/react';
 import { usePluginRegistry, usePromotedViews, anyBadge, useInspectorTabs } from '../../plugins/registry';
 import { pluginIcon, tabIcon } from '../../plugins/sdk';
@@ -241,6 +242,7 @@ export function MobileApp() {
                 <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   <span aria-hidden style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: statusColor, marginRight: 5, verticalAlign: 1 }} />
                   {leafAccount ? shortAccountLabel(leafAccount.label) : ''}
+                  {isAutomationThread(leafTab) && <span data-automation-tag>{leafAccount ? ' · ' : ''}Automation</span>}
                 </span>
               )} />
           ) : pluginScreen ? (
