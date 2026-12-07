@@ -276,7 +276,9 @@ echo "== 6b. another thread's key (thread-key binding)"
 OWN="${DISPATCH_AUTH:-}"; [ -z "$OWN" ] && [ -n "${DISPATCH_AUTH_FILE:-}" ] && OWN="$(tr -d '\n' < "$DISPATCH_AUTH_FILE" 2>/dev/null)"
 MCP_INIT='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_customer","arguments":{}}}'
 nf=0
-for k in $keys; do
+# Thread and shell keys only: Chat and plugin keys belong to no thread process and are not bound (their
+# rights are the route rows of section 6 above, with every collected key).
+for k in $(printf '%s\n' $keys | grep -E '^d[ts]k_'); do
   [ "$k" = "$OWN" ] && continue
   c="$(code GET /api/whoami "" "Authorization: Bearer $k")"
   [ "$c" = 401 ] && continue   # a revoked key (a thread that ended): nothing to bind
