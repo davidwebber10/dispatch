@@ -309,7 +309,8 @@ rl.on('line', (line) => {
     const elicitMatch = /^elicit$/i.test(text);
     // `gform <server> <tool>` — a Google row's own approval form (no codex_approval_kind) for a running
     // call, as Google's Docs server sent it on 2026-12-03. `gtext <server> <tool>`: a free-text form instead.
-    const gformMatch = text.match(/^(gform|gtext|gtwo|gstale) (\S+) (\S+)$/i);
+    // `tform <server> <tool>`: the form with the #208 title ("Allow claude-code to use <tool>?").
+    const gformMatch = text.match(/^(gform|gtext|gtwo|gstale|tform) (\S+) (\S+)$/i);
     // `gnative <server> <tool>`: Codex's own approval for the call first, then (on accept) Google's form.
     const gnativeMatch = text.match(/^gnative (\S+) (\S+)$/i);
     // `gnative2 <server> <tool>`: two calls of the tool on d1 and d2; Codex's own approval names d1 but pairs to the newest item.
@@ -356,8 +357,9 @@ rl.on('line', (line) => {
       const reqId = serverReqId++;
       pendingApprovalThreadIds.set(reqId, tid);
       pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool });
+      const title = kind === 'tform' ? `Allow claude-code to use ${tool}?` : `Allow this app to use ${tool} for this file?`;
       const requestedSchema = kind !== 'gtext'
-        ? { type: 'object', properties: { approval_choice: { type: 'string', title: `Allow this app to use ${tool} for this file?`, enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] }
+        ? { type: 'object', properties: { approval_choice: { type: 'string', title, enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] }
         : { type: 'object', properties: { reason: { type: 'string', title: 'Why?' } }, required: ['reason'] };
       send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: null, message: 'You are about to update the document "Plan".', requestedSchema } });
     } else if (mcpMatch) {

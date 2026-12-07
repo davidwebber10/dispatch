@@ -18,9 +18,11 @@
  *
  * Google servers (googleServer(): the six Google integration rows and the same six claude.ai Google
  * connectors): the form is decided by WHO sent it, never by its wording (owner decision 2026-12-03:
- * "Accept any approval prompt from the Google connections, whatever the wording"). A form whose one field is a choice with an "allow once" value and a refusing value is a
- * tool approval (googleApprovalForm()), answered by the thread's own permission rule for the call.
- * Dispatch never picks an "always" value.
+ * "Accept any approval prompt from the Google connections, whatever the wording"). A form whose one
+ * field is a choice with an "allow once" value and a refusing value is a tool approval
+ * (googleApprovalForm()), answered by the thread's own permission rule for the one open call of that
+ * server. With two or more open calls of that server, only the person answers it, on one card that
+ * lists them (owner decision 2026-12-07). Dispatch never picks an "always" value.
  *
  * Any other server keeps the #208 rule: a tool approval only when the field title asks to allow the tool
  * (approvalForm()). Any form that is not an approval asks for data Dispatch cannot fill in, so it is
@@ -128,10 +130,15 @@ export function googleApprovalForm(request: unknown): ApprovalForm | null {
  */
 export function elicitationTool(request: unknown): string | null {
   const r = request && typeof request === 'object' ? (request as Json) : null;
-  const one = onlyField(r);
   const server = mcpServerPrefix(r?.mcp_server_name);
-  const tool = typeof one?.prop.title === 'string' ? TOOL_TITLE.exec(one.prop.title)?.[1] : undefined;
+  const tool = titleTool(r);
   return server && tool ? `${server}${tool}` : null;
+}
+
+/** The tool an approval form's field title asks to allow ("Allow claude-code to use lookup?" -> lookup), or null. */
+export function titleTool(request: unknown): string | null {
+  const one = onlyField(request && typeof request === 'object' ? (request as Json) : null);
+  return (typeof one?.prop.title === 'string' ? TOOL_TITLE.exec(one.prop.title)?.[1] : undefined) ?? null;
 }
 
 /**
@@ -140,19 +147,6 @@ export function elicitationTool(request: unknown): string | null {
  */
 export function mcpServerPrefix(name: unknown): string {
   return typeof name === 'string' && name ? `mcp__${name.replace(/[^A-Za-z0-9_-]/g, '_')}__` : '';
-}
-
-/**
- * True when the form's field title names the tool (a whole word), e.g. `update_doc`. Only the title: the
- * message may quote a document whose name looks like a tool. It only picks which call a card shows; the
- * policy still sees every running call of the server.
- */
-export function formTitleNamesTool(request: unknown, tool: string): boolean {
-  const r = request && typeof request === 'object' ? (request as Json) : null;
-  const text = Object.values(propsOf(r)).map((p: any) => p?.title).filter((t) => typeof t === 'string').join(' ');
-  if (!tool || !text) return false;
-  const esc = tool.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^A-Za-z0-9_])${esc}($|[^A-Za-z0-9_])`).test(text);
 }
 
 /** The JSON Schema type names; any other value is shown as "other" (it may be the person's text). */

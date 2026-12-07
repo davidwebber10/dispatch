@@ -82,7 +82,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       // The person allows a read (can_use_tool); an edit of the same server runs with no can_use_tool (the CLI's
       // own rules let it run). Then a form whose title names the edit: the read's yes must not answer it.
       send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-u`, name: 'mcp__google-docs__update_doc', input: { documentId: 'd2' } }] }, parent_tool_use_id: null });
-      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, formToolUseId: `${id}-u`, thenRequest: docsApproval });
+      // DOCS_READ_ALLOWED_UNTITLED: the same, but the form's title names no tool, so it may be about either call.
+      const thenRequest = text.includes('DOCS_READ_ALLOWED_UNTITLED')
+        ? { ...docsApproval, requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Go ahead?' } } } }
+        : docsApproval;
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, formToolUseId: `${id}-u`, thenRequest });
       send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' }, tool_use_id: id } });
     } else if (text.includes('DOCS_TWO_TOOLS')) {
       // A read and an edit of the same Docs server run; the form's title names no tool and its message

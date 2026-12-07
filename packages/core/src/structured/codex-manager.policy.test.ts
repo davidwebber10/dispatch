@@ -382,16 +382,70 @@ it('a Google form with two running calls of the tool: the policy checks both, so
   expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
 });
 
-it('a Google form with two different running calls on a supervised thread is refused, never a card that may show the wrong call', async () => {
+it('a Google form with two open calls is never auto-answered: in every thread the person picks on one card that lists both', async () => {
+  for (const opts of [{ escalate: true }, {}, { approvals: 'smart' as const }]) {
+    m.kill('t1');
+    const logPath = makeFakeLogPath();
+    spawnFake(m, 't1', { ...opts, env: { CODEX_FAKE_LOG: logPath } });
+    await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+    const perm = waitForManagerEvent(m, 'permission', 't1');
+    m.sendMessage('t1', 'gtwo google-docs update_doc');
+    const [pending] = await perm;
+    expect(pending).toMatchObject({ toolName: 'mcp__google-docs__update_doc', overlap: true, elicitation: { allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' } });
+    expect(pending.toolUseId).toBeUndefined();
+    expect(pending.input.calls).toEqual([{ tool: 'mcp__google-docs__update_doc', input: { documentId: 'd1' } }, { tool: 'mcp__google-docs__update_doc', input: { documentId: 'd2' } }]);
+    m.answerPermission('t1', pending.requestId, { behavior: 'allow' });
+    const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+    expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
+  }
+});
+
+it('an overlap card stays when the thread turns autonomous: only the person answers it', async () => {
   const logPath = makeFakeLogPath();
   spawnFake(m, 't1', { escalate: true, env: { CODEX_FAKE_LOG: logPath } });
   await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
-  let surfaced = false;
-  m.on('permission', () => { surfaced = true; });
+  const perm = waitForManagerEvent(m, 'permission', 't1');
   m.sendMessage('t1', 'gtwo google-docs update_doc');
+  const [pending] = await perm;
+  m.setEscalate('t1', false);
+  await new Promise((r) => setTimeout(r, 200));
+  expect(m.getPending('t1')).toMatchObject({ requestId: pending.requestId, overlap: true });
+  m.answerPermission('t1', pending.requestId, { behavior: 'deny', message: 'no' });
   const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
   expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
-  expect(surfaced).toBe(false);
+});
+
+it("a form card still open when the main agent's turn ends (an interrupt) is refused and dropped, never left in front of the next request", async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { escalate: true, env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  const perm = waitForManagerEvent(m, 'permission', 't1');
+  m.sendMessage('t1', 'gform google-docs update_doc');
+  await perm;
+  m.interrupt('t1');
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
+  expect(m.getPending('t1')).toBeNull();
+});
+
+it('a form from a server that is not Google keeps the #208 rule on Codex too: a title that asks to allow the tool is an approval', async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  m.sendMessage('t1', 'tform acme lookup');
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
+});
+
+it('the Google wording from a server that is not Google is declined with a notice on Codex, as on Claude', async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  m.sendMessage('t1', 'gform acme lookup');
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+  expect(resp.result).toEqual({ action: 'decline', content: null, _meta: null });
+  const notice = await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'dispatch_notice' && String(e.message).includes('acme'));
+  expect(notice.message).toContain('declined');
 });
 
 it('each answer to a Google form is logged with the tool, the structure and the answer, never the form text', async () => {
@@ -460,15 +514,6 @@ it("a yes to Codex's own approval is not saved for another call: a later Google 
   expect(card).toMatchObject({ toolUseId: 'mcp-g2', input: { documentId: 'd2' }, elicitation: { allow: 'ALLOW_ONCE' } });
 });
 
-it('a smart Codex thread answers ALLOW_ONCE with two running calls the policy allows (no card is needed)', async () => {
-  const logPath = makeFakeLogPath();
-  spawnFake(m, 't1', { approvals: 'smart', env: { CODEX_FAKE_LOG: logPath } });
-  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
-  m.sendMessage('t1', 'gtwo google-docs update_doc');
-  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
-  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
-});
-
 it('a Google form whose turnId is null is about the turn that runs now', async () => {
   const logPath = makeFakeLogPath();
   spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });
@@ -508,11 +553,13 @@ it('a Google free-text form is declined at once, with a notice in the thread', a
   expect(notice.message).not.toContain('Why?');
 });
 
-it('a REAL elicitation (not a tool approval) is still refused — Dispatch cannot fill in a form', async () => {
+it('a REAL elicitation (not a tool approval) is declined at once with a notice: Dispatch cannot fill in a form', async () => {
   const logPath = makeFakeLogPath();
   spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });
   await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
   m.sendMessage('t1', 'elicit');
   const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
-  expect(resp.result).toHaveProperty('error');
+  expect(resp.result).toEqual({ action: 'decline', content: null, _meta: null });
+  const notice = await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'dispatch_notice' && String(e.message).includes('somesrv'));
+  expect(notice.message).not.toContain('email');
 });
