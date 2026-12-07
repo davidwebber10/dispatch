@@ -95,7 +95,8 @@ describe('SessionService sendThreadMessage (characterization)', () => {
     const calls: unknown[][] = [];
     (svc as any).sendStructuredMessage = (...a: unknown[]) => { calls.push(a); };
     expect(svc.sendThreadMessage('pretty', 'hi', 'user', 'user')).toEqual({ transport: 'structured', droppedNonText: false, delivered: 'hi' });
-    expect(calls).toEqual([['pretty', 'hi', 'user', 'user']]);
+    // The fifth: the turn source (none named here: the facade's send records `system`).
+    expect(calls).toEqual([['pretty', 'hi', 'user', 'user', undefined]]);
   });
 
   it('a CLI thread: one paste typed into the PTY; the sender line of another project goes first', () => {

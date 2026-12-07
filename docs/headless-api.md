@@ -33,7 +33,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 
 ```json
 {"profile":"business","hosted":true,"osBaseUrl":"http://127.0.0.1:48812","ownerEmail":"person@example.com",
- "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","company-claude-v1","privsep-v1"]}
+ "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","turn-source-v1","company-claude-v1","privsep-v1","thread-keys-v1"]}
 ```
 
 | Capability | Meaning |
@@ -51,6 +51,8 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 | `host-identity-v1` | A new thread may carry a host identity: `origin: {"kind":"host","hostName":"…","assistantName":"…"}` in the create body, or on an automation run (section 13). |
 | `company-claude-v1` | Reported only while no managed Claude Code file forces the person's own login (on a hosted box: while the platform grants a company Claude model and `subscriptions.claude` is `false`). A Claude Code thread may run on a company model the platform grants (`modelAccess` in the broker answer). `POST …/terminals` takes `config.modelSource` (`company` or `subscription`); a model that is not granted gets `403 {"error":"This model is not available to you."}`. `GET /api/chats` reports `modelSource`. The thread's Messages traffic goes through the daemon's loopback relay with its own key (`docs/hosted.md`, "Company models"). |
 | `privsep-v1` | Only when THIS START proved privilege separation (`docs/hosted-privilege-separation.md`): absent on a box that runs as one user. Require it for a business person. |
+| `turn-source-v1` | Every call the box makes to the platform for a thread carries `x-dispatch-turn-source` (section 8, "Who started the turn"). |
+| `thread-keys-v1` | Only when THIS START binds thread keys to their thread (`docs/hosted-privilege-separation.md` section 6): a key read out of another thread's process gets `403 key_not_bound`. Needs `privsep-v1` and `SYS_PTRACE` added in the task definition. Without it, `x-dispatch-thread-id` (and so `x-dispatch-turn-source`) can be the identity of another live thread of the same box. |
 
 `automations-safe` is NOT advertised: a business person may not start automations (section 9).
 
@@ -282,6 +284,39 @@ the server-to-client event stream; each change is one event
 comment line every 25 s keeps it open. A `GET` without that header still answers `405`. A harness on the
 stdio bridge (`os-mcp-bridge.js`) gets the same notification on stdout: the bridge opens the stream after
 `initialize` and opens it again (with one list_changed) after a daemon restart.
+
+### Who started the turn: `x-dispatch-turn-source` (capability `turn-source-v1`)
+
+Every request the box sends to the platform for a thread (the company-tools endpoint, the export
+download after a tool result, the company-model relay) carries, next to `x-dispatch-thread-id`, the
+header `x-dispatch-turn-source`: who started the turn that the thread runs at that moment. The daemon
+sets it from its own record. A thread cannot set it: the daemon builds the outgoing headers itself and
+forwards none of the thread's, and `source: "user"` in a message body counts only with the owner's
+credential (a thread key that sends it gets `403 identity_mismatch`).
+
+| Value | The turn was started by |
+| --- | --- |
+| `user` | the person: `POST /api/terminals/:id/message` with `"source":"user"` and the owner's credential (the router on the person's behalf), or the person typing a line into a CLI thread |
+| `thread:<id>` | another thread's key (`message_thread`, `message_agent`, a worker's message to its overseer); `<id>` is the sender's thread id. Developer profile only: under the business profile a thread key cannot message a thread |
+| `chat` | Chat's key |
+| `viewer` | a person the thread is shared with, not the owner |
+| `automation` | any turn of a thread created with `origin.kind = "automation"` (section 13), whoever wrote |
+| `system` | anything else: the daemon's own sends (notices, watches, recaps, a resume after a usage limit, a queued task), a turn the harness began by itself (a finished subagent, a background task), a thread the daemon has no record for (for example after a restart), an owner message without `"source":"user"` |
+
+How a turn is followed: each message that can start a turn is queued with its source, and the turn
+that runs consumes the oldest entry when it settles (the thread leaves `working` for idle, done or
+error; a question or an approval mid-turn is not a settle). While several messages wait, a harness may
+fold them into the running turn, so the value is the LEAST trusted of the waiting entries: `user` only
+when every one is `user`. An error in this bookkeeping can only make a turn look less trusted, never
+more.
+
+**What the host should do.** Treat `user` as the only value that the person stands behind. A grant that
+skips the person's confirmation ("always allow" this tool in this thread) applies only to a call whose
+turn source is `user`; every other value asks again or refuses, whatever the thread's own history. A
+missing header (an older image) is not `user`. Combine it with `thread-keys-v1`: without that capability,
+a thread of the same box can present another live thread's id, so the turn source is the other
+thread's too; refuse the grant on such a box. `user` is still not proof against prompt injection inside
+the person's own turn (a file or a tool result the agent reads); it says only who started the turn.
 
 ## 9. What the business profile allows and refuses (capability `gate-v2`)
 

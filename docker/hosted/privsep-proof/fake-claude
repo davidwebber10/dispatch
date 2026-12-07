@@ -9,5 +9,7 @@ esac
 { echo "uid=$(id -u) gid=$(id -g) nnp=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' /proc/self/status) capeff=$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)"; env | grep -cE '^(DISPATCH_BOX_TOKEN|OS_BOX_TOKEN)=' ; } >> "$HOME/fake-claude-runs.log" 2>/dev/null
 # The proof's stand-in for an agent at work (and for a prompt-injected one): a script the harness
 # process starts, with the harness's own arguments and environment.
-if [ -x "$HOME/proof/on-harness-start.sh" ]; then ( "$HOME/proof/on-harness-start.sh" "$@" >/dev/null 2>&1 & ); fi
+# It stays a CHILD of the harness (the `exec` below keeps this pid): a thread's key works only from a
+# process of that thread (thread-keys-v1), and a process that left the tree (a double fork) is not one.
+if [ -x "$HOME/proof/on-harness-start.sh" ]; then "$HOME/proof/on-harness-start.sh" "$@" >/dev/null 2>&1 & fi
 exec node /opt/proof/fake-claude.mjs "$@"

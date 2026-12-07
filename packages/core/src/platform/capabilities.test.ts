@@ -5,7 +5,7 @@ import { createOsToolsRouter } from '../os/tools-proxy.js';
 
 describe('the advertised capabilities are true of this tree', () => {
   test('the list', () => {
-    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1']);
+    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'turn-source-v1']);
     // company-claude-v1 is a fact of the moment (os/login-policy.ts, login-policy.test.ts), like privsep-v1.
   });
   test('inbox-v1: the Inbox routes exist, each has a row in the business table, and the secret value is refused there', async () => {
@@ -62,6 +62,21 @@ describe('the advertised capabilities are true of this tree', () => {
     const ok = parseThreadOrigin({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' });
     expect(ok.ok && ok.origin).toEqual({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' });
     expect(hostIdentityPrompt({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' })).toMatch(/You are Ask, the assistant in Acme Hub/);
+  });
+  test('turn-source-v1: the company-tools and model-relay routes send the turn source the daemon recorded', async () => {
+    const { TURN_SOURCE_HEADER, TurnSources } = await import('../sessions/turn-source.js');
+    const toolsSrc = (await import('node:fs')).readFileSync(new URL('../os/tools-proxy.ts', import.meta.url), 'utf8');
+    const relaySrc = (await import('node:fs')).readFileSync(new URL('../os/model-relay.ts', import.meta.url), 'utf8');
+    expect(TURN_SOURCE_HEADER).toBe('x-dispatch-turn-source');
+    expect(toolsSrc).toContain('[TURN_SOURCE_HEADER]: turn');
+    expect(relaySrc).toContain('[TURN_SOURCE_HEADER]: turn');
+    expect(new TurnSources().get('none')).toBe('system');
+  });
+  test('thread-keys-v1 is a fact of the start: reported only with privsep-v1 and an active binding', async () => {
+    const { boxCapabilities, THREAD_KEYS_CAPABILITY } = await import('./capabilities.js');
+    const { setKeyBindingActiveForTest } = await import('../privsep/key-binding.js');
+    setKeyBindingActiveForTest(true);
+    try { expect(boxCapabilities({})).not.toContain(THREAD_KEYS_CAPABILITY); } finally { setKeyBindingActiveForTest(false); }
   });
   test('base-path', () => {
     expect(normalizeBasePath('/dispatch/')).toBe('/dispatch');

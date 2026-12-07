@@ -35,7 +35,8 @@ restart, terminals and the headless API keep working.
 | # | Decision | Reason |
 | --- | --- | --- |
 | D1 | Two identities: the daemon runs as `root` with a reduced capability set; every workload runs as the unprivileged user `dispatch` (uid 1000). | The kernel then enforces the boundary: a different uid cannot read `/proc/<pid>/environ`, attach a debugger, send a signal, or open a file that the mode bits deny. |
-| D2 | One agent uid for all threads of a box. | The person's home is one identity on the shared file system (section 8), so per-thread uids would isolate nothing that matters, and they would multiply the moving parts. Threads of one box are NOT isolated from each other. |
+| D2 | One agent uid for all threads of a box. | The person's home is one identity on the shared file system (section 8), so per-thread uids would isolate nothing that matters, and they would multiply the moving parts. Threads of one box are NOT isolated from each other in the file system. Their daemon identity is: a thread's key counts only from a process of that thread (D13). |
+| D13 | A thread or shell key is bound to the process tree the daemon started for its thread. The daemon finds which process holds the client end of each loopback connection (`/proc/net/tcp`, then `/proc/<pid>/fd` of the processes below the thread's root pid) and refuses a key from any other process with `403 key_not_bound`. Needs `CAP_SYS_PTRACE` in the daemon only. | With one agent uid, a thread can read every other live thread's key (`/proc/<pid>/environ` of its own user). The binding makes a key read that way useless, with no change to the uid layout and no new privileged program. Compared in section 6, "One thread's key in another thread's hands". |
 | D3 | The uid switch is done in the forked child by the runtime's own `setgid`/`setuid` calls (the `uid`/`gid` spawn options of Node and of the PTY library). No helper binary, no `sudo`, no file capabilities, no ambient capabilities. | Zero added privileged code. A root process that changes all its uids to non-zero loses every capability in the kernel, so the child cannot keep any. |
 | D4 | One chokepoint makes EVERY child process a workload. It is installed before any other module loads, it has no opt-out, and the daemon proves it at start. | A missed call site would run a child as the daemon user. Default deny is the only safe shape with about 40 spawn sites. |
 | D5 | The daemon sets `no_new_privs` and a small capability bounding set on itself before it starts. Both are inherited by every workload. | A workload can never gain privilege through a set-uid program or a file capability, whatever is in the image. |
@@ -159,8 +160,9 @@ credential endpoint (section 9 lists what that does and does not give).
 Reaching platform tools: a workload calls the daemon's loopback route with its **thread key** (a
 random value the daemon mints at spawn, bound to one thread, held as a hash, revoked when the thread
 ends). The daemon checks the key, applies the thread's system filter, and forwards to the platform
-with the outbound token, the owner and the thread id. What a stolen thread key allows is the route
-table of section 6 and nothing else.
+with the outbound token, the owner, the thread id and the source of the thread's current turn. What a
+stolen thread key allows is the route table of section 6 and nothing else, and with `thread-keys-v1`
+only from a process of the thread it belongs to (section 6, D13).
 
 ## 6. The daemon's API from inside the box (question 3)
 
@@ -201,6 +203,51 @@ table of section 6 and nothing else.
   have no key rule). A thread's key CAN list the documents in the plugin's storage, so it can read
   the title and text of another thread's drop: threads of one box are not isolated (D2). The value of
   a `secret` drop is never read back under the business profile, by any principal.
+
+### One thread's key in another thread's hands (D13, capability `thread-keys-v1`)
+
+Problem. All threads run as the one agent user (D2), so one thread can read another live thread's key
+from that thread's process environment, and call the daemon with it. The daemon then forwards to the
+platform the OTHER thread's id (`x-dispatch-thread-id`), and the platform gives the call that thread's
+standing: a spawned or automation thread could act as a thread the person started.
+
+Three ways to close it were compared:
+
+| Option | What it takes | Verdict |
+| --- | --- | --- |
+| A uid per thread, created at spawn; the key in a file only that uid reads | a pool of users baked into the image (the root file system is read-only), the uid through the spawn guard for each thread, the PTY device, the self-check. On the platform the home is a uid-blind mount (section 9), so it would work there; on any other file system a thread could not read the harness files (`0600`) another thread made, so a box would break in a local run | Rejected: the largest change, and it fixes only the key. A thread can still change files another thread runs (hooks, `.git/hooks`, start files of the shell), because the home is one identity whatever the uids are |
+| Keep the key out of the environment (an inherited descriptor, a per-process socket) | every harness, MCP client and hook would need a new way to present it; the harnesses read a variable or a header | Rejected: a key in a process's memory is readable by another process of the same user (`/proc/<pid>/mem`) |
+| Bind the key to its process | the daemon checks, for each request with a key, that the client end of the connection belongs to the thread's own process tree | **Chosen**: no change for the harnesses, the uid layout or the image's users; a key alone is useless |
+
+How the daemon decides (`privsep/peer-process.ts`, `privsep/key-binding.ts`), for each request with a
+thread or shell key, from kernel facts only:
+
+1. The row of `/proc/net/tcp` or `/proc/net/tcp6` whose local end is the caller's address and port and
+   whose remote port is the daemon's own port names the inode of the client's socket.
+2. The thread's root process is the pid the daemon recorded when it spawned the thread (the PTY, or the
+   structured process). The processes below it come from the parent pid of every `/proc/<pid>/stat`.
+3. One of those processes must hold `socket:[<inode>]` in `/proc/<pid>/fd`. Else: `403 key_not_bound`
+   on every route, and one log line per thread per minute (never the key).
+
+A positive answer is kept for the life of the socket. Chat and plugin keys are not bound (they have no
+thread process). Reading another user's `/proc/<pid>/fd` needs `CAP_SYS_PTRACE`: the task definition
+adds `SYS_PTRACE` (`linuxParameters.capabilities.add`), and the entrypoint keeps it in the daemon's
+bounding set only when the container has it. A workload never holds it (the uid change clears every
+capability; `no_new_privs` stops a program from gaining one). Without it the daemon logs that thread
+keys are not bound and does not report `thread-keys-v1`; nothing else changes.
+
+What it does not cover (section 12): a process that left its thread's tree (a double fork) loses the
+key; the threads of Codex in Pretty mode share one app-server process, so they are one tree; a thread
+that can make another thread's process run its code (a file that thread runs, a debugger attached to a
+process of the same user) acts as that thread.
+
+### Who started the turn (capability `turn-source-v1`)
+
+The platform also needs to know who started the turn a call belongs to: a person's "always allow" for a
+thread must not reach a turn that another thread started with `message_thread`. Every call the daemon
+sends to the platform for a thread carries `x-dispatch-turn-source` (`user`, `thread:<id>`, `chat`,
+`viewer`, `automation` or `system`), from the daemon's own record of each send
+(`sessions/turn-source.ts`). The contract for the host is in `docs/headless-api.md` section 8.
 
 ## 7. State (question 4)
 
@@ -355,7 +402,7 @@ older image afterwards does NOT bring the state back into the home: keep the sto
 | --- | --- |
 | Start as root | The image's default user is the agent user. Privilege separation needs the container to START as root (`user: "0"` in the task definition) and a volume at the state root; otherwise the entrypoint runs everything as one user, as before, and the box does not report `privsep-v1`. |
 | `no_new_privs` | Set by the entrypoint on the daemon; inherited by all workloads. |
-| Capabilities | Bounding set of six for the daemon; workloads have none. The task definition also drops what the container never needs. Fargate allows adding only `SYS_PTRACE`; nothing is added. |
+| Capabilities | Bounding set of six for the daemon, seven with `SYS_PTRACE`; workloads have none. The task definition also drops what the container never needs. Fargate allows adding only `SYS_PTRACE`; the task definition adds it for the thread-key binding (section 6, D13). The daemon keeps it only when the container has it. |
 | Set-uid programs | The image has none; with `no_new_privs` they would be inert anyway. |
 | Read-only root file system | Supported and used in the proof. The writable places are the two mounts, `/tmp` and `/run/dispatch` (both declared volumes of the image; `tmpfs` mounts are not available to a task). The platform sets it with a switch, after one clean start. |
 | User namespaces | A user namespace is NOT harmless. In one of its own a workload mounts an empty folder over `/etc/claude-code`, and a nested harness then runs with no managed policy (no approval lock, no MCP allow-list, no connector or Artifact switch); this was shown with the real Claude Code in a container without a seccomp filter. The sysctl `user.max_user_namespaces` cannot be set on Fargate. The runtime's default seccomp filter refuses `unshare` and `clone(CLONE_NEWUSER)` to a process without `CAP_SYS_ADMIN` (shown locally with `--security-opt seccomp=builtin`). That the platform's filter does the same must be MEASURED on a stage box: `unshare -Ur true` as uid 1000 must fail. The start-up self-check makes this measurement on every start (check `userns`): when a namespace can be made, the box does not report `privsep-v1`, so the platform gives it no business person. |
@@ -403,7 +450,15 @@ credential endpoint cannot be learned by a workload; `fs.protected_symlinks`.
   disables them).
 - A thread can call every tool that its thread is allowed to call, and can do everything its thread
   key allows on the daemon.
-- Threads of one box are not isolated from each other.
+- Threads of one box are not isolated from each other in the file system and the process table: one
+  thread can read another's environment (its key too), change files another thread runs, and, as the
+  same user, attach a debugger to another thread's process. What is protected (`thread-keys-v1`): a
+  key read out of another thread's process is refused unless it is used from a process of that thread.
+  A thread that makes another thread's process run its code acts as that thread; the turn source
+  (`turn-source-v1`) then still says who started that thread's turn.
+- A process that leaves its thread's process tree (a double fork, a daemonized job) cannot use the
+  thread's key any more. The threads of Codex in Pretty mode share one app-server process: their keys
+  are bound to that one tree, so they are not separated from each other.
 - The agent can reach whatever the network lets it reach (until the egress allow-list ships), and
   the platform's internal endpoint. The outbound token is not available to it; the path to the
   platform should be TLS and source-restricted, and this design does not depend on that.
@@ -450,7 +505,9 @@ platform and a stand-in for the Claude CLI. It prints:
 - the attack list, run AS A WORKLOAD: once in a developer shell the daemon started, once by the
   harness process itself under the business profile. Every attempt must fail. `attack.sh`: identity,
   the tokens, the state, the files the daemon writes for workloads, the managed policy files and the
-  harness programs, signals, the API with every credential a workload can collect, the platform
+  harness programs, signals, the API with every credential a workload can collect (and every key of
+  another live thread, which must get `403 key_not_bound` on whoami, the company-tools route and a
+  message), the platform
   directly, persistence. `attack-routes.mjs`: the Inbox routes and the connections refresh with every
   credential at loopback, `::1` and the box's own address; the event stream of a system the thread
   was not given; a hunt for the token values and for a secret drop's value in every answer a key can

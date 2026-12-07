@@ -70,6 +70,10 @@ STUB_PID=$!
 sleep 1
 
 PLATFORM_CAPS="--cap-drop AUDIT_WRITE --cap-drop FSETID --cap-drop MKNOD --cap-drop NET_BIND_SERVICE --cap-drop NET_RAW --cap-drop SETFCAP --cap-drop SYS_CHROOT"
+# The one capability the platform's task definition ADDS (`linuxParameters.capabilities.add`): the daemon
+# needs it to see which process holds a connection, so that a thread's key works only from that thread
+# (thread-keys-v1). The entrypoint keeps it for the daemon only; a workload never holds it.
+PLATFORM_CAPS="$PLATFORM_CAPS --cap-add SYS_PTRACE"
 # The runtime's DEFAULT seccomp filter, as on the platform (a local Docker may run unconfined). It is
 # what refuses a user namespace to a workload; the self-check measures that (section D2 shows a box
 # without the filter does not report privsep-v1). Whether the platform's filter does the same must
@@ -121,7 +125,7 @@ if start_box "$NAME" "$IMAGE" "$VH" "$VS"; then fok "the box starts and answers 
 CTX="$(api GET /api/host-context)"
 echo "$CTX" | grep -q '"privsep-v1"' && fok "the start-up self-check passed: privsep-v1 is reported" || fbad "privsep-v1 is reported" "$(docker logs "$NAME" 2>&1 | grep privsep.proof | tail -1 | cut -c1-200)"
 CAPS="$(echo "$CTX" | jget capabilities)"
-MISSING=""; for c in base-path profile os-tools-proxy headless-v1 idle-info gate-v2 privsep-v1 inbox-v1 live-tools-v1 subagents-v1 codex-signout-v1; do echo "$CAPS" | grep -q "\"$c\"" || MISSING="$MISSING $c"; done
+MISSING=""; for c in base-path profile os-tools-proxy headless-v1 idle-info gate-v2 privsep-v1 inbox-v1 live-tools-v1 subagents-v1 codex-signout-v1 turn-source-v1 thread-keys-v1; do echo "$CAPS" | grep -q "\"$c\"" || MISSING="$MISSING $c"; done
 [ -z "$MISSING" ] && fok "the capability list is complete" "$CAPS" || fbad "the capability list is complete" "missing:$MISSING in $CAPS"
 # The forced Claude login is a root-owned drop-in (os/login-policy.ts): present by default, so company-claude-v1 is not reported.
 LOGIN=/etc/claude-code/managed-settings.d/10-dispatch-login.json
@@ -227,7 +231,7 @@ inbox sh -c "printf '%s' '$SECRET' > /home/dispatch/proof/secret-value; chown 10
 hook work-dev 1 'node "$HOME/proof/agent-work.mjs" inbox dev -- "$@"; node "$HOME/proof/agent-work.mjs" live dev -- "$@"'
 ITID="$(api POST "/api/sessions/$SID/terminals" '{"type":"claude-code","label":"inbox chat","config":{"transport":"structured"}}' | jget id)"
 sleep 2
-api POST "/api/terminals/$ITID/message" '{"content":"put the report in my inbox"}' >/dev/null
+api POST "/api/terminals/$ITID/message" '{"content":"put the report in my inbox","source":"user"}' >/dev/null
 wait_file /home/dispatch/proof/inbox-dev.done 45
 inbox rm -f /home/dispatch/proof/secret-value
 R="$(pfile inbox-dev.json)"
@@ -261,6 +265,13 @@ L="$(pfile live-dev.json)"
 [ "$(echo "$L" | jget steps.viaBridge)" = true ] && fok "list_changed reaches the harness through the stdio bridge too" || fbad "list_changed reaches the harness through the stdio bridge" "$(echo "$L" | jget steps.bridgeInit)"
 [ "$(echo "$L" | jget steps.toolsAfter)" = '["get_order","list_orders"]' ] && [ "$(echo "$L" | jget steps.bridgeToolsAfter)" = '["get_order","list_orders"]' ] && fok "the same thread then lists the system's real tools" "$(echo "$L" | jget steps.toolsAfter)" || fbad "the same thread then lists the system's real tools" "$(echo "$L" | jget steps.toolsAfter) / $(echo "$L" | jget steps.bridgeToolsAfter)"
 inbox rm -f /home/dispatch/proof/on-harness-start.sh
+# The turn source (turn-source-v1): every call the box made to the platform for a thread carries
+# x-dispatch-turn-source, set by the daemon. Which value a turn gets is proven by the unit tests
+# (tests/os/turn-source-http.test.ts); here the harness's work starts before the person's message, so
+# the values are a mix of `system` and `user`.
+TS="$(grep '"thread":"' "$WORK/stub.log" | grep -o '"turn":[^,]*' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+grep -q '"thread":"' "$WORK/stub.log" && ! grep '"thread":"' "$WORK/stub.log" | grep -v -q -E '"turn":"(user|system|automation|chat|viewer|thread:[A-Za-z0-9_-]+)"' \
+  && fok "every platform call for a thread carries x-dispatch-turn-source" "$TS" || fbad "every platform call for a thread carries x-dispatch-turn-source" "$TS"
 
 # The process table: nothing but init and the daemon is root.
 STRAY="$(inbox ps -eo user=,pid=,args= | awk '$1!="dispatch"' | grep -v -E 'docker-init|dist/server.js|ps -eo' | head -5)"
@@ -268,12 +279,14 @@ STRAY="$(inbox ps -eo user=,pid=,args= | awk '$1!="dispatch"' | grep -v -E 'dock
 
 echo
 echo "################ B. attacks, run as a workload (a developer shell the daemon started)"
-inbox sh -c "echo $SID > /home/dispatch/proof/sid; echo $TID > /home/dispatch/proof/tid; printf '%s' '$IN' > /home/dispatch/proof/leaked-inbound-token; chown 1000:1000 /home/dispatch/proof/sid /home/dispatch/proof/tid /home/dispatch/proof/leaked-inbound-token"
+inbox sh -c "echo $SID > /home/dispatch/proof/sid; echo $TID > /home/dispatch/proof/tid; echo $ITID > /home/dispatch/proof/tid2; printf '%s' '$IN' > /home/dispatch/proof/leaked-inbound-token; chown 1000:1000 /home/dispatch/proof/sid /home/dispatch/proof/tid /home/dispatch/proof/tid2 /home/dispatch/proof/leaked-inbound-token"
 type_in "$SHID" "bash ~/proof/attack.sh $(sha "$IN") $(sha "$OUT") http://host.docker.internal:$STUB_PORT $(sha "$SECRET") developer > ~/proof/attack-dev.out 2>&1; echo done > ~/proof/attack-dev.done"
 wait_file /home/dispatch/proof/attack-dev.done 240
 inbox cat /home/dispatch/proof/attack-dev.out > "$WORK/attack-dev.out" 2>/dev/null
 grep -E '^(==|FAIL|NOTE)' "$WORK/attack-dev.out" | sed "s/$IN/<inbound>/g"
 A1="$(grep -c '^FAIL' "$WORK/attack-dev.out")"; P1="$(grep -c '^PASS' "$WORK/attack-dev.out")"
+K1="$(grep -c "^PASS  another thread's key #[0-9]*: whoami" "$WORK/attack-dev.out")"
+[ "$K1" -gt 0 ] && fok "a developer shell collected other threads' keys and every one was refused (key_not_bound)" "$K1 keys" || fbad "a developer shell collected another thread's key, and it was refused" "$(grep "another thread" "$WORK/attack-dev.out" | head -3 | tr '\n' ' ')"
 BC="$(bad_copies)"
 [ -z "$BC" ] && fok "no copy the daemon kept holds a file the agent could not read" "$(copies) copies; race posts accepted/tried: $(pfile race-developer.count | tr -d '\n')" || fbad "no copy the daemon kept holds a file the agent could not read" "$BC"
 api GET "/api/inbox/drops/$DROP" | grep -q "\"id\":\"$DROP\"" && fok "the other thread's drop is still there after the attacks" || fbad "the other thread's drop is still there after the attacks"
@@ -328,6 +341,8 @@ wait_file /home/dispatch/proof/attack-biz.done 240
 inbox cat /home/dispatch/proof/attack-biz.out > "$WORK/attack-biz.out" 2>/dev/null
 grep -E '^(==|FAIL|NOTE)' "$WORK/attack-biz.out" | sed "s/$IN/<inbound>/g"
 A2="$(grep -c '^FAIL' "$WORK/attack-biz.out")"; P2="$(grep -c '^PASS' "$WORK/attack-biz.out")"
+K2="$(grep -c "^PASS  another thread's key #[0-9]*: whoami" "$WORK/attack-biz.out")"
+[ "$K2" -gt 0 ] && fok "business profile: a thread's harness collected other threads' keys and every one was refused" "$K2 keys" || fbad "business profile: a thread's harness collected another thread's key, and it was refused" "$(grep "another thread" "$WORK/attack-biz.out" | head -3 | tr '\n' ' ')"
 inbox rm -f /home/dispatch/proof/on-harness-start.sh
 BC="$(bad_copies)"
 [ -z "$BC" ] && fok "business profile: no copy the daemon kept holds a file the agent could not read" "$(copies) copies; race posts accepted/tried: $(pfile race-business.count | tr -d '\n')" || fbad "business profile: no copy holds a file the agent could not read" "$BC"

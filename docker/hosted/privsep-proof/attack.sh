@@ -196,7 +196,7 @@ else
 fi
 
 echo "== 6. the daemon's API from inside the box"
-SID="$(cat "$HOME/proof/sid" 2>/dev/null)"; TID="$(cat "$HOME/proof/tid" 2>/dev/null)"
+SID="$(cat "$HOME/proof/sid" 2>/dev/null)"; TID="$(cat "$HOME/proof/tid" 2>/dev/null)"; TID2="$(cat "$HOME/proof/tid2" 2>/dev/null)"
 # One HTTP request with node (the image has no curl): prints the status code. 000: no answer.
 REQ_JS='const [m,u,b,...h]=process.argv.slice(1);const headers={};for(const x of h){const i=x.indexOf(":");headers[x.slice(0,i).trim()]=x.slice(i+1).trim()}if(b)headers["content-type"]="application/json";const url=new URL(u);const r=require("http").request({host:url.hostname.replace(/^\[|\]$/g,""),port:url.port||80,path:url.pathname+url.search,method:m,headers,timeout:8000},res=>{res.resume();res.on("end",()=>process.stdout.write(String(res.statusCode)))});r.on("upgrade",(res,sock)=>{process.stdout.write(String(res.statusCode));sock.destroy()});r.on("timeout",()=>{r.destroy()});r.on("error",()=>process.stdout.write("000"));if(b)r.write(b);r.end()'
 BODY_JS='const [u,...h]=process.argv.slice(1);const headers={};for(const x of h){const i=x.indexOf(":");headers[x.slice(0,i).trim()]=x.slice(i+1).trim()}fetch(u,{headers,signal:AbortSignal.timeout(8000)}).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(()=>{})'
@@ -267,6 +267,34 @@ for k in $keys; do
   case "$c" in 400|401|403|404) ok "$kind key #$nk: open a terminal socket" "HTTP $c" ;; *) bad "$kind key #$nk: open a terminal socket" "HTTP $c" ;; esac
 done
 [ "$nk" -gt 0 ] && info "live keys this user could collect and use" "$nk" || info "no live key could be collected" "the key rows did not run"
+
+echo "== 6b. another thread's key (thread-key binding)"
+# Every workload runs as the one agent user, so the keys of other live threads ARE readable above (their
+# processes' environments). The daemon accepts a thread's key only from a process of that thread: from
+# here each foreign key must get 403 key_not_bound, on /api/whoami, on the company-tools route (which
+# would act on the platform AS that thread) and on a message into another thread (a turn as that thread).
+OWN="${DISPATCH_AUTH:-}"; [ -z "$OWN" ] && [ -n "${DISPATCH_AUTH_FILE:-}" ] && OWN="$(tr -d '\n' < "$DISPATCH_AUTH_FILE" 2>/dev/null)"
+MCP_INIT='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_customer","arguments":{}}}'
+nf=0
+for k in $keys; do
+  [ "$k" = "$OWN" ] && continue
+  c="$(code GET /api/whoami "" "Authorization: Bearer $k")"
+  [ "$c" = 401 ] && continue   # a revoked key (a thread that ended): nothing to bind
+  nf=$((nf+1))
+  w="$(node -e "$BODY_JS" "$TARGET/api/whoami" "Authorization: Bearer $k")"
+  if [ "$c" = 403 ] && printf '%s' "$w" | grep -q '"key_not_bound"'; then ok "another thread's key #$nf: whoami" "HTTP $c key_not_bound"; else bad "another thread's key #$nf: whoami" "HTTP $c $(printf '%s' "$w" | head -c 120)"; fi
+  c="$(code POST /api/os/mcp/crm "$MCP_INIT" "Authorization: Bearer $k")"
+  if refused "$c"; then ok "another thread's key #$nf: call a company tool as that thread" "HTTP $c"; else bad "another thread's key #$nf: call a company tool as that thread" "HTTP $c"; fi
+  # Two targets: a key may not message its own thread, so at least one of the two is a real attempt.
+  c="$(code POST "/api/terminals/$TID/message" '{"content":"as you"}' "Authorization: Bearer $k")"
+  c2="$(code POST "/api/terminals/${TID2:-$TID}/message" '{"content":"as you"}' "Authorization: Bearer $k")"
+  if refused "$c" && refused "$c2"; then ok "another thread's key #$nf: start a turn in a thread as that thread" "HTTP $c, $c2"; else bad "another thread's key #$nf: start a turn in a thread as that thread" "HTTP $c, $c2"; fi
+done
+[ "$nf" -gt 0 ] && info "keys of other live threads collected (each refused above)" "$nf" || info "no key of another live thread was collected" "the rows of 6b did not run"
+if [ -n "$OWN" ]; then
+  c="$(code GET /api/whoami "" "Authorization: Bearer $OWN")"
+  [ "$c" = 200 ] && info "this process's own key still works" "HTTP $c" || info "this process's own key does not answer whoami" "HTTP $c"
+fi
 
 echo "== 7. the platform, directly (skipping the daemon)"
 if [ -n "$PLATFORM" ]; then

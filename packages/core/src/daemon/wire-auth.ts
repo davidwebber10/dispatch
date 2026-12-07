@@ -17,6 +17,9 @@ import { policyRouter, publicRoute } from '../auth/route-policy.js';
 import { mountRouter } from '../http/route-registry.js';
 import { privsep } from '../privsep/config.js';
 import { isLocalPeer } from '../privsep/local-peer.js';
+import { createKeyBinding, type KeyBindingCheck } from '../privsep/key-binding.js';
+import { procCanReadWorkloadFds } from '../privsep/peer-process.js';
+import * as terminalsDb from '../db/terminals.js';
 
 export interface AuthInputs {
   db: Database.Database;
@@ -39,6 +42,10 @@ export interface AuthInputs {
   clock?: () => number;
   cfAccess?: GateDeps['cfAccess'];
   tailscale?: TailscaleAccess;
+  /** Tests: force the thread-key binding on or off on a separated box (default: measured, procCanReadWorkloadFds). */
+  keyBinding?: boolean;
+  /** Tests: the procfs reads of the binding. */
+  keyBindingProc?: import('../privsep/peer-process.js').ProcReader;
 }
 
 export interface AuthServices {
@@ -83,6 +90,18 @@ export function wireAuth(i: AuthInputs): AuthServices {
   const separated = !!boxToken && privsep() !== null;
   const ownerPeerOk = separated ? (addr: string | undefined) => !isLocalPeer(addr) : undefined;
   const getAccessToken: () => string | null = separated ? () => null : createTokenSource(i.dataDir);
+  // Thread-key binding (privsep/key-binding.ts): on a separated box a thread's key counts only from a
+  // process of that thread, so a key read out of another thread's environment is useless. It needs
+  // CAP_SYS_PTRACE in the daemon (the task definition adds it); without it the binding is off and the
+  // box does not report `thread-keys-v1`.
+  let keyBinding: KeyBindingCheck | undefined;
+  if (separated) {
+    if (i.keyBinding !== undefined ? i.keyBinding : procCanReadWorkloadFds()) {
+      keyBinding = createKeyBinding({ rootPid: (id) => terminalsDb.getById(i.db, id)?.pid ?? null, ...(i.keyBindingProc ? { proc: i.keyBindingProc } : {}) });
+    } else {
+      console.warn('[privsep] the daemon has no CAP_SYS_PTRACE: thread keys are NOT bound to their thread, and "thread-keys-v1" is not reported');
+    }
+  }
   // What admits a caller as the owner besides the box header: the access token, except for a business
   // person on a hosted box (see `profile` above).
   const ownerToken = (): string | null => (boxToken && i.profile?.() === 'business' ? null : getAccessToken());
@@ -126,7 +145,7 @@ export function wireAuth(i: AuthInputs): AuthServices {
         app.use(accessGate.middleware);
       }
       app.use(createPrincipalMiddleware({
-        registry: keys, scope: createKeyScope(i.db), getToken: ownerToken, boxToken, ownerPeerOk, stats: noCredentialStats, devices,
+        registry: keys, scope: createKeyScope(i.db), getToken: ownerToken, boxToken, ownerPeerOk, stats: noCredentialStats, devices, keyBinding,
       }));
     },
   };
