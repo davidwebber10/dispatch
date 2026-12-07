@@ -25,7 +25,7 @@ import type {
   PermissionDecision,
   StatusDeclaration,
 } from './manager.js';
-import { CodexTranslator, buildApprovalResponse, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
+import { CodexTranslator, buildApprovalResponse, formPending, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
 import { adaptForPolicy } from '../overseer/policy-adapter.js';
 import { approvalAnswer, approvalForm, formStructure, googleApprovalForm, googleServer } from './elicitation.js';
 import { childEnv } from '../platform/inherited-env.js';
@@ -990,6 +990,25 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
    *  a gated approval as a pending Need when supervised (or it's the always-surface
    *  AskUserQuestion analogue), else auto-approve it so an autonomous thread never blocks. */
   private handleApproval(session: CodexSession, action: Extract<TranslatedAction, { kind: 'approval' }>, sub?: SubThread): void {
+    // A server's approval form: a call whose own Codex approval still waits for the person has not run, so it
+    // cannot have sent the form (as on Claude, a call whose can_use_tool waits). Its card is built again
+    // from the calls left.
+    if (action.formOf && action.candidates) {
+      const waiting = new Set<string>();
+      const native = (method: ApprovalMethod, p: PendingPermission | null) => { if (p && method === 'mcpServer/elicitation/request' && !p.elicitation && p.toolUseId) waiting.add(p.toolUseId); };
+      if (session.pendingApproval) native(session.pendingApproval.method, session.pending);
+      for (const q of session.approvalQueue) native(q.approval.method, q.pending);
+      const calls = action.candidates.filter((c) => !waiting.has(c.id));
+      if (!calls.length) {
+        this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message: '' }, action.pending));
+        console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${action.formOf.server} (${action.form ?? 'form'}): answered ${action.formOf.form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
+        return;
+      }
+      if (calls.length !== action.candidates.length) {
+        const built = formPending(action.formOf, calls);
+        action = { ...action, candidates: calls, pending: built.pending, ambiguous: built.ambiguous };
+      }
+    }
     // A subagent's request names its subagent, so a view finds it (subagents-v1).
     if (sub) action = { ...action, pending: { ...action.pending, agentId: sub.id } };
     // A governed (coordinator) thread must NEVER be allowed to grant itself expanded sandbox
@@ -1022,8 +1041,8 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
         return;
       }
     }
-    // A form that may be about two or more open calls: only the person answers it, on one card that lists
-    // them, in every thread (owner decision 2026-12-07).
+    // A Google form that may be about two or more open calls: only the person answers it, on one card that
+    // lists them, in every thread (owner decision 2026-12-07).
     const overlap = !!action.pending.elicitation && !!action.pending.overlap;
     if (action.pending.elicitation && session.escalate && !action.alwaysSurface && !overlap) {
       // A smart thread's reviewer already let the call run, as Claude's classifier does (the policy checked
@@ -1033,6 +1052,12 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       if (consent || session.smart) {
         this.noteForm(session, action, `answered ${action.pending.elicitation.allow} (${consent ? 'the person allowed this call' : 'the smart reviewer let this call run'})`);
         this.conn?.respond(action.requestId, action.autoApprove);
+        return;
+      }
+      // Another server's form with two different calls of its tool (#208): a card could not say which one it allows.
+      if (action.ambiguous) {
+        this.noteForm(session, action, `answered ${action.pending.elicitation.deny} (${action.candidates?.length ?? 2} calls are running and the form does not say which one it is about)`);
+        this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message: '' }, action.pending));
         return;
       }
     }

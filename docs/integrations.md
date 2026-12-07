@@ -145,7 +145,9 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   - a tool the thread's policy refuses gets "Don't allow", also a tool a shared viewer's turn may not use;
   - a Google form while two or more calls of that server are open: Dispatch never answers it, in any
     thread. The person gets one card that lists the open calls and picks "Allow once" or "Don't allow".
-    Turning the thread autonomous does not answer that card;
+    Turning the thread autonomous does not answer that card. In a host's automation run, where nobody
+    watches, it gets "Don't allow", as every card there does. A call whose own permission card is still
+    open has not run, so it is not counted;
   - two calls of the tool with different inputs at once from another server, in a thread that asks:
     "Don't allow", since a card could not say which call it allows;
   - a card still open when the turn ends gets "Don't allow" (Claude and Codex);

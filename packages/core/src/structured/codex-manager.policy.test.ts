@@ -437,6 +437,41 @@ it('a form from a server that is not Google keeps the #208 rule on Codex too: a 
   expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null });
 });
 
+it('a non-Google form with two different calls of its tool keeps #208 on Codex: refused in a thread that asks, allowed in one that does not, never an overlap card', async () => {
+  for (const [opts, answer] of [[{ escalate: true }, 'DENY_ONCE'], [{}, 'ALLOW_ONCE']] as const) {
+    m.kill('t1');
+    const logPath = makeFakeLogPath();
+    spawnFake(m, 't1', { ...opts, env: { CODEX_FAKE_LOG: logPath } });
+    await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+    let surfaced = false;
+    m.on('permission', () => { surfaced = true; });
+    m.sendMessage('t1', 'ttwo acme lookup');
+    const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+    expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: answer }, _meta: null });
+    expect(surfaced).toBe(false);
+  }
+});
+
+it("a call whose own Codex approval still waits is not open: the other call's Google form gets its single-call card, not an overlap card", async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { escalate: true, env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  const perm = waitForManagerEvent(m, 'permission', 't1');
+  m.sendMessage('t1', 'gwait google-docs update_doc');
+  const [native] = await perm;
+  expect(native).toMatchObject({ toolUseId: 'mcp-g2', input: { documentId: 'd2' } });
+  expect(native.elicitation).toBeUndefined();
+  // The form for A is decided while B's card still waits: wait until it is queued behind that card.
+  const until = Date.now() + 3000;
+  while (!m.hasWaitingPermission('t1') && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+  expect(m.hasWaitingPermission('t1')).toBe(true);
+  const next = waitForManagerEvent(m, 'permission', 't1');
+  m.answerPermission('t1', native.requestId, { behavior: 'deny', message: 'no' });
+  const [form] = await next;
+  expect(form).toMatchObject({ toolName: 'mcp__google-docs__update_doc', toolUseId: 'mcp-g1', input: { documentId: 'd1' }, elicitation: { allow: 'ALLOW_ONCE' } });
+  expect(form.overlap).toBeUndefined();
+});
+
 it('the Google wording from a server that is not Google is declined with a notice on Codex, as on Claude', async () => {
   const logPath = makeFakeLogPath();
   spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });

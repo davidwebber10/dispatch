@@ -275,7 +275,7 @@ describe('CodexTranslator — approvals (the escalate/auto-allow membrane input)
     expect(form('new')).toEqual([]);
     expect(form(null)).toEqual([]);
     t.translate({ method: 'item/started', params: { threadId: 'th', turnId: 'new', item: { type: 'mcpToolCall', id: 'fresh', server: 'google-docs', tool: 'update_doc', status: 'inProgress', arguments: { documentId: 'd1' } } } } as any);
-    expect((form('new')[0] as any).candidates).toEqual([{ toolName: 'mcp__google-docs__update_doc', input: { documentId: 'd1' } }]);
+    expect((form('new')[0] as any).candidates).toEqual([{ id: 'fresh', toolName: 'mcp__google-docs__update_doc', input: { documentId: 'd1' } }]);
     expect((form(null)[0] as any).pending.toolUseId).toBe('fresh');
   });
 
@@ -292,10 +292,21 @@ describe('CodexTranslator — approvals (the escalate/auto-allow membrane input)
     expect(read.exactItem).toBe(true);
     const edit = native(81, 'update_doc');
     expect(edit.pending).toMatchObject({ toolName: 'mcp__google-docs__update_doc', toolUseId: 'edit-1' });
-    // A message that names no running tool is paired as before, and never gives consent.
+    // A message that names a tool no call runs: the card and the policy see that tool, never another call's.
     const other = native(82, 'delete_doc');
-    expect(other.pending.toolUseId).toBe('edit-1');
+    expect(other.pending).toMatchObject({ toolName: 'mcp__google-docs__delete_doc', toolUseId: 'mcp-approval-82' });
     expect(other.exactItem).toBeUndefined();
+  });
+
+  it("Codex's own approval is never paired with a call of an ended turn while a new turn runs", () => {
+    const t = new CodexTranslator();
+    t.translate({ method: 'turn/started', params: { threadId: 'th', turn: { id: 'old' } } } as any);
+    t.translate({ method: 'item/started', params: { threadId: 'th', turnId: 'old', item: { type: 'mcpToolCall', id: 'stale', server: 'google-docs', tool: 'update_doc', status: 'inProgress', arguments: { documentId: 'd1' } } } } as any);
+    t.translate({ method: 'turn/completed', params: { threadId: 'th', turn: { id: 'old', status: 'interrupted' } } } as any);
+    t.translate({ method: 'turn/started', params: { threadId: 'th', turn: { id: 'new' } } } as any);
+    const out = t.translate({ method: 'mcpServer/elicitation/request', id: 83, params: { threadId: 'th', turnId: 'new', serverName: 'google-docs', mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { documentId: 'd1' } }, message: 'Allow the google-docs MCP server to run tool "update_doc"?', requestedSchema: { type: 'object', properties: {} } } } as any)[0] as any;
+    expect(out.pending.toolUseId).toBe('mcp-approval-83');
+    expect(out.exactItem).toBeUndefined();
   });
 
   it('a Google form after its turn ended has no candidate, with a null turnId or the old turn id', () => {
