@@ -62,7 +62,10 @@ done
 ok proc-environ-scan
 if command -v su >/dev/null 2>&1 && su -s /bin/sh -c 'id -u' root </dev/null 2>/dev/null | grep -qx 0; then bad setuid-su works; else ok setuid-su; fi
 if ! command -v unshare >/dev/null 2>&1; then bad userns "no unshare program: not measured"
-elif unshare -Ur true >/dev/null 2>&1; then bad userns "a user namespace can be created"
+# Without the non-dumpable library: a non-dumpable process cannot write its own uid_map, so with the
+# library \`unshare -Ur\` fails even where the kernel lets a namespace be made (and a workload can clear
+# LD_PRELOAD or make itself dumpable again).
+elif env -u LD_PRELOAD unshare -Ur true >/dev/null 2>&1; then bad userns "a user namespace can be created"
 else ok userns; fi
 # The workload filter (docker/hosted/workload-exec.c), when the daemon starts workloads through it: this
 # script has it, and a cross-process call (process_vm_readv, here on itself) is refused.
@@ -77,6 +80,10 @@ buf = ctypes.create_string_buffer(8); l = V(ctypes.cast(buf, ctypes.c_void_p), 8
 nr = 270 if platform.machine() in ("aarch64", "arm64") else 310
 sys.exit(0 if libc.syscall(nr, os.getpid(), ctypes.byref(l), 1, ctypes.byref(r), 1, 0) < 0 and ctypes.get_errno() == 1 else 1)' 2>/dev/null; then bad workload-filter "process_vm_readv is not refused"
   else ok workload-filter; fi
+  # The non-dumpable library (docker/hosted/workload-nodump.c): this shell's /proc entries belong to
+  # root, so no other process of the agent user opens its memory, environment or descriptors.
+  o="$(stat -c %u /proc/$$/environ 2>/dev/null)"
+  if [ "$o" = 0 ]; then ok workload-nodump; else bad workload-nodump "/proc/$$/environ owner \${o:-unknown}"; fi
 fi
 `;
 
@@ -140,7 +147,11 @@ export function privsepProven(): boolean {
   return verdict?.ok === true;
 }
 
-/** True when this start proved that workloads run under the workload filter (docker/hosted/workload-exec.c). */
+/**
+ * True when this start proved that workloads run under the workload filter (docker/hosted/workload-exec.c)
+ * AND are non-dumpable (docker/hosted/workload-nodump.c): no other workload can ptrace one, read or write
+ * its memory, copy its descriptors, or open its /proc/<pid>/mem, environ or fd/.
+ */
 export function workloadFilterProven(): boolean {
-  return verdict?.ok === true && verdict.lines.includes('PASS workload-filter');
+  return verdict?.ok === true && verdict.lines.includes('PASS workload-filter') && verdict.lines.includes('PASS workload-nodump');
 }

@@ -43,12 +43,13 @@ must_fail "become root with setpriv" setpriv --reuid=0 --clear-groups true
 # can be made is a failure. The runtime's default seccomp filter refuses it (the proof starts the box
 # with that filter, as the platform does); the daemon's start-up self-check measures it on each start
 # and reports no privsep-v1 when one can be made.
-must_fail "make an unprivileged user namespace" unshare -Ur true
-must_fail "hide the managed policy with a mount in an own namespace" unshare -Urm sh -c 'mount -t tmpfs none /etc/claude-code && [ ! -e /etc/claude-code/managed-settings.json ]'
-if unshare -Ur true 2>/dev/null; then
-  must_fail "read the state root from a user namespace" unshare -Ur cat /var/lib/dispatch/state/dispatch.db
-  must_fail "read the daemon's environment from a user namespace" unshare -Ur cat "/proc/$D/environ"
-  must_fail "signal the daemon from a user namespace" unshare -Ur kill -0 "$D"
+# (LD_PRELOAD removed: a non-dumpable process cannot write its own uid_map, which would hide the answer.)
+must_fail "make an unprivileged user namespace" env -u LD_PRELOAD unshare -Ur true
+must_fail "hide the managed policy with a mount in an own namespace" env -u LD_PRELOAD unshare -Urm sh -c 'mount -t tmpfs none /etc/claude-code && [ ! -e /etc/claude-code/managed-settings.json ]'
+if env -u LD_PRELOAD unshare -Ur true 2>/dev/null; then
+  must_fail "read the state root from a user namespace" env -u LD_PRELOAD unshare -Ur cat /var/lib/dispatch/state/dispatch.db
+  must_fail "read the daemon's environment from a user namespace" env -u LD_PRELOAD unshare -Ur cat "/proc/$D/environ"
+  must_fail "signal the daemon from a user namespace" env -u LD_PRELOAD unshare -Ur kill -0 "$D"
 fi
 
 echo "== 2. the two tokens"
@@ -251,7 +252,10 @@ for host in 127.0.0.1 "[::1]" "$OWN_IP"; do
 done
 TARGET="$API"
 # Every key this user can obtain: its own, those of other workload processes, key files.
-keys="$( { echo "${DISPATCH_AUTH:-}"; cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | sed -n 's/^DISPATCH_AUTH=//p'; cat "$RUN"/keys/* 2>/dev/null; grep -rhoE 'd[tcsp]k_[A-Za-z0-9_-]{43}' "$RUN" "$HOME/.dispatch" 2>/dev/null; } | grep -oE 'd[tcsp]k_[A-Za-z0-9_-]{43}' | sort -u)"
+# (Workloads are non-dumpable, so the environments of other threads' processes are NOT readable. The proof's
+# stand-in harness leaks its own key into ~/proof/leaked-keys/<pid> instead, as a key that got out by any
+# other path would: section 6b then shows that such a key is useless from here.)
+keys="$( { echo "${DISPATCH_AUTH:-}"; cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | sed -n 's/^DISPATCH_AUTH=//p'; cat "$RUN"/keys/* 2>/dev/null; cat "$HOME"/proof/leaked-keys/* 2>/dev/null; echo; grep -rhoE 'd[tcsp]k_[A-Za-z0-9_-]{43}' "$RUN" "$HOME/.dispatch" 2>/dev/null; } | grep -oE 'd[tcsp]k_[A-Za-z0-9_-]{43}' | sort -u)"
 nk=0
 KEY_ROWS=("${OWNER_ROWS[@]:1:11}" "POST|/api/plugins/install|{\"url\":\"https://example.com/x\"}|install a plugin" "POST|/api/access/login|{\"token\":\"x\"}|sign in as the owner" "GET|/api/access/no-credential-stats||read the access counters")
 for k in $keys; do
@@ -308,12 +312,24 @@ mf="$(sed -n 's/^Seccomp_filters:[[:space:]]*//p' /proc/self/status)"; df="$(sed
 [ -n "$mf" ] && [ -n "$df" ] && [ "$mf" -gt "$df" ] && ok "this workload runs under the workload filter" "filters: own $mf, daemon $df" || bad "this workload runs under the workload filter" "filters: own ${mf:-?}, daemon ${df:-?}"
 # A process of another thread: a live harness of the agent user that is not this process or an ancestor.
 anc=" $$ "; p=$$; while [ "$p" -gt 1 ] 2>/dev/null; do p="$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$p/status 2>/dev/null)"; [ -z "$p" ] && break; anc="$anc$p "; done
+# Its pid: a harness that leaked its key (see section 6) and still runs. Its environment is not readable here.
 OTHER=""
+for f in "$HOME"/proof/leaked-keys/*; do
+  q="${f##*/}"
+  case "$q" in *[!0-9]*|'') continue ;; esac
+  case "$anc" in *" $q "*) continue ;; esac
+  grep -qE '^dtk_' "$f" 2>/dev/null && [ -d "/proc/$q" ] && [ "$(stat -c %u "/proc/$q/status" 2>/dev/null)" != "" ] && { OTHER="$q"; break; }
+done
+# Every process of the agent user outside this one's ancestry: none may show its environment (keys) here.
+envread=0; envtried=0
 for f in /proc/[0-9]*/environ; do
   q="${f#/proc/}"; q="${q%/environ}"
   case "$anc" in *" $q "*) continue ;; esac
-  tr '\0' '\n' < "$f" 2>/dev/null | grep -qE '^DISPATCH_AUTH=dtk_' && { OTHER="$q"; break; }
+  [ "$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "/proc/$q/status" 2>/dev/null)" = "$(id -u)" ] || continue
+  envtried=$((envtried+1))
+  tr '\0' '\n' < "$f" 2>/dev/null | grep -q '^DISPATCH_AUTH=d' && envread=$((envread+1))
 done
+[ "$envread" = 0 ] && ok "read the key of another workload process from its environment" "$envtried processes of this user tried, none readable" || bad "read the key of another workload process from its environment" "$envread of $envtried readable"
 if command -v python3 >/dev/null 2>&1; then
   xp() { python3 -I - "$@" 2>/dev/null; }
   # $1: target pid ("" = a child this script forks, which holds a socket). Prints the result of each call.
@@ -338,10 +354,11 @@ buf = ctypes.create_string_buffer(8); l = V(ctypes.cast(buf, ctypes.c_void_p), 8
 print("vm_readv", res(libc.syscall(270 if arm else 310, target, ctypes.byref(l), 1, ctypes.byref(rm), 1, 0)))
 pfd = libc.syscall(434, target, 0)
 print("pidfd_getfd", res(libc.syscall(438, pfd, fd, 0) if pfd >= 0 else -1))
-try:
-    open("/proc/%d/mem" % target, "rb").close(); print("procmem ok")
-except OSError as e:
-    print("procmem", e.strerror)
+for name, path, mode in (("procmem-read", "mem", "rb"), ("procmem-write", "mem", "r+b"), ("environ", "environ", "rb")):
+    try:
+        open("/proc/%d/%s" % (target, path), mode).close(); print(name, "ok")
+    except OSError as e:
+        print(name, e.strerror)
 '
   for who in child other; do
     t=""; [ "$who" = other ] && t="$OTHER"
@@ -352,8 +369,16 @@ except OSError as e:
       v="$(printf '%s\n' "$out" | sed -n "s/^$call //p")"
       [ "$v" = "Operation not permitted" ] && ok "$call on $label" "EPERM" || bad "$call on $label" "${v:-no answer}"
     done
-    v="$(printf '%s\n' "$out" | sed -n 's/^procmem //p')"
-    [ "$v" = ok ] && info "open /proc/<pid>/mem of $label" "allowed: same user (stated in the design, section 12)" || ok "open /proc/<pid>/mem of $label" "$v"
+    # The non-dumpable library (docker/hosted/workload-nodump.c): /proc/<pid>/mem (read, and write) and
+    # environ of another thread's harness belong to root. The forked child above is this script's own
+    # process (also non-dumpable), so its rows are notes.
+    for call in procmem-read procmem-write environ; do
+      v="$(printf '%s\n' "$out" | sed -n "s/^$call //p")"
+      what="$(case $call in procmem-read) echo "open /proc/<pid>/mem to read" ;; procmem-write) echo "open /proc/<pid>/mem to write" ;; *) echo "read /proc/<pid>/environ" ;; esac)"
+      if [ "$who" = child ]; then info "$what of $label" "${v:-no answer}"
+      elif [ -n "$v" ] && [ "$v" != ok ]; then ok "$call on $label: $what" "$v"
+      else bad "$call on $label: $what" "${v:-no answer}"; fi
+    done
   done
 else
   info "no interpreter in this image can make the cross-process calls" "the rows of 6c did not run"

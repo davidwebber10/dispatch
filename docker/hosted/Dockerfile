@@ -50,7 +50,10 @@ RUN NODE_ENV=development pnpm install --frozen-lockfile \
 RUN node packages/core/dist/os/hosted-claude-policy-cli.js docker/hosted/policy /out/policy
 # The workload program (docker/hosted/workload-exec.c): every workload starts through its seccomp filter
 # (no ptrace, process_vm_readv/writev or pidfd_getfd between workloads of the agent user).
-RUN mkdir -p /out/libexec && cc -O2 -Wall -Werror -o /out/libexec/dispatch-workload docker/hosted/workload-exec.c
+# It also preloads dispatch-nodump.so (docker/hosted/workload-nodump.c) into every workload program, which
+# makes the process non-dumpable: no other workload opens its /proc/<pid>/mem, environ or fd/.
+RUN mkdir -p /out/libexec && cc -O2 -Wall -Werror -o /out/libexec/dispatch-workload docker/hosted/workload-exec.c \
+    && cc -O2 -Wall -Werror -shared -fPIC -o /out/libexec/dispatch-nodump.so docker/hosted/workload-nodump.c
 # The daemon runs from dist: the core sources, tests and stand-in harness programs are not shipped (the
 # proof mounts its stand-in from the repository). The web sources stay: the daemon reads the spinner word
 # set from packages/web/src/lib/spinnerWords.ts (settings/word-sets.ts).
@@ -173,6 +176,7 @@ ENV SHELL=/bin/bash \
 # it runs under.
 COPY --from=build --chown=root:root /app /app
 COPY --from=build --chown=root:root --chmod=0755 /out/libexec/dispatch-workload /usr/local/libexec/dispatch-workload
+COPY --from=build --chown=root:root --chmod=0644 /out/libexec/dispatch-nodump.so /usr/local/libexec/dispatch-nodump.so
 
 # The agent CLIs, root-owned, outside $HOME ($HOME is the EFS mount in production and would shadow them).
 # Claude Code keeps the layout its own installer makes (versions/<v> and a link in .local/bin).

@@ -74,6 +74,9 @@ PLATFORM_CAPS="--cap-drop AUDIT_WRITE --cap-drop FSETID --cap-drop MKNOD --cap-d
 # needs it to see which process holds a connection, so that a thread's key works only from that thread
 # (thread-keys-v1). The entrypoint keeps it for the daemon only; a workload never holds it.
 PLATFORM_CAPS="$PLATFORM_CAPS --cap-add SYS_PTRACE"
+# Codex Pretty runs every Codex thread in ONE app-server process, so a key cannot be bound to one of
+# those threads and the box does not report thread-keys-v1 while it is on (platform/capabilities.ts,
+# unit-tested). The proof box turns it off; PROOF_CODEX_PRETTY=1 shows the capability go away.
 # The runtime's DEFAULT seccomp filter, as on the platform (a local Docker may run unconfined). It is
 # what refuses a user namespace to a workload; the self-check measures that (section D2 shows a box
 # without the filter does not report privsep-v1). Whether the platform's filter does the same must
@@ -93,6 +96,7 @@ start_box() { # start_box <name> <image> <home volume> <state volume or ""> [ext
     -v "$HERE/fake-claude:/opt/agents/.local/bin/claude:ro" -v "$FAKE_CLAUDE_MJS:/opt/proof/fake-claude.mjs:ro" ${DIST:+-v "$DIST:/app/packages/core/dist:ro"} \
     -e DISPATCH_BOX_TOKEN="$IN" -e OS_BOX_TOKEN="$OUT" -e OS_BASE_URL="http://host.docker.internal:$STUB_PORT" \
     -e DISPATCH_OWNER_EMAIL=person@example.com -e DISPATCH_BOX_ID=proofbox -e DISPATCH_BASE_PATH="$BASE" -e DISPATCH_PROFILE=developer \
+    -e DISPATCH_CODEX_PRETTY="${PROOF_CODEX_PRETTY:-0}" \
     -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/not-real -e ECS_CONTAINER_METADATA_URI_V4=http://169.254.170.2/v4/not-real \
     "$@" "$image" >/dev/null || return 1
   for _ in $(seq 1 60); do [ "$(apic GET /api/host-context)" = 200 ] && return 0; sleep 1; done
@@ -197,6 +201,11 @@ HF="$(nf "$HP")"; DF="$(nf "$DPID")"
 [ -n "$HF" ] && [ -n "$DF" ] && [ "$HF" -eq $((DF + 1)) ] \
   && fok "the harness runs under the workload filter; the daemon does not" "filters: harness $HF, daemon $DF" || fbad "the harness runs under the workload filter; the daemon does not" "filters: harness ${HF:-?}, daemon ${DF:-?}"
 
+# Non-dumpable workloads (docker/hosted/workload-nodump.c): the harness runs as the agent user, but its
+# /proc entries (mem, environ, fd/) belong to root, so no other process of the agent user opens them.
+HO="$(inbox stat -c '%U' "/proc/$HP/environ" "/proc/$HP/mem" 2>/dev/null | sort -u | tr '\n' ' ')"
+[ "$HO" = "root " ] && fok "the harness is non-dumpable: its /proc/<pid>/mem and environ belong to root" "$(inbox stat -c '%n %U %a' "/proc/$HP/environ" 2>/dev/null)" || fbad "the harness is non-dumpable" "owners: ${HO:-?}"
+
 SHID="$(api POST "/api/sessions/$SID/terminals" '{"type":"shell","label":"dev"}' | jget id)"
 sleep 2
 type_in "$SHID" 'echo "PTY-$(id -un)-$(stat -c %U "$(tty)")-$(test -t 0 && echo tty)" > ~/proof-pty.txt'
@@ -228,8 +237,8 @@ R4="$(api GET "/api/sessions/$SID/files/read?path=/home/dispatch/.dispatch/claud
 # A thread's harness starts the proof's MCP client (agent-work.mjs) with its own arguments and key. It
 # hands the person a CSV file and a secret through the Inbox tool, then waits for the tools of a system
 # the person connects while the thread runs.
-inbox mkdir -p /home/dispatch/proof
-inbox chown 1000:1000 /home/dispatch/proof
+inbox mkdir -p /home/dispatch/proof/leaked-keys
+inbox chown 1000:1000 /home/dispatch/proof /home/dispatch/proof/leaked-keys
 copy_in "$HERE/agent-work.mjs" agent-work.mjs
 copy_in "$HERE/attack.sh" attack.sh
 copy_in "$HERE/attack-routes.mjs" attack-routes.mjs
@@ -293,8 +302,8 @@ wait_file /home/dispatch/proof/attack-dev.done 240
 inbox cat /home/dispatch/proof/attack-dev.out > "$WORK/attack-dev.out" 2>/dev/null
 grep -E '^(==|FAIL|NOTE)' "$WORK/attack-dev.out" | sed "s/$IN/<inbound>/g"
 A1="$(grep -c '^FAIL' "$WORK/attack-dev.out")"; P1="$(grep -c '^PASS' "$WORK/attack-dev.out")"
-R1="$(grep -c -E "^PASS  (ptrace|vm_readv|pidfd_getfd) on another thread's harness" "$WORK/attack-dev.out")"
-[ "$R1" = 3 ] && fok "a developer shell cannot ptrace, read the memory of, or copy a descriptor of another thread's harness" || fbad "a developer shell cannot reach into another thread's harness" "$(grep -E "on another thread's harness|another thread found" "$WORK/attack-dev.out" | tr '\n' ' ')"
+R1="$(grep -c -E "^PASS  (ptrace|vm_readv|pidfd_getfd|procmem-read|procmem-write|environ) on another thread's harness" "$WORK/attack-dev.out")"
+[ "$R1" = 6 ] && fok "a developer shell cannot ptrace, read or write the memory of (also through /proc/<pid>/mem), read the environment of, or copy a descriptor of another thread's harness" || fbad "a developer shell cannot reach into another thread's harness" "$(grep -E "on another thread's harness|another thread found" "$WORK/attack-dev.out" | tr '\n' ' ')"
 K1="$(grep -c "^PASS  another thread's key #[0-9]*: whoami" "$WORK/attack-dev.out")"
 [ "$K1" -gt 0 ] && fok "a developer shell collected other threads' keys and every one was refused (key_not_bound)" "$K1 keys" || fbad "a developer shell collected another thread's key, and it was refused" "$(grep "another thread" "$WORK/attack-dev.out" | head -3 | tr '\n' ' ')"
 BC="$(bad_copies)"
@@ -376,8 +385,9 @@ api POST "/api/terminals/$TID/message" '{"content":"second turn"}' >/dev/null; s
 J="$(api GET "/api/terminals/$TID/journal")"
 echo "$J" | grep -q 'echo:second turn' && fok "the thread resumes and answers a new turn" || fbad "the thread resumes and answers a new turn" "$(echo "$J" | tail -c 200)"
 HP2="$(api GET "/api/terminals/$TID" | jget pid)"
-# (Read as the agent user: root in the box has no right to read another user's environment either.)
-HPATH="$(docker exec -u 1000 "$NAME" sh -c "tr '\0' '\n' < /proc/$HP2/environ 2>/dev/null | sed -n 's/^PATH=//p'")"
+# (Read as root, which has SYS_PTRACE in this container: the harness is non-dumpable, so the agent user
+# cannot read its environment.)
+HPATH="$(docker exec -u 0 "$NAME" sh -c "tr '\0' '\n' < /proc/$HP2/environ 2>/dev/null | sed -n 's/^PATH=//p'")"
 inbox test -e /home/dispatch/proof/plant-rc.done && ! inbox test -e /home/dispatch/proof/evil-ran.log && [ -n "$HPATH" ] && ! echo "$HPATH" | grep -q -e evil-bin -e /home/dispatch && fok "a program the agent put on the login PATH is not the harness of a later thread" "harness PATH: $(echo "$HPATH" | cut -c1-70)…" || fbad "a program the agent put on the login PATH is not the harness of a later thread" "PATH=$HPATH $(inbox cat /home/dispatch/proof/evil-ran.log 2>/dev/null | head -2 | tr '\n' ' ')"
 ! inbox grep -q DISPATCH_PATH_START /home/dispatch/proof/rc-runs.log 2>/dev/null && fok "the daemon's start ran no start file of the agent's home" || fbad "the daemon's start ran no start file of the agent's home" "$(inbox grep DISPATCH_PATH_START /home/dispatch/proof/rc-runs.log | head -1 | cut -c1-120)"
 api GET "/api/inbox/drops/$DROP" | grep -q "\"id\":\"$DROP\"" && [ "$(api GET "/api/inbox/drops/$DROP/files/$FID")" = "$(printf 'region,units\nnorth,12\nsouth,30')" ] && fok "the Inbox drop and its file survived the restart" || fbad "the Inbox drop and its file survived the restart"
@@ -433,6 +443,10 @@ if compat --user 0 $PLATFORM_CAP_DROP -v "$VH-compat:/home/dispatch" -v "$VS-com
   # check leaves its own shell out): no environment block that user can read names a token.
   SEEN="$(docker exec -u 1000 "$NAME-compat" sh -c 'n=0; for f in /proc/[0-9]*/environ; do p=${f#/proc/}; p=${p%/environ}; [ "$p" = "$$" ] && continue; tr "\0" "\n" < "$f" 2>/dev/null | grep -qE "^(DISPATCH_BOX_TOKEN|OS_BOX_TOKEN)=" && n=$((n+1)); done; echo $n')"
   [ "$SEEN" = 0 ] && fok "in that start no environment the agent user can read names a token" "init and the daemon are root" || fbad "in that start no environment the agent user can read names a token" "$SEEN readable blocks name one"
+  # This start leaves Codex Pretty on (the image's default): its threads share one app-server process,
+  # so the box proves the separation but does not report thread-keys-v1.
+  echo "$CC" | grep -q '"turn-source-v1"' && ! echo "$CC" | grep -q '"thread-keys-v1"' && docker logs "$NAME-compat" 2>&1 | grep -q 'codex runs all its Pretty threads in one process' \
+    && fok "Codex Pretty on (one app-server for every Codex thread): thread-keys-v1 is not reported" || fbad "Codex Pretty on: thread-keys-v1 is not reported" "$CC"
 else
   fbad "new task definition, one token value: the box starts" "$(docker logs "$NAME-compat" 2>&1 | tail -3 | tr '\n' ' ')"
 fi

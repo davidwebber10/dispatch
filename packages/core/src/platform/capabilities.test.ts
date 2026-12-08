@@ -88,8 +88,29 @@ describe('the advertised capabilities are true of this tree', () => {
       setKeyBindingActiveForTest(true);
       expect(boxCapabilities({})).toContain(TURN_SOURCE_CAPABILITY);
       expect(boxCapabilities({})).not.toContain(THREAD_KEYS_CAPABILITY); // no workload filter proven
+      const noCodexPretty = { DISPATCH_CODEX_PRETTY: '0' };
       setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter'] });
-      expect(boxCapabilities({})).toContain(THREAD_KEYS_CAPABILITY);
+      expect(boxCapabilities(noCodexPretty)).not.toContain(THREAD_KEYS_CAPABILITY); // workloads not proven non-dumpable
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump'] });
+      expect(boxCapabilities(noCodexPretty)).toContain(THREAD_KEYS_CAPABILITY);
+    } finally { setSelfCheckVerdict(null); setKeyBindingActiveForTest(false); }
+  });
+  test('thread-keys-v1 is not reported while Codex Pretty is on: its threads share one app-server process', async () => {
+    const { boxCapabilities, THREAD_KEYS_CAPABILITY, TURN_SOURCE_CAPABILITY, PRIVSEP_CAPABILITY } = await import('./capabilities.js');
+    const { sharedProcessHarnesses } = await import('../providers/capabilities.js');
+    const { setSelfCheckVerdict } = await import('../privsep/selfcheck.js');
+    const { setKeyBindingActiveForTest } = await import('../privsep/key-binding.js');
+    try {
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump'] });
+      setKeyBindingActiveForTest(true);
+      // Codex Pretty is on unless DISPATCH_CODEX_PRETTY=0 (providers/codex.ts).
+      expect(sharedProcessHarnesses({})).toEqual(['codex']);
+      expect(boxCapabilities({})).not.toContain(THREAD_KEYS_CAPABILITY);
+      expect(boxCapabilities({ DISPATCH_CODEX_PRETTY: '1' })).not.toContain(THREAD_KEYS_CAPABILITY);
+      // The rest of what this start proved is still reported.
+      expect(boxCapabilities({})).toEqual(expect.arrayContaining([PRIVSEP_CAPABILITY, TURN_SOURCE_CAPABILITY]));
+      expect(sharedProcessHarnesses({ DISPATCH_CODEX_PRETTY: '0' })).toEqual([]);
+      expect(boxCapabilities({ DISPATCH_CODEX_PRETTY: '0' })).toContain(THREAD_KEYS_CAPABILITY);
     } finally { setSelfCheckVerdict(null); setKeyBindingActiveForTest(false); }
   });
   test('base-path', () => {

@@ -47,13 +47,16 @@
 //                   section 8). `user` only for the owner's own words; a thread key cannot set it.
 //   thread-keys-v1  (a fact of THIS START, like privsep-v1) a thread's key counts only from a process of that
 //                   thread (privsep/key-binding.ts): a key read out of another thread's environment gets 403
-//                   `key_not_bound`. Needs privsep-v1, CAP_SYS_PTRACE in the daemon, and the workload
+//                   `key_not_bound`. Needs privsep-v1, CAP_SYS_PTRACE in the daemon, the workload
 //                   filter (docker/hosted/workload-exec.c: no ptrace, process_vm_*, pidfd_getfd between
-//                   workloads), proven by the start-up self-check.
+//                   workloads) and non-dumpable workloads (docker/hosted/workload-nodump.c: no
+//                   /proc/<pid>/mem, environ or fd/ between workloads), proven by the start-up self-check,
+//                   and no enabled shared-process harness (Codex Pretty: set DISPATCH_CODEX_PRETTY=0).
 // Served by GET /api/host-context (OS reads it at provisioning) and sent on every heartbeat.
 import { privsepProven, workloadFilterProven } from '../privsep/selfcheck.js';
 import { companyClaudePermitted } from '../os/login-policy.js';
 import { keyBindingActive } from '../privsep/key-binding.js';
+import { sharedProcessHarnesses } from '../providers/capabilities.js';
 
 export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1'] as const;
 export type BoxCapability = (typeof BOX_CAPABILITIES)[number];
@@ -82,12 +85,21 @@ export const THREAD_KEYS_CAPABILITY = 'thread-keys-v1';
 /** `turn-source-v1`: the turn source header (sessions/turn-source.ts). Reported only with `privsep-v1`. */
 export const TURN_SOURCE_CAPABILITY = 'turn-source-v1';
 
+/**
+ * `thread-keys-v1` now: privsep proven, the key binding on, the workload filter and the non-dumpable
+ * library proven, and no enabled harness transport that runs several threads in one process (Codex
+ * Pretty: there the threads share one process tree, so a thread's key would count from its siblings too).
+ */
+export function threadKeysBound(env: NodeJS.ProcessEnv = process.env): boolean {
+  return privsepProven() && keyBindingActive() && workloadFilterProven() && sharedProcessHarnesses(env).length === 0;
+}
+
 /** What this daemon reports now: the build's list, `company-claude-v1` while the policy permits it, `privsep-v1` when this start proved it. */
 export function boxCapabilities(env: NodeJS.ProcessEnv = process.env): string[] {
   return [
     ...BOX_CAPABILITIES,
     ...(companyClaudePermitted(env) ? [COMPANY_CLAUDE_CAPABILITY] : []),
     ...(privsepProven() ? [PRIVSEP_CAPABILITY, TURN_SOURCE_CAPABILITY] : []),
-    ...(privsepProven() && keyBindingActive() && workloadFilterProven() ? [THREAD_KEYS_CAPABILITY] : []),
+    ...(threadKeysBound(env) ? [THREAD_KEYS_CAPABILITY] : []),
   ];
 }

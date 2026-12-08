@@ -14,13 +14,21 @@
 //
 // It needs no_new_privs (the daemon sets it, and it is set again here) and no capability. A failure
 // to install the filter is fatal: the program is never executed without it.
+//
+// The filter cannot refuse open("/proc/<pid>/mem") by its path. This program also puts the root-owned
+// library dispatch-nodump.so (workload-nodump.c) first in LD_PRELOAD, so every dynamically linked program
+// of the workload makes itself non-dumpable before main: the kernel then refuses /proc/<pid>/mem,
+// environ and fd/ of that process to every other process of the agent user. The library is added only
+// when it is a root-owned regular file that no group or other user can write.
 #include <errno.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -34,6 +42,10 @@
 #endif
 #ifndef __NR_pidfd_getfd
 #define __NR_pidfd_getfd 438
+#endif
+
+#ifndef NODUMP_LIB
+#define NODUMP_LIB "/usr/local/libexec/dispatch-nodump.so"
 #endif
 
 #define DENY(nr) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (nr), 0, 1), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA))
@@ -55,6 +67,21 @@ static struct sock_filter filter[] = {
   BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 };
 
+// Put the non-dumpable library first in LD_PRELOAD (kept for every descendant through the environment).
+static void preload_nodump(void) {
+  struct stat st;
+  if (stat(NODUMP_LIB, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022) != 0) return;
+  const char *cur = getenv("LD_PRELOAD");
+  if (cur == NULL || *cur == '\0') { setenv("LD_PRELOAD", NODUMP_LIB, 1); return; }
+  if (strncmp(cur, NODUMP_LIB ":", sizeof(NODUMP_LIB)) == 0 || strcmp(cur, NODUMP_LIB) == 0) return;
+  size_t n = sizeof(NODUMP_LIB) + 1 + strlen(cur);
+  char *v = malloc(n);
+  if (v == NULL) return;
+  snprintf(v, n, "%s:%s", NODUMP_LIB, cur);
+  setenv("LD_PRELOAD", v, 1);
+  free(v);
+}
+
 int main(int argc, char **argv) {
   if (argc < 3) {
     fprintf(stderr, "dispatch-workload: usage: dispatch-workload FILE ARGV0 [ARG...] | -c COMMAND [ARG...]\n");
@@ -65,6 +92,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "dispatch-workload: cannot install the workload filter: %s\n", strerror(errno));
     return 126;
   }
+  preload_nodump();
   if (strcmp(argv[1], "-c") == 0) {
     // argv: dispatch-workload -c COMMAND [ARG...] -> /bin/sh -c COMMAND [ARG...]
     argv[0] = "/bin/sh";

@@ -243,13 +243,20 @@ capability; `no_new_privs` stops a program from gaining one). Without it the dae
 keys are not bound and does not report `thread-keys-v1`; nothing else changes.
 
 The binding is only as strong as the separation of the processes: a process of another thread that
-could copy the connection (`pidfd_getfd`) or attach to its holder (`ptrace`) would hold the right
-socket. The workload filter below refuses those calls.
+could copy the connection (`pidfd_getfd`), attach to its holder (`ptrace`) or write into its memory
+(`process_vm_writev`, `/proc/<pid>/mem`) would act from the right process. The workload filter and the
+non-dumpable library below close those paths.
+
+Codex in Pretty mode runs EVERY Codex thread in one `codex app-server` process, so those threads are one
+process tree and a key of one of them counts from the others. A per-thread binding there would need the
+daemon to know which descendant of the app-server belongs to which thread, which the app-server does not
+say. So the box does not report `thread-keys-v1` while a shared-process transport is enabled
+(`structured.sharedProcess` in `providers/`, today only Codex Pretty, on unless `DISPATCH_CODEX_PRETTY=0`)
+and logs why at start. The binding itself stays on for every other thread.
 
 What it does not cover (section 12): a process that left its thread's tree (a double fork) loses the
-key; the threads of Codex in Pretty mode share one app-server process, so they are one tree; a thread
-that can make another thread's process run its code (a file that thread runs, a write to its
-`/proc/<pid>/mem`) acts as that thread.
+key; a thread that can make another thread's process run its code (a file that thread runs, or a
+dumpable process of that thread, see below) acts as that thread.
 
 ### Workloads cannot reach into each other (the workload filter)
 
@@ -264,14 +271,30 @@ kills a call made with another architecture's numbering. A seccomp filter is kep
 
 Why a filter of our own: the same-user rights of the kernel are the problem, and the usual fixes are
 not available on Fargate. Yama (`kernel.yama.ptrace_scope`) is a host setting a task cannot change; a
-custom seccomp profile cannot be given to a task; a process cannot stay non-dumpable across `exec`.
-What a task CAN do: a process with `no_new_privs` (every workload has it) may install a filter on
-itself. Measured in the runtime's default profile: as uid 1000 with no capability, `process_vm_readv` and
-`pidfd_getfd` on a process of the same user succeed without the filter and return `EPERM` with it.
+custom seccomp profile cannot be given to a task. What a task CAN do: a process with `no_new_privs`
+(every workload has it) may install a filter on itself. Measured in the runtime's default profile: as
+uid 1000 with no capability, `process_vm_readv` and `pidfd_getfd` on a process of the same user succeed
+without the filter and return `EPERM` with it.
 
-The self-check (`workload-filter`) proves on each start that its own script runs under the filter
-(`Seccomp: 2`) and that `process_vm_readv` is refused; `thread-keys-v1` is reported only then.
-Consequence for a developer: `strace` and `gdb` do not work in a box's shell.
+A seccomp filter sees only the numbers of a call, not the path an `open` names, so it cannot refuse
+`open("/proc/<pid>/mem", O_RDWR)`, nor a read of `/proc/<pid>/environ` (the key) or `/proc/<pid>/fd/`.
+The kernel allows those opens to the same user only when the target is "dumpable", and `exec` makes
+every new program dumpable again, so the workload program cannot clear the flag for the program it
+starts. Instead it puts `/usr/local/libexec/dispatch-nodump.so` (`docker/hosted/workload-nodump.c`,
+root-owned, mode `0644`; added only when it is root-owned and not writable by group or other) first in
+`LD_PRELOAD`. The library's constructor runs before `main` in every dynamically linked program of the
+workload (the Claude Code binary, Node, the shells, Python) and calls `prctl(PR_SET_DUMPABLE, 0)`. The
+kernel then gives that process's `/proc/<pid>/*` to root and refuses `mem` (read and write), `environ`
+and `fd/` to every other process of the agent user. The variable is inherited, so the descendants do
+the same. The daemon (root, `CAP_SYS_PTRACE`) still reads them for the key binding. Measured in the
+image: as uid 1000, `/proc/<pid>/mem` (read and write) and `environ` of a workload are `EACCES`; without
+the library the same open for writing succeeds.
+
+The self-check proves on each start that its own script runs under the filter (`workload-filter`:
+`Seccomp: 2`, `process_vm_readv` refused) and is non-dumpable (`workload-nodump`: its own
+`/proc/<pid>/environ` belongs to root); `thread-keys-v1` is reported only when both pass.
+Consequence for a developer: `strace` and `gdb` do not work in a box's shell, and a process cannot read
+`/proc/<pid>/environ`, `cwd` or `fd/` of another process (its own are still readable).
 
 ### Who started the turn (capability `turn-source-v1`)
 
@@ -435,13 +458,14 @@ older image afterwards does NOT bring the state back into the home: keep the sto
 | Start as root | The image's default user is the agent user. Privilege separation needs the container to START as root (`user: "0"` in the task definition) and a volume at the state root; otherwise the entrypoint runs everything as one user, as before, and the box does not report `privsep-v1`. |
 | `no_new_privs` | Set by the entrypoint on the daemon; inherited by all workloads. |
 | seccomp of our own | Every workload installs the workload filter on itself (section 6, "Workloads cannot reach into each other"). Allowed on Fargate because workloads have `no_new_privs`. Yama cannot be set there. |
+| Non-dumpable workloads | `prctl(PR_SET_DUMPABLE, 0)` in every dynamically linked workload program, from a preloaded root-owned library (section 6). A process may always clear its own flag; nothing on Fargate is needed for it. |
 | Capabilities | Bounding set of six for the daemon, seven with `SYS_PTRACE`; workloads have none. The task definition also drops what the container never needs. Fargate allows adding only `SYS_PTRACE`; the task definition adds it for the thread-key binding (section 6, D13). The daemon keeps it only when the container has it. |
 | Set-uid programs | The image has none; with `no_new_privs` they would be inert anyway. |
 | Read-only root file system | Supported and used in the proof. The writable places are the two mounts, `/tmp` and `/run/dispatch` (both declared volumes of the image; `tmpfs` mounts are not available to a task). The platform sets it with a switch, after one clean start. |
-| User namespaces | A user namespace is NOT harmless. In one of its own a workload mounts an empty folder over `/etc/claude-code`, and a nested harness then runs with no managed policy (no approval lock, no MCP allow-list, no connector or Artifact switch); this was shown with the real Claude Code in a container without a seccomp filter. The sysctl `user.max_user_namespaces` cannot be set on Fargate. The runtime's default seccomp filter refuses `unshare` and `clone(CLONE_NEWUSER)` to a process without `CAP_SYS_ADMIN` (shown locally with `--security-opt seccomp=builtin`). That the platform's filter does the same must be MEASURED on a stage box: `unshare -Ur true` as uid 1000 must fail. The start-up self-check makes this measurement on every start (check `userns`): when a namespace can be made, the box does not report `privsep-v1`, so the platform gives it no business person. |
+| User namespaces | A user namespace is NOT harmless. In one of its own a workload mounts an empty folder over `/etc/claude-code`, and a nested harness then runs with no managed policy (no approval lock, no MCP allow-list, no connector or Artifact switch); this was shown with the real Claude Code in a container without a seccomp filter. The sysctl `user.max_user_namespaces` cannot be set on Fargate. The runtime's default seccomp filter refuses `unshare` and `clone(CLONE_NEWUSER)` to a process without `CAP_SYS_ADMIN` (shown locally with `--security-opt seccomp=builtin`). That the platform's filter does the same must be MEASURED on a stage box: `unshare -Ur true` as uid 1000 must fail. The start-up self-check makes this measurement on every start (check `userns`, run with `LD_PRELOAD` removed: a non-dumpable process cannot write its own `uid_map`, so with the library the measurement would pass for the wrong reason): when a namespace can be made, the box does not report `privsep-v1`, so the platform gives it no business person. |
 | seccomp | The platform's default filter is active (measured). Custom profiles are not available. |
 | pid and memory limits per workload | cgroups are not delegated to a task. Available: `ulimit` values in the task definition (`nofile`, `nproc`) and the daemon's own caps on live threads. A workload can exhaust the task's memory; the task then restarts. Stated as not protected. |
-| `/proc` | No `hidepid`. Other users' pids and command lines are visible; their environment and memory are not. |
+| `/proc` | No `hidepid`. Other users' pids and command lines are visible; their environment and memory are not. The same user's pids and command lines are visible too; the environment, memory and descriptors of a non-dumpable workload are not. |
 | Cloud credential endpoint | Reachable by any process that knows the path. The path is hidden from workloads (section 5). The role is minimal (section 9). |
 
 Assumptions that the start-up self-check verifies on the real platform (run as the agent user; the
@@ -483,18 +507,24 @@ credential endpoint cannot be learned by a workload; `fs.protected_symlinks`.
   disables them).
 - A thread can call every tool that its thread is allowed to call, and can do everything its thread
   key allows on the daemon.
-- Threads of one box are not isolated from each other in the file system and the process table: one
-  thread can read another's environment (its key too), change files another thread runs (instructions
-  such as `CLAUDE.md`, hooks, `.git/hooks`, the start files of a shell), and, as the same user, open
-  another thread's `/proc/<pid>/mem` (the workload filter refuses `ptrace`, `process_vm_readv/writev` and
-  `pidfd_getfd`, but a seccomp filter cannot refuse that open). What is protected (`thread-keys-v1`): a
-  key read out of another thread's process is refused unless it is used from a process of that thread.
-  A thread that makes another thread's process run its code acts as that thread; the turn source
-  (`turn-source-v1`) then still says who started that thread's turn, and a planted file that runs in
-  the person's own turn runs as `user` (the host contract, `docs/headless-api.md` section 8).
+- Threads of one box are not isolated from each other in the file system: one thread can change files
+  another thread runs (instructions such as `CLAUDE.md`, hooks, `.git/hooks`, the start files of a
+  shell). A planted file that runs in the person's own turn runs as `user` (the host contract,
+  `docs/headless-api.md` section 8). In the process table they are separated as far as `thread-keys-v1`
+  says: no `ptrace`, `process_vm_readv/writev` or `pidfd_getfd` (the workload filter), and no
+  `/proc/<pid>/mem`, `environ` or `fd/` of a non-dumpable process (the library). A key that gets out by
+  another path is refused unless it is used from a process of its thread.
+- A workload process stays DUMPABLE when the library does not load into it: a statically linked
+  program (many Go and Rust tools), or a program a thread starts with `LD_PRELOAD` removed or with an
+  empty environment. While such a process of thread A runs, a process of thread B can write into its
+  memory and act from it, inside A's tree; if it inherited A's key (`DISPATCH_AUTH`), B can also read
+  the key there. The window is the life of that program. A thread can of course make its OWN processes
+  dumpable; that gives no one else anything.
+- `/proc/<pid>/cmdline` and `stat` stay readable to the same user (the kernel does not hide them), and a
+  process of one thread can still send signals to a process of another (stop or kill it).
 - A process that leaves its thread's process tree (a double fork, a daemonized job) cannot use the
-  thread's key any more. The threads of Codex in Pretty mode share one app-server process: their keys
-  are bound to that one tree, so they are not separated from each other.
+  thread's key any more. The threads of Codex in Pretty mode share one app-server process, so their keys
+  are not separated from each other; the box does not report `thread-keys-v1` while Codex Pretty is on.
 - The agent can reach whatever the network lets it reach (until the egress allow-list ships), and
   the platform's internal endpoint. The outbound token is not available to it; the path to the
   platform should be TLS and source-restricted, and this design does not depend on that.
@@ -543,7 +573,10 @@ platform and a stand-in for the Claude CLI. It prints:
   the tokens, the state, the files the daemon writes for workloads, the managed policy files and the
   harness programs, signals, the API with every credential a workload can collect (and every key of
   another live thread, which must get `403 key_not_bound` on whoami, the company-tools route and a
-  message), the platform
+  message; the stand-in harness leaks its key into a shared folder for this, because the environment
+  of another thread's process is not readable), one thread's process against another thread's harness
+  (`ptrace`, `process_vm_readv`, `pidfd_getfd`, `/proc/<pid>/mem` for reading and for writing,
+  `/proc/<pid>/environ`: each must fail), the platform
   directly, persistence. `attack-routes.mjs`: the Inbox routes and the connections refresh with every
   credential at loopback, `::1` and the box's own address; the event stream of a system the thread
   was not given; a hunt for the token values and for a secret drop's value in every answer a key can

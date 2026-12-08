@@ -146,6 +146,9 @@ export function turnSourceOfMessage(
   bodySource: unknown,
 ): TurnSource {
   if (!principal) return 'system';
+  // `none` is the owner's own page on a desktop install (loopback, no key). On a box with privilege
+  // separation the box gate refuses every keyless request from inside the box before any route
+  // (tests/privsep/keyless-workload-message.test.ts), so a workload never arrives here as `none`.
   if (principal.kind === 'owner' || principal.kind === 'none') {
     if (bodySource === 'user') return 'user';
     if (bodySource === 'viewer') return 'viewer';

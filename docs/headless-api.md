@@ -52,7 +52,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 | `company-claude-v1` | Reported only while no managed Claude Code file forces the person's own login (on a hosted box: while the platform grants a company Claude model and `subscriptions.claude` is `false`). A Claude Code thread may run on a company model the platform grants (`modelAccess` in the broker answer). `POST …/terminals` takes `config.modelSource` (`company` or `subscription`); a model that is not granted gets `403 {"error":"This model is not available to you."}`. `GET /api/chats` reports `modelSource`. The thread's Messages traffic goes through the daemon's loopback relay with its own key (`docs/hosted.md`, "Company models"). |
 | `privsep-v1` | Only when THIS START proved privilege separation (`docs/hosted-privilege-separation.md`): absent on a box that runs as one user. Require it for a business person. |
 | `turn-source-v1` | Only with `privsep-v1` (a fact of this start). Every call the box makes to the platform for a thread carries `x-dispatch-turn-source` (section 8, "Who started the turn"). |
-| `thread-keys-v1` | Only when THIS START binds thread keys to their thread (`docs/hosted-privilege-separation.md` section 6): a key read out of another thread's process gets `403 key_not_bound`. Needs `privsep-v1`, `SYS_PTRACE` added in the task definition, and the workload filter of the image (no `ptrace`, `process_vm_readv/writev` or `pidfd_getfd` between workloads), each proven at start. Without it, `x-dispatch-thread-id` (and so `x-dispatch-turn-source`) can be the identity of another live thread of the same box. |
+| `thread-keys-v1` | Only when THIS START binds thread keys to their thread (`docs/hosted-privilege-separation.md` section 6): a key read out of another thread's process gets `403 key_not_bound`. Needs `privsep-v1`, `SYS_PTRACE` added in the task definition, the workload filter of the image (no `ptrace`, `process_vm_readv/writev` or `pidfd_getfd` between workloads) and non-dumpable workloads (no `/proc/<pid>/mem`, `environ` or `fd/` between workloads), each proven at start, and Codex Pretty off (`DISPATCH_CODEX_PRETTY=0`): Codex Pretty runs every Codex thread in one process, so their keys cannot be told apart, and while it is on the capability is not reported. Without it, `x-dispatch-thread-id` (and so `x-dispatch-turn-source`) can be the identity of another live thread of the same box. |
 
 `automations-safe` is NOT advertised: a business person may not start automations (section 9).
 
@@ -320,7 +320,12 @@ this thread) applies to a call only when ALL of these hold:
 2. the box reports `privsep-v1` (without it a workload can be the daemon's own user, and nothing the
    daemon records can be trusted);
 3. the box reports `thread-keys-v1` (without it a thread of the same box can present another live
-   thread's key, and so that thread's id and turn source).
+   thread's key, and so that thread's id and turn source). A box with Codex Pretty on does not report
+   it: every Codex Pretty thread runs in one process, so one of them can use another's key.
+
+`user` comes only from the owner's credential (the box token from the router) or from the owner typing
+into a terminal; on a box with `privsep-v1` the box gate refuses every request from inside the box that
+has no key, with or without the box token, so a workload cannot send a message as the owner.
 
 Every other value, a missing header (an older image) or a missing capability asks again or refuses,
 whatever the thread's own history.

@@ -70,8 +70,14 @@ export interface SessionProvider {
   name: string;
   displayName: string;
   telemetry: ProviderTelemetry;
-  structured: { protocol: 'claude-json' | 'codex-rpc' | 'agy-json'; disabledBy?: string }
-    | { protocol: 'acp'; dialect: 'grok' | 'opencode'; disabledBy?: string };
+  /**
+   * `sharedProcess`: the structured transport runs EVERY thread of this harness in one process (Codex:
+   * one `codex app-server` for the daemon). Its threads then share one process tree, so a thread's key
+   * cannot be bound to that thread alone (privsep/key-binding.ts), and the box does not report
+   * `thread-keys-v1` while such a transport is enabled (platform/capabilities.ts).
+   */
+  structured: { protocol: 'claude-json' | 'codex-rpc' | 'agy-json'; disabledBy?: string; sharedProcess?: boolean }
+    | { protocol: 'acp'; dialect: 'grok' | 'opencode'; disabledBy?: string; sharedProcess?: boolean };
   statusStrategy?: 'hooks' | 'pty-timing';
   /**
    * True when this CLI lets the caller NAME the session up front, rather than making us
