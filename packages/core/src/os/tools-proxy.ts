@@ -11,7 +11,7 @@
 // A thread sees each company system as its own MCP server (os/os-servers.ts): one route per system,
 //
 //   thread CLI --HTTP+dtk_ key (or the stdio bridge os-mcp-bridge.js)--> POST /api/os/mcp/<system>
-//              --box token, owner, thread id, x-dispatch-systems: <system>, real tool name--> OS
+//              --box token, owner, thread id, turn source, x-dispatch-systems: <system>, real tool name--> OS
 //
 // The route renames the tools (`acumatica_get_customer` <-> `get_customer`) so OS needs no change.
 // OsToolCatalog keeps OS's tool list (one fetch per change) to decide which servers a spawn gets and
@@ -30,6 +30,7 @@
 // server in that thread: servers are fixed at spawn, so it reaches new threads only.
 import { fileURLToPath } from 'node:url';
 import { PLATFORM_NAME } from './platform-name.js';
+import { TURN_SOURCE_HEADER } from '../sessions/turn-source.js';
 import type { Request, Response, Router } from 'express';
 import type { McpServerSpec } from '../mcp/injection.js';
 import { boxCapabilities } from '../platform/capabilities.js';
@@ -57,6 +58,11 @@ export interface OsToolsProxyDeps {
   workspaceFor?: (terminalId: string) => string | null;
   /** A private folder of the daemon for an export's temporary file (default: the OS temp folder). */
   exportScratchDir?: string;
+  /**
+   * Who started the turn the thread runs now (sessions/turn-source.ts), sent as `x-dispatch-turn-source`
+   * on every call to the platform. Absent: `system` (the host then grants nothing without asking).
+   */
+  turnSourceFor?: (terminalId: string) => string;
 }
 
 /** The gateway's one tool of a system the person has not connected yet (`<system>_connect`, thread name `connect`). */
@@ -246,8 +252,14 @@ export function createOsToolsRouter(deps: OsToolsProxyDeps): Router {
       try { deps.onUnreachable?.(ctx.terminalId, OS_UNREACHABLE_NOTICE); } catch { /* a notice is best effort */ }
     }
   };
+  // The thread id comes from the key, the turn source from the daemon's own record: the caller sets neither.
+  const threadHeaders = (terminalId: string): Record<string, string> => {
+    let turn = 'system';
+    try { turn = deps.turnSourceFor?.(terminalId) ?? 'system'; } catch { turn = 'system'; }
+    return { 'x-dispatch-thread-id': terminalId, [TURN_SOURCE_HEADER]: turn };
+  };
   const toOs = async (ctx: CallCtx, payload: unknown): Promise<ForwardResult> => {
-    const extra: Record<string, string> = { 'x-dispatch-thread-id': ctx.terminalId, 'x-dispatch-systems': ctx.system };
+    const extra: Record<string, string> = { ...threadHeaders(ctx.terminalId), 'x-dispatch-systems': ctx.system };
     if (ctx.proto) extra['mcp-protocol-version'] = ctx.proto;
     const r = await forwardToOs(deps, payload, extra);
     if (r.status >= 500) throw new Error(`${PLATFORM_NAME} answered ${r.status}`);
@@ -341,7 +353,7 @@ export function createOsToolsRouter(deps: OsToolsProxyDeps): Router {
             boxHeaders: () => deps.provider.boxHeaders(),
             fetchImpl: deps.fetchImpl,
             scratchDir: deps.exportScratchDir,
-          }, a, workspace, { 'x-dispatch-thread-id': ctx.terminalId });
+          }, a, workspace, threadHeaders(ctx.terminalId));
         }
         if (a) return a;
         return errorResult(id, r.status === 404 ? 'not_permitted' : 'tool_failed', (r.body as Json | null)?.message ?? `Company tools failed (HTTP ${r.status}).`);

@@ -72,6 +72,12 @@ export interface SessionProvider {
   telemetry: ProviderTelemetry;
   structured: { protocol: 'claude-json' | 'codex-rpc' | 'agy-json'; disabledBy?: string }
     | { protocol: 'acp'; dialect: 'grok' | 'opencode'; disabledBy?: string };
+  /**
+   * False when a thread of this harness cannot have its key bound to that thread alone
+   * (privsep/key-binding.ts): another thread of the box could then act as it. The person's turns of such
+   * a thread go to the host as `user-unbound`, never `user` (sessions/turn-source.ts). Absent: bound.
+   */
+  keyBound?: boolean;
   statusStrategy?: 'hooks' | 'pty-timing';
   /**
    * True when this CLI lets the caller NAME the session up front, rather than making us

@@ -8,6 +8,7 @@ import { senderLine } from '../auth/key-rules.js';
 import { ptyMessagePayload, flattenForPty } from './pty-message.js';
 import type { ThreadSpawner } from './thread-spawner.js';
 import type { ContentBlock, IStructuredManager, MessageSource } from '../structured/manager.js';
+import type { TurnSource } from './turn-source.js';
 
 /** What ThreadMessages needs. Every field is required. */
 export interface ThreadMessagesDeps {
@@ -23,12 +24,23 @@ export interface ThreadMessagesDeps {
     structuredManagerForTerminal(terminalId: string): IStructuredManager | undefined;
     ensureStructuredAlive(terminalId: string): boolean;
     isStructuredTerminal(terminal: terminalsDb.TerminalRow): boolean;
-    sendStructuredMessage(terminalId: string, content: string | ContentBlock[], source?: MessageSource, logAs?: coordinatorMessagesDb.CoordinatorMessageSource): void;
+    sendStructuredMessage(terminalId: string, content: string | ContentBlock[], source?: MessageSource, logAs?: coordinatorMessagesDb.CoordinatorMessageSource, turnSource?: TurnSource): void;
     /** Anyone else sending to a thread, or the owner typing in it, ends its usage-limit pause. */
     noteThreadTouched(terminalId: string, source?: string, logAs?: string): void;
     /** Stop a thread's process (SessionService.stopTerminal). */
     stopTerminal(terminalId: string): void;
+    /** Record who started the turn this send begins (sessions/turn-source.ts). */
+    markTurn(terminalId: string, source: TurnSource): void;
   };
+}
+
+/**
+ * The turn source of a send that names none: a shared viewer's message is `viewer`, everything else the
+ * daemon sends (notices, watches, recaps, resumes, a queued task) is `system`. Only a caller that knows
+ * the principal (the message route) passes `user` or `thread:<id>`.
+ */
+function defaultTurnSource(source: MessageSource | undefined): TurnSource {
+  return source === 'viewer' ? 'viewer' : 'system';
 }
 
 /**
@@ -54,6 +66,7 @@ export class ThreadMessages {
     content: string | ContentBlock[],
     source?: MessageSource,
     logAs?: coordinatorMessagesDb.CoordinatorMessageSource,
+    turnSource?: TurnSource,
   ): void {
     this.noteThreadTouched(terminalId, source, logAs);
     // Lazily resume a thread that died on a daemon restart (resumes the same claude
@@ -69,6 +82,7 @@ export class ThreadMessages {
       throw new Error(cause ? `could not start the thread: ${cause}` : 'no structured session for terminal');
     }
     manager.sendMessage(terminalId, content, source);
+    this.deps.threads.markTurn(terminalId, turnSource ?? defaultTurnSource(source));
     this.logCoordinatorMessage(terminalId, content, logAs ?? (source === 'user' ? 'user' : source === 'coordinator' ? 'coordinator' : 'daemon'));
   }
 
@@ -117,6 +131,7 @@ export class ThreadMessages {
     source?: MessageSource,
     logAs?: coordinatorMessagesDb.CoordinatorMessageSource,
     fromProject?: import('../auth/key-rules.js').SenderFacts,
+    turnSource?: TurnSource,
   ): { transport: 'structured' | 'pty'; droppedNonText: boolean; delivered?: string | ContentBlock[] } {
     // A cross-project message from a thread of another project (owner decisions PK-4 and PK-5): the daemon
     // puts one line before the text so the receiver, and the owner who reads the thread, see where it came from.
@@ -134,7 +149,7 @@ export class ThreadMessages {
     }
 
     if (this.isStructuredTerminal(terminal)) {
-      this.deps.threads.sendStructuredMessage(terminalId, content, source, logAs);
+      this.deps.threads.sendStructuredMessage(terminalId, content, source, logAs, turnSource);
       return { transport: 'structured', droppedNonText: false, delivered: content };
     }
     this.noteThreadTouched(terminalId, source, logAs);
@@ -154,6 +169,7 @@ export class ThreadMessages {
     // The sender rides along to the share gate's input hold (share/service.ts holdPtyInput, review 2 M3).
     // A shared viewer's message clears the input box first (share review 2, L5).
     this.ptyManager.write(terminalId, ptyMessagePayload(text, { clearFirst: source === 'viewer' }), source ?? 'daemon');
+    this.deps.threads.markTurn(terminalId, turnSource ?? defaultTurnSource(source));
     return { transport: 'pty', droppedNonText, delivered: text };
   }
 }

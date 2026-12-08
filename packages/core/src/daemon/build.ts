@@ -525,6 +525,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     (id, prompt) => threadAutoNamer.notifyPrompt(id, prompt),
   );
   subscribeDeliveryOutbox(outbox, statusService);
+  // Who started each thread's turn (sessions/turn-source.ts): a turn settles on the committed status.
+  statusService.onStatus((terminalId, snapshot) => sessionService.turnSources.onStatus(terminalId, snapshot.status));
   // Plugins observe hook payloads, spawns, declarations and prompts (plugins design, section 3.3).
   statusService.setHookListener((p, id, payload) => threadEvents.onHookPayload(p, id, payload));
   const harnesses = wireHarnesses({ db, sessionService, statusService, threadEvents, env, injected: opts.managers });
@@ -537,6 +539,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       boxLog('thread.exit', { thread: id, harness, transport: 'pty', exitCode: code ?? null });
     });
   }
+  // A process that ended runs none of the turns it had queued.
+  for (const manager of harnesses.managers.values()) manager.on('exit', (terminalId: string) => sessionService.turnSources.onExit(terminalId));
+  ptyManager.on('exit', (id: string) => sessionService.turnSources.onExit(id));
   const journalWiring = wireJournal(db, harnesses.managers.values()); // W3-D: the message journal
   // Idle thread processes (os/process-reaper.ts): only when the host sets DISPATCH_IDLE_PROCESS_MINUTES or
   // DISPATCH_MAX_LIVE_PROCESSES. A local install sets neither: no reaper, no hook, nothing changes.
@@ -866,6 +871,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         return dir ? expandHome(dir) : null;
       },
       exportScratchDir: path.join(dataDir, 'export-downloads'),
+      // `x-dispatch-turn-source` on every call to the platform (sessions/turn-source.ts).
+      turnSourceFor: (terminalId) => sessionService.turnSourceOf(terminalId),
     }),
     // Company models (os/model-relay.ts): a company-model Claude thread's Messages traffic, to the platform's proxy.
     createModelRelayRouter({
@@ -879,6 +886,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         try { const parsed = JSON.parse(row.config || '{}'); if (parsed && typeof parsed === 'object') config = parsed; } catch { /* an unreadable config is an empty one */ }
         return { type: row.type, config };
       },
+      turnSourceFor: (terminalId) => sessionService.turnSourceOf(terminalId),
     }),
     createApprovalsRouter(db, sessionService),
     createContinuityRouter(db, sessionService),

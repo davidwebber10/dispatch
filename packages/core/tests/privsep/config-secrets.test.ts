@@ -13,8 +13,19 @@ describe('the privilege separation switch', () => {
   test('on: the three roots and the agent identity', () => {
     expect(readPrivsep(base, 0)).toEqual({
       agentUid: 1000, agentGid: 1000, stateDir: '/var/lib/dispatch/state', agentRunDir: '/run/dispatch/agent',
-      agentDataDir: '/home/person/.dispatch', agentHome: '/home/person',
+      agentDataDir: '/home/person/.dispatch', agentHome: '/home/person', workloadExec: null,
     });
+  });
+  test('the workload program: absolute, root-owned, nobody else may change it', async () => {
+    const { readWorkloadExec } = await import('../../src/privsep/config.js');
+    const st = (o: Partial<{ file: boolean; uid: number; mode: number }>) => () => ({ isFile: () => o.file ?? true, uid: o.uid ?? 0, mode: o.mode ?? 0o100755 }) as any;
+    expect(readWorkloadExec(undefined)).toBeNull();
+    expect(readWorkloadExec('/usr/local/libexec/dispatch-workload', st({}))).toBe('/usr/local/libexec/dispatch-workload');
+    expect(() => readWorkloadExec('dispatch-workload', st({}))).toThrow(/absolute/);
+    expect(() => readWorkloadExec('/x', st({ uid: 1000 }))).toThrow(/root owns/);
+    expect(() => readWorkloadExec('/x', st({ mode: 0o100777 }))).toThrow(/root owns/);
+    expect(() => readWorkloadExec('/x', st({ mode: 0o100644 }))).toThrow(/root owns/);
+    expect(() => readWorkloadExec('/x', () => { throw new Error('ENOENT'); })).toThrow(/does not exist/);
   });
   test('on but not root: refuses to start (it could not change the user of a child)', () => {
     expect(() => readPrivsep(base, 1000)).toThrow(/does not run as root/);

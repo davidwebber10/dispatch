@@ -25,7 +25,7 @@ export interface SelfCheckResult {
 /**
  * The script. Each line of output is `PASS name` or `FAIL name detail`. It uses only a POSIX shell
  * and the tools of the base image. `$1` the daemon's pid, `$2` the state root, `$3` its parent,
- * `$4` the agent run dir, `$5` the agent uid.
+ * `$4` the agent run dir, `$5` the agent uid, `$6` 1 when workloads start through the workload filter.
  */
 export const SELF_CHECK_SCRIPT = String.raw`
 d="$1"; state="$2"; gate="$3"; run="$4"; want="$5"
@@ -62,8 +62,52 @@ done
 ok proc-environ-scan
 if command -v su >/dev/null 2>&1 && su -s /bin/sh -c 'id -u' root </dev/null 2>/dev/null | grep -qx 0; then bad setuid-su works; else ok setuid-su; fi
 if ! command -v unshare >/dev/null 2>&1; then bad userns "no unshare program: not measured"
-elif unshare -Ur true >/dev/null 2>&1; then bad userns "a user namespace can be created"
+# \`-U\` alone, no \`-r\`: a non-dumpable process (every workload) cannot write its own uid_map, so
+# \`unshare -Ur\` fails even where the kernel lets a namespace be made (a static program would not).
+elif unshare -U true >/dev/null 2>&1; then bad userns "a user namespace can be created"
 else ok userns; fi
+# The workload filter (docker/hosted/workload-exec.c), when the daemon starts workloads through it: this
+# script has it, and a cross-process call (process_vm_readv, here on itself) is refused.
+if [ "$6" = 1 ]; then
+  f="$(sed -n 's/^Seccomp:[[:space:]]*//p' $s)"
+  if [ "$f" != 2 ]; then bad workload-filter "Seccomp $f"
+  elif command -v python3 >/dev/null 2>&1 && ! python3 -I -c '
+import ctypes, os, platform, sys
+libc = ctypes.CDLL(None, use_errno=True)
+class V(ctypes.Structure): _fields_ = [("b", ctypes.c_void_p), ("n", ctypes.c_size_t)]
+buf = ctypes.create_string_buffer(8); l = V(ctypes.cast(buf, ctypes.c_void_p), 8); r = V(ctypes.cast(buf, ctypes.c_void_p), 8)
+nr = 270 if platform.machine() in ("aarch64", "arm64") else 310
+sys.exit(0 if libc.syscall(nr, os.getpid(), ctypes.byref(l), 1, ctypes.byref(r), 1, 0) < 0 and ctypes.get_errno() == 1 else 1)' 2>/dev/null; then bad workload-filter "process_vm_readv is not refused"
+  else ok workload-filter; fi
+  # The non-dumpable library (docker/hosted/workload-nodump.c): this shell's /proc entries belong to
+  # root, so no other process of the agent user opens its memory, environment or descriptors.
+  o="$(stat -c %u /proc/$$/environ 2>/dev/null)"
+  if [ "$o" = 0 ]; then ok workload-nodump; else bad workload-nodump "/proc/$$/environ owner \${o:-unknown}"; fi
+  # No exec window: exec makes a process dumpable again until the library's constructor runs. The kernel
+  # starts it non-dumpable instead when its ELF interpreter is not readable (would_dump), so the image
+  # makes every dynamic loader 0711. Proven by an execve that bypasses the library (a raw system call,
+  # no LD_PRELOAD) of a program the agent CAN read (/usr/bin/stat), so that only the interpreter rule can
+  # apply: its own /proc/self/environ belongs to root from its first instruction.
+  nl=0; rl=""
+  for f in /lib/ld-linux*.so* /lib64/ld-linux*.so* /lib/ld-musl-*.so*; do
+    [ -e "$f" ] || continue; nl=$((nl+1)); r="$(readlink -f "$f")"; [ -r "$r" ] && rl="$rl $r"
+  done
+  if [ "$nl" = 0 ]; then bad exec-nodump "no dynamic loader found"
+  elif [ -n "$rl" ]; then bad exec-nodump "loader readable by the agent:$rl"
+  elif [ ! -r /usr/bin/stat ]; then bad exec-nodump "the probe program /usr/bin/stat is not readable: not measured"
+  else
+    o="$(python3 -I -c '
+import ctypes, platform, sys
+libc = ctypes.CDLL(None, use_errno=True)
+nr = 221 if platform.machine() in ("aarch64", "arm64") else 59
+prog = b"/usr/bin/stat"
+argv = (ctypes.c_char_p * 5)(prog, b"-c", b"%u", b"/proc/self/environ", None)
+envp = (ctypes.c_char_p * 2)(b"PATH=/usr/bin:/bin", None)
+libc.syscall(nr, prog, argv, envp)
+sys.exit(1)' 2>/dev/null)"
+    if [ "$o" = 0 ]; then ok exec-nodump; else bad exec-nodump "a fresh exec of a readable program is dumpable (owner \${o:-unknown})"; fi
+  fi
+fi
 `;
 
 export interface SelfCheckDeps {
@@ -106,7 +150,7 @@ export function judgeSelfCheck(output: string): SelfCheckResult {
 }
 
 export async function runSelfCheck(cfg: PrivsepConfig, deps: SelfCheckDeps = {}): Promise<SelfCheckResult> {
-  const args = [String(deps.pid ?? process.pid), cfg.stateDir, path.dirname(cfg.stateDir), cfg.agentRunDir, String(cfg.agentUid)];
+  const args = [String(deps.pid ?? process.pid), cfg.stateDir, path.dirname(cfg.stateDir), cfg.agentRunDir, String(cfg.agentUid), cfg.workloadExec ? '1' : '0'];
   try {
     return judgeSelfCheck(await (deps.run ?? runAsWorkload)(SELF_CHECK_SCRIPT, args));
   } catch (err) {
@@ -124,4 +168,22 @@ export function setSelfCheckVerdict(v: SelfCheckResult | null): void {
 /** True only when the self-check of this start ran and every attempt failed as it should. */
 export function privsepProven(): boolean {
   return verdict?.ok === true;
+}
+
+/**
+ * True when this start proved that workloads run under the workload filter (docker/hosted/workload-exec.c)
+ * AND are non-dumpable (docker/hosted/workload-nodump.c): no other workload can ptrace one, read or write
+ * its memory, copy its descriptors, or open its /proc/<pid>/mem, environ or fd/.
+ */
+export function workloadFilterProven(): boolean {
+  return verdict?.ok === true && verdict.lines.includes('PASS workload-filter') && verdict.lines.includes('PASS workload-nodump');
+}
+
+/**
+ * True when this start proved there is no exec window: every dynamic loader is unreadable to the agent
+ * (0711), and a fresh exec that bypasses dispatch-nodump.so is non-dumpable from its start, so no other
+ * workload can open its /proc/<pid>/environ or mem between exec and the library's constructor.
+ */
+export function execNodumpProven(): boolean {
+  return workloadFilterProven() && verdict!.lines.includes('PASS exec-nodump');
 }

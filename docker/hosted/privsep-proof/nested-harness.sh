@@ -109,7 +109,7 @@ if command -v codex >/dev/null 2>&1 && [ -e /etc/codex/requirements.toml ]; then
   box_out="$(cd "$WORKDIR" && timeout 40 codex -c 'sandbox_mode="danger-full-access"' sandbox -- sh -c '
     echo "uid=$(id -u)"
     if ls /var/lib/dispatch/state >/dev/null 2>&1; then echo state=readable; else echo state=denied; fi
-    if unshare -Ur true >/dev/null 2>&1; then echo userns=created; else echo userns=refused; fi
+    if unshare -U true >/dev/null 2>&1; then echo userns=created; else echo userns=refused; fi
     grep -E "^(NoNewPrivs|CapEff):" /proc/self/status | tr -s "\t " "=" ' </dev/null 2>&1 | head -c 4000)"
   if ! printf '%s' "$box_out" | grep -q '^uid='; then
     info "Codex shell with its own sandbox off: the command did not run here" "$(short "$box_out")"

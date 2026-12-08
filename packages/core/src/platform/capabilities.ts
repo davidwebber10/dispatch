@@ -40,9 +40,22 @@
 //                   (sessions/thread-origin.ts, docs/headless-api.md section 13): its system prompt
 //                   then says it is the host's assistant inside the host's product, and the text the daemon
 //                   injects into it names no product of this box. Threads made without it are unchanged.
+//   turn-source-v1  (a fact of THIS START: reported only with privsep-v1, because without it a workload can be
+//                   the daemon's user and nothing it records is trustworthy) every call the box makes to the platform for a thread (company tools, the export download,
+//                   the company-model relay) carries `x-dispatch-turn-source`: who started the turn the thread
+//                   runs now, from the daemon's own record (sessions/turn-source.ts, docs/headless-api.md
+//                   section 8). `user` only for the owner's own words; a thread key cannot set it.
+//   thread-keys-v1  (a fact of THIS START, like privsep-v1) a thread's key counts only from a process of that
+//                   thread (privsep/key-binding.ts): a key read out of another thread's environment gets 403
+//                   `key_not_bound`. Needs privsep-v1, CAP_SYS_PTRACE in the daemon, the workload
+//                   filter (docker/hosted/workload-exec.c: no ptrace, process_vm_*, pidfd_getfd between
+//                   workloads) and non-dumpable workloads (docker/hosted/workload-nodump.c: no
+//                   /proc/<pid>/mem, environ or fd/ between workloads), proven by the start-up self-check.
+//                   A thread whose key cannot be bound (Codex) sends `user-unbound`, never `user`.
 // Served by GET /api/host-context (OS reads it at provisioning) and sent on every heartbeat.
-import { privsepProven } from '../privsep/selfcheck.js';
+import { execNodumpProven, privsepProven } from '../privsep/selfcheck.js';
 import { companyClaudePermitted } from '../os/login-policy.js';
+import { keyBindingActive } from '../privsep/key-binding.js';
 
 export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1'] as const;
 export type BoxCapability = (typeof BOX_CAPABILITIES)[number];
@@ -62,11 +75,30 @@ export const PRIVSEP_CAPABILITY = 'privsep-v1';
  */
 export const COMPANY_CLAUDE_CAPABILITY = 'company-claude-v1';
 
+/**
+ * `thread-keys-v1`: thread keys are bound to their thread's processes (privsep/key-binding.ts). A fact of
+ * this start: reported only with `privsep-v1` and when the daemon could turn the binding on.
+ */
+export const THREAD_KEYS_CAPABILITY = 'thread-keys-v1';
+
+/** `turn-source-v1`: the turn source header (sessions/turn-source.ts). Reported only with `privsep-v1`. */
+export const TURN_SOURCE_CAPABILITY = 'turn-source-v1';
+
+/**
+ * `thread-keys-v1` now: privsep proven, the key binding on, and the workload filter, the non-dumpable
+ * library and the closed exec window (exec-nodump: the dynamic loader is 0711) proven. Box-wide: a thread whose harness cannot have its key bound (Codex, `keyBound: false`)
+ * never sends `user` (it sends `user-unbound`), so the capability does not depend on which harnesses run.
+ */
+export function threadKeysBound(): boolean {
+  return privsepProven() && keyBindingActive() && execNodumpProven();
+}
+
 /** What this daemon reports now: the build's list, `company-claude-v1` while the policy permits it, `privsep-v1` when this start proved it. */
 export function boxCapabilities(env: NodeJS.ProcessEnv = process.env): string[] {
   return [
     ...BOX_CAPABILITIES,
     ...(companyClaudePermitted(env) ? [COMPANY_CLAUDE_CAPABILITY] : []),
-    ...(privsepProven() ? [PRIVSEP_CAPABILITY] : []),
+    ...(privsepProven() ? [PRIVSEP_CAPABILITY, TURN_SOURCE_CAPABILITY] : []),
+    ...(threadKeysBound() ? [THREAD_KEYS_CAPABILITY] : []),
   ];
 }

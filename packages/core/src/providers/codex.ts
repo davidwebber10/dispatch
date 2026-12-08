@@ -45,6 +45,11 @@ export const CODEX_THREAD_UNLOAD_DELAY_SECS = 10;
 export const codexProvider: SessionProvider = {
   name: 'codex',
   structured: { protocol: 'codex-rpc', disabledBy: 'DISPATCH_CODEX_PRETTY' },
+  // Not bound to one thread: Pretty runs every Codex thread in ONE app-server process, so all of them
+  // are one process tree and each one's key counts from the others' processes; the CLI view reads its
+  // key from a file the agent user owns, which every workload can read. A Codex `user` turn is
+  // `user-unbound` (sessions/turn-source.ts).
+  keyBound: false,
   telemetry: { ...DEFAULT_TELEMETRY, runnerFrame: codexRunnerFrame, hookNames: ['codex'], normalizeHook: normalizeCodex, ptyCapture: 'codex-transcript' },
   displayName: 'Codex',
   statusStrategy: 'pty-timing',

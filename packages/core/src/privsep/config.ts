@@ -3,6 +3,7 @@
 // root with a reduced capability set; every process it starts runs as the unprivileged agent user.
 // This file only reads the switch. With DISPATCH_PRIVSEP unset (every local install) `privsep()`
 // is null and no other file in this folder changes anything.
+import fs from 'node:fs';
 import path from 'node:path';
 
 export interface PrivsepConfig {
@@ -17,6 +18,12 @@ export interface PrivsepConfig {
   agentDataDir: string;
   /** The person's home. Everything in it is untrusted input. */
   agentHome: string;
+  /**
+   * The program every workload starts through (docker/hosted/workload-exec.c): it installs the seccomp
+   * filter that keeps one workload from reaching into another (ptrace, process_vm_readv/writev,
+   * pidfd_getfd). Null: workloads start without it (and the box does not report `thread-keys-v1`).
+   */
+  workloadExec?: string | null;
 }
 
 const intOf = (v: string | undefined): number | null => {
@@ -48,7 +55,25 @@ export function readPrivsep(env: NodeJS.ProcessEnv, currentUid: number | null): 
   if (inside(stateDir, agentHome) || inside(agentRunDir, agentHome)) {
     throw new Error('DISPATCH_PRIVSEP: the state and run directories must be outside the home.');
   }
-  return { agentUid, agentGid, stateDir, agentRunDir, agentDataDir: path.join(agentHome, '.dispatch'), agentHome };
+  const workloadExec = readWorkloadExec(env.DISPATCH_WORKLOAD_EXEC);
+  return { agentUid, agentGid, stateDir, agentRunDir, agentDataDir: path.join(agentHome, '.dispatch'), agentHome, workloadExec };
+}
+
+/**
+ * DISPATCH_WORKLOAD_EXEC (the entrypoint sets it when the image has the program). When it is set it must
+ * be an absolute path to a regular file that root owns and nobody else may write: every workload starts
+ * through it. Unset: null.
+ */
+export function readWorkloadExec(raw: string | undefined, stat: (p: string) => fs.Stats = fs.statSync): string | null {
+  const v = raw?.trim();
+  if (!v) return null;
+  if (!path.isAbsolute(v)) throw new Error('DISPATCH_WORKLOAD_EXEC must be an absolute path.');
+  let st: fs.Stats;
+  try { st = stat(v); } catch { throw new Error(`DISPATCH_WORKLOAD_EXEC: ${v} does not exist.`); }
+  if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0 || (st.mode & 0o111) === 0) {
+    throw new Error(`DISPATCH_WORKLOAD_EXEC: ${v} must be a program that root owns and nobody else may change.`);
+  }
+  return path.resolve(v);
 }
 
 let cached: PrivsepConfig | null | undefined;

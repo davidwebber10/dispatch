@@ -11,6 +11,7 @@ import { ThreadSpawner } from './thread-spawner.js';
 import { BootRecovery } from './boot-recovery.js';
 import { ThreadQuestions } from './thread-questions.js';
 import { isAutomationOrigin, UNATTENDED_ANSWER, type ThreadOrigin } from './thread-origin.js';
+import { TurnSources, type TurnSource } from './turn-source.js';
 import { HarnessRegistry } from './harness-registry.js';
 import { ThreadFiles } from './thread-files.js';
 import { ThreadMessages } from './thread-messages.js';
@@ -53,6 +54,7 @@ import { ThreadConfigStore, pickClientSettable } from './thread-config.js';
 import { agentMkdir } from '../privsep/agent-fs.js';
 import { MessageJournal } from '../journal/journal.js';
 import { HARNESSES } from '../providers/catalog.js';
+import { keyBoundFor } from '../providers/capabilities.js';
 import { buildHandoffPrompt, DEFAULT_HANDOFF_TOKENS } from '../handoff/builder.js';
 import { loadHandoffItems } from '../handoff/source.js';
 
@@ -137,6 +139,8 @@ export class SessionService {
     try { this.onUserPrompt?.(terminalId, text, source); } catch { /* naming must never prevent sending */ }
   }
   noteUserInput(terminalId: string, data: string): void {
+    // The owner typed into a CLI thread (its terminal socket, or POST …/input). A submitted line starts a turn.
+    if (data.includes('\r') && data !== '\x1b') this.turnSources.mark(terminalId, 'user');
     // Typing counts; a bare focus-in/out report from the terminal does not.
     if (/[\x20-\x7e\r]/.test(data.replace(/\x1b\[[IO]/g, ''))) this.wiring.usageLimits?.onUserMessage(terminalId);
     const terminal = terminalsDb.getById(this.db, terminalId);
@@ -240,9 +244,10 @@ export class SessionService {
         structuredManagerForTerminal: (id) => this.structuredManagerForTerminal(id),
         ensureStructuredAlive: (id) => this.ensureStructuredAlive(id),
         isStructuredTerminal: (row) => this.isStructuredTerminal(row),
-        sendStructuredMessage: (id, content, source, logAs) => this.sendStructuredMessage(id, content, source, logAs),
+        sendStructuredMessage: (id, content, source, logAs, turnSource) => this.sendStructuredMessage(id, content, source, logAs, turnSource),
         noteThreadTouched: (id, source, logAs) => this.noteThreadTouched(id, source, logAs),
         stopTerminal: (id) => this.stopTerminal(id),
+        markTurn: (id, source) => this.turnSources.mark(id, source),
       },
     });
     this.bootRecovery = new BootRecovery({
@@ -991,7 +996,8 @@ export class SessionService {
     content: string | import('../structured/manager.js').ContentBlock[],
     source?: import('../structured/manager.js').MessageSource,
     logAs?: coordinatorMessagesDb.CoordinatorMessageSource,
-  ): void { return this.messages.sendStructuredMessage(terminalId, content, source, logAs); }
+    turnSource?: TurnSource,
+  ): void { return this.messages.sendStructuredMessage(terminalId, content, source, logAs, turnSource); }
 
   private logCoordinatorMessage(terminalId: string, content: string | import('../structured/manager.js').ContentBlock[], source: coordinatorMessagesDb.CoordinatorMessageSource): void { return this.messages.logCoordinatorMessage(terminalId, content, source); }
 
@@ -1012,7 +1018,20 @@ export class SessionService {
     source?: import('../structured/manager.js').MessageSource,
     logAs?: coordinatorMessagesDb.CoordinatorMessageSource,
     fromProject?: import('../auth/key-rules.js').SenderFacts,
-  ): { transport: 'structured' | 'pty'; droppedNonText: boolean; delivered?: string | import('../structured/manager.js').ContentBlock[] } { return this.messages.sendThreadMessage(terminalId, content, source, logAs, fromProject); }
+    turnSource?: TurnSource,
+  ): { transport: 'structured' | 'pty'; droppedNonText: boolean; delivered?: string | import('../structured/manager.js').ContentBlock[] } { return this.messages.sendThreadMessage(terminalId, content, source, logAs, fromProject, turnSource); }
+
+  /**
+   * Who started the turn each thread runs now (sessions/turn-source.ts). The daemon sends it to the host
+   * on every company-tools and model-relay call (`x-dispatch-turn-source`).
+   */
+  readonly turnSources = new TurnSources({
+    isAutomation: (id) => isAutomationOrigin(terminalsDb.getById(this.db, id)?.origin),
+    isKeyBound: (id) => keyBoundFor(terminalsDb.getById(this.db, id)?.type),
+  });
+
+  /** The source of the turn a thread runs now: `user`, `thread:<id>`, `chat`, `viewer`, `automation` or `system`. */
+  turnSourceOf(terminalId: string): TurnSource { return this.turnSources.get(terminalId); }
 
   private outbox?: DeliveryOutbox;
   /** The daemon's delivery outbox (server wiring: delivery/wiring.ts). */

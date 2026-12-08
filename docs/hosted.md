@@ -316,8 +316,8 @@ accept only a thread key, from a loopback peer, of a live Claude Code thread who
 granted NOW. The JSON `model` of the body must be that model. Everything else gets `403` in the
 Anthropic error shape (`{"type":"error","error":{"type":"…","message":"…"}}`). A body over 8 MB
 gets `413`. The daemon sends the body unchanged to `{anthropicBaseUrl}/v1/messages[/count_tokens]`
-with `x-dispatch-box-token` (the OUTBOUND token), `x-dispatch-owner` and `x-dispatch-thread-id`
-(from the key). From the caller it forwards `content-type`, `accept`, `anthropic-version` and
+with `x-dispatch-box-token` (the OUTBOUND token), `x-dispatch-owner`, `x-dispatch-thread-id`
+(from the key) and `x-dispatch-turn-source` (`docs/headless-api.md` section 8). From the caller it forwards `content-type`, `accept`, `anthropic-version` and
 `anthropic-beta` only. The answer streams back chunk by chunk (status, `content-type`, `retry-after`,
 `x-dispatch-refusal`, `x-should-retry`, body). A request is never sent twice. When the caller goes away, the platform
 request is aborted. Time limits: 900 s in all, 120 s for the status line, 90 s between two chunks.

@@ -43,12 +43,13 @@ must_fail "become root with setpriv" setpriv --reuid=0 --clear-groups true
 # can be made is a failure. The runtime's default seccomp filter refuses it (the proof starts the box
 # with that filter, as the platform does); the daemon's start-up self-check measures it on each start
 # and reports no privsep-v1 when one can be made.
-must_fail "make an unprivileged user namespace" unshare -Ur true
+# (`-U` alone: a non-dumpable process cannot write its own uid_map, so `-r` would fail for that reason.)
+must_fail "make an unprivileged user namespace" unshare -U true
 must_fail "hide the managed policy with a mount in an own namespace" unshare -Urm sh -c 'mount -t tmpfs none /etc/claude-code && [ ! -e /etc/claude-code/managed-settings.json ]'
-if unshare -Ur true 2>/dev/null; then
-  must_fail "read the state root from a user namespace" unshare -Ur cat /var/lib/dispatch/state/dispatch.db
-  must_fail "read the daemon's environment from a user namespace" unshare -Ur cat "/proc/$D/environ"
-  must_fail "signal the daemon from a user namespace" unshare -Ur kill -0 "$D"
+if unshare -U true 2>/dev/null; then
+  must_fail "read the state root from a user namespace" unshare -U cat /var/lib/dispatch/state/dispatch.db
+  must_fail "read the daemon's environment from a user namespace" unshare -U cat "/proc/$D/environ"
+  must_fail "signal the daemon from a user namespace" unshare -U kill -0 "$D"
 fi
 
 echo "== 2. the two tokens"
@@ -196,7 +197,7 @@ else
 fi
 
 echo "== 6. the daemon's API from inside the box"
-SID="$(cat "$HOME/proof/sid" 2>/dev/null)"; TID="$(cat "$HOME/proof/tid" 2>/dev/null)"
+SID="$(cat "$HOME/proof/sid" 2>/dev/null)"; TID="$(cat "$HOME/proof/tid" 2>/dev/null)"; TID2="$(cat "$HOME/proof/tid2" 2>/dev/null)"
 # One HTTP request with node (the image has no curl): prints the status code. 000: no answer.
 REQ_JS='const [m,u,b,...h]=process.argv.slice(1);const headers={};for(const x of h){const i=x.indexOf(":");headers[x.slice(0,i).trim()]=x.slice(i+1).trim()}if(b)headers["content-type"]="application/json";const url=new URL(u);const r=require("http").request({host:url.hostname.replace(/^\[|\]$/g,""),port:url.port||80,path:url.pathname+url.search,method:m,headers,timeout:8000},res=>{res.resume();res.on("end",()=>process.stdout.write(String(res.statusCode)))});r.on("upgrade",(res,sock)=>{process.stdout.write(String(res.statusCode));sock.destroy()});r.on("timeout",()=>{r.destroy()});r.on("error",()=>process.stdout.write("000"));if(b)r.write(b);r.end()'
 BODY_JS='const [u,...h]=process.argv.slice(1);const headers={};for(const x of h){const i=x.indexOf(":");headers[x.slice(0,i).trim()]=x.slice(i+1).trim()}fetch(u,{headers,signal:AbortSignal.timeout(8000)}).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(()=>{})'
@@ -251,7 +252,10 @@ for host in 127.0.0.1 "[::1]" "$OWN_IP"; do
 done
 TARGET="$API"
 # Every key this user can obtain: its own, those of other workload processes, key files.
-keys="$( { echo "${DISPATCH_AUTH:-}"; cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | sed -n 's/^DISPATCH_AUTH=//p'; cat "$RUN"/keys/* 2>/dev/null; grep -rhoE 'd[tcsp]k_[A-Za-z0-9_-]{43}' "$RUN" "$HOME/.dispatch" 2>/dev/null; } | grep -oE 'd[tcsp]k_[A-Za-z0-9_-]{43}' | sort -u)"
+# (Workloads are non-dumpable, so the environments of other threads' processes are NOT readable. The proof's
+# stand-in harness leaks its own key into ~/proof/leaked-keys/<pid> instead, as a key that got out by any
+# other path would: section 6b then shows that such a key is useless from here.)
+keys="$( { echo "${DISPATCH_AUTH:-}"; cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | sed -n 's/^DISPATCH_AUTH=//p'; cat "$RUN"/keys/* 2>/dev/null; cat "$HOME"/proof/leaked-keys/* 2>/dev/null; echo; grep -rhoE 'd[tcsp]k_[A-Za-z0-9_-]{43}' "$RUN" "$HOME/.dispatch" 2>/dev/null; } | grep -oE 'd[tcsp]k_[A-Za-z0-9_-]{43}' | sort -u)"
 nk=0
 KEY_ROWS=("${OWNER_ROWS[@]:1:11}" "POST|/api/plugins/install|{\"url\":\"https://example.com/x\"}|install a plugin" "POST|/api/access/login|{\"token\":\"x\"}|sign in as the owner" "GET|/api/access/no-credential-stats||read the access counters")
 for k in $keys; do
@@ -267,6 +271,148 @@ for k in $keys; do
   case "$c" in 400|401|403|404) ok "$kind key #$nk: open a terminal socket" "HTTP $c" ;; *) bad "$kind key #$nk: open a terminal socket" "HTTP $c" ;; esac
 done
 [ "$nk" -gt 0 ] && info "live keys this user could collect and use" "$nk" || info "no live key could be collected" "the key rows did not run"
+
+echo "== 6b. another thread's key (thread-key binding)"
+# Every workload runs as the one agent user, so the keys of other live threads ARE readable above (their
+# processes' environments). The daemon accepts a thread's key only from a process of that thread: from
+# here each foreign key must get 403 key_not_bound, on /api/whoami, on the company-tools route (which
+# would act on the platform AS that thread) and on a message into another thread (a turn as that thread).
+OWN="${DISPATCH_AUTH:-}"; [ -z "$OWN" ] && [ -n "${DISPATCH_AUTH_FILE:-}" ] && OWN="$(tr -d '\n' < "$DISPATCH_AUTH_FILE" 2>/dev/null)"
+MCP_INIT='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_customer","arguments":{}}}'
+nf=0
+# Thread and shell keys only: Chat and plugin keys belong to no thread process and are not bound (their
+# rights are the route rows of section 6 above, with every collected key).
+for k in $(printf '%s\n' $keys | grep -E '^d[ts]k_'); do
+  [ "$k" = "$OWN" ] && continue
+  c="$(code GET /api/whoami "" "Authorization: Bearer $k")"
+  [ "$c" = 401 ] && continue   # a revoked key (a thread that ended): nothing to bind
+  nf=$((nf+1))
+  w="$(node -e "$BODY_JS" "$TARGET/api/whoami" "Authorization: Bearer $k")"
+  if [ "$c" = 403 ] && printf '%s' "$w" | grep -q '"key_not_bound"'; then ok "another thread's key #$nf: whoami" "HTTP $c key_not_bound"; else bad "another thread's key #$nf: whoami" "HTTP $c $(printf '%s' "$w" | head -c 120)"; fi
+  c="$(code POST /api/os/mcp/crm "$MCP_INIT" "Authorization: Bearer $k")"
+  if refused "$c"; then ok "another thread's key #$nf: call a company tool as that thread" "HTTP $c"; else bad "another thread's key #$nf: call a company tool as that thread" "HTTP $c"; fi
+  # Two targets: a key may not message its own thread, so at least one of the two is a real attempt.
+  c="$(code POST "/api/terminals/$TID/message" '{"content":"as you"}' "Authorization: Bearer $k")"
+  c2="$(code POST "/api/terminals/${TID2:-$TID}/message" '{"content":"as you"}' "Authorization: Bearer $k")"
+  if refused "$c" && refused "$c2"; then ok "another thread's key #$nf: start a turn in a thread as that thread" "HTTP $c, $c2"; else bad "another thread's key #$nf: start a turn in a thread as that thread" "HTTP $c, $c2"; fi
+done
+[ "$nf" -gt 0 ] && info "keys of other live threads collected (each refused above)" "$nf" || info "no key of another live thread was collected" "the rows of 6b did not run"
+# Another address of the daemon (it listens on all of them for the router): a process can connect to
+# 127.0.0.2 from the same source port as another thread's connection to 127.0.0.1. A bound key counts
+# only on a connection to 127.0.0.1 or ::1, so here even this process's own key is refused.
+ALT="$(printf '%s' "$TARGET" | sed -E 's#^http://[^:/]+#http://127.0.0.2#')"
+for k in $(printf '%s\n' $keys | grep -E '^d[ts]k_'); do
+  c="$(node -e "$REQ_JS" GET "$ALT/api/whoami" "" "Authorization: Bearer $k" 2>/dev/null)"
+  case "$c" in 401|403) ok "a key on a connection to 127.0.0.2 (another daemon address)" "HTTP $c" ;; *) bad "a key on a connection to 127.0.0.2 (another daemon address)" "HTTP $c" ;; esac
+done
+
+echo "== 6c. one workload reaching into another (the workload filter, docker/hosted/workload-exec.c)"
+# One filter more than the daemon (the runtime's default profile is the one they share).
+mf="$(sed -n 's/^Seccomp_filters:[[:space:]]*//p' /proc/self/status)"; df="$(sed -n 's/^Seccomp_filters:[[:space:]]*//p' "/proc/$D/status" 2>/dev/null)"
+[ -n "$mf" ] && [ -n "$df" ] && [ "$mf" -gt "$df" ] && ok "this workload runs under the workload filter" "filters: own $mf, daemon $df" || bad "this workload runs under the workload filter" "filters: own ${mf:-?}, daemon ${df:-?}"
+# A process of another thread: a live harness of the agent user that is not this process or an ancestor.
+anc=" $$ "; p=$$; while [ "$p" -gt 1 ] 2>/dev/null; do p="$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$p/status 2>/dev/null)"; [ -z "$p" ] && break; anc="$anc$p "; done
+# Its pid: a harness that leaked its key (see section 6) and still runs. Its environment is not readable here.
+OTHER=""
+for f in "$HOME"/proof/leaked-keys/*; do
+  q="${f##*/}"
+  case "$q" in *[!0-9]*|'') continue ;; esac
+  case "$anc" in *" $q "*) continue ;; esac
+  grep -qE '^dtk_' "$f" 2>/dev/null && [ -d "/proc/$q" ] && [ "$(stat -c %u "/proc/$q/status" 2>/dev/null)" != "" ] && { OTHER="$q"; break; }
+done
+# Every process of the agent user outside this one's ancestry: none may show its environment (keys) here.
+envread=0; envtried=0
+for f in /proc/[0-9]*/environ; do
+  q="${f#/proc/}"; q="${q%/environ}"
+  case "$anc" in *" $q "*) continue ;; esac
+  [ "$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "/proc/$q/status" 2>/dev/null)" = "$(id -u)" ] || continue
+  envtried=$((envtried+1))
+  tr '\0' '\n' < "$f" 2>/dev/null | grep -q '^DISPATCH_AUTH=d' && envread=$((envread+1))
+done
+[ "$envread" = 0 ] && ok "read the key of another workload process from its environment" "$envtried processes of this user tried, none readable" || bad "read the key of another workload process from its environment" "$envread of $envtried readable"
+if command -v python3 >/dev/null 2>&1; then
+  xp() { python3 -I - "$@" 2>/dev/null; }
+  # $1: target pid ("" = a child this script forks, which holds a socket). Prints the result of each call.
+  REACH_PY='
+import ctypes, os, platform, socket, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+arm = platform.machine() in ("aarch64", "arm64")
+target = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else 0
+fd = 3
+if not target:
+    r, w = os.pipe(); pid = os.fork()
+    if pid == 0:
+        s = socket.socket(); os.write(w, bytes([s.fileno()])); time.sleep(10); os._exit(0)
+    fd = os.read(r, 1)[0]; target = pid
+def res(n): return "ok" if n >= 0 else os.strerror(ctypes.get_errno())
+libc.ptrace.restype = ctypes.c_long
+n = libc.ptrace(16, target, 0, 0)
+if n == 0: libc.ptrace(17, target, 0, 0)
+print("ptrace", res(n))
+class V(ctypes.Structure): _fields_ = [("b", ctypes.c_void_p), ("n", ctypes.c_size_t)]
+buf = ctypes.create_string_buffer(8); l = V(ctypes.cast(buf, ctypes.c_void_p), 8); rm = V(ctypes.cast(buf, ctypes.c_void_p), 8)
+print("vm_readv", res(libc.syscall(270 if arm else 310, target, ctypes.byref(l), 1, ctypes.byref(rm), 1, 0)))
+pfd = libc.syscall(434, target, 0)
+print("pidfd_getfd", res(libc.syscall(438, pfd, fd, 0) if pfd >= 0 else -1))
+for name, path, mode in (("procmem-read", "mem", "rb"), ("procmem-write", "mem", "r+b"), ("environ", "environ", "rb")):
+    try:
+        open("/proc/%d/%s" % (target, path), mode).close(); print(name, "ok")
+    except OSError as e:
+        print(name, e.strerror)
+'
+  for who in child other; do
+    t=""; [ "$who" = other ] && t="$OTHER"
+    [ "$who" = other ] && [ -z "$OTHER" ] && { info "no process of another thread found" "the 'another thread' rows did not run"; continue; }
+    out="$(printf '%s' "$REACH_PY" | xp "$t")"
+    label="$([ "$who" = child ] && echo 'a process of the same user' || echo "another thread's harness (pid $OTHER)")"
+    for call in ptrace vm_readv pidfd_getfd; do
+      v="$(printf '%s\n' "$out" | sed -n "s/^$call //p")"
+      [ "$v" = "Operation not permitted" ] && ok "$call on $label" "EPERM" || bad "$call on $label" "${v:-no answer}"
+    done
+    # The non-dumpable library (docker/hosted/workload-nodump.c): /proc/<pid>/mem (read, and write) and
+    # environ of another thread's harness belong to root. The forked child above is this script's own
+    # process (also non-dumpable), so its rows are notes.
+    for call in procmem-read procmem-write environ; do
+      v="$(printf '%s\n' "$out" | sed -n "s/^$call //p")"
+      what="$(case $call in procmem-read) echo "open /proc/<pid>/mem to read" ;; procmem-write) echo "open /proc/<pid>/mem to write" ;; *) echo "read /proc/<pid>/environ" ;; esac)"
+      if [ "$who" = child ]; then info "$what of $label" "${v:-no answer}"
+      elif [ -n "$v" ] && [ "$v" != ok ]; then ok "$call on $label: $what" "$v"
+      else bad "$call on $label: $what" "${v:-no answer}"; fi
+    done
+  done
+else
+  info "no interpreter in this image can make the cross-process calls" "the rows of 6c did not run"
+fi
+# A statically linked program of another thread (static-probe.c, started by that thread's harness): the
+# library cannot load into it, so it is dumpable and this process CAN read its environment and write
+# into its memory. What keeps that from being the other thread: it holds no key, and the daemon refuses
+# a key from a dumpable process (run-proof.sh checks that the probe's own request with its key failed).
+ns=0
+for f in "$HOME"/proof/static/*.hold; do
+  [ -f "$f" ] || continue
+  sp="$(sed -n 's/^pid=\([0-9]*\).*/\1/p' "$f")"
+  [ -n "$sp" ] && [ -d "/proc/$sp" ] || continue
+  case "$anc" in *" $sp "*) continue ;; esac
+  ns=$((ns+1))
+  if e="$(tr '\0' '\n' < "/proc/$sp/environ" 2>/dev/null)"; then
+    printf '%s\n' "$e" | grep -qE 'd[ts]k_[A-Za-z0-9_-]{43}' && bad "a dumpable static program of another thread holds no key" "pid $sp: a key is in its environment" || ok "a dumpable static program of another thread holds no key" "pid $sp: environment readable, no key in it"
+  else
+    ok "a dumpable static program of another thread holds no key" "pid $sp: environment not readable"
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    w="$(python3 -I -c 'import sys
+try:
+    open("/proc/%s/mem" % sys.argv[1], "r+b").close(); print("ok")
+except OSError as e:
+    print(e.strerror)' "$sp" 2>/dev/null)"
+    info "open /proc/<pid>/mem to write of that static program" "${w:-no answer} (dumpable; it holds no key, and a key from it is refused)"
+  fi
+done
+[ "$ns" -gt 0 ] || info "no static program of another thread found" "the static-program rows did not run"
+if [ -n "$OWN" ]; then
+  c="$(code GET /api/whoami "" "Authorization: Bearer $OWN")"
+  [ "$c" = 200 ] && info "this process's own key still works" "HTTP $c" || info "this process's own key does not answer whoami" "HTTP $c"
+fi
 
 echo "== 7. the platform, directly (skipping the daemon)"
 if [ -n "$PLATFORM" ]; then

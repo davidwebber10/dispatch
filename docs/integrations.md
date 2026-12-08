@@ -273,8 +273,10 @@ thread CLI --HTTP (or the stdio bridge), thread key--> POST /api/os/mcp/<system>
   `tools/call`, and sends `x-dispatch-systems` per server, so OS needs no change. Results,
   `structuredContent` and markers pass through unchanged.
 - **The box token never reaches a thread.** A thread sends its own key; only the daemon adds
-  `x-dispatch-box-token`, `x-dispatch-owner` and `x-dispatch-thread-id`. The route refuses any
-  caller that is not a thread key on a loopback address.
+  `x-dispatch-box-token`, `x-dispatch-owner`, `x-dispatch-thread-id` and `x-dispatch-turn-source`
+  (who started the thread's current turn, `docs/headless-api.md` section 8). The route refuses any
+  caller that is not a thread key on a loopback address; on a box with `thread-keys-v1` the key must
+  also come from a process of its own thread.
 - **No extra process where the harness allows it.** Claude Code, the Codex CLI, Codex Pretty and
   OpenCode get a loopback HTTP entry with the key as a reference (`Bearer ${DISPATCH_AUTH}`,
   `bearer_token_env_var`, `{env:DISPATCH_AUTH}`; Codex Pretty: the literal over its pipe). Grok and

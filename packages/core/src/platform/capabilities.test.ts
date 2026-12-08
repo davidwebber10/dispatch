@@ -63,6 +63,58 @@ describe('the advertised capabilities are true of this tree', () => {
     expect(ok.ok && ok.origin).toEqual({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' });
     expect(hostIdentityPrompt({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' })).toMatch(/You are Ask, the assistant in Acme Hub/);
   });
+  test('turn-source-v1: the company-tools and model-relay routes send the turn source the daemon recorded', async () => {
+    const { TURN_SOURCE_HEADER, TurnSources } = await import('../sessions/turn-source.js');
+    const toolsSrc = (await import('node:fs')).readFileSync(new URL('../os/tools-proxy.ts', import.meta.url), 'utf8');
+    const relaySrc = (await import('node:fs')).readFileSync(new URL('../os/model-relay.ts', import.meta.url), 'utf8');
+    expect(TURN_SOURCE_HEADER).toBe('x-dispatch-turn-source');
+    expect(toolsSrc).toContain('[TURN_SOURCE_HEADER]: turn');
+    expect(relaySrc).toContain('[TURN_SOURCE_HEADER]: turn');
+    expect(new TurnSources().get('none')).toBe('system');
+  });
+  test('thread-keys-v1 is a fact of the start: reported only with privsep-v1 and an active binding', async () => {
+    const { boxCapabilities, THREAD_KEYS_CAPABILITY } = await import('./capabilities.js');
+    const { setKeyBindingActiveForTest } = await import('../privsep/key-binding.js');
+    setKeyBindingActiveForTest(true);
+    try { expect(boxCapabilities({})).not.toContain(THREAD_KEYS_CAPABILITY); } finally { setKeyBindingActiveForTest(false); }
+  });
+  test('turn-source-v1 and thread-keys-v1 follow the self-check of this start', async () => {
+    const { boxCapabilities, THREAD_KEYS_CAPABILITY, TURN_SOURCE_CAPABILITY } = await import('./capabilities.js');
+    const { setSelfCheckVerdict } = await import('../privsep/selfcheck.js');
+    const { setKeyBindingActiveForTest } = await import('../privsep/key-binding.js');
+    try {
+      expect(boxCapabilities({})).not.toContain(TURN_SOURCE_CAPABILITY);
+      setSelfCheckVerdict({ ok: true, failures: [], lines: [] });
+      setKeyBindingActiveForTest(true);
+      expect(boxCapabilities({})).toContain(TURN_SOURCE_CAPABILITY);
+      expect(boxCapabilities({})).not.toContain(THREAD_KEYS_CAPABILITY); // no workload filter proven
+      const noCodexPretty = {};
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter'] });
+      expect(boxCapabilities(noCodexPretty)).not.toContain(THREAD_KEYS_CAPABILITY); // workloads not proven non-dumpable
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump'] });
+      expect(boxCapabilities(noCodexPretty)).not.toContain(THREAD_KEYS_CAPABILITY); // an exec window: the loader is readable
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump', 'FAIL exec-nodump loader readable'] });
+      expect(boxCapabilities(noCodexPretty)).not.toContain(THREAD_KEYS_CAPABILITY);
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump', 'PASS exec-nodump'] });
+      expect(boxCapabilities(noCodexPretty)).toContain(THREAD_KEYS_CAPABILITY);
+    } finally { setSelfCheckVerdict(null); setKeyBindingActiveForTest(false); }
+  });
+  test('thread-keys-v1 stays box-wide with Codex on: a Codex thread is marked per thread instead', async () => {
+    const { boxCapabilities, THREAD_KEYS_CAPABILITY } = await import('./capabilities.js');
+    const { keyBoundFor } = await import('../providers/capabilities.js');
+    const { setSelfCheckVerdict } = await import('../privsep/selfcheck.js');
+    const { setKeyBindingActiveForTest } = await import('../privsep/key-binding.js');
+    try {
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump', 'PASS exec-nodump'] });
+      setKeyBindingActiveForTest(true);
+      expect(boxCapabilities({})).toContain(THREAD_KEYS_CAPABILITY);
+      expect(boxCapabilities({ DISPATCH_CODEX_PRETTY: '1' })).toContain(THREAD_KEYS_CAPABILITY);
+      expect(keyBoundFor('codex')).toBe(false);
+      for (const t of ['claude-code', 'shell', 'grok', 'opencode']) expect(keyBoundFor(t)).toBe(true);
+      // Not shown to be bound: never trusted as the person's.
+      for (const t of [undefined, '', 'no-such-harness']) expect(keyBoundFor(t)).toBe(false);
+    } finally { setSelfCheckVerdict(null); setKeyBindingActiveForTest(false); }
+  });
   test('base-path', () => {
     expect(normalizeBasePath('/dispatch/')).toBe('/dispatch');
   });
