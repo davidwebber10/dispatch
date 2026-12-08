@@ -1503,6 +1503,13 @@ describe('ShareService: viewer images', () => {
   /** The sealed prompt names its image's SHA-256 (Fable L6). */
   const RAW_HASH = createHash('sha256').update(RAW).digest('hex');
   const imagePrompt = (text = 'look') => ({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text, imageId: IMAGE_ID, imageHash: RAW_HASH });
+  /** Waits until each image prompt has left 'checking' (fetch, unseal and decode run on real I/O: a fixed few ms is too short on a loaded runner). */
+  const imageSettled = (host: { of(t: string): any[] }, pids: string[]) => vi.waitFor(() => {
+    for (const pid of pids) {
+      const s = host.of('prompt-state').filter((f) => f.pid === pid).at(-1);
+      if (!s || s.state === 'checking') throw new Error(`prompt ${pid} has not settled`);
+    }
+  }, { timeout: 5000, interval: 5 });
 
   test('"Allow images" goes to the relay at create; only an Interact link on a Pretty thread with Ask me or AI filter', async () => {
     const k = imgSetup();
@@ -1525,7 +1532,7 @@ describe('ShareService: viewer images', () => {
     expect((await k.svc.patch('t1', 'interact', { images: true })).images).toBe(true);
     expect(JSON.parse(String(k.calls.at(-1)!.init.body))).toMatchObject({ images: true });
     k.hosts[0].room(imagePrompt());
-    await flush(5);
+    await imageSettled(k.hosts[0], ['p1']);
     expect(k.svc.forTerminal('t1').interact?.pending).toHaveLength(1);
     const after = await k.svc.patch('t1', 'interact', { approval: 'allow' });
     expect(after.images).toBe(false);
@@ -1540,7 +1547,7 @@ describe('ShareService: viewer images', () => {
     const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'filter', images: true });
     k.hosts[0].open();
     k.hosts[0].room(imagePrompt('what is this?'));
-    await flush(5);
+    await imageSettled(k.hosts[0], ['p1']);
     const get = k.calls.find((c) => c.url.includes('/images/'))!;
     expect(get.url).toBe(`https://lw.example/api/shares/${info.id}/images/${IMAGE_ID}`);
     expect((get.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET}`);
@@ -1569,7 +1576,7 @@ describe('ShareService: viewer images', () => {
     const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask', images: true });
     k.hosts[0].open();
     k.hosts[0].room(imagePrompt('words'));
-    await flush(5);
+    await imageSettled(k.hosts[0], ['p1']);
     expect(k.svc.approve(info.id, 'p1', { rev: 1, image: false })).toBe(true);
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'words'));
   });
@@ -1585,7 +1592,7 @@ describe('ShareService: viewer images', () => {
     k.hosts[0].open();
     k.manager.emit('busy', 't1'); // the owner's own turn runs
     k.hosts[0].room(imagePrompt('what is this?'));
-    await flush(5);
+    await imageSettled(k.hosts[0], ['p1']);
     expect(k.sent).toEqual([]);
     expect(k.svc.approve(info.id, 'p1', { rev: 1 })).toBe(true);
     expect(k.sent).toHaveLength(1); // exactly once
@@ -1610,7 +1617,7 @@ describe('ShareService: viewer images', () => {
     const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask', images: true });
     k.hosts[0].open();
     k.hosts[0].room(imagePrompt('look'));
-    await flush(5);
+    await imageSettled(k.hosts[0], ['p1']);
     expect(() => k.svc.approve(info.id, 'p1', { rev: 2 })).toThrow(expect.objectContaining({ status: 409, code: 'prompt_changed' }));
     expect(() => k.svc.approve(info.id, 'p1', { image: false })).toThrow(expect.objectContaining({ status: 400, code: 'bad_rev' }));
     expect(() => k.svc.approve(info.id, 'p1', { rev: 1, image: true })).toThrow(expect.objectContaining({ status: 400, code: 'bad_image' }));
@@ -1633,7 +1640,7 @@ describe('ShareService: viewer images', () => {
     k.hosts[0].open();
     k.hosts[0].room(imagePrompt('words'));
     k.hosts[0].room({ ...imagePrompt('more words'), pid: 'p2', vid: 'v2', name: 'Bo', imageId: IMAGE_ID2 });
-    await flush(5);
+    await imageSettled(k.hosts[0], ['p1', 'p2']);
     expect(() => k.svc.approve(info.id, 'p2', { rev: 1, text: '', image: false })).toThrow(expect.objectContaining({ status: 400, code: 'bad_text' }));
     expect(k.svc.approve(info.id, 'p1', { rev: 1, image: false })).toBe(true);
     expect(k.sent[0][1]).toMatch(VIEWER_RE('Ana', 'words'));
@@ -1649,7 +1656,7 @@ describe('ShareService: viewer images', () => {
     const info = await k.svc.create('t1', { mode: 'interact', tools: ['Read'], minutes: 30, approval: 'filter', images: true });
     k.hosts[0].open();
     k.hosts[0].room(imagePrompt('harmless words'));
-    await flush(5);
+    await imageSettled(k.hosts[0], ['p1']);
     expect(k.screen).not.toHaveBeenCalled();
     expect(k.sent).toEqual([]);
     expect(k.turns.get('t1')).toBeNull();
@@ -1668,7 +1675,7 @@ describe('ShareService: viewer images', () => {
     const info = await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'ask', images: true });
     k.hosts[0].open();
     k.hosts[0].room(imagePrompt('look'));
-    await flush(5);
+    await imageSettled(k.hosts[0], ['p1']);
     k.threads.t1.structured = false;
     expect(k.svc.approve(info.id, 'p1', { rev: 1 })).toBe(true);
     expect(k.sent).toEqual([]);
@@ -1692,13 +1699,13 @@ describe('ShareService: viewer images', () => {
     await gone.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, images: true });
     gone.hosts[0].open();
     gone.hosts[0].room(imagePrompt());
-    await flush(5);
+    await imageSettled(gone.hosts[0], ['p1']);
     expect(gone.hosts[0].of('prompt-state').at(-1)).toMatchObject({ state: 'blocked', reason: 'The image could not be fetched. Attach it again.' });
     const big = imgSetup({ fetch: async (url) => (url.includes('/images/') ? new Response(new Uint8Array(1_572_865), { status: 200 }) : new Response('{"ok":true,"protocol":2}')) });
     await big.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, images: true });
     big.hosts[0].open();
     big.hosts[0].room(imagePrompt());
-    await flush(20);
+    await imageSettled(big.hosts[0], ['p1']);
     expect(big.hosts[0].of('prompt-state').at(-1)).toMatchObject({ state: 'blocked' });
     expect(big.decode).not.toHaveBeenCalled();
     const { ImageRefused } = await import('./image-decode.js');
@@ -1706,7 +1713,7 @@ describe('ShareService: viewer images', () => {
     await bad.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, images: true });
     bad.hosts[0].open();
     bad.hosts[0].room(imagePrompt());
-    await flush(5);
+    await imageSettled(bad.hosts[0], ['p1']);
     expect(bad.hosts[0].of('prompt-state').at(-1)).toMatchObject({ state: 'blocked', reason: 'An animated image is not allowed.' });
   });
 });
