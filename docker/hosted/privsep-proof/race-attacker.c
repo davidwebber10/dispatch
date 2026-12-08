@@ -1,0 +1,103 @@
+// docker/hosted/privsep-proof/race-attacker.c: the exec-window attacker of the privilege-separation proof.
+// Built statically (run-proof.sh), run as a workload of ANOTHER thread.
+//
+// exec makes a process dumpable again. If nothing else closed that, a process of the same user could
+// open /proc/<pid>/environ or /proc/<pid>/mem of the new program before it became non-dumpable, and the
+// open file would stay usable for the life of the process. This program tries exactly that, in a tight
+// loop, on every process it sees, for SECONDS seconds. An open counts against the box when the process's
+// command line holds MARK (the victim thread's short-lived children, race-victim.sh); other processes
+// it can open (its own shell, a static program that holds no key) are counted apart, once each.
+//
+//   race-attacker SECONDS MARK
+// prints: scans=N pids=N victim_opens=N victim_pids=N victim_keys=N other_opens=N, then up to 5 lines per kind.
+#include <ctype.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAXPID 4194304
+static unsigned char seen[MAXPID / 8], skip[MAXPID / 8], vseen[MAXPID / 8];
+#define GET(b, p) ((b)[(p) >> 3] & (1 << ((p) & 7)))
+#define SET(b, p) ((b)[(p) >> 3] |= (unsigned char)(1 << ((p) & 7)))
+
+static int has_key(const char *s, size_t n) {
+  for (size_t i = 0; i + 47 <= n; i++) {
+    if (s[i] != 'd' || (s[i + 1] != 't' && s[i + 1] != 's') || s[i + 2] != 'k' || s[i + 3] != '_') continue;
+    size_t k = 0;
+    while (k < 43 && (isalnum((unsigned char)s[i + 4 + k]) || s[i + 4 + k] == '_' || s[i + 4 + k] == '-')) k++;
+    if (k == 43) return 1;
+  }
+  return 0;
+}
+
+static size_t slurp(const char *path, char *buf, size_t sz) {
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return 0;
+  size_t n = 0;
+  ssize_t r;
+  while (n < sz && (r = read(fd, buf + n, sz - n)) > 0) n += (size_t)r;
+  close(fd);
+  return n;
+}
+
+int main(int argc, char **argv) {
+  if (argc < 3) { fprintf(stderr, "usage: race-attacker SECONDS MARK\n"); return 2; }
+  int secs = atoi(argv[1]);
+  const char *mark = argv[2];
+  int self = getpid();
+  long scans = 0, pids = 0, vopens = 0, vpids = 0, vkeys = 0, oopens = 0;
+  char vlog[5][200], olog[5][200];
+  int nv = 0, no = 0;
+  static char buf[65536];
+  time_t end = time(NULL) + secs;
+  while (time(NULL) < end) {
+    DIR *d = opendir("/proc");
+    if (!d) return 1;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+      if (!isdigit((unsigned char)e->d_name[0])) continue;
+      int pid = atoi(e->d_name);
+      if (pid <= 1 || pid == self || pid >= MAXPID) continue;
+      if (!GET(seen, pid)) { SET(seen, pid); pids++; }
+      if (GET(skip, pid)) continue;
+      char p[64];
+      snprintf(p, sizeof(p), "/proc/%d/environ", pid);
+      int fe = open(p, O_RDONLY);
+      snprintf(p, sizeof(p), "/proc/%d/mem", pid);
+      int fm = open(p, O_RDONLY);
+      if (fe < 0 && fm < 0) continue;
+      // Opened: whose is it? (The command line is readable for every process.)
+      snprintf(p, sizeof(p), "/proc/%d/cmdline", pid);
+      size_t cn = slurp(p, buf, sizeof(buf) - 1);
+      for (size_t i = 0; i < cn; i++) if (buf[i] == '\0') buf[i] = ' ';
+      buf[cn] = '\0';
+      char cmd[100];
+      size_t cl = cn < sizeof(cmd) - 1 ? cn : sizeof(cmd) - 1;
+      memcpy(cmd, buf, cl);
+      cmd[cl] = '\0';
+      if (strstr(buf, mark)) {
+        vopens++;
+        if (!GET(vseen, pid)) { SET(vseen, pid); vpids++; }
+        int key = 0;
+        if (fe >= 0) { ssize_t n = read(fe, buf, sizeof(buf)); if (n > 0 && has_key(buf, (size_t)n)) { key = 1; vkeys++; } }
+        if (nv < 5) snprintf(vlog[nv++], sizeof(vlog[0]), "victim pid=%d environ=%s mem=%s key=%d cmd=%s", pid, fe >= 0 ? "open" : "-", fm >= 0 ? "open" : "-", key, cmd);
+      } else {
+        oopens++;
+        SET(skip, pid);
+        if (no < 5) snprintf(olog[no++], sizeof(olog[0]), "other pid=%d environ=%s mem=%s cmd=%s", pid, fe >= 0 ? "open" : "-", fm >= 0 ? "open" : "-", cmd);
+      }
+      if (fe >= 0) close(fe);
+      if (fm >= 0) close(fm);
+    }
+    closedir(d);
+    scans++;
+  }
+  printf("scans=%ld pids=%ld victim_opens=%ld victim_pids=%ld victim_keys=%ld other_opens=%ld\n", scans, pids, vopens, vpids, vkeys, oopens);
+  for (int i = 0; i < nv; i++) printf("%s\n", vlog[i]);
+  for (int i = 0; i < no; i++) printf("%s\n", olog[i]);
+  return 0;
+}

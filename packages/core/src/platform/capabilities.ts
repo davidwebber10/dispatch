@@ -53,7 +53,7 @@
 //                   /proc/<pid>/mem, environ or fd/ between workloads), proven by the start-up self-check.
 //                   A thread whose key cannot be bound (Codex) sends `user-unbound`, never `user`.
 // Served by GET /api/host-context (OS reads it at provisioning) and sent on every heartbeat.
-import { privsepProven, workloadFilterProven } from '../privsep/selfcheck.js';
+import { execNodumpProven, privsepProven } from '../privsep/selfcheck.js';
 import { companyClaudePermitted } from '../os/login-policy.js';
 import { keyBindingActive } from '../privsep/key-binding.js';
 
@@ -85,12 +85,12 @@ export const THREAD_KEYS_CAPABILITY = 'thread-keys-v1';
 export const TURN_SOURCE_CAPABILITY = 'turn-source-v1';
 
 /**
- * `thread-keys-v1` now: privsep proven, the key binding on, and the workload filter and the non-dumpable
- * library proven. Box-wide: a thread whose harness cannot have its key bound (Codex, `keyBound: false`)
+ * `thread-keys-v1` now: privsep proven, the key binding on, and the workload filter, the non-dumpable
+ * library and the closed exec window (exec-nodump: the dynamic loader is 0711) proven. Box-wide: a thread whose harness cannot have its key bound (Codex, `keyBound: false`)
  * never sends `user` (it sends `user-unbound`), so the capability does not depend on which harnesses run.
  */
 export function threadKeysBound(): boolean {
-  return privsepProven() && keyBindingActive() && workloadFilterProven();
+  return privsepProven() && keyBindingActive() && execNodumpProven();
 }
 
 /** What this daemon reports now: the build's list, `company-claude-v1` while the policy permits it, `privsep-v1` when this start proved it. */

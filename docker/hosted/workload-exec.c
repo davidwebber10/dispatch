@@ -16,7 +16,7 @@
 // to install the filter is fatal: the program is never executed without it.
 //
 // The filter cannot refuse open("/proc/<pid>/mem") by its path. This program also puts the root-owned
-// library dispatch-nodump.so (workload-nodump.c) first in LD_PRELOAD, so every dynamically linked program
+// library dispatch-nodump.so (workload-nodump.c) last in LD_PRELOAD, so every dynamically linked program
 // of the workload makes itself non-dumpable before main: the kernel then refuses /proc/<pid>/mem,
 // environ and fd/ of that process to every other process of the agent user. The library is added only
 // when it is a root-owned regular file that no group or other user can write. When the program it
@@ -73,17 +73,18 @@ static struct sock_filter filter[] = {
   BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 };
 
-// Put the non-dumpable library first in LD_PRELOAD (kept for every descendant through the environment).
+// Put the non-dumpable library LAST in LD_PRELOAD (kept for every descendant through the environment):
+// of the preloaded libraries, the last one's constructor runs first (workload-keys.h, wk_env_has_lib).
 static void preload_nodump(void) {
   struct stat st;
   if (stat(NODUMP_LIB, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022) != 0) return;
-  const char *cur = getenv("LD_PRELOAD");
-  if (cur == NULL || *cur == '\0') { setenv("LD_PRELOAD", NODUMP_LIB, 1); return; }
-  if (strncmp(cur, NODUMP_LIB ":", sizeof(NODUMP_LIB)) == 0 || strcmp(cur, NODUMP_LIB) == 0) return;
-  size_t n = sizeof(NODUMP_LIB) + 1 + strlen(cur);
+  if (wk_env_has_lib(environ)) return;
+  const char *last = wk_preload_of(environ);
+  size_t n = sizeof(NODUMP_LIB) + 1 + (last ? strlen(last) : 0);
   char *v = malloc(n);
   if (v == NULL) return;
-  snprintf(v, n, "%s:%s", NODUMP_LIB, cur);
+  snprintf(v, n, "%s%s%s", last ? last : "", last && *last ? ":" : "", NODUMP_LIB);
+  unsetenv("LD_PRELOAD"); // every entry: with two, the loader would use the last
   setenv("LD_PRELOAD", v, 1);
   free(v);
 }

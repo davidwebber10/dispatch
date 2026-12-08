@@ -154,11 +154,14 @@ export class TurnSources {
 export function turnSourceOfMessage(
   principal: { kind: string; terminalId?: string } | null,
   bodySource: unknown,
+  separated = false,
 ): TurnSource {
   if (!principal) return 'system';
   // `none` is the owner's own page on a desktop install (loopback, no key). On a box with privilege
   // separation the box gate refuses every keyless request from inside the box before any route
-  // (tests/privsep/keyless-workload-message.test.ts), so a workload never arrives here as `none`.
+  // (tests/privsep/keyless-workload-message.test.ts). Should one still arrive here, it is not the
+  // person: on a separated box `none` is `system`.
+  if (principal.kind === 'none' && separated) return 'system';
   if (principal.kind === 'owner' || principal.kind === 'none') {
     if (bodySource === 'user') return 'user';
     if (bodySource === 'viewer') return 'viewer';

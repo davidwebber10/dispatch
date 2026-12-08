@@ -8,6 +8,7 @@ import type { SessionService } from '../sessions/service.js';
 import { isPtyType } from '../db/terminals.js';
 import { parseThreadOrigin } from '../sessions/thread-origin.js';
 import { turnSourceOfMessage } from '../sessions/turn-source.js';
+import { privsep } from '../privsep/config.js';
 import { TAB_ONLY_TYPES, THREAD_TYPES } from '../providers/agent-types.js';
 import type { EventBroadcaster } from '../ws/events.js';
 import type { StatusService } from '../status/service.js';
@@ -377,7 +378,7 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       // body alone. `source: "user"` counts only with the owner's credential; a thread key is that thread.
       let principal: { kind: string; terminalId?: string } | null = null;
       try { principal = principalOf(req) as { kind: string; terminalId?: string }; } catch { principal = null; }
-      const turnSource = turnSourceOfMessage(principal, source);
+      const turnSource = turnSourceOfMessage(principal, source, privsep() !== null);
       const sent = from
         ? sessionService.sendThreadMessage(req.params.terminalId, body, source, logAs, {
           name: sessionService.get(from.sessionId)?.name ?? from.sessionId, terminalId: from.terminalId, thread: from.thread, overseer: from.overseer,

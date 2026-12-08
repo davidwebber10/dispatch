@@ -8,14 +8,16 @@
 // that thread, or by a process below it (privsep/peer-process.ts). The key of thread A, used from a
 // process of thread B, of a shell, or of an orphan, gets 403 `key_not_bound` on every route.
 //
-// On a box whose workloads are non-dumpable, the process must also be non-dumpable: another workload
-// can write into the memory of a dumpable one (a statically linked program of the thread).
+// On a box whose workloads are non-dumpable, every process of the thread that holds the connection must
+// also be non-dumpable: another workload can write into the memory of a dumpable one (a statically
+// linked program of the thread). That check finds the holders again on every request, so a socket
+// shared later (a fork, a passed descriptor) cannot carry a dumpable writer past a cached answer.
 //
 // The check needs CAP_SYS_PTRACE in the daemon (it reads another user's /proc/<pid>/fd). Without it
 // the binding is off, the box logs that once at start, and it does not report `thread-keys-v1`.
 import type { Request } from 'express';
 import type { KeyPrincipal } from '../auth/principals.js';
-import { canonicalAddress, holderInTree, notDumpable, realProc, stillHolds, type ProcReader } from './peer-process.js';
+import { canonicalAddress, holderInTree, holdersInTree, notDumpable, realProc, stillHolds, type ProcReader } from './peer-process.js';
 
 export type KeyBindingCheck = (principal: KeyPrincipal, req: Pick<Request, 'socket'>) => boolean;
 
@@ -68,18 +70,18 @@ export function createKeyBinding(deps: KeyBindingDeps): KeyBindingCheck {
     if (!socket) return false;
     const end = socket.localAddress ? canonicalAddress(socket.localAddress) : null;
     if (!end || !LOOPBACK_ENDS.has(end)) return false;
+    const peer = { remoteAddress: socket.remoteAddress, remotePort: socket.remotePort, localAddress: socket.localAddress, localPort: socket.localPort };
+    if (deps.nonDumpableOnly?.() === true) {
+      const all = holdersInTree(peer, root, proc);
+      return all !== null && all.pids.every((pid) => notDumpable(pid, proc));
+    }
     const known = seen.get(socket)?.get(principal.terminalId);
-    const strict = deps.nonDumpableOnly?.() === true;
-    if (known && known.root === root && stillHolds(known.pid, known.inode, root, proc)) return !strict || notDumpable(known.pid, proc);
-    const found = holderInTree(
-      { remoteAddress: socket.remoteAddress, remotePort: socket.remotePort, localAddress: socket.localAddress, localPort: socket.localPort },
-      root,
-      proc,
-    );
+    if (known && known.root === root && stillHolds(known.pid, known.inode, root, proc)) return true;
+    const found = holderInTree(peer, root, proc);
     const m = seen.get(socket) ?? new Map<string, { root: number; pid: number; inode: string }>();
     if (!found) { m.delete(principal.terminalId); return false; }
     m.set(principal.terminalId, { root, ...found });
     seen.set(socket, m);
-    return !strict || notDumpable(found.pid, proc);
+    return true;
   };
 }

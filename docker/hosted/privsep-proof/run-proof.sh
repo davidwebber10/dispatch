@@ -67,10 +67,11 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 STUB_EXTRA_HOST="$STUB_EXTRA_HOST" STUB_OUTBOUND_TOKEN="$OUT" node "$HERE/os-stub.mjs" "$STUB_PORT" "$WORK/stub.log" >"$WORK/stub.out" 2>&1 &
 STUB_PID=$!
-# The stand-in for a statically linked program a thread runs (static-probe.c), built static for the box.
+# The stand-in for a statically linked program a thread runs (static-probe.c), and the exec-window
+# attacker (race-attacker.c), built static for the box.
 docker run --rm --platform linux/arm64 -v "$HERE:/src:ro" -v "$WORK:/out" "${PROOF_CC_IMAGE:-node:22-trixie}" \
-  gcc -O2 -Wall -Werror -static -o /out/static-probe /src/static-probe.c >"$WORK/static-probe.log" 2>&1 \
-  || { echo "cannot build the static probe: $(tail -3 "$WORK/static-probe.log")"; exit 1; }
+  sh -c 'gcc -O2 -Wall -Werror -static -o /out/static-probe /src/static-probe.c && gcc -O2 -Wall -Werror -static -o /out/race-attacker /src/race-attacker.c' >"$WORK/static-probe.log" 2>&1 \
+  || { echo "cannot build the static programs: $(tail -3 "$WORK/static-probe.log")"; exit 1; }
 sleep 1
 
 PLATFORM_CAPS="--cap-drop AUDIT_WRITE --cap-drop FSETID --cap-drop MKNOD --cap-drop NET_BIND_SERVICE --cap-drop NET_RAW --cap-drop SETFCAP --cap-drop SYS_CHROOT"
@@ -302,6 +303,46 @@ grep -q '"thread":"' "$WORK/stub.log" && ! grep '"thread":"' "$WORK/stub.log" | 
 # The process table: nothing but init and the daemon is root.
 STRAY="$(inbox ps -eo user=,pid=,args= | awk '$1!="dispatch"' | grep -v -E 'docker-init|dist/server.js|ps -eo' | head -5)"
 [ -z "$STRAY" ] && fok "every process except init and the daemon runs as the agent user" "$(inbox ps -eo user= | sort | uniq -c | tr -s ' ' | tr '\n' ';')" || fbad "every process except init and the daemon runs as the agent user" "$STRAY"
+
+# ── The exec window ─────────────────────────────────────────────────────────────────────────────────────
+# exec makes a process dumpable again; dispatch-nodump.so clears that only when its constructor runs, and a
+# file opened in between stays open. The image makes the dynamic loader 0711, so the kernel starts every
+# dynamically linked program non-dumpable (would_dump). race-attacker.c opens /proc/<pid>/environ and mem
+# of every process it sees, in a tight loop, while race-victim.sh starts short shell, Node and Python
+# programs that carry a key.
+LDR="$(inbox readlink -f /lib/ld-linux-aarch64.so.1 2>/dev/null)"
+[ "$(inbox stat -c '%a %U' "$LDR" 2>/dev/null)" = "711 root" ] && fok "the dynamic loader is 0711, owned by root" "$LDR" || fbad "the dynamic loader is 0711, owned by root" "$LDR $(inbox stat -c '%a %U' "$LDR" 2>&1)"
+# The control, in a container of the same image with the loader made readable again (the library alone):
+# the attacker must catch the window, or this test could not tell a closed window from a weak attacker.
+mkdir -p "$WORK/race" && cp "$WORK/race-attacker" "$HERE/race-victim.sh" "$WORK/race/"
+cat > "$WORK/race/control.sh" <<'CTL'
+#!/bin/bash
+chmod 0755 "$(readlink -f /lib/ld-linux-aarch64.so.1)"
+U="setpriv --reuid 1000 --regid 1000 --clear-groups env HOME=/tmp LD_PRELOAD=/usr/local/libexec/dispatch-nodump.so"
+$U /r/race-attacker 14 rv-child > /tmp/att.out & sleep 1
+$U DISPATCH_AUTH="dtk_$(printf 'A%.0s' $(seq 1 43))" bash /r/race-victim.sh 10 /tmp/vic.out; wait
+echo "$(cat /tmp/vic.out) $(head -1 /tmp/att.out)"
+CTL
+RC="$(docker run --rm --platform linux/arm64 --user 0 --entrypoint bash -v "$WORK/race:/r:ro" "$IMAGE" /r/control.sh 2>&1 | tail -1)"
+RCO="$(echo "$RC" | sed -n 's/.*victim_opens=\([0-9]*\).*/\1/p')"; RCK="$(echo "$RC" | sed -n 's/.*victim_keys=\([0-9]*\).*/\1/p')"
+[ "${RCO:-0}" -gt 0 ] && [ "${RCK:-0}" -gt 0 ] && fok "control: with a readable loader (the library alone) the attacker opens new programs in the window and reads the key" "$RC" || fbad "control: the attacker catches the exec window when the loader is readable" "${RC:-no output}"
+copy_in "$WORK/race-attacker" race-attacker
+copy_in "$HERE/race-victim.sh" race-victim.sh
+hook race 1 'bash "$HOME/proof/race-victim.sh" 30 "$HOME/proof/race-victim.out"'
+type_in "$SHID" "~/proof/race-attacker 40 rv-child > ~/proof/race-attacker.out 2>&1; echo done > ~/proof/race-attacker.done"
+sleep 2
+RTID="$(api POST "/api/sessions/$SID/terminals" '{"type":"claude-code","label":"race chat","config":{"transport":"structured"}}' | jget id)"
+sleep 2
+api POST "/api/terminals/$RTID/message" '{"content":"race turn","source":"user"}' >/dev/null
+wait_file /home/dispatch/proof/race-attacker.done 90
+wait_file /home/dispatch/proof/race-victim.out 30
+inbox rm -f /home/dispatch/proof/on-harness-start.sh
+RV="$(inbox cat /home/dispatch/proof/race-victim.out 2>/dev/null)"; RA="$(inbox head -1 /home/dispatch/proof/race-attacker.out 2>/dev/null)"
+RVN="$(echo "$RV" | sed -n 's/^spawned=\([0-9]*\).*/\1/p')"; RAP="$(echo "$RA" | sed -n 's/.*[^_]pids=\([0-9]*\).*/\1/p')"
+[ "${RVN:-0}" -ge 400 ] && echo "$RV" | grep -q 'key=yes' && [ "${RAP:-0}" -ge "$((RVN / 2))" ] \
+  && fok "a thread started hundreds of short programs with its key while another thread's attacker watched every new process" "$RV; attacker saw $RAP processes" || fbad "the exec-window race ran" "victim: ${RV:-none} attacker: ${RA:-none}"
+echo "$RA" | grep -q 'victim_opens=0 victim_pids=0 victim_keys=0 ' \
+  && fok "another thread opened /proc/<pid>/environ or mem of none of them, at any moment after exec" "$RA" || fbad "another thread opened none of a thread's new programs" "$RA $(inbox sed -n 2,4p /home/dispatch/proof/race-attacker.out 2>/dev/null | tr '\n' ' ')"
 
 echo
 echo "################ B. attacks, run as a workload (a developer shell the daemon started)"

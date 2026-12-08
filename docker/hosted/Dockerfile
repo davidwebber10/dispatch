@@ -231,6 +231,24 @@ RUN chmod 755 /usr/local/bin/entrypoint.sh
 RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && test -z "$(find / -xdev -type f -perm /6000 2>/dev/null)"
 
+# No exec window (docs/hosted-privilege-separation.md, section 6). exec makes a process dumpable again,
+# and dispatch-nodump.so clears that only when its constructor runs; a file another workload opens in
+# between (/proc/<pid>/environ, mem) stays open. The kernel starts a program NON-dumpable at exec when
+# the user cannot read it or its ELF interpreter (fs/exec.c and binfmt_elf.c, would_dump). So the
+# dynamic loader is 0711: every dynamically linked program, and every script run by one, starts
+# non-dumpable with no window. The main harness programs are 0711 as well (each is a dynamic ELF:
+# covered by the loader already; this is a second layer). python3 stays readable: `python3 -m venv
+# --copies` copies it, and the loader covers it. Scripts stay readable (their interpreter reads them).
+# The check runs as the agent user: a fresh shell, with no preload, is non-dumpable from its start. (It
+# is the second exec: the kernel checks with the credentials of the process that calls exec, and setpriv
+# still holds its capabilities at its own exec. The daemon's spawn drops them before exec.)
+RUN set -e; n=0; for l in /lib/ld-linux*.so* /lib64/ld-linux*.so* /lib/ld-musl-*.so*; do \
+      [ -e "$l" ] || continue; chmod 0711 "$(readlink -f "$l")"; n=$((n+1)); done; test "$n" -gt 0; \
+    for b in /usr/local/bin/node /usr/bin/bash /usr/bin/dash /opt/agents/.local/bin/claude; do \
+      r="$(readlink -f "$b")"; case "$(head -c 4 "$r" | od -An -c | tr -d ' ')" in '177ELF') chmod 0711 "$r" ;; esac; done; \
+    test "$(setpriv --reuid 1000 --regid 1000 --clear-groups env /bin/sh -c 'stat -c %u /proc/$$/environ; true')" = 0; \
+    setpriv --reuid 1000 --regid 1000 --clear-groups env HOME=/tmp sh -c 'for l in /lib/ld-linux*.so* /lib64/ld-linux*.so*; do [ -e "$l" ] && [ -r "$(readlink -f "$l")" ] && exit 1; done; node -e 0 && bash -c : && claude --version >/dev/null'
+
 # ── Privilege separation (docs/hosted-privilege-separation.md) ───────────────────
 #   /var/lib/dispatch          root, 0700: the lock. The volume for the daemon's state is mounted at
 #                              /var/lib/dispatch/state; no other user can walk through the parent.

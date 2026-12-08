@@ -288,8 +288,8 @@ A seccomp filter sees only the numbers of a call, not the path an `open` names, 
 The kernel allows those opens to the same user only when the target is "dumpable", and `exec` makes
 every new program dumpable again, so the workload program cannot clear the flag for the program it
 starts. Instead it puts `/usr/local/libexec/dispatch-nodump.so` (`docker/hosted/workload-nodump.c`,
-root-owned, mode `0644`; added only when it is root-owned and not writable by group or other) first in
-`LD_PRELOAD`. The library's constructor runs before `main` in every dynamically linked program of the
+root-owned, mode `0644`; added only when it is root-owned and not writable by group or other) last in
+`LD_PRELOAD` (of the preloaded libraries, the last one's constructor runs first). The library's constructor runs before `main` in every dynamically linked program of the
 workload (the Claude Code binary, Node, the shells, Python) and calls `prctl(PR_SET_DUMPABLE, 0)`. The
 kernel then gives that process's `/proc/<pid>/*` to root and refuses `mem` (read and write), `environ`
 and `fd/` to every other process of the agent user. The variable is inherited, so the descendants do
@@ -297,11 +297,28 @@ the same. The daemon (root, `CAP_SYS_PTRACE`) still reads them for the key bindi
 image: as uid 1000, `/proc/<pid>/mem` (read and write) and `environ` of a workload are `EACCES`; without
 the library the same open for writing succeeds.
 
+The library alone leaves a window: `exec` makes the process dumpable, and it stays so until the
+constructor runs. A file another workload opens in that window (`environ`, `mem`) stays open and usable
+for the life of the process, after the flag is cleared. Measured with the proof's attacker
+(`race-attacker.c`) and a readable loader: 4,431 opens of a victim's new programs in 20 seconds, 4,420 of
+them with the key. The image closes the window in the kernel: the dynamic loader (the ELF interpreter,
+for example `/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1`) is root-owned and `0711`. The kernel
+starts a program NON-dumpable at `exec` when its user cannot read the program or its interpreter
+(`would_dump` in `fs/exec.c`, called by `binfmt_elf.c` for the interpreter too), before the first
+instruction of the program. So every dynamically linked program, and every script whose interpreter is
+one, starts non-dumpable with no window. Measured: the same attacker gets 0 opens of 4,816 new programs.
+Node, bash, dash and the Claude Code binary are `0711` as well (a second layer). `python3` stays
+readable (`python3 -m venv --copies` copies it; the loader covers it), and scripts stay readable.
+Effects on tools: `ldd` on a `0711` program says it cannot read it; `ldd` on other programs, `git`,
+`npm`, `npx`, `python3 -m venv` and the harnesses work (measured in the image).
+
 The library also wraps the C library's ways to execute a program (`execve` and its family,
 `posix_spawn`; `docker/hosted/workload-keys.h`), and fixes the environment of the new program:
 
 1. A dynamically linked program (or a `#!` script whose interpreter is one) whose new environment left
-   the library out gets it back in `LD_PRELOAD`, so it starts non-dumpable too. MCP clients commonly
+   the library out, or put another library after it, gets it back as the last entry of `LD_PRELOAD`
+   (the last `LD_PRELOAD` entry of the environment, compared by exact path), so it is non-dumpable
+   twice over. MCP clients commonly
    start a server with only a few variables; `env -i` and `env -u LD_PRELOAD` do the same.
 2. The library cannot load into a statically linked program (many Go and Rust tools), so it will be
    dumpable: another workload can read its environment and write into its memory. Every environment
@@ -317,8 +334,13 @@ Codex's own programs are static, so the image makes them execute-only (`0711`): 
 program its user cannot read as non-dumpable, and they keep their key. They never read themselves.
 
 The self-check proves on each start that its own script runs under the filter (`workload-filter`:
-`Seccomp: 2`, `process_vm_readv` refused) and is non-dumpable (`workload-nodump`: its own
-`/proc/<pid>/environ` belongs to root); `thread-keys-v1` is reported only when both pass.
+`Seccomp: 2`, `process_vm_readv` refused), is non-dumpable (`workload-nodump`: its own
+`/proc/<pid>/environ` belongs to root), and that no exec window is open (`exec-nodump`: every dynamic
+loader is unreadable to the agent, and a shell started by a raw `execve` system call, with no
+`LD_PRELOAD`, has a root-owned `/proc/<pid>/environ`). `thread-keys-v1` is reported only when all three
+pass; on a box whose kernel or image does not start such a program non-dumpable, it is not reported.
+The daemon then checks every process of the thread that holds a key's connection, on every request:
+each must be non-dumpable.
 Consequence for a developer: `strace` and `gdb` do not work in a box's shell, and a process cannot read
 `/proc/<pid>/environ`, `cwd` or `fd/` of another process (its own are still readable).
 
@@ -533,13 +555,20 @@ credential endpoint cannot be learned by a workload; `fs.protected_symlinks`.
   disables them).
 - A thread can call every tool that its thread is allowed to call, and can do everything its thread
   key allows on the daemon.
-- Threads of one box are not isolated from each other in the file system: one thread can change files
-  another thread runs (instructions such as `CLAUDE.md`, hooks, `.git/hooks`, the start files of a
-  shell). A planted file that runs in the person's own turn runs as `user` (the host contract,
-  `docs/headless-api.md` section 8). In the process table they are separated as far as `thread-keys-v1`
-  says: no `ptrace`, `process_vm_readv/writev` or `pidfd_getfd` (the workload filter), and no
-  `/proc/<pid>/mem`, `environ` or `fd/` of a non-dumpable process (the library). A key that gets out by
-  another path is refused unless it is used from a process of its thread.
+- **The main remaining path from one thread to another: a planted file.** All threads of a box run as
+  one user and share the home, so one thread can write a file that another thread (or a later one)
+  reads or runs as its own: the start files of a shell (`~/.bashrc`, `~/.profile`), the harnesses'
+  instructions, settings and hooks (`CLAUDE.md`, `~/.claude/`, `AGENTS.md`, `~/.codex/`), `.git/hooks`
+  and the configs of a project, a program on the `PATH` under the home. Code planted there runs INSIDE
+  the victim thread's process tree, with the victim's key in its environment, so the key binding and
+  the dumpable checks do not stop it: it is the victim thread. A planted file that runs in the person's
+  own turn runs as `user` (the host contract, `docs/headless-api.md` section 8). The managed policy
+  narrows what the harnesses load; closing this needs a user (or a mount namespace) per thread, which
+  this work does not do.
+- In the process table the threads are separated as far as `thread-keys-v1` says: no `ptrace`,
+  `process_vm_readv/writev` or `pidfd_getfd` (the workload filter), and no `/proc/<pid>/mem`, `environ`
+  or `fd/` of a non-dumpable process (the library, and the `0711` loader at `exec`). A key that gets out
+  by another path is refused unless it is used from a non-dumpable process of its thread.
 - A workload process stays DUMPABLE when the library does not load into it: a statically linked
   program (many Go and Rust tools), or a program a thread starts with `LD_PRELOAD` removed or with an
   empty environment. It holds no key (section 6), and a key from it is refused, but while it runs a
@@ -610,7 +639,11 @@ platform and a stand-in for the Claude CLI. It prints:
   (`ptrace`, `process_vm_readv`, `pidfd_getfd`, `/proc/<pid>/mem` for reading and for writing,
   `/proc/<pid>/environ`: each must fail; a statically linked program the other thread's harness runs,
   `static-probe.c`: its environment is readable and must hold no key, and the request it makes with
-  its own thread's key must get `key_not_bound`), the platform
+  its own thread's key must get `key_not_bound`), the exec window (`race-attacker.c`, a static
+  program in a developer shell, opens `/proc/<pid>/environ` and `mem` of every process in a tight loop
+  for 40 seconds while another thread, `race-victim.sh`, starts hundreds of short shell, Node and
+  Python programs with its key: it must open none of them; a control in a container of the same image
+  with the loader made readable must open many and read the key), the platform
   directly, persistence. `attack-routes.mjs`: the Inbox routes and the connections refresh with every
   credential at loopback, `::1` and the box's own address; the event stream of a system the thread
   was not given; a hunt for the token values and for a secret drop's value in every answer a key can

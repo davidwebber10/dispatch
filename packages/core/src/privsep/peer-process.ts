@@ -177,15 +177,21 @@ export function processTree(root: number, proc: ProcReader = realProc): number[]
   return out;
 }
 
-/** The first of `pids` that holds `socket:[inode]` open, or null. */
-export function socketHolder(pids: number[], inode: string, proc: ProcReader = realProc): number | null {
+/** Every one of `pids` that holds `socket:[inode]` open (in order); `first` stops at the first. */
+export function socketHolders(pids: number[], inode: string, proc: ProcReader = realProc, first = false): number[] {
   const target = `socket:[${inode}]`;
+  const out: number[] = [];
   for (const pid of pids) {
     for (const fd of proc.readdir(`/proc/${pid}/fd`) ?? []) {
-      if (proc.readlink(`/proc/${pid}/fd/${fd}`) === target) return pid;
+      if (proc.readlink(`/proc/${pid}/fd/${fd}`) === target) { out.push(pid); if (first) return out; break; }
     }
   }
-  return null;
+  return out;
+}
+
+/** The first of `pids` that holds `socket:[inode]` open, or null. */
+export function socketHolder(pids: number[], inode: string, proc: ProcReader = realProc): number | null {
+  return socketHolders(pids, inode, proc, true)[0] ?? null;
 }
 
 /**
@@ -202,11 +208,21 @@ export function connectionFromTree(peer: PeerTuple, root: number, proc: ProcRead
  * with `stillHolds`.
  */
 export function holderInTree(peer: PeerTuple, root: number, proc: ProcReader = realProc): { inode: string; pid: number } | null {
+  const all = holdersInTree(peer, root, proc, true);
+  return all ? { inode: all.inode, pid: all.pids[0] } : null;
+}
+
+/**
+ * Every pid below `root` (or `root` itself) that holds the client end of this connection, with the
+ * socket's inode; null when there is none. A socket can be shared (a fork, a passed descriptor): a
+ * check of the holder must cover each of them, not only the first one found.
+ */
+export function holdersInTree(peer: PeerTuple, root: number, proc: ProcReader = realProc, first = false): { inode: string; pids: number[] } | null {
   if (!Number.isInteger(root) || root <= 1) return null;
   const inode = clientSocketInode(peer, proc);
   if (!inode) return null;
-  const pid = socketHolder(processTree(root, proc), inode, proc);
-  return pid === null ? null : { inode, pid };
+  const pids = socketHolders(processTree(root, proc), inode, proc, first);
+  return pids.length ? { inode, pids } : null;
 }
 
 /** True when `pid` still holds `socket:[inode]` and still has `root` as itself or an ancestor. */

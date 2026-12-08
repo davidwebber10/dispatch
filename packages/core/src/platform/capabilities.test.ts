@@ -92,6 +92,10 @@ describe('the advertised capabilities are true of this tree', () => {
       setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter'] });
       expect(boxCapabilities(noCodexPretty)).not.toContain(THREAD_KEYS_CAPABILITY); // workloads not proven non-dumpable
       setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump'] });
+      expect(boxCapabilities(noCodexPretty)).not.toContain(THREAD_KEYS_CAPABILITY); // an exec window: the loader is readable
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump', 'FAIL exec-nodump loader readable'] });
+      expect(boxCapabilities(noCodexPretty)).not.toContain(THREAD_KEYS_CAPABILITY);
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump', 'PASS exec-nodump'] });
       expect(boxCapabilities(noCodexPretty)).toContain(THREAD_KEYS_CAPABILITY);
     } finally { setSelfCheckVerdict(null); setKeyBindingActiveForTest(false); }
   });
@@ -101,12 +105,14 @@ describe('the advertised capabilities are true of this tree', () => {
     const { setSelfCheckVerdict } = await import('../privsep/selfcheck.js');
     const { setKeyBindingActiveForTest } = await import('../privsep/key-binding.js');
     try {
-      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump'] });
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter', 'PASS workload-nodump', 'PASS exec-nodump'] });
       setKeyBindingActiveForTest(true);
       expect(boxCapabilities({})).toContain(THREAD_KEYS_CAPABILITY);
       expect(boxCapabilities({ DISPATCH_CODEX_PRETTY: '1' })).toContain(THREAD_KEYS_CAPABILITY);
       expect(keyBoundFor('codex')).toBe(false);
-      for (const t of ['claude-code', 'shell', 'grok', 'opencode', undefined]) expect(keyBoundFor(t)).toBe(true);
+      for (const t of ['claude-code', 'shell', 'grok', 'opencode']) expect(keyBoundFor(t)).toBe(true);
+      // Not shown to be bound: never trusted as the person's.
+      for (const t of [undefined, '', 'no-such-harness']) expect(keyBoundFor(t)).toBe(false);
     } finally { setSelfCheckVerdict(null); setKeyBindingActiveForTest(false); }
   });
   test('base-path', () => {

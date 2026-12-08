@@ -20,11 +20,13 @@ export function structuredEnabled(provider: { structured: { disabledBy?: string 
 
 /**
  * True when a thread of this harness has its key bound to that thread alone (providers: `keyBound`).
- * A shell, and a type this daemon does not know, count as bound (a shell's key is in its own process).
+ * A shell counts as bound (its key is in its own process). A missing or unknown type, or a provider
+ * that throws, does not: a turn that cannot be shown to be bound is never trusted as the person's.
  */
 export function keyBoundFor(type: string | undefined): boolean {
-  if (!type || type === 'shell') return true;
-  try { return getProvider(type).keyBound !== false; } catch { return true; }
+  if (type === 'shell') return true;
+  if (!type) return false;
+  try { return getProvider(type).keyBound !== false; } catch { return false; }
 }
 
 /** Describe what this daemon can run; UI choices and server validation use this together. */

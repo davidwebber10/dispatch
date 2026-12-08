@@ -13,6 +13,10 @@
 //   1. Its constructor runs before main and clears the dumpable flag. The kernel then gives
 //      /proc/<pid>/* of the process to root and refuses those opens to the agent user (the same-user
 //      exception needs a dumpable target). The daemon (root, CAP_SYS_PTRACE) still reads them.
+//      Alone, this leaves a window: exec makes the process dumpable again until the constructor runs,
+//      and a file opened in that window stays open. The image closes it: the ELF interpreter is 0711
+//      (docker/hosted/Dockerfile), so the kernel starts every dynamically linked program non-dumpable
+//      at exec (fs/exec.c, would_dump). The self-check proves that (exec-nodump); this is a second layer.
 //   2. It wraps the C library's ways to execute a program (execve and its family, posix_spawn) and fixes
 //      the new environment (workload-keys.h): a dynamically linked program gets this library back in
 //      LD_PRELOAD if the caller left it out, so it starts non-dumpable too; a statically linked one,

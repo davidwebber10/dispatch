@@ -39,14 +39,19 @@ async function serve(registry: KeyRegistry, roots: Record<string, number>, proc?
   return { port: (server.address() as { port: number }).port, logs };
 }
 
+/** Client port -> the OTHER pids that hold the same socket (a fork, a passed descriptor). */
+const alsoHeldBy = new Map<number, number[]>();
+
 /**
  * One request on a fresh connection. Once the socket is connected, `holder` says which pid holds it (the
- * stand-in /proc reads that map), so each request is made "from" the process the test names.
+ * stand-in /proc reads that map), so each request is made "from" the process the test names. A list
+ * names a socket that several processes hold.
  */
-function call(port: number, key: string, owner: Map<number, number> | null, holder: number | null, path = '/api/whoami', method = 'GET'): Promise<{ status: number; body: any }> {
+function call(port: number, key: string, owner: Map<number, number> | null, holder: number | number[] | null, path = '/api/whoami', method = 'GET'): Promise<{ status: number; body: any }> {
   return new Promise((resolve, reject) => {
     const socket = net.connect(port, '127.0.0.1', () => {
-      if (owner && holder !== null) owner.set(socket.localPort!, holder);
+      const holders = holder === null ? [] : Array.isArray(holder) ? holder : [holder];
+      if (owner && holders.length) { owner.set(socket.localPort!, holders[0]); alsoHeldBy.set(socket.localPort!, holders.slice(1)); }
       const req = http.request({ host: '127.0.0.1', port, path, method, createConnection: () => socket, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' } }, (res) => {
         let s = '';
         res.on('data', (d) => { s += d; });
@@ -64,6 +69,7 @@ function standInProc(serverPort: () => number, owner: Map<number, number>, dumpa
   const tree: Record<number, number> = { 1: 0, 50: 1, 100: 50, 101: 100, 102: 100, 200: 50, 201: 200, 300: 1 };
   const hex = (n: number) => n.toString(16).toUpperCase().padStart(4, '0');
   const inodeOf = (clientPort: number) => String(70000 + clientPort);
+  const holds = (clientPort: number, pid: number) => owner.get(clientPort) === pid || (alsoHeldBy.get(clientPort) ?? []).includes(pid);
   return {
     readFile(f) {
       if (f === '/proc/net/tcp') {
@@ -77,11 +83,11 @@ function standInProc(serverPort: () => number, owner: Map<number, number>, dumpa
     readdir(d) {
       if (d === '/proc') return Object.keys(tree);
       const m = /^\/proc\/(\d+)\/fd$/.exec(d);
-      return m ? [...owner.entries()].filter(([, pid]) => pid === Number(m[1])).map(([p]) => String(p)) : null;
+      return m ? [...owner.keys()].filter((p) => holds(p, Number(m[1]))).map((p) => String(p)) : null;
     },
     readlink(l) {
       const m = /^\/proc\/(\d+)\/fd\/(\d+)$/.exec(l);
-      return m && owner.get(Number(m[2])) === Number(m[1]) ? `socket:[${inodeOf(Number(m[2]))}]` : null;
+      return m && holds(Number(m[2]), Number(m[1])) ? `socket:[${inodeOf(Number(m[2]))}]` : null;
     },
     // /proc/<pid>/environ belongs to root unless the process is dumpable (then: the agent user, 1000).
     owner(p) {
@@ -104,6 +110,10 @@ describe("thread-key binding: thread A's key is unusable from thread B's process
     const r = await call(port, a, owner, 102);                            // a dumpable one, below the same root
     expect(r.status).toBe(403);
     expect(r.body.error).toBe('key_not_bound');
+    // A socket held by several processes of the thread: every holder must be non-dumpable, whichever is found first.
+    expect((await call(port, a, owner, [101, 102])).status).toBe(403);
+    expect((await call(port, a, owner, [102, 101])).status).toBe(403);
+    expect((await call(port, a, owner, [100, 101])).status).toBe(200);
     strict = false;                                                       // before the self-check proved it
     expect((await call(port, a, owner, 102)).status).toBe(200);
   });

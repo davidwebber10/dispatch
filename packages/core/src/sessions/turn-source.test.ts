@@ -103,6 +103,13 @@ describe('turnSourceOfMessage: from the principal, never from the body alone', (
     expect(turnSourceOfMessage(principal as any, source)).toBe(want);
   });
 
+  test('keyless (`none`): the owner\'s page on a desktop install; on a separated box it is never the person', () => {
+    expect(turnSourceOfMessage({ kind: 'none' }, 'user')).toBe('user');
+    expect(turnSourceOfMessage({ kind: 'none' }, 'user', true)).toBe('system');
+    expect(turnSourceOfMessage({ kind: 'none' }, 'viewer', true)).toBe('system');
+    expect(turnSourceOfMessage({ kind: 'owner' }, 'user', true)).toBe('user');
+  });
+
   test('a thread whose key is not bound (Codex): `user` goes out as `user-unbound`; other sources unchanged', () => {
     const t = new TurnSources({ isAutomation: (id) => id === 'auto', isKeyBound: (id) => id !== 'cdx' && id !== 'auto' });
     t.mark('cdx', 'user');

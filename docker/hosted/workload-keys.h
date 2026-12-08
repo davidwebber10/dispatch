@@ -12,8 +12,10 @@
 //   - the caller cannot READ the program (mode 0711): the kernel starts it non-dumpable
 //     (fs/exec.c, would_dump). Nothing changes.
 //   - a dynamically linked program (an ELF interpreter), or a `#!` script whose interpreter is one:
-//     the library goes back into LD_PRELOAD when the new environment left it out (an MCP client that
-//     passes only a few variables, `env -i`, `env -u LD_PRELOAD`), so the program starts non-dumpable.
+//     the library goes back into LD_PRELOAD, as its last entry, when the new environment left it out or
+//     put another library after it (an MCP client that passes only a few variables, `env -i`,
+//     `env -u LD_PRELOAD`). The image also makes the ELF interpreter itself unreadable (0711), so the
+//     kernel starts every dynamically linked program non-dumpable at exec, before any library code runs.
 //   - a statically linked program, or one this code cannot read the format of: the library cannot load
 //     into it, so it will be dumpable. Every environment entry that holds a thread or shell key (`dtk_`,
 //     `dsk_`) is left out.
@@ -57,16 +59,25 @@ static inline int wk_env_has_key(char *const envp[]) {
   return 0;
 }
 
-// The value of LD_PRELOAD in envp, or NULL.
+// The value of LD_PRELOAD in envp, or NULL. The LAST entry: with two, the dynamic loader uses the last.
 static inline const char *wk_preload_of(char *const envp[]) {
+  const char *v = NULL;
   if (envp == NULL) return NULL;
-  for (int i = 0; envp[i]; i++) if (strncmp(envp[i], WK_PRELOAD, sizeof(WK_PRELOAD) - 1) == 0) return envp[i] + sizeof(WK_PRELOAD) - 1;
-  return NULL;
+  for (int i = 0; envp[i]; i++) if (strncmp(envp[i], WK_PRELOAD, sizeof(WK_PRELOAD) - 1) == 0) v = envp[i] + sizeof(WK_PRELOAD) - 1;
+  return v;
 }
 
+// True when the library is the LAST path of LD_PRELOAD, exactly (the loader splits the list at ':' and
+// ' '). Last: of the preloaded libraries its constructor runs first. Exactly: a path that only CONTAINS
+// the library's path (/tmp/x/usr/local/libexec/dispatch-nodump.so) is another library.
 static inline int wk_env_has_lib(char *const envp[]) {
   const char *v = wk_preload_of(envp);
-  return v != NULL && strstr(v, NODUMP_LIB) != NULL;
+  if (v == NULL) return 0;
+  size_t end = strlen(v);
+  while (end > 0 && (v[end - 1] == ':' || v[end - 1] == ' ')) end--;
+  size_t start = end;
+  while (start > 0 && v[start - 1] != ':' && v[start - 1] != ' ') start--;
+  return end - start == sizeof(NODUMP_LIB) - 1 && memcmp(v + start, NODUMP_LIB, end - start) == 0;
 }
 
 // What the program at `path` is, for the decision above.
@@ -155,7 +166,7 @@ static inline char *const *wk_prepare(const char *path, char *const envp[], char
   if (kind == WK_DYNAMIC && !wk_env_has_lib(envp)) {
     const char *old = wk_preload_of(envp);
     for (int i = 0; envp && envp[i]; i++) if (strncmp(envp[i], WK_PRELOAD, sizeof(WK_PRELOAD) - 1) != 0) out[j++] = envp[i];
-    snprintf(pre, presz, "%s%s%s%s", WK_PRELOAD, NODUMP_LIB, old && *old ? ":" : "", old ? old : "");
+    snprintf(pre, presz, "%s%s%s%s", WK_PRELOAD, old ? old : "", old && *old ? ":" : "", NODUMP_LIB);
     out[j++] = pre;
     out[j] = NULL;
     return out;

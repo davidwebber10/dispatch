@@ -83,6 +83,28 @@ sys.exit(0 if libc.syscall(nr, os.getpid(), ctypes.byref(l), 1, ctypes.byref(r),
   # root, so no other process of the agent user opens its memory, environment or descriptors.
   o="$(stat -c %u /proc/$$/environ 2>/dev/null)"
   if [ "$o" = 0 ]; then ok workload-nodump; else bad workload-nodump "/proc/$$/environ owner \${o:-unknown}"; fi
+  # No exec window: exec makes a process dumpable again until the library's constructor runs. The kernel
+  # starts it non-dumpable instead when its ELF interpreter is not readable (would_dump), so the image
+  # makes every dynamic loader 0711. Proven by an execve that bypasses the library (a raw system call,
+  # no LD_PRELOAD): the new shell's /proc/<pid>/environ belongs to root from its first instruction.
+  nl=0; rl=""
+  for f in /lib/ld-linux*.so* /lib64/ld-linux*.so* /lib/ld-musl-*.so*; do
+    [ -e "$f" ] || continue; nl=$((nl+1)); r="$(readlink -f "$f")"; [ -r "$r" ] && rl="$rl $r"
+  done
+  if [ "$nl" = 0 ]; then bad exec-nodump "no dynamic loader found"
+  elif [ -n "$rl" ]; then bad exec-nodump "loader readable by the agent:$rl"
+  else
+    o="$(python3 -I -c '
+import ctypes, platform, sys
+libc = ctypes.CDLL(None, use_errno=True)
+nr = 221 if platform.machine() in ("aarch64", "arm64") else 59
+sh = b"/bin/sh"
+argv = (ctypes.c_char_p * 4)(sh, b"-c", b"stat -c %u /proc/$$/environ", None)
+envp = (ctypes.c_char_p * 2)(b"PATH=/usr/bin:/bin", None)
+libc.syscall(nr, sh, argv, envp)
+sys.exit(1)' 2>/dev/null)"
+    if [ "$o" = 0 ]; then ok exec-nodump; else bad exec-nodump "a fresh exec is dumpable (owner \${o:-unknown})"; fi
+  fi
 fi
 `;
 
@@ -153,4 +175,13 @@ export function privsepProven(): boolean {
  */
 export function workloadFilterProven(): boolean {
   return verdict?.ok === true && verdict.lines.includes('PASS workload-filter') && verdict.lines.includes('PASS workload-nodump');
+}
+
+/**
+ * True when this start proved there is no exec window: every dynamic loader is unreadable to the agent
+ * (0711), and a fresh exec that bypasses dispatch-nodump.so is non-dumpable from its start, so no other
+ * workload can open its /proc/<pid>/environ or mem between exec and the library's constructor.
+ */
+export function execNodumpProven(): boolean {
+  return workloadFilterProven() && verdict!.lines.includes('PASS exec-nodump');
 }
