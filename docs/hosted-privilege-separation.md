@@ -222,24 +222,56 @@ Three ways to close it were compared:
 How the daemon decides (`privsep/peer-process.ts`, `privsep/key-binding.ts`), for each request with a
 thread or shell key, from kernel facts only:
 
-1. The row of `/proc/net/tcp` or `/proc/net/tcp6` whose local end is the caller's address and port and
-   whose remote port is the daemon's own port names the inode of the client's socket.
+0. The daemon's end of the connection must be `127.0.0.1` or `::1`, the address a thread is given. The
+   daemon also listens on its other addresses (for the router), but a key is never valid there.
+1. The ONE row of `/proc/net/tcp` or `/proc/net/tcp6` whose local end is the caller's address and port
+   AND whose remote end is the daemon's own address and port names the inode of the client's socket.
+   All four parts count: a process can connect to `127.0.0.2` from the same source port as another
+   process's connection to `127.0.0.1` (the kernel keeps only the full 4-tuple unique). No row, or more
+   than one, is a refusal.
 2. The thread's root process is the pid the daemon recorded when it spawned the thread (the PTY, or the
    structured process). The processes below it come from the parent pid of every `/proc/<pid>/stat`.
 3. One of those processes must hold `socket:[<inode>]` in `/proc/<pid>/fd`. Else: `403 key_not_bound`
    on every route, and one log line per thread per minute (never the key).
 
-A positive answer is kept for the life of the socket. Chat and plugin keys are not bound (they have no
-thread process). Reading another user's `/proc/<pid>/fd` needs `CAP_SYS_PTRACE`: the task definition
+The process found for a socket is kept, and every later request on that socket checks it again: it
+must still hold the socket and still be below the thread's root (one fd listing and the parent chain).
+Chat and plugin keys are not bound (they have no thread process). Reading another user's `/proc/<pid>/fd` needs `CAP_SYS_PTRACE`: the task definition
 adds `SYS_PTRACE` (`linuxParameters.capabilities.add`), and the entrypoint keeps it in the daemon's
 bounding set only when the container has it. A workload never holds it (the uid change clears every
 capability; `no_new_privs` stops a program from gaining one). Without it the daemon logs that thread
 keys are not bound and does not report `thread-keys-v1`; nothing else changes.
 
+The binding is only as strong as the separation of the processes: a process of another thread that
+could copy the connection (`pidfd_getfd`) or attach to its holder (`ptrace`) would hold the right
+socket. The workload filter below refuses those calls.
+
 What it does not cover (section 12): a process that left its thread's tree (a double fork) loses the
 key; the threads of Codex in Pretty mode share one app-server process, so they are one tree; a thread
-that can make another thread's process run its code (a file that thread runs, a debugger attached to a
-process of the same user) acts as that thread.
+that can make another thread's process run its code (a file that thread runs, a write to its
+`/proc/<pid>/mem`) acts as that thread.
+
+### Workloads cannot reach into each other (the workload filter)
+
+Every workload starts through `/usr/local/libexec/dispatch-workload` (`docker/hosted/workload-exec.c`,
+built in the image's build stage, root-owned, mode `0755`). The spawn guard puts it in front of every
+child (`wrapper FILE ARGV0 ARG...`, or the wrapper as the `shell` in its `-c` mode); a program that does
+not exist is not wrapped, so the spawn fails with `ENOENT` as before. The program installs a seccomp
+filter and executes the real program in the same process (the pid the daemon recorded does not change).
+The filter returns `EPERM` for `ptrace`, `process_vm_readv`, `process_vm_writev` and `pidfd_getfd`, and
+kills a call made with another architecture's numbering. A seccomp filter is kept across `exec` and
+`fork` and cannot be removed, so every descendant has it. The daemon does not run through it.
+
+Why a filter of our own: the same-user rights of the kernel are the problem, and the usual fixes are
+not available on Fargate. Yama (`kernel.yama.ptrace_scope`) is a host setting a task cannot change; a
+custom seccomp profile cannot be given to a task; a process cannot stay non-dumpable across `exec`.
+What a task CAN do: a process with `no_new_privs` (every workload has it) may install a filter on
+itself. Measured in the runtime's default profile: as uid 1000 with no capability, `process_vm_readv` and
+`pidfd_getfd` on a process of the same user succeed without the filter and return `EPERM` with it.
+
+The self-check (`workload-filter`) proves on each start that its own script runs under the filter
+(`Seccomp: 2`) and that `process_vm_readv` is refused; `thread-keys-v1` is reported only then.
+Consequence for a developer: `strace` and `gdb` do not work in a box's shell.
 
 ### Who started the turn (capability `turn-source-v1`)
 
@@ -402,6 +434,7 @@ older image afterwards does NOT bring the state back into the home: keep the sto
 | --- | --- |
 | Start as root | The image's default user is the agent user. Privilege separation needs the container to START as root (`user: "0"` in the task definition) and a volume at the state root; otherwise the entrypoint runs everything as one user, as before, and the box does not report `privsep-v1`. |
 | `no_new_privs` | Set by the entrypoint on the daemon; inherited by all workloads. |
+| seccomp of our own | Every workload installs the workload filter on itself (section 6, "Workloads cannot reach into each other"). Allowed on Fargate because workloads have `no_new_privs`. Yama cannot be set there. |
 | Capabilities | Bounding set of six for the daemon, seven with `SYS_PTRACE`; workloads have none. The task definition also drops what the container never needs. Fargate allows adding only `SYS_PTRACE`; the task definition adds it for the thread-key binding (section 6, D13). The daemon keeps it only when the container has it. |
 | Set-uid programs | The image has none; with `no_new_privs` they would be inert anyway. |
 | Read-only root file system | Supported and used in the proof. The writable places are the two mounts, `/tmp` and `/run/dispatch` (both declared volumes of the image; `tmpfs` mounts are not available to a task). The platform sets it with a switch, after one clean start. |
@@ -451,11 +484,14 @@ credential endpoint cannot be learned by a workload; `fs.protected_symlinks`.
 - A thread can call every tool that its thread is allowed to call, and can do everything its thread
   key allows on the daemon.
 - Threads of one box are not isolated from each other in the file system and the process table: one
-  thread can read another's environment (its key too), change files another thread runs, and, as the
-  same user, attach a debugger to another thread's process. What is protected (`thread-keys-v1`): a
+  thread can read another's environment (its key too), change files another thread runs (instructions
+  such as `CLAUDE.md`, hooks, `.git/hooks`, the start files of a shell), and, as the same user, open
+  another thread's `/proc/<pid>/mem` (the workload filter refuses `ptrace`, `process_vm_readv/writev` and
+  `pidfd_getfd`, but a seccomp filter cannot refuse that open). What is protected (`thread-keys-v1`): a
   key read out of another thread's process is refused unless it is used from a process of that thread.
   A thread that makes another thread's process run its code acts as that thread; the turn source
-  (`turn-source-v1`) then still says who started that thread's turn.
+  (`turn-source-v1`) then still says who started that thread's turn, and a planted file that runs in
+  the person's own turn runs as `user` (the host contract, `docs/headless-api.md` section 8).
 - A process that leaves its thread's process tree (a double fork, a daemonized job) cannot use the
   thread's key any more. The threads of Codex in Pretty mode share one app-server process: their keys
   are bound to that one tree, so they are not separated from each other.

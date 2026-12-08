@@ -12,7 +12,7 @@
 // the binding is off, the box logs that once at start, and it does not report `thread-keys-v1`.
 import type { Request } from 'express';
 import type { KeyPrincipal } from '../auth/principals.js';
-import { connectionFromTree, realProc, type ProcReader } from './peer-process.js';
+import { canonicalAddress, holderInTree, realProc, stillHolds, type ProcReader } from './peer-process.js';
 
 export type KeyBindingCheck = (principal: KeyPrincipal, req: Pick<Request, 'socket'>) => boolean;
 
@@ -33,14 +33,22 @@ export function keyBindingActive(): boolean { return active; }
 /** Tests only. */
 export function setKeyBindingActiveForTest(v: boolean): void { active = v; }
 
+/** The daemon's end of a bound key's connection must be one of these: the address threads are given (DISPATCH_API). */
+const LOOPBACK_ENDS = new Set(['127.0.0.1', '0000:0000:0000:0000:0000:0000:0000:0001']);
+
 /**
  * The check for the principal middleware. Thread and shell keys are bound; chat and plugin keys are
- * not (they have no thread process). A positive answer is kept per socket, so a keep-alive connection
- * is looked up once per thread process.
+ * not (they have no thread process).
+ *
+ * - The daemon's end of the connection must be 127.0.0.1 or ::1 (the address a thread is given). The
+ *   daemon also listens on its other addresses for the router, but a key is never used there.
+ * - The first request on a socket finds the process that holds its client end (the full 4-tuple, a
+ *   unique row). Every later request on the same socket checks that this process still holds it and is
+ *   still below the thread's root (`stillHolds`), so nothing is trusted for the socket's whole life.
  */
 export function createKeyBinding(deps: KeyBindingDeps): KeyBindingCheck {
   const proc = deps.proc ?? realProc;
-  const seen = new WeakMap<object, Map<string, number>>();
+  const seen = new WeakMap<object, Map<string, { root: number; pid: number; inode: string }>>();
   active = true;
   return (principal, req) => {
     if (principal.kind !== 'thread' && principal.kind !== 'shell') return true;
@@ -48,17 +56,19 @@ export function createKeyBinding(deps: KeyBindingDeps): KeyBindingCheck {
     if (!root || root <= 1) return false;
     const socket = req.socket as (Request['socket'] & object) | undefined;
     if (!socket) return false;
-    if (seen.get(socket)?.get(principal.terminalId) === root) return true;
-    const ok = connectionFromTree(
-      { remoteAddress: socket.remoteAddress, remotePort: socket.remotePort, localPort: socket.localPort },
+    const end = socket.localAddress ? canonicalAddress(socket.localAddress) : null;
+    if (!end || !LOOPBACK_ENDS.has(end)) return false;
+    const known = seen.get(socket)?.get(principal.terminalId);
+    if (known && known.root === root && stillHolds(known.pid, known.inode, root, proc)) return true;
+    const found = holderInTree(
+      { remoteAddress: socket.remoteAddress, remotePort: socket.remotePort, localAddress: socket.localAddress, localPort: socket.localPort },
       root,
       proc,
     );
-    if (ok) {
-      const m = seen.get(socket) ?? new Map<string, number>();
-      m.set(principal.terminalId, root);
-      seen.set(socket, m);
-    }
-    return ok;
+    const m = seen.get(socket) ?? new Map<string, { root: number; pid: number; inode: string }>();
+    if (!found) { m.delete(principal.terminalId); return false; }
+    m.set(principal.terminalId, { root, ...found });
+    seen.set(socket, m);
+    return true;
   };
 }

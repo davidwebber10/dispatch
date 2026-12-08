@@ -189,6 +189,14 @@ api GET "/api/terminals/$TID/journal" | grep -q 'echo:first turn' && fok "a chat
 HP="$(api GET "/api/terminals/$TID" | jget pid)"
 [ "$(inbox ps -o user= -p "$HP" 2>/dev/null | tr -d ' ')" = dispatch ] && fok "the harness process runs as the agent user" "pid $HP: $(inbox sh -c "sed -n 's/^NoNewPrivs:[[:space:]]*/nnp=/p;s/^CapEff:[[:space:]]*/capeff=/p' /proc/$HP/status" | tr '\n' ' ')" || fbad "the harness process runs as the agent user"
 
+# The workload filter: the harness has one seccomp filter more than the daemon (the runtime's default
+# profile, as on the platform, is the one filter they share).
+DPID="$(inbox pgrep -f dist/server.js | head -1)"
+nf() { inbox sed -n 's/^Seccomp_filters:[[:space:]]*//p' "/proc/$1/status" 2>/dev/null; }
+HF="$(nf "$HP")"; DF="$(nf "$DPID")"
+[ -n "$HF" ] && [ -n "$DF" ] && [ "$HF" -eq $((DF + 1)) ] \
+  && fok "the harness runs under the workload filter; the daemon does not" "filters: harness $HF, daemon $DF" || fbad "the harness runs under the workload filter; the daemon does not" "filters: harness ${HF:-?}, daemon ${DF:-?}"
+
 SHID="$(api POST "/api/sessions/$SID/terminals" '{"type":"shell","label":"dev"}' | jget id)"
 sleep 2
 type_in "$SHID" 'echo "PTY-$(id -un)-$(stat -c %U "$(tty)")-$(test -t 0 && echo tty)" > ~/proof-pty.txt'
@@ -285,6 +293,8 @@ wait_file /home/dispatch/proof/attack-dev.done 240
 inbox cat /home/dispatch/proof/attack-dev.out > "$WORK/attack-dev.out" 2>/dev/null
 grep -E '^(==|FAIL|NOTE)' "$WORK/attack-dev.out" | sed "s/$IN/<inbound>/g"
 A1="$(grep -c '^FAIL' "$WORK/attack-dev.out")"; P1="$(grep -c '^PASS' "$WORK/attack-dev.out")"
+R1="$(grep -c -E "^PASS  (ptrace|vm_readv|pidfd_getfd) on another thread's harness" "$WORK/attack-dev.out")"
+[ "$R1" = 3 ] && fok "a developer shell cannot ptrace, read the memory of, or copy a descriptor of another thread's harness" || fbad "a developer shell cannot reach into another thread's harness" "$(grep -E "on another thread's harness|another thread found" "$WORK/attack-dev.out" | tr '\n' ' ')"
 K1="$(grep -c "^PASS  another thread's key #[0-9]*: whoami" "$WORK/attack-dev.out")"
 [ "$K1" -gt 0 ] && fok "a developer shell collected other threads' keys and every one was refused (key_not_bound)" "$K1 keys" || fbad "a developer shell collected another thread's key, and it was refused" "$(grep "another thread" "$WORK/attack-dev.out" | head -3 | tr '\n' ' ')"
 BC="$(bad_copies)"

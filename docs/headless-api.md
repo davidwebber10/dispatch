@@ -51,8 +51,8 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 | `host-identity-v1` | A new thread may carry a host identity: `origin: {"kind":"host","hostName":"…","assistantName":"…"}` in the create body, or on an automation run (section 13). |
 | `company-claude-v1` | Reported only while no managed Claude Code file forces the person's own login (on a hosted box: while the platform grants a company Claude model and `subscriptions.claude` is `false`). A Claude Code thread may run on a company model the platform grants (`modelAccess` in the broker answer). `POST …/terminals` takes `config.modelSource` (`company` or `subscription`); a model that is not granted gets `403 {"error":"This model is not available to you."}`. `GET /api/chats` reports `modelSource`. The thread's Messages traffic goes through the daemon's loopback relay with its own key (`docs/hosted.md`, "Company models"). |
 | `privsep-v1` | Only when THIS START proved privilege separation (`docs/hosted-privilege-separation.md`): absent on a box that runs as one user. Require it for a business person. |
-| `turn-source-v1` | Every call the box makes to the platform for a thread carries `x-dispatch-turn-source` (section 8, "Who started the turn"). |
-| `thread-keys-v1` | Only when THIS START binds thread keys to their thread (`docs/hosted-privilege-separation.md` section 6): a key read out of another thread's process gets `403 key_not_bound`. Needs `privsep-v1` and `SYS_PTRACE` added in the task definition. Without it, `x-dispatch-thread-id` (and so `x-dispatch-turn-source`) can be the identity of another live thread of the same box. |
+| `turn-source-v1` | Only with `privsep-v1` (a fact of this start). Every call the box makes to the platform for a thread carries `x-dispatch-turn-source` (section 8, "Who started the turn"). |
+| `thread-keys-v1` | Only when THIS START binds thread keys to their thread (`docs/hosted-privilege-separation.md` section 6): a key read out of another thread's process gets `403 key_not_bound`. Needs `privsep-v1`, `SYS_PTRACE` added in the task definition, and the workload filter of the image (no `ptrace`, `process_vm_readv/writev` or `pidfd_getfd` between workloads), each proven at start. Without it, `x-dispatch-thread-id` (and so `x-dispatch-turn-source`) can be the identity of another live thread of the same box. |
 
 `automations-safe` is NOT advertised: a business person may not start automations (section 9).
 
@@ -303,20 +303,34 @@ credential (a thread key that sends it gets `403 identity_mismatch`).
 | `automation` | any turn of a thread created with `origin.kind = "automation"` (section 13), whoever wrote |
 | `system` | anything else: the daemon's own sends (notices, watches, recaps, a resume after a usage limit, a queued task), a turn the harness began by itself (a finished subagent, a background task), a thread the daemon has no record for (for example after a restart), an owner message without `"source":"user"` |
 
-How a turn is followed: each message that can start a turn is queued with its source, and the turn
-that runs consumes the oldest entry when it settles (the thread leaves `working` for idle, done or
-error; a question or an approval mid-turn is not a settle). While several messages wait, a harness may
-fold them into the running turn, so the value is the LEAST trusted of the waiting entries: `user` only
-when every one is `user`. An error in this bookkeeping can only make a turn look less trusted, never
-more.
+How a turn is followed: each message that can start a turn is recorded as pending with its source. When
+the thread starts a turn (its status becomes `working`), the turn takes every pending entry and is the
+least trusted of them (`user` only when every one is `user`); with none pending it is `system` (the
+harness started it by itself). A pending entry that no turn took within a minute is dropped. A message
+while a turn runs can only lower that turn; another thread's message also stays pending for the next
+turn, the person's does not (a later turn that nobody started must not count as theirs; when the
+person's message does run as a turn of its own, that turn is `system` and the host asks again). A
+question or an approval mid-turn does not end the turn. So a turn is `user` only when it started within
+a minute of the person's own send and took nothing else.
 
-**What the host should do.** Treat `user` as the only value that the person stands behind. A grant that
-skips the person's confirmation ("always allow" this tool in this thread) applies only to a call whose
-turn source is `user`; every other value asks again or refuses, whatever the thread's own history. A
-missing header (an older image) is not `user`. Combine it with `thread-keys-v1`: without that capability,
-a thread of the same box can present another live thread's id, so the turn source is the other
-thread's too; refuse the grant on such a box. `user` is still not proof against prompt injection inside
-the person's own turn (a file or a tool result the agent reads); it says only who started the turn.
+**What the host should do.** A grant that skips the person's confirmation ("always allow" this tool in
+this thread) applies to a call only when ALL of these hold:
+
+1. the call carries `x-dispatch-turn-source: user`;
+2. the box reports `privsep-v1` (without it a workload can be the daemon's own user, and nothing the
+   daemon records can be trusted);
+3. the box reports `thread-keys-v1` (without it a thread of the same box can present another live
+   thread's key, and so that thread's id and turn source).
+
+Every other value, a missing header (an older image) or a missing capability asks again or refuses,
+whatever the thread's own history.
+
+What `user` does NOT prove. It says who started the turn, not what the agent read during it. A file
+another thread planted in the shared home or project runs, or is read, inside the person's turn as the
+person's thread: instructions (`CLAUDE.md`, skills, memory files), hooks the harness loads, git hooks
+(`.git/hooks`), the start files of a shell (`~/.bashrc`, `~/.profile`), a package script. All threads of
+a box are one user in the file system. Treat that as a residual risk of any grant: scope "always allow"
+to read-only or reversible tools where it matters.
 
 ## 9. What the business profile allows and refuses (capability `gate-v2`)
 

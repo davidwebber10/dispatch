@@ -1,49 +1,72 @@
 import { describe, expect, test } from 'vitest';
-import { TurnSources, turnSourceOfMessage } from './turn-source.js';
+import { PENDING_TTL_MS, TurnSources, turnSourceOfMessage } from './turn-source.js';
 
 describe('TurnSources: who started the turn a thread runs now', () => {
-  test('no recorded turn is system; a mark is the turn until it settles', () => {
+  test('no recorded turn is system; a send is the turn it starts; the turn ends with the settle', () => {
     const t = new TurnSources();
     expect(t.get('a')).toBe('system');
     t.mark('a', 'user');
-    expect(t.get('a')).toBe('user');
+    expect(t.get('a')).toBe('user'); // the moment before the status says working
     t.onStatus('a', 'working');
+    expect(t.get('a')).toBe('user');
     t.onStatus('a', 'idle');
     expect(t.get('a')).toBe('system');
   });
 
-  test('a question or an approval mid-turn is not a settle', () => {
+  test("review case (turn.mjs): a second message of the person, folded into the open turn, does not make the harness's own next turn the person's", () => {
     const t = new TurnSources();
-    t.mark('a', 'thread:b');
+    t.mark('A', 'user'); t.onStatus('A', 'working');
+    t.mark('A', 'user'); // a second message, or an Enter in a CLI thread, mid-turn
+    t.onStatus('A', 'idle');
+    expect(t.get('A')).toBe('system');
+    t.onStatus('A', 'working'); // the harness starts a turn by itself: no mark
+    expect(t.get('A')).toBe('system');
+  });
+
+  test('a turn the harness starts by itself after any history is system', () => {
+    const t = new TurnSources();
+    for (const s of ['user', 'thread:b', 'user'] as const) { t.mark('a', s); t.onStatus('a', 'working'); t.onStatus('a', 'idle'); }
+    t.onStatus('a', 'working');
+    expect(t.get('a')).toBe('system');
+  });
+
+  test('a question or an approval mid-turn is not a settle; a message from another thread lowers the open turn', () => {
+    const t = new TurnSources();
+    t.mark('a', 'user');
     t.onStatus('a', 'working');
     t.onStatus('a', 'needs_input');
-    t.mark('a', 'user'); // the person answers by writing: it joins the open turn
+    t.mark('a', 'thread:b');
     t.onStatus('a', 'working');
     expect(t.get('a')).toBe('thread:b');
     t.onStatus('a', 'idle');
-    expect(t.get('a')).toBe('user'); // the person's message is the next turn
+    // The peer's message may also run as the next turn: it stays pending for it.
+    t.onStatus('a', 'working');
+    expect(t.get('a')).toBe('thread:b');
   });
 
-  test('while messages queue, the least trusted one counts; user only when every one is user', () => {
+  test('several sends before a turn starts: the least trusted; user only when every one is user', () => {
     const t = new TurnSources();
-    t.mark('a', 'user');
+    t.mark('a', 'user'); t.mark('a', 'chat'); t.mark('a', 'user');
     t.onStatus('a', 'working');
-    t.mark('a', 'thread:b');
-    expect(t.get('a')).toBe('thread:b');
-    t.mark('a', 'user');
-    expect(t.get('a')).toBe('thread:b');
-    t.onStatus('a', 'idle');
-    expect(t.get('a')).toBe('thread:b');
-    t.onStatus('a', 'working');
+    expect(t.get('a')).toBe('chat');
     t.onStatus('a', 'done');
+    t.mark('a', 'user'); t.mark('a', 'user');
+    t.onStatus('a', 'working');
     expect(t.get('a')).toBe('user');
   });
 
-  test('a settle without an open turn removes nothing; an exit clears the queue', () => {
+  test('a pending entry that no turn took expires', () => {
+    let now = 1_000;
+    const t = new TurnSources(undefined, () => now);
+    t.mark('a', 'user'); // an Enter on an empty prompt: no turn follows
+    now += PENDING_TTL_MS + 1;
+    t.onStatus('a', 'working'); // much later, the harness starts a turn by itself
+    expect(t.get('a')).toBe('system');
+  });
+
+  test('an exit clears everything', () => {
     const t = new TurnSources();
     t.mark('a', 'chat');
-    t.onStatus('a', 'idle');
-    expect(t.get('a')).toBe('chat');
     t.onExit('a');
     expect(t.get('a')).toBe('system');
   });
@@ -57,7 +80,7 @@ describe('TurnSources: who started the turn a thread runs now', () => {
     expect(t.get('auto')).toBe('thread:x');
   });
 
-  test('the queue is bounded and keeps the least trusted entry it folds', () => {
+  test('the pending list is bounded and keeps the least trusted entry it folds', () => {
     const t = new TurnSources();
     t.mark('a', 'viewer');
     for (let i = 0; i < 100; i++) t.mark('a', 'user');

@@ -22,13 +22,16 @@
 // The header comes from the daemon's own record, never from the caller: a thread key cannot set it,
 // and `source: "user"` in a body counts only with the owner's credential.
 //
-// How a turn is followed. Each send that can start a turn adds its source to a queue of the thread.
-// The turn that runs consumes the head of the queue when it settles (the thread leaves `working` for
-// idle, done or error; a question or an approval mid-turn is not a settle). While the queue holds
-// more than one entry, a harness may fold the queued messages into the running turn, so the source
-// of the turn now is the LEAST trusted entry: `user` only when every entry is `user`. When a harness
-// folds two messages into one turn the queue keeps one stale entry, which the next settle removes; a
-// stale entry can only make a later turn count as less trusted, never as more.
+// How a turn is followed. A send that can start a turn records its source as PENDING. When the thread
+// starts a turn (its status becomes `working`), the turn takes every pending entry and is the least
+// trusted of them (`user` only when every one is `user`); with none pending, the turn is `system` (the
+// harness started it by itself). A send while a turn is open joins that turn (it can only lower it)
+// and is also kept pending for the next turn, EXCEPT a `user` send: a person's message that the harness
+// folds into the open turn must not make a later turn that nobody marked count as theirs. When it runs
+// as a turn of its own instead, that turn counts as `system` (the host asks again). A pending entry
+// that no turn took within PENDING_TTL_MS is dropped. The rules can make a turn count as LESS trusted
+// than who really started it, never as more: a turn is `user` only when it started within a minute of
+// the person's own send, with every entry it took the person's.
 //
 // === AGENT NOTES ===
 // - A new way to put input into a thread must call `TurnSources.mark` (through SessionService) with
@@ -42,6 +45,12 @@ export type TurnSource = 'user' | `thread:${string}` | 'chat' | 'viewer' | 'auto
 export const TURN_SOURCE_HEADER = 'x-dispatch-turn-source';
 
 const QUEUE_CAP = 32;
+/**
+ * A pending entry counts only for a turn that starts within this time. A turn starts within a second of
+ * its send; an entry no turn took (input the harness ignored, an Enter on an empty CLI prompt) must
+ * not make a much later turn that the harness started by itself count as the person's.
+ */
+export const PENDING_TTL_MS = 60_000;
 
 /** The least trusted of a list: `user` only when every entry is `user`. */
 function leastTrusted(list: TurnSource[]): TurnSource | null {
@@ -55,39 +64,74 @@ export interface TurnSourceFacts {
 }
 
 export class TurnSources {
-  private queues = new Map<string, TurnSource[]>();
-  private open = new Set<string>();
+  /** Sources recorded while no turn was open (with the time), for the next turn to take. */
+  private pending = new Map<string, Array<{ source: TurnSource; at: number }>>();
+  /** The source of the open turn, for a thread whose status is `working`. */
+  private current = new Map<string, TurnSource>();
 
-  constructor(private readonly facts: TurnSourceFacts = { isAutomation: () => false }) {}
+  private readonly facts: TurnSourceFacts;
+  private readonly now: () => number;
+
+  constructor(facts: TurnSourceFacts = { isAutomation: () => false }, now: () => number = Date.now) {
+    this.facts = facts;
+    this.now = now;
+  }
+
+  /** The pending entries still young enough to be the start of the next turn. */
+  private fresh(terminalId: string): TurnSource[] {
+    const t = this.now();
+    const q = (this.pending.get(terminalId) ?? []).filter((e) => t - e.at <= PENDING_TTL_MS);
+    if (q.length) this.pending.set(terminalId, q); else this.pending.delete(terminalId);
+    return q.map((e) => e.source);
+  }
 
   /** A send that can start a turn (a message, a submitted line). */
   mark(terminalId: string, source: TurnSource): void {
-    const q = this.queues.get(terminalId) ?? [];
-    q.push(source);
-    // A thread that never settles (a stuck turn) must not grow without end: fold the oldest entries into one.
-    if (q.length > QUEUE_CAP) q.splice(0, q.length - QUEUE_CAP + 1, leastTrusted(q.slice(0, q.length - QUEUE_CAP + 1))!);
-    this.queues.set(terminalId, q);
+    const open = this.current.get(terminalId);
+    if (open !== undefined) {
+      // It joins the open turn (never raises it) ...
+      this.current.set(terminalId, leastTrusted([open, source])!);
+      // ... and, unless it is the person's, it may also be the next turn: keep it pending.
+      if (source === 'user') return;
+    }
+    const q = this.pending.get(terminalId) ?? [];
+    q.push({ source, at: this.now() });
+    // A thread that never starts a turn must not grow without end: fold the oldest entries into one.
+    if (q.length > QUEUE_CAP) {
+      const old = q.splice(0, q.length - QUEUE_CAP + 1);
+      q.unshift({ source: leastTrusted(old.map((e) => e.source))!, at: Math.min(...old.map((e) => e.at)) });
+    }
+    this.pending.set(terminalId, q);
   }
 
-  /** A committed status. A turn settles when the thread leaves `working` for idle, done or error. */
+  /**
+   * A committed status. `working` starts a turn (when none is open): it takes every pending entry, or is
+   * `system` with none. Idle, done or error end it. A question or an approval mid-turn changes nothing.
+   */
   onStatus(terminalId: string, status: string): void {
-    if (status === 'working') { this.open.add(terminalId); return; }
+    if (status === 'working') {
+      if (this.current.has(terminalId)) return;
+      const q = this.fresh(terminalId);
+      this.pending.delete(terminalId);
+      this.current.set(terminalId, leastTrusted(q) ?? 'system');
+      return;
+    }
     if (status === 'needs_input' || status === 'starting' || status === 'queued' || status === 'scheduled') return;
-    if (!this.open.delete(terminalId)) return;
-    const q = this.queues.get(terminalId);
-    if (q && q.length) q.shift();
-    if (q && q.length === 0) this.queues.delete(terminalId);
+    this.current.delete(terminalId);
   }
 
-  /** The process ended: nothing it queued will run. */
+  /** The process ended: nothing it had pending will run. */
   onExit(terminalId: string): void {
-    this.queues.delete(terminalId);
-    this.open.delete(terminalId);
+    this.pending.delete(terminalId);
+    this.current.delete(terminalId);
   }
 
-  /** The source of the turn the thread runs now. */
+  /**
+   * The source of the turn the thread runs now. Before the status says `working` (the first frames of a
+   * turn arrive a moment after the send), the turn that is starting is the one the pending entries start.
+   */
   get(terminalId: string): TurnSource {
-    const now = leastTrusted(this.queues.get(terminalId) ?? []) ?? 'system';
+    const now = this.current.get(terminalId) ?? leastTrusted(this.fresh(terminalId)) ?? 'system';
     if (this.facts.isAutomation(terminalId) && (now === 'user' || now === 'system')) return 'automation';
     return now;
   }

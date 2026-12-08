@@ -173,6 +173,6 @@ describe('the start-up self-check', () => {
     expect(r.ok).toBe(false);
     const seen: string[][] = [];
     await runSelfCheck(cfg, { pid: 42, run: async (_s, args) => { seen.push(args); return allPass; } });
-    expect(seen[0]).toEqual(['42', '/s/state', '/s', '/r', '1000']);
+    expect(seen[0]).toEqual(['42', '/s/state', '/s', '/r', '1000', '0']);
   });
 });

@@ -25,7 +25,7 @@ export interface SelfCheckResult {
 /**
  * The script. Each line of output is `PASS name` or `FAIL name detail`. It uses only a POSIX shell
  * and the tools of the base image. `$1` the daemon's pid, `$2` the state root, `$3` its parent,
- * `$4` the agent run dir, `$5` the agent uid.
+ * `$4` the agent run dir, `$5` the agent uid, `$6` 1 when workloads start through the workload filter.
  */
 export const SELF_CHECK_SCRIPT = String.raw`
 d="$1"; state="$2"; gate="$3"; run="$4"; want="$5"
@@ -64,6 +64,20 @@ if command -v su >/dev/null 2>&1 && su -s /bin/sh -c 'id -u' root </dev/null 2>/
 if ! command -v unshare >/dev/null 2>&1; then bad userns "no unshare program: not measured"
 elif unshare -Ur true >/dev/null 2>&1; then bad userns "a user namespace can be created"
 else ok userns; fi
+# The workload filter (docker/hosted/workload-exec.c), when the daemon starts workloads through it: this
+# script has it, and a cross-process call (process_vm_readv, here on itself) is refused.
+if [ "$6" = 1 ]; then
+  f="$(sed -n 's/^Seccomp:[[:space:]]*//p' $s)"
+  if [ "$f" != 2 ]; then bad workload-filter "Seccomp $f"
+  elif command -v python3 >/dev/null 2>&1 && ! python3 -I -c '
+import ctypes, os, platform, sys
+libc = ctypes.CDLL(None, use_errno=True)
+class V(ctypes.Structure): _fields_ = [("b", ctypes.c_void_p), ("n", ctypes.c_size_t)]
+buf = ctypes.create_string_buffer(8); l = V(ctypes.cast(buf, ctypes.c_void_p), 8); r = V(ctypes.cast(buf, ctypes.c_void_p), 8)
+nr = 270 if platform.machine() in ("aarch64", "arm64") else 310
+sys.exit(0 if libc.syscall(nr, os.getpid(), ctypes.byref(l), 1, ctypes.byref(r), 1, 0) < 0 and ctypes.get_errno() == 1 else 1)' 2>/dev/null; then bad workload-filter "process_vm_readv is not refused"
+  else ok workload-filter; fi
+fi
 `;
 
 export interface SelfCheckDeps {
@@ -106,7 +120,7 @@ export function judgeSelfCheck(output: string): SelfCheckResult {
 }
 
 export async function runSelfCheck(cfg: PrivsepConfig, deps: SelfCheckDeps = {}): Promise<SelfCheckResult> {
-  const args = [String(deps.pid ?? process.pid), cfg.stateDir, path.dirname(cfg.stateDir), cfg.agentRunDir, String(cfg.agentUid)];
+  const args = [String(deps.pid ?? process.pid), cfg.stateDir, path.dirname(cfg.stateDir), cfg.agentRunDir, String(cfg.agentUid), cfg.workloadExec ? '1' : '0'];
   try {
     return judgeSelfCheck(await (deps.run ?? runAsWorkload)(SELF_CHECK_SCRIPT, args));
   } catch (err) {
@@ -124,4 +138,9 @@ export function setSelfCheckVerdict(v: SelfCheckResult | null): void {
 /** True only when the self-check of this start ran and every attempt failed as it should. */
 export function privsepProven(): boolean {
   return verdict?.ok === true;
+}
+
+/** True when this start proved that workloads run under the workload filter (docker/hosted/workload-exec.c). */
+export function workloadFilterProven(): boolean {
+  return verdict?.ok === true && verdict.lines.includes('PASS workload-filter');
 }

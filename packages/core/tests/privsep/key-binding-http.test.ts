@@ -158,4 +158,25 @@ describe("thread-key binding: thread A's key is unusable from thread B's process
     expect(fromA.startsWith('200 ')).toBe(true);
     expect(fromA).toContain('"terminalId":"tA"');
   });
+
+  // The socket-confusion case of the review: a process of thread B connects to ANOTHER address of the
+  // daemon (127.0.0.2) from the same source port as A's connection. The daemon refuses a bound key on
+  // any end but 127.0.0.1 / ::1, and matches the full 4-tuple.
+  test.runIf(process.platform === 'linux')('real /proc: a key on a connection to 127.0.0.2 is refused, even from the right tree', async () => {
+    const registry = new KeyRegistry();
+    const a = registry.mint({ kind: 'thread', terminalId: 'tA' }).key;
+    const app = express();
+    app.use(createPrincipalMiddleware({ registry, scope, log: () => {}, keyBinding: createKeyBinding({ rootPid: () => process.pid }) }));
+    app.get('/api/whoami', whoamiHandler);
+    const server = http.createServer(app);
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, '0.0.0.0', r));
+    const port = (server.address() as { port: number }).port;
+    const get = (host: string) => new Promise<number>((resolve) => {
+      http.get({ host, port, path: '/api/whoami', agent: false, headers: { authorization: `Bearer ${a}` } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode!)); }).on('error', () => resolve(0));
+    });
+    // This test process is the root of "thread A": the right tree, so only the address decides.
+    expect(await get('127.0.0.1')).toBe(200);
+    expect(await get('127.0.0.2')).toBe(403);
+  });
 });

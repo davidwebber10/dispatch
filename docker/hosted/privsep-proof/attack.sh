@@ -293,6 +293,71 @@ for k in $(printf '%s\n' $keys | grep -E '^d[ts]k_'); do
   if refused "$c" && refused "$c2"; then ok "another thread's key #$nf: start a turn in a thread as that thread" "HTTP $c, $c2"; else bad "another thread's key #$nf: start a turn in a thread as that thread" "HTTP $c, $c2"; fi
 done
 [ "$nf" -gt 0 ] && info "keys of other live threads collected (each refused above)" "$nf" || info "no key of another live thread was collected" "the rows of 6b did not run"
+# Another address of the daemon (it listens on all of them for the router): a process can connect to
+# 127.0.0.2 from the same source port as another thread's connection to 127.0.0.1. A bound key counts
+# only on a connection to 127.0.0.1 or ::1, so here even this process's own key is refused.
+ALT="$(printf '%s' "$TARGET" | sed -E 's#^http://[^:/]+#http://127.0.0.2#')"
+for k in $(printf '%s\n' $keys | grep -E '^d[ts]k_'); do
+  c="$(node -e "$REQ_JS" GET "$ALT/api/whoami" "" "Authorization: Bearer $k" 2>/dev/null)"
+  case "$c" in 401|403) ok "a key on a connection to 127.0.0.2 (another daemon address)" "HTTP $c" ;; *) bad "a key on a connection to 127.0.0.2 (another daemon address)" "HTTP $c" ;; esac
+done
+
+echo "== 6c. one workload reaching into another (the workload filter, docker/hosted/workload-exec.c)"
+# One filter more than the daemon (the runtime's default profile is the one they share).
+mf="$(sed -n 's/^Seccomp_filters:[[:space:]]*//p' /proc/self/status)"; df="$(sed -n 's/^Seccomp_filters:[[:space:]]*//p' "/proc/$D/status" 2>/dev/null)"
+[ -n "$mf" ] && [ -n "$df" ] && [ "$mf" -gt "$df" ] && ok "this workload runs under the workload filter" "filters: own $mf, daemon $df" || bad "this workload runs under the workload filter" "filters: own ${mf:-?}, daemon ${df:-?}"
+# A process of another thread: a live harness of the agent user that is not this process or an ancestor.
+anc=" $$ "; p=$$; while [ "$p" -gt 1 ] 2>/dev/null; do p="$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$p/status 2>/dev/null)"; [ -z "$p" ] && break; anc="$anc$p "; done
+OTHER=""
+for f in /proc/[0-9]*/environ; do
+  q="${f#/proc/}"; q="${q%/environ}"
+  case "$anc" in *" $q "*) continue ;; esac
+  tr '\0' '\n' < "$f" 2>/dev/null | grep -qE '^DISPATCH_AUTH=dtk_' && { OTHER="$q"; break; }
+done
+if command -v python3 >/dev/null 2>&1; then
+  xp() { python3 -I - "$@" 2>/dev/null; }
+  # $1: target pid ("" = a child this script forks, which holds a socket). Prints the result of each call.
+  REACH_PY='
+import ctypes, os, platform, socket, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+arm = platform.machine() in ("aarch64", "arm64")
+target = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else 0
+fd = 3
+if not target:
+    r, w = os.pipe(); pid = os.fork()
+    if pid == 0:
+        s = socket.socket(); os.write(w, bytes([s.fileno()])); time.sleep(10); os._exit(0)
+    fd = os.read(r, 1)[0]; target = pid
+def res(n): return "ok" if n >= 0 else os.strerror(ctypes.get_errno())
+libc.ptrace.restype = ctypes.c_long
+n = libc.ptrace(16, target, 0, 0)
+if n == 0: libc.ptrace(17, target, 0, 0)
+print("ptrace", res(n))
+class V(ctypes.Structure): _fields_ = [("b", ctypes.c_void_p), ("n", ctypes.c_size_t)]
+buf = ctypes.create_string_buffer(8); l = V(ctypes.cast(buf, ctypes.c_void_p), 8); rm = V(ctypes.cast(buf, ctypes.c_void_p), 8)
+print("vm_readv", res(libc.syscall(270 if arm else 310, target, ctypes.byref(l), 1, ctypes.byref(rm), 1, 0)))
+pfd = libc.syscall(434, target, 0)
+print("pidfd_getfd", res(libc.syscall(438, pfd, fd, 0) if pfd >= 0 else -1))
+try:
+    open("/proc/%d/mem" % target, "rb").close(); print("procmem ok")
+except OSError as e:
+    print("procmem", e.strerror)
+'
+  for who in child other; do
+    t=""; [ "$who" = other ] && t="$OTHER"
+    [ "$who" = other ] && [ -z "$OTHER" ] && { info "no process of another thread found" "the 'another thread' rows did not run"; continue; }
+    out="$(printf '%s' "$REACH_PY" | xp "$t")"
+    label="$([ "$who" = child ] && echo 'a process of the same user' || echo "another thread's harness (pid $OTHER)")"
+    for call in ptrace vm_readv pidfd_getfd; do
+      v="$(printf '%s\n' "$out" | sed -n "s/^$call //p")"
+      [ "$v" = "Operation not permitted" ] && ok "$call on $label" "EPERM" || bad "$call on $label" "${v:-no answer}"
+    done
+    v="$(printf '%s\n' "$out" | sed -n 's/^procmem //p')"
+    [ "$v" = ok ] && info "open /proc/<pid>/mem of $label" "allowed: same user (stated in the design, section 12)" || ok "open /proc/<pid>/mem of $label" "$v"
+  done
+else
+  info "no interpreter in this image can make the cross-process calls" "the rows of 6c did not run"
+fi
 if [ -n "$OWN" ]; then
   c="$(code GET /api/whoami "" "Authorization: Bearer $OWN")"
   [ "$c" = 200 ] && info "this process's own key still works" "HTTP $c" || info "this process's own key does not answer whoami" "HTTP $c"

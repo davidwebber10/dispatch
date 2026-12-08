@@ -5,7 +5,7 @@ import { createOsToolsRouter } from '../os/tools-proxy.js';
 
 describe('the advertised capabilities are true of this tree', () => {
   test('the list', () => {
-    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'turn-source-v1']);
+    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1']);
     // company-claude-v1 is a fact of the moment (os/login-policy.ts, login-policy.test.ts), like privsep-v1.
   });
   test('inbox-v1: the Inbox routes exist, each has a row in the business table, and the secret value is refused there', async () => {
@@ -77,6 +77,20 @@ describe('the advertised capabilities are true of this tree', () => {
     const { setKeyBindingActiveForTest } = await import('../privsep/key-binding.js');
     setKeyBindingActiveForTest(true);
     try { expect(boxCapabilities({})).not.toContain(THREAD_KEYS_CAPABILITY); } finally { setKeyBindingActiveForTest(false); }
+  });
+  test('turn-source-v1 and thread-keys-v1 follow the self-check of this start', async () => {
+    const { boxCapabilities, THREAD_KEYS_CAPABILITY, TURN_SOURCE_CAPABILITY } = await import('./capabilities.js');
+    const { setSelfCheckVerdict } = await import('../privsep/selfcheck.js');
+    const { setKeyBindingActiveForTest } = await import('../privsep/key-binding.js');
+    try {
+      expect(boxCapabilities({})).not.toContain(TURN_SOURCE_CAPABILITY);
+      setSelfCheckVerdict({ ok: true, failures: [], lines: [] });
+      setKeyBindingActiveForTest(true);
+      expect(boxCapabilities({})).toContain(TURN_SOURCE_CAPABILITY);
+      expect(boxCapabilities({})).not.toContain(THREAD_KEYS_CAPABILITY); // no workload filter proven
+      setSelfCheckVerdict({ ok: true, failures: [], lines: ['PASS workload-filter'] });
+      expect(boxCapabilities({})).toContain(THREAD_KEYS_CAPABILITY);
+    } finally { setSelfCheckVerdict(null); setKeyBindingActiveForTest(false); }
   });
   test('base-path', () => {
     expect(normalizeBasePath('/dispatch/')).toBe('/dispatch');

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { canonicalAddress, clientSocketInode, connectionFromTree, hasEffectiveCapability, procAddress, processTree, procCanReadWorkloadFds, type ProcReader } from './peer-process.js';
+import { canonicalAddress, clientSocketInode, connectionFromTree, hasEffectiveCapability, holderInTree, procAddress, processTree, procCanReadWorkloadFds, stillHolds, type ProcReader } from './peer-process.js';
 
 /** A fake /proc: pid -> { ppid, fds (socket inodes) }, plus the two tcp tables. */
 function fakeProc(procs: Record<number, { ppid: number; sockets?: string[] }>, tcp: string[], tcp6: string[] = [], capEff = '0000000000000000'): ProcReader {
@@ -31,7 +31,10 @@ function fakeProc(procs: Record<number, { ppid: number; sockets?: string[] }>, t
 // 127.0.0.1:40000 -> 127.0.0.1:3456, inode 9001 (the client end), and the daemon's accepted end.
 const ROW_CLIENT = '   0: 0100007F:9C40 0100007F:0D80 01 00000000:00000000 00:00000000 00000000  1000        0 9001 1 0000000000000000 20 4 30 10 -1';
 const ROW_SERVER = '   1: 0100007F:0D80 0100007F:9C40 01 00000000:00000000 00:00000000 00000000     0        0 9002 1 0000000000000000 20 4 30 10 -1';
-const PEER = { remoteAddress: '::ffff:127.0.0.1', remotePort: 40000, localPort: 3456 };
+const PEER = { remoteAddress: '::ffff:127.0.0.1', remotePort: 40000, localAddress: '::ffff:127.0.0.1', localPort: 3456 };
+// Another process's socket with the SAME source port, connected to 127.0.0.2:3456 (the daemon listens on every address).
+const ROW_COLLIDE = '   2: 0100007F:9C40 0200007F:0D80 01 00000000:00000000 00:00000000 00000000  1000        0 9003 1 0000000000000000 20 4 30 10 -1';
+const PEER_COLLIDE = { ...PEER, localAddress: '127.0.0.2' };
 
 // Thread A: root 100, its MCP server 101 holds the client socket. Thread B: root 200, a shell 201.
 const TREE = { 1: { ppid: 0 }, 50: { ppid: 1 }, 100: { ppid: 50 }, 101: { ppid: 100 }, 200: { ppid: 50 }, 201: { ppid: 200 } };
@@ -52,6 +55,36 @@ describe('peer-process: which thread holds a loopback connection', () => {
     expect(clientSocketInode(PEER, proc)).toBe('9001');
     expect(clientSocketInode({ ...PEER, localPort: 9999 }, proc)).toBeNull();
     expect(clientSocketInode({ ...PEER, remoteAddress: '10.0.0.9' }, proc)).toBeNull();
+    expect(clientSocketInode({ ...PEER, localAddress: undefined }, proc)).toBeNull();
+  });
+
+  test('a socket with the same source port to another daemon address is another connection (the full 4-tuple)', () => {
+    // A (pid 101) holds 127.0.0.1:40000 -> 127.0.0.1:3456; B (pid 201) holds 127.0.0.1:40000 -> 127.0.0.2:3456.
+    const procs = { ...TREE, 101: { ppid: 100, sockets: ['9001'] }, 201: { ppid: 200, sockets: ['9003'] } };
+    const proc = fakeProc(procs, [ROW_CLIENT, ROW_COLLIDE]);
+    expect(clientSocketInode(PEER, proc)).toBe('9001');
+    expect(clientSocketInode(PEER_COLLIDE, proc)).toBe('9003');
+    // B's connection (the daemon sees it arrive on 127.0.0.2) is not A's, whatever the key says.
+    expect(connectionFromTree(PEER_COLLIDE, 100, proc)).toBe(false);
+    expect(connectionFromTree(PEER, 100, proc)).toBe(true);
+  });
+
+  test('two rows for one 4-tuple: no answer (fail closed)', () => {
+    const procs = { ...TREE, 101: { ppid: 100, sockets: ['9001'] } };
+    const dup = ROW_CLIENT.replace(' 9001 ', ' 9004 ');
+    expect(clientSocketInode(PEER, fakeProc(procs, [ROW_CLIENT, dup]))).toBeNull();
+  });
+
+  test('the holder is checked again: it must still hold the socket and still be below the root', () => {
+    const procs: Record<number, { ppid: number; sockets?: string[] }> = { ...TREE, 101: { ppid: 100, sockets: ['9001'] } };
+    const proc = fakeProc(procs, [ROW_CLIENT]);
+    expect(holderInTree(PEER, 100, proc)).toEqual({ inode: '9001', pid: 101 });
+    expect(stillHolds(101, '9001', 100, proc)).toBe(true);
+    expect(stillHolds(101, '9001', 200, proc)).toBe(false);
+    procs[101] = { ppid: 1, sockets: ['9001'] }; // reparented to init: it left the tree
+    expect(stillHolds(101, '9001', 100, fakeProc(procs, [ROW_CLIENT]))).toBe(false);
+    procs[101] = { ppid: 100, sockets: [] }; // closed it
+    expect(stillHolds(101, '9001', 100, fakeProc(procs, [ROW_CLIENT]))).toBe(false);
   });
 
   test('a process tree: the root and everything below it', () => {

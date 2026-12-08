@@ -18,8 +18,9 @@
 //
 // === AGENT NOTES ===
 // - Every read is synchronous and bounded by the number of processes below ONE thread. A box has tens
-//   of processes, so a lookup costs about a millisecond; request-principal.ts caches a positive answer
-//   per socket.
+//   of processes, so a lookup costs about a millisecond. key-binding.ts keeps the holder found for a
+//   socket and checks it again on every request (`stillHolds`: one fd listing and the parent chain).
+// - All four parts of the connection are compared, and a match must be unique (`clientSocketInode`).
 // - Fail closed: an unreadable file, a missing row, a process that is gone: the answer is "no".
 // - Linux only. On any other platform `procCanReadWorkloadFds` is false and nothing here runs.
 import fs from 'node:fs';
@@ -86,18 +87,28 @@ export function procAddress(hex: string): { addr: string; port: number } | null 
   return addr ? { addr, port } : null;
 }
 
+/** The two ends of a connection the daemon accepted, as its own socket reports them. */
+export interface PeerTuple {
+  remoteAddress?: string | null;
+  remotePort?: number | null;
+  localAddress?: string | null;
+  localPort?: number | null;
+}
+
 /**
- * The inode of the CLIENT socket of a connection the daemon accepted: the row whose local end is the
- * peer (`remoteAddress`:`remotePort` as the daemon sees it) and whose remote port is the daemon's own
- * `localPort`. Null when there is no such row (the peer is not in this box, or it closed).
+ * The inode of the CLIENT socket of a connection the daemon accepted: the ONE row whose local end is
+ * the peer (`remoteAddress`:`remotePort`) and whose remote end is the daemon's own end
+ * (`localAddress`:`localPort`). All four parts are compared: the daemon listens on every address, and a
+ * process can connect to 127.0.0.2 from the same source port as another process's connection to
+ * 127.0.0.1 (the kernel keeps only the full 4-tuple unique). Null when no row, or more than one, matches.
  */
-export function clientSocketInode(
-  peer: { remoteAddress?: string | null; remotePort?: number | null; localPort?: number | null },
-  proc: ProcReader = realProc,
-): string | null {
-  if (!peer.remoteAddress || !peer.remotePort || !peer.localPort) return null;
-  const want = canonicalAddress(peer.remoteAddress);
-  if (!want) return null;
+export function clientSocketInode(peer: PeerTuple, proc: ProcReader = realProc): string | null {
+  if (!peer.remoteAddress || !peer.remotePort || !peer.localAddress || !peer.localPort) return null;
+  const wantLocal = canonicalAddress(peer.remoteAddress);
+  const wantRemote = canonicalAddress(peer.localAddress);
+  if (!wantLocal || !wantRemote) return null;
+  const found = new Set<string>();
+  let rows = 0;
   for (const table of ['/proc/net/tcp', '/proc/net/tcp6']) {
     const text = proc.readFile(table);
     if (!text) continue;
@@ -107,12 +118,14 @@ export function clientSocketInode(
       const local = procAddress(f[1]);
       const remote = procAddress(f[2]);
       if (!local || !remote) continue;
-      if (local.port !== peer.remotePort || local.addr !== want || remote.port !== peer.localPort) continue;
+      if (local.port !== peer.remotePort || local.addr !== wantLocal) continue;
+      if (remote.port !== peer.localPort || remote.addr !== wantRemote) continue;
+      rows++;
       const inode = f[9];
-      if (/^[1-9]\d*$/.test(inode)) return inode;
+      if (/^[1-9]\d*$/.test(inode)) found.add(inode);
     }
   }
-  return null;
+  return rows === 1 && found.size === 1 ? [...found][0] : null;
 }
 
 /** The parent pid of a process, from /proc/<pid>/stat (readable for every process). Null when it is gone. */
@@ -151,30 +164,47 @@ export function processTree(root: number, proc: ProcReader = realProc): number[]
   return out;
 }
 
-/** True when one of `pids` holds `socket:[inode]` open. */
-export function holdsSocket(pids: number[], inode: string, proc: ProcReader = realProc): boolean {
+/** The first of `pids` that holds `socket:[inode]` open, or null. */
+export function socketHolder(pids: number[], inode: string, proc: ProcReader = realProc): number | null {
   const target = `socket:[${inode}]`;
   for (const pid of pids) {
     for (const fd of proc.readdir(`/proc/${pid}/fd`) ?? []) {
-      if (proc.readlink(`/proc/${pid}/fd/${fd}`) === target) return true;
+      if (proc.readlink(`/proc/${pid}/fd/${fd}`) === target) return pid;
     }
   }
-  return false;
+  return null;
 }
 
 /**
  * True when the client end of this connection is held by `root` or by a process below it. False for
  * everything else: another thread's process, an orphan that left the tree, a peer outside the box.
  */
-export function connectionFromTree(
-  peer: { remoteAddress?: string | null; remotePort?: number | null; localPort?: number | null },
-  root: number,
-  proc: ProcReader = realProc,
-): boolean {
-  if (!Number.isInteger(root) || root <= 1) return false;
+export function connectionFromTree(peer: PeerTuple, root: number, proc: ProcReader = realProc): boolean {
+  return holderInTree(peer, root, proc) !== null;
+}
+
+/**
+ * The pid below `root` (or `root` itself) that holds the client end of this connection, with the
+ * socket's inode; null when there is none. The caller may keep the answer and check it again cheaply
+ * with `stillHolds`.
+ */
+export function holderInTree(peer: PeerTuple, root: number, proc: ProcReader = realProc): { inode: string; pid: number } | null {
+  if (!Number.isInteger(root) || root <= 1) return null;
   const inode = clientSocketInode(peer, proc);
-  if (!inode) return false;
-  return holdsSocket(processTree(root, proc), inode, proc);
+  if (!inode) return null;
+  const pid = socketHolder(processTree(root, proc), inode, proc);
+  return pid === null ? null : { inode, pid };
+}
+
+/** True when `pid` still holds `socket:[inode]` and still has `root` as itself or an ancestor. */
+export function stillHolds(pid: number, inode: string, root: number, proc: ProcReader = realProc): boolean {
+  if (socketHolder([pid], inode, proc) === null) return false;
+  let p: number | null = pid;
+  for (let hops = 0; p !== null && p > 1 && hops < 64; hops++) {
+    if (p === root) return true;
+    p = parentPid(p, proc);
+  }
+  return false;
 }
 
 /** CAP_SYS_PTRACE (bit 19) in the effective set of this process: the daemon may read a workload's open files. */

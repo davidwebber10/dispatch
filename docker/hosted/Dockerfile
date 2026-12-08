@@ -48,6 +48,9 @@ RUN NODE_ENV=development pnpm install --frozen-lockfile \
 # The harness policy files as installed: the Claude Code ones get the POLYWOOD spinner words, read from
 # the web client's word-set file (packages/core/src/os/hosted-claude-policy.ts). Fails when the set is missing.
 RUN node packages/core/dist/os/hosted-claude-policy-cli.js docker/hosted/policy /out/policy
+# The workload program (docker/hosted/workload-exec.c): every workload starts through its seccomp filter
+# (no ptrace, process_vm_readv/writev or pidfd_getfd between workloads of the agent user).
+RUN mkdir -p /out/libexec && cc -O2 -Wall -Werror -o /out/libexec/dispatch-workload docker/hosted/workload-exec.c
 # The daemon runs from dist: the core sources, tests and stand-in harness programs are not shipped (the
 # proof mounts its stand-in from the repository). The web sources stay: the daemon reads the spinner word
 # set from packages/web/src/lib/spinnerWords.ts (settings/word-sets.ts).
@@ -169,6 +172,7 @@ ENV SHELL=/bin/bash \
 # /app: root-owned and read-only to the runtime user. A thread must not be able to change the daemon
 # it runs under.
 COPY --from=build --chown=root:root /app /app
+COPY --from=build --chown=root:root --chmod=0755 /out/libexec/dispatch-workload /usr/local/libexec/dispatch-workload
 
 # The agent CLIs, root-owned, outside $HOME ($HOME is the EFS mount in production and would shadow them).
 # Claude Code keeps the layout its own installer makes (versions/<v> and a link in .local/bin).

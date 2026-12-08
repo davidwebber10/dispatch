@@ -102,3 +102,58 @@ describe('the spawn guard', () => {
     expect(scrubEnv({ A: '1', OS_BOX_TOKEN: 'x', ECS_AGENT_URI: 'u' })).toEqual({ A: '1' });
   });
 });
+
+describe('the workload program (docker/hosted/workload-exec.c): every child starts through its seccomp filter', () => {
+  const W = '/usr/local/libexec/dispatch-workload';
+  const withW = { ...cfg, workloadExec: W };
+
+  test('an asynchronous child: the wrapper is the program, the real file and its argv0 follow', () => {
+    const { cp, seen } = fakeChildProcess();
+    installSpawnGuardOn(withW, { cp });
+    cp.spawn('/bin/sh', ['/bin/sh', '-c', 'id -u'], { env: { PATH: '/usr/bin:/bin' } });
+    expect(seen[0].options.file).toBe(W);
+    expect(seen[0].options.args).toEqual([W, '/bin/sh', '/bin/sh', '-c', 'id -u']);
+    expect(seen[0].options.uid).toBe(1000);
+  });
+
+  test('a program that does not exist is not wrapped: the spawn fails as before (ENOENT)', () => {
+    const { cp, seen } = fakeChildProcess();
+    installSpawnGuardOn(withW, { cp });
+    cp.spawn('no-such-program-anywhere', ['x'], { env: { PATH: '/usr/bin:/bin' } });
+    expect(seen[0].options.file).toBe('no-such-program-anywhere');
+  });
+
+  test('the synchronous entry points: file and argv, or the wrapper as the shell', () => {
+    const { cp, seen } = fakeChildProcess();
+    installSpawnGuardOn(withW, { cp });
+    cp.execFileSync('/bin/sh', ['-c', 'true'], { env: { PATH: '/bin' } });
+    cp.spawnSync('/bin/sh', ['-c', 'true'], { argv0: 'mysh' });
+    cp.execSync('id -u');
+    cp.spawnSync('/bin/echo', ['a'], { shell: true });
+    expect(seen[0].args.slice(0, 2)).toEqual([W, ['/bin/sh', '/bin/sh', '-c', 'true']]);
+    expect(seen[1].args.slice(0, 2)).toEqual([W, ['/bin/sh', 'mysh', '-c', 'true']]);
+    expect(seen[1].options.argv0).toBeUndefined();
+    expect(seen[2].args[0]).toBe('id -u');
+    expect(seen[2].options.shell).toBe(W);
+    expect(seen[3].args[0]).toBe('/bin/echo');
+    expect(seen[3].options.shell).toBe(W);
+    expect(() => cp.execSync('true', { shell: '/bin/zsh' })).toThrow(/shell other than \/bin\/sh/);
+  });
+
+  test('the PTY library: the wrapper is the program, the real file twice (path, argv0) and its arguments', () => {
+    const { cp } = fakeChildProcess();
+    const calls: unknown[][] = [];
+    const pty = { spawn: (...a: unknown[]) => { calls.push(a); return {}; } };
+    installSpawnGuardOn(withW, { cp, pty, chown: () => {} });
+    pty.spawn('/bin/sh', ['-l'], { env: { PATH: '/bin' } });
+    expect(calls[0][0]).toBe(W);
+    expect(calls[0][1]).toEqual(['/bin/sh', '/bin/sh', '-l']);
+  });
+
+  test('without the program nothing is wrapped (a local install, an older image)', () => {
+    const { cp, seen } = fakeChildProcess();
+    installSpawnGuardOn(cfg, { cp });
+    cp.spawn('/bin/sh', ['/bin/sh'], {});
+    expect(seen[0].options.file).toBe('/bin/sh');
+  });
+});

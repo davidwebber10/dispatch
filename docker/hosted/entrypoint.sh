@@ -195,6 +195,10 @@ start_separated() {
   local caps="+chown,+dac_override,+fowner,+setgid,+setuid,+kill"
   local bnd; bnd="$(sed -n 's/^CapBnd:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
   if [ -n "$bnd" ] && [ $(( (16#$bnd >> 19) & 1 )) = 1 ]; then caps="$caps,+sys_ptrace"; fi
+  # The workload program (docker/hosted/workload-exec.c): the daemon starts every workload through it,
+  # so each one runs under a seccomp filter that refuses ptrace, process_vm_readv/writev and pidfd_getfd.
+  local wexec=/usr/local/libexec/dispatch-workload
+  [ -x "$wexec" ] || wexec=""
   echo "dispatch box: privilege separation is ON (daemon: root with a reduced capability set; workloads: uid $RUN_UID)"
   # --no-new-privs and the bounding set are inherited by every workload. A workload itself holds no
   # capability: the kernel clears them all when the uid changes from root.
@@ -203,6 +207,7 @@ start_separated() {
     env -u DISPATCH_BOX_TOKEN -u OS_BOX_TOKEN \
       DISPATCH_PRIVSEP=1 DISPATCH_AGENT_UID="$RUN_UID" DISPATCH_AGENT_GID="$RUN_GID" \
       DISPATCH_STATE_DIR="$STATE_DIR" DISPATCH_AGENT_RUN_DIR="$AGENT_RUN_DIR" DISPATCH_SECRETS_FD=3 \
+      ${wexec:+DISPATCH_WORKLOAD_EXEC="$wexec"} \
       HOME="$HOME" USER=dispatch LOGNAME=dispatch SHELL=/bin/bash HOSTNAME="$HOSTNAME" \
     node /app/packages/core/dist/server.js
 }
