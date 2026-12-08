@@ -300,8 +300,8 @@ the library the same open for writing succeeds.
 The library alone leaves a window: `exec` makes the process dumpable, and it stays so until the
 constructor runs. A file another workload opens in that window (`environ`, `mem`) stays open and usable
 for the life of the process, after the flag is cleared. Measured with the proof's attacker
-(`race-attacker.c`) and a readable loader: 4,431 opens of a victim's new programs in 20 seconds, 4,420 of
-them with the key. The image closes the window in the kernel: the dynamic loader (the ELF interpreter,
+(`race-attacker.c`) and a readable loader, before the library learned to treat such a loader as unsafe
+(below): 4,431 opens of a victim's new programs in 20 seconds, 4,420 of them with the key. The image closes the window in the kernel: the dynamic loader (the ELF interpreter,
 for example `/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1`) is root-owned and `0711`. The kernel
 starts a program NON-dumpable at `exec` when its user cannot read the program or its interpreter
 (`would_dump` in `fs/exec.c`, called by `binfmt_elf.c` for the interpreter too), before the first
@@ -310,19 +310,27 @@ one, starts non-dumpable with no window. Measured: the same attacker gets 0 open
 Node, bash, dash and the Claude Code binary are `0711` as well (a second layer). `python3` stays
 readable (`python3 -m venv --copies` copies it; the loader covers it), and scripts stay readable.
 Effects on tools: `ldd` on a `0711` program says it cannot read it; `ldd` on other programs, `git`,
-`npm`, `npx`, `python3 -m venv` and the harnesses work (measured in the image).
+`npm`, `npx`, `python3 -m venv` and the harnesses work (measured in the image). The linker reads the
+loader, which the C library's linker script (`libc.so`) names; on the developer image (`runtime-dev`,
+with a toolchain) that entry points at a readable copy, `<libdir>/ld-link-only.so`, and the build links
+and runs a C and a C++ program as the agent user. The copy is no way around the rule: a program whose
+interpreter is readable gets no key (below), and the copy run as a program is a static one.
+`docker/hosted/exec-window.sh` does all of this at the end of each image stage (`runtime-dev` again
+after its packages, which can write a new loader) and checks it as the agent user.
 
 The library also wraps the C library's ways to execute a program (`execve` and its family,
 `posix_spawn`; `docker/hosted/workload-keys.h`), and fixes the environment of the new program:
 
-1. A dynamically linked program (or a `#!` script whose interpreter is one) whose new environment left
-   the library out, or put another library after it, gets it back as the last entry of `LD_PRELOAD`
-   (the last `LD_PRELOAD` entry of the environment, compared by exact path), so it is non-dumpable
-   twice over. MCP clients commonly
-   start a server with only a few variables; `env -i` and `env -u LD_PRELOAD` do the same.
+1. A dynamically linked program with the system loader (an interpreter the caller cannot read), or a
+   `#!` script whose interpreter is one, whose new environment left the library out, or put another
+   library after it, gets it back as the last entry of `LD_PRELOAD` (the last `LD_PRELOAD` entry of the
+   environment, compared by exact path), so it is non-dumpable twice over. MCP clients commonly start
+   a server with only a few variables; `env -i` and `env -u LD_PRELOAD` do the same.
 2. The library cannot load into a statically linked program (many Go and Rust tools), so it will be
-   dumpable: another workload can read its environment and write into its memory. Every environment
-   entry that holds a thread or shell key (`dtk_`, `dsk_`) is left out of it.
+   dumpable: another workload can read its environment and write into its memory. A dynamically
+   linked program whose interpreter the caller CAN read (a copied or patched loader: patchelf,
+   Homebrew, Nix, `ld-link-only.so`) is dumpable from `exec` until the library's constructor runs.
+   Every environment entry that holds a thread or shell key (`dtk_`, `dsk_`) is left out of both.
 3. A program the caller cannot read starts non-dumpable anyway (the kernel's rule): nothing changes.
 
 `dispatch-workload` applies the same rules to the program it starts. Measured in the image: a static
@@ -336,8 +344,9 @@ program its user cannot read as non-dumpable, and they keep their key. They neve
 The self-check proves on each start that its own script runs under the filter (`workload-filter`:
 `Seccomp: 2`, `process_vm_readv` refused), is non-dumpable (`workload-nodump`: its own
 `/proc/<pid>/environ` belongs to root), and that no exec window is open (`exec-nodump`: every dynamic
-loader is unreadable to the agent, and a shell started by a raw `execve` system call, with no
-`LD_PRELOAD`, has a root-owned `/proc/<pid>/environ`). `thread-keys-v1` is reported only when all three
+loader is unreadable to the agent, and a readable program, `/usr/bin/stat`, started by a raw `execve`
+system call with no `LD_PRELOAD`, has a root-owned `/proc/self/environ`: only the interpreter rule can
+make it so). `thread-keys-v1` is reported only when all three
 pass; on a box whose kernel or image does not start such a program non-dumpable, it is not reported.
 The daemon then checks every process of the thread that holds a key's connection, on every request:
 each must be non-dumpable.
@@ -569,16 +578,21 @@ credential endpoint cannot be learned by a workload; `fs.protected_symlinks`.
   `process_vm_readv/writev` or `pidfd_getfd` (the workload filter), and no `/proc/<pid>/mem`, `environ`
   or `fd/` of a non-dumpable process (the library, and the `0711` loader at `exec`). A key that gets out
   by another path is refused unless it is used from a non-dumpable process of its thread.
-- A workload process stays DUMPABLE when the library does not load into it: a statically linked
-  program (many Go and Rust tools), or a program a thread starts with `LD_PRELOAD` removed or with an
-  empty environment. It holds no key (section 6), and a key from it is refused, but while it runs a
+- A workload process is DUMPABLE when neither the `0711` loader nor the library applies: a statically
+  linked program (many Go and Rust tools), or a dynamic one whose interpreter is readable (a copied or
+  patched loader). (A program with the system loader is non-dumpable from `exec`, whatever its
+  environment.) It holds no key (section 6), and a key from it is refused, but while it runs a
   process of thread B can write into its memory and so run code inside thread A's process tree (and
   then clear the dumpable flag itself: the refusal of a dumpable holder alone does not stop an active
   attacker). That is A's identity only together with A's key, which B must then get some other way:
   A's agent put it on a command line (`/proc/<pid>/cmdline` is readable to the same user, whatever the
   dumpable flag), in a file, or in a log. The daemon's own tooling never does (hooks pipe the key to
-  `curl` on stdin). Also not covered: a static program that starts another program with raw system calls
-  (the library is not in it), and a program a thread runs with the key it read itself. A thread can of
+  `curl` on stdin). Also not covered: a program that starts another program with a raw `execve` system
+  call, not through the C library, so the library does not fix the new environment. A static program
+  has no library to bypass; the case that matters is a DYNAMIC, non-dumpable process that holds the key
+  and starts a STATIC child that way. Go does this: its `os/exec` always uses the raw system call, also
+  in a dynamically linked (cgo) Go tool. Its static child keeps the key in a dumpable process, which
+  another thread can read. Also not covered: a program a thread runs with the key it read itself. A thread can of
   course make its OWN processes dumpable; that gives no one else anything.
 - `/proc/<pid>/cmdline` and `stat` stay readable to the same user (the kernel does not hide them), and a
   process of one thread can still send signals to a process of another (stop or kill it).
@@ -643,7 +657,9 @@ platform and a stand-in for the Claude CLI. It prints:
   program in a developer shell, opens `/proc/<pid>/environ` and `mem` of every process in a tight loop
   for 40 seconds while another thread, `race-victim.sh`, starts hundreds of short shell, Node and
   Python programs with its key: it must open none of them; a control in a container of the same image
-  with the loader made readable must open many and read the key), the platform
+  with the loader made readable must open many, and find no key, because the library then leaves the
+  key out of every program; a program whose interpreter is a readable copy of the loader gets no key,
+  and the same program with the system loader keeps it), the platform
   directly, persistence. `attack-routes.mjs`: the Inbox routes and the connections refresh with every
   credential at loopback, `::1` and the box's own address; the event stream of a system the thread
   was not given; a hunt for the token values and for a secret drop's value in every answer a key can

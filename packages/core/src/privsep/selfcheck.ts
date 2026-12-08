@@ -86,24 +86,26 @@ sys.exit(0 if libc.syscall(nr, os.getpid(), ctypes.byref(l), 1, ctypes.byref(r),
   # No exec window: exec makes a process dumpable again until the library's constructor runs. The kernel
   # starts it non-dumpable instead when its ELF interpreter is not readable (would_dump), so the image
   # makes every dynamic loader 0711. Proven by an execve that bypasses the library (a raw system call,
-  # no LD_PRELOAD): the new shell's /proc/<pid>/environ belongs to root from its first instruction.
+  # no LD_PRELOAD) of a program the agent CAN read (/usr/bin/stat), so that only the interpreter rule can
+  # apply: its own /proc/self/environ belongs to root from its first instruction.
   nl=0; rl=""
   for f in /lib/ld-linux*.so* /lib64/ld-linux*.so* /lib/ld-musl-*.so*; do
     [ -e "$f" ] || continue; nl=$((nl+1)); r="$(readlink -f "$f")"; [ -r "$r" ] && rl="$rl $r"
   done
   if [ "$nl" = 0 ]; then bad exec-nodump "no dynamic loader found"
   elif [ -n "$rl" ]; then bad exec-nodump "loader readable by the agent:$rl"
+  elif [ ! -r /usr/bin/stat ]; then bad exec-nodump "the probe program /usr/bin/stat is not readable: not measured"
   else
     o="$(python3 -I -c '
 import ctypes, platform, sys
 libc = ctypes.CDLL(None, use_errno=True)
 nr = 221 if platform.machine() in ("aarch64", "arm64") else 59
-sh = b"/bin/sh"
-argv = (ctypes.c_char_p * 4)(sh, b"-c", b"stat -c %u /proc/$$/environ", None)
+prog = b"/usr/bin/stat"
+argv = (ctypes.c_char_p * 5)(prog, b"-c", b"%u", b"/proc/self/environ", None)
 envp = (ctypes.c_char_p * 2)(b"PATH=/usr/bin:/bin", None)
-libc.syscall(nr, sh, argv, envp)
+libc.syscall(nr, prog, argv, envp)
 sys.exit(1)' 2>/dev/null)"
-    if [ "$o" = 0 ]; then ok exec-nodump; else bad exec-nodump "a fresh exec is dumpable (owner \${o:-unknown})"; fi
+    if [ "$o" = 0 ]; then ok exec-nodump; else bad exec-nodump "a fresh exec of a readable program is dumpable (owner \${o:-unknown})"; fi
   fi
 fi
 `;

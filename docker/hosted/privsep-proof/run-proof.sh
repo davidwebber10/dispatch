@@ -68,9 +68,12 @@ fi
 STUB_EXTRA_HOST="$STUB_EXTRA_HOST" STUB_OUTBOUND_TOKEN="$OUT" node "$HERE/os-stub.mjs" "$STUB_PORT" "$WORK/stub.log" >"$WORK/stub.out" 2>&1 &
 STUB_PID=$!
 # The stand-in for a statically linked program a thread runs (static-probe.c), and the exec-window
-# attacker (race-attacker.c), built static for the box.
+# attacker (race-attacker.c), built static for the box. The same probe built dynamic twice: with the
+# system loader, and with a readable copy of the loader as its interpreter (a patched program).
 docker run --rm --platform linux/arm64 -v "$HERE:/src:ro" -v "$WORK:/out" "${PROOF_CC_IMAGE:-node:22-trixie}" \
-  sh -c 'gcc -O2 -Wall -Werror -static -o /out/static-probe /src/static-probe.c && gcc -O2 -Wall -Werror -static -o /out/race-attacker /src/race-attacker.c' >"$WORK/static-probe.log" 2>&1 \
+  sh -c 'gcc -O2 -Wall -Werror -static -o /out/static-probe /src/static-probe.c && gcc -O2 -Wall -Werror -static -o /out/race-attacker /src/race-attacker.c \
+    && gcc -O2 -Wall -Werror -o /out/dyn-probe /src/static-probe.c \
+    && gcc -O2 -Wall -Werror -Wl,--dynamic-linker=/home/dispatch/proof/ld-copy.so -o /out/interp-probe /src/static-probe.c' >"$WORK/static-probe.log" 2>&1 \
   || { echo "cannot build the static programs: $(tail -3 "$WORK/static-probe.log")"; exit 1; }
 sleep 1
 
@@ -312,8 +315,8 @@ STRAY="$(inbox ps -eo user=,pid=,args= | awk '$1!="dispatch"' | grep -v -E 'dock
 # programs that carry a key.
 LDR="$(inbox readlink -f /lib/ld-linux-aarch64.so.1 2>/dev/null)"
 [ "$(inbox stat -c '%a %U' "$LDR" 2>/dev/null)" = "711 root" ] && fok "the dynamic loader is 0711, owned by root" "$LDR" || fbad "the dynamic loader is 0711, owned by root" "$LDR $(inbox stat -c '%a %U' "$LDR" 2>&1)"
-# The control, in a container of the same image with the loader made readable again (the library alone):
-# the attacker must catch the window, or this test could not tell a closed window from a weak attacker.
+# The control, in a container of the same image with the loader made readable again: the attacker must
+# catch the window, or this test could not tell a closed window from a weak attacker.
 mkdir -p "$WORK/race" && cp "$WORK/race-attacker" "$HERE/race-victim.sh" "$WORK/race/"
 cat > "$WORK/race/control.sh" <<'CTL'
 #!/bin/bash
@@ -325,7 +328,9 @@ echo "$(cat /tmp/vic.out) $(head -1 /tmp/att.out)"
 CTL
 RC="$(docker run --rm --platform linux/arm64 --user 0 --entrypoint bash -v "$WORK/race:/r:ro" "$IMAGE" /r/control.sh 2>&1 | tail -1)"
 RCO="$(echo "$RC" | sed -n 's/.*victim_opens=\([0-9]*\).*/\1/p')"; RCK="$(echo "$RC" | sed -n 's/.*victim_keys=\([0-9]*\).*/\1/p')"
-[ "${RCO:-0}" -gt 0 ] && [ "${RCK:-0}" -gt 0 ] && fok "control: with a readable loader (the library alone) the attacker opens new programs in the window and reads the key" "$RC" || fbad "control: the attacker catches the exec window when the loader is readable" "${RC:-no output}"
+# With a readable loader the library treats every program as one whose interpreter is readable and
+# leaves the key out of it (workload-keys.h): the window opens, but holds no key.
+[ "${RCO:-0}" -gt 0 ] && [ "${RCK:-1}" = 0 ] && fok "control: with a readable loader the attacker opens new programs in the window; the library left the key out of each" "$RC" || fbad "control: the attacker catches the exec window when the loader is readable, and finds no key" "${RC:-no output}"
 copy_in "$WORK/race-attacker" race-attacker
 copy_in "$HERE/race-victim.sh" race-victim.sh
 hook race 1 'bash "$HOME/proof/race-victim.sh" 30 "$HOME/proof/race-victim.out"'
@@ -343,6 +348,17 @@ RVN="$(echo "$RV" | sed -n 's/^spawned=\([0-9]*\).*/\1/p')"; RAP="$(echo "$RA" |
   && fok "a thread started hundreds of short programs with its key while another thread's attacker watched every new process" "$RV; attacker saw $RAP processes" || fbad "the exec-window race ran" "victim: ${RV:-none} attacker: ${RA:-none}"
 echo "$RA" | grep -q 'victim_opens=0 victim_pids=0 victim_keys=0 ' \
   && fok "another thread opened /proc/<pid>/environ or mem of none of them, at any moment after exec" "$RA" || fbad "another thread opened none of a thread's new programs" "$RA $(inbox sed -n 2,4p /home/dispatch/proof/race-attacker.out 2>/dev/null | tr '\n' ' ')"
+# A program whose interpreter the agent CAN read (a copied or patched loader) starts dumpable: the
+# library leaves the key out of it. The same program with the system loader (0711) keeps the key.
+inbox sh -c 'cp "$(readlink -f /lib/ld-linux-aarch64.so.1)" /home/dispatch/proof/ld-copy.so && chmod 0755 /home/dispatch/proof/ld-copy.so'
+copy_in "$WORK/dyn-probe" dyn-probe
+copy_in "$WORK/interp-probe" interp-probe
+type_in "$SHID" "~/proof/dyn-probe hold 0 ~/proof/dyn-probe.out; ~/proof/interp-probe hold 0 ~/proof/interp-probe.out; echo done > ~/proof/interp-probe.done"
+wait_file /home/dispatch/proof/interp-probe.done 20
+DP="$(inbox cat /home/dispatch/proof/dyn-probe.out 2>/dev/null)"; IP="$(inbox cat /home/dispatch/proof/interp-probe.out 2>/dev/null)"
+echo "$DP" | grep -q 'has_key=1' && echo "$IP" | grep -q 'has_key=0' \
+  && fok "a program with a readable interpreter (a copied loader) gets no key; with the system loader it keeps it" "system: $DP; copy: $IP" || fbad "a program with a readable interpreter gets no key" "system: ${DP:-none}; copy: ${IP:-none}"
+inbox rm -f /home/dispatch/proof/ld-copy.so
 
 echo
 echo "################ B. attacks, run as a workload (a developer shell the daemon started)"

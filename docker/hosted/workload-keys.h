@@ -11,13 +11,15 @@
 //
 //   - the caller cannot READ the program (mode 0711): the kernel starts it non-dumpable
 //     (fs/exec.c, would_dump). Nothing changes.
-//   - a dynamically linked program (an ELF interpreter), or a `#!` script whose interpreter is one:
+//   - a dynamically linked program whose ELF interpreter the caller cannot read (the system loader, 0711:
+//     the kernel starts it non-dumpable at exec), or a `#!` script whose interpreter is one:
 //     the library goes back into LD_PRELOAD, as its last entry, when the new environment left it out or
 //     put another library after it (an MCP client that passes only a few variables, `env -i`,
 //     `env -u LD_PRELOAD`). The image also makes the ELF interpreter itself unreadable (0711), so the
 //     kernel starts every dynamically linked program non-dumpable at exec, before any library code runs.
-//   - a statically linked program, or one this code cannot read the format of: the library cannot load
-//     into it, so it will be dumpable. Every environment entry that holds a thread or shell key (`dtk_`,
+//   - a statically linked program, a dynamic one with a READABLE interpreter (a copied or patched
+//     loader), or one this code cannot read the format of: it will be dumpable, or dumpable until the
+//     library's constructor runs. Every environment entry that holds a thread or shell key (`dtk_`,
 //     `dsk_`) is left out.
 #ifndef DISPATCH_WORKLOAD_KEYS_H
 #define DISPATCH_WORKLOAD_KEYS_H
@@ -105,14 +107,23 @@ static inline int wk_kind(const char *path, int depth) {
   }
   Elf64_Ehdr eh;
   memcpy(&eh, buf, sizeof(eh));
-  int dynamic = 0;
+  int kind = WK_STATIC;
   for (int i = 0; i < eh.e_phnum && i < 256; i++) {
     Elf64_Phdr ph;
     if (pread(fd, &ph, sizeof(ph), (off_t)(eh.e_phoff + (Elf64_Off)i * eh.e_phentsize)) != (ssize_t)sizeof(ph)) break;
-    if (ph.p_type == PT_INTERP) { dynamic = 1; break; }
+    if (ph.p_type != PT_INTERP) continue;
+    // Dynamic counts only with an interpreter the caller cannot read: then the kernel starts the program
+    // non-dumpable at exec (would_dump). A readable one (a copied, patched or private loader: patchelf,
+    // Homebrew, Nix, ld-link-only.so) leaves the exec window open: the program counts as static.
+    char interp[256];
+    if (ph.p_filesz == 0 || ph.p_filesz > sizeof(interp)) break;
+    if (pread(fd, interp, ph.p_filesz, (off_t)ph.p_offset) != (ssize_t)ph.p_filesz) break;
+    interp[ph.p_filesz - 1] = '\0';
+    if (interp[0] == '/' && access(interp, R_OK) != 0 && access(interp, X_OK) == 0) kind = WK_DYNAMIC;
+    break;
   }
   close(fd);
-  return dynamic ? WK_DYNAMIC : WK_STATIC;
+  return kind;
 }
 
 // The path execvp would run for `file` (PATH search like the C library). 0 when none is found.
