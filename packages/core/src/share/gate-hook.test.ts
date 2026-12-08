@@ -27,6 +27,8 @@ function runHook(command: string, env: Record<string, string> = {}): Promise<{ c
     p.stderr.on('data', (d) => { stderr += d; });
     p.stdout.on('data', (d) => { stdout += d; });
     p.on('close', (code) => resolve({ code, stderr, stdout }));
+    // A hook that decides without its payload can exit before the write lands (EPIPE): the exit code and output are the result.
+    p.stdin.on('error', () => {});
     p.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cat ~/.ssh/id_rsa' } }));
   });
 }
