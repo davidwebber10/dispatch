@@ -54,6 +54,7 @@ import { ThreadConfigStore, pickClientSettable } from './thread-config.js';
 import { agentMkdir } from '../privsep/agent-fs.js';
 import { MessageJournal } from '../journal/journal.js';
 import { HARNESSES } from '../providers/catalog.js';
+import { keyBoundFor } from '../providers/capabilities.js';
 import { buildHandoffPrompt, DEFAULT_HANDOFF_TOKENS } from '../handoff/builder.js';
 import { loadHandoffItems } from '../handoff/source.js';
 
@@ -1024,7 +1025,10 @@ export class SessionService {
    * Who started the turn each thread runs now (sessions/turn-source.ts). The daemon sends it to the host
    * on every company-tools and model-relay call (`x-dispatch-turn-source`).
    */
-  readonly turnSources = new TurnSources({ isAutomation: (id) => isAutomationOrigin(terminalsDb.getById(this.db, id)?.origin) });
+  readonly turnSources = new TurnSources({
+    isAutomation: (id) => isAutomationOrigin(terminalsDb.getById(this.db, id)?.origin),
+    isKeyBound: (id) => keyBoundFor(terminalsDb.getById(this.db, id)?.type),
+  });
 
   /** The source of the turn a thread runs now: `user`, `thread:<id>`, `chat`, `viewer`, `automation` or `system`. */
   turnSourceOf(terminalId: string): TurnSource { return this.turnSources.get(terminalId); }

@@ -31,13 +31,26 @@ export interface ProcReader {
   readFile(file: string): string | null;
   readdir(dir: string): string[] | null;
   readlink(link: string): string | null;
+  /** The owner uid of a path, or null. For /proc/<pid>/environ: root (0) when the process is not dumpable. */
+  owner?(path: string): number | null;
 }
 
 export const realProc: ProcReader = {
   readFile: (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } },
   readdir: (d) => { try { return fs.readdirSync(d); } catch { return null; } },
   readlink: (l) => { try { return fs.readlinkSync(l); } catch { return null; } },
+  owner: (p) => { try { return fs.statSync(p).uid; } catch { return null; } },
 };
+
+/**
+ * True when the process is not dumpable: the kernel then gives its /proc/<pid>/environ, mem and fd to
+ * root, and no process of the same user can read its environment or write into its memory. The
+ * /proc/<pid> directory itself keeps the process's uid, so it cannot tell. A reader without `owner` (a
+ * stand-in) cannot tell: false.
+ */
+export function notDumpable(pid: number, proc: ProcReader = realProc): boolean {
+  return proc.owner?.(`/proc/${pid}/environ`) === 0;
+}
 
 /** One address in the canonical form this file compares: dotted IPv4, or eight groups of four hex digits. */
 export function canonicalAddress(addr: string): string | null {

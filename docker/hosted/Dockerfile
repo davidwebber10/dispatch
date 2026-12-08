@@ -51,7 +51,8 @@ RUN node packages/core/dist/os/hosted-claude-policy-cli.js docker/hosted/policy 
 # The workload program (docker/hosted/workload-exec.c): every workload starts through its seccomp filter
 # (no ptrace, process_vm_readv/writev or pidfd_getfd between workloads of the agent user).
 # It also preloads dispatch-nodump.so (docker/hosted/workload-nodump.c) into every workload program, which
-# makes the process non-dumpable: no other workload opens its /proc/<pid>/mem, environ or fd/.
+# makes the process non-dumpable (no other workload opens its /proc/<pid>/mem, environ or fd/) and keeps
+# the thread key out of every program that would start dumpable (docker/hosted/workload-keys.h).
 RUN mkdir -p /out/libexec && cc -O2 -Wall -Werror -o /out/libexec/dispatch-workload docker/hosted/workload-exec.c \
     && cc -O2 -Wall -Werror -shared -fPIC -o /out/libexec/dispatch-nodump.so docker/hosted/workload-nodump.c
 # The daemon runs from dist: the core sources, tests and stand-in harness programs are not shipped (the
@@ -96,7 +97,12 @@ RUN cd /out/agent-clis/node_modules && rm -rf opencode-linux-*-musl \
     && ./.bin/opencode --version
 # Every user may read the CLIs and enter their folders. Set HERE, not after the copy into the runtime: a
 # `chmod -R` there wrote a second full copy of the CLIs into a new layer (about 400 MB more to pull).
-RUN chmod -R a+rX /out/agent-clis /out/claude
+# Codex's own programs are statically linked, so the non-dumpable library (workload-nodump.c) cannot load
+# into them. Execute-only (0711): the kernel starts a program its user cannot read as non-dumpable, so no
+# other workload reads its environment (the thread's key) or writes into its memory. They never read
+# themselves. (workload-keys.h keeps the key out of any OTHER static program a thread runs.)
+RUN chmod -R a+rX /out/agent-clis /out/claude \
+    && find /out/agent-clis/node_modules/@openai -path '*/vendor/*' -type f -perm -u+x -exec chmod 0711 {} +
 
 # ── pytools: the Python document libraries, each file checked against its pinned hash ───────────────
 # The same base as the runtime, so the same Python (3.13). pip and the compilers stay in this stage: the

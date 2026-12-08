@@ -102,4 +102,21 @@ describe('turnSourceOfMessage: from the principal, never from the body alone', (
   ])('%j with source %s -> %s', (principal, source, want) => {
     expect(turnSourceOfMessage(principal as any, source)).toBe(want);
   });
+
+  test('a thread whose key is not bound (Codex): `user` goes out as `user-unbound`; other sources unchanged', () => {
+    const t = new TurnSources({ isAutomation: (id) => id === 'auto', isKeyBound: (id) => id !== 'cdx' && id !== 'auto' });
+    t.mark('cdx', 'user');
+    expect(t.get('cdx')).toBe('user-unbound');
+    t.onStatus('cdx', 'working');
+    expect(t.get('cdx')).toBe('user-unbound');
+    t.onStatus('cdx', 'idle');
+    expect(t.get('cdx')).toBe('system');
+    t.mark('cdx', 'thread:peer');
+    expect(t.get('cdx')).toBe('thread:peer');
+    // A bound thread keeps `user`; an automation thread stays `automation`.
+    t.mark('claude', 'user');
+    expect(t.get('claude')).toBe('user');
+    t.mark('auto', 'user');
+    expect(t.get('auto')).toBe('automation');
+  });
 });

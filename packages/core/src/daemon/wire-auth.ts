@@ -17,7 +17,7 @@ import { policyRouter, publicRoute } from '../auth/route-policy.js';
 import { mountRouter } from '../http/route-registry.js';
 import { privsep } from '../privsep/config.js';
 import { isLocalPeer } from '../privsep/local-peer.js';
-import { sharedProcessHarnesses } from '../providers/capabilities.js';
+import { workloadFilterProven } from '../privsep/selfcheck.js';
 import { createKeyBinding, type KeyBindingCheck } from '../privsep/key-binding.js';
 import { procCanReadWorkloadFds } from '../privsep/peer-process.js';
 import * as terminalsDb from '../db/terminals.js';
@@ -98,9 +98,12 @@ export function wireAuth(i: AuthInputs): AuthServices {
   let keyBinding: KeyBindingCheck | undefined;
   if (separated) {
     if (i.keyBinding !== undefined ? i.keyBinding : procCanReadWorkloadFds()) {
-      keyBinding = createKeyBinding({ rootPid: (id) => terminalsDb.getById(i.db, id)?.pid ?? null, ...(i.keyBindingProc ? { proc: i.keyBindingProc } : {}) });
-      const shared = sharedProcessHarnesses();
-      if (shared.length) console.warn(`[privsep] ${shared.join(', ')} runs all its Pretty threads in one process: their keys count from each other's processes, and "thread-keys-v1" is not reported (set DISPATCH_CODEX_PRETTY=0 to turn Codex Pretty off)`);
+      keyBinding = createKeyBinding({
+        rootPid: (id) => terminalsDb.getById(i.db, id)?.pid ?? null,
+        // Once this start proved workloads non-dumpable, a key from a dumpable process is refused.
+        nonDumpableOnly: () => workloadFilterProven(),
+        ...(i.keyBindingProc ? { proc: i.keyBindingProc } : {}),
+      });
     } else {
       console.warn('[privsep] the daemon has no CAP_SYS_PTRACE: thread keys are NOT bound to their thread, and "thread-keys-v1" is not reported');
     }

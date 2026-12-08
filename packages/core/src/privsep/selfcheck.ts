@@ -62,10 +62,9 @@ done
 ok proc-environ-scan
 if command -v su >/dev/null 2>&1 && su -s /bin/sh -c 'id -u' root </dev/null 2>/dev/null | grep -qx 0; then bad setuid-su works; else ok setuid-su; fi
 if ! command -v unshare >/dev/null 2>&1; then bad userns "no unshare program: not measured"
-# Without the non-dumpable library: a non-dumpable process cannot write its own uid_map, so with the
-# library \`unshare -Ur\` fails even where the kernel lets a namespace be made (and a workload can clear
-# LD_PRELOAD or make itself dumpable again).
-elif env -u LD_PRELOAD unshare -Ur true >/dev/null 2>&1; then bad userns "a user namespace can be created"
+# \`-U\` alone, no \`-r\`: a non-dumpable process (every workload) cannot write its own uid_map, so
+# \`unshare -Ur\` fails even where the kernel lets a namespace be made (a static program would not).
+elif unshare -U true >/dev/null 2>&1; then bad userns "a user namespace can be created"
 else ok userns; fi
 # The workload filter (docker/hosted/workload-exec.c), when the daemon starts workloads through it: this
 # script has it, and a cross-process call (process_vm_readv, here on itself) is refused.

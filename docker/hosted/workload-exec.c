@@ -19,7 +19,9 @@
 // library dispatch-nodump.so (workload-nodump.c) first in LD_PRELOAD, so every dynamically linked program
 // of the workload makes itself non-dumpable before main: the kernel then refuses /proc/<pid>/mem,
 // environ and fd/ of that process to every other process of the agent user. The library is added only
-// when it is a root-owned regular file that no group or other user can write.
+// when it is a root-owned regular file that no group or other user can write. When the program it
+// starts would be dumpable all the same (statically linked, see workload-keys.h), the environment
+// entries that hold a thread or shell key are left out: a dumpable process never holds a key.
 #include <errno.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -32,6 +34,10 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+#include "workload-keys.h"
+
+extern char **environ;
 
 #if defined(__aarch64__)
 #define NATIVE_ARCH AUDIT_ARCH_AARCH64
@@ -100,6 +106,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "dispatch-workload: /bin/sh: %s\n", strerror(errno));
     return 127;
   }
+  char path[4096];
+  WK_PREPARE(wk_resolve(argv[1], path, sizeof(path)) ? path : NULL, environ, e);
+  environ = (char **)e;
   execvp(argv[1], &argv[2]);
   fprintf(stderr, "dispatch-workload: %s: %s\n", argv[1], strerror(errno));
   return errno == ENOENT ? 127 : 126;

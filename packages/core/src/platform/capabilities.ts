@@ -50,13 +50,12 @@
 //                   `key_not_bound`. Needs privsep-v1, CAP_SYS_PTRACE in the daemon, the workload
 //                   filter (docker/hosted/workload-exec.c: no ptrace, process_vm_*, pidfd_getfd between
 //                   workloads) and non-dumpable workloads (docker/hosted/workload-nodump.c: no
-//                   /proc/<pid>/mem, environ or fd/ between workloads), proven by the start-up self-check,
-//                   and no enabled shared-process harness (Codex Pretty: set DISPATCH_CODEX_PRETTY=0).
+//                   /proc/<pid>/mem, environ or fd/ between workloads), proven by the start-up self-check.
+//                   A thread whose key cannot be bound (Codex) sends `user-unbound`, never `user`.
 // Served by GET /api/host-context (OS reads it at provisioning) and sent on every heartbeat.
 import { privsepProven, workloadFilterProven } from '../privsep/selfcheck.js';
 import { companyClaudePermitted } from '../os/login-policy.js';
 import { keyBindingActive } from '../privsep/key-binding.js';
-import { sharedProcessHarnesses } from '../providers/capabilities.js';
 
 export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1'] as const;
 export type BoxCapability = (typeof BOX_CAPABILITIES)[number];
@@ -86,12 +85,12 @@ export const THREAD_KEYS_CAPABILITY = 'thread-keys-v1';
 export const TURN_SOURCE_CAPABILITY = 'turn-source-v1';
 
 /**
- * `thread-keys-v1` now: privsep proven, the key binding on, the workload filter and the non-dumpable
- * library proven, and no enabled harness transport that runs several threads in one process (Codex
- * Pretty: there the threads share one process tree, so a thread's key would count from its siblings too).
+ * `thread-keys-v1` now: privsep proven, the key binding on, and the workload filter and the non-dumpable
+ * library proven. Box-wide: a thread whose harness cannot have its key bound (Codex, `keyBound: false`)
+ * never sends `user` (it sends `user-unbound`), so the capability does not depend on which harnesses run.
  */
-export function threadKeysBound(env: NodeJS.ProcessEnv = process.env): boolean {
-  return privsepProven() && keyBindingActive() && workloadFilterProven() && sharedProcessHarnesses(env).length === 0;
+export function threadKeysBound(): boolean {
+  return privsepProven() && keyBindingActive() && workloadFilterProven();
 }
 
 /** What this daemon reports now: the build's list, `company-claude-v1` while the policy permits it, `privsep-v1` when this start proved it. */
@@ -100,6 +99,6 @@ export function boxCapabilities(env: NodeJS.ProcessEnv = process.env): string[] 
     ...BOX_CAPABILITIES,
     ...(companyClaudePermitted(env) ? [COMPANY_CLAUDE_CAPABILITY] : []),
     ...(privsepProven() ? [PRIVSEP_CAPABILITY, TURN_SOURCE_CAPABILITY] : []),
-    ...(threadKeysBound(env) ? [THREAD_KEYS_CAPABILITY] : []),
+    ...(threadKeysBound() ? [THREAD_KEYS_CAPABILITY] : []),
   ];
 }

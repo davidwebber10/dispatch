@@ -8,11 +8,14 @@
 // that thread, or by a process below it (privsep/peer-process.ts). The key of thread A, used from a
 // process of thread B, of a shell, or of an orphan, gets 403 `key_not_bound` on every route.
 //
+// On a box whose workloads are non-dumpable, the process must also be non-dumpable: another workload
+// can write into the memory of a dumpable one (a statically linked program of the thread).
+//
 // The check needs CAP_SYS_PTRACE in the daemon (it reads another user's /proc/<pid>/fd). Without it
 // the binding is off, the box logs that once at start, and it does not report `thread-keys-v1`.
 import type { Request } from 'express';
 import type { KeyPrincipal } from '../auth/principals.js';
-import { canonicalAddress, holderInTree, realProc, stillHolds, type ProcReader } from './peer-process.js';
+import { canonicalAddress, holderInTree, notDumpable, realProc, stillHolds, type ProcReader } from './peer-process.js';
 
 export type KeyBindingCheck = (principal: KeyPrincipal, req: Pick<Request, 'socket'>) => boolean;
 
@@ -20,6 +23,13 @@ export interface KeyBindingDeps {
   /** The pid the daemon spawned for a thread (its PTY or its structured process), or null when it has none. */
   rootPid: (terminalId: string) => number | null;
   proc?: ProcReader;
+  /**
+   * True when a key counts only from a NON-dumpable process (read at each request). On a box whose
+   * workloads are proven non-dumpable (selfcheck: workload-nodump): a dumpable process of a thread (a
+   * statically linked program) never holds the key (docker/hosted/workload-keys.h), and another workload
+   * can write into its memory, so a request from it is refused. Default: false.
+   */
+  nonDumpableOnly?: () => boolean;
 }
 
 export const KEY_NOT_BOUND_MESSAGE =
@@ -59,7 +69,8 @@ export function createKeyBinding(deps: KeyBindingDeps): KeyBindingCheck {
     const end = socket.localAddress ? canonicalAddress(socket.localAddress) : null;
     if (!end || !LOOPBACK_ENDS.has(end)) return false;
     const known = seen.get(socket)?.get(principal.terminalId);
-    if (known && known.root === root && stillHolds(known.pid, known.inode, root, proc)) return true;
+    const strict = deps.nonDumpableOnly?.() === true;
+    if (known && known.root === root && stillHolds(known.pid, known.inode, root, proc)) return !strict || notDumpable(known.pid, proc);
     const found = holderInTree(
       { remoteAddress: socket.remoteAddress, remotePort: socket.remotePort, localAddress: socket.localAddress, localPort: socket.localPort },
       root,
@@ -69,6 +80,6 @@ export function createKeyBinding(deps: KeyBindingDeps): KeyBindingCheck {
     if (!found) { m.delete(principal.terminalId); return false; }
     m.set(principal.terminalId, { root, ...found });
     seen.set(socket, m);
-    return true;
+    return !strict || notDumpable(found.pid, proc);
   };
 }

@@ -23,13 +23,13 @@ const scope: KeyScope = { ...nullKeyScope, caller: facts, target: facts };
 const servers: http.Server[] = [];
 afterEach(() => { for (const s of servers.splice(0)) s.close(); });
 
-async function serve(registry: KeyRegistry, roots: Record<string, number>, proc?: ProcReader) {
+async function serve(registry: KeyRegistry, roots: Record<string, number>, proc?: ProcReader, nonDumpableOnly?: () => boolean) {
   const app = express();
   app.use(express.json());
   const logs: string[] = [];
   app.use(createPrincipalMiddleware({
     registry, scope, log: (l) => logs.push(l),
-    keyBinding: createKeyBinding({ rootPid: (id) => roots[id] ?? null, ...(proc ? { proc } : {}) }),
+    keyBinding: createKeyBinding({ rootPid: (id) => roots[id] ?? null, ...(proc ? { proc } : {}), ...(nonDumpableOnly ? { nonDumpableOnly } : {}) }),
   }));
   app.get('/api/whoami', whoamiHandler);
   app.post('/api/os/mcp/:system', (_req, res) => res.json({ forwarded: true }));
@@ -60,8 +60,8 @@ function call(port: number, key: string, owner: Map<number, number> | null, hold
 }
 
 /** A stand-in /proc: thread A is pid 100 (its MCP server 101), thread B is pid 200 (a shell 201). `owner` maps a client port to the pid that holds it. */
-function standInProc(serverPort: () => number, owner: Map<number, number>): ProcReader {
-  const tree: Record<number, number> = { 1: 0, 50: 1, 100: 50, 101: 100, 200: 50, 201: 200, 300: 1 };
+function standInProc(serverPort: () => number, owner: Map<number, number>, dumpable: Set<number> = new Set()): ProcReader {
+  const tree: Record<number, number> = { 1: 0, 50: 1, 100: 50, 101: 100, 102: 100, 200: 50, 201: 200, 300: 1 };
   const hex = (n: number) => n.toString(16).toUpperCase().padStart(4, '0');
   const inodeOf = (clientPort: number) => String(70000 + clientPort);
   return {
@@ -83,10 +83,52 @@ function standInProc(serverPort: () => number, owner: Map<number, number>): Proc
       const m = /^\/proc\/(\d+)\/fd\/(\d+)$/.exec(l);
       return m && owner.get(Number(m[2])) === Number(m[1]) ? `socket:[${inodeOf(Number(m[2]))}]` : null;
     },
+    // /proc/<pid>/environ belongs to root unless the process is dumpable (then: the agent user, 1000).
+    owner(p) {
+      const m = /^\/proc\/(\d+)\/environ$/.exec(p);
+      return m && tree[Number(m[1])] !== undefined ? (dumpable.has(Number(m[1])) ? 1000 : 0) : null;
+    },
   };
 }
 
 describe("thread-key binding: thread A's key is unusable from thread B's process", () => {
+  test("a dumpable process of the thread (a static program, pid 102) cannot use the thread's key once workloads are proven non-dumpable", async () => {
+    const registry = new KeyRegistry();
+    const a = registry.mint({ kind: 'thread', terminalId: 'tA' }).key;
+    const owner = new Map<number, number>();
+    let port = 0;
+    let strict = true;
+    const s = await serve(registry, { tA: 100 }, standInProc(() => port, owner, new Set([102])), () => strict);
+    port = s.port;
+    expect((await call(port, a, owner, 101)).status).toBe(200);          // a non-dumpable process of the thread
+    const r = await call(port, a, owner, 102);                            // a dumpable one, below the same root
+    expect(r.status).toBe(403);
+    expect(r.body.error).toBe('key_not_bound');
+    strict = false;                                                       // before the self-check proved it
+    expect((await call(port, a, owner, 102)).status).toBe(200);
+  });
+
+  test('Codex Pretty: two Codex threads share the app-server tree (each key counts from the other), but neither key counts from a Claude thread, nor a Claude key from Codex', async () => {
+    const registry = new KeyRegistry();
+    const cA = registry.mint({ kind: 'thread', terminalId: 'cA' }).key;
+    const cB = registry.mint({ kind: 'thread', terminalId: 'cB' }).key;
+    const claude = registry.mint({ kind: 'thread', terminalId: 'tC' }).key;
+    const owner = new Map<number, number>();
+    let port = 0;
+    // Both Codex threads record the ONE app-server (pid 100); the Claude thread its own process (200).
+    const s = await serve(registry, { cA: 100, cB: 100, tC: 200 }, standInProc(() => port, owner));
+    port = s.port;
+    // The reason a Codex turn is `user-unbound` (sessions/turn-source.ts): A's key from B's command works.
+    expect((await call(port, cA, owner, 101)).status).toBe(200);
+    expect((await call(port, cB, owner, 101)).status).toBe(200);
+    // The app-server is not below the Claude thread's root, nor the Claude process below the app-server.
+    expect((await call(port, cA, owner, 201)).status).toBe(403);
+    expect((await call(port, cA, owner, 200)).status).toBe(403);
+    expect((await call(port, claude, owner, 101)).status).toBe(403);
+    expect((await call(port, claude, owner, 100)).status).toBe(403);
+    expect((await call(port, claude, owner, 201)).status).toBe(200);
+  });
+
   test('stand-in /proc: A from A works; A from B, from an orphan, and from an unknown process get 403 key_not_bound', async () => {
     const registry = new KeyRegistry();
     const a = registry.mint({ kind: 'thread', terminalId: 'tA' }).key;

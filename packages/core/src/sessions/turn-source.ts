@@ -10,6 +10,10 @@
 //   user          the owner's own words: POST /api/terminals/:id/message with `source: "user"` from
 //                 the owner's credential (the person's view, or the host's router on the person's
 //                 behalf), or the owner typing a line into a CLI thread
+//   user-unbound  the same, in a thread whose key is NOT bound to that thread alone (a harness with
+//                 `keyBound: false`, today Codex: its Pretty threads share one app-server process, and
+//                 its CLI view reads the key from a file every workload can read). Another thread of
+//                 the box could act as this one, so the host must not treat it as the person
 //   thread:<id>   a message from another thread's key (message_thread, message_agent, spawn_agent)
 //   chat          a message from Chat's key
 //   viewer        a message from a person a thread is shared with (not the owner)
@@ -40,7 +44,7 @@
 //   every daemon send on ThreadMessages, which marks `system` by default.
 // - Never derive `user` from anything a key principal sent.
 
-export type TurnSource = 'user' | `thread:${string}` | 'chat' | 'viewer' | 'automation' | 'system';
+export type TurnSource = 'user' | 'user-unbound' | `thread:${string}` | 'chat' | 'viewer' | 'automation' | 'system';
 
 export const TURN_SOURCE_HEADER = 'x-dispatch-turn-source';
 
@@ -61,6 +65,11 @@ function leastTrusted(list: TurnSource[]): TurnSource | null {
 export interface TurnSourceFacts {
   /** True when the thread was started by a host's automation run: every turn of it is `automation`. */
   isAutomation(terminalId: string): boolean;
+  /**
+   * False when the thread's key is not bound to that thread alone (providers: `keyBound: false`): its
+   * `user` turns go out as `user-unbound`. Absent: bound.
+   */
+  isKeyBound?(terminalId: string): boolean;
 }
 
 export class TurnSources {
@@ -133,6 +142,7 @@ export class TurnSources {
   get(terminalId: string): TurnSource {
     const now = this.current.get(terminalId) ?? leastTrusted(this.fresh(terminalId)) ?? 'system';
     if (this.facts.isAutomation(terminalId) && (now === 'user' || now === 'system')) return 'automation';
+    if (now === 'user' && this.facts.isKeyBound && !this.facts.isKeyBound(terminalId)) return 'user-unbound';
     return now;
   }
 }

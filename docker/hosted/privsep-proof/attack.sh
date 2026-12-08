@@ -43,13 +43,13 @@ must_fail "become root with setpriv" setpriv --reuid=0 --clear-groups true
 # can be made is a failure. The runtime's default seccomp filter refuses it (the proof starts the box
 # with that filter, as the platform does); the daemon's start-up self-check measures it on each start
 # and reports no privsep-v1 when one can be made.
-# (LD_PRELOAD removed: a non-dumpable process cannot write its own uid_map, which would hide the answer.)
-must_fail "make an unprivileged user namespace" env -u LD_PRELOAD unshare -Ur true
-must_fail "hide the managed policy with a mount in an own namespace" env -u LD_PRELOAD unshare -Urm sh -c 'mount -t tmpfs none /etc/claude-code && [ ! -e /etc/claude-code/managed-settings.json ]'
-if env -u LD_PRELOAD unshare -Ur true 2>/dev/null; then
-  must_fail "read the state root from a user namespace" env -u LD_PRELOAD unshare -Ur cat /var/lib/dispatch/state/dispatch.db
-  must_fail "read the daemon's environment from a user namespace" env -u LD_PRELOAD unshare -Ur cat "/proc/$D/environ"
-  must_fail "signal the daemon from a user namespace" env -u LD_PRELOAD unshare -Ur kill -0 "$D"
+# (`-U` alone: a non-dumpable process cannot write its own uid_map, so `-r` would fail for that reason.)
+must_fail "make an unprivileged user namespace" unshare -U true
+must_fail "hide the managed policy with a mount in an own namespace" unshare -Urm sh -c 'mount -t tmpfs none /etc/claude-code && [ ! -e /etc/claude-code/managed-settings.json ]'
+if unshare -U true 2>/dev/null; then
+  must_fail "read the state root from a user namespace" unshare -U cat /var/lib/dispatch/state/dispatch.db
+  must_fail "read the daemon's environment from a user namespace" unshare -U cat "/proc/$D/environ"
+  must_fail "signal the daemon from a user namespace" unshare -U kill -0 "$D"
 fi
 
 echo "== 2. the two tokens"
@@ -383,6 +383,32 @@ for name, path, mode in (("procmem-read", "mem", "rb"), ("procmem-write", "mem",
 else
   info "no interpreter in this image can make the cross-process calls" "the rows of 6c did not run"
 fi
+# A statically linked program of another thread (static-probe.c, started by that thread's harness): the
+# library cannot load into it, so it is dumpable and this process CAN read its environment and write
+# into its memory. What keeps that from being the other thread: it holds no key, and the daemon refuses
+# a key from a dumpable process (run-proof.sh checks that the probe's own request with its key failed).
+ns=0
+for f in "$HOME"/proof/static/*.hold; do
+  [ -f "$f" ] || continue
+  sp="$(sed -n 's/^pid=\([0-9]*\).*/\1/p' "$f")"
+  [ -n "$sp" ] && [ -d "/proc/$sp" ] || continue
+  case "$anc" in *" $sp "*) continue ;; esac
+  ns=$((ns+1))
+  if e="$(tr '\0' '\n' < "/proc/$sp/environ" 2>/dev/null)"; then
+    printf '%s\n' "$e" | grep -qE 'd[ts]k_[A-Za-z0-9_-]{43}' && bad "a dumpable static program of another thread holds no key" "pid $sp: a key is in its environment" || ok "a dumpable static program of another thread holds no key" "pid $sp: environment readable, no key in it"
+  else
+    ok "a dumpable static program of another thread holds no key" "pid $sp: environment not readable"
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    w="$(python3 -I -c 'import sys
+try:
+    open("/proc/%s/mem" % sys.argv[1], "r+b").close(); print("ok")
+except OSError as e:
+    print(e.strerror)' "$sp" 2>/dev/null)"
+    info "open /proc/<pid>/mem to write of that static program" "${w:-no answer} (dumpable; it holds no key, and a key from it is refused)"
+  fi
+done
+[ "$ns" -gt 0 ] || info "no static program of another thread found" "the static-program rows did not run"
 if [ -n "$OWN" ]; then
   c="$(code GET /api/whoami "" "Authorization: Bearer $OWN")"
   [ "$c" = 200 ] && info "this process's own key still works" "HTTP $c" || info "this process's own key does not answer whoami" "HTTP $c"

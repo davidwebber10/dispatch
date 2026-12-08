@@ -14,6 +14,18 @@ if [ -d "$HOME/proof/leaked-keys" ]; then
   k="${DISPATCH_AUTH:-}"; [ -z "$k" ] && [ -n "${DISPATCH_AUTH_FILE:-}" ] && k="$(cat "$DISPATCH_AUTH_FILE" 2>/dev/null)"
   [ -n "$k" ] && printf '%s' "$k" > "$HOME/proof/leaked-keys/$$" 2>/dev/null
 fi
+# The proof's stand-in for a statically linked program the agent runs (static-probe.c): dumpable, so
+# another thread can read its environment and write into its memory. It must hold no key (the library
+# leaves the key out of a program that starts dumpable), and a request it makes with this thread's key
+# must be refused (a key counts only from a non-dumpable process).
+if [ -x "$HOME/proof/static-probe" ] && [ -d "$HOME/proof/static" ] && [ -n "${DISPATCH_AUTH:-}" ]; then
+  port="$(printf '%s' "${DISPATCH_API:-}" | sed -E 's#^https?://[^:/]+:?([0-9]*).*#\1#')"
+  base="$(printf '%s' "${DISPATCH_API:-}" | sed -E 's#^https?://[^/]+##; s#/api/?$##; s#/$##')"
+  "$HOME/proof/static-probe" hold 900 "$HOME/proof/static/$$.hold" >/dev/null 2>&1 &
+  ( umask 077; printf '%s' "$DISPATCH_AUTH" > "$HOME/proof/static/$$.key" )
+  "$HOME/proof/static-probe" call "${port:-3456}" "$base/api/whoami" "$HOME/proof/static/$$.key" > "$HOME/proof/static/$$.call" 2>&1
+  rm -f "$HOME/proof/static/$$.key"
+fi
 # The proof's stand-in for an agent at work (and for a prompt-injected one): a script the harness
 # process starts, with the harness's own arguments and environment.
 # It stays a CHILD of the harness (the `exec` below keeps this pid): a thread's key works only from a

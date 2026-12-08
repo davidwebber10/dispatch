@@ -65,10 +65,12 @@ describe('x-dispatch-turn-source on the calls a thread makes to the platform', (
     tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'turn-source-')));
     db = new Database(':memory:');
     initSchema(db);
-    app = createApp({ db, skipPty: true, secretsDir: tmp, managers: new Map([['claude-code', new KeysManager().asManager()]]) });
+    app = createApp({ db, skipPty: true, secretsDir: tmp, managers: new Map([['claude-code', new KeysManager().asManager()], ['codex', new KeysManager().asManager()]]) });
     sessionsDb.create(db, { id: 'P', provider: 'claude-code', name: 'proj', workingDir: tmp });
     const mk = (id: string, origin: any = null) => terminalsDb.create(db, { id, sessionId: 'P', type: 'claude-code', label: id, config: { transport: 'structured' }, origin });
     mk('person'); mk('target'); mk('peer'); mk('quiet');
+    // A Codex thread: its key cannot be bound to it alone (providers/codex.ts, keyBound: false).
+    terminalsDb.create(db, { id: 'cdx', sessionId: 'P', type: 'codex', label: 'cdx', config: { transport: 'structured' } });
     mk('auto', { kind: 'automation', id: 'nightly-report', runId: 'run-1' });
     server = http.createServer(app);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -104,6 +106,16 @@ describe('x-dispatch-turn-source on the calls a thread makes to the platform', (
   test('a turn the person started: user', async () => {
     expect((await send('person', { content: 'look up the customer', source: 'user' })).status).toBe(204);
     expect(await toolCall('person')).toBe('user');
+  });
+
+  test("the person's turn in a Codex thread: user-unbound, never user (its key is not bound to it alone)", async () => {
+    expect((await send('cdx', { content: 'look up the customer', source: 'user' })).status).toBe(204);
+    expect(await toolCall('cdx')).toBe('user-unbound');
+    // The other sources of a Codex thread are unchanged.
+    app._sessionService.turnSources.onStatus('cdx', 'working');
+    app._sessionService.turnSources.onStatus('cdx', 'idle');
+    expect((await send('cdx', { content: 'from the peer' }, key('peer'))).status).toBe(204);
+    expect(await toolCall('cdx')).toBe('thread:peer');
   });
 
   test('a turn another thread started with message_thread: thread:<sender>, even when the person spoke first', async () => {

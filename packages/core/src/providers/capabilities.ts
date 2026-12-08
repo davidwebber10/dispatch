@@ -1,5 +1,5 @@
 import { HARNESSES } from './catalog.js';
-import { getProvider, listProviders } from './registry.js';
+import { getProvider } from './registry.js';
 
 /**
  * Harnesses that may run as the Overseer COORDINATOR (not just a worker). A small allowlist
@@ -19,12 +19,12 @@ export function structuredEnabled(provider: { structured: { disabledBy?: string 
 }
 
 /**
- * The enabled structured transports that run every thread of their harness in one process (today Codex
- * Pretty: one `codex app-server`). Their threads share one process tree, so a key cannot be bound to one
- * of those threads: the box does not report `thread-keys-v1` while the list is not empty.
+ * True when a thread of this harness has its key bound to that thread alone (providers: `keyBound`).
+ * A shell, and a type this daemon does not know, count as bound (a shell's key is in its own process).
  */
-export function sharedProcessHarnesses(env: NodeJS.ProcessEnv = process.env): string[] {
-  return listProviders().filter((p) => p.structured.sharedProcess && structuredEnabled(p, env)).map((p) => p.name);
+export function keyBoundFor(type: string | undefined): boolean {
+  if (!type || type === 'shell') return true;
+  try { return getProvider(type).keyBound !== false; } catch { return true; }
 }
 
 /** Describe what this daemon can run; UI choices and server validation use this together. */

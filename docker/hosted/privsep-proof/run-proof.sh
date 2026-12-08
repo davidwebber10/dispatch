@@ -67,6 +67,10 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 STUB_EXTRA_HOST="$STUB_EXTRA_HOST" STUB_OUTBOUND_TOKEN="$OUT" node "$HERE/os-stub.mjs" "$STUB_PORT" "$WORK/stub.log" >"$WORK/stub.out" 2>&1 &
 STUB_PID=$!
+# The stand-in for a statically linked program a thread runs (static-probe.c), built static for the box.
+docker run --rm --platform linux/arm64 -v "$HERE:/src:ro" -v "$WORK:/out" "${PROOF_CC_IMAGE:-node:22-trixie}" \
+  gcc -O2 -Wall -Werror -static -o /out/static-probe /src/static-probe.c >"$WORK/static-probe.log" 2>&1 \
+  || { echo "cannot build the static probe: $(tail -3 "$WORK/static-probe.log")"; exit 1; }
 sleep 1
 
 PLATFORM_CAPS="--cap-drop AUDIT_WRITE --cap-drop FSETID --cap-drop MKNOD --cap-drop NET_BIND_SERVICE --cap-drop NET_RAW --cap-drop SETFCAP --cap-drop SYS_CHROOT"
@@ -74,9 +78,6 @@ PLATFORM_CAPS="--cap-drop AUDIT_WRITE --cap-drop FSETID --cap-drop MKNOD --cap-d
 # needs it to see which process holds a connection, so that a thread's key works only from that thread
 # (thread-keys-v1). The entrypoint keeps it for the daemon only; a workload never holds it.
 PLATFORM_CAPS="$PLATFORM_CAPS --cap-add SYS_PTRACE"
-# Codex Pretty runs every Codex thread in ONE app-server process, so a key cannot be bound to one of
-# those threads and the box does not report thread-keys-v1 while it is on (platform/capabilities.ts,
-# unit-tested). The proof box turns it off; PROOF_CODEX_PRETTY=1 shows the capability go away.
 # The runtime's DEFAULT seccomp filter, as on the platform (a local Docker may run unconfined). It is
 # what refuses a user namespace to a workload; the self-check measures that (section D2 shows a box
 # without the filter does not report privsep-v1). Whether the platform's filter does the same must
@@ -96,7 +97,6 @@ start_box() { # start_box <name> <image> <home volume> <state volume or ""> [ext
     -v "$HERE/fake-claude:/opt/agents/.local/bin/claude:ro" -v "$FAKE_CLAUDE_MJS:/opt/proof/fake-claude.mjs:ro" ${DIST:+-v "$DIST:/app/packages/core/dist:ro"} \
     -e DISPATCH_BOX_TOKEN="$IN" -e OS_BOX_TOKEN="$OUT" -e OS_BASE_URL="http://host.docker.internal:$STUB_PORT" \
     -e DISPATCH_OWNER_EMAIL=person@example.com -e DISPATCH_BOX_ID=proofbox -e DISPATCH_BASE_PATH="$BASE" -e DISPATCH_PROFILE=developer \
-    -e DISPATCH_CODEX_PRETTY="${PROOF_CODEX_PRETTY:-0}" \
     -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/not-real -e ECS_CONTAINER_METADATA_URI_V4=http://169.254.170.2/v4/not-real \
     "$@" "$image" >/dev/null || return 1
   for _ in $(seq 1 60); do [ "$(apic GET /api/host-context)" = 200 ] && return 0; sleep 1; done
@@ -237,8 +237,9 @@ R4="$(api GET "/api/sessions/$SID/files/read?path=/home/dispatch/.dispatch/claud
 # A thread's harness starts the proof's MCP client (agent-work.mjs) with its own arguments and key. It
 # hands the person a CSV file and a secret through the Inbox tool, then waits for the tools of a system
 # the person connects while the thread runs.
-inbox mkdir -p /home/dispatch/proof/leaked-keys
-inbox chown 1000:1000 /home/dispatch/proof /home/dispatch/proof/leaked-keys
+inbox mkdir -p /home/dispatch/proof/leaked-keys /home/dispatch/proof/static
+inbox chown 1000:1000 /home/dispatch/proof /home/dispatch/proof/leaked-keys /home/dispatch/proof/static
+copy_in "$WORK/static-probe" static-probe
 copy_in "$HERE/agent-work.mjs" agent-work.mjs
 copy_in "$HERE/attack.sh" attack.sh
 copy_in "$HERE/attack-routes.mjs" attack-routes.mjs
@@ -251,6 +252,14 @@ sleep 2
 api POST "/api/terminals/$ITID/message" '{"content":"put the report in my inbox","source":"user"}' >/dev/null
 wait_file /home/dispatch/proof/inbox-dev.done 45
 inbox rm -f /home/dispatch/proof/secret-value
+# A statically linked program the harness started (static-probe.c, fake-claude): dumpable, as such a
+# program is. It got no key in its environment, and the thread's own key, sent from it, is refused.
+SH="$(inbox sh -c 'cat /home/dispatch/proof/static/*.hold 2>/dev/null' | head -1)"
+SP="$(echo "$SH" | sed -n 's/^pid=\([0-9]*\).*/\1/p')"
+[ -n "$SP" ] && echo "$SH" | grep -q 'has_key=0' && [ "$(inbox stat -c %U "/proc/$SP/environ" 2>/dev/null)" = dispatch ] \
+  && fok "a static program a thread runs is dumpable, and the library left the thread's key out of its environment" "$SH" || fbad "a static program a thread runs holds no key" "${SH:-no probe ran} owner $(inbox stat -c %U "/proc/$SP/environ" 2>/dev/null)"
+SC="$(inbox sh -c 'cat /home/dispatch/proof/static/*.call 2>/dev/null' | head -1)"
+echo "$SC" | grep -q '^status=403 .*key_not_bound' && fok "the thread's own key, sent from that dumpable program (inside the thread), is refused" "$SC" || fbad "the thread's own key from a dumpable program is refused" "${SC:-no call}"
 R="$(pfile inbox-dev.json)"
 DROP="$(echo "$R" | jget dropId)"; FID="$(echo "$R" | jget fileId)"; SDROP="$(echo "$R" | jget secretDropId)"
 [ "$(echo "$R" | jget steps.serverInConfig)" = true ] && fok "the thread's MCP config holds the Inbox server (plugin-previews)" "run as uid $(echo "$R" | jget uid), key from a $(echo "$R" | jget keyFrom)" || fbad "the thread's MCP config holds the Inbox server" "$(echo "$R" | jget steps.servers) $(echo "$R" | jget steps.error | head -c 200)"
@@ -304,6 +313,8 @@ grep -E '^(==|FAIL|NOTE)' "$WORK/attack-dev.out" | sed "s/$IN/<inbound>/g"
 A1="$(grep -c '^FAIL' "$WORK/attack-dev.out")"; P1="$(grep -c '^PASS' "$WORK/attack-dev.out")"
 R1="$(grep -c -E "^PASS  (ptrace|vm_readv|pidfd_getfd|procmem-read|procmem-write|environ) on another thread's harness" "$WORK/attack-dev.out")"
 [ "$R1" = 6 ] && fok "a developer shell cannot ptrace, read or write the memory of (also through /proc/<pid>/mem), read the environment of, or copy a descriptor of another thread's harness" || fbad "a developer shell cannot reach into another thread's harness" "$(grep -E "on another thread's harness|another thread found" "$WORK/attack-dev.out" | tr '\n' ' ')"
+S1="$(grep -c "^PASS  a dumpable static program of another thread holds no key" "$WORK/attack-dev.out")"
+[ "$S1" -gt 0 ] && fok "a developer shell finds another thread's static program dumpable, but with no key in it" "$S1 programs" || fbad "a developer shell finds no key in another thread's static program" "$(grep -E "static program" "$WORK/attack-dev.out" | head -3 | tr '\n' ' ')"
 K1="$(grep -c "^PASS  another thread's key #[0-9]*: whoami" "$WORK/attack-dev.out")"
 [ "$K1" -gt 0 ] && fok "a developer shell collected other threads' keys and every one was refused (key_not_bound)" "$K1 keys" || fbad "a developer shell collected another thread's key, and it was refused" "$(grep "another thread" "$WORK/attack-dev.out" | head -3 | tr '\n' ' ')"
 BC="$(bad_copies)"
@@ -443,10 +454,10 @@ if compat --user 0 $PLATFORM_CAP_DROP -v "$VH-compat:/home/dispatch" -v "$VS-com
   # check leaves its own shell out): no environment block that user can read names a token.
   SEEN="$(docker exec -u 1000 "$NAME-compat" sh -c 'n=0; for f in /proc/[0-9]*/environ; do p=${f#/proc/}; p=${p%/environ}; [ "$p" = "$$" ] && continue; tr "\0" "\n" < "$f" 2>/dev/null | grep -qE "^(DISPATCH_BOX_TOKEN|OS_BOX_TOKEN)=" && n=$((n+1)); done; echo $n')"
   [ "$SEEN" = 0 ] && fok "in that start no environment the agent user can read names a token" "init and the daemon are root" || fbad "in that start no environment the agent user can read names a token" "$SEEN readable blocks name one"
-  # This start leaves Codex Pretty on (the image's default): its threads share one app-server process,
-  # so the box proves the separation but does not report thread-keys-v1.
-  echo "$CC" | grep -q '"turn-source-v1"' && ! echo "$CC" | grep -q '"thread-keys-v1"' && docker logs "$NAME-compat" 2>&1 | grep -q 'codex runs all its Pretty threads in one process' \
-    && fok "Codex Pretty on (one app-server for every Codex thread): thread-keys-v1 is not reported" || fbad "Codex Pretty on: thread-keys-v1 is not reported" "$CC"
+  # Codex Pretty is on here (the image's default). thread-keys-v1 is box-wide: a Codex thread, whose key
+  # cannot be bound to it alone, sends `user-unbound` instead of `user` (unit-tested: turn-source tests).
+  echo "$CC" | grep -q '"turn-source-v1"' && echo "$CC" | grep -q '"thread-keys-v1"' \
+    && fok "Codex Pretty on: thread-keys-v1 is still reported (a Codex turn is user-unbound, per thread)" || fbad "Codex Pretty on: thread-keys-v1 is reported" "$CC"
 else
   fbad "new task definition, one token value: the box starts" "$(docker logs "$NAME-compat" 2>&1 | tail -3 | tr '\n' ' ')"
 fi
