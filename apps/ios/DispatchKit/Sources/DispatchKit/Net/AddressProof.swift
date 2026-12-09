@@ -105,7 +105,8 @@ public enum AddressProof {
 /// direct route (every host: a Wi-Fi address, `.local`, 100.x, `.ts.net`, loopback), the address must hold a good
 /// proof first (`AddressProof`). Requests that wait at the same time share one attempt. A proof is dropped at a
 /// transport error, at `forget()` (the app calls it at each foreground and each change of the network path), and
-/// after `AddressProof.maxAge`. A route change makes a new client, so a new gate.
+/// after `AddressProof.maxAge`. Each drop is announced (`drops()`), the end of the `maxAge` too. A route change makes
+/// a new client, so a new gate.
 public actor ProofGate {
     public struct Options: Sendable {
         /// 32 random bytes for each attempt.
@@ -137,6 +138,11 @@ public actor ProofGate {
     /// The last failed attempt: its failure, its time and its wait (`retryAfter`, or `tooManyTriesWait` for a 429).
     private var lastFailure: (failure: ProofFailure, at: Duration, wait: Duration)?
     private var watchers: [UUID: AsyncStream<Void>.Continuation] = [:]
+    /// The wait of the good proof's `maxAge`: at its end the proof drops, with a drop event (the thread page discards
+    /// its document). A newer proof or a drop ends it.
+    private var expiry: Task<Void, Never>?
+
+    deinit { expiry?.cancel() }
 
     init(address: DaemonAddress, route: RouteKind, transport: HTTPTransport, userAgent: String, options: Options) {
         needed = address.isPlainHTTP && route == .direct
@@ -180,7 +186,7 @@ public actor ProofGate {
             case .success:
                 lastFailure = nil
                 // Each good proof starts its own 10 minutes (an expired time is renewed, security review 2, B3).
-                provenAt = options.now()
+                proven()
             case .failure(let f):
                 let busy = f == .unreachable(AddressProof.tooManyTriesCode)
                 lastFailure = (f, options.now(), busy ? AddressProof.tooManyTriesWait : AddressProof.retryAfter)
@@ -190,12 +196,31 @@ public actor ProofGate {
     }
 
     /// The client that just completed the sign-in: the same machine just made the credential.
-    func markProven() { if needed { provenAt = options.now() } }
+    func markProven() { if needed { proven() } }
+
+    /// A good proof now, and the wait of its end.
+    private func proven() {
+        provenAt = options.now()
+        expiry?.cancel()
+        let gen = generation, sleep = options.sleep
+        expiry = Task { [weak self] in
+            await sleep(AddressProof.maxAge)
+            guard !Task.isCancelled else { return }
+            await self?.expired(gen)
+        }
+    }
+
+    /// The 10 minutes of the proof of `gen` ended: a drop (security review 2, B1), unless a drop came first.
+    private func expired(_ gen: Int) {
+        guard gen == generation, provenAt != nil else { return }
+        forget()
+    }
 
     /// Drops the proof: the next request proves again.
     public func forget() {
         generation += 1
         provenAt = nil
+        expiry?.cancel(); expiry = nil
         attempt = nil
         // A drop event may mean another network: try at once. A 429 keeps its wait (the daemon's limiter).
         if let f = lastFailure, f.wait != AddressProof.tooManyTriesWait { lastFailure = nil }

@@ -4,10 +4,10 @@ import Network
 import DispatchKit
 
 /// The thread page of the web client: the one web view of the app (a stopgap until threads are native).
-/// It uses the app's own route and client: the cookie goes into the web view's own non-persistent store, for the
-/// Mac's host only, and only when the client's gate allows it at that moment (security A1: over plain http, after the
-/// address proved that it is the Mac). A drop of the proof takes the cookie out of the store; the next load of a page
-/// proves again. A navigation to any other host opens in Safari and never carries the cookie.
+/// It uses the app's own route and client (`ThreadPage`): over plain http on the direct route no document loads
+/// before the address proved that it is the Mac, and each drop of the proof discards the document and its store
+/// (security A1, security review 2 B1). The cookie is for the Mac's host only. A navigation to any other host opens
+/// in Safari at a tap and never carries the cookie.
 struct ThreadWebScreen: View {
     /// What the web view does with a navigation.
     enum Policy: Equatable { case allow, openInSafari, refuse }
@@ -16,8 +16,18 @@ struct ThreadWebScreen: View {
     let thread: PaneThread
     let onClose: () -> Void
     @State private var showConnection = false
-    /// The page did not load (final review R8c): the app's own error state shows, with "Try again".
-    @State private var load = ThreadPageLoad()
+    /// The web view and its rules (security review 2, B1).
+    @State private var page: ThreadPage
+
+    init(model: AppModel, thread: PaneThread, onClose: @escaping () -> Void) {
+        self.model = model
+        self.thread = thread
+        self.onClose = onClose
+        _page = State(initialValue: ThreadPage(source: .init(
+            client: { [weak model] in model?.client },
+            route: { [weak model] in model?.route ?? DirectRoute() },
+            url: { address in ThreadGroups.pageURL(address: address, sessionId: thread.project, terminalId: thread.id) })))
+    }
 
     var body: some View {
         ZStack {
@@ -34,12 +44,18 @@ struct ThreadWebScreen: View {
                 .padding(.leading, Theme.Metric.topBarLeading)
                 .padding(.trailing, Theme.Metric.topBarTrailing)
                 .frame(height: Theme.Metric.topBarHeight)
-                if let address = model.reachedAddress {          // MARK: Settings (the fallback address when it is in use)
-                    ThreadWebView(address: address, client: model.client, route: model.route,
-                                  url: ThreadGroups.pageURL(address: address, sessionId: thread.project, terminalId: thread.id), load: load)
+                if model.reachedAddress != nil {          // MARK: Settings (the fallback address when it is in use)
+                    ThreadWebView(page: page)
                         .accessibilityLabel(thread.label)
                         .accessibilityIdentifier("thread-web")
-                        .overlay { if load.failed { ThreadPageError { load.tryAgain() } } }
+                        .overlay {
+                            if let problem = page.load.problem {
+                                ThreadPageError(text: Self.text(problem, mac: model.macName)) { page.load.tryAgain() }
+                            }
+                        }
+                        // A route or an address change makes a new client: a fresh page with it.
+                        .onChange(of: model.client.map(ObjectIdentifier.init)) { Task { await page.clientChanged() } }
+                        .onDisappear { Task { await page.close() } }
                 } else {
                     Spacer()
                 }
@@ -49,62 +65,37 @@ struct ThreadWebScreen: View {
         }
     }
 
-    /// A web view with one cookie (set at once; `prepare` waits until the store has it), `dispatch_access`, for the Mac's host only, in a store that is not kept on the disk.
-    /// The proxy is the route's (the built-in Tailscale route), for the Mac's host only (`matchDomains`): another
-    /// host that a page loads does not go through the tailnet. Nil for a direct route.
-    @MainActor static func makeWebView(address: DaemonAddress, credential: String?, proxy: ProxyConfiguration?) -> WKWebView {
+    /// A web view with a store of its own that is not kept on the disk, with no cookie yet (`ThreadPage` writes the
+    /// one cookie after the gate allowed it). The proxy is the route's (the built-in Tailscale route), for the Mac's
+    /// host only (`matchDomains`): another host that a page loads does not go through the tailnet. Nil for a direct
+    /// route. No back-forward gesture, no window that a script opens, no link preview.
+    @MainActor static func makeWebView(address: DaemonAddress, proxy: ProxyConfiguration?) -> WKWebView {
         let store = WKWebsiteDataStore.nonPersistent()
         if var proxy, let host = address.url.host {
             proxy.matchDomains = [host]
+            // The proxy is down: the load fails. Never a direct connection instead (security review 2, B1).
+            proxy.allowFailover = false
             store.proxyConfigurations = [proxy]
-        }
-        if let credential, let cookie = accessCookie(address: address, value: credential) {
-            store.httpCookieStore.setCookie(cookie)
         }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.allowsInlineMediaPlayback = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false
         web.backgroundColor = Theme.Color.bg
         web.scrollView.backgroundColor = Theme.Color.bg
         web.customUserAgent = nil
+        web.allowsBackForwardNavigationGestures = false
         web.allowsLinkPreview = false                   // a long press opens no preview of another site
         return web
     }
 
-    /// `makeWebView` with the cookie in the store before it returns, when the client's gate allows it (`refreshCookie`):
-    /// the first request carries it.
-    @MainActor static func prepare(address: DaemonAddress, client: DaemonClient?, proxy: ProxyConfiguration?) async -> WKWebView {
-        let web = makeWebView(address: address, credential: nil, proxy: proxy)
-        await refreshCookie(web, address: address, client: client)
-        return web
-    }
-
-    /// The cookie in the store when the client's gate allows it now (a proof first, when one is needed); else no cookie.
-    @MainActor static func refreshCookie(_ web: WKWebView, address: DaemonAddress, client: DaemonClient?) async {
-        var value: String?
-        if let client { value = (try? await client.cookieValue()) ?? nil }
-        if let value, let cookie = accessCookie(address: address, value: value) {
-            await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
-        } else {
-            await removeCookie(web)
-        }
-    }
-
-    @MainActor static func removeCookie(_ web: WKWebView) async {
-        let store = web.configuration.websiteDataStore.httpCookieStore
-        for c in await store.allCookies() where c.name == "dispatch_access" { await store.deleteCookie(c) }
-    }
-
-    /// At each drop of the client's proof the cookie leaves the store at once (a page's own requests then go with no
-    /// cookie until the next load proves again).
-    @MainActor static func watchDrops(_ web: WKWebView, client: DaemonClient) -> Task<Void, Never> {
-        Task { @MainActor [weak web] in
-            for await _ in await client.proofDrops() {
-                guard let web else { return }
-                await removeCookie(web)
-            }
+    /// The line of the error state: the Connection sheet's words for a machine that did not prove.
+    static func text(_ problem: ThreadPageProblem, mac: String) -> String {
+        switch problem {
+        case .unreachable: "Cannot reach your Mac"
+        case .proof(let f): UnreachableReason(proof: f).map { ConnectionStatus.unreachable(mac: mac, $0).line } ?? "Cannot reach your Mac"
         }
     }
 
@@ -141,96 +132,38 @@ struct ThreadWebScreen: View {
     }
 }
 
-/// The `WKWebView` of the thread page.
+/// The holder of the thread page's web view (`ThreadPage`).
 private struct ThreadWebView: UIViewRepresentable {
-    let address: DaemonAddress
-    let client: DaemonClient?
-    let route: DaemonRoute
-    let url: URL
-    let load: ThreadPageLoad
-
-    func makeCoordinator() -> Coordinator { Coordinator(address: address, client: client, load: load) }
+    let page: ThreadPage
 
     func makeUIView(context: Context) -> UIView {
-        let holder = UIView()
-        holder.backgroundColor = Theme.Color.bg
-        let address = address, client = client, route = route, url = url
-        let coordinator = context.coordinator
-        Task { @MainActor in
-            let web = await ThreadWebScreen.prepare(address: address, client: client, proxy: await route.proxy())
-            if let client { coordinator.drops = ThreadWebScreen.watchDrops(web, client: client) }
-            web.navigationDelegate = coordinator
-            web.uiDelegate = coordinator
-            web.frame = holder.bounds
-            web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            holder.addSubview(web)
-            load.retry = { [weak web] in web?.load(URLRequest(url: url)) }
-            web.load(URLRequest(url: url))
-        }
-        return holder
+        let page = page
+        Task { @MainActor in await page.start() }
+        return page.holder
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {}
 
-    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) { coordinator.drops?.cancel() }
+    static func dismantleUIView(_ uiView: UIView, coordinator: ()) {}
+}
 
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        let address: DaemonAddress
-        let client: DaemonClient?
-        var drops: Task<Void, Never>?
-        let load: ThreadPageLoad
-        init(address: DaemonAddress, client: DaemonClient?, load: ThreadPageLoad) { self.address = address; self.client = client; self.load = load }
-
-        // The page did not load: the app's error state (a navigation that the policy cancelled is not a failure).
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            if ThreadPageLoad.isFailure(error) { load.failed = true }
-        }
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            if ThreadPageLoad.isFailure(error) { load.failed = true }
-        }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { load.failed = false }
-
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let url = action.request.url else { return .cancel }
-            switch ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) {
-            case .allow:
-                // A load of a page after a drop of the proof proves again first (security A1).
-                if action.targetFrame?.isMainFrame ?? true, let client, await !client.proofIsGood {
-                    await ThreadWebScreen.refreshCookie(webView, address: address, client: client)
-                }
-                return .allow
-            case .openInSafari:
-                // A tap of the owner (the policy) in the main frame leaves the app; a frame inside the page is refused.
-                if action.targetFrame?.isMainFrame ?? true { await UIApplication.shared.open(url) }
-                return .cancel
-            case .refuse:
-                return .cancel
-            }
-        }
-
-        /// A link with target "_blank" or `window.open`: the Mac's own page loads here; another origin opens in Safari
-        /// only at a tap (the same policy). No new web view is made.
-        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
-                     windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if let url = action.request.url {
-                switch ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) {
-                case .allow: webView.load(action.request)
-                case .openInSafari: UIApplication.shared.open(url)
-                case .refuse: break
-                }
-            }
-            return nil
-        }
-    }
+/// Why the thread page shows the app's error state.
+enum ThreadPageProblem: Equatable {
+    /// The page did not load (no answer, a load error).
+    case unreachable
+    /// Plain http on the direct route, and the address did not prove that it is the Mac (security A1).
+    case proof(ProofFailure)
 }
 
 /// Whether the thread page loaded, and its "Try again" (final review R8c).
 @MainActor @Observable final class ThreadPageLoad {
-    var failed = false
+    /// Nil: the page shows (or waits for its proof).
+    var problem: ThreadPageProblem?
+    var failed: Bool { problem != nil }
     @ObservationIgnored var retry: (() -> Void)?
 
     func tryAgain() {
-        failed = false
+        problem = nil
         retry?()
     }
 
@@ -245,6 +178,7 @@ private struct ThreadWebView: UIViewRepresentable {
 
 /// The app's empty-state style over the thread page: an icon, the line, and "Try again".
 private struct ThreadPageError: View {
+    let text: String
     let onTryAgain: () -> Void
 
     var body: some View {
@@ -253,7 +187,8 @@ private struct ThreadPageError: View {
             VStack(spacing: Theme.Metric.rowGap) {
                 IconView(.warningCircle, size: Theme.Metric.stateTileIcon).foregroundStyle(Theme.Color.sec.swiftUI)
                     .accessibilityHidden(true)
-                Text("Cannot reach your Mac")
+                Text(text)
+                    .multilineTextAlignment(.center)
                     .themeText(Theme.Text.preview)
                     .foregroundStyle(Theme.Color.sec.swiftUI)
                 Button(action: onTryAgain) {

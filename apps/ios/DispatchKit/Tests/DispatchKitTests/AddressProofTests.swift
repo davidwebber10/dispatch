@@ -311,6 +311,38 @@ final class ScriptTransport: HTTPTransport {
         #expect(t.proves.count == 2)
     }
 
+    /// Security review 2, B1: the end of a proof's 10 minutes is a drop event too (the thread page discards its
+    /// document and its cookie); a newer proof restarts the 10 minutes.
+    @Test func theEndOfTheTenMinutesIsAnnounced() async throws {
+        let waits = Mutex<[CheckedContinuation<Void, Never>]>([])
+        var o = Self.options()
+        o.sleep = { d in
+            if d == AddressProof.maxAge { await withCheckedContinuation { c in waits.withLock { $0.append(c) } } }
+            else { try? await Task.sleep(for: d) }
+        }
+        let store = MemoryCredentialStore(Self.cookie)
+        let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)], mac: store)
+        let c = DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0", proofOptions: o)
+        let drops = Collector(await c.proofDrops())
+        let resumeOne: () -> Bool = { waits.withLock { w in w.isEmpty ? false : { w.removeFirst().resume(); return true }() } }
+        let _: WhoAmI = try await c.get("/api/whoami")
+        await waitUntil { waits.withLock { $0.count } == 1 }
+        #expect(waits.withLock { $0.count } == 1, "a good proof starts no wait of its 10 minutes")
+        #expect(await c.proofIsGood)
+        #expect(resumeOne())                                       // the 10 minutes end
+        await drops.wait { $0.count == 1 }
+        #expect(drops.all.count == 1)
+        #expect(await !c.proofIsGood)
+        // The wait of a proof that a drop already ended announces nothing.
+        let _: WhoAmI = try await c.get("/api/whoami")
+        await waitUntil { waits.withLock { $0.count } == 1 }
+        await c.forgetProof()
+        await drops.wait { $0.count == 2 }
+        #expect(resumeOne())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(drops.all.count == 2)
+    }
+
     @Test func theDropsAreAnnounced() async throws {
         let c = DaemonClient(address: A, credentials: MemoryCredentialStore(Self.cookie), transport: RecordingTransport(), appVersion: "1.0")
         let drops = Collector(await c.proofDrops())

@@ -72,6 +72,9 @@ public actor DaemonClient {
         }
     }
 
+    /// True for plain http on the direct route: the cookie waits for a proof of the address.
+    public nonisolated var proofNeeded: Bool { proof.needed }
+
     /// True when the cookie may go now with no request (https, the built-in route, or a proof that is still good).
     public var proofIsGood: Bool { get async { await proof.isGood } }
 

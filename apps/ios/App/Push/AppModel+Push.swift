@@ -32,6 +32,9 @@ extension AppModel: PushPlaces {
                 label = t.label ?? label
             } catch DaemonError.http(status: 404, _, _) {
                 return nil                                       // the thread is not there any more
+            } catch DaemonError.notProven {
+                // The address did not prove that it is the Mac (security review 2, B1): the thread screen opens with
+                // the app's error state and makes no web view (`ThreadPage` loads nothing before a good proof).
             } catch {}
         }
         guard let session else { return nil }

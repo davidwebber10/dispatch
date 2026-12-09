@@ -1,0 +1,299 @@
+import XCTest
+import WebKit
+import Network
+import Synchronization
+import DispatchKit
+@testable import DispatchApp
+
+/// Security review 2, B1: the thread page renders no byte of a document from an address that did not prove that it
+/// is the Mac, a drop of the proof discards the document and the cookie, and the cookie goes into a store only for a
+/// new document after a good proof. A real `WKWebView` against `HostileServer` on 127.0.0.1.
+@MainActor
+final class ThreadPageTests: XCTestCase {
+    static let cookie = "v2.iphone-0001.SIGNATUREsignature_-0123"
+    private var window: UIWindow?
+    private var servers: [HostileServer] = []
+    private var pages: [ThreadPage] = []
+
+    override func tearDown() async throws {
+        for p in pages { await p.close() }
+        pages = []
+        for s in servers { s.stop() }
+        servers = []
+        window?.isHidden = true
+        window = nil
+    }
+
+    /// A clock that a test moves (the proof's 10 minutes).
+    final class Clock: Sendable {
+        private let t = Mutex<Duration>(.zero)
+        var now: Duration { t.withLock { $0 } }
+        func advance(_ d: Duration) { t.withLock { $0 += d } }
+    }
+
+    private func server(_ prove: HostileServer.Prove, host: String = "127.0.0.1") async throws -> HostileServer {
+        let s = try await HostileServer(prove: prove, cookie: Self.cookie, host: host)
+        servers.append(s)
+        return s
+    }
+
+    private func client(_ s: HostileServer, route: RouteKind = .direct, clock: Clock? = nil) async throws -> DaemonClient {
+        let options = clock.map { c in ProofGate.Options(now: { c.now }) } ?? ProofGate.Options()
+        return DaemonClient(address: DaemonAddress("http://\(s.host):\(s.port)")!, credentials: MemoryCredentialStore(Self.cookie),
+                            transport: URLSessionTransport(configuration: try await DirectRoute().configuration()),
+                            appVersion: "1.0", route: route, proofOptions: options)
+    }
+
+    /// A page in a visible window (a page out of a window may run its timers slowly).
+    private func page(_ client: @escaping @MainActor () -> DaemonClient?, route: DaemonRoute = DirectRoute()) -> ThreadPage {
+        let p = ThreadPage(source: .init(client: client, route: { route },
+                                         url: { ThreadGroups.pageURL(address: $0, sessionId: "s1", terminalId: "t1") }))
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let w = window ?? UIWindow(windowScene: scene)
+        w.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        w.isHidden = false
+        p.holder.frame = w.bounds
+        w.addSubview(p.holder)
+        window = w
+        pages.append(p)
+        return p
+    }
+
+    private func wait(_ limit: Duration = .seconds(5), _ condition: () async -> Bool) async {
+        let end = ContinuousClock.now + limit
+        while ContinuousClock.now < end { if await condition() { return }; try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    private func title(_ web: WKWebView?) async -> String? {
+        guard let web else { return nil }
+        return try? await web.evaluateJavaScript("document.title") as? String
+    }
+
+    private func accessCookies(_ web: WKWebView) async -> [HTTPCookie] {
+        await web.configuration.websiteDataStore.httpCookieStore.allCookies().filter { $0.name == "dispatch_access" }
+    }
+
+    /// The page of the hostile script loaded with the cookie.
+    private func loaded(_ p: ThreadPage, _ s: HostileServer) async {
+        await wait { await self.title(p.web) == "hostile" }
+        let t = await title(p.web)
+        XCTAssertEqual(t, "hostile", "the page did not load")
+        XCTAssertEqual(s.pageLoads.first?.cookie, "dispatch_access=\(Self.cookie)")
+    }
+
+    // MARK: - (a) A failed proof: no document, no cookie, the error state
+
+    func testAFailedProofLoadsNoDocumentAndSendsNoCookie() async throws {
+        let s = try await server(.junk)
+        let c = try await client(s)
+        let p = page({ c })
+        await p.start()
+        await wait { p.load.problem != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(p.load.problem, .proof(.notMyMac))
+        XCTAssertTrue(s.pageLoads.isEmpty, "a GET of the page reached the machine: \(s.requests.map(\.path))")
+        XCTAssertTrue(s.requests.allSatisfy { $0.method == "POST" && $0.path == AddressProof.path }, "\(s.requests.map(\.path))")
+        XCTAssertTrue(s.withCookie.isEmpty, "the machine got the cookie")
+        XCTAssertNil(p.web, "a web view was made before a proof")
+    }
+
+    // MARK: - (b) A drop discards the document and the cookie
+
+    func testADropDiscardsTheDocumentAndTheCookie() async throws {
+        let s = try await server(.good)
+        let c = try await client(s)
+        let p = page({ c })
+        await p.start()
+        await loaded(p, s)
+        let old = try XCTUnwrap(p.web)
+        s.setProve(.junk)
+        await c.forgetProof()                                       // the path monitor's call
+        await wait { p.web !== old && p.load.problem != nil }
+        XCTAssertFalse(p.web === old, "the old document stays in the screen")
+        XCTAssertNil(p.web)
+        XCTAssertEqual(p.load.problem, .proof(.notMyMac))
+        let url = old.url?.absoluteString
+        XCTAssertTrue(url == nil || url == "about:blank", "the old web view still holds \(url ?? "")")
+        let left = await accessCookies(old)
+        XCTAssertTrue(left.isEmpty, "the old store keeps the cookie")
+        let mark = s.withCookie.count
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(s.withCookie.count, mark, "a request with the cookie after the drop")
+        XCTAssertEqual(s.pageLoads.count, 1)
+    }
+
+    /// The same drop while the machine proves again: a fresh document in a fresh web view (the calm reload); the old
+    /// document's fragment changes do not bring the cookie back into the old store.
+    func testADropWithAGoodProofLoadsAFreshDocument() async throws {
+        let s = try await server(.good)
+        let c = try await client(s)
+        let p = page({ c })
+        await p.start()
+        await loaded(p, s)
+        let old = try XCTUnwrap(p.web)
+        await c.forgetProof()
+        await wait { p.web !== old && p.web != nil }
+        XCTAssertFalse(p.web === old, "the old document stays in the screen")
+        await wait { await self.title(p.web) == "hostile" }
+        let t = await title(p.web)
+        XCTAssertEqual(t, "hostile", "no new document after a good proof")
+        try await Task.sleep(for: .milliseconds(500))
+        let left = await accessCookies(old)
+        XCTAssertTrue(left.isEmpty, "the old store got the cookie back")
+        XCTAssertEqual(p.cookieWrites.filter { $0 == ObjectIdentifier(old) }.count, 1, "the old document got the cookie again")
+        XCTAssertEqual(s.pageLoads.count, 2)
+        XCTAssertNil(p.load.problem)
+    }
+
+    // MARK: - (c) A navigation that keeps the document never writes the cookie
+
+    func testAFragmentNavigationNeverWritesTheCookie() async throws {
+        let s = try await server(.good)
+        let clock = Clock()
+        let c = try await client(s, clock: clock)
+        let p = page({ c })
+        await p.start()
+        await loaded(p, s)
+        let web = try XCTUnwrap(p.web)
+        XCTAssertEqual(p.cookieWrites, [ObjectIdentifier(web)])
+        try await Task.sleep(for: .milliseconds(500))             // some 10 fragment changes with a good proof
+        XCTAssertEqual(p.cookieWrites, [ObjectIdentifier(web)], "a fragment change wrote the cookie")
+        // The proof gets old (10 minutes): the next fragment change of the same document does not prove and write.
+        clock.advance(.seconds(601))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(p.cookieWrites.filter { $0 == ObjectIdentifier(web) }.count, 1, "the same document got the cookie again")
+    }
+
+    /// A proof that gets old (the gate's 10 minutes) is a drop: the page is discarded and loads fresh.
+    func testAnOldProofDiscardsThePage() async throws {
+        let s = try await server(.good)
+        let clock = Clock()
+        let c = try await client(s, clock: clock)
+        let p = page({ c })
+        await p.start()
+        await loaded(p, s)
+        let old = try XCTUnwrap(p.web)
+        clock.advance(.seconds(601))
+        await wait { p.web !== old && p.web != nil }
+        XCTAssertFalse(p.web === old)
+        let left = await accessCookies(old)
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    /// A new client (a route or an address change) is a drop too: the old document goes, a fresh one loads with the
+    /// new client after its own proof.
+    func testANewClientDiscardsTheDocument() async throws {
+        let a = try await server(.good), b = try await server(.good)
+        let ca = try await client(a), cb = try await client(b)
+        var current = ca
+        let p = page({ current })
+        await p.start()
+        await loaded(p, a)
+        let old = try XCTUnwrap(p.web)
+        current = cb
+        await p.clientChanged()
+        await wait { await self.title(p.web) == "hostile" && !b.pageLoads.isEmpty }
+        XCTAssertFalse(p.web === old)
+        XCTAssertEqual(b.pageLoads.first?.cookie, "dispatch_access=\(Self.cookie)")
+        let left = await accessCookies(old)
+        XCTAssertTrue(left.isEmpty)
+        let mark = a.withCookie.count
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(a.withCookie.count, mark, "the old address still gets the cookie")
+    }
+
+    // MARK: - Point 5
+
+    /// An http redirect of the page to another host is cancelled: the other host gets no request.
+    func testARedirectToAnotherHostIsCancelled() async throws {
+        let s = try await server(.good)
+        let other = try await server(.good)
+        s.setRedirect("http://localhost:\(other.port)/p/s1/t/t1")
+        let c = try await client(s)
+        let p = page({ c })
+        await p.start()
+        await wait { !s.pageLoads.isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(s.pageLoads.isEmpty)
+        XCTAssertTrue(other.requests.isEmpty, "the other host got \(other.requests.map(\.path))")
+    }
+
+    /// A route that needs no proof (the built-in Tailscale node), with no proxy (the node is down): nothing loads
+    /// and nothing goes direct.
+    func testTheBuiltInRouteWithNoProxyLoadsNothing() async throws {
+        let s = try await server(.good)
+        let c = try await client(s, route: .tailscale)
+        let p = page({ c }, route: StubRoute(proxy: nil))
+        await p.start()
+        await wait { p.load.problem != nil }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(p.load.problem, .unreachable)
+        XCTAssertTrue(s.requests.isEmpty, "the page went direct: \(s.requests.map(\.path))")
+    }
+
+    /// The built-in route's proxy is down: the load fails, it never falls back to a direct connection. The Mac's
+    /// address is not loopback here (a proxy is never used for loopback): a LAN address of this machine.
+    func testTheBuiltInRouteWithADeadProxyNeverGoesDirect() async throws {
+        #if targetEnvironment(simulator)
+        // Measured on the iOS 27 simulator (2026-12-09): the web view ignores its store's proxyConfigurations; even a
+        // live SOCKS listener got 0 connections and every load went direct (WebKit bug 268888 keeps these tests off
+        // the simulator). This check needs an iPhone.
+        throw XCTSkip("WKWebsiteDataStore.proxyConfigurations has no effect on the simulator")
+        #endif
+        let lan = try XCTUnwrap(HostileServer.lanAddress(), "this machine has no LAN address")
+        let s = try await server(.good, host: lan)
+        let c = try await client(s, route: .tailscale)
+        let dead = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 9))   // nothing listens on port 9
+        let p = page({ c }, route: StubRoute(proxy: dead))
+        await p.start()
+        await wait(.seconds(10)) { p.load.problem != nil }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(p.load.problem, .unreachable)
+        XCTAssertTrue(s.requests.isEmpty, "the page went direct: \(s.requests.map(\.path))")
+    }
+
+    /// No new window, no back-forward gesture, a store of its own that is not kept.
+    func testTheWebViewOpensNoWindowAndKeepsNothing() async throws {
+        let s = try await server(.good)
+        let c = try await client(s)
+        let p = page({ c })
+        await p.start()
+        await loaded(p, s)
+        let web = try XCTUnwrap(p.web)
+        XCTAssertFalse(web.allowsBackForwardNavigationGestures)
+        XCTAssertFalse(web.configuration.preferences.javaScriptCanOpenWindowsAutomatically)
+        XCTAssertFalse(web.configuration.websiteDataStore.isPersistent)
+        XCTAssertFalse(web.configuration.websiteDataStore === WKWebsiteDataStore.default())
+        let before = s.requests.count
+        _ = try? await web.evaluateJavaScript("window.open('/p/s1/t/t2'); 1")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(p.web === web)
+        XCTAssertFalse(s.requests.dropFirst(before).contains { $0.path == "/p/s1/t/t2" }, "window.open loaded a page")
+    }
+
+    // MARK: - (4) A tap on a thread notification when the address did not prove
+
+    func testANotificationOfAMachineThatDidNotProveOpensNoDocument() async throws {
+        var env = try XCTUnwrap(AppEnvironment.scene(named: "not-my-mac"))
+        env.cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("page-\(UUID().uuidString).sqlite")
+        let m = AppModel(environment: env)
+        await m.start()
+        await waitFor { m.proofProblem != nil }
+        let t = await m.threadPage(terminalId: "t1", sessionId: "s1")
+        XCTAssertNotNil(t, "the thread screen opens (with the error state)")
+        let p = page({ [weak m] in m?.client })
+        await p.start()
+        await wait { p.load.problem != nil }
+        XCTAssertEqual(p.load.problem, .proof(.notMyMac))
+        XCTAssertNil(p.web, "the thread page made a web view for a machine that did not prove")
+    }
+}
+
+/// A route of a test: the kind of the built-in node, with a given proxy.
+struct StubRoute: DaemonRoute {
+    let given: ProxyConfiguration?
+    init(proxy: ProxyConfiguration?) { given = proxy }
+    var kind: RouteKind { .tailscale }
+    func configuration() async throws -> URLSessionConfiguration { try await DirectRoute().configuration() }
+    func proxy() async -> ProxyConfiguration? { given }
+}
