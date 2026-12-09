@@ -61,7 +61,7 @@ describe('every first-party tool passes with its key', () => {
     mgr = new KeysManager();
     stub = {
       available: true,
-      zoom: vi.fn(() => ({ text: 'zoomed', images: [] })), date: vi.fn(() => 'a date'), threads: vi.fn(() => []),
+      zoom: vi.fn(() => ({ text: 'zoomed', images: [] })), date: vi.fn(() => 'a date'), threads: vi.fn(() => []), threadList: vi.fn(() => ({ threads: [], total: 0, matched: 0 })), readThread: vi.fn(async (id: string) => ({ id, messages: [], tools: [] })),
       project: vi.fn((ref: string) => {
         const id = String(ref).toLowerCase().includes('b') ? 'B' : 'A';
         return { id, name: `proj-${id}`, folder: path.join(tmp, id) };
