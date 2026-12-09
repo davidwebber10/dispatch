@@ -43,6 +43,30 @@ final class ShelfTests: XCTestCase {
         XCTAssertEqual(Set(m.lines.map(\.color)), [Theme.Color.body])
     }
 
+    /// Review D11e: the wrap is by measured width (a wide character takes its own width), a line breaks after a space
+    /// in its last 30%, and ANSI codes do not show. Copy keeps the raw text.
+    func testTheWrapIsByMeasuredWidthWithWordBreaksAndNoANSI() {
+        let width: CGFloat = 360
+        let avail = width - Theme.Metric.shelfTextPaddingH * 2
+        let cols = Int(avail / MonoLines.charWidth)
+        func measured(_ t: String) -> CGFloat { (t as NSString).size(withAttributes: [.font: MonoLines.font]).width }
+        // Wide characters: each line fits the box.
+        let wide = MonoLines.wrapped(String(repeating: "\u{6F22}", count: cols) + " \u{1F600}\u{1F600}", width: width, more: 0)
+        XCTAssertGreaterThan(wide.lines.count, 1)
+        for l in wide.lines { XCTAssertLessThanOrEqual(measured(l.text), avail + 0.5, l.text) }
+        // A space in the last 30% of the line: the line breaks after it.
+        let a = String(repeating: "a", count: cols - 5)
+        XCTAssertEqual(MonoLines.wrapped(a + " bbbbbbbbbb", width: width, more: 0).lines.map(\.text), [a + " ", "bbbbbbbbbb"])
+        // A space early in the line: a hard cut at the width.
+        let early = MonoLines.wrapped("aa " + String(repeating: "c", count: cols * 2), width: width, more: 0)
+        XCTAssertEqual(early.lines.first?.text.count, cols)
+        // ANSI codes (colour, an OSC 8 link) do not show.
+        let raw = "\u{1B}[31mFAIL\u{1B}[0m src/a.test.tsx \u{1B}]8;;https://example.com\u{07}link\u{1B}]8;;\u{07}\u{1B}[2K"
+        XCTAssertEqual(MonoLines.wrapped(raw, width: width, more: 0).lines.map(\.text), ["FAIL src/a.test.tsx link"])
+        let s = ShelfLayout.make(call: call("Bash", #"{"command":"pnpm test"}"#, output: raw), tab: nil, railThrough: false, width: 402)
+        XCTAssertEqual(s.copyText, raw, "Copy keeps the raw text")
+    }
+
     func testAnInputThatIsNotJSONOrIsCutStillOpens() {
         for input in ["not json", #"{"file_path":"/a/b/lea"#, String(repeating: "y", count: 1_000_000)] {
             let s = ShelfLayout.make(call: call("Edit", input, output: nil), tab: nil, railThrough: true, width: 402)

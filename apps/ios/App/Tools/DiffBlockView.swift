@@ -30,21 +30,53 @@ struct MonoLines: @unchecked Sendable, Equatable {
     static var charWidth: CGFloat { ("0" as NSString).size(withAttributes: [.font: font]).width }
 
     /// Plain text, wrapped at `width` (the width of the box). `more`: the characters left out ("+N more characters").
+    /// The wrap is by measured width (review D11e): an ASCII character takes the mono advance, any other its own
+    /// measured width (a wide character, an emoji); a line breaks after a space in its last 30%, else at the width. ANSI
+    /// codes do not show (Copy keeps the raw text). Tabs show as 4 spaces.
     static func wrapped(_ text: String, width: CGFloat, more: Int) -> MonoLines {
         let m = Theme.Metric.self
-        let cols = max(8, Int((width - m.shelfTextPaddingH * 2) / charWidth))
+        let avail = max(charWidth * 8, width - m.shelfTextPaddingH * 2)
+        let shown = ANSI.strip(text).replacingOccurrences(of: "\t", with: "    ")
+        let ascii = charWidth
+        let font = MonoLines.font
+        var widths: [Character: CGFloat] = [:]
+        func advance(_ c: Character) -> CGFloat {
+            if c.isASCII { return ascii }
+            if let w = widths[c] { return w }
+            let w = (String(c) as NSString).size(withAttributes: [.font: font]).width
+            widths[c] = w
+            return w
+        }
+        let color = Theme.Color.body                        // one colour for each line (review D11d)
         var out: [MonoLine] = []
-        out.reserveCapacity(text.utf8.count / max(1, cols) + 8)
-        // One colour for each line (the web client's `pre`; review D11d).
-        let color = Theme.Color.body
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        out.reserveCapacity(shown.utf8.count / 40 + 8)
+        for raw in shown.split(separator: "\n", omittingEmptySubsequences: false) {
             if raw.isEmpty { out.append(MonoLine(text: "", color: color)); continue }
             var start = raw.startIndex
-            while start < raw.endIndex {
-                let end = raw.index(start, offsetBy: cols, limitedBy: raw.endIndex) ?? raw.endIndex
-                out.append(MonoLine(text: String(raw[start..<end]), color: color))
-                start = end
+            var w: CGFloat = 0
+            var space: (after: Substring.Index, width: CGFloat)?
+            var k = raw.startIndex
+            while k < raw.endIndex {
+                let c = raw[k]
+                let cw = advance(c)
+                if w + cw > avail + 0.5, k > start {
+                    if let s = space, s.width >= avail * 0.7 {
+                        out.append(MonoLine(text: String(raw[start..<s.after]), color: color))
+                        start = s.after
+                        w -= s.width
+                    } else {
+                        out.append(MonoLine(text: String(raw[start..<k]), color: color))
+                        start = k
+                        w = 0
+                    }
+                    space = nil
+                    continue
+                }
+                w += cw
+                k = raw.index(after: k)
+                if c == " " { space = (k, w) }
             }
+            if start < raw.endIndex { out.append(MonoLine(text: String(raw[start...]), color: color)) }
         }
         if more > 0 { out.append(MonoLine(text: "+\(more.formatted()) more characters", color: Theme.Color.dim)) }
         let lh = lineHeightNow
