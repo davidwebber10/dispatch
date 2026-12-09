@@ -93,8 +93,15 @@ the TUI inline with terminal scrollback for easier navigation on mobile.
 - **Authenticated in your terminal but not in Dispatch** — make sure the daemon runs as the
   **same user** you authenticated as (the launchd agent installed by `dispatch install` runs
   as you). Re-run the login if needed, then `dispatch restart`.
-- **Switching accounts / re-auth** — just re-run `claude` or `codex` in a normal terminal and
-  sign in again; Dispatch picks up the refreshed credentials on the next spawned thread.
+- **Switching accounts / re-auth** — Claude Code, Codex, Grok and Antigravity can each have more
+  than one account in Dispatch. Add, rename, sign in again and remove accounts in
+  **Settings › Accounts**. Pick the account of a new thread in the New Thread window (**Account**).
+  Move a running thread to another account with **Switch account…** in the thread menu. The first
+  row of each tool is the CLI login: to change it, run `claude`, `codex`, `grok login` or `agy` in a
+  normal terminal and sign in again. Dispatch uses the new login on the next thread it starts.
+  Grok and Antigravity accounts are built but not yet tested with a second login (see
+  [More than one Grok account](#more-than-one-grok-account) and
+  [More than one Google account](#more-than-one-google-account)).
 
 ---
 
@@ -214,6 +221,81 @@ payloads already match.
 > first fix then used a flag read from the wrong subcommand's help. Check which command a
 > flag belongs to, and verify by launching the thing.
 
+### More than one Grok account
+
+> **Status: built, not yet tested with a second login.** The code and its tests use a fake CLI.
+> No real `grok` ran with a second account (not tested with a real CLI). Do the
+> [test with a second login](#test-with-a-second-grok-login) before you depend on it.
+
+- **Add an account.** In the New Thread window, pick Grok, open **Account** and pick
+  **Add account…**. Type a name and tap **Add and sign in**. Or, in **Settings › Accounts**, tap
+  **Add account** on the Grok group. Dispatch opens a "Sign in — Grok (name)" thread, which runs
+  `grok login` for the new account.
+- **Where the login is.** Each added account has the folder
+  `~/.dispatch/grok-accounts/<id>`. Its login is the file `auth.json` in that folder. A thread of
+  the account starts with `GROK_AUTH_PATH=~/.dispatch/grok-accounts/<id>/auth.json`. A thread on
+  the CLI login gets no `GROK_AUTH_PATH`.
+- **The first login does not change.** `~/.grok` and its `auth.json` stay as they are.
+- **What the accounts share.** Config, plugins, memory and sessions stay in the one `~/.grok`.
+  So a thread can change account (**Switch account…**) and continue its conversation.
+- **The email.** Dispatch does not show an email for a Grok account: the key that holds an email
+  in `auth.json` is not known yet.
+- **Usage.** Grok rows show no usage figure. `grok usage --json` prints "can't show your plan's
+  usage here yet" and gives no figure for the plan. The investigation of another source (Grok's
+  background service, the ACP session) is not done yet.
+
+### Test with a second Grok login
+
+Do this test one time, in your own terminal, with a second Grok account. It needs a real `grok`.
+Never print the contents of a login file: compare its hash.
+
+1. Prepare:
+
+   ```bash
+   T="$HOME/.dispatch-grok-test"; mkdir -p "$T"; chmod 700 "$T"
+   grok --version
+   shasum -a 256 "$HOME/.grok/auth.json" > "$T/first.sha"
+   ```
+
+2. Sign in to the SECOND account through the variable, then check:
+
+   ```bash
+   GROK_AUTH_PATH="$T/auth.json" grok login
+   test -s "$T/auth.json" && echo "A1 pass"           # the login wrote the file at the path
+   shasum -a 256 -c "$T/first.sha" && echo "A2 pass"   # the first login did not change
+   GROK_AUTH_PATH="$T/auth.json" grok models           # A3 passes: a list of models
+   grok models                                         # A4 passes: a list of models
+   ```
+
+3. Test the two commands that a thread runs:
+
+   ```bash
+   GROK_AUTH_PATH="$T/absent.json" grok --single "Reply with the one word ok"   # A5 passes: a not-authenticated error
+   GROK_AUTH_PATH="$T/auth.json"  grok --single "Reply with the one word ok"    # A6 passes: the reply
+   acp() { printf '%s\n' \
+     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false}},"clientInfo":{"name":"dispatch","title":"Dispatch","version":"2.0.0"}}}' \
+     '{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"'"$T"'","mcpServers":[]}}'; sleep 10; }
+   acp | GROK_AUTH_PATH="$T/absent.json" grok agent --always-approve stdio   # A7 passes: id 1 or id 2 answers an authentication error
+   acp | GROK_AUTH_PATH="$T/auth.json"  grok agent --always-approve stdio    # A8 passes: the answer to id 2 has a "sessionId"
+   ```
+
+   If A7 answers a `sessionId` (Grok checks the login at the first prompt only), send a third
+   line after the answer to id 2:
+   `{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"<the id>","prompt":[{"type":"text","text":"Reply with the one word ok"}]}}`.
+   A7 then passes when id 3 ends with an authentication error, and A8 when id 3 gives a reply.
+
+4. Record the key names of the login file, never a value:
+   `jq -r 'paths(scalars) | map(tostring) | join(".")' "$T/auth.json"`. If a key holds an email,
+   Dispatch can show it (a later change).
+5. The result. A1 to A8 pass: the accounts work as built. If A1 or A2 fails, or A7 and A8 show
+   that `grok agent stdio` does not obey the variable, the accounts must use a whole `GROK_HOME`
+   for each account (outcome B of the plan
+   `docs/superpowers/plans/2026-12-08-grok-antigravity-accounts-and-menu-usage.md`, Task 8). Do
+   not use Grok accounts until that change is made.
+6. Clean up: `rm -rf "$T"`. The folder holds a login.
+
+Then do the Grok account check in [Checks before a release](#checks-before-a-release).
+
 ---
 
 ## Antigravity
@@ -269,6 +351,123 @@ agy models        # one line per model: slug and label
 
 Docs: <https://antigravity.google/docs/cli/headless/>
 
+### More than one Google account
+
+> **Status: built, not yet tested with a second login.** The code and its tests use a fake CLI and
+> fake home folders. No real `agy` ran with a second Google account (not tested with a real CLI).
+> The design assumes the result "K" of the
+> [test with a second login](#test-with-a-second-google-login). Do that test before you depend on
+> it.
+
+- **Add an account.** In the New Thread window, pick Antigravity, open **Account** and pick
+  **Add account…**. Type a name and tap **Add and sign in**. The Google sign-in of
+  [Sign in from the app](#sign-in-from-the-app) then shows in the window, for the new account. Or,
+  in **Settings › Accounts**, tap **Add account** on the Antigravity group.
+- **Where the login is.** Antigravity has no variable for its own folder. So each added account
+  has a folder, `~/.dispatch/agy-accounts/<id>`, that stands in for the home folder: a thread, the
+  sign-in and the usage read of the account start with `HOME` set to it. Dispatch makes the folder
+  again at each start:
+  - Each entry of your home folder is a link, except `.gemini` and `Library`.
+  - `Library` is a real folder. Each entry of your `Library` is a link, except `Keychains`. So the
+    account does not find the keychain item of the first Google login (service `gemini`, account
+    `antigravity`).
+  - `.gemini` is a real folder, and it is EMPTY. The files of `.gemini` that hold or mark a login are
+    not known yet, so no file of your `.gemini` is linked. A list of login files
+    (`AGY_LOGIN_FILES` in `packages/core/src/providers/agy-account-home.ts`) is the one change that
+    links the rest of `.gemini`.
+- **The first login does not change.** Dispatch writes nothing into your `~/.gemini`, your
+  `Library` or your keychain.
+- **The keychain cost.** Threads on this account cannot read your macOS keychain. A tool that keeps
+  its login there (gh, git over HTTPS with the keychain helper) is signed out in them. SSH keys and
+  files work. The account's page in Settings says this too.
+- **What the account does not share (this release).** Because its `.gemini` is empty, an added
+  account does not get your global Antigravity rules, MCP servers or conversations. Dispatch's own
+  rules and MCP servers still reach each thread (they are in the thread folder).
+- **A change of account starts a new conversation.** It is not known that a conversation of one
+  Google account continues under another (test C1 below), so **Switch account…** on an Antigravity
+  thread drops the conversation id, as a change of Codex account does.
+- **Privilege separation.** On a box with privilege separation, no Antigravity account can be added:
+  the daemon does not write links below a folder that the agent user controls.
+- **Usage.** Dispatch reads `agy usage --json` for each account: see
+  [usage-limit-coverage.md](usage-limit-coverage.md#antigravity).
+
+### Test with a second Google login
+
+Do this test one time, in your own terminal, with a second Google account. It needs a real `agy`
+and one restart of the Mac. The test folder is under your home folder, not a temp folder, because
+it must survive the restart.
+
+1. Build the test folder:
+
+   ```bash
+   D="$HOME/.dispatch-agy-test"; F="$D/acct"; mkdir -p "$F/Library" "$F/.gemini"; chmod 700 "$D"
+   agy --version
+   agy usage --json > "$D/first-before.json"        # the first account
+   for e in "$HOME"/* "$HOME"/.[!.]*; do n="$(basename "$e")"; case "$n" in .gemini|Library|.dispatch-agy-test) ;; *) ln -s "$e" "$F/$n";; esac; done
+   for e in "$HOME/Library"/*; do n="$(basename "$e")"; [ "$n" = Keychains ] || ln -s "$e" "$F/Library/$n"; done
+   ls -la "$HOME/.gemini" > "$D/gemini-before.txt"  # names, sizes and times only
+   HOME="$F" agy usage --json                       # expected: "Please sign in to view account usage."
+   ```
+
+2. Sign in to the SECOND account in the folder: `HOME="$F" agy acp --login`. Open the link, pick the
+   second Google account and paste the code. If macOS shows a keychain window, write down its text.
+   Then record where the login went:
+
+   ```bash
+   find "$F/.gemini" -type f | sed "s|$F/.gemini/||"            # L1: the login files (names only)
+   ls -A "$F/Library/Keychains" 2>/dev/null                     # L2: a keychain that the sign-in made, if any
+   ls -la "$HOME/.gemini" | diff - "$D/gemini-before.txt"       # L3: expected no change in the real .gemini
+   ```
+
+3. The four pass conditions:
+
+   ```bash
+   agy usage --json           > "$D/first-after.json"    # P1
+   HOME="$F" agy usage --json > "$D/second.json"         # P2
+   ```
+
+   - **P1** passes when `first-after.json` has `"status":"SUCCESS"` and the same `reset_time`
+     values as `first-before.json`.
+   - **P2** passes when `second.json` has `"status":"SUCCESS"` and a `reset_time` or a
+     `remaining_fraction` that is not the first account's.
+   - **P3** passes when each of these two, run at the same time in two terminals, prints a `result`
+     line with no error:
+
+     ```bash
+     { printf '%s\n' '{"event":"user","message":{"content":"Count from 1 to 20, one number on each line."}}'; sleep 90; } | agy --input-format stream-json --output-format stream-json
+     { printf '%s\n' '{"event":"user","message":{"content":"Count from 1 to 20, one number on each line."}}'; sleep 90; } | HOME="$F" agy --input-format stream-json --output-format stream-json
+     ```
+
+   - **P4** passes when, after a restart of the Mac, P1 and P2 pass again with no new sign-in.
+
+4. Look for a way with no keychain cost (only when P1 to P4 pass and L1 lists a file):
+
+   ```bash
+   ln -s "$HOME/Library/Keychains" "$F/Library/Keychains" 2>/dev/null || echo "L2 made a real Keychains folder: N1 and N2 fail"
+   HOME="$F" agy usage --json      # N1 passes: this still reports the SECOND account
+   agy usage --json                # N2 passes: this still reports the FIRST account
+   for e in "$HOME/.gemini"/* "$HOME/.gemini"/.[!.]*; do n="$(basename "$e")"; [ -e "$e" ] && [ ! -e "$F/.gemini/$n" ] && ln -s "$e" "$F/.gemini/$n"; done
+   HOME="$F" agy usage --json      # S1 passes: with the rest of the real .gemini linked, this still reports the SECOND account
+   ```
+
+5. Test a conversation across accounts. Take the conversation id from the `init` line of the first
+   P3 run. Run the second P3 command with `--conversation <id>` added and the content
+   `What was the last number?`. **C1** passes when the answer is 20.
+6. The result:
+
+   | Result | When | What to change |
+   | --- | --- | --- |
+   | **N** (no keychain cost) | P1 to P4, S1, N1 and N2 pass | `AGY_LINK_KEYCHAINS = true`; `AGY_LOGIN_FILES` = the L1 list |
+   | **K** (keychain cost, as built) | P1 to P4 and S1 pass; N1 or N2 fails | `AGY_LOGIN_FILES` = the L1 list |
+   | **API** | P1, P2, P3, P4 or S1 fails | Added Google accounts cannot work. Antigravity accounts must use API keys (Task 15 of the plan). Do not use them until then. |
+
+   When C1 passes, set `resumeSurvivesSwitch: true` on the `agy` row of
+   `packages/core/src/providers/account-providers.ts`. If P1 failed, sign the first account in
+   again with `agy acp --login`.
+7. Clean up: `rm -rf "$HOME/.dispatch-agy-test"`. The folder holds a login.
+
+Then do the Antigravity account check in [Checks before a release](#checks-before-a-release).
+
 ### Not used yet: `agy acp`
 
 The program also has an Agent Client Protocol server (`agy acp`), which the public documents do
@@ -302,7 +501,7 @@ MCP servers and allow rules still apply.
 | Image input | The model gets a line that says an image was attached. |
 | Effort control, compact, branch | Not offered. Pick the effort in the model slug. |
 | Coordinator, business profile, scheduled runs | Not offered. |
-| Cost and usage limits | Token counts only. Dispatch has no Gemini price table and no limit detection. |
+| Cost and usage limits | Token counts only. Dispatch has no Gemini price table and no limit detection. The weekly usage figure comes from `agy usage --json` (see [usage-limit-coverage.md](usage-limit-coverage.md#antigravity)). |
 | Context window size | The context percent uses Dispatch's default window for an unknown model. |
 
 Models in the New Thread list are fixed slugs from the documents. Google adds and removes models
@@ -324,3 +523,26 @@ often. `agy models` is the real list.
 7. `agy models` signed in lists the models. Signed out it was checked: it says "Please sign in",
    exits 1 and opens no browser.
 8. The token counts of the second turn are those of one turn, not of the whole thread.
+
+Accounts (release 4.22.0). These need a second account. Do them on a test daemon (a fake `HOME`
+and its own port, as `.claude/skills/verify/SKILL.md` says), with `grok` or `agy` on its `PATH`:
+
+9. **A Grok account** (after the [test with a second Grok login](#test-with-a-second-grok-login)):
+   1. `shasum -a 256 "$HOME/.grok/auth.json"` (the real home). Keep the value.
+   2. New Thread, Grok, **Account**, **Add account…**, type a name, **Add and sign in**. Sign in to
+      the second account in the thread.
+   3. The Account menu lists the account. Start a Grok thread on it and send a message. Expected: a
+      reply.
+   4. Thread menu, **Switch account…**, pick the CLI login. Expected under the fake `HOME`: the
+      thread restarts and shows the signed-out card. Switch back. Expected: the thread continues its
+      conversation.
+   5. Run the hash of step 1 again. Expected: the same value.
+10. **An Antigravity account** (after the
+    [test with a second Google login](#test-with-a-second-google-login)): add an account and sign in
+    to the second Google account. Start an Antigravity thread on it and send a message. Expected: a
+    reply. In your own terminal, `agy usage --json`. Expected: the first account. Switch a running
+    thread to the other account and back. Expected: the conversation continues, or starts new when
+    C1 failed (as built: it starts new).
+11. **The usage of an Antigravity account.** Open the New Thread window and pick Antigravity. Within
+    a minute each signed-in account shows `wk N%` in the Account menu, and the Usage sheet shows
+    the same figure.
