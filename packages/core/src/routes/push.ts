@@ -36,12 +36,14 @@ export function createPushRouter(push: PushService): Router {
     res.json({ ok: true });
   });
   router.post('/presence', (req, res) => {
-    const { deviceId, foreground, activeTerminalId } = req.body ?? {};
+    const { deviceId, foreground, activeTerminalId, view } = req.body ?? {};
     if (typeof deviceId !== 'string' || typeof foreground !== 'boolean') return res.status(400).json({ error: 'deviceId + foreground required' });
     if (activeTerminalId !== undefined && activeTerminalId !== null && typeof activeTerminalId !== 'string') {
       return res.status(400).json({ error: 'activeTerminalId must be a string or null' });
     }
-    push.setPresence(deviceId, foreground, activeTerminalId ?? null);
+    // 4.22.0: `view: 'chat'` while Chat is on the screen (design 6.3). No view, or null: not Chat.
+    if (view !== undefined && view !== null && view !== 'chat') return res.status(400).json({ error: "view must be 'chat'" });
+    push.setPresence(deviceId, foreground, activeTerminalId ?? null, view === 'chat' ? 'chat' : null);
     res.json({ ok: true });
   });
   return router;

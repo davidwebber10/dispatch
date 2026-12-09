@@ -314,6 +314,27 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(JSON.parse(apnsSent[0].payload).aps.badge).toBe(0);
   });
 
+  // ── 4.22.0 plan, task 5: presence with view 'chat' ──
+  it('chatInForeground is true for 90 seconds after a device reports Chat in the foreground', () => {
+    vi.useFakeTimers();
+    push.setPresence('d1', true, 't1'); expect(push.chatInForeground()).toBe(false);
+    push.setPresence('d1', true, null, 'chat'); expect(push.chatInForeground()).toBe(true);
+    vi.advanceTimersByTime(90_001); expect(push.chatInForeground()).toBe(false);
+    push.setPresence('d1', false, null, 'chat'); expect(push.chatInForeground()).toBe(false);
+  });
+
+  it('the presence map holds at most 200 entries, and an entry older than 90 s goes', () => {
+    vi.useFakeTimers();
+    for (let n = 0; n < 300; n++) push.setPresence(`d${n}`, true);
+    const map = (push as any).presence as Map<string, unknown>;
+    expect(map.size).toBeLessThanOrEqual(200);
+    expect(map.has('d299')).toBe(true);
+    expect(map.has('d0')).toBe(false);   // the oldest went first
+    vi.advanceTimersByTime(90_001);
+    push.setPresence('fresh', true);
+    expect([...map.keys()]).toEqual(['fresh']);
+  });
+
   it('sendApnsTest: null with no key; else every device, presence ignored, with sent and failed', async () => {
     key = null;
     expect(await push.sendApnsTest()).toBeNull();

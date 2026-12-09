@@ -209,6 +209,9 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
   // only in its own view; the phone keeps Chat mounted under an open thread, and then a thread is viewed.
   const chatOnScreen = useViewing((s) => mobile ? s.id === null : true);
   useVoiceTarget(CHAT_TARGET, chatOnScreen);
+  // Presence (lib/presence.ts): Chat on screen holds the "Chat replied" notification for every device (design 6.2).
+  useEffect(() => { useViewing.getState().setChat(chatOnScreen); }, [chatOnScreen]);
+  useEffect(() => () => useViewing.getState().setChat(false), []);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const [dragActive, setDragActive] = useState(false); // drives the drop-target cue
   const [images, setImages] = useState<EndlessImage[]>([]);

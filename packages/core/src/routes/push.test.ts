@@ -159,3 +159,22 @@ describe('a browser that cleared its storage (new device id, same push address)'
   });
 });
 
+
+// ── 4.22.0 plan, task 5: presence with view 'chat' ──────────────────────────────────────────────
+describe("POST /api/push/presence with view 'chat'", () => {
+  it("POST /presence takes view 'chat' and refuses another view", async () => {
+    const push = new PushService(db, { vapidDir: dir, send: async () => {} });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/push', createPushRouter(push));
+    expect((await request(app).post('/api/push/presence').send({ deviceId: 'd1', foreground: true, view: 'chat' })).status).toBe(200);
+    expect(push.chatInForeground()).toBe(true);
+    const bad = await request(app).post('/api/push/presence').send({ deviceId: 'd1', foreground: true, view: 'inbox' });
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: "view must be 'chat'" });
+    // A refused report changes nothing; a report with no view (or null) clears Chat.
+    expect(push.chatInForeground()).toBe(true);
+    expect((await request(app).post('/api/push/presence').send({ deviceId: 'd1', foreground: true, view: null })).status).toBe(200);
+    expect(push.chatInForeground()).toBe(false);
+  });
+});

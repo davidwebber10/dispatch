@@ -719,8 +719,8 @@ export const api = {
   getPushSubscriptions: () => req<{ subscriptions: PushSubscriptionInfo[] }>('/api/push/subscriptions'),
   revokePushSubscription: (deviceId: string) => req<{ ok: true }>(`/api/push/subscriptions/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }),
   pushUnsubscribe: (deviceId: string) => req<{ ok: true }>('/api/push/unsubscribe', { method: 'POST', body: body({ deviceId }) }),
-  pushPresence: (deviceId: string, foreground: boolean, activeTerminalId: string | null = null) =>
-    req<{ ok: true }>('/api/push/presence', { method: 'POST', body: body({ deviceId, foreground, activeTerminalId }) }),
+  pushPresence: (deviceId: string, foreground: boolean, activeTerminalId: string | null = null, view?: 'chat') =>
+    req<{ ok: true }>('/api/push/presence', { method: 'POST', body: body({ deviceId, foreground, activeTerminalId, ...(view ? { view } : {}) }) }),
   setTerminalAlerts: (id: string, enabled: boolean) =>
     req<Terminal>(`/api/terminals/${id}/alerts`, { method: 'PATCH', body: body({ enabled }) }),
 

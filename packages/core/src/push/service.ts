@@ -23,6 +23,8 @@ export interface ApnsDeps {
   badge?: () => number;
 }
 const PRESENCE_TTL_MS = 90_000;
+/** The most presence entries kept at one time. */
+const PRESENCE_MAX = 200;
 
 /**
  * The VAPID `sub` claim identifying this push sender. Apple validates it and
@@ -51,7 +53,7 @@ export class PushService {
   private vapid: { publicKey: string; privateKey: string };
   private send: Sender;
   private apns: ApnsDeps | null;
-  private presence = new Map<string, { foreground: boolean; activeTerminalId: string | null; ts: number }>();
+  private presence = new Map<string, { foreground: boolean; activeTerminalId: string | null; view: 'chat' | null; ts: number }>();
 
   constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps } = {}) {
     this.db = db;
@@ -121,8 +123,31 @@ export class PushService {
     return web || apns;
   }
 
-  setPresence(deviceId: string, foreground: boolean, activeTerminalId: string | null = null): void {
-    this.presence.set(deviceId, { foreground, activeTerminalId, ts: Date.now() });
+  /**
+   * A device's report: in the foreground or not, the thread it views, and `view: 'chat'` while Chat is on its
+   * screen. Each report drops the entries older than the TTL, and the map keeps at most PRESENCE_MAX entries
+   * (the oldest report goes first), so a caller that invents device ids cannot grow it.
+   */
+  setPresence(deviceId: string, foreground: boolean, activeTerminalId: string | null = null, view: 'chat' | null = null): void {
+    const now = Date.now();
+    for (const [id, p] of this.presence) if (now - p.ts > PRESENCE_TTL_MS) this.presence.delete(id);
+    // Delete first, so the Map's insertion order is the order of the last report.
+    this.presence.delete(deviceId);
+    this.presence.set(deviceId, { foreground, activeTerminalId, view: view === 'chat' ? 'chat' : null, ts: now });
+    while (this.presence.size > PRESENCE_MAX) {
+      const oldest = this.presence.keys().next().value;
+      if (oldest === undefined) break;
+      this.presence.delete(oldest);
+    }
+  }
+
+  /** Design 6.2 rule 1: some device reported Chat in the foreground in the last 90 seconds. */
+  chatInForeground(): boolean {
+    const now = Date.now();
+    for (const p of this.presence.values()) {
+      if (p.foreground && p.view === 'chat' && now - p.ts <= PRESENCE_TTL_MS) return true;
+    }
+    return false;
   }
 
   /** "Notify unless viewing it": suppress only a fresh, foregrounded report of THIS thread. */

@@ -36,12 +36,13 @@ import { reconnectTerminalSockets } from './api/terminal-socket';
 import { useReconnect } from './stores/reconnect';
 import { useResume } from './hooks/useResume';
 import { resumeSockets } from './lib/resumeSockets';
-import { useSettings, loadSharedSettings } from './stores/settings';
+import { loadSharedSettings } from './stores/settings';
 import { useAgents } from './stores/agents';
 import { useLedgerCard } from './stores/ledgerCard';
 import { useShares } from './stores/shares';
 import { useServers } from './stores/servers';
 import { useViewing } from './stores/viewing';
+import { startPresence } from './lib/presence';
 import { useUI } from './stores/ui';
 import { bootDesktopNavigation, stopDesktopSync } from './stores/navigation';
 import { readPendingIntent } from './lib/pendingIntent';
@@ -176,20 +177,9 @@ export default function App() {
   // Hosted: a profile change from OS reloads the page once (lib/hostContext.ts). Local: nothing.
   useEffect(() => watchHostContext(), []);
 
-  useEffect(() => {
-    const report = () => {
-      if (!useSettings.getState().pushEnabled) return;
-      const fg = document.visibilityState === 'visible' && document.hasFocus();
-      void import('./lib/push').then((m) => m.reportPresence(fg, fg ? useViewing.getState().id : null)).catch(() => {});
-    };
-    report();
-    const unsub = useViewing.subscribe(report); // re-report when the viewed thread changes
-    document.addEventListener('visibilitychange', report);
-    window.addEventListener('focus', report);
-    window.addEventListener('blur', report);
-    const t = setInterval(report, 60_000); // keep genuinely-present devices fresh past the server's 90s TTL
-    return () => { unsub(); document.removeEventListener('visibilitychange', report); window.removeEventListener('focus', report); window.removeEventListener('blur', report); clearInterval(t); };
-  }, []);
+  // Presence (lib/presence.ts): every browser reports, with notifications on or off, the foreground only while
+  // the page is visible and used in the last 3 minutes, the viewed thread, and Chat on screen (design 6.3).
+  useEffect(() => startPresence({ send: (r) => void import('./lib/push').then((m) => m.reportPresence(r)).catch(() => {}) }), []);
 
   // Desktop: the active tab IS the viewed thread. Mobile: MobileApp owns this
   // (its level-2 leaf state), so don't fight it from here.
