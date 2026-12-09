@@ -37,8 +37,11 @@ import DispatchKit
 
     /// The attachments of the next message (Task 24), in the order they were added.
     private(set) var attachments: [Attachment] = []
-    /// Images that are being converted to JPEG; a send waits for none.
+    /// Images that wait for their conversion or are in it; a send waits for none.
     private(set) var converting = 0
+    /// The last image conversion: the next one waits for it (one decode at a time).
+    @ObservationIgnored private var conversions: Task<Void, Never>?
+    @ObservationIgnored private let convert: @Sendable (Data, String) -> ImageConverter.Prepared
 
     /// The voice button's action (Task 29 sets it).
     @ObservationIgnored var onTalk: (() -> Void)?
@@ -64,13 +67,16 @@ import DispatchKit
     }
 
     /// `outbox` nil: an Outbox of its own in a new temporary folder (tests).
-    init(chat: ChatStore, api: ChatAPI, cache: ChatCache, outbox: Outbox? = nil, draftDelay: Duration = .milliseconds(300)) {
+    /// `convert`: what each image goes through before it is attached (tests give their own).
+    init(chat: ChatStore, api: ChatAPI, cache: ChatCache, outbox: Outbox? = nil, draftDelay: Duration = .milliseconds(300),
+         convert: @escaping @Sendable (Data, String) -> ImageConverter.Prepared = { ImageConverter.prepare($0, mediaType: $1, maxBytes: AttachmentRules.maxImageBytes) }) {
         self.chat = chat
         self.api = api
         self.outbox = outbox ?? Outbox(api: api, folder: FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true),
                                        hasClientId: { true })
         self.cache = cache
         self.draftDelay = draftDelay
+        self.convert = convert
         text = cache.value(Self.draftKey) ?? ""
     }
 
@@ -105,31 +111,44 @@ import DispatchKit
 
     // MARK: - Attachments
 
-    static let unreadableImageText = "This image cannot be read."
+    static let unreadableImageText = ImageConverter.unreadableText
 
     /// Adds an item from Photos, the camera, Files or a paste. The check runs here, before any upload: a refused
-    /// item is not added and the notice says why. An image of another type becomes a JPEG off the main thread.
+    /// item is not added and the notice says why. Each image goes through `convert` off the main thread, one after
+    /// the other in the order of the adds: no location data, at most 4096 pixels on its long side, and a type that
+    /// Chat takes (`ImageConverter.prepare`).
     func add(data: Data, name: String, mediaType: String) {
         switch AttachmentRules.check(mediaType: mediaType, bytes: data.count) {
         case .refused(let why):
             say(why, error: true)
-        case .image:
-            append(Attachment(id: UUID(), name: name, mediaType: mediaType.lowercased(), data: data, isImage: true))
         case .file:
             append(Attachment(id: UUID(), name: name, mediaType: mediaType.lowercased(), data: data, isImage: false))
-        case .convertToJPEG:
+        case .image, .convertToJPEG:
             converting += 1
-            Task {
-                let jpeg = await Task.detached(priority: .userInitiated) { ImageConverter.jpeg(from: data, maxBytes: AttachmentRules.maxImageBytes) }.value
+            let previous = conversions, convert = convert, type = mediaType.lowercased()
+            conversions = Task { [weak self] in
+                await previous?.value
+                let out = await Task.detached(priority: .userInitiated) { convert(data, type) }.value
+                guard let self else { return }
                 converting -= 1
-                guard let jpeg else {
-                    say(ImageConverter.canRead(data) ? AttachmentRules.imageTooBigText : Self.unreadableImageText, error: true)
-                    return
+                switch out {
+                case .refused(let why):
+                    say(why, error: true)
+                case .image(let image, let media):
+                    append(Attachment(id: UUID(), name: Self.name(name, for: media, was: type), mediaType: media, data: image, isImage: true))
                 }
-                let base = (name as NSString).deletingPathExtension
-                append(Attachment(id: UUID(), name: "\(base.isEmpty ? "image" : base).jpg", mediaType: "image/jpeg", data: jpeg, isImage: true))
             }
         }
+    }
+
+    /// The image conversions of the adds so far are done (tests).
+    func conversionsDone() async { await conversions?.value }
+
+    /// The name of a converted image: the extension of its new type when the type changed.
+    nonisolated static func name(_ name: String, for media: String, was type: String) -> String {
+        guard media != type else { return name }
+        let base = (name as NSString).deletingPathExtension
+        return "\(base.isEmpty ? "image" : base).\(media == "image/png" ? "png" : "jpg")"
     }
 
     func remove(_ id: UUID) {

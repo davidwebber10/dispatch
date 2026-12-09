@@ -1,10 +1,14 @@
 import XCTest
+import UIKit
 import DispatchKit
 @testable import DispatchApp
 
 @MainActor
 final class ComposerAttachmentTests: XCTestCase {
     private let api = ComposerFakeAPI()
+
+    /// A real PNG (an image goes through the converter: data that is not an image is refused).
+    private let png = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { ctx in ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }
 
     private func composer() -> ComposerModel {
         let cache = try! ChatCache(url: composerCacheURL())
@@ -28,10 +32,18 @@ final class ComposerAttachmentTests: XCTestCase {
         XCTAssertEqual(m.notice, "This file is empty.")
     }
 
-    func testAnAttachmentMakesTheSendButtonAndRemoveTakesItAway() {
+    func testDataThatIsNotAnImageIsRefused() async {
+        let m = composer()
+        m.add(data: Data([1, 2, 3]), name: "shot.png", mediaType: "image/png")
+        await m.conversionsDone()
+        XCTAssertEqual(m.notice, "This image cannot be read.");  XCTAssertTrue(m.attachments.isEmpty)
+    }
+
+    func testAnAttachmentMakesTheSendButtonAndRemoveTakesItAway() async {
         let m = composer()
         XCTAssertEqual(m.rightButton, .voice)
-        m.add(data: Data([0x89, 0x50]), name: "shot.png", mediaType: "image/png")
+        m.add(data: png, name: "shot.png", mediaType: "image/png")
+        await m.conversionsDone()
         XCTAssertEqual(m.rightButton, .send);  XCTAssertTrue(m.attachments[0].isImage)
         m.remove(m.attachments[0].id)
         XCTAssertTrue(m.attachments.isEmpty);  XCTAssertEqual(m.rightButton, .voice)
@@ -39,13 +51,15 @@ final class ComposerAttachmentTests: XCTestCase {
 
     func testTheBodyHasTheImagesAndTheFilesInBase64() async {
         let m = composer()
-        m.add(data: Data([1, 2, 3]), name: "shot.png", mediaType: "image/png")
+        m.add(data: png, name: "shot.png", mediaType: "image/png")
         m.add(data: Data("a,b".utf8), name: "t.csv", mediaType: "text/csv")
+        await m.conversionsDone()
+        let image = try! XCTUnwrap(m.attachments.first(where: \.isImage))
         m.text = "/model sonnet"                                            // with an attachment, a command is a message
         await m.submit()
         let body = try! XCTUnwrap(api.sent.first)
         XCTAssertEqual(body.text, "/model sonnet")
-        XCTAssertEqual(body.images, [SendImage(media_type: "image/png", data: "AQID")])
+        XCTAssertEqual(body.images, [SendImage(media_type: "image/png", data: image.data.base64EncodedString())])
         XCTAssertEqual(body.files, [SendFile(name: "t.csv", media_type: "text/csv", data: "YSxi")])
         XCTAssertTrue(m.attachments.isEmpty)
         XCTAssertTrue(api.puts.isEmpty)
@@ -53,7 +67,8 @@ final class ComposerAttachmentTests: XCTestCase {
 
     func testAnAttachmentAloneIsSent() async {
         let m = composer()
-        m.add(data: Data([1]), name: "shot.png", mediaType: "image/png")
+        m.add(data: png, name: "shot.png", mediaType: "image/png")
+        await m.conversionsDone()
         await m.submit()
         XCTAssertEqual(api.sent.first?.text, "")
         XCTAssertEqual(api.sent.first?.images.count, 1)
