@@ -17,7 +17,7 @@ import { writeGrokHome, type McpServerEntry } from '../providers/grok-home.js';
 import { claudeSpinnerVerbs } from '../settings/harness-settings.js';
 import { dispatchClaudeSettings } from '../providers/claude-code.js';
 import { reportsStatus, ThreadConfigStore } from './thread-config.js';
-import { gatewayInfo, instructionsHome, osServerNames, osServersNote, PROMPT_INSTRUCTIONS_HARNESSES, resolveOsServerNames, rewriteInstructions, setCurrentOsServerNames } from '../os/os-servers.js';
+import { gatewayInfo, instructionsHome, osServerNames, osServersNote, PROMPT_INSTRUCTIONS_HARNESSES, reserveNonOsServerNames, reservedNonOsServerNames, resolveOsServerNames, rewriteInstructions, setCurrentOsServerNames } from '../os/os-servers.js';
 import { PLATFORM_NAME } from '../os/platform-name.js';
 import type { SessionWiring } from './session-wiring.js';
 import { publishToAgent } from '../privsep/paths.js';
@@ -433,8 +433,10 @@ export function enforceHostedMcp(specs: McpServerSpec[], profile: Profile, apply
  * which servers are company systems.
  */
 export function finalizeOsServers(specs: McpServerSpec[], prompts: string[], taken: readonly string[] = userClaudeServerNames(), harness?: string, info = gatewayInfo()): void {
+  // Every non-OS server name is reserved for the daemon's life (os/os-servers.ts), also from a spawn with no OS server.
+  reserveNonOsServerNames(specs);
   if (!specs.some((s) => s.osSystem)) return;
-  const resolved = resolveOsServerNames(specs, taken);
+  const resolved = resolveOsServerNames(specs, [...taken, ...reservedNonOsServerNames()]);
   specs.splice(0, specs.length, ...resolved);
   setCurrentOsServerNames(osServerNames(resolved));
   const note = osServersNote(resolved, PLATFORM_NAME);

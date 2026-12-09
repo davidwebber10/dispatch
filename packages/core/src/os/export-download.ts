@@ -100,8 +100,20 @@ function columnNames(columns: unknown): string[] {
     .filter((c): c is string => !!c);
 }
 
-/** The one text item added to the result after a save. */
-export function savedNote(relPath: string, exp: Json): string {
+/** A byte count in plain words: `512 bytes`, `14 KB`, `3.2 MB`. */
+function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The one text item added to the result after a save. `bytes`: the size of the saved file. */
+export function savedNote(relPath: string, exp: Json, bytes?: number): string {
+  // A file that is not a table (`kind: "file"`: a PDF, a picture, a workbook): no rows and no columns to name.
+  if (exp.kind === 'file') {
+    const size = typeof bytes === 'number' && Number.isFinite(bytes) ? ` (${sizeText(bytes)})` : '';
+    return `Saved to ${relPath}${size}. It is a file, not a table: open it with a tool or with code that reads this kind of file.`;
+  }
   const rows = typeof exp.row_count === 'number' && Number.isFinite(exp.row_count) ? `${exp.row_count} rows` : 'row count unknown';
   const cols = columnNames(exp.columns);
   const shown = cols.slice(0, MAX_NOTE_COLUMNS).join(', ');
@@ -223,6 +235,6 @@ export async function withSavedExport(
   const exp = exportOf(result);
   if (!exp || !Array.isArray(result.content)) return answer;
   const saved = await saveExport(deps, exp, workspace, extraHeaders);
-  const text = saved.ok ? savedNote(saved.relPath, exp) : failedNote(saved.reason);
+  const text = saved.ok ? savedNote(saved.relPath, exp, saved.bytes) : failedNote(saved.reason);
   return { ...answer, result: { ...result, content: [...result.content, { type: 'text', text }] } };
 }

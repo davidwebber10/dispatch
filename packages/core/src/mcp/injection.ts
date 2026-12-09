@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { publishToAgent } from '../privsep/paths.js';
+import { OS_HARNESS_TOOL_TIMEOUT_MS } from '../os/os-servers.js';
 
 export interface McpServerSpec {
   name: string;
@@ -81,7 +82,8 @@ export function composeInjection(
       // A reference, never the key itself, in the file that Claude reads.
       // A loopback HTTP entry when the key travels as a variable (not a key file): no process.
       if (s.http && s.authEnv && authVar === 'DISPATCH_AUTH') {
-        mcpServers[s.name] = { type: 'http', url: s.http.url, headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' } };
+        // A company-system server (hosted boxes only): Claude Code waits longer than the box's own wait for OS.
+        mcpServers[s.name] = { type: 'http', url: s.http.url, headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' }, ...(s.osSystem ? { timeout: OS_HARNESS_TOOL_TIMEOUT_MS } : {}) };
         codexArgs.push('-c', `mcp_servers.${s.name}.url=${JSON.stringify(s.http.url)}`);
         codexArgs.push('-c', `mcp_servers.${s.name}.bearer_token_env_var="DISPATCH_AUTH"`);
         // Codex Pretty: the thread config goes over a pipe, so it may carry the literal (as below).

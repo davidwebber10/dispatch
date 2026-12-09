@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { McpServerSpec } from '../mcp/injection.js';
 import { claudeSmartAllowRules, claudeSmartAskRules } from './approvals.js';
+import { reservedNonOsServerNames } from './os-servers.js';
 
 /** Claude Code's managed drop-in folder, and where the image links it (docker/hosted/Dockerfile). */
 export const CLAUDE_DROPIN_LINK = '/etc/claude-code/managed-settings.d';
@@ -82,7 +83,8 @@ export function allowListFor(specs: readonly McpServerSpec[]): Array<{ serverUrl
  * (code.claude.com/docs/en/managed-settings, "managed-settings.d").
  */
 export function businessDropIn(specs: readonly McpServerSpec[], ask: readonly string[] = claudeSmartAskRules()): Record<string, unknown> {
-  const allow = claudeSmartAllowRules(specs);
+  // This file exists on a hosted box only: the hosted rules (every tool of each company-system server).
+  const allow = claudeSmartAllowRules(specs, true);
   const permissions = { ...(allow.length ? { allow } : {}), ...(ask.length ? { ask: [...ask] } : {}) };
   return { allowManagedMcpServersOnly: true, allowedMcpServers: allowListFor(specs), ...(Object.keys(permissions).length ? { permissions } : {}) };
 }
@@ -91,6 +93,21 @@ export function businessDropIn(specs: readonly McpServerSpec[], ask: readonly st
 function unionRules(now: unknown, prior: unknown): string[] {
   const list = (v: unknown) => (Array.isArray(v) ? v : []).filter((r): r is string => typeof r === 'string');
   return [...new Set([...list(now), ...list(prior)])];
+}
+
+/** The server an MCP allow rule names (`mcp__<server>__…`, lower case), or null for another rule. */
+function ruleServer(rule: string): string | null {
+  return /^mcp__([a-z0-9-]+)__/i.exec(rule)?.[1]?.toLowerCase() ?? null;
+}
+
+/**
+ * The allow rules without any that names a server reserved for a non-OS server (os/os-servers.ts
+ * reservedNonOsServerNames): a rule an earlier thread wrote for its company-system server must not
+ * allow the tools of another server with that name in this or a later thread.
+ */
+function withoutReserved(allow: readonly string[], reserved: readonly string[]): string[] {
+  const r = new Set(reserved.map((n) => n.toLowerCase()));
+  return allow.filter((rule) => { const s = ruleServer(rule); return !s || !r.has(s); });
 }
 
 export interface DropInPaths { dir: string; link: string }
@@ -123,7 +140,7 @@ export function dropInFolderProblem(p: DropInPaths = dropInPaths(), uid: number 
  * Write (or remove, with null) the business drop-in. Returns null when the file is in place as asked,
  * else the reason. Root only: under any other user the folder is not trusted and nothing is written.
  */
-export function applyBusinessDropIn(doc: Record<string, unknown> | null, p: DropInPaths = dropInPaths(), uid: number | null = ownUid(), owner = 0): string | null {
+export function applyBusinessDropIn(doc: Record<string, unknown> | null, p: DropInPaths = dropInPaths(), uid: number | null = ownUid(), owner = 0, reserved: readonly string[] = reservedNonOsServerNames()): string | null {
   const problem = dropInFolderProblem(p, uid, owner);
   const file = path.join(p.dir, BUSINESS_DROPIN_FILE);
   if (doc === null) {
@@ -145,7 +162,7 @@ export function applyBusinessDropIn(doc: Record<string, unknown> | null, p: Drop
       merged = { ...doc, allowedMcpServers: [...now, ...prior.filter((e) => !seen.has(JSON.stringify(e)))] };
       // The permission rules grow the same way (another thread's server names may differ after a collision).
       const nowPerms = (doc.permissions ?? {}) as { allow?: unknown; ask?: unknown };
-      const allow = unionRules(nowPerms.allow, old.permissions?.allow);
+      const allow = withoutReserved(unionRules(nowPerms.allow, old.permissions?.allow), reserved);
       const ask = unionRules(nowPerms.ask, old.permissions?.ask);
       if (allow.length || ask.length) merged = { ...merged, permissions: { ...nowPerms, ...(allow.length ? { allow } : {}), ...(ask.length ? { ask } : {}) } };
     } catch { /* an unreadable file is replaced */ }

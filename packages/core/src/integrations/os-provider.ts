@@ -96,6 +96,13 @@ const EMPTY: OsConnectionsState = {
   osPublicUrl: null, osTools: null, modelAccess: null, modelProxy: null, reachable: true, error: null, fetchedAt: null,
 };
 
+/**
+ * After the daemon starts, the platform is asked again at these delays until the boot answer is settled
+ * (`startBootRefresh`), so an answer that comes a few seconds late arrives in seconds, not at the next
+ * minute's poll. 63 s in all; then the regular poll (`ttlMs`) and the failure retry take over.
+ */
+export const BOOT_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000];
+
 export interface OsConnectionsOptions {
   baseUrl?: string;
   boxToken?: string;
@@ -148,6 +155,9 @@ export class OsConnectionsProvider {
   private retryDelay: number;
   private stopped = false;
   private listeners = new Set<(s: OsConnectionsState, prev: OsConnectionsState) => void>();
+  private bootTimer: NodeJS.Timeout | null = null;
+  private bootDone = false;
+  private bootListeners = new Set<() => void>();
 
   constructor(opts: OsConnectionsOptions = {}) {
     this.baseUrl = (opts.baseUrl ?? process.env.OS_BASE_URL)?.replace(/\/+$/, '') || undefined;
@@ -310,9 +320,51 @@ export class OsConnectionsProvider {
     this.pollTimer.unref?.();
   }
 
+  /**
+   * The first answers after the daemon starts: ask now, then again at each of `delaysMs` until
+   * `settled(state)` holds or the delays run out (then the boot is settled either way, and the regular
+   * poll goes on). `settled` default: the platform answered. Resolves when the boot is settled. Not
+   * hosted: settled at once, nothing asked.
+   */
+  async startBootRefresh(
+    settled: (s: OsConnectionsState) => boolean = (s) => s.reachable && s.fetchedAt !== null,
+    delaysMs: readonly number[] = BOOT_RETRY_DELAYS_MS,
+  ): Promise<void> {
+    if (!this.enabled) { this.finishBoot(); return; }
+    for (let i = 0; ; i++) {
+      if (this.stopped || this.bootDone) return;
+      const st = await this.refresh();
+      let ok = false;
+      try { ok = settled(st); } catch { ok = false; }
+      if (ok || i >= delaysMs.length || this.stopped) { this.finishBoot(); return; }
+      await new Promise<void>((r) => {
+        this.bootTimer = setTimeout(() => { this.bootTimer = null; r(); }, delaysMs[i]);
+        this.bootTimer.unref?.();
+      });
+    }
+  }
+
+  /** True when the first answers after start are settled (`startBootRefresh`), or this box is not hosted. */
+  get bootSettled(): boolean { return !this.enabled || this.bootDone; }
+
+  /** Called once, when the boot answers are settled. Returns an unsubscribe. */
+  onBootSettled(fn: () => void): () => void {
+    this.bootListeners.add(fn);
+    return () => { this.bootListeners.delete(fn); };
+  }
+
+  private finishBoot(): void {
+    if (this.bootDone) return;
+    this.bootDone = true;
+    for (const fn of this.bootListeners) { try { fn(); } catch { /* a listener never breaks the boot */ } }
+    this.bootListeners.clear();
+  }
+
   /** Stop the background retry and the poll (daemon stop). */
   stop(): void {
     this.stopped = true;
+    if (this.bootTimer) clearTimeout(this.bootTimer);
+    this.bootTimer = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     if (this.pollTimer) clearInterval(this.pollTimer);

@@ -36,6 +36,23 @@ of a business person). See `packages/core/src/os/approvals.ts`.
   has not connected yet gets a server too, with its one `connect` tool; when the person connects it,
   a running thread gets the real tools by MCP `list_changed` where its harness allows it (see "Live
   tool changes" below). The `connections` server also has the box's own `refresh` tool.
+- **How long one company tool call may take.** The box waits 110 s for OS to answer one call
+  (`os/tools-proxy.ts` `OS_TOOL_CALL_TIMEOUT_MS`). The chain: OS's own call to the vendor system takes
+  up to 70 s (a Databricks SQL statement waits 50 s under a 70 s HTTP timeout; an Acumatica read 60 s),
+  and a call can wait up to 30 s in OS's queue (4 calls at a time for each person) before it starts. OS
+  sends one JSON body, so the connection is silent the whole time, and the load balancer between the
+  box and OS closes an idle connection at 120 s. The value must stay below 120 s. The harness waits
+  longer than the box: Claude Code gets a per-server `timeout` of 120 s on each company-system server
+  (`os/os-servers.ts` `OS_HARNESS_TOOL_TIMEOUT_MS`; without it Claude Code ends a call to an HTTP
+  server after 60 s); Codex's default is 300 s and needs nothing. OpenCode (its MCP SDK's default
+  request timeout is 60 s) is not changed: its per-server `timeout` is also its connect timeout.
+- **One slow call is not an outage.** A call that OS does not answer in 110 s gets the tool error
+  `tool_timeout`: this one tool did not answer and Dispatch stopped waiting, OS and the other company
+  tools still work, the work may still finish in OS (for a change, read the record before you try
+  again; for a read, ask for less). The provider stays reachable and the thread gets no notice. Only a
+  refused or broken connection, or a 502/503/504 from the load balancer (OS is not there), gives
+  `os_unreachable`, flags the provider and posts the one "not reachable" notice. Any other OS 5xx for
+  a call is that call's own failure (`tool_failed`, with OS's message).
 - **The Inbox for a headless view.** `GET /api/inbox` and the routes of docs/headless-api.md section 11:
   the drops of the Inbox plugin and their files, for the owner only. The tool and server titles read
   "Inbox" on a hosted box (the plugin MCP server gets `DISPATCH_HOSTED=1`).
@@ -355,6 +372,33 @@ So the image keeps `forceLoginMethod` OUT of its main file and in the drop-in
   the drop-in folder) has `forceLoginMethod`. Like `privsep-v1`, it is a fact of the moment.
 - `DISPATCH_ALLOW_MODEL_GATEWAY=1` writes no login drop-in.
 
+**A company thread in the first minute after a start.** The drop-in is there from the container's
+start, so a company thread that starts before the daemon lifts it stops with the refusal above. Box
+logs of two starts showed `claude.login-policy` `forced:false` about 61 s after `daemon.start`, which
+is the 60 s poll (`OsConnectionsProvider.startPolling`). In other starts it came in 1 to 3 s. The
+cause: the first answer after the start was reachable but granted no company Claude model (the
+platform reads the capabilities of a new start after it wakes the box, and until then
+`box_may_use_company_model` is false). That answer was fresh and reachable, so neither a spawn nor
+the background retry asked again: the next question was the poll, a minute later. Each send in that
+minute started the thread again, and each start failed.
+
+The fix (all hosted only, `daemon/build.ts`; a local install sets no gate and nothing changes):
+
+- **A quick boot schedule.** At start the daemon asks the platform now, then at 1, 2, 4, 8, 16 and
+  32 s (`BOOT_RETRY_DELAYS_MS`, `startBootRefresh` in `integrations/os-provider.ts`), until the
+  answer is settled: reachable, and it grants a company Claude model (or the gateway mode is on).
+  An answer that grants nothing after these delays is the answer: the boot is settled, the forced
+  login stays (fail closed) and the 60 s poll goes on.
+- **A company thread waits for that decision** (`os/company-login-gate.ts`, `sessions/thread-spawner.ts`).
+  A structured Claude Code thread with `modelSource: 'company'` starts at once when no managed file
+  forces the login. While the boot is not settled it does not start: it shows `Starting…`, waits up
+  to 90 s (`COMPANY_LOGIN_WAIT_MS`), then starts and gets the message it was sent. When the boot is
+  settled and the login is still forced, or the 90 s run out, it does not start and fails with one
+  plain sentence (example: "Company tools and the company model are not ready yet. Try again in a
+  minute."), never the harness's text. One wait per thread: a second send joins the first wait, so
+  the starts are not repeated. A PTY (CLI) company thread does not wait: it fails at once with the
+  same sentence. A thread that does not use the company model never waits.
+
 ## The two tokens
 
 `DISPATCH_BOX_TOKEN` admits requests to the daemon. `OS_BOX_TOKEN` signs the daemon's calls to the
@@ -601,7 +645,7 @@ every user, project and command-line setting, so they also hold for a harness an
 | Harness | File | What it does |
 | --- | --- | --- |
 | Claude Code 2.1.322 | `/etc/claude-code/managed-settings.json` | `permissions.disableBypassPermissionsMode: "disable"`; `allowManagedHooksOnly: true`; `allowManagedPermissionRulesOnly: true`; `disableClaudeAiConnectors: true`; `spinnerVerbs` (the POLYWOOD set, mode `replace`, added at build from `packages/web/src/lib/spinnerWords.ts`) |
-| Claude Code 2.1.322 | `/etc/claude-code/managed-settings.d/` | a link to `/run/dispatch/claude-policy` (root, `0755`); `10-dispatch-login.json` (`forceLoginMethod: "claudeai"`) is there by default, and the daemon lifts it only for a company-billed person (see "Company models"); under the business profile the daemon writes `50-dispatch-business-mcp.json` there (see "Company systems only through the platform"); that file also carries the smart-approvals `permissions.allow` rules for the box's own card-only and state-only tools (`mcp__<system>__connect`, `mcp__connections__list`, `mcp__connections__refresh`), because `allowManagedPermissionRulesOnly` makes Claude Code ignore rules from `--settings` |
+| Claude Code 2.1.322 | `/etc/claude-code/managed-settings.d/` | a link to `/run/dispatch/claude-policy` (root, `0755`); `10-dispatch-login.json` (`forceLoginMethod: "claudeai"`) is there by default, and the daemon lifts it only for a company-billed person (see "Company models"); under the business profile the daemon writes `50-dispatch-business-mcp.json` there (see "Company systems only through the platform"); that file also carries the smart-approvals `permissions.allow` rules for the company-system servers (`mcp__<server>__*` for each, see "Approvals of company tools"), because `allowManagedPermissionRulesOnly` makes Claude Code ignore rules from `--settings` |
 | Codex 0.167.0 | `/etc/codex/requirements.toml` | `allowed_approval_policies = ["untrusted", "on-request"]`; `allowed_sandbox_modes = ["read-only", "workspace-write", "danger-full-access"]` (the box is the sandbox, above); `[features] apps = false`, `plugins = false` |
 | OpenCode 1.19.5 | none | It has a managed config folder (`/etc/opencode`), but an environment variable moves it, and its effect on the flag that skips permissions was not measured (that needs a model). No policy is shipped for it |
 
@@ -624,6 +668,54 @@ What the policy does not close: an agent can still start a second harness in its
 or give a second harness its own program to answer the questions (`--permission-prompt-tool`), or call
 the model with a client of its own. The harness's risk judgement sees the command that would do so; no
 file in the image can forbid it. It closes the flags, which is what the review asked for.
+
+## Approvals of company tools
+
+The rule: the platform decides for company tools; Dispatch decides for everything else.
+
+The platform is the authority for a company tool. Every call goes to its gateway, which checks the
+person's grant for that tool on every call. A tool that changes something outside the box does not run
+on the call: the platform keeps a pending request and shows the person its own approval card in the
+OS page, and the change runs only after the person approves there. So a Dispatch question for a change
+is a second question for the same change, and a Dispatch question for a read protects nothing that the
+platform does not already decide.
+
+On a hosted box a smart-approvals Claude Code thread therefore allows every tool of every company-system
+server without a Dispatch question and without the auto-mode classifier (`os/approvals.ts`
+`claudeSmartAllowRules`): one rule `mcp__<server>__*` for each server that the box's company-tools
+proxy serves, by the server's name in that thread (`connections`, `acumatica`, `google-drive`, an
+`os-<name>` after a collision). Business: in the managed drop-in `50-dispatch-business-mcp.json`.
+Developer: in the thread's `--settings` (the developer image has no `allowManagedPermissionRulesOnly`).
+Built-in tools (Bash, Write, WebFetch, …), Dispatch's own `dispatch` server, plugin servers, the
+platform-attached servers, the person's integrations and every other server: unchanged (the classifier
+and the cards decide). A local install: unchanged (the `connect` / `list` / `refresh` rules only, and
+it has no company-system server).
+
+Why no other server can take an allowed name:
+
+- Claude Code 2.1.299 and later (the image pins 2.1.322) apply an MCP allow rule only to the server it
+  names, by the server's whole normalized name: `mcp__crm__*` does not allow `crm__x`, `crm_` or `crm-tools`.
+- A company-system server name is `[a-z0-9-]` only (`serverNameFor`), so Claude Code spells it
+  unchanged; a rule is written only for such a name (`osServerAllowRule`).
+- A hosted Claude Code thread loads only the servers Dispatch passes (`--strict-mcp-config`; business
+  also `allowManagedMcpServersOnly`), so no user, project or run-time server and no account connector
+  loads. A plugin's server is spelled `plugin_<plugin>_<server>`, which has a `_`.
+- Among the servers Dispatch passes, any other server keeps its name and the company-system server
+  becomes `os-<name>` (`resolveOsServerNames`), also when the names differ only in letter case, and
+  also for a name a non-OS server had in an earlier spawn since the daemon started
+  (`reservedNonOsServerNames`). The drop-in is one file for the box and only grows while the profile
+  stays business, so a rule there that names a reserved name is dropped at the next business spawn.
+
+Not changed:
+
+- Codex: Dispatch writes no per-tool rule; Codex's own approval policy (`on-request`, the
+  `auto_review` reviewer in smart mode) decides, with each server's default
+  `default_tools_approval_mode` (`auto`, codex-rs 0.167.0). Codex reads the person's own
+  `~/.codex/config.toml` servers too.
+- OpenCode and Grok (static rules: company read tools by verb). A rule for a whole company server
+  would be a name pattern (`<server>_*`), and a server of the person's own global config (OpenCode's
+  `~/.config/opencode`, Grok's `config.toml` through `GROK_HOME`), which an agent can write, could
+  take a name that matches it. Neither harness is available to a business person.
 
 ## Company systems only through the platform (MCP servers of a thread)
 
