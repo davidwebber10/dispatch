@@ -30,6 +30,10 @@ import DispatchKit
     /// Set by ChatSideButtons: the Inbox is over Chat; the page of this thread is over Chat.
     var inboxShown = false
     var threadShown: String?
+    /// Set by ChatSideButtons and PushLayer: the Threads sheet or Settings covers the transcript (Chat is then not
+    /// on screen; review F10c).
+    var threadsSheetShown = false
+    var settingsShown = false
     /// What is on screen now (for presence and the foreground banner).
     private(set) var place: ScreenPlace = .other
     /// The facts said: no `apns-v1`.
@@ -318,7 +322,8 @@ import DispatchKit
             await retryUploadNow()
         }
         self.active = active
-        let now: ScreenPlace = !active || voice ? .other : threadShown.map(ScreenPlace.thread) ?? (inboxShown ? .inbox : .chat)
+        let covered = settingsShown || threadsSheetShown
+        let now: ScreenPlace = !active || voice ? .other : threadShown.map(ScreenPlace.thread) ?? (inboxShown ? .inbox : covered ? .other : .chat)
         let changed = now != place
         place = now
         if changed {

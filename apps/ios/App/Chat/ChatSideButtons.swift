@@ -72,6 +72,7 @@ struct ChatSideButtons: View {
         }
         .onChange(of: showInbox, initial: true) { _, shown in model.push.inboxShown = shown }
         .onChange(of: openThread?.id, initial: true) { _, id in model.push.threadShown = id }
+        .onChange(of: showThreads, initial: true) { _, shown in model.push.threadsSheetShown = shown }
         .onChange(of: inbox.unread) { _, unread in Task { await model.push.badge(unread) } }
         #if DEBUG
         // A screen check opens the Inbox or the Threads sheet at launch: `-open inbox`, `-open threads`.

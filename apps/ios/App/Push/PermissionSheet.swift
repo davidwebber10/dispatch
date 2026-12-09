@@ -73,14 +73,16 @@ struct PushLayer: View {
     let model: AppModel
     @Environment(\.scenePhase) private var scenePhase
 
-    private struct Screen: Equatable { var active: Bool; var voice: Bool; var inbox: Bool; var thread: String? }
+    private struct Screen: Equatable { var active: Bool; var voice: Bool; var inbox: Bool; var thread: String?; var covered: Bool }
 
     var body: some View {
         let push = model.push
         BottomSheet(isPresented: Binding(get: { push.showPermission }, set: { if !$0 { push.notNow() } })) {
             PermissionSheet(push: push)
         }
-        .onChange(of: Screen(active: scenePhase == .active, voice: model.voice.showScreen, inbox: push.inboxShown, thread: push.threadShown), initial: true) { _, s in
+        .onChange(of: Screen(active: scenePhase == .active, voice: model.voice.showScreen, inbox: push.inboxShown, thread: push.threadShown,
+                             covered: model.showSettings || push.threadsSheetShown), initial: true) { _, s in
+            push.settingsShown = model.showSettings
             Task { await push.update(active: s.active, voice: s.voice) }
         }
         #if DEBUG

@@ -246,6 +246,29 @@ final class PushModelTests: XCTestCase {
         XCTAssertEqual(api.all.last, .init(what: "presence", deviceId: "dev-1", foreground: false, chat: false))
     }
 
+    /// Review F10c: "Chat is on screen" only when the transcript is the top view: Settings or the Threads sheet
+    /// over Chat is another place.
+    func testSettingsOrTheThreadsSheetOverChatIsNotChat() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        await m.update(active: true, voice: false)
+        XCTAssertEqual(m.place, .chat)
+        m.settingsShown = true
+        await m.update(active: true, voice: false)
+        XCTAssertEqual(m.place, .other)
+        XCTAssertEqual(api.all.last, .init(what: "presence", deviceId: "dev-1", foreground: true, chat: false))
+        m.settingsShown = false
+        m.threadsSheetShown = true
+        await m.update(active: true, voice: false)
+        XCTAssertEqual(m.place, .other)
+        m.threadsSheetShown = false
+        await m.update(active: true, voice: false)
+        XCTAssertEqual(m.place, .chat)
+    }
+
     func testTheForegroundBanner() async {
         let m = model()
         await m.update(active: true, voice: false)
