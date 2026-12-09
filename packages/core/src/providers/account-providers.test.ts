@@ -26,6 +26,12 @@ describe('the account provider table', () => {
     expect(ACCOUNT_PROVIDER_SPECS.grok.resumeSurvivesSwitch).toBe(true);
   });
 
+  it('gives an Antigravity account its folder as HOME; a switch of account starts a new conversation (Task 11 C1 not run)', () => {
+    expect(ACCOUNT_PROVIDER_SPECS.agy.env('/d/a')).toEqual({ HOME: '/d/a' });
+    expect(ACCOUNT_PROVIDER_SPECS.agy.addable).toBe(true);
+    expect(ACCOUNT_PROVIDER_SPECS.agy.resumeSurvivesSwitch).toBe(false);
+  });
+
   it('knows its providers', () => {
     expect(ACCOUNT_PROVIDERS.every(isAccountProvider)).toBe(true);
     expect([isAccountProvider('opencode'), isAccountProvider(undefined), isAccountProvider('claude-code')]).toEqual([false, false, false]);

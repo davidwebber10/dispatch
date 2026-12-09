@@ -39,8 +39,13 @@ export const ACCOUNT_PROVIDER_SPECS: Record<AccountProvider, AccountProviderSpec
   // own `auth.json`, and GROK_AUTH_PATH points the CLI at it. Config, plugins, memory and sessions
   // stay in the one Grok home, so a thread can change account and continue its conversation.
   grok: { type: 'grok', title: 'Grok', harnessTitle: 'Grok', folder: 'grok-accounts', env: (dir) => ({ GROK_AUTH_PATH: `${dir}/auth.json` }), resumeSurvivesSwitch: true, addable: true },
-  // Task 13 of the 4.22.0 plan sets `env` and `addable` for Antigravity.
-  agy: { type: 'antigravity', title: 'Antigravity', harnessTitle: 'Antigravity', folder: 'agy-accounts', env: () => ({}), resumeSurvivesSwitch: true, addable: false },
+  // An Antigravity account (plan 2026-12-08 Task 13): its folder stands in for the home folder
+  // (providers/agy-account-home.ts), and HOME points `agy` at it.
+  // resumeSurvivesSwitch is the SAFE value until Task 11's C1 (does a conversation continue under
+  // another Google login?) has run with the owner: a switch of account drops the resume handle, as a
+  // Codex switch does. The account's `.gemini` is its own (empty) folder for now, so its
+  // conversations are not where the other login looks for them anyway.
+  agy: { type: 'antigravity', title: 'Antigravity', harnessTitle: 'Antigravity', folder: 'agy-accounts', env: (dir) => ({ HOME: dir }), resumeSurvivesSwitch: false, addable: true },
 };
 
 export function isAccountProvider(v: unknown): v is AccountProvider {

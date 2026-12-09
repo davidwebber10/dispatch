@@ -234,6 +234,26 @@ export async function detectProvider(name: ProviderName, opts?: { fresh?: boolea
   return { name, installed: true, version, signedIn };
 }
 
+/**
+ * Whether `agy` is signed in under an environment (plan 2026-12-08 Task 13): `agy models` run with
+ * it, read with the `agy` rule above. For an added Antigravity account the environment holds its
+ * HOME. 'unknown' when the CLI could not be run or said something not known; no cache here (the
+ * accounts route keeps an answer for 30 seconds). `bin` is a test seam.
+ */
+export async function agySignedInWith(env: Record<string, string>, opts: { bin?: string } = {}): Promise<boolean | 'unknown'> {
+  const bin = opts.bin ?? await resolveBin('agy');
+  if (!bin) return 'unknown';
+  const probe = AUTH_PROBES.agy;
+  try {
+    const { stdout, stderr } = await exec(bin, probe.args, { timeout: 5000, env: childEnv(env) });
+    return probe.read(`${stdout}\n${stderr}`);
+  } catch (err) {
+    const out = err as { stdout?: string; stderr?: string };
+    if (typeof out?.stdout === 'string' || typeof out?.stderr === 'string') return probe.read(`${out.stdout ?? ''}\n${out.stderr ?? ''}`);
+    return 'unknown';
+  }
+}
+
 export async function detectAllProviders(opts?: { fresh?: boolean }): Promise<ProviderStatus[]> {
   return Promise.all(PROVIDER_NAMES.map((n) => detectProvider(n, opts)));
 }

@@ -12,6 +12,7 @@ import { AccountsStore } from '../../src/auth/accounts.js';
 import { ClaudeLoginService } from '../../src/auth/claude-login.js';
 import { createAccountsRouter, type PinnedThread } from '../../src/routes/accounts.js';
 import type { CodexLoginSession } from '../../src/auth/codex-login.js';
+import { setPrivsepForTest } from '../../src/privsep/config.js';
 
 /** The accounts routes (multi-account): names, identities and the delete notice's thread list. */
 describe('accounts routes', () => {
@@ -64,7 +65,7 @@ describe('accounts routes', () => {
     expect(r.body.grok.map((a: any) => a.id)).toEqual(['cli']);
     expect(r.body.agy.map((a: any) => a.id)).toEqual(['cli']);
     expect(r.body.defaults).toEqual({ claude: 'cli', codex: 'cli', grok: 'cli', agy: 'cli' });
-    expect(r.body.addable).toEqual(['claude', 'codex', 'grok']);
+    expect(r.body.addable).toEqual(['claude', 'codex', 'grok', 'agy']);
     expect(r.body.grok[0]).toMatchObject({ threadCount: 0 });
     expect(r.body.grok[0].signedIn).toBeUndefined();
     expect(r.body.agy[0]).toMatchObject({ threadCount: 0 });
@@ -93,11 +94,21 @@ describe('accounts routes', () => {
     await request(app).delete(`/api/accounts/grok/${add.body.id}`).expect(200);
     expect(fs.existsSync(folder)).toBe(false);
     expect(store.view().grok.map((a) => a.id)).toEqual(['cli']);
-    // Antigravity takes no new account until its own task; Claude adds through its login; a stranger is unknown.
-    await request(app).post('/api/accounts/agy').send({ label: 'x' }).expect(404);
+    // Claude adds through its login; a stranger is unknown.
     await request(app).post('/api/accounts/claude').send({ label: 'x' }).expect(404);
     await request(app).post('/api/accounts/opencode').send({ label: 'x' }).expect(404);
-    expect(store.view().agy.map((a) => a.id)).toEqual(['cli']);
+  });
+
+  // Plan 2026-12-08 Task 13: under privilege separation the daemon writes no links (as writeGrokHome),
+  // so no new Antigravity account is offered there.
+  it('under privilege separation Antigravity takes no new account', async () => {
+    setPrivsepForTest({ agentUid: 1000, agentGid: 1000, stateDir: path.join(dir, 'state'), agentRunDir: path.join(dir, 'run'), agentDataDir: path.join(dir, 'agent'), agentHome: dir });
+    try {
+      const r = await request(app).get('/api/accounts').expect(200);
+      expect(r.body.addable).toEqual(['claude', 'codex', 'grok']);
+      await request(app).post('/api/accounts/agy').send({ label: 'x' }).expect(404);
+      expect(store.view().agy.map((a) => a.id)).toEqual(['cli']);
+    } finally { setPrivsepForTest(undefined); }
   });
 
   it('a Codex account is still added at POST /codex', async () => {
@@ -311,5 +322,114 @@ describe('terminalsDb.listPinnedToAccount', () => {
     db.prepare(`UPDATE terminals SET archived_at = '2026-11-06' WHERE id = 'b'`).run();
     expect(terminalsDb.listPinnedToAccount(db, 'claude-code', 'work').map((t) => t.id)).toEqual(['a']);
     expect(terminalsDb.listPinnedToAccount(db, 'codex', 'work').map((t) => t.id)).toEqual(['c']);
+  });
+});
+
+/** Sign an Antigravity account in with the in-app flow (plan 2026-12-08 Task 13). */
+describe('agy account sign-in routes', () => {
+  let dir: string;
+  let store: AccountsStore;
+  let app: express.Express;
+  let session: any;
+  let signedInCalls: string[];
+  let agyLogin: { start: ReturnType<typeof vi.fn>; status: ReturnType<typeof vi.fn>; submit: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn> };
+  const same = { 'Sec-Fetch-Site': 'same-origin' };
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'accounts-agy-login-'));
+    store = new AccountsStore(dir, path.join(dir, 'home'));
+    session = null;
+    signedInCalls = [];
+    agyLogin = {
+      start: vi.fn(async (t: { accountId: string }) => { session = { id: 's1', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/x', error: null, createdAt: 'now', accountId: t.accountId }; return session; }),
+      status: vi.fn((accountId?: string) => (session && session.accountId === accountId ? session : null)),
+      submit: vi.fn(async () => ({ ...session, status: 'complete' })),
+      cancel: vi.fn(),
+    };
+    app = express();
+    app.use(express.json());
+    app.use('/api/accounts', createAccountsRouter(store, { offersFolderLogin: false } as any, {
+      agyLogin: agyLogin as any,
+      agyEnv: (id) => ({ HOME: `/h/${id}` }),
+      agySignedIn: async (id) => { signedInCalls.push(id); return false; },
+    }));
+  });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('adds an Antigravity account and signs it in with the code', async () => {
+    const add = await request(app).post('/api/accounts/agy').set(same).send({ label: 'Google two' }).expect(201);
+    const id = add.body.id as string;
+    const list = await request(app).get('/api/accounts').set(same).expect(200);
+    expect(list.body.agy[1]).toMatchObject({ id, label: 'Google two', kind: 'folder', signedIn: false });
+    expect(list.body.agy[0].signedIn).toBeUndefined(); // the CLI login is not asked here
+    const started = await request(app).post(`/api/accounts/agy/${id}/login`).set(same).expect(200);
+    expect(started.body).toMatchObject({ status: 'awaiting_code', accountId: id });
+    expect(agyLogin.start).toHaveBeenCalledWith({ accountId: id, env: { HOME: `/h/${id}` } });
+    expect((await request(app).get(`/api/accounts/agy/${id}/login`).set(same).expect(200)).body.session.id).toBe('s1');
+    const done = await request(app).post(`/api/accounts/agy/${id}/login/code`).set(same).send({ code: 'X', id: 's1' }).expect(200);
+    expect(done.body.status).toBe('complete');
+    expect(agyLogin.submit).toHaveBeenCalledWith('X', 's1');
+    await request(app).delete(`/api/accounts/agy/${id}/login`).set(same).expect(204);
+    expect(agyLogin.cancel).toHaveBeenCalledWith(id);
+  });
+
+  it('refuses the CLI login (400) and an unknown account (404), and starts nothing', async () => {
+    await request(app).post('/api/accounts/agy/cli/login').set(same).expect(400);
+    await request(app).post('/api/accounts/agy/nope/login').set(same).expect(404);
+    await request(app).get('/api/accounts/agy/nope/login').set(same).expect(404);
+    await request(app).post('/api/accounts/agy/nope/login/code').set(same).send({ code: 'X' }).expect(404);
+    await request(app).delete('/api/accounts/agy/cli/login').set(same).expect(400);
+    expect(agyLogin.start).not.toHaveBeenCalled();
+    expect(agyLogin.cancel).not.toHaveBeenCalled();
+  });
+
+  it('a code for an account whose attempt is not running is refused, and reaches no other attempt', async () => {
+    const a = store.addFolderAccount('agy', 'A');
+    const b = store.addFolderAccount('agy', 'B');
+    await request(app).post(`/api/accounts/agy/${a.id}/login`).set(same).expect(200);
+    const r = await request(app).post(`/api/accounts/agy/${b.id}/login/code`).set(same).send({ code: 'X' }).expect(400);
+    expect(r.body.error).toMatch(/ended/);
+    expect(agyLogin.submit).not.toHaveBeenCalled();
+    // With no id, the code goes to this account's own attempt.
+    await request(app).post(`/api/accounts/agy/${a.id}/login/code`).set(same).send({ code: 'Y' }).expect(200);
+    expect(agyLogin.submit).toHaveBeenCalledWith('Y', 's1');
+  });
+
+  it('the signed-in answer of an account is kept for 30 seconds', async () => {
+    let now = 1_000_000;
+    const a = express();
+    a.use(express.json());
+    a.use('/api/accounts', createAccountsRouter(store, { offersFolderLogin: false } as any, { now: () => now, agySignedIn: async (id) => { signedInCalls.push(id); return true; } }));
+    const g = store.addFolderAccount('agy', 'G');
+    expect((await request(a).get('/api/accounts').expect(200)).body.agy[1].signedIn).toBe(true);
+    now += 29_000;
+    await request(a).get('/api/accounts').expect(200);
+    expect(signedInCalls).toEqual([g.id]);
+    now += 2_000;
+    await request(a).get('/api/accounts').expect(200);
+    expect(signedInCalls).toEqual([g.id, g.id]);
+  });
+
+  it('a slow sign-in check never holds the list', async () => {
+    const a = express();
+    a.use(express.json());
+    a.use('/api/accounts', createAccountsRouter(store, { offersFolderLogin: false } as any, { agySignedIn: () => new Promise(() => {}), profileWaitMs: 50 }));
+    store.addFolderAccount('agy', 'G');
+    const r = await request(a).get('/api/accounts').expect(200);
+    expect(r.body.agy[1].signedIn).toBeUndefined();
+  });
+
+  it('with no sign-in service the routes answer 501', async () => {
+    const a = express();
+    a.use(express.json());
+    a.use('/api/accounts', createAccountsRouter(store, {} as any, {}));
+    const g = store.addFolderAccount('agy', 'G');
+    await request(a).post(`/api/accounts/agy/${g.id}/login`).set(same).expect(501);
+  });
+
+  it('removing an Antigravity account ends its sign-in attempt', async () => {
+    const g = store.addFolderAccount('agy', 'G');
+    await request(app).delete(`/api/accounts/agy/${g.id}`).set(same).expect(200);
+    expect(agyLogin.cancel).toHaveBeenCalledWith(g.id);
   });
 });

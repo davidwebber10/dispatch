@@ -443,6 +443,11 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'POST /api/accounts/codex/:id/login': allow(),
   'GET /api/accounts/codex/:id/login': allow(),
   'DELETE /api/accounts/codex/:id/login': allow(),
+  // An Antigravity account's in-app sign-in (plan 2026-12-08): the same verdict as the Setup screen's.
+  'POST /api/accounts/agy/:id/login': refuse('setup.signin'), // the answer holds a sign-in link
+  'POST /api/accounts/agy/:id/login/code': refuse('setup.signin'),
+  'GET /api/accounts/agy/:id/login': refuse('setup.signin'),
+  'DELETE /api/accounts/agy/:id/login': refuse('setup.signin'),
   'PUT /api/accounts/:provider/default': allow(),
   'DELETE /api/accounts/:provider/:id': allow(),
 

@@ -21,6 +21,7 @@ import {
   ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, accountProviderOfType, isAccountProvider,
   type AccountProvider, type FolderAccountProvider,
 } from '../providers/account-providers.js';
+import { refreshAgyAccountHome } from '../providers/agy-account-home.js';
 
 export { ACCOUNT_PROVIDERS, type AccountProvider, type FolderAccountProvider };
 export const CLI_ACCOUNT_ID = 'cli';
@@ -312,12 +313,40 @@ export class AccountsStore {
     const i = list.findIndex((a) => a.id === id);
     if (i < 0) return false;
     const [gone] = list.splice(i, 1);
-    if (provider !== 'claude') { try { fs.rmSync((gone as FolderAccount).dir, { recursive: true, force: true }); } catch { /* best effort */ } }
+    if (provider !== 'claude') this.removeAccountFolder(provider, gone as FolderAccount);
     // A hosted Claude account's own config dir: its shared parts are symlinks, so only the links go.
     if (provider === 'claude' && (gone as ClaudeAccount).configDir) { try { fs.rmSync((gone as ClaudeAccount).configDir!, { recursive: true, force: true }); } catch { /* best effort */ } }
     if (this.data.defaults[provider] === id) delete this.data.defaults[provider];
     this.save();
     return true;
+  }
+
+  /**
+   * Whether a row's folder is where this store makes account folders: `<…>/<spec.folder>/<id>`. A
+   * row that names any other folder (an accounts.json edited by hand, or by a tool) is never
+   * written into, linked into or deleted.
+   */
+  private isAccountFolder(provider: FolderAccountProvider, a: FolderAccount): boolean {
+    const dir = path.resolve(a.dir);
+    return path.basename(dir) === a.id && path.basename(path.dirname(dir)) === ACCOUNT_PROVIDER_SPECS[provider].folder;
+  }
+
+  /**
+   * Delete an added account's folder (plan 2026-12-08, Review Focus 2). An Antigravity account's
+   * folder is full of links into the real home folder: only the links go, never what they point to.
+   * `fs.rmSync` does not follow a link at any depth (it removes the link itself), and a folder that
+   * is itself a link loses the link only. A row whose folder is not an account folder keeps it.
+   */
+  private removeAccountFolder(provider: FolderAccountProvider, a: FolderAccount): void {
+    if (!this.isAccountFolder(provider, a)) {
+      console.warn(`[accounts] the ${provider} account "${a.id}" was removed; its folder was left, because it is not an account folder`);
+      return;
+    }
+    try {
+      const st = fs.lstatSync(a.dir);
+      if (st.isSymbolicLink()) fs.unlinkSync(a.dir);
+      else if (st.isDirectory()) fs.rmSync(a.dir, { recursive: true, force: true });
+    } catch { /* absent, or best effort */ }
   }
 
   claudeToken(id: string): string | null {
@@ -364,10 +393,9 @@ export class AccountsStore {
    * which makes the CLI use its own login even when the daemon's default env holds a saved token.
    */
   spawnEnv(type: string, config: Record<string, unknown> | null | undefined): Record<string, string> {
-    const provider = accountProviderOfType(type) ?? (isAccountProvider(config?.signIn) ? config.signIn : null);
+    const provider = this.providerFor(type, config);
     if (!provider) return {};
-    const wanted = typeof config?.accountId === 'string' && config.accountId ? config.accountId : this.defaultId(provider);
-    const id = this.has(provider, wanted) ? wanted : this.defaultId(provider);
+    const id = this.accountIdFor(provider, config);
     if (provider === 'claude') {
       if (id === CLI_ACCOUNT_ID) return { CLAUDE_CODE_OAUTH_TOKEN: '' };
       // A hosted account: Claude Code's own login in its own config dir, never a token.
@@ -379,6 +407,43 @@ export class AccountsStore {
     if (id === CLI_ACCOUNT_ID) return {};
     const dir = this.accountDir(provider, id);
     return dir ? ACCOUNT_PROVIDER_SPECS[provider].env(dir) : {};
+  }
+
+  /** The provider of a thread: its type's, or for a "Sign in — X" shell thread its `signIn`. */
+  private providerFor(type: string, config: Record<string, unknown> | null | undefined): AccountProvider | null {
+    return accountProviderOfType(type) ?? (isAccountProvider(config?.signIn) ? config.signIn : null);
+  }
+
+  /** The account a thread runs on: its `accountId` when that account exists, else the default. */
+  private accountIdFor(provider: AccountProvider, config: Record<string, unknown> | null | undefined): string {
+    const wanted = typeof config?.accountId === 'string' && config.accountId ? config.accountId : this.defaultId(provider);
+    return this.has(provider, wanted) ? wanted : this.defaultId(provider);
+  }
+
+  /**
+   * Make what an account's thread needs on disk before it starts (spec 5.3, "made again at each
+   * start"). An added Antigravity account: its home folder, with links to the real home refreshed
+   * (providers/agy-account-home.ts). Every other account: nothing. Never throws.
+   *
+   * Privilege separation: nothing is made. The account folder belongs to the agent there, and the
+   * daemon must not write or link below a folder a workload controls (as `writeGrokHome`); no new
+   * Antigravity account is offered on such a box (routes/accounts.ts).
+   */
+  prepare(type: string, config: Record<string, unknown> | null | undefined): void {
+    try {
+      if (this.providerFor(type, config) !== 'agy' || privsep()) return;
+      const id = this.accountIdFor('agy', config);
+      if (id === CLI_ACCOUNT_ID) return;
+      const a = this.data.agy.find((x) => x.id === id);
+      if (!a || !this.isAccountFolder('agy', a)) return;
+      refreshAgyAccountHome({ dir: a.dir, realHome: this.realHome });
+    } catch { /* a thread still starts; the CLI says what it misses */ }
+  }
+
+  /** The environment of a thread's account, with its files made first (`prepare`, then `spawnEnv`). */
+  threadEnv(type: string, config: Record<string, unknown> | null | undefined): Record<string, string> {
+    this.prepare(type, config);
+    return this.spawnEnv(type, config);
   }
 }
 

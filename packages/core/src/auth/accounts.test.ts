@@ -317,3 +317,136 @@ describe('usageAccess in the public view (W1-H)', () => {
     expect(asked).toEqual(['w1']);
   });
 });
+
+// Plan 2026-12-08 Task 13: an Antigravity account is a home folder; HOME points `agy` at it.
+// A fake real home in a temp folder: `.zshrc` (text `z`), `.gemini`, `Library/Keychains/k` and
+// `Library/Preferences/p`. Every check of a removal looks at the real home afterwards.
+describe('Antigravity accounts (plan Task 13)', () => {
+  let realHome: string;
+  let data: string;
+  beforeEach(() => {
+    realHome = path.join(dir, 'home');
+    data = path.join(dir, 'data');
+    fs.mkdirSync(path.join(realHome, 'Library', 'Keychains'), { recursive: true });
+    fs.mkdirSync(path.join(realHome, 'Library', 'Preferences'), { recursive: true });
+    fs.mkdirSync(path.join(realHome, '.gemini'), { recursive: true });
+    fs.mkdirSync(path.join(realHome, 'Projects', 'app'), { recursive: true });
+    fs.writeFileSync(path.join(realHome, '.zshrc'), 'z');
+    fs.writeFileSync(path.join(realHome, 'Library', 'Keychains', 'k'), 'keychain');
+    fs.writeFileSync(path.join(realHome, 'Library', 'Preferences', 'p'), 'pref');
+    fs.writeFileSync(path.join(realHome, '.gemini', 'GEMINI.md'), 'rules');
+    fs.writeFileSync(path.join(realHome, 'Projects', 'app', 'main.ts'), 'code');
+  });
+  /** Every file of the real home with its content: the removal must leave it exactly so. */
+  const realFiles = () => {
+    const out: Record<string, string> = {};
+    const walk = (d: string) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n); const s = fs.lstatSync(p); if (s.isDirectory()) walk(p); else out[path.relative(realHome, p)] = s.isSymbolicLink() ? `link:${fs.readlinkSync(p)}` : fs.readFileSync(p, 'utf8'); } };
+    walk(realHome);
+    return out;
+  };
+
+  it('an Antigravity account runs a thread with HOME set to its folder, and prepare builds the links', () => {
+    const a = new AccountsStore(data, realHome);
+    const g = a.addFolderAccount('agy', 'Second');
+    expect(a.spawnEnv('antigravity', { accountId: g.id })).toEqual({ HOME: g.dir });
+    expect(a.spawnEnv('shell', { signIn: 'agy', accountId: g.id })).toEqual({ HOME: g.dir });
+    expect(a.spawnEnv('antigravity', {})).toEqual({});
+    a.prepare('antigravity', { accountId: g.id });
+    expect(fs.readlinkSync(path.join(g.dir, '.zshrc'))).toBe(path.join(realHome, '.zshrc'));
+    expect(fs.lstatSync(path.join(g.dir, 'Library')).isSymbolicLink()).toBe(false);
+    expect(() => fs.lstatSync(path.join(g.dir, 'Library', 'Keychains'))).toThrow();
+    expect(fs.readdirSync(path.join(g.dir, '.gemini'))).toEqual([]);
+    expect(() => a.prepare('antigravity', {})).not.toThrow();
+    expect(() => a.prepare('codex', { accountId: 'x' })).not.toThrow();
+    expect(() => a.prepare('antigravity', { accountId: 'gone' })).not.toThrow();
+    expect(() => a.prepare('opencode', null)).not.toThrow();
+  });
+
+  it('prepare builds the home of the default account, and of the sign-in thread of an account', () => {
+    const a = new AccountsStore(data, realHome);
+    const g = a.addFolderAccount('agy', 'Second');
+    a.prepare('shell', { signIn: 'agy', accountId: g.id });
+    expect(fs.lstatSync(path.join(g.dir, '.zshrc')).isSymbolicLink()).toBe(true);
+    const h = a.addFolderAccount('agy', 'Third');
+    a.setDefault('agy', h.id);
+    a.prepare('antigravity', {});
+    expect(fs.lstatSync(path.join(h.dir, '.zshrc')).isSymbolicLink()).toBe(true);
+    // threadEnv: the home first, then the environment.
+    const k = a.addFolderAccount('agy', 'Fourth');
+    expect(a.threadEnv('antigravity', { accountId: k.id })).toEqual({ HOME: k.dir });
+    expect(fs.lstatSync(path.join(k.dir, '.zshrc')).isSymbolicLink()).toBe(true);
+  });
+
+  it('prepare does nothing for a Codex, Grok or Claude account, nor for the CLI login', () => {
+    const a = new AccountsStore(data, realHome);
+    const g = a.addFolderAccount('grok', 'G');
+    const c = a.addFolderAccount('codex', 'C');
+    a.prepare('grok', { accountId: g.id });
+    a.prepare('codex', { accountId: c.id });
+    a.prepare('antigravity', { accountId: 'cli' });
+    expect(fs.readdirSync(g.dir)).toEqual([]);
+    expect(fs.readdirSync(c.dir)).toEqual([]);
+  });
+
+  // Review Focus 2.
+  it('removing an Antigravity account deletes its folder and no file of the real home', () => {
+    const a = new AccountsStore(data, realHome);
+    const g = a.addFolderAccount('agy', 'Second');
+    a.prepare('antigravity', { accountId: g.id });
+    // What a real account folder holds after use: links to files and to folders of the real home, a
+    // real Library with links, the account's own login in .gemini, and a keychain the sign-in made.
+    fs.writeFileSync(path.join(g.dir, '.gemini', 'login.json'), 'second login');
+    fs.mkdirSync(path.join(g.dir, 'Library', 'Keychains'));
+    fs.writeFileSync(path.join(g.dir, 'Library', 'Keychains', 'second.keychain-db'), 'second');
+    expect(fs.lstatSync(path.join(g.dir, 'Projects')).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(path.join(g.dir, 'Library', 'Preferences')).isSymbolicLink()).toBe(true);
+    const before = realFiles();
+    expect(a.remove('agy', g.id)).toBe(true);
+    expect(fs.existsSync(g.dir)).toBe(false);
+    expect(realFiles()).toEqual(before);
+    expect(fs.readFileSync(path.join(realHome, '.zshrc'), 'utf8')).toBe('z');
+    expect(fs.existsSync(path.join(realHome, 'Library', 'Keychains', 'k'))).toBe(true);
+    expect(fs.readFileSync(path.join(realHome, 'Projects', 'app', 'main.ts'), 'utf8')).toBe('code');
+  });
+
+  it('an account folder that is a link: removing the account removes the link only', () => {
+    const a = new AccountsStore(data, realHome);
+    const g = a.addFolderAccount('agy', 'Second');
+    fs.rmSync(g.dir, { recursive: true });
+    fs.symlinkSync(realHome, g.dir); // planted, or left by a broken tool
+    const before = realFiles();
+    expect(a.remove('agy', g.id)).toBe(true);
+    expect(() => fs.lstatSync(g.dir)).toThrow();
+    expect(realFiles()).toEqual(before);
+  });
+
+  it('a row whose folder is not an account folder (an edited accounts.json) never deletes that folder', () => {
+    const a = new AccountsStore(data, realHome);
+    a.addFolderAccount('agy', 'Second');
+    const file = path.join(data, 'accounts.json');
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    j.agy.push({ id: 'evil', label: 'Evil', dir: realHome, addedAt: '2026-12-08' });
+    j.codex.push({ id: 'evil2', label: 'Evil', dir: path.join(realHome, 'Projects'), addedAt: '2026-12-08' });
+    fs.writeFileSync(file, JSON.stringify(j));
+    const b = new AccountsStore(data, realHome);
+    const before = realFiles();
+    expect(b.remove('agy', 'evil')).toBe(true); // the row goes; the folder stays
+    expect(b.remove('codex', 'evil2')).toBe(true);
+    expect(realFiles()).toEqual(before);
+    expect(b.has('agy', 'evil')).toBe(false);
+  });
+
+  it('prepare never builds a home in a folder that is not an account folder', () => {
+    const a = new AccountsStore(data, realHome);
+    a.addFolderAccount('agy', 'Second');
+    const file = path.join(data, 'accounts.json');
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const odd = path.join(dir, 'odd');
+    fs.mkdirSync(odd);
+    j.agy.push({ id: 'odd', label: 'Odd', dir: odd, addedAt: '2026-12-08' });
+    fs.writeFileSync(file, JSON.stringify(j));
+    const b = new AccountsStore(data, realHome);
+    b.prepare('antigravity', { accountId: 'odd' });
+    expect(fs.readdirSync(odd)).toEqual([]);
+  });
+});

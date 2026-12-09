@@ -70,7 +70,8 @@ beforeEach(() => {
   svc = new SessionService(db, pty, path.join(root, 'mcp.json'));
   svc.setStatusContext({ serverUrl: 'http://127.0.0.1:41999', hooksDir: path.join(root, 'hooks'), codexHelperPath: '/x/codex-notify.mjs', grokHelperPath: '/x/grok-hook.mjs' });
   accounts = new AccountsStore(path.join(sandbox, 'data'), fakeHome);
-  svc.setAccountEnv((type, config) => accounts.spawnEnv(type, config));
+  // As build.ts wires it: the account home is built first, then the environment is read.
+  svc.setAccountEnv((type, config) => accounts.threadEnv(type, config));
 });
 
 afterEach(() => {
@@ -118,5 +119,36 @@ describe('Grok accounts (plan Task 9)', () => {
     svc.createTerminal('s1', 'shell', 'Sign in — Grok (Second)', false, undefined, undefined, { signIn: 'grok', accountId: g.id });
     expect(pty.calls).toHaveLength(1);
     expect(pty.calls[0].env!.GROK_AUTH_PATH).toBe(path.join(g.dir, 'auth.json'));
+  });
+});
+
+describe('Antigravity accounts (plan Task 13)', () => {
+  it('Antigravity: the agy process gets HOME of the account, and the account home is built before the start', () => {
+    const m = new CapturingManager();
+    svc.registerStructuredManager('antigravity', m as unknown as IStructuredManager);
+    svc.setStructuredCommandOverride({ command: 'true', args: [] });
+    const g = accounts.addFolderAccount('agy', 'Second');
+    expect(fs.readdirSync(g.dir)).toEqual([]);
+    svc.createTerminal('s1', 'antigravity', 'A', false, undefined, undefined, { ...structuredCfg, accountId: g.id });
+    expect(m.calls).toHaveLength(1);
+    expect(m.calls[0].env!.HOME).toBe(g.dir);
+    expect(fs.readlinkSync(path.join(g.dir, '.zshrc'))).toBe(path.join(fakeHome, '.zshrc'));
+    expect(fs.lstatSync(path.join(g.dir, '.gemini')).isDirectory()).toBe(true);
+  });
+
+  it('an Antigravity thread on the CLI login keeps the daemon HOME', () => {
+    const m = new CapturingManager();
+    svc.registerStructuredManager('antigravity', m as unknown as IStructuredManager);
+    svc.setStructuredCommandOverride({ command: 'true', args: [] });
+    accounts.addFolderAccount('agy', 'Second');
+    svc.createTerminal('s1', 'antigravity', 'A', false, undefined, undefined, structuredCfg);
+    expect(m.calls[0].env!.HOME).toBeUndefined();
+  });
+
+  it('the Antigravity sign-in thread of an account runs with HOME of that account, built first', () => {
+    const g = accounts.addFolderAccount('agy', 'Second');
+    svc.createTerminal('s1', 'shell', 'Sign in — Antigravity (Second)', false, undefined, undefined, { signIn: 'agy', accountId: g.id });
+    expect(pty.calls[0].env!.HOME).toBe(g.dir);
+    expect(fs.lstatSync(path.join(g.dir, '.zshrc')).isSymbolicLink()).toBe(true);
   });
 });

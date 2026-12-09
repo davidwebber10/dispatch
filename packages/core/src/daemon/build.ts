@@ -70,7 +70,8 @@ import { setProfileSource, resolveProfile } from '../os/profile.js';
 import { setCompanyModelSource } from '../os/company-model.js';
 import { createModelRelayRouter } from '../os/model-relay.js';
 import { syncLoginPolicy } from '../os/login-policy.js';
-import { detectProvider } from '../setup/detect.js';
+import { agySignedInWith, detectProvider } from '../setup/detect.js';
+import { AgyLogin } from '../auth/agy-login.js';
 import { IntegrationsService, type IntegrationLauncher } from '../integrations/service.js';
 import { HeartbeatService } from '../platform/heartbeat.js';
 import { bestEffort, compactLimits, diskUse } from '../platform/fleet-stats.js';
@@ -677,6 +678,17 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     env: () => childEnv(spawnEnv.current()),
     isSignedIn: (home) => fs.existsSync(path.join(home, 'auth.json')),
   });
+  // Antigravity's in-app sign-in (auth/agy-login.ts): ONE for the daemon, shared by the Setup screen
+  // (the CLI login) and Settings → Accounts (an added account, with its HOME). One attempt runs at a
+  // time; a start for another login ends the one that waits (plan 2026-12-08 Task 13).
+  const agyLogin = new AgyLogin();
+  // The environment of an added Antigravity account: its home folder made first, then the threads'
+  // spawn env with the account's HOME over it.
+  const agyEnv = (accountId: string): Record<string, string> => {
+    accounts.prepare('antigravity', { accountId });
+    return childEnv(spawnEnv.current(), accounts.spawnEnv('antigravity', { accountId }), { BROWSER: 'true' });
+  };
+  const agySignedIn = (accountId: string) => agySignedInWith(agyEnv(accountId));
   const limits = wireLimits({
     db, env, sessionService, statusService, endless, endlessManager, claudeManager: harnesses.claude,
     accounts, claudeLogin, pushService, broadcaster, spawnEnv: () => spawnEnv.current(), network, clock: opts.clock,
@@ -835,7 +847,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     onTerminalChanged: (sessionId) => broadcaster.broadcast({ type: 'session:tabs-changed', sessionId }),
     usageLimits,
     wakeWorkingMarker: (id) => statusService.markWorking(id, 'Thinking…'),
-    accountEnv: (type, config) => ({ ...accounts.spawnEnv(type, config), ...secretsService.getThreadTokenEnv(config) }),
+    // `threadEnv` makes the account's files first (an Antigravity account's home folder, made again at
+    // each start: spec 5.3), then gives its environment.
+    accountEnv: (type, config) => ({ ...accounts.threadEnv(type, config), ...secretsService.getThreadTokenEnv(config) }),
     accountDirectory: {
       has: (type, id) => { const p = providerOfType(type); return p ? accounts.has(p, id) : false; },
       defaultId: (type) => { const p = providerOfType(type); return p ? accounts.defaultId(p) : 'cli'; },
@@ -1030,7 +1044,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
-    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, ledgerService,
+    claudeLogin, codexLogin, agyLogin, agyEnv, agySignedIn, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, ledgerService,
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
