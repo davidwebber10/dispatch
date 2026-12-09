@@ -15,7 +15,7 @@ struct PairingView: View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 PairingMark()
-                    .padding(.top, Theme.Metric.statusBarHeight + Theme.Metric.pairTop)
+                    .padding(.top, Theme.Metric.pairTop)
                 Text("Connect to your Mac")
                     .themeText(Theme.Text.pairTitle)
                     .foregroundStyle(Theme.Color.text.swiftUI)
@@ -51,7 +51,7 @@ struct PairingView: View {
             .buttonStyle(.plain)
             .padding(.bottom, Theme.Metric.pairLinkBottom)
         }
-        .ignoresSafeArea(edges: [.top, .bottom])
+        .ignoresSafeArea(edges: .bottom)
         .sheet(isPresented: $showForm) {
             TypedAddressForm(model: model, initialAddress: keptAddress ?? "")
         }
