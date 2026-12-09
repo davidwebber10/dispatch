@@ -34,6 +34,20 @@ struct TypedAddressForm: View {
                 .focused($focus, equals: .address)
                 .submitLabel(.next)
                 .onSubmit { focus = .code }
+            if let parsedAddress, parsedAddress.isPlainHTTP, model.route.kind == .direct {
+                // Security review 2, B5: one quiet line for any plain-http address (not over the built-in route).
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Metric.kindIconGap) {
+                    IconView(.warningCircle, size: Theme.Metric.kindIcon)
+                        .foregroundStyle(Theme.Color.dim.swiftUI)
+                        .accessibilityHidden(true)
+                    Text(Self.plainHTTPNote)
+                        .themeText(Theme.Text.meta)
+                        .foregroundStyle(Theme.Color.dim.swiftUI)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("plain-http-note")
+                }
+                .padding(.top, Theme.Metric.sectionLabelBottom)
+            }
             if let warning = parsedAddress.flatMap(AppModel.plainHTTPWarning) {
                 note(warning, Theme.Color.amber)
             }
@@ -71,6 +85,8 @@ struct TypedAddressForm: View {
         .onAppear { focus = address.isEmpty ? .address : .code }
         .plainHTTPQuestion($unconfirmed) { pair($0, confirmed: true) }
     }
+
+    static let plainHTTPNote = "Not encrypted. Pair only on a network that you trust."
 
     private var parsedAddress: DaemonAddress? {
         (try? PairingInput.resolve(address: address, code: code).get())?.address ?? DaemonAddress(address)

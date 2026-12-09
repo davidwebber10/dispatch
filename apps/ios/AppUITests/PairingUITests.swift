@@ -84,11 +84,39 @@ final class PairingUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["chat-root"].waitForExistence(timeout: 5))
     }
 
+    /// Security review 2, B5: a plain-http address (any host) shows one quiet line under the address; https shows none.
+    @MainActor
+    func testAPlainHTTPAddressShowsOneQuietLine() {
+        let app = XCUIApplication.launch(scene: "pairing")
+        app.buttons["Type the address"].tap()
+        let address = app.textFields["Address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 3))
+        let line = app.staticTexts["Not encrypted. Pair only on a network that you trust."]
+        XCTAssertFalse(line.exists)
+        address.tap();  address.typeText("http://192.168.1.20:3456")
+        XCTAssertTrue(line.waitForExistence(timeout: 2), "no line for a LAN address in plain http")
+        XCTAssertEqual(app.staticTexts.matching(identifier: "plain-http-note").count, 1)
+        address.clearAndType(app, "https://mac.example.com")
+        XCTAssertFalse(line.waitForExistence(timeout: 1), "a line for an https address")
+        address.clearAndType(app, "mini.tail1a2b.ts.net:3456")
+        XCTAssertTrue(line.waitForExistence(timeout: 2), "no line for a tailnet name in plain http")
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
     @MainActor
     func testARevokedPhoneShowsPairingWithTheAddressKept() {
         let app = XCUIApplication.launch(scene: "revoked")
         XCTAssertTrue(app.staticTexts["Connect to your Mac"].waitForExistence(timeout: 5))
         app.buttons["Type the address"].tap()
         XCTAssertEqual(app.textFields["Address"].value as? String, "http://mini.tail1a2b.ts.net:3456")
+    }
+}
+
+extension XCUIElement {
+    /// Deletes the text of a field (the cursor at its end) and types new text.
+    func clearAndType(_ app: XCUIApplication, _ text: String) {
+        coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        let old = (value as? String) ?? ""
+        typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count) + text)
     }
 }
