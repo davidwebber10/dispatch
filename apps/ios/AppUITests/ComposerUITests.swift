@@ -25,6 +25,22 @@ final class ComposerUITests: XCTestCase {
         XCTAssertLessThanOrEqual(app.buttons["Send"].frame.maxY, app.keyboards.firstMatch.frame.minY)
     }
 
+    /// Security review 2, B7: a tap at the start of a draft and 4 keys: the keys go at the start, in order.
+    @MainActor
+    func testTypingAtTheStartOfADraftKeepsTheCaret() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-scene", "chat", "-attachDemo", "1"]
+        app.launch()
+        let attach = app.buttons["Attach"].firstMatch
+        XCTAssertTrue(attach.waitForExistence(timeout: 5))
+        attach.tap()                                                    // closes the demo's menu
+        let text = app.textViews["composer-text"]
+        XCTAssertEqual(text.value as? String, "Compare this screen with the plan")
+        text.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 2, dy: 0)).tap()
+        text.typeText("Two ")
+        XCTAssertEqual(text.value as? String, "Two Compare this screen with the plan")
+    }
+
     @MainActor
     func testThePickedProjectIsAChip() {
         let app = launch()

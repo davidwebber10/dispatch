@@ -3,6 +3,19 @@ import Synchronization
 import Testing
 @testable import DispatchKit
 
+/// A transport with a closure: status and body for each request (the reviewer's hostile machine or a limiter).
+final class ScriptTransport: HTTPTransport {
+    let seen = Mutex<[URLRequest]>([])
+    let script: @Sendable (URLRequest) async throws -> (Int, String)
+    init(_ script: @escaping @Sendable (URLRequest) async throws -> (Int, String)) { self.script = script }
+    var requests: [URLRequest] { seen.withLock { $0 } }
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        seen.withLock { $0.append(request) }
+        let (status, body) = try await script(request)
+        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: [:])!)
+    }
+}
+
 /// Security A1: on plain http over the direct route, no cookie leaves the phone before the address proved that it
 /// is the Mac (`POST /api/access/prove`, an HMAC of a fresh nonce with a key from the cookie value).
 @Suite struct AddressProofTests {
@@ -242,6 +255,51 @@ import Testing
         #expect(AddressProof.maxAge == .seconds(600))
     }
 
+    /// Security review 2, B3 (the reviewer's K1): after the 10 minutes ONE new proof is enough; the new proof is good
+    /// for 10 minutes again.
+    @Test func afterTenMinutesOneNewProofIsEnough() async throws {
+        let clock = Clock()
+        let store = MemoryCredentialStore(Self.cookie)
+        let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)], mac: store)
+        let c = DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0", proofOptions: Self.options(clock))
+        for _ in 0..<5 { let _: WhoAmI = try await c.get("/api/whoami") }
+        #expect(t.proves.count == 1)
+        clock.advance(.seconds(601))
+        for _ in 0..<12 { let _: WhoAmI = try await c.get("/api/whoami") }
+        #expect(t.proves.count - 1 == 1, "12 requests after minute 10 made \(t.proves.count - 1) proofs")
+        clock.advance(.seconds(599))
+        let _: WhoAmI = try await c.get("/api/whoami")
+        #expect(t.proves.count == 2)
+    }
+
+    /// Security review 2, B3 (the reviewer's K1b): the daemon's limiter (10 proofs a minute from one address, then a
+    /// 429) does not stop the app after minute 10.
+    @Test func afterTenMinutesTheDaemonsLimiterDoesNotStopTheApp() async throws {
+        let clock = Clock()
+        let proofs = Mutex(0)
+        let mac = ScriptTransport { r in
+            if r.url?.path == AddressProof.path {
+                struct Body: Decodable { var nonce: String }
+                let b = try JSONDecoder().decode(Body.self, from: r.httpBody ?? Data())
+                let n = proofs.withLock { $0 += 1; return $0 }
+                if n > 10 { return (429, #"{"error":"too_many_tries"}"#) }
+                return (200, #"{"proof":"\#(AddressProof.proofHex(cookieValue: AddressProofTests.cookie, nonce: b.nonce)!)"}"#)
+            }
+            return (200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)
+        }
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore(Self.cookie), transport: mac, appVersion: "1.0",
+                             proofOptions: Self.options(clock))
+        let _: WhoAmI = try await c.get("/api/whoami")
+        proofs.withLock { $0 = 0 }                      // a new minute of the limiter
+        clock.advance(.seconds(601))
+        var refused = 0
+        for _ in 0..<30 {                               // 30 requests in one minute (2 s apart)
+            do { let _: WhoAmI = try await c.get("/api/whoami") } catch { refused += 1 }
+            clock.advance(.seconds(2))
+        }
+        #expect(refused == 0)
+    }
+
     @Test func aDropWhileAProofRunsProvesAgain() async throws {
         let store = MemoryCredentialStore(Self.cookie)
         let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)], mac: store, proveDelay: .milliseconds(100))
@@ -251,6 +309,38 @@ import Testing
         await c.forgetProof()
         _ = try await a
         #expect(t.proves.count == 2)
+    }
+
+    /// Security review 2, B1: the end of a proof's 10 minutes is a drop event too (the thread page discards its
+    /// document and its cookie); a newer proof restarts the 10 minutes.
+    @Test func theEndOfTheTenMinutesIsAnnounced() async throws {
+        let waits = Mutex<[CheckedContinuation<Void, Never>]>([])
+        var o = Self.options()
+        o.sleep = { d in
+            if d == AddressProof.maxAge { await withCheckedContinuation { c in waits.withLock { $0.append(c) } } }
+            else { try? await Task.sleep(for: d) }
+        }
+        let store = MemoryCredentialStore(Self.cookie)
+        let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)], mac: store)
+        let c = DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0", proofOptions: o)
+        let drops = Collector(await c.proofDrops())
+        let resumeOne: () -> Bool = { waits.withLock { w in w.isEmpty ? false : { w.removeFirst().resume(); return true }() } }
+        let _: WhoAmI = try await c.get("/api/whoami")
+        await waitUntil { waits.withLock { $0.count } == 1 }
+        #expect(waits.withLock { $0.count } == 1, "a good proof starts no wait of its 10 minutes")
+        #expect(await c.proofIsGood)
+        #expect(resumeOne())                                       // the 10 minutes end
+        await drops.wait { $0.count == 1 }
+        #expect(drops.all.count == 1)
+        #expect(await !c.proofIsGood)
+        // The wait of a proof that a drop already ended announces nothing.
+        let _: WhoAmI = try await c.get("/api/whoami")
+        await waitUntil { waits.withLock { $0.count } == 1 }
+        await c.forgetProof()
+        await drops.wait { $0.count == 2 }
+        #expect(resumeOne())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(drops.all.count == 2)
     }
 
     @Test func theDropsAreAnnounced() async throws {

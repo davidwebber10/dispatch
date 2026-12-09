@@ -9,99 +9,38 @@ import DispatchKit
 final class ThreadWebTests: XCTestCase {
     private let A = DaemonAddress("http://mini.tail1a2b.ts.net:3456")!
 
-    /// The cookies of a web view's store, after the cookie that `makeWebView` set arrived there (2 s at most).
-    private func cookies(_ web: WKWebView, atLeast n: Int = 1) async -> [HTTPCookie] {
-        var all: [HTTPCookie] = []
-        for _ in 0..<40 {
-            all = await web.configuration.websiteDataStore.httpCookieStore.allCookies()
-            if all.count >= n { break }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        return all
+    /// The cookie of an http address: host-only, path "/", not secure (`ThreadPage` writes it after a good proof;
+    /// `ThreadPageTests` drive the gate with a real web view).
+    func testTheCookieIsForTheMacOnly() {
+        let c = ThreadWebScreen.accessCookie(address: A, value: "v2.dev-1.sig")
+        XCTAssertEqual(c?.name, "dispatch_access");  XCTAssertEqual(c?.domain, "mini.tail1a2b.ts.net")
+        XCTAssertEqual(c?.value, "v2.dev-1.sig");  XCTAssertEqual(c?.path, "/");  XCTAssertEqual(c?.isSecure, false)
     }
 
-    func testTheWebViewHasOneCookieForTheMacOnly() async {
-        let s = ThreadWebScreen.makeWebView(address: A, credential: "v2.dev-1.sig", proxy: nil)
-        let cookies = await cookies(s)
-        XCTAssertEqual(cookies.map(\.name), ["dispatch_access"]);  XCTAssertEqual(cookies[0].domain, "mini.tail1a2b.ts.net");  XCTAssertFalse(s.configuration.websiteDataStore.isPersistent)
-        XCTAssertEqual(cookies[0].value, "v2.dev-1.sig");  XCTAssertEqual(cookies[0].path, "/");  XCTAssertFalse(cookies[0].isSecure)
+    /// A web view starts with no cookie: it gets one only for a new document after a good proof.
+    func testANewWebViewHasNoCookie() async {
+        let web = ThreadWebScreen.makeWebView(address: A, proxy: nil)
+        let cookies = await web.configuration.websiteDataStore.httpCookieStore.allCookies()
+        XCTAssertTrue(cookies.isEmpty)
+        XCTAssertFalse(web.configuration.websiteDataStore.isPersistent)
     }
 
     /// Review F10f: the tailnet proxy of the web view is for the Mac's host only; other hosts do not go through it.
     func testTheProxyIsForTheMacsHostOnly() {
         let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 1080))
-        let web = ThreadWebScreen.makeWebView(address: A, credential: nil, proxy: proxy)
+        let web = ThreadWebScreen.makeWebView(address: A, proxy: proxy)
         let set = web.configuration.websiteDataStore.proxyConfigurations
         XCTAssertEqual(set.count, 1)
         XCTAssertEqual(set.first?.matchDomains, ["mini.tail1a2b.ts.net"])
     }
 
-    func testAnHTTPSAddressGivesASecureCookie() async {
+    func testAnHTTPSAddressGivesASecureCookie() {
         let c = ThreadWebScreen.accessCookie(address: DaemonAddress("https://mini.tail1a2b.ts.net")!, value: "v2.dev-1.sig")
         XCTAssertEqual(c?.isSecure, true);  XCTAssertEqual(c?.domain, "mini.tail1a2b.ts.net")
-        // `prepare` (what the screen uses) returns after the store has the cookie: no wait here. https: no proof.
-        let https = DaemonAddress("https://mini.tail1a2b.ts.net")!
-        let s = await ThreadWebScreen.prepare(address: https, client: client(https, "v2.dev-1.sig", NoTransport()), proxy: nil)
-        let cookies = await s.configuration.websiteDataStore.httpCookieStore.allCookies()
-        XCTAssertEqual(cookies.count, 1);  XCTAssertTrue(cookies[0].isSecure)
-    }
-
-    func testNoCredentialGivesNoCookie() async {
-        let s = await ThreadWebScreen.prepare(address: A, client: client(A, nil, NoTransport()), proxy: nil)
-        let cookies = await s.configuration.websiteDataStore.httpCookieStore.allCookies()
-        XCTAssertTrue(cookies.isEmpty)
-    }
-
-    // MARK: - Security A1: the web view gets the cookie only through the client's gate
-
-    private func client(_ address: DaemonAddress, _ value: String?, _ transport: HTTPTransport) -> DaemonClient {
-        DaemonClient(address: address, credentials: MemoryCredentialStore(value), transport: transport, appVersion: "1.0")
-    }
-
-    /// A machine that answers nothing (a hostile address that is down) or a proof that does not verify.
-    final class NoTransport: HTTPTransport {
-        let status: Int
-        init(status: Int = 0) { self.status = status }
-        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-            guard status > 0 else { throw URLError(.cannotConnectToHost) }
-            return (Data(#"{"proof":"\#(String(repeating: "00", count: 32))"}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
-        }
-    }
-
-    func testAPlainHTTPAddressThatDidNotProveItselfGetsNoCookie() async {
-        for transport in [NoTransport(), NoTransport(status: 200), NoTransport(status: 401)] {
-            let s = await ThreadWebScreen.prepare(address: A, client: client(A, FixtureTransport.sceneCookie, transport), proxy: nil)
-            let cookies = await s.configuration.websiteDataStore.httpCookieStore.allCookies()
-            XCTAssertTrue(cookies.isEmpty, "\(transport.status)")
-        }
-    }
-
-    func testAProvenMacGivesTheCookieAndADropTakesItAway() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("web-proof-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let c = client(A, FixtureTransport.sceneCookie, FixtureTransport(directory: dir))        // a Mac that proves itself
-        let s = await ThreadWebScreen.prepare(address: A, client: c, proxy: nil)
-        var cookies = await s.configuration.websiteDataStore.httpCookieStore.allCookies()
-        XCTAssertEqual(cookies.map(\.value), [FixtureTransport.sceneCookie])
-        let watch = ThreadWebScreen.watchDrops(s, client: c)
-        defer { watch.cancel() }
-        try await Task.sleep(for: .milliseconds(50))
-        await c.forgetProof()                                   // a path change or a foreground
-        for _ in 0..<40 {
-            cookies = await s.configuration.websiteDataStore.httpCookieStore.allCookies()
-            if cookies.isEmpty { break }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        XCTAssertTrue(cookies.isEmpty, "the cookie stayed after the proof was dropped")
-        // The next load proves again and sets it again.
-        await ThreadWebScreen.refreshCookie(s, address: A, client: c)
-        cookies = await s.configuration.websiteDataStore.httpCookieStore.allCookies()
-        XCTAssertEqual(cookies.count, 1)
     }
 
     func testEachWebViewHasItsOwnStore() {
-        let a = ThreadWebScreen.makeWebView(address: A, credential: "x", proxy: nil), b = ThreadWebScreen.makeWebView(address: A, credential: "x", proxy: nil)
+        let a = ThreadWebScreen.makeWebView(address: A, proxy: nil), b = ThreadWebScreen.makeWebView(address: A, proxy: nil)
         XCTAssertFalse(a.configuration.websiteDataStore === WKWebsiteDataStore.default())
         XCTAssertFalse(a.configuration.websiteDataStore === b.configuration.websiteDataStore)
     }
@@ -139,6 +78,6 @@ final class ThreadWebTests: XCTestCase {
     }
 
     func testTheWebViewHasNoLinkPreview() {
-        XCTAssertFalse(ThreadWebScreen.makeWebView(address: A, credential: nil, proxy: nil).allowsLinkPreview)
+        XCTAssertFalse(ThreadWebScreen.makeWebView(address: A, proxy: nil).allowsLinkPreview)
     }
 }

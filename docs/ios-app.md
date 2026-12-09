@@ -74,10 +74,10 @@ in [apps/ios/README.md](../apps/ios/README.md)). The script makes a Release buil
 
 1. On the Mac, open Dispatch in the browser.
 2. Open **Settings › Devices & access**.
-3. Check the field **Address the phone will use**. The best protection: built-in Tailscale (section
-   7) or an `https` address. A plain `http` address (your Tailscale address
-   `http://<mac>.<tailnet>.ts.net:3456`, a Wi-Fi address `http://192.168…`, a `.local` name) is
-   acceptable on your home Wi-Fi, with the limits below.
+3. Check the field **Address the phone will use**. Use built-in Tailscale (section 7) or an https
+   address. Plain http works on a home network that you trust, with the limits below. A plain
+   `http` address is your Tailscale address `http://<mac>.<tailnet>.ts.net:3456`, a Wi-Fi address
+   `http://192.168…`, or a `.local` name.
 4. Click **Make a code**. A code `XXXX-XXXX` and a QR code show. The code works one time, for
    5 minutes.
 5. On the iPhone, open Dispatch. "Connect to your Mac" shows.
@@ -85,15 +85,26 @@ in [apps/ios/README.md](../apps/ios/README.md)). The script makes a Release buil
    tap **Connect**.
 7. Chat opens. The top line shows the name of the Mac with a green dot.
 
-Do the pairing on a network that you trust. The pairing code goes to the address before the iPhone
-has a secret.
+Do the first pairing at home, or with built-in Tailscale or an `https` address. The first pairing
+has no proof, because the iPhone has no secret yet. On plain `http`, the pairing code goes in clear
+to the machine that answers at the address. On a network that you do not trust, that machine can use
+the code on your Mac within 5 minutes. It then becomes a device of the owner on your Mac. It can
+also act as your Mac to the iPhone. Did you pair on plain `http` on a network that you do not trust?
+Open **Settings › Devices & access** on the Mac. Revoke each device that you do not know. The pairing
+screen shows "Not encrypted. Pair only on a network that you trust." under a plain `http` address.
 
 On plain `http`, the app sends its sign-in only after the address proved that it is your Mac. The
 Mac proves it with a secret that only your Mac and this iPhone know. So on another network, a
-machine with the same address gets no sign-in. The app asks for a new proof at each return to the
-foreground, at each change of the network, after a connection error, and at the latest after 10
-minutes. The proof does not encrypt the traffic: on plain `http`, a person on the same network as
-the Mac who can read or relay the traffic can read the conversation and the sign-in.
+machine with the same address gets no sign-in, and the app opens no thread page from it. The app
+asks for a new proof at each return to the foreground, at each change of the network, after a
+connection error, and at the latest after 10 minutes. At each of these times, an open thread page
+closes its page and loads it again after a new proof.
+
+The proof does not encrypt the traffic. On plain `http`, a machine can relay the proof to your Mac
+and then get the conversation and the sign-in. This machine can be any machine that can see the
+traffic. It can also be any machine that sits at the Mac's address and can reach the Mac's port: on
+the same Wi-Fi, on a shared tailnet, or behind a public name. Only `https` or built-in Tailscale
+stops this.
 
 If a machine cannot make the proof, the Connection sheet says "A machine answered at this address,
 but it is not your Mac. Dispatch sent no sign-in to it." Tap **Try again** on a network that you

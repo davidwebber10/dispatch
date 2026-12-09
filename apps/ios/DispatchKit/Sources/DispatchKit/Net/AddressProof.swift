@@ -22,8 +22,14 @@ public enum AddressProof {
     public static let path = "/api/access/prove"
     /// The limit of one attempt.
     public static let timeout: Duration = .seconds(3)
+    /// The most bytes of a body that the app reads from an address that has not proven (the proof answer, the
+    /// sign-in answer). A longer proof answer is not a proof (security review 2, B4).
+    public static let answerLimit = 4096
     /// A good proof is dropped at the latest after this time.
     public static let maxAge: Duration = .seconds(600)
+    /// While a holder keeps the proof (an open thread page), the gate proves again this long after a good proof,
+    /// so that a good renewal comes before `maxAge` and no drop is needed (security review 2, B6).
+    public static let renewAfter: Duration = .seconds(540)
     /// After a failed attempt, the requests of this time get the same failure with no new attempt (the daemon allows
     /// 10 proofs a minute from one address: a burst of failed loads must not make a burst of proofs). A drop event
     /// (a foreground, a path change, "Try again") ends the wait.
@@ -102,7 +108,8 @@ public enum AddressProof {
 /// direct route (every host: a Wi-Fi address, `.local`, 100.x, `.ts.net`, loopback), the address must hold a good
 /// proof first (`AddressProof`). Requests that wait at the same time share one attempt. A proof is dropped at a
 /// transport error, at `forget()` (the app calls it at each foreground and each change of the network path), and
-/// after `AddressProof.maxAge`. A route change makes a new client, so a new gate.
+/// after `AddressProof.maxAge`. Each drop is announced (`drops()`), the end of the `maxAge` too. A route change makes
+/// a new client, so a new gate.
 public actor ProofGate {
     public struct Options: Sendable {
         /// 32 random bytes for each attempt.
@@ -134,6 +141,16 @@ public actor ProofGate {
     /// The last failed attempt: its failure, its time and its wait (`retryAfter`, or `tooManyTriesWait` for a 429).
     private var lastFailure: (failure: ProofFailure, at: Duration, wait: Duration)?
     private var watchers: [UUID: AsyncStream<Void>.Continuation] = [:]
+    /// The wait of the good proof's `maxAge`: at its end the proof drops, with a drop event (the thread page discards
+    /// its document). A newer proof or a drop ends it.
+    private var expiry: Task<Void, Never>?
+    /// The holders of the proof (`hold()`; an open thread page) and the wait of the next renewal.
+    private var holders: Set<UUID> = []
+    private var renewal: Task<Void, Never>?
+    /// The credential of the last good proof (in memory only; the renewal proves with it).
+    private var provenValue: String?
+
+    deinit { expiry?.cancel(); renewal?.cancel() }
 
     init(address: DaemonAddress, route: RouteKind, transport: HTTPTransport, userAgent: String, options: Options) {
         needed = address.isPlainHTTP && route == .direct
@@ -176,7 +193,8 @@ public actor ProofGate {
             switch result {
             case .success:
                 lastFailure = nil
-                if provenAt == nil { provenAt = options.now() }
+                // Each good proof starts its own 10 minutes (an expired time is renewed, security review 2, B3).
+                proven(cookieValue)
             case .failure(let f):
                 let busy = f == .unreachable(AddressProof.tooManyTriesCode)
                 lastFailure = (f, options.now(), busy ? AddressProof.tooManyTriesWait : AddressProof.retryAfter)
@@ -186,12 +204,80 @@ public actor ProofGate {
     }
 
     /// The client that just completed the sign-in: the same machine just made the credential.
-    func markProven() { if needed { provenAt = options.now() } }
+    func markProven(_ cookieValue: String) { if needed { proven(cookieValue) } }
+
+    /// A good proof now, the wait of its end, and (while it is held) the wait of its renewal.
+    private func proven(_ cookieValue: String) {
+        provenAt = options.now()
+        provenValue = cookieValue
+        expiry?.cancel()
+        let gen = generation, sleep = options.sleep
+        expiry = Task { [weak self] in
+            await sleep(AddressProof.maxAge)
+            guard !Task.isCancelled else { return }
+            await self?.expired(gen)
+        }
+        scheduleRenewal()
+    }
+
+    /// Keeps the proof good while the handle is held: a new proof at `renewAfter`. Only plain http on the direct route
+    /// has a proof; elsewhere a hold does nothing.
+    public func hold() -> UUID {
+        let id = UUID()
+        holders.insert(id)
+        if holders.count == 1 { scheduleRenewal() }
+        return id
+    }
+
+    /// Ends a hold. With no holder left, no renewal runs (no background work).
+    public func release(_ id: UUID) {
+        holders.remove(id)
+        if holders.isEmpty { renewal?.cancel(); renewal = nil }
+    }
+
+    private func scheduleRenewal() {
+        renewal?.cancel(); renewal = nil
+        guard needed, !holders.isEmpty, let provenAt, let value = provenValue else { return }
+        let wait = max(.zero, provenAt + AddressProof.renewAfter - options.now())
+        let gen = generation, sleep = options.sleep
+        renewal = Task { [weak self] in
+            await sleep(wait)
+            guard !Task.isCancelled else { return }
+            await self?.renew(gen, value)
+        }
+    }
+
+    /// The renewal: a good proof sets the time again and sends no drop. A failure (a 429 too) lets the proof end at
+    /// its `maxAge`, with the drop.
+    private func renew(_ gen: Int, _ value: String) async {
+        guard gen == generation, !holders.isEmpty else { return }
+        let result = await Self.prove(url: url, cookieValue: value, transport: transport, userAgent: userAgent, options: options)
+        guard gen == generation else { return }
+        switch result {
+        case .success:
+            lastFailure = nil
+            proven(value)
+        case .failure(let f):
+            let busy = f == .unreachable(AddressProof.tooManyTriesCode)
+            lastFailure = (f, options.now(), busy ? AddressProof.tooManyTriesWait : AddressProof.retryAfter)
+        }
+    }
+
+    /// The 10 minutes of the proof of `gen` ended: a drop (security review 2, B1), unless a drop came first.
+    private func expired(_ gen: Int) {
+        guard gen == generation, provenAt != nil else { return }
+        forget()
+    }
 
     /// Drops the proof: the next request proves again.
     public func forget() {
+        // No proof here (https, the built-in route): nothing to drop, and no drop event (security review 2, B6).
+        guard needed else { return }
         generation += 1
         provenAt = nil
+        provenValue = nil
+        expiry?.cancel(); expiry = nil
+        renewal?.cancel(); renewal = nil
         attempt = nil
         // A drop event may mean another network: try at once. A 429 keeps its wait (the daemon's limiter).
         if let f = lastFailure, f.wait != AddressProof.tooManyTriesWait { lastFailure = nil }
@@ -220,12 +306,14 @@ public actor ProofGate {
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try? JSONSerialization.data(withJSONObject: ["deviceId": deviceId, "nonce": nonce], options: [.sortedKeys])
         let request = r
-        enum Outcome: Sendable { case answer(Data, Int), failed(URLError.Code), timedOut }
+        enum Outcome: Sendable { case answer(Data, Int), failed(URLError.Code), timedOut, tooLarge }
         let outcome: Outcome = await withTaskGroup(of: Outcome?.self) { group in
             group.addTask {
                 do {
-                    let (data, response) = try await transport.send(request)
+                    let (data, response) = try await transport.send(request, limit: AddressProof.answerLimit)
                     return .answer(data, response.statusCode)
+                } catch is AnswerTooLarge {
+                    return Task.isCancelled ? nil : .tooLarge
                 } catch let e as URLError {
                     return Task.isCancelled ? nil : .failed(e.code)
                 } catch {
@@ -245,6 +333,7 @@ public actor ProofGate {
         }
         switch outcome {
         case .timedOut: return .failure(.unreachable(.timedOut))
+        case .tooLarge: return .failure(.notMyMac)          // the Mac's answer is some 80 bytes
         case .failed(let code): return .failure(.unreachable(code))
         case .answer(_, 404): return .failure(.oldDaemon)
         case .answer(_, 429): return .failure(.unreachable(AddressProof.tooManyTriesCode))

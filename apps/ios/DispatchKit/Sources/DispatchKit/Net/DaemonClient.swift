@@ -15,6 +15,8 @@ public enum DaemonError: Error, Equatable, Sendable {
     case notProven(ProofFailure)
 
     public static let redirectedText = "The Mac's address sent the app to another address."
+    /// The `badAnswer` text of a body over the limit of its read.
+    public static let tooLargeText = "The answer is too large."
 }
 
 /// The HTTP client of the daemon. Each request sends `User-Agent: Dispatch-iOS/<version> (iPhone)`, never an
@@ -70,11 +72,20 @@ public actor DaemonClient {
         }
     }
 
+    /// True for plain http on the direct route: the cookie waits for a proof of the address.
+    public nonisolated var proofNeeded: Bool { proof.needed }
+
     /// True when the cookie may go now with no request (https, the built-in route, or a proof that is still good).
     public var proofIsGood: Bool { get async { await proof.isGood } }
 
     /// Drops the proof (a foreground, a change of the network path): the next request proves again.
     public func forgetProof() async { await proof.forget() }
+
+    /// Keeps the proof good while the handle is held (an open thread page): the gate renews it before its end.
+    public func holdProof() async -> UUID { await proof.hold() }
+
+    /// Ends a hold of `holdProof`.
+    public func releaseProof(_ id: UUID) async { await proof.release(id) }
 
     /// One item at each drop of the proof.
     public func proofDrops() async -> AsyncStream<Void> { await proof.drops() }
@@ -106,10 +117,11 @@ public actor DaemonClient {
         var r = plainRequest("POST", "/api/access/login")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try JSONEncoder().encode(["code": code])
-        let (_, response) = try await perform(r)
+        // The address has not proven yet: the body of its answer stops at 4 KB (security review 2, B4).
+        let (_, response) = try await perform(r, limit: AddressProof.answerLimit)
         guard let value = Self.accessCookie(response) else { throw DaemonError.badAnswer("the sign-in gave no dispatch_access cookie") }
         try credentials.write(value)
-        await proof.markProven()
+        await proof.markProven(value)
     }
 
     /// The value of `dispatch_access` in the Set-Cookie header(s) of an answer.
@@ -120,9 +132,15 @@ public actor DaemonClient {
         return value.isEmpty ? nil : String(value)
     }
 
-    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    /// `limit`: the most bytes of the body (an answer of an address that has not proven); nil: no limit but the
+    /// transport's timeout.
+    private func perform(_ request: URLRequest, limit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
         let data: Data, response: HTTPURLResponse
-        do { (data, response) = try await transport.send(request) }
+        do {
+            if let limit { (data, response) = try await transport.send(request, limit: limit) }
+            else { (data, response) = try await transport.send(request) }
+        }
+        catch is AnswerTooLarge { throw DaemonError.badAnswer(DaemonError.tooLargeText) }
         catch let e as URLError {
             // Any transport error (no connect, a timeout, a lost connection, TLS, DNS): the next request proves again.
             await proof.forget()

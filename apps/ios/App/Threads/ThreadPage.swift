@@ -1,0 +1,217 @@
+import UIKit
+import WebKit
+import DispatchKit
+
+/// The web view of the thread page and its rules, apart from SwiftUI (a unit test drives it with a real `WKWebView`).
+///
+/// Security review 2, B1. On plain http over the direct route (the client's gate needs a proof):
+/// - No document of an address that did not prove loads: the web view is made, gets the cookie and starts its load
+///   only after the gate allowed the cookie; else the screen shows the app's error state.
+/// - Each navigation of the web view (main frame and frames, a fragment change too) is cancelled while the proof is
+///   not good; then the page proves again.
+/// - While the web view is open the page holds the proof: the gate renews it at minute 9 with no drop. Only a renewal
+///   that fails lets the proof end at its 10 minutes.
+/// - Each drop of the proof (a failed renewal, a transport error, a foreground, a path change) and each new client (a route
+///   or an address change) discards the document: the store's data goes, the web view loads `about:blank`, and it is
+///   released. A fresh web view, with a fresh store, loads the page after a good proof (else the error state).
+/// - The cookie goes into a store only for that first load of a new web view, never at a navigation.
+@MainActor final class ThreadPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+    /// Where the page comes from: the client and the route of the moment, and the page's URL at an address.
+    struct Source {
+        var client: @MainActor () -> DaemonClient?
+        var route: @MainActor () -> DaemonRoute
+        var url: @MainActor (DaemonAddress) -> URL
+    }
+
+    let source: Source
+    let load: ThreadPageLoad
+    /// The view that holds the web view (the screen shows it).
+    let holder = UIView()
+    /// The web view of the document of now; nil while there is none (before a proof, after a drop, in the error state).
+    private(set) var web: WKWebView?
+    /// The client and the address of `web`.
+    private var client: DaemonClient?
+    private var address: DaemonAddress?
+    private var drops: Task<Void, Never>?
+    /// The page's hold of the proof (security review 2, B6): while the web view is open, the gate renews the proof
+    /// at minute 9, so the 10 minutes end with no drop. Only a renewal that fails ends the proof.
+    private var hold: (client: DaemonClient, id: UUID)?
+    /// The web view of each write of the cookie into a store (a test counts them).
+    private(set) var cookieWrites: [ObjectIdentifier] = []
+    private var busy = false
+    private var again = false
+    private var closed = false
+
+    init(source: Source, load: ThreadPageLoad = ThreadPageLoad()) {
+        self.source = source
+        self.load = load
+        super.init()
+        holder.backgroundColor = Theme.Color.bg
+        load.retry = { [weak self] in Task { await self?.tryAgain() } }
+    }
+
+    /// The first load (after a proof, when one is needed).
+    func start() async { await restart() }
+
+    /// "Try again": a new proof now (the gate's wait after a failure ends), then a fresh page.
+    func tryAgain() async {
+        await source.client()?.forgetProof()
+        await restart()
+    }
+
+    /// The model's client changed (a route or an address change): a fresh page with the new client.
+    func clientChanged() async {
+        guard source.client() !== client || web == nil else { return }
+        await restart()
+    }
+
+    /// The screen closed: the document and its store go.
+    func close() async {
+        closed = true
+        await discard()
+    }
+
+    /// Discards the document, then opens a fresh one. One round at a time; a drop in the middle makes one more round.
+    private func restart() async {
+        if busy { again = true; return }
+        busy = true
+        defer { busy = false }
+        repeat {
+            again = false
+            await discard()
+            if closed { return }
+            await open()
+        } while again && !closed
+    }
+
+    private func open() async {
+        guard let client = source.client() else { load.problem = .unreachable; return }
+        let value: String?
+        do { value = try await client.cookieValue() }
+        catch DaemonError.notProven(let f) { load.problem = Self.problem(f); return }
+        catch { load.problem = .unreachable; return }
+        guard let value, let cookie = ThreadWebScreen.accessCookie(address: client.address, value: value) else {
+            load.problem = .unreachable; return
+        }
+        // The built-in Tailscale route: through the node's proxy only. No proxy (the node is down): no load, never a
+        // direct connection.
+        var proxy: ProxyConfiguration?
+        if client.route == .tailscale {
+            let route = source.route()
+            guard route.kind == .tailscale, let p = await route.proxy() else { load.problem = .unreachable; return }
+            proxy = p
+        }
+        guard !closed, !again else { return }
+        let web = ThreadWebScreen.makeWebView(address: client.address, proxy: proxy)
+        await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+        cookieWrites.append(ObjectIdentifier(web))
+        let stream = await client.proofDrops()
+        hold = (client, await client.holdProof())
+        self.client = client
+        address = client.address
+        self.web = web
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.frame = holder.bounds
+        web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        holder.addSubview(web)
+        drops = Task { [weak self] in
+            for await _ in stream { await self?.dropped() }
+        }
+        // A drop since the gate allowed the cookie: no load; the next round proves again.
+        if client.proofNeeded, await !client.proofIsGood { again = true; return }
+        load.problem = nil
+        web.load(URLRequest(url: source.url(client.address)))
+    }
+
+    /// A drop of the proof of the page's client. Over https or the built-in route a drop changes nothing here.
+    private func dropped() async {
+        guard let client, client.proofNeeded, !closed else { return }
+        await restart()
+    }
+
+    /// The document goes: no script of it stays alive and its store keeps nothing.
+    private func discard() async {
+        drops?.cancel(); drops = nil
+        if let h = hold { hold = nil; await h.client.releaseProof(h.id) }
+        guard let web else { return }
+        self.web = nil
+        client = nil
+        let store = web.configuration.websiteDataStore
+        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        web.stopLoading()
+        web.load(URLRequest(url: URL(string: "about:blank")!))
+        let end = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < end, web.url?.absoluteString != "about:blank" || web.isLoading {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+        web.removeFromSuperview()
+    }
+
+    private static func problem(_ f: ProofFailure) -> ThreadPageProblem {
+        if case .unreachable = f { return .unreachable }
+        return .proof(f)
+    }
+
+    private static func isBlank(_ url: URL?) -> Bool { url?.absoluteString == "about:blank" }
+
+    // MARK: WKNavigationDelegate
+
+    // The page did not load: the app's error state (a navigation that the policy cancelled is not a failure).
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if webView === web, ThreadPageLoad.isFailure(error) { load.problem = .unreachable }
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if webView === web, ThreadPageLoad.isFailure(error) { load.problem = .unreachable }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === web { load.problem = nil }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = action.request.url else { return .cancel }
+        // A web view that is being discarded loads `about:blank` only.
+        guard webView === web, let client, let address else { return Self.isBlank(url) ? .allow : .cancel }
+        if client.proofNeeded, !Self.isBlank(url), await !client.proofIsGood {
+            Task { [weak self] in await self?.restart() }
+            return .cancel
+        }
+        switch ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) {
+        case .allow:
+            return .allow                                   // never a cookie write here (only `open` writes it)
+        case .openInSafari:
+            // A tap of the owner (the policy) in the main frame leaves the app; a frame inside the page is refused.
+            if action.targetFrame?.isMainFrame ?? true { await UIApplication.shared.open(url) }
+            return .cancel
+        case .refuse:
+            return .cancel
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        guard webView === web, let client else { return Self.isBlank(response.response.url) ? .allow : .cancel }
+        if client.proofNeeded, !Self.isBlank(response.response.url), await !client.proofIsGood {
+            Task { [weak self] in await self?.restart() }
+            return .cancel
+        }
+        // No download: an answer that the web view cannot show is cancelled.
+        return response.canShowMIMEType ? .allow : .cancel
+    }
+
+    // MARK: WKUIDelegate
+
+    /// No new web view: `window.open` of a script is refused. A tap on a link with target "_blank" loads the Mac's own
+    /// page here (through the policy above) and opens another origin in Safari.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard webView === web, action.navigationType == .linkActivated, let url = action.request.url, let address else { return nil }
+        switch ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) {
+        case .allow: webView.load(action.request)
+        case .openInSafari: UIApplication.shared.open(url)
+        case .refuse: break
+        }
+        return nil
+    }
+}

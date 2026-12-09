@@ -54,11 +54,13 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["status-line"].waitForExistence(timeout: 5))
         audit(app, "attach menu")
         app.buttons["Attach"].firstMatch.tap()                  // closes the menu
+        // The demo's draft ("Compare this screen with the plan") is the message. A tap on that draft put the caret
+        // at its start and the first typed letter went in front of it (seen 2026-12-09: "TCompare this screen with the
+        // planwo files"), so the test types nothing into it.
         let box = app.textViews["composer-text"]
-        box.tap()
-        box.typeText("Two files")
+        XCTAssertEqual(box.value as? String, "Compare this screen with the plan")
         app.buttons["Send"].tap()
-        let bubble = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'You: Two files'")).firstMatch
+        let bubble = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'You: Compare this screen with the plan'")).firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 3))
         audit(app, "bubble with media")
     }
