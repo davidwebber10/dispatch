@@ -6,9 +6,12 @@ import DispatchKit
 /// The value is not selectable (a selection would copy it with no expiry) and leaves memory when the page closes.
 struct SecretKindView: View {
     @State private var reveal: SecretReveal
+    /// The item pages on the Inbox's stack: when this one leaves it, the value goes.
+    let path: [String]
     @Environment(\.scenePhase) private var scenePhase
 
-    init(drop: InboxDrop, api: InboxAPI, auth: OwnerAuthenticator) {
+    init(drop: InboxDrop, path: [String], api: InboxAPI, auth: OwnerAuthenticator) {
+        self.path = path
         let expired = drop.secret.map { $0.expired || !$0.present } ?? false
         _reveal = State(initialValue: SecretReveal(dropId: drop.id, expired: expired, api: api, auth: auth, pasteboard: SystemSecretPasteboard()))
     }
@@ -65,6 +68,7 @@ struct SecretKindView: View {
             }
         }
         .onChange(of: scenePhase) { _, p in reveal.scenePhaseChanged(p) }
+        .onChange(of: path) { _, p in reveal.pathChanged(p) }
         .onDisappear { reveal.clear() }
     }
 }

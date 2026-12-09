@@ -136,7 +136,7 @@ struct InboxDetailScreen: View {
         case .command: CommandKindView(drop: d)
         case .link: LinkKindView(drop: d)
         case .code: CodeKindView(drop: d)
-        case .secret: SecretKindView(drop: d, api: app.side.api, auth: authenticator)
+        case .secret: SecretKindView(drop: d, path: nav.path, api: app.side.api, auth: authenticator).id(d.id)
         case .steps: StepsKindView(drop: d)
         case .diff: DiffKindView(drop: d)
         case .table: TableKindView(drop: d, files: files)
