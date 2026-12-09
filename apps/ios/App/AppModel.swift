@@ -29,7 +29,7 @@ import DispatchKit
     let side = SideStores()
     // MARK: Voice
     /// The one voice call, to Chat (Task 29; `Voice/`). It outlives its screen.
-    let voice = VoiceModel()
+    let voice: VoiceModel
     private(set) var client: DaemonClient?
     // MARK: Send
     /// The sends of Chat, from the tap to their row (Task 26). The store's user rows confirm them.
@@ -69,8 +69,9 @@ import DispatchKit
     /// The last start found the Keychain locked: it did not connect, and it waits for the unlock.
     @ObservationIgnored private var credentialLocked = false
 
-    init(environment: AppEnvironment) {
+    init(environment: AppEnvironment, voice: VoiceModel = VoiceModel()) {
         self.environment = environment
+        self.voice = voice
         cache = AppModel.openCache(at: environment.cacheURL)
         let api = CurrentChatAPI()
         chatAPI = api
@@ -159,6 +160,7 @@ import DispatchKit
 
     /// Forgets the pairing on this phone: the credential and the cache go, the address stays.
     func disconnect() async {
+        voice.hangUp()                              // MARK: Voice (first: no microphone stays on)
         await stopSocket()
         environment.credentials.clear()
         wipeLocal()
@@ -170,6 +172,7 @@ import DispatchKit
     /// "Disconnect this iPhone": the Mac forgets this device (`DELETE /api/access/devices/<id>`), then the phone
     /// forgets the pairing. With no answer from the Mac the phone forgets it all the same; the Mac's Settings › Devices can remove it later.
     func disconnectThisIPhone() async {
+        voice.hangUp()                              // MARK: Voice (first: the call does not wait for the Mac's answer)
         if let client, let id = deviceId ?? facts?.deviceId {
             _ = try? await client.call("DELETE", "/api/access/devices/\(id)")
         }
@@ -294,6 +297,7 @@ import DispatchKit
     /// The Mac does not know this iPhone any more: no old content stays on screen or on the disk. The screen,
     /// the cache and the credential go at once; then the socket stops.
     private func revoked() async {
+        voice.hangUp()                              // MARK: Voice (first: no microphone stays on)
         socketTasks.forEach { $0.cancel() }
         socketTasks = []
         environment.credentials.clear()
@@ -305,6 +309,7 @@ import DispatchKit
     }
 
     private func wipeLocal() {
+        voice.hangUp()                              // MARK: Voice
         factsTask?.cancel(); factsTask = nil
         deviceId = nil
         chat.clear()

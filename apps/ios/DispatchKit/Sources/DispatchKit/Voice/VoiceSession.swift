@@ -325,6 +325,15 @@ public enum VoiceProblem: Sendable, Equatable {
         if let id { try? await api.endVoice(id) }
     }
 
+    /// A disconnect or a revoke: the media and the audio session go now; the daemon is told with no wait for its answer.
+    public func hangUp() {
+        guard isLive else { return }
+        let id = id
+        teardown()
+        problem = nil; ended = nil
+        if let id { postEnd(id) }
+    }
+
     /// The problem was read: it goes.
     public func dismissProblem() { problem = nil; ended = nil }
 
