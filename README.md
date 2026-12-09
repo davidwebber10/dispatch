@@ -53,8 +53,8 @@ Read [docs/security.md](docs/security.md) before you expose Dispatch beyond your
   conversation into a new thread.
 - **Chat.** One conversation across all projects. It remembers, starts threads, and reports back.
   It runs on Claude Code or on Codex.
-- **Talk.** Talk to Chat by voice. It looks things up, read only, and starts work only after you say
-  yes aloud.
+- **Talk.** Talk by voice to Chat or to any thread. It looks things up, read only, and makes a
+  risky change only after you say yes aloud.
 - **Inbox.** Threads send you links, commands, files, images and tables. Filter by unread and mark
   all as read.
 - **Live sharing.** Share one thread by a link and a PIN through lookwith.me, end-to-end encrypted.
@@ -258,20 +258,36 @@ Chat works in `~/.dispatch/chat` and loads your normal Claude Code MCP servers a
 
 ## Talk (voice)
 
-The **Talk** button sits beside the microphone in the Chat composer.
+The **Talk** button sits beside the microphone in the composer of Chat and of every thread, Pretty
+and CLI. One voice engine serves all of them. A bar shows who you talk to ("Talking to: <thread>"),
+and Talk follows you when you open another thread.
 
-- Talk asks questions, gives its opinion and proposes a plan. It knows what Chat knows.
-- It looks things up by itself, read only: Chat's memory, threads, files, and the read-only tools
-  of your integrations (for example Jira, email and calendar).
-- To change anything, Talk writes a brief, and Chat starts the work only after you say yes aloud.
-- Talk can send links, pictures and tables to your Inbox, with a purple Voice tag.
-- Every line of the talk goes into Chat's conversation.
+- **With Chat**, Talk asks questions, gives its opinion and proposes a plan. It looks things up by
+  itself, read only: Chat's memory, threads, files, and the read-only tools of your integrations.
+  To change anything, Talk writes a brief, and Chat starts the work only after you say yes aloud.
+- **With a thread**, Talk says your instruction back in a few words, then sends your own words. Say
+  "no", "wait" or "stop" to drop it. A risky step (push, merge, release, delete, send, stop the
+  thread) needs a read-back and a spoken yes. At the end of a turn, the voice tells you what the
+  agent did. Talk answers question cards by voice ("the second one").
+- **Echo.** Talk ignores its own voice when the microphone picks it up, so its own words never count
+  as your yes. Speak over it to stop it.
+- Talk can send links, pictures and tables to your Inbox, with a purple Voice tag. Every line of
+  the talk goes into Chat's conversation or into a Pretty thread.
 
-**Key.** Talk runs on OpenAI's voice models with your own OpenAI key. Connect Doppler in **Settings → Secrets**,
-then pick the secret that holds the key in **Settings → Voice**. Dispatch saves the name of the
-secret, never its value. Voice costs real money: use a key from its own OpenAI project with a
-monthly limit. Talk also needs HTTPS and a microphone. If something is missing, a tap on Talk says
-what to fix.
+**Providers.** Pick one in **Settings → Voice**, with a voice for each:
+
+| Provider | Keys | Status |
+|---|---|---|
+| OpenAI Realtime (default) | OpenAI | Tested live |
+| GPT-Live | OpenAI | Tested live with Chat |
+| Cartesia Sonic | Cartesia, plus OpenAI or Deepgram for speech-to-text | **Untested** with a real key |
+| ElevenLabs Flash | ElevenLabs, plus OpenAI or Deepgram | **Untested** with a real key |
+| Deepgram Aura | Deepgram, plus OpenAI or Deepgram | **Untested** with a real key |
+
+**Keys.** Connect Doppler in **Settings → Secrets**, then pick the secret that holds each key in
+**Settings → Voice**. Dispatch saves the name of the secret, never its value. A provider without a
+key shows **Add a key**. Voice costs real money: use keys with a monthly limit. Talk also needs
+HTTPS and a microphone. If something is missing, a tap on Talk says what to fix.
 
 Details: [docs/voice-mode.md](docs/voice-mode.md).
 
