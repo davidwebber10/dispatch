@@ -72,7 +72,7 @@ describe('memory MCP server', () => {
   });
 
   it('list_threads sends its filters, and by default asks for the small list', async () => {
-    const fetchMock = vi.fn(async () => json(200, { threads: [], total: 0, matched: 0 }));
+    const fetchMock = vi.fn(async (_url: string) => json(200, { threads: [], total: 0, matched: 0 }));
     vi.stubGlobal('fetch', fetchMock);
     await callTool('list_threads', {});
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/endless\/threads\?view=list$/);
