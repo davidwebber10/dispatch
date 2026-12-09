@@ -663,6 +663,7 @@ import DispatchKit
         if signature != lastPath {
             lastPath = signature
             await client?.forgetProof()
+            for p in threadPages.all { Task { await p.networkChanged() } }   // security check 4, F3: the built-in route
         }
         let cameBack = up && !networkAvailable
         networkAvailable = up

@@ -92,6 +92,13 @@ import DispatchKit
         await restart()
     }
 
+    /// A change of the network path (security check 4, F3). Plain http on the built-in route has no proof of the client
+    /// (so no drop event): the page starts again (its web view proves first). The direct route has the drop event.
+    func networkChanged() async {
+        guard let client, !client.proofNeeded, client.address.isPlainHTTP, !stopped else { return }
+        await restart()
+    }
+
     /// The screen closed: the document and its store go.
     func close() async {
         closed = true
