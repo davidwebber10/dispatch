@@ -170,6 +170,26 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(gate.count("/api/access/devices/dev-old"), 1)
     }
 
+    /// Review C10: plain HTTP to an address that is not private sends nothing until the owner confirms.
+    func testAPublicPlainHTTPAddressSendsNothingBeforeTheConfirm() async throws {
+        let gate = GateTransport(scene: "pairing")
+        let m = try model(scene: "pairing", transport: gate)
+        await m.start()
+        let address = DaemonAddress("http://203.0.113.9:3456")!
+        do {
+            try await m.pair(address: address, code: "ABCD2345")
+            XCTFail("no error")
+        } catch {
+            XCTAssertEqual(error as? AppModel.PairingProblem, .plainHTTPNotConfirmed)
+        }
+        XCTAssertEqual(gate.count("/api/access/login"), 0);  XCTAssertEqual(gate.count("/api/whoami"), 0)
+        XCTAssertEqual(m.phase, .pairing(address: nil))
+        try await m.pair(address: address, code: "ABCD2345", plainHTTPConfirmed: true)
+        XCTAssertEqual(gate.count("/api/access/login"), 1)
+        XCTAssertEqual(m.phase, .ready)
+        XCTAssertEqual(AppModel.plainHTTPQuestion, "This address is not encrypted and is not on your tailnet or your Wi-Fi network. The code and your messages could be read on the way. Pair anyway?")
+    }
+
     func testThePairingMessages() {
         let a = DaemonAddress("mini.tail1a2b.ts.net:3456")!
         XCTAssertEqual(AppModel.pairingMessage(for: DaemonError.http(status: 429, error: "too_many_tries"), address: a), "Too many tries. Wait one minute.")

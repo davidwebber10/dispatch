@@ -82,9 +82,11 @@ import DispatchKit
         await connect(to: address)
     }
 
-    /// Signs in with a pairing code, keeps the address, and starts.
-    func pair(address: DaemonAddress, code: String) async throws {
+    /// Signs in with a pairing code, keeps the address, and starts. Plain HTTP to an address that is not private
+    /// sends nothing until the owner said yes to `plainHTTPQuestion` (`plainHTTPConfirmed`).
+    func pair(address: DaemonAddress, code: String, plainHTTPConfirmed: Bool = false) async throws {
         guard let normalized = PairingLink.normalize(code: code) else { throw PairingInput.Problem.badCode }
+        guard !address.needsPlainHTTPWarning || plainHTTPConfirmed else { throw PairingProblem.plainHTTPNotConfirmed }
         let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: try await makeTransport(), appVersion: environment.appVersion)
         try await candidate.login(code: normalized)
         try await refuseADaemonWithNoDeviceId(candidate)
@@ -316,7 +318,12 @@ import DispatchKit
     enum PairingProblem: Error, Equatable {
         /// The Mac signed the phone in, but its whoami names no device: Dispatch on the Mac is older than 4.22.0.
         case daemonTooOld
+        /// Plain HTTP to an address that is not private, and the owner did not say yes to `plainHTTPQuestion`.
+        case plainHTTPNotConfirmed
     }
+
+    /// Asked before the app sends anything to a plain HTTP address that is not private (Cancel is the default).
+    static let plainHTTPQuestion = "This address is not encrypted and is not on your tailnet or your Wi-Fi network. The code and your messages could be read on the way. Pair anyway?"
 
     static func pairingMessage(for error: Error, address: DaemonAddress) -> String {
         switch error {
@@ -330,6 +337,8 @@ import DispatchKit
             return DaemonError.redirectedText
         case PairingProblem.daemonTooOld:
             return updateText
+        case PairingProblem.plainHTTPNotConfirmed:
+            return plainHTTPQuestion
         case DaemonError.http(status: 404, _), DaemonError.badAnswer:
             return "\(address.url.host(percentEncoded: false) ?? address.firstLabel) does not answer like Dispatch. Check the address."
         default:

@@ -37,14 +37,22 @@ public struct DaemonAddress: Sendable, Equatable, Codable {
 
     public var isPlainHTTP: Bool { url.scheme == "http" }
 
-    /// 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 100.64/10, ::1, fc00::/7, fe80::/10, *.ts.net, *.local, localhost, a host with no dot.
+    /// 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 100.64/10, ::1, fc00::/7, fe80::/10, *.ts.net, *.local, localhost, and a
+    /// name with no dot that has a letter and is not a number (`134744072` and `0x8080808` are IPv4 addresses to the system).
     public var isPrivateOrTailnet: Bool {
         if let v4 = IPv4(host) {
             return v4.in(10, 8) || v4.in(172 << 24 | 16 << 16, 12, raw: true) || v4.in(192 << 24 | 168 << 16, 16, raw: true)
                 || v4.in(127, 8) || v4.in(169 << 24 | 254 << 16, 16, raw: true) || v4.isCGNAT
         }
         if let v6 = IPv6(host) { return v6.isLoopback || v6.isUniqueLocal || v6.isLinkLocal }
-        return host == "localhost" || isTailnetName || host.hasSuffix(".local") || !host.contains(".")
+        return host == "localhost" || isTailnetName || host.hasSuffix(".local") || isSingleLabelName
+    }
+
+    /// A name with no dot (a LAN host name), not a number in a form that the system reads as an IPv4 address.
+    private var isSingleLabelName: Bool {
+        guard !host.contains("."), !host.contains(":"), host.contains(where: \.isLetter) else { return false }
+        let hex = host.hasPrefix("0x") && host.dropFirst(2).allSatisfy(\.isHexDigit)
+        return !hex
     }
 
     /// 100.64/10 or *.ts.net.
@@ -77,7 +85,8 @@ private struct IPv4 {
         guard parts.count == 4 else { return nil }
         var v: UInt32 = 0
         for p in parts {
-            guard !p.isEmpty, p.count <= 3, p.allSatisfy(\.isASCII), let n = UInt32(p), n <= 255 else { return nil }
+            // A leading zero is octal to the system ("010" is 8): such a text is not read as this address.
+            guard !p.isEmpty, p.count <= 3, p.allSatisfy(\.isASCII), !(p.count > 1 && p.hasPrefix("0")), let n = UInt32(p), n <= 255 else { return nil }
             v = v << 8 | n
         }
         value = v

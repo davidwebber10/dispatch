@@ -38,6 +38,19 @@ import Testing
         #expect(!DaemonAddress("https://d.example.com")!.isPlainHTTP)
     }
 
+    /// Review C10: a host that is a number in another form is not a private name. Each of these is plain HTTP to a
+    /// host that may be public, so the app must ask before it pairs.
+    @Test func aNumberThatIsAnAddressIsNotAPrivateName() {
+        for text in ["http://134744072:3456", "http://0x8080808", "http://0X8080808:3456", "http://010.1.2.3:3456", "http://0x8.0x8.0x8.0x8",
+                     "http://10.1", "http://203.0.113.9:3456"] {
+            #expect(DaemonAddress(text)?.needsPlainHTTPWarning == true, "\(text)")
+        }
+        for text in ["http://mini:3456", "http://mini-2", "http://m1", "http://10.0.0.5", "http://192.168.1.20:3456"] {
+            #expect(DaemonAddress(text)?.needsPlainHTTPWarning == false, "\(text)")
+        }
+        #expect(PairingLink(scanned: "http://203.0.113.9:3456/#code=ABCD-2345")?.address.needsPlainHTTPWarning == true)
+    }
+
     @Test func theFirstLabelNamesTheMac() {
         #expect(DaemonAddress("http://mini.tail1a2b.ts.net:3456")!.firstLabel == "mini")
         #expect(DaemonAddress("http://192.168.1.20:3456")!.firstLabel == "192.168.1.20")
