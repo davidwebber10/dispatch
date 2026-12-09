@@ -31,6 +31,8 @@ import DispatchKit
     private var index: [String: Int] = [:]
     private var measured: [String: Measured] = [:]
     private var renderScheduled = false
+    /// A snapshot is being applied (`render`).
+    private var applying = false
     private var renderedOnce = false
     private var measuredWidth: CGFloat = 0
     private var measuredCategory: UIContentSizeCategory = .unspecified
@@ -186,6 +188,15 @@ import DispatchKit
     /// The rows of the transcript from the store, as one snapshot.
     func render(prepared: PreparedRows? = nil) {
         guard isViewLoaded, let cv = collectionView else { return }
+        // One render at a time: a render asked for inside an apply (a layout pass, a scroll) runs after it, with the
+        // newest state.
+        if applying {
+            #if DEBUG
+            consistencyProblems.append("a render was asked for inside an apply")
+            #endif
+            scheduleRender()
+            return
+        }
         let width = cv.bounds.width
         guard width > 0 else { return }
         let category = traitCollection.preferredContentSizeCategory
@@ -247,7 +258,8 @@ import DispatchKit
             gaps.append(h == 0 ? 0 : gap(before: node, after: previous))
             if h > 0 { previous = node }
         }
-        layout.setRows(heights: heights, gaps: gaps)
+        // The layout takes these rows in the update that applies the snapshot, not before (see `TranscriptLayout`).
+        layout.stageRows(heights: heights, gaps: gaps)
 
         var snapshot: NSDiffableDataSourceSnapshot<Int, String>
         let shown = dataSource.snapshot()
@@ -267,7 +279,12 @@ import DispatchKit
         let kept = changed.filter { dataSource.snapshot().indexOfItem($0) != nil }
         if !kept.isEmpty { snapshot.reconfigureItems(kept) }
         // (A reload for a prepended page costs more: each visible cell draws again; measured 22 long frames against 4.)
+        checkConsistency("before the apply", layoutHolds: shownIDs.count)
+        applying = true
         dataSource.apply(snapshot, animatingDifferences: false)
+        layout.commitStagedRows()
+        applying = false
+        checkConsistency("after the apply", layoutHolds: next.count)
         let t3 = CACurrentMediaTime()
         renderTimes.append(RenderTime(rows: next.count, measured: missing.count, buildMs: (t1 - t0) * 1000, measureMs: (t2 - t1) * 1000,
                                       applyMs: (t3 - t2) * 1000, prepared: prepared != nil))
@@ -277,6 +294,35 @@ import DispatchKit
         if streaming { ticker.start() } else { ticker.stop() }
         updateLatestButton()
         updateFolds()
+    }
+
+    // MARK: - Consistency (DEBUG)
+
+    #if DEBUG
+    /// Each time that the layout, the collection view and the snapshot did not hold the same items. Tests read it.
+    private(set) var consistencyProblems: [String] = []
+    #endif
+
+    /// The first time that the layout and the collection view did not agree (nil: they always agreed).
+    func consistencyProblem() -> String? {
+        #if DEBUG
+        return consistencyProblems.first ?? layout.problems.first
+        #else
+        return nil
+        #endif
+    }
+
+    /// The layout must describe the items that the collection view holds: before an apply the items on screen, after it
+    /// the snapshot's items (UIKit asks the layout for the attributes of each visible cell when an update starts).
+    private func checkConsistency(_ moment: String, layoutHolds expected: Int) {
+        #if DEBUG
+        guard let cv = collectionView, consistencyProblems.count < 20 else { return }
+        let items = cv.numberOfSections > 0 ? cv.numberOfItems(inSection: 0) : 0
+        let snapshot = dataSource.snapshot().numberOfItems
+        if layout.count != expected || items != expected || snapshot != (moment == "before the apply" ? items : expected) {
+            consistencyProblems.append("\(moment): the layout holds \(layout.count) items, the collection view \(items), the snapshot \(snapshot), expected \(expected)")
+        }
+        #endif
     }
 
     /// The time of the last renders, for the frame meter test: the rows, the rows measured, and the parts.
