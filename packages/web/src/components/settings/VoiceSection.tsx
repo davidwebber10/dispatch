@@ -69,7 +69,11 @@ function needsKeyReason(p: VoiceProviderInfo, status: VoiceStatus): string | nul
   return `Pick the ${keyLabel(key)} key below${forStt ? ' for speech to text' : ''}.`;
 }
 
-/** The providers as a list of choices. A provider with no usable key shows the reason and cannot be picked. */
+/**
+ * The providers as a list of choices. A provider with no usable key shows "Add a key" and the reason.
+ * It can still be picked: the owner may pick the provider first and the key after (Talk says that it
+ * needs the key until then).
+ */
 function ProviderPicker({ status, onPick }: { status: VoiceStatus; onPick: (p: VoiceProviderInfo) => void }) {
   const selected = status.settings.provider;
   const stt = status.settings.stt === 'deepgram' ? 'Deepgram' : 'OpenAI';
@@ -78,19 +82,18 @@ function ProviderPicker({ status, onPick }: { status: VoiceStatus; onPick: (p: V
       {status.providers.map((p) => {
         const on = p.id === selected;
         const reason = needsKeyReason(p, status);
-        const blocked = !!reason && !on;
         return (
-          <button key={p.id} type="button" role="radio" aria-checked={on} aria-label={p.label} disabled={blocked}
-            onClick={() => { if (!on && !blocked) onPick(p); }}
+          <button key={p.id} type="button" role="radio" aria-checked={on} aria-label={p.label}
+            onClick={() => { if (!on) onPick(p); }}
             style={{
               display: 'flex', alignItems: 'center', gap: 10, width: '100%', minWidth: 0, minHeight: 44, padding: '8px 10px', textAlign: 'left',
               background: on ? 'var(--color-hover)' : 'transparent', border: `1px solid ${on ? 'var(--color-accent)' : 'var(--color-border)'}`,
-              borderRadius: 'var(--radius-md)', color: 'inherit', font: 'inherit', cursor: blocked ? 'default' : on ? 'default' : 'pointer',
+              borderRadius: 'var(--radius-md)', color: 'inherit', font: 'inherit', cursor: on ? 'default' : 'pointer',
             }}>
             <span style={{ flex: 1, minWidth: 0, display: 'block' }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: fontVar(13.5), color: blocked ? 'var(--color-text-tertiary)' : 'var(--color-text-primary)' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: fontVar(13.5), color: 'var(--color-text-primary)' }}>
                 {p.label}
-                {reason && <span style={miniChip}>Needs key</span>}
+                {reason && <span style={miniChip}>Add a key</span>}
               </span>
               {reason ? (
                 <span style={{ display: 'block', marginTop: 2, fontSize: fontVar(12), lineHeight: 1.4, color: 'var(--color-text-tertiary)', overflowWrap: 'anywhere' }}>{reason}</span>
@@ -248,6 +251,8 @@ export function VoiceSection() {
   }
 
   const { usage } = status;
+  // The picked provider has no usable key: Talk refuses until it has one. One clear line says so.
+  const providerKeyReason = provider ? needsKeyReason(provider, status) : null;
   const models = provider?.models ?? [];
   // The saved model always shows, also when the daemon's list no longer has it.
   const modelOptions = (models.includes(settings.model) ? models : [settings.model, ...models]).map((m) => ({ value: m, label: m }));
@@ -337,9 +342,13 @@ export function VoiceSection() {
     <SettingsPage intro={intro}>
       {saveError && <div role="alert" style={{ fontSize: fontVar(12.5), lineHeight: 1.5, color: 'var(--color-status-red)' }}>{saveError}</div>}
       <SettingsGroup title="Voice" footer={`A silent session ends after ${plural(idleMinutes, 'minute', 'minutes')}.`}>
-        <SettingsRow label="Provider" hint="The service that hears you and answers. A provider needs its key first.">
+        <SettingsRow label="Provider" hint="The service that hears you and answers. Each provider needs its key.">
           <ProviderPicker status={status} onPick={(p) => { preview.stop(); void save({ provider: p.id, model: p.models[0] ?? settings.model }); }} />
         </SettingsRow>
+        {providerKeyReason && provider && (
+          <SettingsRow key="provider-key" ariaLabel={`${provider.label} needs a key`}
+            label={<span data-testid="voice-provider-key"><KeyStateLine state="needs-key" tone="yellow">{`${provider.label} needs a key before Talk works. ${providerKeyReason}`}</KeyStateLine></span>} />
+        )}
         <SettingsRow label="Voice model" hint="The model of the provider.">
           <Select ariaLabel="Voice model" style={pick} value={settings.model} options={modelOptions}
             onChange={(m) => { if (m !== settings.model) void save({ provider: settings.provider, model: m }); }} />

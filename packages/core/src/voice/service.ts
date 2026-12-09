@@ -194,16 +194,11 @@ export class VoiceService {
     return { ...s, keys: { openai: s.secretName, ...p.keys }, voices: p.voices, stt: p.stt };
   }
 
-  /** The route's change: a provider whose key is not there cannot be picked (409). */
+  /**
+   * The route's change. A provider with no key can be picked (the owner adds the key after, and the
+   * page says that Talk needs it): only a call refuses, at its start (409 no_key, with the provider).
+   */
   async updateSettings(change: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (typeof change.provider === 'string' && this.providers.get(change.provider as VoiceProviderId)?.kind === 'pipeline') {
-      // The keys of the same change count.
-      const tmp = { ...change };
-      delete tmp.provider;
-      if (Object.keys(tmp).length) this.setSettings(tmp as never);
-      const state = await this.providerKeyState(this.providers.get(change.provider as VoiceProviderId)!);
-      if (state !== 'ok') throw new VoiceError(`${this.providers.get(change.provider as VoiceProviderId)!.label} needs a key. Pick its secret first.`, 409, 'no_key', { provider: change.provider });
-    }
     this.setSettings(change as never);
     return this.allSettings();
   }
@@ -391,7 +386,7 @@ export class VoiceService {
       const stt = await this.keyValue(prov.stt);
       if (!tts || !stt) {
         const which = !tts ? (provider.keyName ?? (provider.id as VoiceKeyName)) : prov.stt;
-        throw new VoiceError(`Voice needs a ${KEY_LABEL[which]} key. Pick its secret in Settings > Voice.`, 409, 'no_key', { provider: provider.id, key: which });
+        throw new VoiceError(`Voice needs ${/^[AEIOU]/.test(KEY_LABEL[which]) ? 'an' : 'a'} ${KEY_LABEL[which]} key. Pick its secret in Settings > Voice.`, 409, 'no_key', { provider: provider.id, key: which });
       }
       key = tts;
       keys = { tts, stt };

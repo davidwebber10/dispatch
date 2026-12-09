@@ -78,12 +78,16 @@ describe('one key per provider, by the name of a secret', () => {
     expect(((await svc.status()) as any).providers.find((p: any) => p.id === 'deepgram').keyState).toBe('ok');
   });
 
-  it('a provider with no key cannot be picked (409 no_key, with the provider)', async () => {
+  it('a provider with no key can be picked; a call then says that it needs a key (409 no_key at the start)', async () => {
     const svc = make();
     const r = await request(app(svc)).put('/api/voice/settings').send({ provider: 'elevenlabs' });
-    expect(r.status).toBe(409);
-    expect(r.body).toMatchObject({ code: 'no_key', provider: 'elevenlabs' });
-    expect(svc.settings().provider).toBe('realtime');
+    expect(r.status).toBe(200);
+    expect(svc.settings().provider).toBe('elevenlabs');
+    expect(((await svc.status()) as any).providers.find((p: any) => p.id === 'elevenlabs').keyState).not.toBe('ok');
+    const s = await request(app(svc)).post('/api/voice/session').send({ target: { kind: 'thread', id: 't1' }, transport: 'ws' });
+    expect(s.status).toBe(409);
+    expect(s.body).toMatchObject({ code: 'no_key', provider: 'elevenlabs' });
+    expect(s.body.error).toMatch(/ElevenLabs/);
   });
 
   it('a picked secret that has no value reads as missing; a bad name is refused', async () => {

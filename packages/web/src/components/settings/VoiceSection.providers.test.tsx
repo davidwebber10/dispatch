@@ -110,19 +110,25 @@ describe('Settings > Voice: the provider', () => {
     expect(radio('Cartesia Sonic')).toHaveAttribute('aria-checked', 'false');
   });
 
-  it('a provider with no usable key says "Needs key" with the reason, and cannot be picked', async () => {
+  it('a provider with no usable key says "Add a key" with the reason, and can still be picked', async () => {
     render(<VoiceSection />);
     await screen.findByRole('radiogroup', { name: 'Voice provider' });
     const eleven = radio('ElevenLabs Flash');
-    expect(eleven).toBeDisabled();
-    expect(eleven).toHaveTextContent('Needs key');
+    expect(eleven).not.toBeDisabled();
+    expect(eleven).toHaveTextContent('Add a key');
     expect(eleven).toHaveTextContent('Pick the ElevenLabs key below.');
     expect(radio('Deepgram Aura')).toHaveTextContent('The secret DG_KEY has no value.');
     fireEvent.click(eleven);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(puts()).toEqual([]);
+    await waitFor(() => expect(puts()).toEqual([{ provider: 'elevenlabs', model: 'eleven_flash_v2_5' }]));
     // Its key row stays open to a pick.
     expect(screen.getByRole('combobox', { name: 'ElevenLabs key' })).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('the picked provider with no key: one clear line says that Talk needs its key first', async () => {
+    current = status({ settings: { ...current.settings, provider: 'elevenlabs', model: 'eleven_flash_v2_5' } });
+    render(<VoiceSection />);
+    const line = await screen.findByTestId('voice-provider-key');
+    expect(line).toHaveTextContent('ElevenLabs Flash needs a key before Talk works. Pick the ElevenLabs key below.');
   });
 
   it('a pipeline provider whose own key is set but the speech-to-text key is not: the reason names that key', async () => {
