@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AccountsStore, CLI_ACCOUNT_ID, parseCodexAuth, genericClaudeSignInTarget } from './accounts.js';
+import { ACCOUNT_PROVIDER_SPECS } from '../providers/account-providers.js';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'accounts-')); });
@@ -14,10 +15,53 @@ describe('AccountsStore', () => {
     const v = a.view();
     expect(v.claude.map((x) => x.id)).toEqual([CLI_ACCOUNT_ID]);
     expect(v.codex.map((x) => x.id)).toEqual([CLI_ACCOUNT_ID]);
-    expect(v.defaults).toEqual({ claude: 'cli', codex: 'cli' });
+    expect(v.grok.map((x) => x.id)).toEqual([CLI_ACCOUNT_ID]);
+    expect(v.agy.map((x) => x.id)).toEqual([CLI_ACCOUNT_ID]);
+    expect(v.defaults).toEqual({ claude: 'cli', codex: 'cli', grok: 'cli', agy: 'cli' });
     expect(a.spawnEnv('claude-code', {})).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: '' });
     expect(a.spawnEnv('codex', {})).toEqual({});
     expect(a.spawnEnv('shell', {})).toEqual({});
+    expect(a.spawnEnv('grok', {})).toEqual({});
+    expect(a.spawnEnv('antigravity', {})).toEqual({});
+    expect(a.spawnEnv('opencode', {})).toEqual({});
+  });
+
+  it('reads an accounts.json of 4.21, which has no grok and no agy', () => {
+    const c1 = path.join(dir, 'codex-accounts', 'c1');
+    fs.mkdirSync(c1, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'accounts.json'), JSON.stringify({ claude: [], codex: [{ id: 'c1', label: 'Biz', dir: c1, addedAt: '2026-11-07' }], defaults: { codex: 'c1' } }));
+    const a = new AccountsStore(dir);
+    expect(a.view().grok.map((x) => x.id)).toEqual(['cli']);
+    expect(a.view().agy.map((x) => x.id)).toEqual(['cli']);
+    expect(a.defaultId('codex')).toBe('c1');
+  });
+
+  it.each(['codex', 'grok', 'agy'] as const)('a %s account is a folder under the data dir; default, rename and remove work', (p) => {
+    const a = new AccountsStore(dir);
+    const acc = a.addFolderAccount(p, 'Work');
+    expect(acc.dir).toBe(path.join(dir, ACCOUNT_PROVIDER_SPECS[p].folder!, acc.id));
+    expect(fs.statSync(acc.dir).isDirectory()).toBe(true);
+    expect(a.accountDir(p, acc.id)).toBe(acc.dir);
+    expect(a.view()[p].map((x) => x.kind)).toEqual(['cli', 'folder']);
+    a.setDefault(p, acc.id);
+    a.rename(p, acc.id, 'Team');
+    const b = new AccountsStore(dir);
+    expect(b.view()[p][1].label).toBe('Team');
+    expect(b.defaultId(p)).toBe(acc.id);
+    expect(b.remove(p, acc.id)).toBe(true);
+    expect(fs.existsSync(acc.dir)).toBe(false);
+    expect(b.defaultId(p)).toBe('cli');
+  });
+
+  it('an added folder account takes the stock name of its provider when it has none', () => {
+    const a = new AccountsStore(dir);
+    expect(a.addFolderAccount('grok', '  ').label).toBe('Grok account');
+    expect(a.addFolderAccount('agy', '').label).toBe('Antigravity account');
+  });
+
+  it('a pinned account that is gone runs on the default', () => {
+    const a = new AccountsStore(dir);
+    expect(a.spawnEnv('codex', { accountId: 'gone' })).toEqual({});
   });
 
   // Spec 2026-11-23, section 4: the page must tell a saved sign-in (no claude.ai connectors) from the others.

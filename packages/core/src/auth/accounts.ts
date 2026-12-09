@@ -6,6 +6,9 @@
 // headless login (`claude setup-token`); an added Codex account is a folder of its own under
 // `<dataDir>/codex-accounts/<id>` that holds that login's auth.json and sessions, used as
 // CODEX_HOME. The file `<dataDir>/accounts.json` (0600) holds them and the per-harness default.
+// Since 4.22.0 (spec 2026-12-08) Grok and Antigravity have accounts too: a folder under
+// `<dataDir>/grok-accounts/<id>` or `<dataDir>/agy-accounts/<id>`, with the environment that
+// `providers/account-providers.ts` gives each provider.
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -14,10 +17,15 @@ import type { UsageAccess } from '../limits/gauge.js';
 import { privsep } from '../privsep/config.js';
 import { agentDirFor } from '../privsep/paths.js';
 import { agentMkdir } from '../privsep/agent-fs.js';
+import {
+  ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, accountProviderOfType, isAccountProvider,
+  type AccountProvider, type FolderAccountProvider,
+} from '../providers/account-providers.js';
 
+export { ACCOUNT_PROVIDERS, type AccountProvider, type FolderAccountProvider };
 export const CLI_ACCOUNT_ID = 'cli';
-export const ACCOUNT_PROVIDERS = ['claude', 'codex'] as const;
-export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
+/** The providers whose added accounts are folders (spec 2026-12-08, 5.1). */
+const FOLDER_PROVIDERS = ACCOUNT_PROVIDERS.filter((p): p is FolderAccountProvider => p !== 'claude');
 
 /**
  * A saved Claude account. On a LOCAL install it holds a `claude setup-token` token (injected as
@@ -25,7 +33,9 @@ export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
  * and `configDir` is the account's own CLAUDE_CONFIG_DIR, where Claude Code keeps its own credential.
  */
 export interface ClaudeAccount { id: string; label: string; email?: string; accountUuid?: string; plan?: string; token: string; configDir?: string; addedAt: string }
-export interface CodexAccount { id: string; label: string; email?: string; dir: string; addedAt: string }
+/** An added account that is a folder of its own under the data dir (Codex, Grok, Antigravity). */
+export interface FolderAccount { id: string; label: string; email?: string; dir: string; addedAt: string }
+export type CodexAccount = FolderAccount;
 /**
  * The wire shape: never the token. `usageAccess` (W1-H, Claude only): what the sign-in can do for the
  * usage figures, from the gauge's last read; absent until a read has said.
@@ -38,9 +48,12 @@ export interface CodexAccount { id: string; label: string; email?: string; dir: 
  */
 export type AccountKind = 'cli' | 'saved' | 'folder';
 export interface PublicAccount { id: string; label: string; email?: string; plan?: string; isCli: boolean; kind: AccountKind; addedAt: string | null; usageAccess?: UsageAccess }
-export interface AccountsView { claude: PublicAccount[]; codex: PublicAccount[]; defaults: Record<AccountProvider, string> }
+export interface AccountsView { claude: PublicAccount[]; codex: PublicAccount[]; grok: PublicAccount[]; agy: PublicAccount[]; defaults: Record<AccountProvider, string> }
 
-interface FileShape { claude: ClaudeAccount[]; codex: CodexAccount[]; defaults: Partial<Record<AccountProvider, string>>; cliLabels?: Partial<Record<AccountProvider, string>> }
+interface FileShape {
+  claude: ClaudeAccount[]; codex: FolderAccount[]; grok: FolderAccount[]; agy: FolderAccount[];
+  defaults: Partial<Record<AccountProvider, string>>; cliLabels?: Partial<Record<AccountProvider, string>>;
+}
 
 /** What a Codex login file says about its account: the email and plan inside its id token. */
 export interface CodexIdentity { email?: string; plan?: string }
@@ -66,11 +79,11 @@ export function parseCodexAuth(text: string): CodexIdentity | null {
   } catch { return null; }
 }
 
-const CLI_LABEL: Record<AccountProvider, string> = { claude: 'CLI login (this computer)', codex: 'CLI login (this computer)' };
+const CLI_LABEL: Record<AccountProvider, string> = {
+  claude: 'CLI login (this computer)', codex: 'CLI login (this computer)', grok: 'CLI login (this computer)', agy: 'CLI login (this computer)',
+};
 /** The provider id of a terminal type, or null for a harness without accounts. */
-export function accountProviderOf(type: string): AccountProvider | null {
-  return type === 'claude-code' ? 'claude' : type === 'codex' ? 'codex' : null;
-}
+export const accountProviderOf = accountProviderOfType;
 
 export class AccountsStore {
   private readonly file: string;
@@ -82,7 +95,11 @@ export class AccountsStore {
   /** True when `accounts.json` was there at start: this install has run with accounts before. */
   private readonly hadStore: boolean;
 
-  constructor(private readonly dataDir: string) {
+  /**
+   * `realHome`: the owner's home folder (defaults to os.homedir()). An Antigravity account's folder
+   * stands in for it and links its entries (plan Task 13).
+   */
+  constructor(private readonly dataDir: string, protected readonly realHome: string = os.homedir()) {
     this.file = path.join(dataDir, 'accounts.json');
     this.hadStore = fs.existsSync(this.file);
     this.data = this.load();
@@ -103,13 +120,17 @@ export class AccountsStore {
   private load(): FileShape {
     try {
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      // An accounts.json of 4.21 or older has no `grok` and no `agy`: they start empty.
+      const folders = (v: unknown): FolderAccount[] => (Array.isArray(v) ? v.filter((a: any) => a && typeof a.id === 'string' && typeof a.dir === 'string') : []);
       return {
         claude: Array.isArray(j?.claude) ? j.claude.filter((a: any) => a && typeof a.id === 'string' && typeof a.token === 'string' && (a.token !== '' || typeof a.configDir === 'string')) : [],
-        codex: Array.isArray(j?.codex) ? j.codex.filter((a: any) => a && typeof a.id === 'string' && typeof a.dir === 'string') : [],
+        codex: folders(j?.codex),
+        grok: folders(j?.grok),
+        agy: folders(j?.agy),
         defaults: j?.defaults && typeof j.defaults === 'object' ? j.defaults : {},
         ...(j?.cliLabels && typeof j.cliLabels === 'object' ? { cliLabels: j.cliLabels } : {}),
       };
-    } catch { return { claude: [], codex: [], defaults: {} }; }
+    } catch { return { claude: [], codex: [], grok: [], agy: [], defaults: {} }; }
   }
 
   private save(): void {
@@ -151,7 +172,9 @@ export class AccountsStore {
     return {
       claude: [cli('claude'), ...this.data.claude.map(pub)].map(withAccess),
       codex: [cli('codex'), ...this.data.codex.map(pub)],
-      defaults: { claude: this.defaultId('claude'), codex: this.defaultId('codex') },
+      grok: [cli('grok'), ...this.data.grok.map(pub)],
+      agy: [cli('agy'), ...this.data.agy.map(pub)],
+      defaults: Object.fromEntries(ACCOUNT_PROVIDERS.map((p) => [p, this.defaultId(p)])) as Record<AccountProvider, string>,
     };
   }
 
@@ -160,8 +183,13 @@ export class AccountsStore {
     return this.view()[provider].map((a) => ({ id: a.id, label: a.label }));
   }
 
+  /** The added accounts of a provider (not `cli`). */
+  private listOf(provider: AccountProvider): (ClaudeAccount | FolderAccount)[] {
+    return this.data[provider];
+  }
+
   has(provider: AccountProvider, id: string): boolean {
-    return id === CLI_ACCOUNT_ID || (provider === 'claude' ? this.data.claude : this.data.codex).some((a) => a.id === id);
+    return id === CLI_ACCOUNT_ID || this.listOf(provider).some((a) => a.id === id);
   }
 
   defaultId(provider: AccountProvider): string {
@@ -209,22 +237,47 @@ export class AccountsStore {
     this.save();
   }
 
-  /** A new Codex account: its own folder, to be signed in by a "Sign in — Codex" thread under that CODEX_HOME. */
-  addCodex(label: string): CodexAccount {
+  /**
+   * A new folder account (Codex, Grok, Antigravity): its own folder under `<dataDir>/<spec.folder>/<id>`,
+   * to be signed in with that provider's environment pointed at it. The default label is `<Title> account`.
+   */
+  addFolderAccount(provider: FolderAccountProvider, label: string): FolderAccount {
+    const spec = ACCOUNT_PROVIDER_SPECS[provider];
     const id = randomUUID().slice(0, 8);
-    const dir = path.join(agentDirFor(this.dataDir, 'codex-accounts'), id);
+    const dir = path.join(agentDirFor(this.dataDir, spec.folder!), id);
     if (privsep()) agentMkdir(dir); else fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const a: CodexAccount = { id, label: label.trim() || 'Codex account', dir, addedAt: new Date().toISOString() };
-    this.data.codex.push(a);
+    const a: FolderAccount = { id, label: label.trim() || `${spec.title} account`, dir, addedAt: new Date().toISOString() };
+    this.data[provider].push(a);
     this.save();
     return a;
   }
 
-  updateCodex(id: string, patch: { email?: string; label?: string }): void {
-    const a = this.data.codex.find((x) => x.id === id);
+  /** The folder of an added folder account, or null (`cli`, or an id that is not there). */
+  accountDir(provider: FolderAccountProvider, id: string): string | null {
+    return this.data[provider].find((a) => a.id === id)?.dir ?? null;
+  }
+
+  /** Fill in what was learned about a folder account (its email), or rename it. */
+  updateFolderAccount(provider: FolderAccountProvider, id: string, patch: { email?: string; label?: string }): void {
+    const a = this.data[provider].find((x) => x.id === id);
     if (!a) return;
     Object.assign(a, Object.fromEntries(Object.entries(patch).filter(([, v]) => typeof v === 'string' && v)));
     this.save();
+  }
+
+  /** Whether an added Codex or Grok account's folder holds a login yet (`<dir>/auth.json`). */
+  signedIn(provider: 'codex' | 'grok', id: string): boolean {
+    const dir = this.accountDir(provider, id);
+    return !!dir && fs.existsSync(path.join(dir, 'auth.json'));
+  }
+
+  /** A new Codex account: its own folder, to be signed in by a "Sign in — Codex" thread under that CODEX_HOME. */
+  addCodex(label: string): CodexAccount {
+    return this.addFolderAccount('codex', label);
+  }
+
+  updateCodex(id: string, patch: { email?: string; label?: string }): void {
+    this.updateFolderAccount('codex', id, patch);
   }
 
   /** Name an account yourself (2026-11-06). The CLI login takes a name too; empty restores its stock name. */
@@ -236,7 +289,7 @@ export class AccountsStore {
       this.save();
       return;
     }
-    const a = (provider === 'claude' ? this.data.claude : this.data.codex).find((x) => x.id === id);
+    const a = this.listOf(provider).find((x) => x.id === id);
     if (!a) throw new Error('unknown account');
     if (!name) throw new Error('a name is required');
     a.label = name;
@@ -257,11 +310,11 @@ export class AccountsStore {
 
   remove(provider: AccountProvider, id: string): boolean {
     if (id === CLI_ACCOUNT_ID) throw new Error('the CLI login cannot be removed here');
-    const list = provider === 'claude' ? this.data.claude : this.data.codex;
+    const list = this.listOf(provider);
     const i = list.findIndex((a) => a.id === id);
     if (i < 0) return false;
     const [gone] = list.splice(i, 1);
-    if (provider === 'codex') { try { fs.rmSync((gone as CodexAccount).dir, { recursive: true, force: true }); } catch { /* best effort */ } }
+    if (provider !== 'claude') { try { fs.rmSync((gone as FolderAccount).dir, { recursive: true, force: true }); } catch { /* best effort */ } }
     // A hosted Claude account's own config dir: its shared parts are symlinks, so only the links go.
     if (provider === 'claude' && (gone as ClaudeAccount).configDir) { try { fs.rmSync((gone as ClaudeAccount).configDir!, { recursive: true, force: true }); } catch { /* best effort */ } }
     if (this.data.defaults[provider] === id) delete this.data.defaults[provider];
@@ -299,13 +352,12 @@ export class AccountsStore {
   }
 
   codexHome(id: string): string | null {
-    return this.data.codex.find((a) => a.id === id)?.dir ?? null;
+    return this.accountDir('codex', id);
   }
 
   /** Whether a Codex account's folder holds a login yet. */
   codexSignedIn(id: string): boolean {
-    const dir = this.codexHome(id);
-    return !!dir && fs.existsSync(path.join(dir, 'auth.json'));
+    return this.signedIn('codex', id);
   }
 
   /**
@@ -314,7 +366,7 @@ export class AccountsStore {
    * which makes the CLI use its own login even when the daemon's default env holds a saved token.
    */
   spawnEnv(type: string, config: Record<string, unknown> | null | undefined): Record<string, string> {
-    const provider = accountProviderOf(type) ?? (config?.signIn === 'codex' ? 'codex' : config?.signIn === 'claude' ? 'claude' : null);
+    const provider = accountProviderOfType(type) ?? (isAccountProvider(config?.signIn) ? config.signIn : null);
     if (!provider) return {};
     const wanted = typeof config?.accountId === 'string' && config.accountId ? config.accountId : this.defaultId(provider);
     const id = this.has(provider, wanted) ? wanted : this.defaultId(provider);
@@ -327,8 +379,8 @@ export class AccountsStore {
       return token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : {};
     }
     if (id === CLI_ACCOUNT_ID) return {};
-    const dir = this.codexHome(id);
-    return dir ? { CODEX_HOME: dir } : {};
+    const dir = this.accountDir(provider, id);
+    return dir ? ACCOUNT_PROVIDER_SPECS[provider].env(dir) : {};
   }
 }
 

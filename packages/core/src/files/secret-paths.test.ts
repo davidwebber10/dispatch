@@ -30,6 +30,8 @@ describe('isSecretPath', () => {
       inData('claude-oauth-token'),
       inData('push.json'),
       inData('codex-accounts', 'acc1', 'auth.json'),
+      inData('grok-accounts', 'g2', 'auth.json'),
+      inData('agy-accounts', 'a2', '.gemini'),
     ]) expect(isSecretPath(p, roots), p).toBe(true);
   });
 

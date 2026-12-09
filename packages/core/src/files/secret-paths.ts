@@ -47,6 +47,8 @@ const DATA_FILES = [
 const DATA_DIRS = [
   'keys',           // thread, plugin and shell keys
   'codex-accounts', // one CODEX_HOME for each saved Codex login, with its auth.json
+  'grok-accounts',  // one folder for each added Grok login, with its auth.json (spec 2026-12-08)
+  'agy-accounts',   // one stand-in home folder for each added Antigravity login (spec 2026-12-08)
   'inbox-secrets',  // the values the owner sent through Inbox → Send a secret (inbox/secret-store.ts)
 ];
 /** SQLite files, at any depth in the data dir. */
