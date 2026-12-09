@@ -1,4 +1,5 @@
 import UIKit
+import DispatchKit
 
 /// Markdown blocks at the full width of the list: a reply, and the body of a report card.
 /// The views of each kind are kept and reused in order, so a reuse makes no new view in the common case.
@@ -29,6 +30,7 @@ final class BlocksView: UIView {
             case .text(let s):
                 if t == texts.count { let v = TranscriptTextView(); addSubview(v); texts.append(v) }
                 let v = texts[t]; t += 1
+                v.actions = actions
                 if v.attributedText != s { v.attributedText = s }
                 v.frame = p.frame
                 v.isHidden = false

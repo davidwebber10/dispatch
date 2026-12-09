@@ -5,8 +5,11 @@ import DispatchKit
 @MainActor protocol TranscriptActions: AnyObject {
     /// A tap on an image or a file: Quick Look.
     func openMedia(_ name: String, from view: UIView)
-    /// A tap on a thread card.
-    func openThread(_ item: StartedItem)
+    /// A tap on a thread card, on a report card, on "Open thread" or on a thread link: the thread's page.
+    /// `projectId`: the project when the caller knows it (the Mac is asked for the thread first).
+    func openThread(terminalId: String, projectId: String?)
+    /// A tap on the head of a long report or notice card: it opens or closes.
+    func toggleReport(_ item: WorkItem)
     /// The image of a media file, small (nil while it loads; `done` runs when it is there).
     func thumbnail(_ name: String, done: @escaping @MainActor (UIImage?) -> Void)
 }
@@ -74,28 +77,51 @@ final class TranscriptTextView: UITextView, UITextViewDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    /// The transcript, for a link to a thread (`ThreadLink`). Nil: such a link opens nothing.
+    weak var actions: TranscriptActions? {
+        didSet { if actions !== oldValue { accessibilityCustomActions = Self.linkActions(attributedText, actions: actions) } }
+    }
+
     // MARK: VoiceOver (review D11g): the row reads as one text, so each link of it is a custom action ("Open <text>").
 
     override var attributedText: NSAttributedString! {
-        didSet { accessibilityCustomActions = Self.linkActions(attributedText) }
+        didSet { accessibilityCustomActions = Self.linkActions(attributedText, actions: actions) }
     }
 
-    static func linkActions(_ text: NSAttributedString?) -> [UIAccessibilityCustomAction]? {
+    static func linkActions(_ text: NSAttributedString?, actions: TranscriptActions? = nil) -> [UIAccessibilityCustomAction]? {
         guard let text, text.length > 0 else { return nil }
-        var actions: [UIAccessibilityCustomAction] = []
+        var out: [UIAccessibilityCustomAction] = []
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
-            guard let url, LinkPolicy.allows(url) else { return }
+            guard let url, route(url, actions: actions) != nil else { return }
             let words = text.attributedSubstring(from: range).string.trimmingCharacters(in: .whitespacesAndNewlines)
-            actions.append(UIAccessibilityCustomAction(name: "Open \(words.isEmpty ? url.absoluteString : words)") { _ in
-                LinkPolicy.open(url)
-                return true
+            out.append(UIAccessibilityCustomAction(name: "Open \(words.isEmpty ? url.absoluteString : words)") { [weak actions] _ in
+                open(url, actions: actions)
             })
         }
-        return actions.isEmpty ? nil : actions
+        return out.isEmpty ? nil : out
     }
 
-    // MARK: Links (review D6): a tap opens a link only through `LinkPolicy.open`, which checks its scheme again.
+    // MARK: Links (review D6): a tap opens a web link only through `LinkPolicy.open`, which checks its scheme again, and a
+    // thread link only through the transcript's own action. Nothing else opens.
+
+    /// Where a link goes: the system (http, https, mailto), the transcript (a thread of the Mac), or nowhere (nil).
+    enum LinkRoute: Equatable { case web(URL), thread(ThreadLink) }
+
+    static func route(_ url: URL, actions: TranscriptActions?) -> LinkRoute? {
+        if LinkPolicy.allows(url) { return .web(url) }
+        if actions != nil, let link = ThreadLink(url: url) { return .thread(link) }
+        return nil
+    }
+
+    /// Opens a link by its route. False: it opens nothing.
+    @discardableResult static func open(_ url: URL, actions: TranscriptActions?) -> Bool {
+        switch route(url, actions: actions) {
+        case .web(let url): LinkPolicy.open(url); return true
+        case .thread(let link): actions?.openThread(terminalId: link.thread, projectId: link.project); return true
+        case nil: return false
+        }
+    }
 
     func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
         guard case .link(let url) = textItem.content else { return defaultAction }
@@ -103,14 +129,15 @@ final class TranscriptTextView: UITextView, UITextViewDelegate {
     }
 
     func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+        // A thread link has no menu either: the system's "Open Link" would go past the route.
         if case .link(let url) = textItem.content, !LinkPolicy.allows(url) { return nil }
         return UITextItem.MenuConfiguration(menu: defaultMenu)
     }
 
-    /// The action of a tap on a link: nil for a scheme that may not open.
+    /// The action of a tap on a link: nil for a target that may not open.
     func linkAction(_ url: URL) -> UIAction? {
-        guard LinkPolicy.allows(url) else { return nil }
-        return UIAction { _ in LinkPolicy.open(url) }
+        guard Self.route(url, actions: actions) != nil else { return nil }
+        return UIAction { [weak self] _ in Self.open(url, actions: self?.actions) }
     }
 
     /// Words before the text for VoiceOver ("You: " in the owner's bubble).
