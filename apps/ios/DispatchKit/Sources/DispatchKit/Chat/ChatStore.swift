@@ -84,6 +84,13 @@ import Observation
         let page = await guarded { try await self.api.messages(limit: Self.page, before: nil, around: nil) }
         tailLoads -= 1
         if let page, g == gen {
+            // A log that started again (its newest row is below the cache's newest): the cache goes, with its values,
+            // before the new rows are drawn or kept.
+            if let cachedNewest = cache.tail(limit: 1).last?.i, (page.messages.last?.i ?? -1) < cachedNewest {
+                cache.wipe()
+                rows = []
+                pending = []
+            }
             rows = Reconcile.tail(current: withPending(atTail ? rows : []), fetched: page.messages)
             pending = []
             hasMore = page.hasMore

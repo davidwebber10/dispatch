@@ -216,6 +216,30 @@ import Testing
     }
 
     /// Review C1: a row number at or below a shown one replaces that row and never makes a second one.
+    /// Review C17 (probe P9): the daemon's log started again (newest `i` below the cache's). No old row is shown, and
+    /// the cache keeps no old row and no old draft.
+    @Test func aLogThatStartedAgainShowsNoOldRow() async {
+        let api = FakeAPI(tail: (0...4).map { row($0, .unii, "new\($0)") })
+        let cache = try! ChatCache(url: tmp())
+        cache.upsert(rows(1941...2000));  cache.set("draft", "old draft")
+        let s = ChatStore(api: api, cache: cache)
+        s.openFromCache()
+        await s.loadTail()
+        #expect(s.rows.map(\.text) == (0...4).map { "new\($0)" }, "rows: \(s.rows.map(\.i))")
+        #expect(cache.tail(limit: 100).map(\.i) == Array(0...4))
+        #expect(cache.value("draft") == nil)
+    }
+
+    /// Review C17: a fetched tail that overlaps the cache (no reset) keeps the draft.
+    @Test func aTailThatGoesOnKeepsTheDraft() async {
+        let cache = try! ChatCache(url: tmp())
+        cache.upsert(rows(1941...2000));  cache.set("draft", "mine")
+        let s = ChatStore(api: FakeAPI(tail: rows(1941...2003)), cache: cache)
+        s.openFromCache()
+        await s.loadTail()
+        #expect(cache.value("draft") == "mine")
+    }
+
     @Test func aKnownRowNumberReplacesThatRow() {
         let s = store(rows: rows(1...60))
         s.apply(.message(row(30, .unii, "m30 again")));  s.apply(.message(row(60, .unii, "m60 again")))

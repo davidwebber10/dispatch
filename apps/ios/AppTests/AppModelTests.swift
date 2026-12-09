@@ -245,6 +245,25 @@ final class AppModelTests: XCTestCase {
         active.cancel()
     }
 
+    /// Review C17: the cache belongs to one pairing (the device id of whoami). Another device id wipes it before
+    /// the rows of the tail are drawn; the same one keeps it.
+    func testAnotherDeviceIdWipesTheCacheBeforeTheTail() async throws {
+        let m = try model(scene: "chat", cached: appRows(1...12))
+        cache.set(AppModel.pairKey, "dev-old");  cache.set("draft", "old")
+        await m.start()
+        XCTAssertEqual(m.phase, .ready)
+        XCTAssertNil(cache.value("draft"))
+        XCTAssertEqual(cache.value(AppModel.pairKey), "dev-scene")
+        XCTAssertFalse(m.chat.rows.contains { $0.text.hasPrefix("old reply") })
+    }
+
+    func testTheSameDeviceIdKeepsTheCache() async throws {
+        let m = try model(scene: "chat", cached: appRows(1...12))
+        cache.set(AppModel.pairKey, "dev-scene");  cache.set("draft", "mine")
+        await m.start()
+        XCTAssertEqual(cache.value("draft"), "mine")
+    }
+
     /// Review C7: a whoami that cannot be reached keeps the rows on screen.
     func testAWhoamiThatCannotBeReachedKeepsTheRows() async throws {
         let gate = GateTransport(scene: "chat")

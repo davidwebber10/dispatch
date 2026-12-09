@@ -11,6 +11,8 @@ import DispatchKit
 
     nonisolated static let addressKey = "daemon.address"
     nonisolated static let macNameKey = "daemon.macName"
+    /// The cache's key for the device id of the pairing whose rows it holds (whoami). Another id wipes the cache.
+    nonisolated static let pairKey = "pairDeviceId"
 
     private(set) var phase: Phase
     private(set) var facts: DaemonFacts?
@@ -171,6 +173,7 @@ import DispatchKit
         case .paired(let deviceId, let took):
             lastUnreachable = nil
             self.deviceId = deviceId
+            tieTheCache(to: deviceId)
             if var f = facts, f.deviceId == deviceId { f.responseTime = took; facts = f }
             fetchFacts(client, deviceId: deviceId, responseTime: took)
         case .mustPair:
@@ -178,6 +181,18 @@ import DispatchKit
         case .unreachable(let code):
             lastUnreachable = code
         }
+    }
+
+    /// The cache holds the rows of one pairing. Another device id (a new pairing with the address kept) wipes it
+    /// before the tail is drawn; at a foreground check the tail is loaded again.
+    private func tieTheCache(to deviceId: String) {
+        let kept = cache.value(Self.pairKey)
+        if let kept, kept != deviceId {
+            chat.clear()
+            cache.wipe()
+            if socket != nil { Task { await chat.loadTail() } }
+        }
+        if kept != deviceId { cache.set(Self.pairKey, deviceId) }
     }
 
     /// The capabilities, the version and the name of the Mac. A slow or failed answer changes no pairing decision.
