@@ -233,6 +233,21 @@ export class PushService {
   }
 
   /**
+   * A new Inbox item (design 6.2 rule 4; routes/plugins.ts calls it for the first write of a drop). Title
+   * `Inbox`; the body is the item's title with each run of white space as one space, clipped to 140 code
+   * points, or `New item` when that is empty. Never the item's text or note. Every device gets it (no skip),
+   * kind `inbox`, group `inbox`, no tag. Never rejects.
+   */
+  async notifyInbox(t: { dropId: string; title: string }): Promise<void> {
+    try {
+      const body = clipCodePoints(String(t.title ?? '').replace(/\s+/g, ' ').trim(), CHAT_BODY_MAX) || 'New item';
+      await this.fanOut({ kind: 'inbox', title: 'Inbox', body, group: 'inbox', ...(t.dropId ? { dropId: t.dropId } : {}) }, () => false);
+    } catch (err) {
+      console.warn('[push] the Inbox notification failed:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
    * Settings > Notifications > "Send a test": one notification to every APNs device, presence ignored, and
    * not to Web Push. Null when no key is saved. The answer names a device by its id and Apple's reason only.
    */

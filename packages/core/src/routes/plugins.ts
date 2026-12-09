@@ -287,6 +287,11 @@ export interface AssistLimitsDeps {
   dataDir?: string;
   /** The web-push sender, for `notify:push` (coach spec section 9a.5). */
   push?: { notifyPlugin(input: { pluginId: string; title: string; body: string; url?: string }): Promise<void> };
+  /**
+   * The first write of an Inbox item (`previews`, key `preview:<id>`): the "Inbox" notification (4.22.0, design
+   * 6.2 rule 4). It gets the item's title only, never its text or its note. A later write of the same key does not call it.
+   */
+  onInboxDrop?: (drop: { dropId: string; title: string }) => void;
 }
 
 export function createPluginsRouter(plugins: PluginRegistry, db: Database.Database, assist: AssistRunner | null = null, limits: AssistLimitsDeps = {}): Router {
@@ -401,9 +406,19 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
     if (!body || typeof body !== 'object' || !('value' in body)) return void res.status(400).json({ error: 'bad_body', message: 'Send { "value": ... }.' });
     try {
       const writer = writerOf(req);
+      const isDrop = req.params.id === INBOX_PLUGIN && req.params.key.startsWith(INBOX_DROP_PREFIX);
+      // A new Inbox item: no doc with this key yet. A later write (seen, renamed) sends no notification.
+      const fresh = isDrop && !pluginData.getDoc(db, req.params.id, req.params.key);
       const doc = pluginData.setDoc(db, req.params.id, req.params.key, body.value, writer);
       plugins.broadcast({ type: 'plugin:data', id: req.params.id, key: req.params.key });
-      if (req.params.id === INBOX_PLUGIN && req.params.key.startsWith(INBOX_DROP_PREFIX)) logInboxPut(req.params.key, body.value, writer, req);
+      if (isDrop) logInboxPut(req.params.key, body.value, writer, req);
+      if (fresh && limits.onInboxDrop) {
+        const value = body.value as { title?: unknown } | null;
+        // Only the title: never `text` (a secret's value) and never `note`.
+        const title = value && typeof value === 'object' && typeof value.title === 'string' ? value.title : '';
+        try { limits.onInboxDrop({ dropId: req.params.key.slice(INBOX_DROP_PREFIX.length), title }); }
+        catch (err) { console.warn('[push] the Inbox notification failed:', err instanceof Error ? err.message : String(err)); }
+      }
       res.json(doc);
     } catch (e) { storageError(res, e); }
   });

@@ -406,6 +406,25 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(JSON.parse(apnsSent[0].payload).dispatch).toEqual({ kind: 'notify', terminalId: 't1', sessionId: 's1' });
   });
 
+  // ── 4.22.0 plan, task 9: a new Inbox item ──
+  it('Inbox: each device gets it, also one that has a thread or Chat in the foreground; an empty title says "New item"', async () => {
+    push.setPresence('a1', true, null, 'chat'); push.setPresence('a2', true, 't1');
+    await push.notifyInbox({ dropId: 'd1', title: '  ' });
+    expect(apnsSent).toHaveLength(2); expect(JSON.parse(webSent[0])).toEqual({ title: 'Inbox', body: 'New item' });
+    expect(JSON.parse(apnsSent[0].payload)).toEqual({
+      aps: { alert: { title: 'Inbox', body: 'New item' }, sound: 'default', 'thread-id': 'inbox', badge: 2 },
+      dispatch: { kind: 'inbox', dropId: 'd1' } });
+    expect(apnsSent[0].collapseId).toBeUndefined();
+  });
+
+  it('Inbox: the title with each run of white space as one space, clipped to 140 code points', async () => {
+    await push.notifyInbox({ dropId: 'd2', title: `  Sales\n\tby   region ${'\u{1F600}'.repeat(200)}` });
+    const body: string = JSON.parse(apnsSent[0].payload).aps.alert.body;
+    expect(body.startsWith('Sales by region ')).toBe(true);
+    expect(Array.from(body)).toHaveLength(140);
+    expect(JSON.parse(webSent[0]).body).toBe(body);
+  });
+
   it('sendApnsTest: null with no key; else every device, presence ignored, with sent and failed', async () => {
     key = null;
     expect(await push.sendApnsTest()).toBeNull();
