@@ -15,8 +15,9 @@ export const CLEAN_TRANSCRIPT_PROMPT =
   'Clean transcript, leaving out filler sounds such as um, uh, er, ah and hmm.';
 
 // universal-2 rejects a prompt with HTTP 400, so it gets disfluencies only.
-// universal-3-5-pro also gets the prompt and disfluencies: false. Unlike universal-3-pro and
-// assemblyai-stt-3-7, no live call has checked that it accepts them (not verified as of 2026-12-08).
+// universal-3-5-pro also gets the prompt and disfluencies: false. Checked 2026-12-08 with a live
+// call: universal-3-5-pro and assemblyai-stt-3-7 both accept them (HTTP 200). On a short clip,
+// assemblyai-stt-3-7 left out um and uh, and universal-3-5-pro kept them, so cleanup.ts removes them.
 const supportsPrompt = (model: string) => !/^universal-2/i.test(model);
 
 export const assemblyaiAdapter: SttAdapter = {
