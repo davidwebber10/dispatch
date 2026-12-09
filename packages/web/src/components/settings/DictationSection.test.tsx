@@ -33,6 +33,32 @@ it('saves each change to the daemon (the same on every device)', () => {
   expect(put).toHaveBeenCalledWith({ model: 'gpt-4o-mini-transcribe' });
 });
 
+it('keeps a saved model that is no longer listed, shows it as unavailable, and saves nothing', async () => {
+  useSettings.setState({ sttProvider: 'assemblyai', sttModel: 'universal-1' });
+  render(<DictationSection />);
+  const model = screen.getByRole('combobox', { name: /Model/i });
+  expect(model.textContent).toMatch(/universal-1 \(unavailable\)/);
+  fireEvent.click(model);
+  await waitFor(() => expect(screen.getByRole('option', { name: 'AssemblyAI STT-3.7' })).toBeInTheDocument());
+  expect(screen.getByRole('option', { name: 'Universal-3 Pro (deprecated)' })).toBeInTheDocument();
+  expect(useSettings.getState().sttModel).toBe('universal-1');
+  expect(put).not.toHaveBeenCalled();
+});
+
+it('shows a saved deprecated model as chosen, labeled deprecated', () => {
+  useSettings.setState({ sttProvider: 'assemblyai', sttModel: 'universal-3-pro' });
+  render(<DictationSection />);
+  expect(screen.getByRole('combobox', { name: /Model/i }).textContent).toMatch(/Universal-3 Pro \(deprecated\)/);
+  expect(useSettings.getState().sttModel).toBe('universal-3-pro');
+  expect(put).not.toHaveBeenCalled();
+});
+
+it('choosing AssemblyAI picks assemblyai-stt-3-7 first', () => {
+  render(<DictationSection />);
+  pickOption(/Provider/i, /^AssemblyAI/);
+  expect(useSettings.getState().sttModel).toBe('assemblyai-stt-3-7');
+});
+
 it('does not say dictation is mobile only', () => {
   render(<DictationSection />);
   expect(screen.queryByText(/on mobile/i)).toBeNull();

@@ -61,6 +61,13 @@ describe('filler request settings', () => {
     const b = await submittedBody('assemblyai-stt-3-7');
     expect(b.disfluencies).toBe(false);
     expect(b.prompt).toBe(CLEAN_TRANSCRIPT_PROMPT);
+    expect(b.speech_models).toEqual(['assemblyai-stt-3-7']);
+  });
+
+  it('names universal-3-5-pro and sends it the prompt', async () => {
+    const b = await submittedBody('universal-3-5-pro');
+    expect(b.speech_models).toEqual(['universal-3-5-pro']);
+    expect(b.prompt).toBe(CLEAN_TRANSCRIPT_PROMPT);
   });
 
   it('sends disfluencies but no prompt on universal-2, which rejects a prompt with HTTP 400', async () => {

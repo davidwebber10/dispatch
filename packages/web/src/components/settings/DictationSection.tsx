@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useSettings } from '../../stores/settings';
 import { useUI } from '../../stores/ui';
-import { PROVIDERS, getProvider } from '../../lib/transcription-providers';
+import { PROVIDERS, getProvider, modelOptions } from '../../lib/transcription-providers';
 import { listRecordings } from '../../lib/recordings';
 import { api } from '../../api/client';
 import { SettingsPage, SettingsGroup, SettingsRow, StatusMark, Toggle } from './ui';
@@ -44,8 +44,6 @@ export function DictationSection() {
     return () => { alive = false; };
   }, [recordingsOpen]);
 
-  const provider = getProvider(sttProvider);
-
   function onProvider(id: string) {
     setSttProvider(id);
     const first = getProvider(id)?.models[0]?.id ?? '';
@@ -76,7 +74,7 @@ export function DictationSection() {
         } />
         <SettingsRow label="Model" control={
           <Select ariaLabel="Model" style={pick} value={sttModel} onChange={setSttModel}
-            options={(provider?.models ?? []).map((m) => ({ value: m.id, label: m.label }))} />
+            options={modelOptions(sttProvider, sttModel)} />
         } />
         {keyRow}
       </SettingsGroup>
