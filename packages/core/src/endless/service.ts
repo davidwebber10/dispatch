@@ -999,6 +999,7 @@ export class EndlessService {
 
   page(opts: { before?: number; limit: number; project: string | null }) { return this.wirePage(this.store.page(opts)); }
   around(i: number, limit: number, project: string | null) { return this.wirePage(this.store.around(i, limit, project)); }
+  after(opts: { after: number; limit: number; project: string | null }) { return this.wirePage(this.store.after(opts)); }
 
   search(q: string, project: string | null, limit: number) {
     return this.store.search(q, { project, limit }).map((h) => redactKeysDeep({ ...h, projectName: this.projectName(h.project) }));

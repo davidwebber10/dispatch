@@ -61,6 +61,22 @@ describe('EndlessStore', () => {
     expect(w.hasMoreAfter).toBe(true);
   });
 
+  it('gives the page after a message, oldest first (the newer rows of a window)', () => {
+    for (let k = 0; k < 20; k++) store.append({ kind: 'user', text: `m${k}`, project: k % 2 ? 'odd' : null });
+    const first = store.around(10, 6).messages[0].i;
+    const p = store.after({ after: first + 5, limit: 3 });
+    expect(p.messages.map((m) => m.i)).toEqual([first + 6, first + 7, first + 8]);
+    expect(p).toMatchObject({ hasMore: true, hasMoreAfter: true });
+    const last = store.page({ limit: 1 }).messages[0].i;
+    expect(store.after({ after: last - 2, limit: 5 })).toMatchObject({ hasMoreAfter: false });
+    expect(store.after({ after: last - 2, limit: 5 }).messages.map((m) => m.i)).toEqual([last - 1, last]);
+    expect(store.after({ after: last, limit: 5 })).toMatchObject({ messages: [], hasMoreAfter: false, hasMore: true });
+    const odd = store.after({ after: first, limit: 2, project: 'odd' });
+    expect(odd.messages.every((m) => m.project === 'odd')).toBe(true);
+    expect(odd.messages.length).toBe(2);
+    expect(odd.messages[0].i).toBeGreaterThan(first);
+  });
+
   it('finds the last run of user messages for a retry', () => {
     store.append({ kind: 'unii', text: 'a' });
     store.append({ kind: 'user', text: 'part 1' });

@@ -33,7 +33,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 
 ```json
 {"profile":"business","hosted":true,"osBaseUrl":"http://127.0.0.1:48812","ownerEmail":"person@example.com",
- "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","apns-v1","notify-v1","chat-client-id","turn-source-v1","company-claude-v1","privsep-v1","thread-keys-v1"]}
+ "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","apns-v1","notify-v1","chat-client-id","chat-after-page","turn-source-v1","company-claude-v1","privsep-v1","thread-keys-v1"]}
 ```
 
 | Capability | Meaning |
@@ -52,6 +52,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 | `apns-v1` | Notifications to the Dispatch iPhone app through Apple's push service (APNs): the key routes and the device routes of section 14 exist, and every notification also goes to each registered iPhone. Not reported while the profile is `business` (that profile refuses the APNs routes). |
 | `notify-v1` | The `notify` thread tool and `POST /api/terminals/:terminalId/notify` (section 14). |
 | `chat-client-id` | `POST /api/endless/send` takes `clientId`, and a second send with the same id inside 10 minutes starts no turn (section 14). |
+| `chat-after-page` | `GET /api/endless/messages` takes `after=<i>`: the rows after row i, oldest first, with `hasMoreAfter` (the newer page of a window that `around` opened). |
 | `company-claude-v1` | Reported only while no managed Claude Code file forces the person's own login (on a hosted box: while the platform grants a company Claude model and `subscriptions.claude` is `false`). A Claude Code thread may run on a company model the platform grants (`modelAccess` in the broker answer). `POST …/terminals` takes `config.modelSource` (`company` or `subscription`); a model that is not granted gets `403 {"error":"This model is not available to you."}`. `GET /api/chats` reports `modelSource`. The thread's Messages traffic goes through the daemon's loopback relay with its own key (`docs/hosted.md`, "Company models"). |
 | `privsep-v1` | Only when THIS START proved privilege separation (`docs/hosted-privilege-separation.md`): absent on a box that runs as one user. Require it for a business person. |
 | `turn-source-v1` | Only with `privsep-v1` (a fact of this start). Every call the box makes to the platform for a thread carries `x-dispatch-turn-source` (section 8, "Who started the turn"). |

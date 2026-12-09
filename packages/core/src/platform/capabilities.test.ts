@@ -10,7 +10,7 @@ import { TOOLS } from '../overseer/agency-mcp.js';
 
 describe('the advertised capabilities are true of this tree', () => {
   test('the list', () => {
-    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id']);
+    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page']);
     // company-claude-v1 is a fact of the moment (os/login-policy.ts, login-policy.test.ts), like privsep-v1.
   });
   test('inbox-v1: the Inbox routes exist, each has a row in the business table, and the secret value is refused there', async () => {
@@ -142,6 +142,15 @@ describe('the advertised capabilities are true of this tree', () => {
   test('chat-client-id: a logged row keeps its client id', () => {
     const db = new Database(':memory:'); initSchema(db);
     expect(new EndlessStore(db).append({ kind: 'user', text: 'x', clientId: 'c-1' }).clientId).toBe('c-1');
+    db.close();
+  });
+  test('chat-after-page: the store gives the rows after a row, oldest first', () => {
+    const db = new Database(':memory:'); initSchema(db);
+    const store = new EndlessStore(db);
+    for (let k = 0; k < 4; k++) store.append({ kind: 'user', text: `m${k}` });
+    const first = store.page({ limit: 4 }).messages[0].i;
+    expect(store.after({ after: first, limit: 2 })).toMatchObject({ hasMoreAfter: true, hasMore: true });
+    expect(store.after({ after: first, limit: 2 }).messages.map((m) => m.i)).toEqual([first + 1, first + 2]);
     db.close();
   });
   test('base-path', () => {
