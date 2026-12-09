@@ -234,6 +234,10 @@ in the Connection sheet does.
 - **No analytics.** The app sends nothing to a third party. It talks only to your Mac, plus Apple's
   push service when notifications are on, plus Tailscale's control server when built-in Tailscale
   is on.
+- **Plain http.** The app allows plain http to any address (`NSAllowsArbitraryLoads`), because you can
+  type a tailnet name, a Wi-Fi address or another name of your network, and a narrower setting does not
+  cover all of them. The app sends no sign-in on plain http before the address proved that it is your
+  Mac (see "Which address to use").
 - **Tailscale logs.** `scripts/build-tailscale.sh` builds the library with the log upload left out
   (the build tag `ts_omit_logtail`), and checks the device library for the name of Tailscale's log
   server. The app's Settings say so.
