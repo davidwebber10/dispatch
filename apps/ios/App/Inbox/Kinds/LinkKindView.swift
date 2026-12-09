@@ -20,9 +20,8 @@ struct LinkKindView: View {
                             .foregroundStyle(Theme.Color.text.swiftUI)
                             .accessibilityIdentifier("item-host")
                     }
-                    Text(raw)
+                    HiddenText(text: raw, color: url == nil ? Theme.Color.body : Theme.Color.accent)
                         .themeText(Theme.Text.command)
-                        .foregroundStyle((url == nil ? Theme.Color.body : Theme.Color.accent).swiftUI)
                         .textSelection(.enabled)
                         .accessibilityIdentifier("item-url")
                 }

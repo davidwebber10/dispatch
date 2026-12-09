@@ -8,6 +8,8 @@ import UIKit
 extension Theme.Color {
     /// `.copy`: white at 7%.
     static let itemCopyFill = UIColor(white: 1, alpha: 0.07)
+    /// A hidden character's mark and the warning line of a command (review G8): the warn colour.
+    static let itemHiddenMark = Theme.Color.amber
     /// The pager of images: black.
     static let itemPagerBg = UIColor(white: 0, alpha: 1)
 }

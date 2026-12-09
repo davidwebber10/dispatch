@@ -3,7 +3,7 @@ import UIKit
 import DispatchKit
 
 /// `files`: a list with name, size and type. A tap opens Quick Look for a type it can show, else the share sheet;
-/// each row has Share.
+/// each row has Share. At most `InboxItem.filesMax` rows, then "+N more"; the list is lazy.
 struct FilesKindView: View {
     let drop: InboxDrop
     let files: InboxFileLoader
@@ -13,9 +13,11 @@ struct FilesKindView: View {
     @State private var problem: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Metric.itemCardGap) {
+        let cut = InboxItem.cut(drop.files, max: InboxItem.filesMax)
+        LazyVStack(alignment: .leading, spacing: Theme.Metric.itemCardGap) {
             if drop.files.isEmpty { ItemHint(text: "This item has no files.") }
-            ForEach(drop.files, id: \.id) { f in row(f) }
+            ForEach(cut.shown, id: \.id) { f in row(f) }
+            MoreLine(more: cut.more)
             if let problem { ItemHint(text: problem) }
             if let text = drop.text, !text.isEmpty { TextKindView(drop: drop) }
         }
@@ -29,7 +31,7 @@ struct FilesKindView: View {
                         IconView(InboxItem.isImage(f) ? .image : .file, size: Theme.Metric.itemFileIcon)
                             .foregroundStyle(Theme.Color.accent.swiftUI)
                         VStack(alignment: .leading, spacing: Theme.Metric.previewTop) {
-                            Text(f.name).themeText(Theme.Text.inboxTitle).foregroundStyle(Theme.Color.text.swiftUI).lineLimit(2)
+                            HiddenText(text: f.name, color: Theme.Color.text).themeText(Theme.Text.inboxTitle).lineLimit(2)
                             Text(busy == f.id ? (progress ?? "Loading…") : "\(InboxItem.size(f.size)) · \(f.type)")
                                 .themeText(Theme.Text.meta).foregroundStyle(Theme.Color.dim.swiftUI).lineLimit(1)
                         }
