@@ -135,8 +135,14 @@ The app sends its sign-in (a cookie) with its requests. On plain `http`, the app
 address to prove that it is your Mac. The Mac proves it with a secret that only your Mac and this
 iPhone know, and the app checks the proof. Before a good proof, the app sends no sign-in to the
 address and opens no thread page from it. The app asks again at each return to the foreground, at
-each change of the network, after each connection error, and at the latest after 10 minutes. At each
-of these times, an open thread page closes its page and loads it again after a new proof.
+each change of the network, and after each connection error. "Each change of the network" means a
+change of interface, gateway or status that iOS reports. After a good proof, the app sends the
+sign-in with no new check for up to 10 minutes.
+
+An open thread page does not reload after 10 minutes. The app proves again at minute 9. The page
+reloads at a return from the background, at a change of the network, and when a proof fails. In the
+background, the app closes the thread page and forgets the proof. Before the page gets the sign-in,
+its own web view asks the address for a proof.
 
 | Address | Example | What protects the sign-in | What the app does |
 |---|---|---|---|
