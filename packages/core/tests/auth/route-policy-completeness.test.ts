@@ -8,6 +8,7 @@ import { createApp } from '../../src/server.js';
 import { policyHandlerOf, policyKindOf, type PolicyKind } from '../../src/auth/route-policy.js';
 import type { EndlessService } from '../../src/endless/service.js';
 import { LimitSnapshots } from '../../src/limits/snapshot.js';
+import { closeKits, kit } from '../daemon/kit.js';
 
 /**
  * EXTEND HERE. Every route whose first handler is a `keyRoute(...)` must be listed, as
@@ -240,6 +241,33 @@ describe('default deny in the full app', () => {
     expect((await request(app).delete('/api/push/subscriptions/abc').set(auth)).status).toBe(403);
     expect((await request(app).get('/api/whoami').set(auth)).body).toEqual({ kind: 'chat', startedBy: 'user' });
     expect((await request(app).get('/api/servers')).status).toBe(200);
+  });
+
+  test('the APNs key routes are owner only: a thread key gets 403 owner_only on GET, PUT and DELETE, and a call with no credential gets 401 auth_required on PUT and DELETE', async () => {
+    const request = (await import('supertest')).default;
+    const db = new Database(':memory:');
+    initSchema(db);
+    const app = createApp({ db, skipPty: true, endless: { available: true } as unknown as EndlessService });
+    const { key } = (app.locals.keys as import('../../src/auth/principals.js').KeyRegistry).mint({ kind: 'thread', terminalId: 't1' });
+    const auth = { Authorization: `Bearer ${key}` };
+    for (const r of [request(app).get('/api/push/apns').set(auth), request(app).put('/api/push/apns').set(auth).send({}), request(app).delete('/api/push/apns').set(auth)]) {
+      const res = await r;
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('owner_only');
+    }
+    // The real gate: a local caller with no credential is admitted, but these two routes are strict.
+    const k = kit({ auth: 'gate' });
+    try {
+      const server = await k.server();
+      const put = await request(server).put('/api/push/apns').set('Host', 'localhost:3456').send({});
+      const del = await request(server).delete('/api/push/apns').set('Host', 'localhost:3456');
+      for (const res of [put, del]) {
+        expect(res.status).toBe(401);
+        expect(res.body.error).toBe('auth_required');
+      }
+      // A read is not strict: the local page reads the status with no credential.
+      expect((await request(server).get('/api/push/apns').set('Host', 'localhost:3456')).body).toEqual({ configured: false });
+    } finally { closeKits(); }
   });
 
   test('without a Chat service, /api/endless answers 503 to the owner', async () => {

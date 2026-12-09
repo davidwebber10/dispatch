@@ -29,6 +29,7 @@ describe('isSecretPath', () => {
       inData('doppler.json'),
       inData('claude-oauth-token'),
       inData('push.json'),
+      inData('apns.json'),
       inData('codex-accounts', 'acc1', 'auth.json'),
     ]) expect(isSecretPath(p, roots), p).toBe(true);
   });

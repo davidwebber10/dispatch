@@ -42,6 +42,7 @@ const DATA_FILES = [
   'claude-oauth-token', // the single saved login of earlier versions (auth/claude-login.ts)
   'doppler.json',       // the Doppler token (secrets/service.ts)
   'push.json',          // the private web push key (push/service.ts)
+  'apns.json',          // the APNs key of the iPhone app (push/apns-key.ts)
 ];
 /** Folders in the data dir: everything in them is denied. */
 const DATA_DIRS = [

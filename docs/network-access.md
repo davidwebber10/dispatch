@@ -272,8 +272,8 @@ credentials. Dispatch does not serve it." The check uses the real location of th
 symbolic link does not go around it. The list:
 
 - in `~/.dispatch`: `access-token`, `keys/`, `accounts.json`, `codex-accounts/`,
-  `claude-oauth-token`, `doppler.json`, `push.json` and every SQLite file (`*.db`, `*.db-wal`,
-  `*.db-shm`);
+  `claude-oauth-token`, `doppler.json`, `push.json`, `apns.json` (the APNs key of the iPhone app)
+  and every SQLite file (`*.db`, `*.db-wal`, `*.db-shm`);
 - in your home folder: `.ssh/`, `.aws/`, `.gnupg/`, `.config/gcloud/`, `.cloudflared/`, `.kube/`,
   `Library/Keychains/`, `.docker/config.json`, `.netrc`, `.npmrc`, `.claude/.credentials.json`,
   `.codex/auth.json`, `.grok/auth.json`, `.local/share/opencode/auth.json` and

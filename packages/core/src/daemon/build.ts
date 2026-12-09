@@ -140,6 +140,7 @@ import { ownerDisplayName } from '../share/owner-name.js';
 import { INBOX_PLUGIN_ID, INBOX_TAB, ShareFiles, ShareTabsSource, inboxImageReader } from '../share/tabs.js';
 import { pathPolicyFor as shareTabsPathPolicy } from '../files/path-policy-default.js';
 import { defaultSecretRoots as shareTabsSecretRoots } from '../files/secret-paths.js';
+import { createApnsKeyStore, type ApnsKeyStore } from '../push/apns-key.js';
 import { InboxSecretStore } from '../inbox/secret-store.js';
 import { readSessionBackfill } from '../sessions/cc-sessions.js';
 import { agentDirFor, runDirFor } from '../privsep/paths.js';
@@ -244,6 +245,8 @@ export interface DaemonServices {
   watchDispatcher: WatchDispatcher;
   ledgerService: LedgerService;
   pushService: PushService;
+  /** The APNs key of the iPhone app (`<dataDir>/apns.json`). */
+  apnsKeys: ApnsKeyStore;
   // Chat
   endless: EndlessService;
   endlessManager: IStructuredManager;
@@ -506,6 +509,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const agentService = new AgentService(db, sessionService, broadcaster, path.join(dataDir, 'runs'));
   // Built ahead of rolesService so it can be handed in as RolesService's push dep — backs the
   // 2-consecutive-failed-nights auto-disable Needs-you (Task 7).
+  const apnsKeys = createApnsKeyStore(dataDir);
   const pushService = new PushService(db, { vapidDir: dataDir });
   const rolesService = new RolesService({ db, agentService, sessionService, pushService });
   agentService.setRoleRunner(rolesService);
@@ -1029,7 +1033,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
-    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, ledgerService,
+    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, apnsKeys, ledgerService,
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
@@ -1054,7 +1058,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     db, dataDir, keys, noCredentialStats: auth.noCredentialStats, accessGate: auth.accessGate, pairCodes: auth.pairCodes, devices: auth.devices,
     authRequestService, claudeLogin, codexLogin, accounts, sockets, broadcaster, ptyManager, sessionService, statusService,
     harnessManagers: harnesses.managers, structuredManager: harnesses.claude, terminalMonitor, threadAutoNamer, stallWatchdog, processReaper,
-    agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, endless, endlessManager,
+    agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, apnsKeys, endless, endlessManager,
     usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, osSkills, toolsAuth,
     refreshSpawnEnv: spawnEnv.refresh, plugins, marketplaces, installer, skills, threadEvents, pluginHooks, pluginWorkers, assistRunner, share,
   };

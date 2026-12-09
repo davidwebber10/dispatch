@@ -453,6 +453,10 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'DELETE /api/push/subscriptions/:deviceId': allow(),
   'POST /api/push/unsubscribe': allow(),
   'POST /api/push/presence': allow(),
+  // The APNs key of the iPhone app (D12): a hosted box has no device store, so no iPhone signs in to it.
+  'GET /api/push/apns': devices,
+  'PUT /api/push/apns': devices,
+  'DELETE /api/push/apns': devices,
   'GET /api/update/progress': allow(),
   'POST /api/update/check': allow(),
   'POST /api/update/apply': allow(), // hosted: asks the platform to move the workspace to the new image

@@ -84,6 +84,8 @@ import { createChatsRouter } from './routes/chats.js';
 import { createShareRouter } from './share/routes.js';
 import type { ShareService } from './share/service.js';
 import { signOutCodexCli } from './auth/codex-signout.js';
+import { createApnsRouter } from './routes/push-apns.js';
+import type { ApnsKeyStore } from './push/apns-key.js';
 
 /** Everything the `/api` routes need. `createApp` (tests) and `startServer` (daemon) both build one. */
 export interface ApiRouteDeps {
@@ -105,6 +107,8 @@ export interface ApiRouteDeps {
   /** The daemon's shared copy of remote integrations (integrations/shared-proxy.ts); absent in a bare app. */
   sharedIntegrations?: SharedIntegrations | null;
   pushService: PushService;
+  /** The APNs key of the iPhone app (push/apns-key.ts). Absent: the `/api/push/apns` routes are not mounted. */
+  apnsKeys?: ApnsKeyStore;
   ledgerService: LedgerService;
   toolsBase: string;
   toolsAuth: ToolAuthProber;
@@ -306,6 +310,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/state', createStateRouter(d.db));
   mount('/api/integrations', createIntegrationsRouter(d.integrationsService, d.sharedIntegrations ?? null));
   mount('/api/push', createPushRouter(d.pushService));
+  if (d.apnsKeys) mount('/api/push/apns', createApnsRouter({ keys: d.apnsKeys, push: d.pushService }));
   mount('/api/tools', createToolsRouter({ base: d.toolsBase, prober: d.toolsAuth }));
   mount('/api/update', createUpdateRouter(d.broadcaster, d.repoRoot, d.db));
   mount('/api/appearance', createAppearanceRouter(d.dataDir));
