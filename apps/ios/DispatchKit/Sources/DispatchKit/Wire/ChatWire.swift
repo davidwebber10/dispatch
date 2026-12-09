@@ -61,6 +61,21 @@ public struct ChatRow: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey { case i, kind, text, size, project, ref, media, createdAt, isError, projectName, clientId }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        i = try c.decode(Int.self, forKey: .i)
+        kind = try c.decode(RowKind.self, forKey: .kind)
+        text = try c.decode(String.self, forKey: .text)
+        size = try c.decode(Int.self, forKey: .size)
+        project = try c.decodeIfPresent(String.self, forKey: .project)
+        ref = try c.decodeIfPresent(String.self, forKey: .ref)
+        media = try c.decode([String].self, forKey: .media)
+        createdAt = try c.decodeMillis(forKey: .createdAt)
+        isError = try c.decodeIfPresent(Bool.self, forKey: .isError)
+        projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
+        clientId = try c.decodeIfPresent(String.self, forKey: .clientId)
+    }
 }
 
 /// `GET /api/endless/messages?limit&before&around`.
@@ -129,6 +144,16 @@ public struct SignedOutEntry: Codable, Sendable, Equatable {
     public init(provider: String, accountId: String, signedOut: Bool, at: Int64, reason: String? = nil) {
         self.provider = provider; self.accountId = accountId; self.signedOut = signedOut; self.at = at; self.reason = reason
     }
+
+    private enum CodingKeys: String, CodingKey { case provider, accountId, signedOut, at, reason }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        accountId = try c.decode(String.self, forKey: .accountId)
+        signedOut = try c.decode(Bool.self, forKey: .signedOut)
+        at = try c.decodeMillis(forKey: .at)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+    }
 }
 
 /// `GET /api/endless/state` (the fields the app reads).
@@ -168,6 +193,17 @@ public struct SearchHit: Decodable, Sendable, Equatable {
     public var projectName: String?
     public init(i: Int, kind: RowKind, project: String?, createdAt: Int64, snippet: String, projectName: String?) {
         self.i = i; self.kind = kind; self.project = project; self.createdAt = createdAt; self.snippet = snippet; self.projectName = projectName
+    }
+
+    private enum CodingKeys: String, CodingKey { case i, kind, project, createdAt, snippet, projectName }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        i = try c.decode(Int.self, forKey: .i)
+        kind = try c.decode(RowKind.self, forKey: .kind)
+        project = try c.decodeIfPresent(String.self, forKey: .project)
+        createdAt = try c.decodeMillis(forKey: .createdAt)
+        snippet = try c.decode(String.self, forKey: .snippet)
+        projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
     }
 }
 

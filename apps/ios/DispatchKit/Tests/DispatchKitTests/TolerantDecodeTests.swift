@@ -88,6 +88,30 @@ import Testing
         #expect(page.drops.last?.steps == [InboxStep(text: "a", command: nil)])
     }
 
+    /// Review C13: a time in ms that is not a whole number (limits/claude-get-usage.ts resetMs: seconds * 1000), or a
+    /// string of digits, decodes (a fraction is rounded down); it does not fail the whole answer.
+    @Test func aTimeWithAFractionDecodes() throws {
+        let json = #"{"warnPercent":80,"providers":[{"provider":"claude","accountId":"cli","label":"Claude","asOf":"1796794787329","windows":{"five_hour":{"usedPercent":12,"resetsAt":1796794787329.5}}}]}"#
+        let usage = try JSONDecoder().decode(UsageSummary.self, from: Data(json.utf8))
+        #expect(usage.providers.first?.windows["five_hour"]?.resetsAt == 1_796_794_787_329)
+        #expect(usage.providers.first?.asOf == 1_796_794_787_329)
+        let row = #"{"i":1,"kind":"user","text":"x","size":1,"project":null,"ref":null,"media":[],"createdAt":1796794787329.5,"projectName":null}"#
+        #expect(try JSONDecoder().decode(ChatRow.self, from: Data(row.utf8)).createdAt == 1_796_794_787_329)
+        let hit = #"{"results":[{"i":1,"kind":"unii","project":null,"createdAt":"5","snippet":"a","projectName":null}]}"#
+        #expect(try JSONDecoder().decode(SearchPage.self, from: Data(hit.utf8)).results.first?.createdAt == 5)
+        let out = ServerEvent.decode(Data(#"{"type":"endless:signed-out","entries":[{"provider":"claude","accountId":"cli","signedOut":true,"at":7.9}]}"#.utf8))
+        #expect(out == .signedOut([SignedOutEntry(provider: "claude", accountId: "cli", signedOut: true, at: 7)]))
+        let card = ServerEvent.decode(Data(#"{"type":"voice:send","sessionId":"s","item":{"id":"c","kind":"link","title":"T","at":12.2}}"#.utf8))
+        #expect(card == .voiceSend(sessionId: "s", item: VoiceCard(id: "c", kind: "link", title: "T", url: nil, body: nil, at: 12)))
+        #expect((try? JSONDecoder().decode(ChatRow.self, from: Data(row.replacingOccurrences(of: "1796794787329.5", with: "\"soon\"").utf8))) == nil)
+    }
+
+    /// Review C13: a voice state of a newer daemon is an unknown state, not a lost frame.
+    @Test func aNewVoiceStateIsKept() {
+        let v = ServerEvent.decode(Data(#"{"type":"voice:state","id":"v1","state":"paused"}"#.utf8))
+        #expect(v == .voiceState(id: "v1", state: .unknown, reason: nil, error: nil))
+    }
+
     @Test func aDropThatDoesNotDecodeIsLeftOutAndItsNeighboursStay() throws {
         var page = try JSONSerialization.jsonObject(with: Fixture.data("inbox.json")) as! [String: Any]
         var drops = page["drops"] as! [[String: Any]]
