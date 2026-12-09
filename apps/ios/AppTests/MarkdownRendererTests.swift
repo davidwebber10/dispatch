@@ -78,6 +78,60 @@ final class MarkdownRendererTests: XCTestCase {
         XCTAssertEqual(s.string, "quoted bold")
     }
 
+    /// Review D3: the highlight of a code block runs on the main thread (a new row, the live bubble). Whatever the text,
+    /// it takes under 20 ms (a debug build) for each language that the highlighter knows.
+    func testTheHighlightIsLinearForEachLanguage() {
+        let hostile: [String] = [
+            String(repeating: "\n", count: 10_000) + "=x",                 // `^\s*` ran over the blank lines from each line start
+            String(repeating: "\n", count: 19_990) + "=x",
+            String(repeating: "`\\", count: 9_990),                         // backticks that never close, each escaped
+            "\"" + String(repeating: "\\\\", count: 9_990),                   // one string that never closes
+            String(repeating: "\"\\", count: 9_990),
+            String(repeating: "'\\", count: 9_990),
+            String(repeating: "\"k\": true, \n", count: 1_600),               // a string and a keyword on each line
+            String(repeating: "echo done && cd /tmp\n", count: 900),
+            String(repeating: "$ ", count: 9_990) + "x",
+            String(repeating: " ", count: 19_990) + "x",
+            String(repeating: "a", count: 19_990),
+            String(repeating: "`a\n", count: 6_600),
+            String(repeating: "\"\"", count: 9_990),
+            String(repeating: "\"k\": true, \n", count: 8_300),               // 100,000 characters: plain mono
+            String(repeating: "\n", count: 29_000) + "=x",
+        ]
+        for lang in ["bash", "sh", "js", "ts", "tsx", "swift", "json"] {
+            for code in hostile {
+                let t = CACurrentMediaTime()
+                _ = MarkdownRenderer.highlight(code, language: lang)
+                let ms = (CACurrentMediaTime() - t) * 1000
+                XCTAssertLessThan(ms, 20, "\(lang), \(code.utf16.count) characters, starts \(String(code.prefix(8)).debugDescription): \(Int(ms)) ms")
+            }
+        }
+    }
+
+    /// The colours of the highlight: the command of a shell line, strings, and keywords outside strings.
+    func testTheHighlightColours() {
+        func colour(_ s: NSAttributedString, _ word: String, from: Int = 0) -> String? {
+            let r = (s.string as NSString).range(of: word, range: NSRange(location: from, length: s.length - from))
+            return (s.attribute(.foregroundColor, at: r.location, effectiveRange: nil) as? UIColor)?.hex
+        }
+        let sh = MarkdownRenderer.highlight("  $ pnpm test \"if x\"\nFOO=1 make\nif true; then echo 'a\\'b'; fi", language: "bash")
+        XCTAssertEqual(colour(sh, "pnpm"), Theme.Color.accent.hex)
+        XCTAssertEqual(colour(sh, "\"if x\""), Theme.Color.syntaxString.hex)
+        XCTAssertEqual(colour(sh, "if x"), Theme.Color.syntaxString.hex, "a keyword in a string keeps the string's colour")
+        XCTAssertEqual(colour(sh, "FOO"), Theme.Color.text.hex, "an assignment is not a command")
+        XCTAssertEqual(colour(sh, "if true"), Theme.Color.syntaxKeyword.hex)
+        XCTAssertEqual(colour(sh, "echo"), Theme.Color.syntaxKeyword.hex)
+        XCTAssertEqual(colour(sh, "'a\\'b'"), Theme.Color.syntaxString.hex)
+        let js = MarkdownRenderer.highlight("const a = `x\n${y}` // classy\nlet b = \"open", language: "ts")
+        XCTAssertEqual(colour(js, "const"), Theme.Color.syntaxKeyword.hex)
+        XCTAssertEqual(colour(js, "${y}"), Theme.Color.syntaxString.hex, "a backtick string crosses lines")
+        XCTAssertEqual(colour(js, "classy"), Theme.Color.text.hex, "a keyword inside a word is no keyword")
+        XCTAssertEqual(colour(js, "\"open"), Theme.Color.text.hex, "a string with no end is no string")
+        XCTAssertEqual(colour(js, "let"), Theme.Color.syntaxKeyword.hex)
+        let plain = MarkdownRenderer.highlight("true", language: "python")
+        XCTAssertEqual(colour(plain, "true"), Theme.Color.text.hex)
+    }
+
     /// The Copy of a code block puts the whole code (also the part that is scrolled away) on the pasteboard.
     @MainActor func testCopyPutsTheCodeOnThePasteboard() throws {
         let code = CodeLayout.make(language: "bash", raw: "./bin/dispatch access --link mini.tail1a2b.ts.net", measurer: RowMeasurer())

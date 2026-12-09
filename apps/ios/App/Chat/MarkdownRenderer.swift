@@ -81,29 +81,108 @@ enum MarkdownRenderer {
             .font: font, .foregroundColor: Theme.Color.text, .paragraphStyle: para,
             .baselineOffset: (line - font.lineHeight) / 4,
         ])
-        guard let lang = language?.lowercased(), let words = keywords[lang] else { return s }
-        let ns = code as NSString
-        // A shell line's command in `accent` (the mockup's `.pre pre em`).
-        if lang == "bash" || lang == "sh", let re = try? NSRegularExpression(pattern: #"(?m)^\s*(?:\$\s+)?([^\s=]+)(?=\s|$)"#) {
-            for m in re.matches(in: code, range: NSRange(location: 0, length: ns.length)) where m.range(at: 1).location != NSNotFound {
-                s.addAttribute(.foregroundColor, value: Theme.Color.accent, range: m.range(at: 1))
-            }
+        guard code.utf16.count <= highlightLimit, let lang = language?.lowercased(), let words = keywordSets[lang] else { return s }
+        let u = Array(code.utf16)
+        let spans = highlightSpans(u, shell: lang == "bash" || lang == "sh", words: words)
+        s.beginEditing()
+        for span in spans {
+            let color: UIColor = switch span.kind { case .command: Theme.Color.accent; case .string: Theme.Color.syntaxString; case .keyword: Theme.Color.syntaxKeyword }
+            s.addAttribute(.foregroundColor, value: color, range: span.range)
         }
-        // Strings first; a keyword inside a string stays the string's colour.
-        var strings: [NSRange] = []
-        if let re = try? NSRegularExpression(pattern: #""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`"#) {
-            for m in re.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
-                strings.append(m.range)
-                s.addAttribute(.foregroundColor, value: Theme.Color.syntaxString, range: m.range)
-            }
-        }
-        if let re = try? NSRegularExpression(pattern: #"\b("# + words.joined(separator: "|") + #")\b"#) {
-            for m in re.matches(in: code, range: NSRange(location: 0, length: ns.length))
-            where !strings.contains(where: { NSIntersectionRange($0, m.range).length > 0 }) {
-                s.addAttribute(.foregroundColor, value: Theme.Color.syntaxKeyword, range: m.range)
-            }
-        }
+        s.endEditing()
         return s
+    }
+
+    /// A longer code block is plain mono text (the highlight is linear, but a block this long is rarely read for its colours).
+    static let highlightLimit = 20_000
+
+    struct Span: Equatable {
+        enum Kind: Equatable { case command, string, keyword }
+        var kind: Kind
+        var range: NSRange
+    }
+
+    /// The coloured ranges of a code block, in the order they are applied (a later one wins): the command of each shell
+    /// line, then the strings, then the keywords outside strings. One pass for each, with no regular expression, so the
+    /// time grows with the length of the text whatever the text is (review D3: `^\s*` and the string patterns took
+    /// seconds on blank lines and on unclosed backticks).
+    static func highlightSpans(_ u: [UInt16], shell: Bool, words: Set<String>) -> [Span] {
+        var out: [Span] = []
+        let n = u.count
+        func isSpace(_ c: UInt16) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x0B || c == 0x0C || c == 0x85 || c == 0xA0 || c == 0x2028 || c == 0x2029 }
+        func isLineEnd(_ c: UInt16) -> Bool { c == 0x0A || c == 0x0D || c == 0x85 || c == 0x2028 || c == 0x2029 }
+        // A shell line's command in `accent` (the mockup's `.pre pre em`): after the indent and an optional "$ " prompt, a
+        // word with no "=" that a space or the line end follows.
+        if shell {
+            var k = 0
+            while k < n {
+                var p = k
+                while p < n, u[p] == 0x20 || u[p] == 0x09 { p += 1 }
+                if p < n, u[p] == 0x24 {                                        // "$ " prompt
+                    var q = p + 1
+                    while q < n, u[q] == 0x20 || u[q] == 0x09 { q += 1 }
+                    if q > p + 1, q < n, !isSpace(u[q]), u[q] != 0x3D { p = q }
+                }
+                var e = p
+                while e < n, !isSpace(u[e]), u[e] != 0x3D { e += 1 }
+                if e > p, e == n || isSpace(u[e]) { out.append(Span(kind: .command, range: NSRange(location: p, length: e - p))) }
+                // The next line.
+                var l = e
+                while l < n, u[l] != 0x0A { l += 1 }
+                k = l + 1
+            }
+        }
+        // Strings: "…" and '…' end at a line end; `…` may cross lines; a backslash escapes the next character (not a line
+        // end). A quote with no end is no string. A scan that failed from one quote fails from each later quote of the same
+        // kind that it passed (both go on from the same place), so `failedUntil` skips them: each character is scanned at
+        // most once for each kind of quote.
+        var strings: [NSRange] = []
+        var failedUntil: [UInt16: Int] = [:]
+        var k = 0
+        while k < n {
+            let q = u[k]
+            guard q == 0x22 || q == 0x27 || q == 0x60 else { k += 1; continue }
+            if let f = failedUntil[q], k < f { k += 1; continue }
+            var p = k + 1
+            var closed = false
+            while p < n {
+                let c = u[p]
+                if c == q { closed = true; break }
+                if c == 0x5C {
+                    guard p + 1 < n, !isLineEnd(u[p + 1]) else { break }
+                    p += 2; continue
+                }
+                if c == 0x0A && q != 0x60 { break }
+                p += 1
+            }
+            if closed {
+                let r = NSRange(location: k, length: p + 1 - k)
+                strings.append(r)
+                out.append(Span(kind: .string, range: r))
+                k = p + 1
+            } else {
+                failedUntil[q] = p
+                k += 1
+            }
+        }
+        // Keywords: whole words (ASCII letters, digits and "_"; a character past ASCII joins a word), outside strings.
+        func isWord(_ c: UInt16) -> Bool { (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) || c == 0x5F || c >= 0x80 }
+        var s = 0
+        k = 0
+        while k < n {
+            guard isWord(u[k]) else { k += 1; continue }
+            var e = k
+            while e < n, isWord(u[e]) { e += 1 }
+            if e - k <= 10 {
+                while s < strings.count, NSMaxRange(strings[s]) <= k { s += 1 }
+                let inString = s < strings.count && strings[s].location < e
+                if !inString, words.contains(String(decoding: u[k..<e], as: UTF16.self)) {
+                    out.append(Span(kind: .keyword, range: NSRange(location: k, length: e - k)))
+                }
+            }
+            k = e
+        }
+        return out
     }
 
     private static let shell = ["if", "then", "else", "fi", "for", "do", "done", "while", "case", "esac", "function", "export", "local", "return", "in", "echo", "cd", "sudo"]
@@ -115,6 +194,7 @@ enum MarkdownRenderer {
                   "switch", "async", "await", "try", "throws", "true", "false", "nil", "self", "in", "private", "public", "static", "final"],
         "json": ["true", "false", "null"],
     ]
+    private static let keywordSets: [String: Set<String>] = keywords.mapValues(Set.init)
 
     // MARK: - Styles
 
