@@ -109,6 +109,8 @@ interface GrokSession {
   ready: Promise<void>;
   /** The agent's report_status declaration for the CURRENT turn (see manager.ts). */
   declared?: StatusDeclaration;
+  /** The account the thread runs on (StructuredSpawnOpts.accountId), for auth_required. */
+  accountId?: string;
 }
 
 export class AcpStructuredSessionManager extends StructuredEmitter implements IStructuredManager {
@@ -154,6 +156,7 @@ export class AcpStructuredSessionManager extends StructuredEmitter implements IS
       turnActive: false,
       limitSettled: false,
       ready: Promise.resolve(),
+      accountId: opts.accountId,
     };
     if (opts.seedEvents?.length) session.ring.seed(opts.seedEvents);
     // W3-D: each finished item goes to the message journal. ACP prose has no whole frame: a block is finished at its stop.
@@ -370,7 +373,7 @@ export class AcpStructuredSessionManager extends StructuredEmitter implements IS
     session.coalescer.observe(session.ring, event); // ring only: the live emit below is the event as it came
     this.fire('event', session.terminalId, event);
     // A signed-out login (ACP's auth error, OpenCode's missing provider key): a typed event after it.
-    const auth = authRequiredFrame(event, this.dialect, undefined);
+    const auth = authRequiredFrame(event, this.dialect, session.accountId);
     if (auth) {
       session.ring.push(auth);
       this.fire('event', session.terminalId, auth);

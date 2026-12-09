@@ -22,6 +22,7 @@ rl.on('line', (line) => {
   let msg; try { msg = JSON.parse(line); } catch { return; }
   if (msg.method === 'initialize') return write({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
   if (msg.method === 'session/new') {
+    if (MODE === 'auth') return write({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Authentication required' } });
     sessionId = 'sess-fake-1';
     return write({ jsonrpc: '2.0', id: msg.id, result: { sessionId, models: { currentModelId: 'grok-4.6' } } });
   }
@@ -152,6 +153,14 @@ describe('GrokStructuredSessionManager', () => {
     });
     const init: any = m.getEvents('t1').find((e: any) => e?.type === 'system' && e?.subtype === 'init');
     expect(init.model).toBe('grok-4.6');
+  });
+
+  it('the sign-in frame names the account of the thread', async () => {
+    const m = makeManager();
+    const frame = until<any>((resolve) => m.on('auth-required', (_tid, f) => resolve(f)));
+    m.spawn('t1', spawnOpts({ accountId: 'g2', env: { FAKE_MODE: 'auth' } }));
+    expect(await frame).toMatchObject({ type: 'system', subtype: 'auth_required', provider: 'grok', accountId: 'g2' });
+    expect(m.getEvents('t1').find((e: any) => e?.subtype === 'auth_required')).toMatchObject({ accountId: 'g2' });
   });
 
   it('a failed prompt does not leak its texts into the next turn (owner-decisions capture)', async () => {

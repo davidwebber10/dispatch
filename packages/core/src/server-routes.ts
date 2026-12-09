@@ -58,7 +58,9 @@ import { createGitRouter, createWorktreesRouter } from './routes/git.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createClaudeAuthRouter } from './routes/claude-auth.js';
 import { createAccountsRouter } from './routes/accounts.js';
-import type { AccountsStore, AccountProvider } from './auth/accounts.js';
+import type { AccountsStore } from './auth/accounts.js';
+import type { AgyLogin } from './auth/agy-login.js';
+import { ACCOUNT_PROVIDER_SPECS, type AccountProvider } from './providers/account-providers.js';
 import * as terminalsDb from './db/terminals.js';
 import { ThreadConfigStore } from './sessions/thread-config.js';
 import { readClaudeToken, fetchClaudeProfile } from './limits/claude-usage.js';
@@ -100,6 +102,15 @@ export interface ApiRouteDeps {
   claudeLogin: ClaudeLoginService;
   /** The device-code sign-in for added Codex accounts. Absent: one is built on the daemon's own env. */
   codexLogin?: CodexLoginService;
+  /**
+   * Antigravity's in-app sign-in, one for the daemon: the Setup screen and Settings → Accounts share it
+   * (plan 2026-12-08 Task 13). Absent: the Setup router makes its own, and an account cannot sign in.
+   */
+  agyLogin?: AgyLogin;
+  /** The environment of an added Antigravity account (its home folder made first). */
+  agyEnv?: (accountId: string) => Record<string, string>;
+  /** Whether an added Antigravity account is signed in. */
+  agySignedIn?: (accountId: string) => Promise<boolean | 'unknown'>;
   /** Accounts per harness (multi-account spec). Absent in a bare createApp: the routes are not mounted. */
   accounts?: AccountsStore;
   /** The accounts the plugin assist route knows (test seam); defaults to `accounts`. */
@@ -164,7 +175,7 @@ export interface ApiRouteDeps {
   share?: ShareService;
   usageLimits?: {
     /** The Refresh button of the usage window (2026-11-09): read every account now. */
-    refresh?: () => Promise<void>;
+    refresh?: (harness?: string) => Promise<void>;
     snapshots: LimitSnapshots;
     accountFor: (provider: string) => string;
     /** The gauge's summary and the shared Codex refresher (#127). */
@@ -268,7 +279,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/settings/tool-calls', createToolCallSettingsRouter(d.db));
   mount('/api/settings/usage-limits', createUsageLimitSettingsRouter(d.db, { onChange: () => d.usageLimits?.onSettingsChange?.() }));
   mount('/api/transcribe', createTranscribeRouter(new TranscriptionService(d.secretsService), { cleanFillers: () => fillerCleanupEnabled(d.db) }));
-  mount('/api/setup', createSetupRouter(d.db, d.secretsService));
+  mount('/api/setup', createSetupRouter(d.db, d.secretsService, undefined, d.agyLogin ? { agyLogin: d.agyLogin } : {}));
   mount('/api/sessions/:id/files', createFilesRouter(d.db));
   mount('/api/sessions/:id/git', createGitRouter(d.db));
   mount('/api/sessions/:id/worktrees', createWorktreesRouter(d.db)); // W3-G
@@ -276,7 +287,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/claude-auth', createClaudeAuthRouter(d.claudeLogin));
   if (d.accounts) {
     const accounts = d.accounts;
-    const typeOf = (provider: AccountProvider) => (provider === 'claude' ? 'claude-code' : 'codex');
+    const typeOf = (provider: AccountProvider) => ACCOUNT_PROVIDER_SPECS[provider].type;
     mount('/api/accounts', createAccountsRouter(accounts, d.claudeLogin, {
       // The CLI login's profile comes from its own token (keychain or credentials file) and is
       // only shown; an added account's is written back so the next list needs no call.
@@ -304,6 +315,8 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
           return rows.length;
         },
       },
+      ...(d.agyLogin && d.agyEnv ? { agyLogin: d.agyLogin, agyEnv: d.agyEnv } : {}),
+      ...(d.agySignedIn ? { agySignedIn: d.agySignedIn } : {}),
       codexLogin: d.codexLogin ?? new CodexLoginService({ env: () => process.env, isSignedIn: (home) => fs.existsSync(path.join(home, 'auth.json')) }),
       // codex-signout-v1: the person signs the box's own Codex login out (auth/codex-signout.ts).
       codexSignOut: () => signOutCodexCli({

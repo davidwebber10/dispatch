@@ -105,6 +105,12 @@ describe('AgyStructuredSessionManager', () => {
     expect(t.events.filter((e) => e.type === 'result' || e.subtype === 'spawn_error')).toHaveLength(1);
   });
 
+  it('the sign-in frame names the account of the thread', async () => {
+    const t = setup({ accountId: 'g2' }, { FAKE_AGY_AUTH: '0' });
+    await t.until(() => t.count('auth-required') === 1);
+    expect(t.seen.find(([n]) => n === 'auth-required')?.[1]).toMatchObject({ subtype: 'auth_required', provider: 'antigravity', accountId: 'g2' });
+  });
+
   it('Stop ends the process, settles idle, and the next message resumes the conversation', async () => {
     const t = setup();
     t.m.sendMessage('t1', 'hang');

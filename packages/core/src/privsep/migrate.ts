@@ -19,9 +19,11 @@ const INCOMING = '.incoming';
 
 /**
  * Entries of the old data directory that STAY in the home: a harness writes them. Everything else
- * is daemon state. A new name is private by default.
+ * is daemon state. A new name is private by default. `grok-accounts` and `agy-accounts` (plan
+ * 2026-12-08): the CLI of an added Grok or Antigravity account writes its login there, and
+ * accounts.json names those folders at their place in the home.
  */
-export const AGENT_ENTRIES: readonly string[] = ['claude-accounts', 'codex-accounts', 'chat', 'tools', 'grok-homes', 'inbox'];
+export const AGENT_ENTRIES: readonly string[] = ['claude-accounts', 'codex-accounts', 'grok-accounts', 'agy-accounts', 'chat', 'tools', 'grok-homes', 'inbox'];
 
 /**
  * Entries that are neither moved nor kept: the daemon writes them again at each start, in the agent

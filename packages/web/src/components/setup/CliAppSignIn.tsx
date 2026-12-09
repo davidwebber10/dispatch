@@ -19,8 +19,12 @@ const plain: React.CSSProperties = { minHeight: 34, padding: '0 12px', backgroun
  * Sign a CLI in from the app (core auth/agy-login.ts): start, open Google's page, paste the code.
  * The same shape as the Claude sign-in (endless/ClaudeLogin.tsx). No terminal, and Dispatch never
  * sees a token: the CLI keeps its own login.
+ *
+ * `accountId` (plan 2026-12-08 Task 14): sign in an added Antigravity account, with its own routes
+ * (its HOME), in place of the CLI login. `autoStart`: start at once, with no first button (the add
+ * panel, where "Add and sign in" was the click).
  */
-export function CliAppSignIn({ provider, label, onDone }: { provider: ProviderName; label: string; onDone: () => void }) {
+export function CliAppSignIn({ provider, label, onDone, accountId, autoStart }: { provider: ProviderName; label: string; onDone: () => void; accountId?: string; autoStart?: boolean }) {
   const [phase, setPhase] = useState<'idle' | 'starting' | 'code' | 'sending' | 'done'>('idle');
   const [session, setSession] = useState<CliSignInSession | null>(null);
   const [code, setCode] = useState('');
@@ -28,13 +32,28 @@ export function CliAppSignIn({ provider, label, onDone }: { provider: ProviderNa
   const finished = useRef(onDone);
   finished.current = onDone;
 
+  // The four calls: the account's own sign-in, or the CLI login's.
+  const calls = accountId
+    ? {
+        start: () => api.accountsAgyLogin(accountId),
+        status: () => api.accountsAgyLoginStatus(accountId),
+        code: (c: string, id?: string) => api.accountsAgyLoginCode(accountId, c, id),
+        cancel: () => api.accountsAgyLoginCancel(accountId),
+      }
+    : {
+        start: () => api.cliSignInStart(provider),
+        status: () => api.cliSignInStatus(provider),
+        code: (c: string, id?: string) => api.cliSignInCode(provider, c, id),
+        cancel: () => api.cliSignInCancel(provider),
+      };
+
   const complete = () => { setPhase('done'); finished.current(); };
   const back = (message: string) => { setError(message); setSession(null); setCode(''); setPhase('idle'); };
 
   const start = async () => {
     setError(''); setPhase('starting');
     try {
-      const s = await api.cliSignInStart(provider);
+      const s = await calls.start();
       if (s.status === 'complete') return complete();
       if (!s.url) return back(s.error ?? `${label} did not give a sign-in link.`);
       setSession(s); setPhase('code');
@@ -45,7 +64,7 @@ export function CliAppSignIn({ provider, label, onDone }: { provider: ProviderNa
   useEffect(() => {
     if (phase !== 'code') return;
     const timer = setInterval(() => {
-      api.cliSignInStatus(provider).then(({ session: now }) => {
+      calls.status().then(({ session: now }) => {
         if (!now || now.id !== session?.id) back('This sign-in ended. Start it again.');
         else if (now.status === 'complete') complete();
         else if (now.status === 'error') back(now.error ?? 'This sign-in ended. Start it again.');
@@ -53,13 +72,22 @@ export function CliAppSignIn({ provider, label, onDone }: { provider: ProviderNa
     }, signInPoll.ms);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, provider, session?.id]);
+  }, [phase, provider, accountId, session?.id]);
+
+  // Started once on mount when asked (a ref, so a re-render or a strict-mode remount starts no second one).
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!autoStart || autoStarted.current) return;
+    autoStarted.current = true;
+    void start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStart]);
 
   const submit = async () => {
     if (!code.trim()) return;
     setError(''); setPhase('sending');
     try {
-      const s = await api.cliSignInCode(provider, code.trim(), session?.id);
+      const s = await calls.code(code.trim(), session?.id);
       if (s.status === 'complete') return complete();
       back(s.error ?? 'The sign-in did not finish. Start it again.');
     } catch (err) { back(plainLoginError(err)); }
@@ -103,7 +131,7 @@ export function CliAppSignIn({ provider, label, onDone }: { provider: ProviderNa
           {sending ? 'Checking…' : 'Finish sign-in'}
         </button>
         <button type="button" style={plain} disabled={sending}
-          onClick={() => { void api.cliSignInCancel(provider).catch(() => {}); back(''); }}>Cancel</button>
+          onClick={() => { void calls.cancel().catch(() => {}); back(''); }}>Cancel</button>
       </div>
     </div>
   );

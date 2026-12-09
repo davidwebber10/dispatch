@@ -261,7 +261,7 @@ export class AgyStructuredSessionManager extends StructuredEmitter implements IS
     session.ring.push(event);
     session.coalescer.observe(session.ring, event);
     this.fire('event', session.terminalId, event);
-    const auth = authRequiredFrame(event, 'antigravity', undefined);
+    const auth = authRequiredFrame(event, 'antigravity', session.opts.accountId);
     if (auth) {
       session.ring.push(auth);
       this.fire('event', session.terminalId, auth);

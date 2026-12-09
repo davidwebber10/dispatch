@@ -62,6 +62,19 @@ describe('AccountSwitchModal', () => {
     await waitFor(() => expect(api.switchAccount).toHaveBeenCalledWith('t1', 'cx2', { force: true }));
   });
 
+  it('a Grok thread lists its accounts and resumes its session under another', async () => {
+    (api.getAccounts as any).mockResolvedValue({ ...view, grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'g2', label: 'Second', isCli: false, addedAt: '2026-12-08' }], defaults: { ...view.defaults, grok: 'cli' } });
+    render(<AccountSwitchModal tab={tab({ type: 'grok' })} onClose={() => {}} />);
+    expect(await screen.findByRole('radio', { name: /CLI login/ })).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByRole('radio', { name: /Second/ }));
+    expect(screen.getByRole('note')).toHaveTextContent('This thread restarts under “Second” and resumes its session.');
+  });
+
+  it('a thread type with no accounts says so', async () => {
+    render(<AccountSwitchModal tab={tab({ type: 'opencode' })} onClose={() => {}} />);
+    expect(await screen.findByText('This thread type has no accounts.')).toBeInTheDocument();
+  });
+
   it('a Codex Pretty thread cannot pick an added account', async () => {
     render(<AccountSwitchModal tab={tab({ type: 'codex', config: { transport: 'structured' } })} onClose={() => {}} />);
     expect(await screen.findByRole('radio', { name: /Work/ })).toBeDisabled();
