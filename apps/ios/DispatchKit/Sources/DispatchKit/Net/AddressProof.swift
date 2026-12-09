@@ -176,7 +176,8 @@ public actor ProofGate {
             switch result {
             case .success:
                 lastFailure = nil
-                if provenAt == nil { provenAt = options.now() }
+                // Each good proof starts its own 10 minutes (an expired time is renewed, security review 2, B3).
+                provenAt = options.now()
             case .failure(let f):
                 let busy = f == .unreachable(AddressProof.tooManyTriesCode)
                 lastFailure = (f, options.now(), busy ? AddressProof.tooManyTriesWait : AddressProof.retryAfter)
