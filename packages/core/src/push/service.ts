@@ -28,6 +28,18 @@ export interface ApnsDeps {
 const PRESENCE_TTL_MS = 90_000;
 /** A "Chat replied" body: the first 140 code points of the reply (design 6.2). */
 const CHAT_BODY_MAX = 140;
+/**
+ * A reply's Markdown as the text a notification shows: a link or a picture is its text (never its target), and the
+ * marks of code, bold and a heading go. A notification shows plain text only, so `[the thread](/p/1/t/2)` must read
+ * "the thread". Not a Markdown parser: text that is not Markdown stays as it is.
+ */
+export function replyAsPlainText(text: string): string {
+  return text
+    .replace(/!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, '$1')
+    .replace(/`+([^`\n]+)`+/g, '$1')
+    .replace(/(\*\*|__)(?=\S)([^\n]*?\S)\1/g, '$2')
+    .replace(/^ {0,3}#{1,6}\s+/gm, '');
+}
 /** The first `max` code points of `text`, never half of a surrogate pair. */
 function clipCodePoints(text: string, max: number): string {
   const cps = Array.from(text);
@@ -257,7 +269,7 @@ export class PushService {
    * "Chat replied" (design 6.2 rule 1). A stopped turn sends nothing, and so does a turn with no reply and no
    * error. While some device reported Chat in the foreground in the last 90 s, no device gets it. Else title
    * `Chat`, and the body is "Chat stopped with an error" for a failure (never the error text), or the reply
-   * with each run of white space as one space, clipped to 140 code points ("Chat replied" with the text switch
+   * as plain text (`replyAsPlainText`) with each run of white space as one space, clipped to 140 code points ("Chat replied" with the text switch
    * off). Never rejects.
    */
   async notifyChat(t: { stopped: boolean; error?: string; reply: { i: number; text: string } | null }): Promise<void> {
@@ -268,7 +280,7 @@ export class PushService {
       let body: string;
       if (t.error) body = 'Chat stopped with an error';
       else {
-        body = clipCodePoints(t.reply!.text.replace(/\s+/g, ' ').trim(), CHAT_BODY_MAX);
+        body = clipCodePoints(replyAsPlainText(t.reply!.text).replace(/\s+/g, ' ').trim(), CHAT_BODY_MAX);
         if (!body) return;
         if (!this.textShown()) body = 'Chat replied';
       }

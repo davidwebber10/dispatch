@@ -5,7 +5,7 @@ import path from 'path';
 import type Database from 'better-sqlite3';
 import { createDatabase } from '../db/connection.js';
 import * as pushDb from '../db/push.js';
-import { PushService, vapidSubject } from './service.js';
+import { PushService, replyAsPlainText, vapidSubject } from './service.js';
 import * as apnsDb from '../db/apns-devices.js';
 import { generateKeyPairSync } from 'node:crypto';
 import type { ApnsKey, ApnsMessage, ApnsResult, ApnsSend } from './apns.js';
@@ -347,6 +347,21 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(apnsSent[0].collapseId).toBeUndefined();
     expect(JSON.parse(webSent[0])).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}`, url: '/chat' });
   });
+
+  it('Chat replied shows a link as its text, never the raw Markdown', async () => {
+    await push.notifyChat({ stopped: false, reply: { i: 3, text: 'The [Chat pill thread](/p/6f68/t/d282) has **stopped**. Run `git status`.' } });
+    expect(JSON.parse(webSent[0]).body).toBe('The Chat pill thread has stopped. Run git status.');
+    expect(JSON.parse(apnsSent[0].payload).aps.alert.body).toBe('The Chat pill thread has stopped. Run git status.');
+  });
+
+  it.each([
+    ['[a](https://x.test/p_(1))', 'a'],
+    ['![shot](/files/1.png) done', 'shot done'],
+    ['## Result\nfine', 'Result\nfine'],
+    ['a * b * c and 2 ** 3', 'a * b * c and 2 ** 3'],
+    ['no [link] here (at all)', 'no [link] here (at all)'],
+    ['__bold__ and ``code``', 'bold and code'],
+  ])('replyAsPlainText(%j)', (raw, out) => expect(replyAsPlainText(raw)).toBe(out));
 
   it('Chat replied clips on code points, never inside an emoji', async () => {
     await push.notifyChat({ stopped: false, reply: { i: 1, text: '\u{1F600}'.repeat(150) } });
