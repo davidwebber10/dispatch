@@ -3,7 +3,8 @@ import type { Response, Router } from 'express';
 import { policyRouter } from '../auth/route-policy.js';
 import type { ClaudeLoginService } from '../auth/claude-login.js';
 import type { CodexLoginService } from '../auth/codex-login.js';
-import { ACCOUNT_PROVIDERS, type AccountProvider, type AccountsStore } from '../auth/accounts.js';
+import type { AccountsStore } from '../auth/accounts.js';
+import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, isAccountProvider, type AccountProvider } from '../providers/account-providers.js';
 import { clientMessage } from '../http/client-message.js';
 import { nextReadAfter, type UsageReadResult } from '../limits/claude-usage.js';
 import type { CodexSignOutResult } from '../auth/codex-signout.js';
@@ -28,13 +29,15 @@ export interface AccountsRouteExtras {
 const PROFILE_TTL_MS = 10 * 60_000;
 const PROFILE_WAIT_MS = 3_000;
 
-const isProvider = (v: unknown): v is AccountProvider => typeof v === 'string' && (ACCOUNT_PROVIDERS as readonly string[]).includes(v);
+const isProvider = isAccountProvider;
 
 /**
  * Accounts per harness (docs/superpowers/specs/2026-11-06-multi-account-design.md). Owner only
  * (policyRouter's default): a thread key may not list or change logins.
  *
- *   GET    /api/accounts                      every account, no tokens
+ *   GET    /api/accounts                      every account of the four providers (claude, codex,
+ *                                             grok, agy), no tokens; `addable` lists the providers
+ *                                             that take a new account (the provider table)
  *   POST   /api/accounts/claude/login { label, accountId? } start the headless login for a NEW Claude
  *                                             account, or with `accountId` "Sign in again" for that saved
  *                                             account: its token is replaced in place
@@ -98,8 +101,13 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
       const st = folder ? await Promise.race([claudeLogin.cliStatus({ configDir: folder }).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), PROFILE_WAIT_MS).unref?.())]) : null;
       return { ...a, ...(p?.email && !a.email ? { email: p.email } : {}), ...(p?.plan && !a.plan ? { plan: p.plan } : {}), ...(st ? { signedIn: st.loggedIn === true } : {}), ...count('claude', a.id) };
     }));
+    // Grok and Antigravity (spec 2026-12-08): as Codex, without the identity read.
+    const grok = v.grok.map((a) => ({ ...a, signedIn: a.isCli ? undefined : accounts.signedIn('grok', a.id), ...count('grok', a.id) }));
+    const agy = v.agy.map((a) => ({ ...a, ...count('agy', a.id) }));
     // `claudeFullSignIn`: "Add account" can offer a sign-in that keeps the claude.ai connectors (a local install).
-    res.json({ ...v, claude, codex, claudeFullSignIn: claudeLogin.offersFolderLogin === true });
+    // `addable`: the providers that offer "Add account…" (the provider table says which).
+    const addable = ACCOUNT_PROVIDERS.filter((p) => ACCOUNT_PROVIDER_SPECS[p].addable);
+    res.json({ ...v, claude, codex, grok, agy, claudeFullSignIn: claudeLogin.offersFolderLogin === true, addable });
   });
 
   router.patch('/:provider/:id', (req, res) => {

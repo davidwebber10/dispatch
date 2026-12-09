@@ -59,6 +59,26 @@ describe('accounts routes', () => {
     expect(profileCalls.filter((x) => x === 'cli')).toHaveLength(1); // cached
   });
 
+  it('lists four providers and says which take a new account', async () => {
+    const r = await request(app).get('/api/accounts').expect(200);
+    expect(r.body.grok.map((a: any) => a.id)).toEqual(['cli']);
+    expect(r.body.agy.map((a: any) => a.id)).toEqual(['cli']);
+    expect(r.body.defaults).toEqual({ claude: 'cli', codex: 'cli', grok: 'cli', agy: 'cli' });
+    expect(r.body.addable).toEqual(['claude', 'codex']);
+    expect(r.body.grok[0]).toMatchObject({ threadCount: 0 });
+    expect(r.body.grok[0].signedIn).toBeUndefined();
+    expect(r.body.agy[0]).toMatchObject({ threadCount: 0 });
+  });
+
+  it('the shared routes take grok and agy', async () => {
+    await request(app).put('/api/accounts/grok/default').send({ id: 'cli' }).expect(200);
+    const renamed = await request(app).patch('/api/accounts/agy/cli').send({ label: 'Google main' }).expect(200);
+    expect(renamed.body.agy[0].label).toBe('Google main');
+    expect((await request(app).get('/api/accounts/grok/cli/threads').expect(200)).body).toEqual([]);
+    await request(app).delete('/api/accounts/agy/cli').expect(400);
+    await request(app).put('/api/accounts/opencode/default').send({ id: 'cli' }).expect(404);
+  });
+
   it('renames an account, lists its threads, and removing it unpins them', async () => {
     const w = store.addClaude({ token: 'tok-w', label: 'Work' });
     await request(app).patch(`/api/accounts/claude/${w.id}`).send({ label: 'Side' }).expect(200);

@@ -55,6 +55,7 @@ import { grokHomeDir } from '../providers/grok-home.js';
 import { COMPANY_DISALLOWED_TOOLS, companyClaudeEnv, isCompanyClaudeThread } from '../os/company-model.js';
 import { opencodeHomesDir } from '../providers/opencode-config.js';
 import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
+import { accountProviderOfType } from '../providers/account-providers.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -755,7 +756,7 @@ export class ThreadSpawner {
       model: resolvedModel,
       effort: terminal.type === 'codex' ? this.codexEffortFor(config, resolvedModel) : undefined,
       // Named on a system/auth_required event, so the chat can say WHICH login is signed out.
-      accountId: terminal.type === 'claude-code' || terminal.type === 'codex'
+      accountId: accountProviderOfType(terminal.type) !== null
         ? (typeof config.accountId === 'string' && config.accountId ? config.accountId : this.wiring.accountDirectory?.defaultId(terminal.type) ?? 'cli')
         : undefined,
       // Codex delivers this via thread/start's `developerInstructions` (see codex-manager.ts) — the

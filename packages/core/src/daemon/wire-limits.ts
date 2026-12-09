@@ -23,6 +23,7 @@ import { createClaudeUsageReader, readClaudeToken } from '../limits/claude-usage
 import { childEnv } from '../platform/inherited-env.js';
 import { createClaudeGetUsageProbe } from '../limits/claude-get-usage.js';
 import { usageWithoutToken } from '../os/hosted-mode.js';
+import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS } from '../providers/account-providers.js';
 
 /** The account a thread is pinned to (multi-account), read from its stored config. Null: the default. */
 function threadAccountId(config: string | null | undefined): string | null {
@@ -89,8 +90,12 @@ export function wireLimits(i: LimitInputs): LimitServices {
   const limitAccount = (provider: string, accountId = 'cli'): string => {
     if (accountId !== 'cli') {
       if (provider === 'claude-code') return tokenAccountId(accounts.claudeToken(accountId)) || `acct:${accountId}`;
-      const dir = accounts.codexHome(accountId);
-      return (dir && codexAccountId({ ...i.env, CODEX_HOME: dir })) || `acct:${accountId}`;
+      if (provider === 'codex') {
+        const dir = accounts.codexHome(accountId);
+        return (dir && codexAccountId({ ...i.env, CODEX_HOME: dir })) || `acct:${accountId}`;
+      }
+      // Grok and Antigravity (spec 2026-12-08): the Dispatch account is the identity of the login.
+      return `acct:${accountId}`;
     }
     // The identity of the CLI login is the CLI's own credential, never a saved token (spec 2026-11-23):
     // with the old token here, the figures of this login were filed under another account.
@@ -137,10 +142,9 @@ export function wireLimits(i: LimitInputs): LimitServices {
     snapshots: limitSnapshots, accountFor: limitAccount,
     token: async (accountId) => (accountId === 'cli' ? readClaudeToken({}) : accounts.claudeToken(accountId)),
   });
-  const accountRefs = () => [
-    ...accounts.list('claude').map((a) => ({ provider: 'claude-code', accountId: a.id, label: a.label })),
-    ...accounts.list('codex').map((a) => ({ provider: 'codex', accountId: a.id, label: a.label })),
-  ];
+  // Every account of the four providers (spec 2026-12-08). A snapshot's `provider` is the terminal type.
+  const accountRefs = () => ACCOUNT_PROVIDERS.flatMap((p) =>
+    accounts.list(p).map((a) => ({ provider: ACCOUNT_PROVIDER_SPECS[p].type as string, accountId: a.id, label: a.label })));
   // The readers that leave the process (Anthropic, the Codex CLI, a Claude turn) exist only with the network.
   // A hosted box (the clean login) reads no Claude credential: no token reader, no credits read, and the
   // probe is Claude Code's own get_usage control request (no model turn). With no figures the rings hide.

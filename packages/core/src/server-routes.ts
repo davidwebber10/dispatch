@@ -58,7 +58,8 @@ import { createGitRouter, createWorktreesRouter } from './routes/git.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createClaudeAuthRouter } from './routes/claude-auth.js';
 import { createAccountsRouter } from './routes/accounts.js';
-import type { AccountsStore, AccountProvider } from './auth/accounts.js';
+import type { AccountsStore } from './auth/accounts.js';
+import { ACCOUNT_PROVIDER_SPECS, type AccountProvider } from './providers/account-providers.js';
 import * as terminalsDb from './db/terminals.js';
 import { ThreadConfigStore } from './sessions/thread-config.js';
 import { readClaudeToken, fetchClaudeProfile } from './limits/claude-usage.js';
@@ -264,7 +265,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/claude-auth', createClaudeAuthRouter(d.claudeLogin));
   if (d.accounts) {
     const accounts = d.accounts;
-    const typeOf = (provider: AccountProvider) => (provider === 'claude' ? 'claude-code' : 'codex');
+    const typeOf = (provider: AccountProvider) => ACCOUNT_PROVIDER_SPECS[provider].type;
     mount('/api/accounts', createAccountsRouter(accounts, d.claudeLogin, {
       // The CLI login's profile comes from its own token (keychain or credentials file) and is
       // only shown; an added account's is written back so the next list needs no call.

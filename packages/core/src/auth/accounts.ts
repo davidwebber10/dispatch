@@ -24,8 +24,6 @@ import {
 
 export { ACCOUNT_PROVIDERS, type AccountProvider, type FolderAccountProvider };
 export const CLI_ACCOUNT_ID = 'cli';
-/** The providers whose added accounts are folders (spec 2026-12-08, 5.1). */
-const FOLDER_PROVIDERS = ACCOUNT_PROVIDERS.filter((p): p is FolderAccountProvider => p !== 'claude');
 
 /**
  * A saved Claude account. On a LOCAL install it holds a `claude setup-token` token (injected as

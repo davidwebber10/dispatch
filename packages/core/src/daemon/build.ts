@@ -33,6 +33,7 @@ import { AuthRequestService } from '../auth/service.js';
 import { ClaudeLoginService } from '../auth/claude-login.js';
 import { CodexLoginService } from '../auth/codex-login.js';
 import { AccountsStore, adoptClaudeLoginToken, genericClaudeSignInTarget, type AccountProvider } from '../auth/accounts.js';
+import { accountProviderOfType } from '../providers/account-providers.js';
 import { claudeLoginSources, makeBoxClaudeAuthenticated, makeClaudeSignedIn, setClaudeSignedInSource } from '../auth/claude-login-sources.js';
 import { seedAccountClaudeState } from '../auth/claude-account-state.js';
 import type { KeyRegistry } from '../auth/principals.js';
@@ -824,7 +825,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // Whether each bundled CLI can really sign in from a thread: runs its authCheck with the
   // thread spawn env (kept current by the refresh below), not this daemon's bare env.
   const toolsAuth = new ToolAuthProber({ base: toolsBase });
-  const providerOfType = (type: string): AccountProvider | null => (type === 'claude-code' ? 'claude' : type === 'codex' ? 'codex' : null);
+  const providerOfType = (type: string): AccountProvider | null => accountProviderOfType(type);
   wireSessionService(sessionService, {
     onUserPrompt: (id, text, source) => { if (source === 'user') { threadAutoNamer.notifyPrompt(id, text); notePersonMessage(db, new Date()); } threadEvents.onPrompt(id, text, source); },
     onSpawned: (id, tools) => threadEvents.onSpawned(id, tools),

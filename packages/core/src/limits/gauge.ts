@@ -27,7 +27,7 @@ import { forecast, type Forecast } from './forecast.js';
 import type { ResetCredits } from './codex-poll.js';
 import { nextReadAfter, type UsageReadResult } from './claude-usage.js';
 
-const PROVIDER_NAME: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex' };
+const PROVIDER_NAME: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
 const WEEKLY_KINDS = new Set(['weekly', 'fable', 'opus', 'sonnet']);
 /** The usage window each limit kind is about. `usage` (a limit the CLI did not name) has none: any counted window then counts. */
 const LIMITED_WINDOW: Partial<Record<LimitKind, string>> = {

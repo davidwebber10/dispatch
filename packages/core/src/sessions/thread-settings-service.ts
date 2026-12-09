@@ -8,6 +8,7 @@ import { codexModelSource } from '../providers/codex-models.js';
 import { autoArchivePatch, DEFAULT_AUTO_ARCHIVE_MS } from './auto-archive.js';
 import { ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import { checkClaudeModelSwitch, companyModels } from '../os/company-model.js';
+import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -182,7 +183,8 @@ export class ThreadSettings {
   }
 
   /**
-   * Move a Claude Code or Codex thread to another account (2026-11-06): pin `config.accountId`
+   * Move a thread to another account (2026-11-06; Grok and Antigravity since 2026-12-08, the
+   * provider table says which types have accounts): pin `config.accountId`
    * and, when the thread is running, restart it so the new login's env applies. The spawn env is
    * the only place an account acts, so a stopped or queued thread just takes the new pin.
    * A Codex login's sessions live in its own folder, so a Codex thread that changes account
@@ -193,9 +195,8 @@ export class ThreadSettings {
   async switchAccount(terminalId: string, accountId: string, opts?: { force?: boolean }): Promise<terminalsDb.Terminal> {
     const terminal = terminalsDb.getById(this.db, terminalId);
     if (!terminal) throw transportError(404, 'Terminal not found');
-    if (terminal.type !== 'claude-code' && terminal.type !== 'codex') {
-      throw transportError(409, 'Only a Claude Code or Codex thread runs on an account');
-    }
+    const provider = accountProviderOfType(terminal.type);
+    if (provider === null) throw transportError(409, 'This thread type has no accounts');
     if (typeof accountId !== 'string' || !accountId) throw transportError(400, 'accountId is required');
     if (this.accountDirectory && !this.accountDirectory.has(terminal.type, accountId)) throw transportError(404, 'Unknown account');
 
@@ -221,7 +222,7 @@ export class ThreadSettings {
 
     // Only `accountId` is written (the config read at the top is older than the awaits above).
     this.configStore.patch(terminalId, { accountId });
-    if (terminal.type === 'codex' && previous !== accountId && terminal.external_id) terminalsDb.updateExternalId(this.db, terminalId, null);
+    if (!ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch && previous !== accountId && terminal.external_id) terminalsDb.updateExternalId(this.db, terminalId, null);
 
     if (alive) {
       terminalsDb.updatePid(this.db, terminalId, null);
