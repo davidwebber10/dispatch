@@ -111,7 +111,9 @@ describe('the sidechain transcript (Claude)', () => {
     expect(JSON.stringify(readSessionBackfill(workDir, 'sess-1'))).not.toContain('sidechain');
     // The agent journal route: no journal rows for it, so `history` is the sidechain.
     const a = express();
-    const manager = { listSubagents: () => [{ id: 'toolu_X', parentId: null, harness: 'claude-code', title: 'Look', state: 'done', nativeId: 'abc123' }], isAlive: () => true } as unknown as IStructuredManager;
+    const manager = { listSubagents: () => [{ id: 'toolu_X', parentId: null, harness: 'claude-code', title: 'Look', state: 'done', nativeId: 'abc123' }], isAlive: () => true,
+      // The Claude adapter's own read (the route has no harness test): its sidechain file, from the thread's row.
+      readSubagentHistory: ClaudeStructuredSessionManager.prototype.readSubagentHistory } as unknown as IStructuredManager;
     a.use('/api', createSubagentsRouter({ journal: journal(), thread: () => ({ type: 'claude-code', externalId: 'sess-1', workingDir: workDir }), manager: () => manager }));
     const res = await request(a).get('/api/terminals/t1/agents/toolu_X/journal');
     expect(res.body.items).toEqual([]);

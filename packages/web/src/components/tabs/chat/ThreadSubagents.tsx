@@ -53,6 +53,11 @@ export function useThreadSubagents(terminalId: string): ThreadSubagentList | nul
   return list;
 }
 
+/** The agents a view shows: none when the harness reports no subagents. */
+export function listedAgents(list: ThreadSubagentList | null): ThreadSubagent[] {
+  return list?.support?.subagents === false ? [] : list?.agents ?? [];
+}
+
 /** A subagent as a row of Chat's list (the same row, another source). */
 export function subagentRow(a: ThreadSubagent): ChatThread {
   const live = a.state === 'needs_input' ? 'needs_you' : RUNNING.has(a.state) ? 'working' : a.state === 'failed' || a.state === 'lost' ? 'error' : 'done';
@@ -221,11 +226,10 @@ export function subagentWindow(terminalId: string, agent: ThreadSubagent, onClos
  * The float dock's pill, the list it opens and the window a row opens, for one thread. Draws nothing
  * when the thread has no subagents (or its harness reports none).
  */
-export function ThreadSubagentsPill({ terminalId }: { terminalId: string }) {
-  const list = useThreadSubagents(terminalId);
+export function ThreadSubagentsPill({ terminalId, list }: { terminalId: string; list: ThreadSubagentList | null }) {
   const [listOpen, setListOpen] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
-  const agents = useMemo(() => (list?.support?.subagents === false ? [] : list?.agents ?? []), [list]);
+  const agents = useMemo(() => listedAgents(list), [list]);
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const source = useMemo<ThreadsListSource>(() => ({
     groups: subagentGroups(agents),

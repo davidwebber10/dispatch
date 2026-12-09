@@ -12,7 +12,7 @@ import { InterruptedCard } from './InterruptedCard';
 import { ModelSwitcher } from './ModelSwitcher';
 import { loginItemFor, authProseToHide } from './authItems';
 import { MessageScroller } from '@shadcn/react/message-scroller';
-import { ThreadSubagentsPill } from './ThreadSubagents';
+import { ThreadSubagentsPill, useThreadSubagents, listedAgents } from './ThreadSubagents';
 import { ChatBody, type ChatBodySource } from './ChatBody';
 import type { ConvItem } from '../../../api/types';
 import { api, type ContentBlock } from '../../../api/client';
@@ -154,6 +154,9 @@ export function ChatView({ terminalId }: { terminalId: string }) {
 
   const hasPendingQuestion = !!pending?.questions?.length;
   const sharePrompts = useHasSharePrompts(terminalId);
+  // The thread's subagents (subagents-v1, any harness that reports them). None: no float dock, the body is as before.
+  const subagents = useThreadSubagents(terminalId);
+  const hasSubagents = listedAgents(subagents).length > 0;
   // Doc chips and link clicks in this thread's messages, whichever harness wrote them.
   const threadDocs = useThreadDocChips(sessionId, terminalId);
 
@@ -181,7 +184,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
         relayName={relayName}
         noticeFilter={noticeFilter}
         /* The thread's subagents (any harness that reports them): Chat's running pill, in Chat's float dock. */
-        floatDock={<ThreadSubagentsPill terminalId={terminalId} />}
+        floatDock={hasSubagents ? <ThreadSubagentsPill terminalId={terminalId} list={subagents} /> : undefined}
         rowsWrap={nameRows}
         question={hasPendingQuestion && pending?.questions ? (
           /* Interactive AskUserQuestion — answering unblocks the CLI (which is

@@ -19,6 +19,7 @@ import { blockedEvent, blockedResolvedEvent, approvalTitle, allowedOnceMessage, 
 import { boxLog } from '../os/box-log.js';
 import { logThreadModel } from './model-log.js';
 import { SENT_MARK } from '../conversation/task-notification.js';
+import { readSidechainEvents } from '../sessions/cc-sessions.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { mcpStartupTimeoutMs } from '../providers/claude-code.js';
 import { failedInitServers, mcpFailures, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
@@ -61,6 +62,9 @@ export type ContentBlock =
 
 /** Who actually sent a turn: the human directly, the coordinator via its agency tools, or a shared viewer (share/pipeline.ts). */
 export type MessageSource = 'user' | 'coordinator' | 'viewer';
+
+/** What the agent journal route knows of a thread and one subagent, for a harness that reads its history from disk. */
+export interface SubagentHistoryContext { externalId: string | null; workingDir: string | null; nativeId?: string }
 
 /** What an agent declared about how its turn ended, via the report_status tool. */
 export interface StatusDeclaration {
@@ -476,8 +480,11 @@ export interface IStructuredManager extends EventEmitter {
   stopSubagent?(terminalId: string, agentId: string): Promise<StopAgentResult>;
   /** subagents-v1: stop every running subagent, and the main turn when it runs. */
   stopAllSubagents?(terminalId: string): Promise<{ stopped: string[]; unsupported: string[]; mainInterrupted: boolean }>;
-  /** subagents-v1: a subagent's history from the harness (Codex `thread/read` of its sub-thread), tagged with its id. */
-  readSubagentHistory?(terminalId: string, agentId: string): Promise<unknown[] | null>;
+  /**
+   * subagents-v1: a subagent's history from the harness, tagged with its id (Claude: its sidechain transcript,
+   * read from the thread's row, so also with no live session; Codex: `thread/read` of its sub-thread).
+   */
+  readSubagentHistory?(terminalId: string, agentId: string, ctx?: SubagentHistoryContext): Promise<unknown[] | null>;
   /** subagents-v1: a request waits behind the one in front of the person (an answer must name its request id). */
   hasWaitingPermission?(terminalId: string): boolean;
   /**
@@ -1533,6 +1540,12 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
 
   listSubagents(terminalId: string): SubagentInfo[] | null {
     return this.sessions.get(terminalId)?.subagents?.list() ?? null;
+  }
+
+  /** A subagent's steps from its sidechain transcript (`<session>/subagents/agent-<id>.jsonl`), from the thread's row. */
+  async readSubagentHistory(_terminalId: string, agentId: string, ctx?: SubagentHistoryContext): Promise<unknown[] | null> {
+    if (!ctx?.externalId || !ctx.workingDir) return null;
+    return readSidechainEvents(ctx.workingDir, ctx.externalId, agentId, ctx.nativeId);
   }
 
   /** True while a request waits behind the one in front of the person (an answer must then name its request). */

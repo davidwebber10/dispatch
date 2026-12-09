@@ -16,7 +16,12 @@ vi.mock('../../../api/client', async (importOriginal) => {
   return { ...actual, api: { ...actual.api, ...api } };
 });
 
-import { ThreadSubagentsPill, subagentGroups, subagentItems, subagentMeta, subagentCount } from './ThreadSubagents';
+import { ThreadSubagentsPill as Pill, useThreadSubagents, subagentGroups, subagentItems, subagentMeta, subagentCount } from './ThreadSubagents';
+
+/** The pill as ChatView mounts it: the list from the hook. */
+function ThreadSubagentsPill({ terminalId }: { terminalId: string }) {
+  return <Pill terminalId={terminalId} list={useThreadSubagents(terminalId)} />;
+}
 
 beforeAll(() => {
   class Noop { observe() {} unobserve() {} disconnect() {} }

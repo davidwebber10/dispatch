@@ -9,7 +9,6 @@ import type { MessageJournal } from '../journal/journal.js';
 import { publicItem } from '../journal/replay.js';
 import type { IStructuredManager } from '../structured/manager.js';
 import { isSubagentFrame, RUNNING_STATES, NO_SUBAGENT_SUPPORT, subagentCan, type SubagentInfo, type SubagentSupport } from '../structured/shared/subagents.js';
-import { readSidechainEvents } from '../sessions/cc-sessions.js';
 
 /** What the subagent routes need of a thread. */
 export interface SubagentRouteDeps {
@@ -109,8 +108,8 @@ export function createSubagentsRouter(deps: SubagentRouteDeps): Router {
       const hasFrames = page.items.some((i) => !isSubagentFrame(i.payload));
       if (!hasFrames && before === undefined && after === undefined) {
         let history: unknown[] | null = null;
-        if (thread.type === 'claude-code' && thread.externalId && thread.workingDir) history = await readSidechainEvents(thread.workingDir, thread.externalId, agentId, agent.nativeId);
-        else history = (await deps.manager(terminalId)?.readSubagentHistory?.(terminalId, agentId)) ?? null;
+        // The harness's adapter reads it (no harness test here): Claude from its sidechain file, Codex from its sub-thread.
+        history = (await deps.manager(terminalId)?.readSubagentHistory?.(terminalId, agentId, { externalId: thread.externalId, workingDir: thread.workingDir, nativeId: agent.nativeId })) ?? null;
         if (history?.length) body.history = history;
       }
       res.json(redactKeysDeep(body));
