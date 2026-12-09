@@ -35,8 +35,11 @@ export const ACCOUNT_PROVIDER_SPECS: Record<AccountProvider, AccountProviderSpec
   claude: { type: 'claude-code', title: 'Claude', harnessTitle: 'Claude Code', folder: null, env: () => ({}), resumeSurvivesSwitch: true, addable: true },
   // A Codex session lives in its CODEX_HOME, so it cannot resume under another account.
   codex: { type: 'codex', title: 'Codex', harnessTitle: 'Codex', folder: 'codex-accounts', env: (dir) => ({ CODEX_HOME: dir }), resumeSurvivesSwitch: false, addable: true },
-  // Tasks 9 and 13 of the 4.22.0 plan set `env` and `addable` for these two.
-  grok: { type: 'grok', title: 'Grok', harnessTitle: 'Grok', folder: 'grok-accounts', env: () => ({}), resumeSurvivesSwitch: true, addable: false },
+  // A Grok account (plan 2026-12-08 Task 9, outcome A of the Grok login test): its folder holds its
+  // own `auth.json`, and GROK_AUTH_PATH points the CLI at it. Config, plugins, memory and sessions
+  // stay in the one Grok home, so a thread can change account and continue its conversation.
+  grok: { type: 'grok', title: 'Grok', harnessTitle: 'Grok', folder: 'grok-accounts', env: (dir) => ({ GROK_AUTH_PATH: `${dir}/auth.json` }), resumeSurvivesSwitch: true, addable: true },
+  // Task 13 of the 4.22.0 plan sets `env` and `addable` for Antigravity.
   agy: { type: 'antigravity', title: 'Antigravity', harnessTitle: 'Antigravity', folder: 'agy-accounts', env: () => ({}), resumeSurvivesSwitch: true, addable: false },
 };
 

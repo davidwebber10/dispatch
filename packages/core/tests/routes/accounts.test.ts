@@ -64,7 +64,7 @@ describe('accounts routes', () => {
     expect(r.body.grok.map((a: any) => a.id)).toEqual(['cli']);
     expect(r.body.agy.map((a: any) => a.id)).toEqual(['cli']);
     expect(r.body.defaults).toEqual({ claude: 'cli', codex: 'cli', grok: 'cli', agy: 'cli' });
-    expect(r.body.addable).toEqual(['claude', 'codex']);
+    expect(r.body.addable).toEqual(['claude', 'codex', 'grok']);
     expect(r.body.grok[0]).toMatchObject({ threadCount: 0 });
     expect(r.body.grok[0].signedIn).toBeUndefined();
     expect(r.body.agy[0]).toMatchObject({ threadCount: 0 });
@@ -77,6 +77,32 @@ describe('accounts routes', () => {
     expect((await request(app).get('/api/accounts/grok/cli/threads').expect(200)).body).toEqual([]);
     await request(app).delete('/api/accounts/agy/cli').expect(400);
     await request(app).put('/api/accounts/opencode/default').send({ id: 'cli' }).expect(404);
+  });
+
+  // Plan 2026-12-08 Task 9: `POST /codex` became `POST /:provider` for every addable folder provider.
+  it('adds a Grok account, lists it as not signed in, and removes it', async () => {
+    const add = await request(app).post('/api/accounts/grok').send({ label: 'Second' }).expect(201);
+    expect(add.body).toEqual({ id: expect.any(String), label: 'Second' });
+    const r = await request(app).get('/api/accounts').expect(200);
+    expect(r.body.addable).toContain('grok');
+    expect(r.body.grok[1]).toMatchObject({ id: add.body.id, label: 'Second', kind: 'folder', signedIn: false, threadCount: 0 });
+    expect(JSON.stringify(r.body)).not.toContain(dir); // the folder path never goes to the web
+    const folder = store.accountDir('grok', add.body.id)!;
+    fs.writeFileSync(path.join(folder, 'auth.json'), '{}');
+    expect((await request(app).get('/api/accounts').expect(200)).body.grok[1].signedIn).toBe(true);
+    await request(app).delete(`/api/accounts/grok/${add.body.id}`).expect(200);
+    expect(fs.existsSync(folder)).toBe(false);
+    expect(store.view().grok.map((a) => a.id)).toEqual(['cli']);
+    // Antigravity takes no new account until its own task; Claude adds through its login; a stranger is unknown.
+    await request(app).post('/api/accounts/agy').send({ label: 'x' }).expect(404);
+    await request(app).post('/api/accounts/claude').send({ label: 'x' }).expect(404);
+    await request(app).post('/api/accounts/opencode').send({ label: 'x' }).expect(404);
+    expect(store.view().agy.map((a) => a.id)).toEqual(['cli']);
+  });
+
+  it('a Codex account is still added at POST /codex', async () => {
+    const add = await request(app).post('/api/accounts/codex').send({ label: 'Work' }).expect(201);
+    expect(store.view().codex[1]).toMatchObject({ id: add.body.id, label: 'Work' });
   });
 
   it('renames an account, lists its threads, and removing it unpins them', async () => {

@@ -439,7 +439,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/accounts/:provider/:id/threads': allow(),
   'POST /api/accounts/claude/login': allow(),
   'POST /api/accounts/claude/:id/check': allow(),
-  'POST /api/accounts/codex': allow(),
+  'POST /api/accounts/:provider': allow(), // a new Codex or Grok account folder (was POST /api/accounts/codex)
   'POST /api/accounts/codex/:id/login': allow(),
   'GET /api/accounts/codex/:id/login': allow(),
   'DELETE /api/accounts/codex/:id/login': allow(),

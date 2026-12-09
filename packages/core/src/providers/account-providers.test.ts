@@ -19,6 +19,13 @@ describe('the account provider table', () => {
     expect(ACCOUNT_PROVIDER_SPECS.codex.env('/d/x')).toEqual({ CODEX_HOME: '/d/x' });
   });
 
+  it('gives a Grok account its own login file (outcome A of the Grok test), and offers "Add account…"', () => {
+    expect(ACCOUNT_PROVIDER_SPECS.grok.env('/d/g')).toEqual({ GROK_AUTH_PATH: '/d/g/auth.json' });
+    expect(ACCOUNT_PROVIDER_SPECS.grok.addable).toBe(true);
+    // Config, plugins and sessions stay in the one Grok home: a switch of account keeps the conversation.
+    expect(ACCOUNT_PROVIDER_SPECS.grok.resumeSurvivesSwitch).toBe(true);
+  });
+
   it('knows its providers', () => {
     expect(ACCOUNT_PROVIDERS.every(isAccountProvider)).toBe(true);
     expect([isAccountProvider('opencode'), isAccountProvider(undefined), isAccountProvider('claude-code')]).toEqual([false, false, false]);

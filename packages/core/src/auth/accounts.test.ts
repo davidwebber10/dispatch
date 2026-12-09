@@ -165,6 +165,39 @@ describe('AccountsStore', () => {
     expect(fs.existsSync(c.dir)).toBe(false);
   });
 
+  // Plan 2026-12-08 Task 9 (Grok outcome A): the account folder holds its own auth.json, and
+  // GROK_AUTH_PATH points the CLI at it. Config, plugins and sessions stay in the one Grok home.
+  it('a Grok account runs a thread, and its sign-in thread, on its own login file', () => {
+    const a = new AccountsStore(dir);
+    const g = a.addFolderAccount('grok', 'Second');
+    const env = { GROK_AUTH_PATH: path.join(g.dir, 'auth.json') };
+    expect(a.spawnEnv('grok', { accountId: g.id })).toEqual(env);
+    expect(a.spawnEnv('shell', { signIn: 'grok', accountId: g.id })).toEqual(env);
+    expect(a.spawnEnv('grok', {})).toEqual({});
+    expect(a.spawnEnv('grok', { accountId: 'cli' })).toEqual({});
+    expect(a.signedIn('grok', g.id)).toBe(false);
+    fs.writeFileSync(path.join(g.dir, 'auth.json'), '{}');
+    expect(a.signedIn('grok', g.id)).toBe(true);
+  });
+
+  it('a Grok account whose folder was deleted by hand still names its path', () => {
+    const a = new AccountsStore(dir);
+    const g = a.addFolderAccount('grok', 'Second');
+    const env = { GROK_AUTH_PATH: path.join(g.dir, 'auth.json') };
+    fs.rmSync(g.dir, { recursive: true });
+    // The CLI then says "not authenticated"; the thread never runs on the first login.
+    expect(a.spawnEnv('grok', { accountId: g.id })).toEqual(env);
+    expect(a.signedIn('grok', g.id)).toBe(false);
+  });
+
+  it('a Grok account that is the default runs a thread that names no account', () => {
+    const a = new AccountsStore(dir);
+    const g = a.addFolderAccount('grok', 'Second');
+    a.setDefault('grok', g.id);
+    expect(a.spawnEnv('grok', {})).toEqual({ GROK_AUTH_PATH: path.join(g.dir, 'auth.json') });
+    expect(a.spawnEnv('grok', { accountId: 'cli' })).toEqual({});
+  });
+
   it('tells listeners about every change', () => {
     const a = new AccountsStore(dir);
     let n = 0;

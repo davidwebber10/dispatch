@@ -30,6 +30,8 @@ const PROFILE_TTL_MS = 10 * 60_000;
 const PROFILE_WAIT_MS = 3_000;
 
 const isProvider = isAccountProvider;
+/** The providers that take a new account on this daemon (the provider table says which). */
+const addableNow = (p: AccountProvider): boolean => ACCOUNT_PROVIDER_SPECS[p].addable;
 
 /**
  * Accounts per harness (docs/superpowers/specs/2026-11-06-multi-account-design.md). Owner only
@@ -47,7 +49,8 @@ const isProvider = isAccountProvider;
  *                                             of its own and keeps its claude.ai connectors. "Sign in
  *                                             again" follows the kind of the account.
  *   POST   /api/accounts/claude/:id/check     "Check again": read that account's usage and profile now
- *   POST   /api/accounts/codex { label }      a new Codex account folder (not signed in yet)
+ *   POST   /api/accounts/:provider { label }  a new account folder (not signed in yet) for a provider
+ *                                             that the table calls addable (codex, grok); 404 else
  *   POST   /api/accounts/codex/:id/login      sign it in (or again): `codex login --device-auth`
  *                                             in its folder; answers the link and one-time code
  *   GET    /api/accounts/codex/:id/login      that attempt (poll); idle/complete when none runs
@@ -106,7 +109,7 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
     const agy = v.agy.map((a) => ({ ...a, ...count('agy', a.id) }));
     // `claudeFullSignIn`: "Add account" can offer a sign-in that keeps the claude.ai connectors (a local install).
     // `addable`: the providers that offer "Add account…" (the provider table says which).
-    const addable = ACCOUNT_PROVIDERS.filter((p) => ACCOUNT_PROVIDER_SPECS[p].addable);
+    const addable = ACCOUNT_PROVIDERS.filter(addableNow);
     res.json({ ...v, claude, codex, grok, agy, claudeFullSignIn: claudeLogin.offersFolderLogin === true, addable });
   });
 
@@ -154,9 +157,13 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
     res.status(202).json({ ok: true });
   });
 
-  router.post('/codex', (req, res) => {
+  // A new folder account (Codex, Grok; plan 2026-12-08 Task 9): its folder, not signed in yet.
+  // Only a provider that the table calls addable and that keeps a folder; Claude adds through its login.
+  router.post('/:provider', (req, res) => {
+    const { provider } = req.params;
+    if (!isProvider(provider) || provider === 'claude' || !addableNow(provider)) return void res.status(404).json({ error: 'unknown provider' });
     const label = typeof req.body?.label === 'string' ? req.body.label : '';
-    const a = accounts.addCodex(label);
+    const a = accounts.addFolderAccount(provider, label);
     res.status(201).json({ id: a.id, label: a.label });
   });
 
