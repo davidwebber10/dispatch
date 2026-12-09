@@ -278,6 +278,11 @@ public struct URLSessionConnector: SocketConnector {
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             finish(.failure(error ?? URLError(.networkConnectionLost)))
         }
+        /// No redirect: the upgrade (with the cookie) never goes to another address.
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
     }
 
     private final class WebSocketConnection: SocketConnection, @unchecked Sendable {

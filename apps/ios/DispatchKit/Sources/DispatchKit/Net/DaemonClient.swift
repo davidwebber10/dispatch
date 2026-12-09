@@ -7,6 +7,10 @@ public enum DaemonError: Error, Equatable, Sendable {
     case http(status: Int, error: String)
     /// An answer that the app cannot read.
     case badAnswer(String)
+    /// A 3xx answer. The app never follows a redirect: the cookie, a body or a pairing code must not go to another address.
+    case redirected(status: Int)
+
+    public static let redirectedText = "The Mac's address sent the app to another address."
 }
 
 /// The HTTP client of the daemon. Each request sends `Cookie: dispatch_access=<value>` (when the app has
@@ -82,6 +86,7 @@ public actor DaemonClient {
         catch let e as URLError { throw DaemonError.unreachable(e.code) }
         catch let e as DaemonError { throw e }
         catch { throw DaemonError.badAnswer(String(describing: error)) }
+        if (300..<400).contains(response.statusCode) { throw DaemonError.redirected(status: response.statusCode) }
         if response.statusCode >= 400 {
             struct Body: Decodable { var error: String? }
             let text = (try? JSONDecoder().decode(Body.self, from: data))?.error ?? String(response.statusCode)

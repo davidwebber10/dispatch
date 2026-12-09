@@ -260,6 +260,8 @@ import DispatchKit
             return "Type the address of the Mac, for example mini.tail1a2b.ts.net:3456."
         case DaemonError.http(status: 429, _):
             return "Too many tries. Wait one minute."
+        case DaemonError.redirected:
+            return DaemonError.redirectedText
         case DaemonError.http(status: 404, _), DaemonError.badAnswer:
             return "\(address.url.host(percentEncoded: false) ?? address.firstLabel) does not answer like Dispatch. Check the address."
         default:
