@@ -13,6 +13,12 @@ public struct PushPayload: Sendable, Equatable {
     public var dropId: String?
     public var url: String?
 
+    /// A path on the Mac: one leading "/" (not "//", which names a host), no "\\" (a browser reads it as "/"),
+    /// 512 characters at most.
+    static func isMacPath(_ s: String) -> Bool {
+        s.hasPrefix("/") && !s.hasPrefix("//") && !s.contains("\\") && s.count <= 512
+    }
+
     public init(kind: PushKind, i: Int? = nil, terminalId: String? = nil, sessionId: String? = nil, dropId: String? = nil, url: String? = nil) {
         self.kind = kind; self.i = i; self.terminalId = terminalId; self.sessionId = sessionId; self.dropId = dropId; self.url = url
     }
@@ -26,7 +32,7 @@ public struct PushPayload: Sendable, Equatable {
                   terminalId: Self.id(d["terminalId"]),
                   sessionId: Self.id(d["sessionId"]),
                   dropId: Self.id(d["dropId"]),
-                  url: (d["url"] as? String).flatMap { $0.hasPrefix("/") && $0.count <= 512 ? $0 : nil })
+                  url: (d["url"] as? String).flatMap { Self.isMacPath($0) ? $0 : nil })
     }
 
     /// A row number: a whole number of 0 or more (JSON gives an NSNumber; a Bool or a string is refused).

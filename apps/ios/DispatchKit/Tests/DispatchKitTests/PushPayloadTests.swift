@@ -49,6 +49,16 @@ private func payload(_ dispatch: String) -> PushPayload { PushPayload(userInfo: 
         #expect(p == PushPayload(kind: .notify, i: 7, terminalId: "t-1", sessionId: "3ed9dd5f-68cc", dropId: "d_1", url: "/chat"))
     }
 
+    /// Review F10h: the url is a path on the Mac: one leading "/", not "//" (a host of its own), no scheme, no "\\".
+    @Test func theURLIsAPathOnTheMacOnly() {
+        for good in ["/", "/chat", "/inbox?x=1", "/t/abc#top"] {
+            #expect(payload(#"{"kind":"notify","url":"\#(good)"}"#).url == good, "\(good)")
+        }
+        for bad in ["//evil.example/x", "///x", "https://evil.example", "chat", "/\\\\evil.example", "/\\evil", " /chat", ""] {
+            #expect(PushPayload(userInfo: ["dispatch": ["kind": "notify", "url": bad]]).url == nil, "\(bad)")
+        }
+    }
+
     @Test func environmentFromTheEntitlement() {
         #expect(APSEnvironment(entitlement: "development") == .sandbox)
         #expect(APSEnvironment(entitlement: "production") == .production)
