@@ -10,6 +10,8 @@ starts paired at http://mini.tail1a2b.ts.net:3456, but `pairing` and `pairing-42
   Screens 1, 3 and 4 too: `-attachDemo 1` (two attachments, the plus menu open), `-sheet model` (the model sheet;
   add `-now 2026-12-09T14:41:00Z` for fresh usage). The accounts and the usage are by hand. A PUT of the settings is kept
   for the next GET, and `-requestLog <path>` writes each request line to that file (SceneTransport).
+  The search window of "pair" (rows 0 to 10) has a newer page (`after=10`): the rest of the rows, with none after them, so a
+  scroll at the bottom of the window makes it the tail (Task 35's review item: the newer page of a search window).
 - inbox: screen 5, the six rows of the mockup (3 unread). Add `-now 2026-12-09T14:41:00Z` for the mockup's times, `-open inbox` to open it.
 - inbox-items: screen 6 and Send a secret (Task 28): the six rows of screen 5, then one item of each other kind, an
   expired secret (its route answers 410), a drop with kind null, a kind from a newer Mac, a text of 64 KB, a table of
@@ -38,3 +40,6 @@ scenes of the tool call rows). Run it after a change, then `xcodegen generate`.
   /api/settings/usage-limits (a PUT answers with the value it got), an APNs key, a test notification that fails for
   one device ("iPad"), and the device list. `-open settings` opens Settings; `-sheet connection` the Connection sheet (its last row opens
   Settings); `-keepDefaults 1` keeps the defaults of the last launch (a test of a restart).
+- chat-2000: 2,000 rows with a fixed seed (scripts/make-scene-2000.sh), the tail and each page of 200 rows by `before`, for
+  the budget tests (Task 35, BudgetUITests). `-perf 1` shows the label `perf`; `-offline 1` makes each route fail and
+  `-keepCache 1` keeps the cache of the last launch (a cold start to the cached conversation).

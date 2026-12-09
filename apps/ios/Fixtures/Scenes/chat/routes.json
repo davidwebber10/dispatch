@@ -49,5 +49,6 @@
     }
   },
   "GET /api/endless/search?limit=30&q=pair": "search-pair.json",
-  "GET /api/endless/messages?around=3&limit=60": "messages-around-3.json"
+  "GET /api/endless/messages?around=3&limit=60": "messages-around-3.json",
+  "GET /api/endless/messages?after=10&limit=200": "messages-after-10.json"
 }

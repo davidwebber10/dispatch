@@ -103,6 +103,8 @@ import DispatchKit
         let step = UICollectionView.CellRegistration<StepRowCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let shelf = UICollectionView.CellRegistration<ShelfCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: cv) { [weak self] cv, path, id in
+            let began = CACurrentMediaTime()
+            defer { self?.logStage("cell: dequeue, configure", began) }
             // MARK: Send
             if id.hasPrefix("pending:") { return cv.dequeueConfiguredReusableCell(using: pending, for: path, item: id) }
             if id == "turn-error" { return cv.dequeueConfiguredReusableCell(using: turnError, for: path, item: id) }
@@ -129,6 +131,9 @@ import DispatchKit
         #if DEBUG
         if PerfOverlay.isOn { perf = PerfOverlay(in: view, liveLayouts: { [weak self] in self?.liveLayouts ?? 0 }) }
         #endif
+        memoryWarnings = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.memoryWarning() }
+        }
     }
 
     // MARK: Settings
@@ -196,7 +201,7 @@ import DispatchKit
             if self.prepending {
                 // A page of older rows is being prepared: a change of the store waits for it (the page draws the store
                 // as it is when it lands). A jump or "Back to latest" does not wait: the page goes (review D10a).
-                guard self.pageStart != self.windowMark else { self.renderWanted = true; return }
+                guard !Self.sameWindow(self.pageStart, self.windowMark) else { self.renderWanted = true; return }
                 self.cancelOlderPage()
             }
             self.renderFromStore()
@@ -206,10 +211,12 @@ import DispatchKit
     /// The draw of a change of the store: at the bottom the list stays at its bottom; else the first row on screen keeps
     /// its place (rows of a page that came after its own apply was cancelled come in here); a new jump scrolls to its row.
     private func renderFromStore() {
-        let pinned = !renderedOnce || isPinnedToBottom
+        let same = Self.sameWindow(drawnMark, windowMark)
+        // A window that grows down (its newer rows) keeps the row on screen; the tail at its bottom stays at its bottom.
+        let pinned = !renderedOnce || (isPinnedToBottom && !(same && drawnMark?.atTail == false))
         if pinned { layout.floorFill = 0 }      // at the bottom: a short list sits at the bottom again
         open.setFocus(store.focus)              // a new search jump opens its fold again (Task 22)
-        let anchor = !pinned && drawnMark == windowMark ? firstVisibleRow() : nil
+        let anchor = !pinned && same ? firstVisibleRow() : nil
         render()
         if pinned { scrollToBottom() } else if let anchor { keepingRowInPlace(anchor.id, offsetBefore: anchor.screenY) }
         showFocus()                             // Task 22
@@ -218,6 +225,13 @@ import DispatchKit
     /// What says which rows the store holds: the tail or a window, and the jump that made it.
     struct WindowMark: Equatable { var atTail: Bool; var focus: Int?; var jumps: Int }
     var windowMark: WindowMark { WindowMark(atTail: store.atTail, focus: store.focus, jumps: store.jumps) }
+
+    /// The rows of `b` are those of `a` (or more of them): the same mark, or the window of the same jump that its newer
+    /// pages made the tail (`ChatStore.loadNewer`). A jump or "Back to latest" is another window.
+    nonisolated static func sameWindow(_ a: WindowMark?, _ b: WindowMark) -> Bool {
+        guard let a else { return false }
+        return a == b || (a.jumps == b.jumps && a.focus == b.focus && a.focus != nil && !a.atTail && b.atTail)
+    }
 
     // MARK: - Render
 
@@ -290,6 +304,8 @@ import DispatchKit
         drawnRevision = store.liveRevision
         let made = Self.measure(missing.map(\.1), width: width, shelves: shelves)
         let t2 = CACurrentMediaTime()
+        logStage(prepared != nil ? "page render: build, ids" : "render: build, ids", t0, t1)
+        logStage(prepared != nil ? "page render: scan, measure" : "render: scan, measure", t1, t2)
         var changed: [String] = []
         let old = Set(rows.map(\.id))
         for ((_, node), layout) in zip(missing, made) {
@@ -298,8 +314,10 @@ import DispatchKit
         }
         rows = next
         index = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($1.id, $0) })
-        let live = Set(index.keys)
-        if measured.count > next.count * 2 + 64 { measured = measured.filter { live.contains($0.key) } }
+        if measured.count > next.count * 2 + 64 || pruneMeasured {
+            pruneMeasured = false
+            measured = measured.filter { index[$0.key] != nil }
+        }
 
         var heights: [CGFloat] = [], gaps: [CGFloat] = []
         heights.reserveCapacity(next.count); gaps.reserveCapacity(next.count)
@@ -313,6 +331,8 @@ import DispatchKit
         // The layout takes these rows in the update that applies the snapshot, not before (see `TranscriptLayout`).
         layout.stageRows(heights: heights, gaps: gaps)
         finishInsetMove()                       // review D10d: the inset's move and the apply do not overlap
+        let t2a = CACurrentMediaTime()
+        logStage(prepared != nil ? "page render: rows, index, heights" : "render: rows, index, heights", t2, t2a)
 
         var snapshot: NSDiffableDataSourceSnapshot<Int, String>
         let shown = dataSource.snapshot()
@@ -321,11 +341,18 @@ import DispatchKit
         // first row; a fold that crosses the edge of the page takes the id of its new first call). The ids after the
         // head are the end of the new ids: the head is deleted and the new head inserted before the first kept row.
         let common = Self.commonEnd(shownIDs, next)
-        let oldHead = shownIDs.count - common
-        if common > 0, next.count - common >= oldHead, oldHead <= Self.headLimit {
+        let oldHead = shownIDs.count - common, newHead = next.count - common
+        // The same for the rows that the window limit drops at the top (a long old head, a short new one), and for the rows
+        // of a newer page after a window (the same ids at the start; the end deleted and the new end appended).
+        let lead = common > 0 ? 0 : Self.commonStart(shownIDs, next)
+        if common > 0, (newHead >= oldHead && oldHead <= Self.headLimit) || (newHead <= Self.headLimit && oldHead > newHead) {
             snapshot = shown
             if oldHead > 0 { snapshot.deleteItems(Array(shownIDs[..<oldHead])) }
-            if next.count > common { snapshot.insertItems(next[..<(next.count - common)].map(\.id), beforeItem: shownIDs[oldHead]) }
+            if newHead > 0 { snapshot.insertItems(next[..<newHead].map(\.id), beforeItem: shownIDs[oldHead]) }
+        } else if lead > 0, shownIDs.count - lead <= Self.headLimit, next.count >= shownIDs.count {
+            snapshot = shown
+            if shownIDs.count > lead { snapshot.deleteItems(Array(shownIDs[lead...])) }
+            if next.count > lead { snapshot.appendItems(next[lead...].map(\.id)) }
         } else {
             snapshot = NSDiffableDataSourceSnapshot<Int, String>()
             snapshot.appendSections([0])
@@ -339,6 +366,8 @@ import DispatchKit
         if !kept.isEmpty { snapshot.reconfigureItems(kept) }
         // (A reload for a prepended page costs more: each visible cell draws again; measured 22 long frames against 4.)
         checkConsistency("before the apply", layoutHolds: shownIDs.count)
+        let t2b = CACurrentMediaTime()
+        logStage(prepared != nil ? "page render: snapshot" : "render: snapshot", t2a, t2b)
         applying = true
         dataSource.apply(snapshot, animatingDifferences: false)
         layout.commitStagedRows()
@@ -346,6 +375,7 @@ import DispatchKit
         drawnMark = windowMark
         checkConsistency("after the apply", layoutHolds: next.count)
         let t3 = CACurrentMediaTime()
+        logStage(prepared != nil ? "page render: apply, commit" : "render: apply, commit", t2b, t3)
         renderTimes.append(RenderTime(rows: next.count, measured: missing.count, buildMs: (t1 - t0) * 1000, measureMs: (t2 - t1) * 1000,
                                       applyMs: (t3 - t2) * 1000, prepared: prepared != nil))
         if renderTimes.count > 400 { renderTimes.removeFirst(200) }
@@ -358,6 +388,24 @@ import DispatchKit
         updateLatestButton()
         updateFolds()
         if let inset = pendingInset { pendingInset = nil; applyComposerInset(inset) }
+        logStage(prepared != nil ? "page render: folds, buttons" : "render: folds, buttons", t3)
+    }
+
+    // MARK: - Stage log (DEBUG)
+
+    #if DEBUG
+    /// The stages of a page of older rows, of a render and of each cell's configuration, with their times
+    /// (`CACurrentMediaTime`): the frame meter test reads them against its long frames. Numbers only.
+    struct StageTime { var name: String; var start: CFTimeInterval; var ms: Double; var main: Bool }
+    private(set) var stageLog: [StageTime] = []
+    var logsStages = false
+    #endif
+
+    func logStage(_ name: @autoclosure () -> String, _ start: CFTimeInterval, _ end: CFTimeInterval = CACurrentMediaTime(), main: Bool = true) {
+        #if DEBUG
+        guard logsStages, stageLog.count < 50_000 else { return }
+        stageLog.append(StageTime(name: name(), start: start, ms: (end - start) * 1000, main: main))
+        #endif
     }
 
     // MARK: - Consistency (DEBUG)
@@ -480,6 +528,66 @@ import DispatchKit
         if !animated { updateLatestButton() } else { latestButton.isHidden = true }
     }
 
+    // MARK: - The window limit (memory)
+
+    private var memoryWarnings: NSObjectProtocol?
+    /// The next render keeps only the layouts of its rows (rows were dropped).
+    private var pruneMeasured = false
+    /// A memory warning came while the list moved or a page came: its drop waits for the list to rest.
+    private var warningDropWaits = false
+
+    /// The first row on screen, as the row number of the store (a binary search of the layout: each scroll may ask).
+    private func topRowNumber() -> Int? {
+        guard let cv = collectionView, !rows.isEmpty else { return nil }
+        let top = cv.contentOffset.y + cv.adjustedContentInset.top
+        var lo = 0, hi = min(rows.count, layout.count)
+        while lo < hi { let mid = (lo + hi) / 2; if layout.frame(at: mid).maxY <= top { lo = mid + 1 } else { hi = mid } }
+        return rows[lo...].lazy.compactMap(Self.rowNumber).first
+    }
+
+    /// The row number of the store that a node starts with (nil: a node of no row, a send or the live bubble).
+    nonisolated static func rowNumber(_ node: RowNode) -> Int? {
+        switch node {
+        case .day(_, let first): first
+        case .item(let item): item.i
+        case .fold(let f, _): f.calls.first?.i
+        case .step(let c, _, _): c.i
+        default: nil
+        }
+    }
+
+    /// The tail holds more than `limits.holdLimit` rows and the screen is in its newest `limits.screenZone`: the rows above
+    /// the newest `limits.keepAfterDrop` go (with their layouts and cache entries), in one apply that keeps the rows on
+    /// screen in place (`renderFromStore`). Never while the list moves, under a finger or while a page comes. A window that
+    /// is not the tail drops nothing here (its rows below are its way back to the tail).
+    @discardableResult
+    func dropOlderRowsIfOver(_ limits: ChatStore.HoldLimits = .normal) -> Int {
+        guard store.atTail, store.rows.count > limits.holdLimit, renderedOnce, !loadingOlder, !fingerIsDown,
+              let cv = collectionView, !cv.isDecelerating, let top = topRowNumber() else { return 0 }
+        let zone = store.rows[store.rows.count - min(limits.screenZone, store.rows.count)].i
+        guard top >= zone else { return 0 }
+        let dropped = store.dropOlder(keepingNewest: limits.keepAfterDrop)
+        if dropped > 0 { pruneMeasured = true }
+        return dropped
+    }
+
+    /// A memory warning: the layouts of rows that are not shown and the pictures that are not on screen go, and the rows
+    /// go down to the warning's limits (600 held, the screen in the newest 300), as soon as the list rests.
+    func memoryWarning() {
+        thumbs.removeAllObjects()               // the cells on screen keep their pictures
+        if index["live"] == nil { liveCache = LiveBlocksCache() }
+        measured = measured.filter { index[$0.key] != nil }
+        warningDropWaits = dropOlderRowsIfOver(.warning) == 0 && store.rows.count > ChatStore.HoldLimits.warning.holdLimit
+    }
+
+    /// The list came to rest (the end of a deceleration, or of a drag with none): the drops that wait.
+    func listRested() {
+        if warningDropWaits, dropOlderRowsIfOver(.warning) > 0 { warningDropWaits = false }
+        dropOlderRowsIfOver()
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { listRested() }
+
     // MARK: - Older rows
 
     private var loadingOlder = false
@@ -516,24 +624,70 @@ import DispatchKit
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        trackSpeed(scrollView)
         updateLatestButton()
         maybeLoadOlder()
+        maybeLoadNewer()
     }
 
     /// Near the top: the page before the first row. The rows on screen do not move.
     private func maybeLoadOlder() {
         guard let cv = collectionView, renderedOnce, !loadingOlder, store.hasMore, store.loaded,
-              ScrollRule.shouldLoadOlder(offsetY: Double(cv.contentOffset.y + cv.adjustedContentInset.top), threshold: ScrollRule.olderLead) else { return }
+              ScrollRule.shouldLoadOlder(offsetY: Double(cv.contentOffset.y + cv.adjustedContentInset.top), threshold: pageLead) else { return }
+        startPage(older: true)
+    }
+
+    /// A window of a search jump, scrolled by the owner near its bottom: the page after its last row, appended with the
+    /// rows on screen in place; the last one makes the window the tail (`ChatStore.loadNewer`). The jump's own scroll
+    /// does not ask: a window stays a window until the owner scrolls in it.
+    private func maybeLoadNewer() {
+        guard let cv = collectionView, renderedOnce, !loadingOlder, !store.atTail, store.hasMoreAfter, store.loaded,
+              fingerIsDown || cv.isDecelerating else { return }
+        let below = cv.contentSize.height + cv.adjustedContentInset.bottom - (cv.contentOffset.y + cv.bounds.height)
+        guard ScrollRule.shouldLoadOlder(offsetY: Double(below), threshold: pageLead) else { return }
+        startPage(older: false)
+    }
+
+    /// How far before an end of the rows a page is asked for: 2,500 pt, or 0.8 s at the speed of the scroll.
+    private var pageLead: Double {
+        let recent = lastScroll.map { CACurrentMediaTime() - $0.t < 0.1 } ?? false
+        return ScrollRule.pageLead(speed: recent ? Double(scrollSpeed) : 0)
+    }
+    /// The speed of the owner's scroll in pt/s (a drag or a fling, smoothed), for the lead of a page. A move of the code
+    /// (a jump, a page's offset) is not a speed.
+    private var scrollSpeed: CGFloat = 0
+    private var lastScroll: (y: CGFloat, t: CFTimeInterval)?
+
+    private func trackSpeed(_ cv: UIScrollView) {
+        let t = CACurrentMediaTime(), y = cv.contentOffset.y
+        guard cv.isDragging || cv.isDecelerating else { scrollSpeed = 0; lastScroll = nil; return }
+        if let last = lastScroll, t > last.t {
+            let v = abs(y - last.y) / CGFloat(t - last.t)
+            scrollSpeed = t - last.t > 0.1 ? v : scrollSpeed * 0.5 + v * 0.5
+        }
+        lastScroll = (y, t)
+    }
+
+    /// One page at a time: the older page, or the newer page of a window. The build and the measure run off the main
+    /// thread; the main thread applies them at the start of a frame, with the rows on screen in place.
+    private func startPage(older: Bool) {
+        guard let cv = collectionView else { return }
         loadingOlder = true
         prepending = true
         renderWanted = false
         olderEpoch &+= 1
         let epoch = olderEpoch
         pageStart = windowMark
-        let first = store.rows.first?.i
+        let first = store.rows.first?.i, last = store.rows.last?.i, wasTail = store.atTail
         olderTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.store.loadOlder()
+            let asked = CACurrentMediaTime()
+            if older { await self.store.loadOlder() } else { await self.store.loadNewer() }
+            if older, let p = self.store.lastPageTiming {
+                let back = CACurrentMediaTime()
+                self.logStage("page: request, decode", asked, asked + p.fetchMs / 1000, main: false)
+                self.logStage("page: store join", back - p.mainMs / 1000, back)
+            }
             guard epoch == self.olderEpoch else { return }
             defer {
                 if epoch == self.olderEpoch {
@@ -544,7 +698,8 @@ import DispatchKit
                     if self.renderWanted { self.renderWanted = false; self.scheduleRender() }
                 }
             }
-            guard self.store.rows.first?.i != first else { return }
+            let came = older ? self.store.rows.first?.i != first : (self.store.rows.last?.i != last || self.store.atTail != wasTail)
+            guard came else { return }
             // The build and the measure of all rows run off the main thread; the main thread only applies them.
             let s = self.store
             let signature = self.storeSignature
@@ -554,21 +709,46 @@ import DispatchKit
                 Self.prepare(rows: rows, liveText: text, liveThinking: thinking, open: open, focus: focus, width: width, category: category, known: known,
                              tabs: tabs, items: items)
             }.value
+            self.logStage("page: build (off main)", prepared.started, prepared.started + prepared.buildMs / 1000, main: false)
+            self.logStage("page: measure \(prepared.made.count) rows (off main)", prepared.started + prepared.buildMs / 1000,
+                          prepared.started + (prepared.buildMs + prepared.measureMs) / 1000, main: false)
             guard epoch == self.olderEpoch else { return }
             // The finger is on the list: the rows that came in above would move the rows under it. The page waits for
-            // the finger to lift (review D10e).
-            while self.fingerIsDown {
-                try? await Task.sleep(for: .milliseconds(16))
+            // the finger to lift (review D10e). The apply runs at the start of a display frame, with the whole frame for
+            // it and its layout pass.
+            repeat {
+                while self.fingerIsDown {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    guard epoch == self.olderEpoch else { return }
+                }
+                await NextFrame.wait()
                 guard epoch == self.olderEpoch else { return }
-            }
+            } while self.fingerIsDown
             let same = self.storeSignature == signature && self.open == open
             let lastID = self.rows.last?.id
             let oldHeight = cv.contentSize.height, oldOffset = cv.contentOffset.y
             let anchor = self.firstVisibleRow()
             self.prepending = false                 // the page's own render
+            guard older else {
+                // Rows came after the window (and maybe its live tail): the row on screen keeps its place.
+                if let anchor {
+                    self.keepingRowInPlace(anchor.id) { self.render(prepared: same ? prepared : nil) }
+                } else {
+                    self.render(prepared: same ? prepared : nil)
+                }
+                if same { self.renderWanted = false }
+                self.showFocus()                    // the pill goes when the window became the tail
+                self.maybeLoadNewer()
+                return
+            }
+            // The page's rows come only before (the store is the one it was built from): the update itself moves the offset
+            // by their height.
+            if same { self.layout.prependFrom = (oldOffset, oldHeight) }
             self.render(prepared: same ? prepared : nil)
             if same { self.renderWanted = false }
+            let laid = CACurrentMediaTime()
             cv.layoutIfNeeded()
+            defer { self.logStage("page: layout pass, offset", laid) }
             if self.rows.last?.id == lastID {
                 // Rows came only before: the rows on screen move down by the height that came in.
                 self.moveList(to: CGFloat(ScrollRule.offsetAfterPrepend(offsetY: Double(oldOffset), oldContentHeight: Double(oldHeight),
@@ -624,13 +804,19 @@ import DispatchKit
         var made: [String: Measured]
         var width: CGFloat
         var category: UIContentSizeCategory
+        /// When the build started, and the time of the build and of the measure (the stage log).
+        var started: CFTimeInterval = 0
+        var buildMs = 0.0
+        var measureMs = 0.0
     }
 
     nonisolated static func prepare(rows: [ChatRow], liveText: String, liveThinking: String, open: OpenState, focus: Int?,
                                     width: CGFloat, category: UIContentSizeCategory, known: [String: Measured],
                                     tabs: [String: ShelfTab] = [:], items: ConvItemCache = ConvItemCache()) -> PreparedRows {
         var items = items
+        let started = CACurrentMediaTime()
         let nodes = buildNodes(rows: rows, liveText: liveText, liveThinking: liveThinking, open: open, focus: focus, cache: &items)
+        let built = CACurrentMediaTime()
         var shelves: [String: RowSizer.ShelfInput] = [:]
         let missing = nodes.enumerated().filter { k, node in
             if case .live = node { return false }
@@ -646,13 +832,21 @@ import DispatchKit
         let layouts = measure(missing, width: width, shelves: shelves)
         var made: [String: Measured] = [:]
         for (node, l) in zip(missing, layouts) { made[node.id] = Measured(node: node, width: width, category: category, layout: l) }
-        return PreparedRows(nodes: nodes, items: items, made: made, width: width, category: category)
+        return PreparedRows(nodes: nodes, items: items, made: made, width: width, category: category, started: started,
+                            buildMs: (built - started) * 1000, measureMs: (CACurrentMediaTime() - built) * 1000)
     }
 
     /// The count of ids at the end of `shown` that are the end of `next` too.
     nonisolated static func commonEnd(_ shown: [String], _ next: [RowNode]) -> Int {
         var n = 0
         while n < shown.count, n < next.count, shown[shown.count - 1 - n] == next[next.count - 1 - n].id { n += 1 }
+        return n
+    }
+
+    /// The count of ids at the start of `shown` that are the start of `next` too.
+    nonisolated static func commonStart(_ shown: [String], _ next: [RowNode]) -> Int {
+        var n = 0
+        while n < shown.count, n < next.count, shown[n] == next[n].id { n += 1 }
         return n
     }
 
@@ -721,6 +915,8 @@ import DispatchKit
     }
 
     private func fill(_ cell: TranscriptCell, _ id: String) {
+        let began = CACurrentMediaTime()
+        defer { logStage("cell: configure", began) }
         let l = measured[id]?.layout ?? .empty
         cell.configure(l, actions: self)
         if let c = cell as? FoldRowCell, case .fold(let f) = l.body {
@@ -990,13 +1186,47 @@ import DispatchKit
         present(UINavigationController(rootViewController: sheet), animated: true)
     }
 
-    /// A tap on a fold row: it opens or closes, and the row under the finger does not move.
+    /// A tap on a fold row: it opens or closes, and the row under the finger does not move. A fold of many calls opens
+    /// with its step rows built and measured off the main thread, and applied at the start of a frame (the fold of 200
+    /// calls: 4 ms of measure and 7 ms of apply in one frame were a long frame); the apply is the queue's one render.
     func toggleFold(_ fold: Fold) {
-        keepingRowInPlace(fold.id) {
-            open.toggleFold(fold, focus: store.focus)
-            render()
+        foldTask?.cancel()
+        foldTask = nil
+        var next = open
+        next.toggleFold(fold, focus: store.focus)
+        guard next.isFoldOpen(fold, focus: store.focus), fold.calls.count >= Self.foldPrepareLimit, let cv = collectionView else {
+            keepingRowInPlace(fold.id) {
+                open = next
+                render()
+            }
+            return
+        }
+        let s = store
+        let signature = storeSignature, before = open, opened = next
+        let (rows, text, thinking, focus) = (s.rows, s.atTail ? s.liveText : "", s.atTail ? s.liveThinking : "", s.focus)
+        let (width, category, known, tabs, items) = (cv.bounds.width, traitCollection.preferredContentSizeCategory, measured, shelfTabs, itemCache)
+        foldTask = Task { @MainActor [weak self] in
+            let prepared = await Task.detached(priority: .userInitiated) {
+                Self.prepare(rows: rows, liveText: text, liveThinking: thinking, open: opened, focus: focus, width: width, category: category, known: known,
+                             tabs: tabs, items: items)
+            }.value
+            await NextFrame.wait()
+            guard let self, !Task.isCancelled else { return }
+            self.foldTask = nil
+            // Another tap changed the open state meanwhile: its own render drew it. The rows changed meanwhile (another
+            // render ran): the fold opens with a render of its own.
+            guard self.open == before else { return }
+            let same = self.storeSignature == signature && !self.prepending
+            self.keepingRowInPlace(fold.id) {
+                self.open = opened
+                self.render(prepared: same ? prepared : nil)
+            }
         }
     }
+
+    /// A fold of this many calls or more opens with its rows prepared off the main thread.
+    static let foldPrepareLimit = 40
+    private var foldTask: Task<Void, Never>?
 
     // MARK: - Scroll
 

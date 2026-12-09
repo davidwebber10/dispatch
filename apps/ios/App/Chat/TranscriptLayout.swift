@@ -27,6 +27,12 @@ final class TranscriptLayout: UICollectionViewLayout {
     /// the finger stays where it was (the rows that came grow down, not up). 0: none.
     var floorFill: CGFloat = 0
     private var builtFor = CGSize.zero
+    /// A page of older rows: the offset and the content height before its apply. The update moves the offset by the height
+    /// that came in, in the update itself (`targetContentOffset`), so its first layout pass is at the rows on screen: an
+    /// offset that moves after the apply first lays out (dequeues and configures) a screen of the new rows for nothing.
+    var prependFrom: (offsetY: CGFloat, contentHeight: CGFloat)?
+    /// The times that the update took `prependFrom` (tests read it).
+    private(set) var prependsTaken = 0
 
     /// All rows of the next snapshot: their heights, and the gap before each. Apply the snapshot next, then call
     /// `commitStagedRows`.
@@ -38,7 +44,17 @@ final class TranscriptLayout: UICollectionViewLayout {
     /// The staged rows become the rows (when the apply made no update, they are still staged). Each apply ends here.
     func commitStagedRows() {
         adoptStagedRows()
+        prependFrom = nil
         invalidateLayout()
+    }
+
+    override func targetContentOffset(forProposedContentOffset proposed: CGPoint) -> CGPoint {
+        guard let p = prependFrom, staged == nil, let cv = collectionView else { return super.targetContentOffset(forProposedContentOffset: proposed) }
+        prependFrom = nil
+        prependsTaken += 1
+        let minY = -cv.adjustedContentInset.top
+        let maxY = max(minY, collectionViewContentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
+        return CGPoint(x: proposed.x, y: min(max(p.offsetY + collectionViewContentSize.height - p.contentHeight, minY), maxY))
     }
 
     /// The collection view took the new snapshot: its item counts are the staged rows'.
