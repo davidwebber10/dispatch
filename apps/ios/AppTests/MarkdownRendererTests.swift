@@ -166,6 +166,17 @@ final class MarkdownRendererTests: XCTestCase {
         XCTAssertNotNil(v.linkAction(URL(string: "https://example.com")!))
     }
 
+    /// Review D11g: VoiceOver reads a row as one text, so each link of the row is a custom action ("Open <link>").
+    /// A target that may not open (D6) gives no action.
+    func testEachLinkOfARowIsAVoiceOverAction() throws {
+        let v = TranscriptTextView()
+        guard case .text(let s)? = MarkdownRenderer.blocks("See [the docs](https://example.com/docs), [mail](mailto:a@b.c) and [x](tel:1).").first else { return XCTFail() }
+        v.attributedText = s
+        let actions = try XCTUnwrap(v.accessibilityCustomActions)
+        XCTAssertEqual(actions.map { $0.name }, ["Open the docs", "Open mail"])
+        XCTAssertNil(TranscriptTextView().accessibilityCustomActions.flatMap { $0.isEmpty ? nil : $0 })
+    }
+
     /// The Copy of a code block puts the whole code (also the part that is scrolled away) on the pasteboard.
     @MainActor func testCopyPutsTheCodeOnThePasteboard() throws {
         let code = CodeLayout.make(language: "bash", raw: "./bin/dispatch access --link mini.tail1a2b.ts.net", measurer: RowMeasurer())

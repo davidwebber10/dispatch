@@ -74,6 +74,27 @@ final class TranscriptTextView: UITextView, UITextViewDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    // MARK: VoiceOver (review D11g): the row reads as one text, so each link of it is a custom action ("Open <text>").
+
+    override var attributedText: NSAttributedString! {
+        didSet { accessibilityCustomActions = Self.linkActions(attributedText) }
+    }
+
+    static func linkActions(_ text: NSAttributedString?) -> [UIAccessibilityCustomAction]? {
+        guard let text, text.length > 0 else { return nil }
+        var actions: [UIAccessibilityCustomAction] = []
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
+            guard let url, LinkPolicy.allows(url) else { return }
+            let words = text.attributedSubstring(from: range).string.trimmingCharacters(in: .whitespacesAndNewlines)
+            actions.append(UIAccessibilityCustomAction(name: "Open \(words.isEmpty ? url.absoluteString : words)") { _ in
+                LinkPolicy.open(url)
+                return true
+            })
+        }
+        return actions.isEmpty ? nil : actions
+    }
+
     // MARK: Links (review D6): a tap opens a link only through `LinkPolicy.open`, which checks its scheme again.
 
     func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
