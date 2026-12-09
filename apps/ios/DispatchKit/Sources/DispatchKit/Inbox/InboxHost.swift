@@ -68,6 +68,17 @@ extension InboxItem {
         }.joined(separator: ".")
     }
 
+    /// The URL that the browser page gets (review G9d): the same scheme, path, query and fragment, with the host as
+    /// the line shows it (`asciiHost`) and no user part, so the page that opens is on the host that the owner read.
+    public static func browserURL(_ u: URL) -> URL? {
+        guard var c = URLComponents(url: u, resolvingAgainstBaseURL: false), let raw = u.host(percentEncoded: false) else { return nil }
+        c.user = nil
+        c.password = nil
+        if !raw.contains(":") { c.percentEncodedHost = asciiHost(raw) }
+        guard let out = c.url, httpURL(out.absoluteString) != nil else { return nil }
+        return out
+    }
+
     /// The default port of a scheme: not shown.
     static func defaultPort(_ scheme: String?) -> Int? {
         switch scheme?.lowercased() { case "http": 80; case "https": 443; default: nil }

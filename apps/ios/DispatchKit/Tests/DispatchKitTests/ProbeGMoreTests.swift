@@ -97,4 +97,18 @@ import Foundation
         }
         #expect(!InboxHidden.has(InboxItem.diskName("x\u{2066}y\u{2028}z.md")))
     }
+
+    // MARK: G9d the browser goes to the host that the line shows
+
+    @Test func theBrowserGetsTheHostOfTheLine() throws {
+        for raw in ["https://bücher.example/a?b=1#c", "https://аpple.com/", "https://user:pw@example.com:8443/x", "http://[::1]:8080/", "https://Example.COM/"] {
+            let u = try #require(InboxItem.httpURL(raw))
+            let open = try #require(InboxItem.browserURL(u))
+            #expect(InboxItem.host(of: open) == InboxItem.host(of: u), "\(raw)")
+            #expect(open.user == nil && open.password == nil)
+            #expect(open.host(percentEncoded: true)?.unicodeScalars.allSatisfy(\.isASCII) == true)
+        }
+        let u = try #require(InboxItem.httpURL("https://bücher.example/a?b=1#c"))
+        #expect(InboxItem.browserURL(u)?.absoluteString == "https://xn--bcher-kva.example/a?b=1#c")
+    }
 }
