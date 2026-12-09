@@ -3,8 +3,9 @@ import Foundation
 public enum DaemonError: Error, Equatable, Sendable {
     /// No answer: the URL error code says why (no network, timed out, cannot connect).
     case unreachable(URLError.Code)
-    /// A status of 400 or more. `error` is the `error` field of the JSON body, else the status as text.
-    case http(status: Int, error: String)
+    /// A status of 400 or more. `error` is the `error` field of the JSON body, else the status as text. `code` is the
+    /// body's `code` field when it has one (a voice start's `key_refused`).
+    case http(status: Int, error: String, code: String? = nil)
     /// An answer that the app cannot read.
     case badAnswer(String)
     /// A 3xx answer. The app never follows a redirect: the cookie, a body or a pairing code must not go to another address.
@@ -88,9 +89,9 @@ public actor DaemonClient {
         catch { throw DaemonError.badAnswer(String(describing: error)) }
         if (300..<400).contains(response.statusCode) { throw DaemonError.redirected(status: response.statusCode) }
         if response.statusCode >= 400 {
-            struct Body: Decodable { var error: String? }
-            let text = (try? JSONDecoder().decode(Body.self, from: data))?.error ?? String(response.statusCode)
-            throw DaemonError.http(status: response.statusCode, error: text)
+            struct Body: Decodable { var error: String?; var code: String? }
+            let body = try? JSONDecoder().decode(Body.self, from: data)
+            throw DaemonError.http(status: response.statusCode, error: body?.error ?? String(response.statusCode), code: body?.code)
         }
         return (data, response)
     }

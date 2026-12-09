@@ -117,7 +117,7 @@ extension DaemonClient: InboxAPI {
             drops.removeAll { $0.id == dropId }
         } else {
             do { put(try await api.drop(dropId)) }
-            catch DaemonError.http(status: 404, _) { drops.removeAll { $0.id == dropId } }
+            catch DaemonError.http(status: 404, _, _) { drops.removeAll { $0.id == dropId } }
             catch {}
         }
         await refreshUnread()
@@ -154,7 +154,7 @@ extension DaemonClient: InboxAPI {
         let gone = drops.remove(at: k)
         if !gone.read { unread = max(0, unread - 1) }
         do { try await api.delete(id) }
-        catch DaemonError.http(status: 404, _) {}
+        catch DaemonError.http(status: 404, _, _) {}
         catch { await load() }
     }
 
@@ -177,7 +177,7 @@ extension DaemonClient: InboxAPI {
 
     private static func text(_ error: Error) -> String {
         switch error {
-        case DaemonError.http(_, let e): e
+        case DaemonError.http(_, let e, _): e
         case DaemonError.unreachable: "No answer from the Mac."
         default: "The Inbox could not load."
         }

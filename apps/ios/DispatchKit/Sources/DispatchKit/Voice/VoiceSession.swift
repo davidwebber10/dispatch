@@ -30,7 +30,7 @@ import Observation
     func microphoneAllowed() async -> Bool
     func activate() throws
     /// Other apps' audio comes back.
-    func deactivate()
+    func deactivate() throws
 }
 
 // MARK: - The routes
@@ -216,11 +216,17 @@ public enum VoiceProblem: Sendable, Equatable {
     /// Goes up at each start and each teardown: an awaited step of an older start sees that it is stale.
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var audioActive = false
+    /// The state events that came before the session's id was known; only the newest of its own can play.
     @ObservationIgnored private var early: [(id: String, state: VoiceState, reason: String?, error: String?)] = []
+    /// The cards that came before the session's id was known, with their session id.
+    @ObservationIgnored private var earlyCards: [(id: String, card: VoiceCard)] = []
     @ObservationIgnored private var idleSeconds = VoiceSession.defaultIdleSeconds
     @ObservationIgnored private var lastStatus: VoiceStatus?
     @ObservationIgnored private var pingTask: Task<Void, Never>?
     @ObservationIgnored private var lostTask: Task<Void, Never>?
+
+    /// The wait before the second try to turn the audio session off.
+    public static let deactivateRetry: Duration = .milliseconds(300)
 
     public init(api: VoiceAPI, media: VoiceMedia, audio: VoiceAudio = SilentVoiceAudio(), sleep: @escaping @Sendable (Duration) async -> Void,
                 now: @escaping @Sendable () -> Date = { Date() }) {
@@ -238,7 +244,7 @@ public enum VoiceProblem: Sendable, Equatable {
         run += 1
         let myRun = run
         let stale = { [weak self] in self?.run != myRun }
-        ended = nil; problem = nil; cards = []; muted = false; held = false; early = []
+        ended = nil; problem = nil; cards = []; muted = false; held = false; early = []; earlyCards = []
         state = .connecting
 
         // The status names the provider and its key. No answer: go on, and the start says what is wrong.
@@ -271,15 +277,18 @@ public enum VoiceProblem: Sendable, Equatable {
         guard let sdp = answer.sdp else { postEnd(answer.id); return fail(.needsRealtimeProvider) }
         id = answer.id
         startedAt = now()
+        cards += earlyCards.filter { $0.id == answer.id }.map(\.card)      // a card of another session is not this call's
+        earlyCards = []
         do { try await media.setAnswer(sdp) } catch {
             guard !stale() else { return }
             postEnd(answer.id)
             return fail(.startFailed(nil))
         }
         guard !stale() else { return }
-        let mine = early.filter { $0.id == answer.id }
+        // Only the newest early state plays, and none when a newer event came while the answer was set (it cleared them).
+        let newest = early.last { $0.id == answer.id }
         early = []
-        for e in mine where id == answer.id { applyState(e.state, reason: e.reason, error: e.error) }
+        if let e = newest, id == answer.id { applyState(e.state, reason: e.reason, error: e.error) }
         if id == answer.id { keepAlive(answer.id, run: myRun) }
     }
 
@@ -289,10 +298,11 @@ public enum VoiceProblem: Sendable, Equatable {
         case .voiceState(let sid, let st, let reason, let error):
             guard state != nil else { return }
             guard let id else { early.append((sid, st, reason, error)); return }
-            if sid == id { applyState(st, reason: reason, error: error) }
+            if sid == id { early = []; applyState(st, reason: reason, error: error) }
         case .voiceSend(let sid, let item):
-            guard state != nil, id == nil || sid == id else { return }
-            cards.append(item)
+            guard state != nil else { return }
+            guard let id else { earlyCards.append((sid, item)); return }
+            if sid == id { cards.append(item) }
         default:
             break
         }
@@ -343,13 +353,16 @@ public enum VoiceProblem: Sendable, Equatable {
     public func appEnteredBackground() {}
 
     /// Back on screen: one ping at once, because the daemon can have ended the call while the app slept.
+    /// A hold whose end never came (the system does not always send it) ends here: the audio comes back, or the call
+    /// ends with a clear line.
     public func appBecameActive() async {
+        if held { audioInterruptionEnded() }
         guard let id, state != nil else { return }
         let myRun = run
         do {
             let st = try await api.pingVoice(id)
             if run == myRun, let st { applyState(st, reason: nil, error: nil) }
-        } catch DaemonError.http(status: 404, _) {
+        } catch DaemonError.http(status: 404, _, _) {
             if run == myRun { finish(reason: "lost", error: nil) }
         } catch {}
     }
@@ -401,9 +414,20 @@ public enum VoiceProblem: Sendable, Equatable {
         run += 1
         pingTask?.cancel(); pingTask = nil
         lostTask?.cancel(); lostTask = nil
-        media.close()
-        if audioActive { audio.deactivate(); audioActive = false }
-        id = nil; state = nil; startedAt = nil; muted = false; held = false; early = []; cards = []
+        media.close()                                       // WebRTC's close returns when the connection is closed
+        if audioActive {
+            // After the media: the session can go off only when no audio runs. A failure is tried once more.
+            audioActive = false
+            do { try audio.deactivate() } catch {
+                let audio = audio, sleep = sleep, myRun = run
+                Task { [weak self] in
+                    await sleep(Self.deactivateRetry)
+                    if let self, self.run != myRun { return }           // a new call has the audio now
+                    try? audio.deactivate()                             // a second failure: the system keeps it; nothing more to do
+                }
+            }
+        }
+        id = nil; state = nil; startedAt = nil; muted = false; held = false; early = []; earlyCards = []; cards = []
     }
 
     private func postEnd(_ id: String) {
@@ -412,10 +436,10 @@ public enum VoiceProblem: Sendable, Equatable {
     }
 
     private func startProblem(_ error: Error) -> VoiceProblem {
-        guard case DaemonError.http(let status, let text) = error else { return .startFailed(nil) }
+        guard case DaemonError.http(let status, let text, let code) = error else { return .startFailed(nil) }
         if status == 409 { return .noKey(voiceKeyLabel(lastStatus)) }
-        // The daemon's 502 `key_refused` (the client keeps the text of the answer, not its code).
-        if status == 502, text == "The voice key was refused by the provider." { return .keyRefused }
+        // The daemon's 502 `key_refused`: found by its code, whatever the text says.
+        if code == "key_refused" { return .keyRefused }
         if status == 503 { return .unavailable(text) }
         return .startFailed(text)
     }
@@ -433,7 +457,7 @@ public enum VoiceProblem: Sendable, Equatable {
                     guard self.run == myRun else { return }
                     missed = 0
                     if let st { self.applyState(st, reason: nil, error: nil) }
-                } catch DaemonError.http(status: 404, _) {
+                } catch DaemonError.http(status: 404, _, _) {
                     if self.run == myRun { self.finish(reason: "lost", error: nil) }
                     return
                 } catch {
@@ -466,5 +490,5 @@ public enum VoiceProblem: Sendable, Equatable {
     public init() {}
     public func microphoneAllowed() async -> Bool { true }
     public func activate() throws {}
-    public func deactivate() {}
+    public func deactivate() throws {}
 }

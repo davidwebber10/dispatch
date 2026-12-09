@@ -210,7 +210,7 @@ import DispatchKit
 
     /// The stop button and `/stop`: `POST /api/endless/stop`. A 409 (no turn runs) is not an error.
     func stop() async {
-        do { try await api.stop() } catch DaemonError.http(status: 409, _) {} catch { say("Stop failed: \(Self.errorText(error))", error: true) }
+        do { try await api.stop() } catch DaemonError.http(status: 409, _, _) {} catch { say("Stop failed: \(Self.errorText(error))", error: true) }
     }
 
     /// The right button.
@@ -279,7 +279,7 @@ import DispatchKit
 
     static func errorText(_ error: Error) -> String {
         switch error {
-        case DaemonError.http(_, let e): return e
+        case DaemonError.http(_, let e, _): return e
         case DaemonError.unreachable: return "the Mac does not answer"
         case DaemonError.badAnswer: return "the answer of the Mac cannot be read"
         default: return error.localizedDescription

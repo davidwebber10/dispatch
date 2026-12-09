@@ -324,7 +324,7 @@ import Observation
             let v = try await body()
             unavailable = nil
             return v
-        } catch DaemonError.http(status: 503, _) {
+        } catch DaemonError.http(status: 503, _, _) {
             unavailable = Self.unavailableText
             return nil
         } catch {

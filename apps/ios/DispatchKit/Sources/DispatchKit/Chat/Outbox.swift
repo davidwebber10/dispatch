@@ -248,10 +248,10 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     /// may hide a send that the daemon took: `.unknownResult`. Another status is the daemon's refusal.
     nonisolated static func state(for error: Error) -> PendingSend.State {
         switch error {
-        case DaemonError.http(let status, let text) where status == 503 && text == String(status): return .unknownResult
-        case DaemonError.http(status: 503, _): return .failed(unavailableText)
-        case DaemonError.http(let status, _) where status == 502 || status == 504 || (520...529).contains(status): return .unknownResult
-        case DaemonError.http(_, let text): return .failed(text)
+        case DaemonError.http(let status, let text, _) where status == 503 && text == String(status): return .unknownResult
+        case DaemonError.http(status: 503, _, _): return .failed(unavailableText)
+        case DaemonError.http(let status, _, _) where status == 502 || status == 504 || (520...529).contains(status): return .unknownResult
+        case DaemonError.http(_, let text, _): return .failed(text)
         case DaemonError.redirected: return .failed(DaemonError.redirectedText)
         default: return .unknownResult           // no answer, a broken answer, a cancel: the daemon may have it
         }

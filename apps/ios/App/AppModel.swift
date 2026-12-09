@@ -481,13 +481,13 @@ import DispatchKit
 
     static func pairingMessage(for error: Error, address: DaemonAddress) -> String {
         switch error {
-        case PairingInput.Problem.badCode, DaemonError.http(status: 401, _), DaemonError.http(status: 400, _):
+        case PairingInput.Problem.badCode, DaemonError.http(status: 401, _, _), DaemonError.http(status: 400, _, _):
             return wrongCodeText
         case PairingInput.Problem.noAddress:
             return AddressProblem.noAddress.text
         case PairingInput.Problem.address(let problem):
             return problem.text
-        case DaemonError.http(status: 429, _):
+        case DaemonError.http(status: 429, _, _):
             return "Too many tries. Wait one minute."
         case DaemonError.redirected:
             return DaemonError.redirectedText
@@ -495,7 +495,7 @@ import DispatchKit
             return updateText
         case PairingProblem.plainHTTPNotConfirmed:
             return plainHTTPQuestion
-        case DaemonError.http(status: 404, _), DaemonError.badAnswer:
+        case DaemonError.http(status: 404, _, _), DaemonError.badAnswer:
             return "\(address.url.host(percentEncoded: false) ?? address.firstLabel) does not answer like Dispatch. Check the address."
         default:
             return "Cannot reach \(address.url.host(percentEncoded: false) ?? address.firstLabel)."

@@ -53,7 +53,7 @@ extension DaemonClient {
         let w: Result<WhoAmI, DaemonError> = await attempt { try await self.get("/api/whoami") }
         switch w {
         case .failure(.unreachable(let code)): return .unreachable(code)
-        case .failure(.http(status: 401, _)): credentials.clear(); return .mustPair
+        case .failure(.http(status: 401, _, _)): credentials.clear(); return .mustPair
         case .failure: return .unreachable(.badServerResponse)
         case .success(let answer):
             guard answer.kind == "owner", let id = answer.deviceId, !id.isEmpty else { credentials.clear(); return .mustPair }
