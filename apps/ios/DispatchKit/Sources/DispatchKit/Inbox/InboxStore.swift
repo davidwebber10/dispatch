@@ -62,16 +62,34 @@ extension DaemonClient: InboxAPI {
     public var filter: Filter = .all
 
     private let api: InboxAPI
+    /// Goes up at each event that changed a drop; `touched` has the count of the last event of each drop.
+    @ObservationIgnored private var events = 0
+    @ObservationIgnored private var touched: [String: Int] = [:]
+    /// Goes up at each count that the daemon gave: a failed write does not put back an older count over it.
+    @ObservationIgnored private var unreadAnswers = 0
 
     public init(api: InboxAPI) { self.api = api }
 
+    /// The first page. A page made before an event that arrived while it loaded is merged by id (the event's drop
+    /// wins, a drop that the event deleted stays out, the count of the event stays), then the page loads again once.
     public func load() async {
-        let f = filter
-        do {
-            let p = try await api.inbox(unreadOnly: f == .unread, limit: Self.page, before: nil)
-            guard f == filter else { return }               // the filter changed while it loaded: that load wins
-            drops = p.drops; hasMore = p.hasMore; unread = p.unread; loaded = true; error = nil
-        } catch { self.error = Self.text(error) }
+        for attempt in 0..<2 {
+            let f = filter
+            let seen = events
+            do {
+                let p = try await api.inbox(unreadOnly: f == .unread, limit: Self.page, before: nil)
+                guard f == filter else { return }               // the filter changed while it loaded: that load wins
+                let late = events != seen
+                let current = drops
+                drops = p.drops; hasMore = p.hasMore; loaded = true; error = nil
+                guard late else { setUnread(p.unread); return }
+                for (id, n) in touched where n > seen {
+                    drops.removeAll { $0.id == id }
+                    if let d = current.first(where: { $0.id == id }) { put(d) }
+                }
+                if attempt == 1 { return }
+            } catch { self.error = Self.text(error); return }
+        }
     }
 
     public func loadMore() async {
@@ -80,12 +98,12 @@ extension DaemonClient: InboxAPI {
         guard let p = try? await api.inbox(unreadOnly: f == .unread, limit: Self.page, before: before), f == filter else { return }
         let known = Set(drops.map(\.id))
         drops += p.drops.filter { !known.contains($0.id) }
-        hasMore = p.hasMore; unread = p.unread
+        hasMore = p.hasMore; setUnread(p.unread)
     }
 
     /// The count of the badge on the tray button of Chat.
     public func refreshUnread() async {
-        if let u = try? await api.unread() { unread = u.total }
+        if let u = try? await api.unread() { setUnread(u.total) }
     }
 
     /// `plugin:data` of the Inbox: read that drop again (or remove it) and the unread count. Other events: nothing.
@@ -93,6 +111,8 @@ extension DaemonClient: InboxAPI {
         guard case .pluginData(let id, let key, let deleted) = event, id == Self.pluginId, key.hasPrefix(Self.keyPrefix) else { return }
         let dropId = String(key.dropFirst(Self.keyPrefix.count))
         guard !dropId.isEmpty else { return }
+        events += 1
+        touched[dropId] = events
         if deleted {
             drops.removeAll { $0.id == dropId }
         } else {
@@ -115,11 +135,18 @@ extension DaemonClient: InboxAPI {
         }
     }
 
+    /// A failure puts back only what this call changed: the read mark of the drops that it marked, and the count
+    /// when no newer count came from the daemon.
     public func markAllRead() async {
-        let before = (drops, unread)
+        let marked = Set(drops.filter { !$0.read }.map(\.id))
+        let before = unread, answers = unreadAnswers, seen = events
         for k in drops.indices { drops[k].read = true }
         unread = 0
-        do { try await api.markAllRead() } catch { (drops, unread) = before }
+        do { try await api.markAllRead() } catch {
+            // A drop that an event brought again meanwhile has the daemon's own read mark: it stays as it is.
+            for k in drops.indices where marked.contains(drops[k].id) && (touched[drops[k].id] ?? 0) <= seen { drops[k].read = false }
+            if unreadAnswers == answers { unread = before }
+        }
     }
 
     public func delete(_ id: String) async {
@@ -132,7 +159,12 @@ extension DaemonClient: InboxAPI {
     }
 
     /// The pairing ended: nothing of the old Mac stays.
-    public func clear() { drops = []; unread = 0; hasMore = false; loaded = false; error = nil }
+    public func clear() { drops = []; unread = 0; hasMore = false; loaded = false; error = nil; touched = [:] }
+
+    private func setUnread(_ n: Int) {
+        unread = n
+        unreadAnswers += 1
+    }
 
     /// A drop from an answer: in its place when the list has it; else in the order of `createdAt` (newest first).
     private func put(_ d: InboxDrop) {
