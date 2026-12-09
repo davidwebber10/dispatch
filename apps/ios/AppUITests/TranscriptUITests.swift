@@ -10,7 +10,7 @@ final class TranscriptUITests: XCTestCase {
         // block as "Code, <language>" (Task 34; its Copy is an action of the row: AccessibilityTests).
         XCTAssertTrue(app.descendants(matching: .any)["You: Notify me when it is done."].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Release note 4.22.0"].exists)                  // the thread card
-        let reply = app.cells.matching(NSPredicate(format: "label CONTAINS 'Code, bash. ./bin/dispatch access'")).firstMatch
+        let reply = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Code, bash. ./bin/dispatch access'")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 3))
         // The text on the pasteboard is checked in MarkdownRendererTests.testCopyPutsTheCodeOnThePasteboard: a read of
         // the app's pasteboard from this runner process shows the system's "Allow Paste" alert and blocks the test.

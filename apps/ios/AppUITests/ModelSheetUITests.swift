@@ -7,7 +7,8 @@ final class ModelSheetUITests: XCTestCase {
     private func launch() -> XCUIApplication {
         log = FileManager.default.temporaryDirectory.appendingPathComponent("requests-\(UUID().uuidString).log")
         let app = XCUIApplication()
-        app.launchArguments = ["-scene", "chat", "-requestLog", log.path]
+        // A fixed clock: the fixture's usage is from 14:40 UTC, and a figure older than 15 minutes gets "· N h ago".
+        app.launchArguments = ["-scene", "chat", "-requestLog", log.path, "-now", "2026-12-09T14:41:00Z"]
         app.launch()
         return app
     }
