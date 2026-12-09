@@ -439,12 +439,13 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(JSON.parse(apnsSent.filter((m) => m.token === TOKEN)[1].payload).aps.alert.title).toBe('salsify · Fix login');
   });
 
-  it('with the text switch off, a failed turn and a thread bell keep their text', async () => {
+  it('with the text switch off, a failed turn and a thread bell keep their text; an Inbox item says "New item" (security review S3)', async () => {
     show = false;
     await push.notifyChat({ stopped: false, error: 'boom', reply: null });
     await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'P · T', body: 'Completed its task' });
     await push.notifyInbox({ dropId: 'd1', title: 'Sales by region', source: 'thread:t1' });
-    expect(apnsSent.filter((m) => m.token === TOKEN).map((m) => JSON.parse(m.payload).aps.alert.body)).toEqual(['Chat stopped with an error', 'Completed its task', 'Sales by region']);
+    await push.notifyInbox({ dropId: 'd2', title: 'Sales by region', source: 'plugin:previews' });
+    expect(apnsSent.filter((m) => m.token === TOKEN).map((m) => JSON.parse(m.payload).aps.alert.body)).toEqual(['Chat stopped with an error', 'Completed its task', 'New item', 'New item']);
   });
 
   it('a text switch reader that throws keeps the text on', async () => {

@@ -2,15 +2,16 @@
  * The rules of the `notify` thread tool (design 6.2 rule 3, plan 4.22.0 task 8): a thread tells the owner one
  * short thing. The text is cleaned to one line, the daemon sets the title (`<project> <middle dot> <thread label>`, see `threadPushTitle`), one
  * `work` row goes to Chat's log (it starts no turn), and one notification goes to every device that does not
- * view the thread. A thread may send 6 notices in a rolling hour.
+ * view the thread. A thread may send 6 notices in a rolling hour, its Inbox notifications included (one budget).
  */
 import type Database from 'better-sqlite3';
 import type { PushService } from './service.js';
 import { threadPushTitle } from './notify.js';
-import { DAEMON_NOTICE_LIMIT, type NoticeLimits } from './notice-limits.js';
+import { createNoticeLimits, DAEMON_NOTICE_LIMIT, NOTICE_WINDOW_MS, THREAD_NOTICE_LIMIT, type NoticeLimits } from './notice-limits.js';
 
-export const NOTIFY_LIMIT = 6;
-export const NOTIFY_WINDOW_MS = 3_600_000;
+/** A thread's notices and Inbox notifications together, in a rolling hour (one counter, `NoticeLimits.allowThread`). */
+export const NOTIFY_LIMIT = THREAD_NOTICE_LIMIT;
+export const NOTIFY_WINDOW_MS = NOTICE_WINDOW_MS;
 export const NOTIFY_TEXT_MAX = 500;
 
 /**
@@ -61,12 +62,14 @@ export function createThreadNotifier(deps: {
   /** Logs the Chat row: its `i`, or null when Chat is not ready (the notice is still sent). */
   logNotice: (terminalId: string, text: string) => number | null;
   now?: () => number;
-  /** The daemon-wide limit of notices and Inbox notifications together (review B2). Absent: no such limit. */
-  limits?: Pick<NoticeLimits, 'allowNotice'>;
+  /**
+   * The limits (review B2, security review S3): the thread's one budget for its notices and its Inbox
+   * notifications, and the daemon-wide limit. The daemon passes the push service's, so an Inbox notification
+   * of the thread uses the same counter. Absent: limits of this notifier alone.
+   */
+  limits?: Pick<NoticeLimits, 'allowThread'>;
 }): ThreadNotifier {
-  const now = deps.now ?? (() => Date.now());
-  /** The times of the accepted notices of each thread inside the window. In memory: a restart starts again. */
-  const sent = new Map<string, number[]>();
+  const limits = deps.limits ?? createNoticeLimits({ now: deps.now ?? (() => Date.now()) });
 
   return {
     notify(terminalId, raw) {
@@ -74,13 +77,9 @@ export function createThreadNotifier(deps: {
       if (!t) return { ok: false, status: 404, error: 'not_found', message: 'thread not found' };
       const text = cleanNoticeText(raw);
       if (text === null) return { ok: false, status: 400, error: 'bad_text', message: BAD_TEXT };
-      const at = now();
-      const recent = (sent.get(terminalId) ?? []).filter((x) => at - x < NOTIFY_WINDOW_MS);
-      if (recent.length) sent.set(terminalId, recent); else sent.delete(terminalId);
-      if (recent.length >= NOTIFY_LIMIT) return { ok: false, status: 429, error: 'rate_limited', message: RATE_LIMITED };
-      if (deps.limits && !deps.limits.allowNotice()) return { ok: false, status: 429, error: 'rate_limited', message: DAEMON_LIMITED };
-      recent.push(at);
-      sent.set(terminalId, recent);
+      const verdict = limits.allowThread(terminalId);
+      if (verdict === 'thread') return { ok: false, status: 429, error: 'rate_limited', message: RATE_LIMITED };
+      if (verdict === 'daemon') return { ok: false, status: 429, error: 'rate_limited', message: DAEMON_LIMITED };
       let i: number | null = null;
       try { i = deps.logNotice(terminalId, text); } catch (err) {
         console.warn('[notify] the Chat row of a notice failed:', err instanceof Error ? err.message : String(err));

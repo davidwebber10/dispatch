@@ -735,8 +735,13 @@ refuses the six APNs routes (a hosted box has no signed-in devices).
   SHA-256 hex. A payload over 4096 bytes gets a shorter body.
 - The senders: Chat replied (title `Chat`, the first 140 characters of the reply; a failed turn says
   `Chat stopped with an error`; a stopped turn sends nothing), a thread's notice (`notify`), a new Inbox
-  item (title `Inbox`, the item's title only, or `New item`), and the senders that existed before: the
-  thread bell, the usage warning, roles, plugins and share requests.
+  item (the body: the item's title only, or `New item`; the title: `<project> · <thread label>` for an item
+  of a thread, `Inbox` for an item of a plugin), and the senders that existed before: the thread bell, the
+  usage warning, roles, plugins and share requests.
+- An Inbox item that a thread key writes names the key's thread and project: the daemon sets its
+  `terminalId` and `sessionId` from the key, whatever the body says (a body that names another thread
+  also loses its `terminalLabel` and `sessionName`). A thread's Inbox notifications and its notices
+  share one budget: 6 in a rolling hour. A plugin has 12 Inbox notifications in a rolling hour.
 
 ### Presence
 
@@ -771,7 +776,7 @@ A thread tells the owner one short thing: the tool `notify`, input `{"text":"…
   credential and no sign of the web page is refused.
 - The text: 1 to 500 characters after the daemon makes it one clean line (line breaks, control
   characters and direction marks become one space). Else `400 {"error":"bad_text","message":"text must be 1 to 500 characters."}`.
-- Limit: 6 notices for one thread in a rolling hour. The seventh answers
+- Limit: 6 notices for one thread in a rolling hour, the thread's Inbox notifications included. The seventh answers
   `429 {"error":"rate_limited","message":"This thread sent 6 notices in the last hour. That is the limit. Try again later."}`.
   An unknown thread answers `404 {"error":"not_found","message":"thread not found"}`.
 - `200 {"ok":true}`: one notification, title `<project> · <thread label>` (the daemon sets it; a thread
@@ -782,6 +787,6 @@ A thread tells the owner one short thing: the tool `notify`, input `{"text":"…
 
 `GET`/`PUT /api/settings/usage-limits` has `notificationText` (a boolean, default `true`). `PUT
 {"notificationText":false}` turns the text off: a Chat reply then says `Chat replied` and a notice
-says `Sent you a notice`. Each other notification keeps its text. Any value that is not a boolean
+says `Sent you a notice`, and a new Inbox item says `New item`. Each other notification keeps its text. Any value that is not a boolean
 answers `400 {"error":"notificationText must be a boolean"}`. With the text on, the text passes through
 Apple's push servers and the browser's push servers.

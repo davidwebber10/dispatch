@@ -11,6 +11,7 @@ import { isAllowedPushEndpoint } from './endpoints.js';
 import { maxPushSubscriptions } from '../caps.js';
 import { createNoticeLimits, type NoticeLimits } from './notice-limits.js';
 import { cleanNoticeLine } from './thread-notify.js';
+import { threadPushTitle } from './notify.js';
 
 export type Sender = (sub: pushDb.PushSub, payload: string) => Promise<void>;
 
@@ -253,17 +254,26 @@ export class PushService {
 
   /**
    * A new Inbox item (design 6.2 rule 4; routes/plugins.ts calls it for a new, unseen item that a thread key or
-   * a plugin key wrote). Title `Inbox`; the body is the item's title as one clean line (the notice cleaner),
-   * clipped to 140 code points, or `New item` when that is empty. Never the item's text or note. Every device
-   * gets it (no skip), kind `inbox`, group `inbox`, no tag. `source` (`thread:<id>` or `plugin:<id>`) has 12
-   * in a rolling hour, inside the daemon-wide limit; over a limit nothing is sent (the item is saved as
-   * before). Never rejects.
+   * a plugin key wrote). The body is the item's title as one clean line (the notice cleaner), clipped to 140
+   * code points, or `New item` when that is empty or the text switch is off. Never the item's text or note.
+   * Every device gets it (no skip), kind `inbox`, group `inbox`, no tag. Over a limit nothing is sent (the
+   * item is saved as before). Never rejects.
+   * - `thread:<terminalId>` (security review S3): the title is the daemon's own title of that thread
+   *   (`composeThreadTitle`, as `notify` has), never the thread's text, and the send uses the thread's ONE
+   *   budget with its `notify` notices (6 in a rolling hour).
+   * - `plugin:<id>`: title `Inbox`, 12 in a rolling hour for the plugin.
+   * Both are inside the daemon-wide limit.
    */
   async notifyInbox(t: { dropId: string; title: string; source: string }): Promise<void> {
     try {
-      if (!this.noticeLimits.allowInbox(t.source)) return;
-      const body = cleanNoticeLine(t.title, CHAT_BODY_MAX) || 'New item';
-      await this.fanOut({ kind: 'inbox', title: 'Inbox', body, group: 'inbox', ...(t.dropId ? { dropId: t.dropId } : {}) }, () => false);
+      const terminalId = t.source.startsWith('thread:') ? t.source.slice('thread:'.length) : null;
+      let title = 'Inbox';
+      if (terminalId !== null) {
+        if (this.noticeLimits.allowThread(terminalId) !== 'ok') return;
+        title = threadPushTitle(this.db, terminalId)?.title ?? 'Inbox';
+      } else if (!this.noticeLimits.allowInbox(t.source)) return;
+      const body = (this.textShown() && cleanNoticeLine(t.title, CHAT_BODY_MAX)) || 'New item';
+      await this.fanOut({ kind: 'inbox', title, body, group: 'inbox', ...(t.dropId ? { dropId: t.dropId } : {}) }, () => false);
     } catch (err) {
       console.warn('[push] the Inbox notification failed:', err instanceof Error ? err.message : String(err));
     }
