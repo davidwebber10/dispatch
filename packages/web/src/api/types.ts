@@ -714,7 +714,8 @@ export interface UsageLimitSettings { warnPercent: number; pushOnWarn: boolean }
 
 
 /** Accounts per harness (multi-account spec 2026-11-06). `cli` is the CLI's own login on the daemon's computer. */
-export type AccountProvider = 'claude' | 'codex';
+export type { AccountProvider } from '../lib/accountProviders';
+import type { AccountProvider } from '../lib/accountProviders';
 /**
  * What a Claude account's sign-in can do for the usage figures (W1-H): `sign-in-needed` (a new sign-in
  * repairs it), `not-available` (it runs threads but may not read usage), `rate-limited` (the last
@@ -724,7 +725,19 @@ export type UsageAccessState = 'ok' | 'sign-in-needed' | 'not-available' | 'rate
 export interface Account { id: string; label: string; email?: string; plan?: string; isCli: boolean; /** `saved`: a sign-in that Dispatch keeps; it has no claude.ai connectors. Absent on an older daemon. */ kind?: 'cli' | 'saved' | 'folder'; addedAt: string | null; signedIn?: boolean; threadCount?: number; usageAccess?: { state: UsageAccessState; lastOkAt: number | null } }
 /** A thread pinned to an account (the delete notice lists them). */
 export interface AccountThread { id: string; label: string; sessionId: string }
-export interface AccountsView { claude: Account[]; codex: Account[]; defaults: Record<AccountProvider, string>; /** A local daemon that can sign a Claude account in with a folder of its own, which keeps its claude.ai connectors (spec 2026-11-24). */ claudeFullSignIn?: boolean }
+/**
+ * Every account of each provider. `grok` and `agy` (spec 2026-12-08) are absent from an older daemon:
+ * every control then shows nothing for them. `defaults` of an older daemon has only `claude` and `codex`.
+ */
+export interface AccountsView {
+  claude: Account[]; codex: Account[]; grok?: Account[]; agy?: Account[];
+  /** The default account of each provider. An older daemon sends `claude` and `codex` only. */
+  defaults: Record<'claude' | 'codex', string> & Partial<Record<AccountProvider, string>>;
+  /** A local daemon that can sign a Claude account in with a folder of its own, which keeps its claude.ai connectors (spec 2026-11-24). */
+  claudeFullSignIn?: boolean;
+  /** The providers that offer "Add account…". Absent from an older daemon: Claude and Codex. */
+  addable?: AccountProvider[];
+}
 
 /** Plugins (docs/superpowers/specs/2026-11-07-plugins-design.md): one row of GET /api/plugins. */
 export interface PluginInstall { marketplace: string; version: string; sha256: string; installedAt: string; commit?: string }

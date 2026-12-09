@@ -9,12 +9,13 @@ import { CodexLogin } from './CodexLogin';
 import { SettingsPage, SettingsGroup, SettingsRow, SettingsSubPage, StatusMark, Sheet, fieldFor, noteText } from './ui';
 import { useSubPage } from './subPageNav';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { USAGE_ACCESS_TEXT, updatedAgo, usageAccessOf } from '../../stores/accounts';
+import { USAGE_ACCESS_TEXT, updatedAgo, usageAccessOf, canAddAccount } from '../../stores/accounts';
 import { hostCopy } from '../../lib/hostCopy';
 import { Button } from '../ui';
 import { fontVar } from '../../lib/fontSize';
 import { CompanyConnections } from '../connections/CompanyConnections';
 import { useSignInRecovered } from '../../stores/signInRecovered';
+import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS } from '../../lib/accountProviders';
 
 /**
  * Settings → Accounts (multi-account spec 2026-11-06): the signed-in accounts under each harness,
@@ -33,11 +34,13 @@ import { useSignInRecovered } from '../../stores/signInRecovered';
  * token is replaced in place). `not-available`: a plain note (the sign-in runs threads but may not
  * read usage; nothing is wrong). `rate-limited`: when usage was last read. "Check again" reads now.
  */
-const PROVIDER_TITLE: Record<AccountProvider, string> = { claude: 'Claude', codex: 'Codex' };
+const PROVIDER_TITLE = Object.fromEntries(ACCOUNT_PROVIDERS.map((p) => [p, ACCOUNT_PROVIDER_SPECS[p].title])) as Record<AccountProvider, string>;
 const MARK: Record<AccountProvider, PhosphorIcon> = {
   // The brand mark in the settings icon tile (IconTile draws any component that takes a `size`).
   claude: HARNESS_MARK.claude as unknown as PhosphorIcon,
   codex: HARNESS_MARK.codex as unknown as PhosphorIcon,
+  grok: HARNESS_MARK.grok as unknown as PhosphorIcon,
+  agy: HARNESS_MARK.antigravity as unknown as PhosphorIcon,
 };
 const errText: React.CSSProperties = { fontSize: fontVar(12.5), color: 'var(--color-status-red)' };
 const oneLine: React.CSSProperties = { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
@@ -90,7 +93,7 @@ export function AccountsSection() {
   };
   /** The notice under "Remove …?": which threads run on it, and what they fall back to. */
   const removeMessage = (r: { provider: AccountProvider; account: Account; threads: AccountThread[] }) => {
-    const def = view?.[r.provider].find((a) => a.id === view.defaults[r.provider] && a.id !== r.account.id) ?? view?.[r.provider].find((a) => a.isCli);
+    const def = view?.[r.provider]?.find((a) => a.id === view.defaults[r.provider] && a.id !== r.account.id) ?? view?.[r.provider]?.find((a) => a.isCli);
     const fallback = def ? `"${def.label}"` : 'the default account';
     if (r.threads.length === 0) return `No thread is set to "${r.account.label}". New threads can no longer pick it.`;
     const names = r.threads.slice(0, 6).map((t) => `"${t.label}"`).join(', ') + (r.threads.length > 6 ? ` and ${r.threads.length - 6} more` : '');
@@ -239,7 +242,7 @@ export function AccountsSection() {
     const def = view?.defaults[provider];
     return (
       <SettingsGroup title={PROVIDER_TITLE[provider]}
-        action={
+        action={(!view || canAddAccount(view, provider)) &&
           <Button variant="ghost" size="sm" icon={<Plus size={12} weight="bold" />} aria-label={`Add ${PROVIDER_TITLE[provider]} account`} onClick={() => { setAdding(provider); setLabel(''); setCodexSignIn(null); }}
             style={{ height: 26, padding: '0 10px', gap: 5 }}>
             Add account
@@ -274,6 +277,9 @@ export function AccountsSection() {
         <CompanyConnections />
         {list('claude')}
         {list('codex')}
+        {/* Grok and Antigravity (spec 2026-12-08): only when the daemon sends their lists. */}
+        {view?.grok && list('grok')}
+        {view?.agy && list('agy')}
       </SettingsPage>
       <Sheet open={adding !== null} onClose={closeAdd} title={addTitle}>
         {adding && (

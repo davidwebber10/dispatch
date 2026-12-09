@@ -13,8 +13,8 @@ import { useUsageLimits } from '../../stores/usageLimits';
 import { useNow } from '../../hooks/useNow';
 import { chipRings } from '../layout/usageGauge';
 import { ProviderRing } from '../layout/UsageChip';
+import { ACCOUNT_PROVIDER_SPECS } from '../../lib/accountProviders';
 
-const HARNESS_NAME: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
 
 /**
  * "Switch account…" for one thread (multi-account, 2026-11-06): the signed-in accounts of its
@@ -30,7 +30,8 @@ export function AccountSwitchModal({ tab, onClose }: { tab: Terminal; onClose: (
   const midTurn = threadStatus === 'working' || threadStatus === 'starting';
   const provider = accountProviderOf(tab.type);
   const current = threadAccount(view, tab);
-  const accounts = provider && view ? view[provider] : [];
+  const accounts = (provider && view ? view[provider] : undefined) ?? [];
+  const spec = provider ? ACCOUNT_PROVIDER_SPECS[provider] : null;
   // Each account's usage ring, the same as the rail's (owner, 2026-11-13: pick the account by its usage).
   const summary = useUsageLimits((s) => s.summary);
   useEffect(() => { if (!useUsageLimits.getState().summary) void useUsageLimits.getState().load().catch(() => {}); }, []);
@@ -61,9 +62,10 @@ export function AccountSwitchModal({ tab, onClose }: { tab: Terminal; onClose: (
 
   const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left', padding: isMobile ? '12px 12px' : '9px 10px', background: 'transparent', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', cursor: 'pointer', font: 'inherit' };
   // Never lead with the thread's name: a long one made the note read as one run-on sentence.
-  const note = target
-    ? tab.type === 'codex'
-      ? `This thread restarts under “${target.label}” with a fresh Codex session. Its Dispatch history stays.`
+  // A harness whose session does not survive a change of login (the provider table: Codex) starts fresh.
+  const note = target && spec
+    ? !spec.resumeSurvivesSwitch
+      ? `This thread restarts under “${target.label}” with a fresh ${spec.title} session. Its Dispatch history stays.`
       : `This thread restarts under “${target.label}” and resumes its session.`
     : null;
 
@@ -72,12 +74,12 @@ export function AccountSwitchModal({ tab, onClose }: { tab: Terminal; onClose: (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {!view ? (
           <span style={{ fontSize: fontVar(13), color: 'var(--color-text-tertiary)' }}>{hostCopy('accounts.none', 'The daemon has no accounts yet. Update it to use more than one login.')}</span>
-        ) : !provider ? (
-          <span style={{ fontSize: fontVar(13), color: 'var(--color-text-tertiary)' }}>Only a Claude Code or Codex thread runs on an account.</span>
+        ) : !provider || !view[provider] ? (
+          <span style={{ fontSize: fontVar(13), color: 'var(--color-text-tertiary)' }}>This thread type has no accounts.</span>
         ) : (
           <>
             <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>
-              The {HARNESS_NAME[tab.type] ?? tab.type} account this thread runs on. Pick another to restart the thread under it.
+              The {spec?.harnessTitle ?? tab.type} account this thread runs on. Pick another to restart the thread under it.
             </span>
             <div role="radiogroup" aria-label="Account" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {accounts.map((a) => {

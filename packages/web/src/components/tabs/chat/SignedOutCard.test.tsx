@@ -136,6 +136,13 @@ describe('SignedOutCard', () => {
     await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok', config: { signIn: 'grok' } }));
   });
 
+  it('Grok on an added account: the card names it and offers Switch account', () => {
+    useAccounts.setState({ view: { ...view, grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'g2', label: 'Second', isCli: false, addedAt: '2026-12-08' }], defaults: { ...view.defaults, grok: 'cli' } }, loading: false } as any);
+    render(<SignedOutCard tab={tab({ type: 'grok', config: { transport: 'structured', accountId: 'g2' } })} auth={{ provider: 'grok', accountId: 'g2', reason: 'Not signed in' }} onRetry={() => {}} />);
+    expect(screen.getByText('Second is signed out')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Switch account' })).toBeInTheDocument();
+  });
+
   it('Switch account opens the existing AccountSwitchModal', async () => {
     render(<SignedOutCard tab={tab()} auth={{ provider: 'claude', accountId: 'work', reason: 'The login expired' }} onRetry={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Switch account' }));

@@ -4,7 +4,7 @@ import type { AccountProvider, Terminal } from '../../api/types';
 import { api } from '../../api/client';
 import { useProjects } from '../../stores/projects';
 import { useTabs, findTerminal } from '../../stores/tabs';
-import { useAccounts, threadAccount, shortAccountLabel } from '../../stores/accounts';
+import { useAccounts, threadAccount, shortAccountLabel, accountProviderOf } from '../../stores/accounts';
 import { HARNESSES } from '../../lib/harnesses';
 import { FilterBar, type FilterFacet } from '../common/FilterBar';
 import { PHONE_HEADER_BTN_SIZE, PhoneHeaderPlus } from './PhoneHeaderButtons';
@@ -20,6 +20,7 @@ import { ArchivedThreadsList } from './ArchivedThreadsList';
 import { isAgentStarted, startedByOf, startedByText } from '../../lib/startedBy';
 import { useMinuteTick } from '../../lib/autoArchive';
 import { fontVar } from '../../lib/fontSize';
+import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS } from '../../lib/accountProviders';
 
 const FILTER_KEY = 'dispatch:mobileThreadsProject';
 // v2 (2026-11-06): the default became All. The old key mostly held 'mine' written automatically as
@@ -81,7 +82,7 @@ const readFacets = (): Facets => {
 };
 const FACET_TITLE: Record<FacetId, string> = { project: 'Project', account: 'Account', harness: 'Harness', model: 'Model' };
 const FACET_ALL: Record<FacetId, string> = { project: 'All projects', account: 'All accounts', harness: 'All harnesses', model: 'All models' };
-const PROVIDER_TITLE: Record<AccountProvider, string> = { claude: 'Claude', codex: 'Codex' };
+const PROVIDER_TITLE = Object.fromEntries(ACCOUNT_PROVIDERS.map((p) => [p, ACCOUNT_PROVIDER_SPECS[p].title])) as Record<AccountProvider, string>;
 const harnessLabel = (type: string) => HARNESSES.find((h) => h.type === type)?.label ?? type.charAt(0).toUpperCase() + type.slice(1); // 'notes' → 'Notes'
 /** A model id ("opus", "gpt-6-astra") → its catalog label and harness, or the raw id. */
 const MODEL_LABEL = new Map<string, { label: string; harness: string }>();
@@ -200,7 +201,8 @@ export function AllThreadsView({ onOpenThread, query = '', onQueryChange, header
   const nameOf = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const accountKeyOf = (t: Terminal) => {
     const a = threadAccount(accountsView, t);
-    return a ? `${t.type === 'codex' ? 'codex' : 'claude'}@${a.id}` : null;
+    const provider = accountProviderOf(t.type);
+    return a && provider ? `${provider}@${a.id}` : null;
   };
   const accountLabelOf = (key: string) => {
     const [provider, id] = key.split('@') as [AccountProvider, string];

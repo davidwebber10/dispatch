@@ -71,6 +71,30 @@ describe('<AccountsSection>', () => {
     expect(screen.queryByRole('button', { name: 'Rename Work' })).toBeNull();
   });
 
+  it('lists Grok and Antigravity when the daemon sends them; no Add for a provider that is not addable', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue({
+      ...view(),
+      grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }],
+      agy: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }],
+      defaults: { claude: 'w1', codex: 'cli', grok: 'cli', agy: 'cli' },
+      addable: ['claude', 'codex'],
+    });
+    render(<AccountsSection />);
+    expect(await screen.findByRole('group', { name: 'Grok' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Antigravity' })).toBeInTheDocument();
+    expect(screen.getByTestId('account-grok-cli')).toHaveTextContent('Default');
+    expect(screen.queryByRole('button', { name: 'Add Grok account' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add Antigravity account' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Add Codex account' })).toBeInTheDocument();
+  });
+
+  it('an older daemon with no grok list shows no Grok group', async () => {
+    render(<AccountsSection />);
+    await screen.findByText('Work');
+    expect(screen.queryByRole('group', { name: 'Grok' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Antigravity' })).toBeNull();
+  });
+
   it('the CLI login has no Remove on its page', async () => {
     render(<AccountsSection />);
     const page = await openAccount('Claude: CLI login (this computer)', 'claude', 'cli');

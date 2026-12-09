@@ -707,6 +707,24 @@ describe('NewThreadModal accounts', () => {
     codexLoginTiming.pollMs = 2000;
   });
 
+  it('Grok on an older daemon (no grok list) has no Account row', async () => {
+    (api.getAccounts as any).mockResolvedValue(cliOnly);
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Account' })).toBeNull());
+  });
+
+  it('Grok with a list that is not addable shows the CLI login and no "Add account…"', async () => {
+    (api.getAccounts as any).mockResolvedValue({ ...cliOnly, grok: [{ id: 'cli', label: 'CLI login', isCli: true, addedAt: null }], defaults: { ...cliOnly.defaults, grok: 'cli' }, addable: ['claude', 'codex'] });
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Account' }));
+    expect(screen.getByRole('option', { name: /CLI login/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Add account/ })).toBeNull();
+  });
+
   it('a picked Codex account with no login offers Sign in again in place', async () => {
     const lost = { id: 'cx-3', label: 'Old', isCli: false, addedAt: '2026-11-07', signedIn: false };
     (api.getAccounts as any).mockResolvedValue({ ...cliOnly, codex: [...cliOnly.codex, lost] });

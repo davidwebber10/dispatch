@@ -24,7 +24,8 @@ import { can } from '../../lib/profile';
 import { hostCopy } from '../../lib/hostCopy';
 import { useNavigation } from '../../stores/navigation';
 import { useUsageLimits } from '../../stores/usageLimits';
-import { usageAccessOf } from '../../stores/accounts';
+import { usageAccessOf, canAddAccount } from '../../stores/accounts';
+import { accountProviderOfType } from '../../lib/accountProviders';
 import { useNow } from '../../hooks/useNow';
 import { accountUsageMeta } from './accountUsageMeta';
 
@@ -179,7 +180,10 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   }, [sessionId]);
 
   const spec = harnesses.find((h) => h.id === harness)!;
-  const accountProvider: AccountProvider | null = spec.type === 'claude-code' ? 'claude' : spec.type === 'codex' ? 'codex' : null;
+  // The provider table says which harness has accounts; the row shows only when the daemon sent that
+  // provider's list (an older daemon sends no `grok` or `agy`).
+  const typeProvider = accountProviderOfType(spec.type);
+  const accountProvider: AccountProvider | null = typeProvider && Array.isArray(accounts?.[typeProvider]) ? typeProvider : null;
   // A handoff runs Pretty, and a Codex Pretty thread runs only on the CLI login (see prettyDisabled below).
   const accountList = (accountProvider ? accounts?.[accountProvider] ?? [] : []).filter((a) => !(handoff && accountProvider === 'codex' && !a.isCli));
   const effectiveAccountId = accountProvider ? (accountId && accountList.some((a) => a.id === accountId) ? accountId : accounts?.defaults[accountProvider] ?? 'cli') : null;
@@ -202,7 +206,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     try {
       const v = await api.getAccounts();
       setAccounts(v);
-      const fresh = accountProvider ? v[accountProvider].find((a) => !before.has(a.id)) : undefined;
+      const fresh = accountProvider ? v[accountProvider]?.find((a) => !before.has(a.id)) : undefined;
       if (fresh) setAccountId(fresh.id);
     } catch { /* the list stays as it was; the account is still in Settings → Accounts */ }
   }
@@ -653,7 +657,8 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                       return { value: a.id, label: a.label, hint: a.email ?? (a.isCli ? hostCopy('accounts.cli.hint', 'this computer') : undefined), ...(u ? { meta: u.text, metaTone: u.tone } : {}) };
                     }),
                     // A new Codex account is CLI-mode only, and a handoff runs Pretty.
-                    ...(handoff && accountProvider === 'codex' ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
+                    // A provider the daemon does not take new accounts for (the provider table) has no add.
+                    ...((handoff && accountProvider === 'codex') || !canAddAccount(accounts, accountProvider) ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
                   ]} />
               </div>
             </Row>

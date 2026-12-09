@@ -25,7 +25,7 @@ import { CliAppSignIn } from '../../setup/LazyCliSetup';
  *   Claude, the CLI login    → the daemon's own headless login (POST /api/claude-auth/login)
  *   Codex, an added account  → the device code (CodexLogin, POST /api/accounts/codex/:id/login)
  *   Codex CLI login, Grok, OpenCode → the CLI's own sign-in thread ("Sign in — <Harness>", lib/cliSignIn)
- * Switch account opens the existing AccountSwitchModal (Claude Code and Codex only).
+ * Switch account opens the existing AccountSwitchModal (each harness whose account list the daemon sends).
  *
  * Retry is a button, not automatic: the failed message may have half-run, an added account's new
  * token is saved a moment after the flow reports done, and a CLI sign-in finishes in another thread
@@ -35,8 +35,10 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   const isMobile = useIsMobile();
   const view = useAccounts((s) => s.view);
   useEffect(() => { if (!view) void useAccounts.getState().load(); }, [view]);
-  const provider = accountProviderOf(tab.type);
-  const accounts = provider && view ? view[provider] : [];
+  // A harness with accounts whose list the daemon sent (an older daemon sends no `grok` or `agy`).
+  const typeProvider = accountProviderOf(tab.type);
+  const provider = typeProvider && view?.[typeProvider] ? typeProvider : null;
+  const accounts = (provider && view ? view[provider] : undefined) ?? [];
   const signedOut = auth.accountId ? accounts.find((a) => a.id === auth.accountId) : undefined;
   const current = threadAccount(view, tab);
   const harness = HARNESSES.find((h) => h.type === tab.type);

@@ -8,6 +8,7 @@ import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from '
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
 import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings } from './types';
+import { ACCOUNT_PROVIDERS } from '../lib/accountProviders';
 
 /**
  * A content block for a structured `user` turn (mirrors the daemon's wire shape). A
@@ -567,11 +568,16 @@ export const api = {
   },
   // Accounts per harness (multi-account spec 2026-11-06).
   // The CLI login's stock name reads as "Your Claude account" on a hosted workspace (lib/hostCopy.ts).
-  getAccounts: () => req<AccountsView>('/api/accounts').then((v) => (v && Array.isArray(v.claude) && Array.isArray(v.codex) ? {
-    ...v,
-    claude: v.claude.map((a) => ({ ...a, label: accountDisplayLabel('claude', a.label, a.isCli) })),
-    codex: v.codex.map((a) => ({ ...a, label: accountDisplayLabel('codex', a.label, a.isCli) })),
-  } : v)),
+  // Each list the daemon sent is mapped; `grok` and `agy` stay absent when an older daemon sent none.
+  getAccounts: () => req<AccountsView>('/api/accounts').then((v) => {
+    if (!v || !Array.isArray(v.claude) || !Array.isArray(v.codex)) return v;
+    const out: AccountsView = { ...v };
+    for (const p of ACCOUNT_PROVIDERS) {
+      const list = v[p];
+      if (Array.isArray(list)) out[p] = list.map((a) => ({ ...a, label: accountDisplayLabel(p, a.label, a.isCli) }));
+    }
+    return out;
+  }),
   // Company connections on a hosted box (core os/tools-proxy.ts). A local daemon answers hosted:false.
   getOsConnections: () => req<OsConnections>('/api/os/connections'),
   refreshOsConnections: () => req<OsConnections>('/api/os/connections/refresh', { method: 'POST' }),
@@ -585,7 +591,7 @@ export const api = {
   accountsCodexLogin: (id: string) => req<CodexLoginSession>(`/api/accounts/codex/${encodeURIComponent(id)}/login`, { method: 'POST' }),
   accountsCodexLoginStatus: (id: string) => req<CodexLoginSession>(`/api/accounts/codex/${encodeURIComponent(id)}/login`),
   accountsCodexLoginCancel: (id: string) => req<void>(`/api/accounts/codex/${encodeURIComponent(id)}/login`, { method: 'DELETE' }),
-  accountsSetDefault: (provider: AccountProvider, id: string) => req<Record<AccountProvider, string>>(`/api/accounts/${provider}/default`, { method: 'PUT', body: body({ id }) }),
+  accountsSetDefault: (provider: AccountProvider, id: string) => req<AccountsView['defaults']>(`/api/accounts/${provider}/default`, { method: 'PUT', body: body({ id }) }),
   accountsRemove: (provider: AccountProvider, id: string) => req<{ unpinned: number } | void>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   accountsRename: (provider: AccountProvider, id: string, label: string) => req<AccountsView>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ label }) }),
   accountsThreads: (provider: AccountProvider, id: string) => req<AccountThread[]>(`/api/accounts/${provider}/${encodeURIComponent(id)}/threads`),
