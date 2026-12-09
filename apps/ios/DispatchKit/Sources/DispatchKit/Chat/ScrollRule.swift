@@ -14,6 +14,9 @@ public enum ScrollRule {
     }
 
     /// The top of the list is near: load the page before the first row.
+    /// How far from the top the transcript asks for the older page: a fast fling (5,000 pt/s) has half a second for it.
+    public static let olderLead: Double = 2500
+
     public static func shouldLoadOlder(offsetY: Double, threshold: Double = 600) -> Bool {
         offsetY < threshold
     }

@@ -220,9 +220,20 @@ import DispatchKit
         }
         layout.setRows(heights: heights, gaps: gaps)
 
-        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(next.map(\.id))
+        var snapshot: NSDiffableDataSourceSnapshot<Int, String>
+        let shown = dataSource.snapshot()
+        let shownIDs = shown.itemIdentifiers
+        let added = next.count - shownIDs.count
+        if added > 0, let first = shownIDs.first, next[added].id == first,
+           zip(shownIDs, next[added...]).allSatisfy({ $0 == $1.id }) {
+            // Rows came only before (a page of older rows): insert them before the first row, not a whole new snapshot.
+            snapshot = shown
+            snapshot.insertItems(next[..<added].map(\.id), beforeItem: first)
+        } else {
+            snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+            snapshot.appendSections([0])
+            snapshot.appendItems(next.map(\.id))
+        }
         if liveChanged && old.contains("live") { changed.append("live") }
         let kept = changed.filter { dataSource.snapshot().indexOfItem($0) != nil }
         if !kept.isEmpty { snapshot.reconfigureItems(kept) }
@@ -230,7 +241,7 @@ import DispatchKit
         dataSource.apply(snapshot, animatingDifferences: false)
         let t3 = CACurrentMediaTime()
         renderTimes.append(RenderTime(rows: next.count, measured: missing.count, buildMs: (t1 - t0) * 1000, measureMs: (t2 - t1) * 1000,
-                                      applyMs: (t3 - t2) * 1000))
+                                      applyMs: (t3 - t2) * 1000, prepared: prepared != nil))
         if renderTimes.count > 400 { renderTimes.removeFirst(200) }
         renderedOnce = renderedOnce || !next.isEmpty
         let streaming = [.running, .waiting].contains(store.turn.status) || index["live"] != nil
@@ -240,7 +251,7 @@ import DispatchKit
     }
 
     /// The time of the last renders, for the frame meter test: the rows, the rows measured, and the parts.
-    struct RenderTime { var rows: Int; var measured: Int; var buildMs: Double; var measureMs: Double; var applyMs: Double }
+    struct RenderTime { var rows: Int; var measured: Int; var buildMs: Double; var measureMs: Double; var applyMs: Double; var prepared = false }
     private(set) var renderTimes: [RenderTime] = []
 
     // MARK: - The stream (Task 18)
@@ -336,7 +347,7 @@ import DispatchKit
     /// Near the top: the page before the first row. The rows on screen do not move.
     private func maybeLoadOlder() {
         guard let cv = collectionView, renderedOnce, !loadingOlder, store.hasMore, store.loaded,
-              ScrollRule.shouldLoadOlder(offsetY: Double(cv.contentOffset.y + cv.adjustedContentInset.top)) else { return }
+              ScrollRule.shouldLoadOlder(offsetY: Double(cv.contentOffset.y + cv.adjustedContentInset.top), threshold: ScrollRule.olderLead) else { return }
         loadingOlder = true
         Task { @MainActor [weak self] in
             guard let self else { return }
