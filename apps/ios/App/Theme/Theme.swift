@@ -95,6 +95,8 @@ enum Theme {
         static let foldLineLive = TextStyle(size: 15.5, weight: .medium, line: 22/15.5)
         static let foldMeta = TextStyle(size: 12, weight: .regular, mono: true)
         static let stepTitle = TextStyle(size: 14.5, weight: .medium)
+        /// The tool server before the action of an MCP step (`.tt small`: 400 14.5px, `dim`).
+        static let stepServer = TextStyle(size: 14.5, weight: .regular)
         static let stepArgs = TextStyle(size: 12.5, weight: .regular, mono: true)
         static let chip = TextStyle(size: 12, weight: .medium, mono: true)
         static let shelfTab = TextStyle(size: 13, weight: .regular)
@@ -316,12 +318,18 @@ enum Theme {
         static let stepIconBoxWidth: CGFloat = 20
         static let stepIconBoxHeight: CGFloat = 24
         static let stepIcon: CGFloat = 16
+        /// The ring in the icon box of a step that runs (the web client's spinner at 80% of the icon).
+        static let stepSpinner: CGFloat = 13
         static let railX: CGFloat = 29.25
         static let railWidth: CGFloat = 1.5
         static let railGap: CGFloat = 2
         /// A fraction of the row width.
         static let stepTitleMax: CGFloat = 0.6
         static let chipGap: CGFloat = 8
+        /// The steps of an open fold start 12 pt into the gap under the fold row (`.strip` margin-top -12),
+        /// with 2 pt of padding over the first step and under the last one.
+        static let stripPull: CGFloat = 12
+        static let stripPadding: CGFloat = 2
 
         // Shelf
         static let shelfTop: CGFloat = 2

@@ -16,6 +16,8 @@ enum RowSizer {
             return itemLayout(item, content: content)
         case .fold(let fold, let open):
             return RowLayout(height: FoldLayout.height, body: .fold(FoldLayout(fold: fold, open: open)))
+        case .step(let call, _, let rail):
+            return RowLayout(height: Theme.Metric.stepRowHeight, body: .step(.make(callID: call.id, view: describeCall(call), rail: rail)))
         default:
             // A row that a later task draws (the steps, the shelf) is a plain row of height 0 until then.
             return .empty
@@ -33,10 +35,22 @@ enum RowSizer {
         case .work(let w): return cardLayout(.work(w), content: content)
         case .note(_, let text): return quiet(text)
         case .recalled(_, let text): return quiet(text)
-        case .tool, .loneResult:
-            // A tool call is drawn in its fold; a lone result by the step row (Task 20).
+        case .tool:
+            // A tool call is drawn in its fold.
             return .empty
+        case .loneResult(_, let result):
+            return RowLayout(height: Theme.Metric.stepRowHeight, body: .step(.make(callID: nil, view: loneResultView(result), rail: .none)))
         }
+    }
+
+    /// A result with no call: a step row "Result" with its first line and its size.
+    static func loneResultView(_ r: ToolResult) -> CallView {
+        let first = r.text.prefix(2_000).split(whereSeparator: \.isNewline).first.map(String.init)
+        let failed = r.isError
+        let size = resultSize(.other, r.text)
+        return CallView(kind: .other, icon: .wrench, server: nil, title: "Result", summary: first, summaryIsMono: true,
+                        chips: failed ? [Chip(text: "Failed", tone: .warn)] : size.map { [Chip(text: $0, tone: .muted)] } ?? [],
+                        state: failed ? .error : .ok, error: nil, file: nil)
     }
 
     static func quiet(_ text: String) -> RowLayout {

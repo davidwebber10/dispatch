@@ -69,6 +69,7 @@ import DispatchKit
         let empty = UICollectionView.CellRegistration<EmptyCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let live = UICollectionView.CellRegistration<LiveBubbleCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let fold = UICollectionView.CellRegistration<FoldRowCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
+        let step = UICollectionView.CellRegistration<StepRowCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: cv) { [weak self] cv, path, id in
             switch self?.cellKind(id) ?? .empty {
             case .day: cv.dequeueConfiguredReusableCell(using: day, for: path, item: id)
@@ -78,6 +79,7 @@ import DispatchKit
             case .empty: cv.dequeueConfiguredReusableCell(using: empty, for: path, item: id)
             case .live: cv.dequeueConfiguredReusableCell(using: live, for: path, item: id)
             case .fold: cv.dequeueConfiguredReusableCell(using: fold, for: path, item: id)
+            case .step: cv.dequeueConfiguredReusableCell(using: step, for: path, item: id)
             }
         }
         setUpLatestButton()
@@ -140,6 +142,7 @@ import DispatchKit
             // A page of older rows is being prepared: it draws the store as it is when it lands.
             if self.prepending { self.renderWanted = true; return }
             let pinned = !self.renderedOnce || self.isPinnedToBottom
+            if pinned { self.layout.floorFill = 0 }      // at the bottom: a short list sits at the bottom again
             self.render()
             if pinned { self.scrollToBottom() }
         }
@@ -419,6 +422,14 @@ import DispatchKit
     /// The gap over a row: 20 between rows; a fold row reaches 4 pt into the gap at each side.
     private func gap(before node: RowNode, after previous: RowNode?) -> CGFloat {
         guard let previous else { return 0 }
+        // The steps of an open fold (`.strip`: margin-top -12, padding 2): 6 under the fold row, none between
+        // two steps or a step and its shelf, and 2 more after the last one.
+        switch (previous, node) {
+        case (.fold, .step): return Theme.Metric.rowGap - Theme.Metric.foldOutset - Theme.Metric.stripPull + Theme.Metric.stripPadding
+        case (.step, .step), (.step, .shelf), (.shelf, .step): return 0
+        case (.step, _), (.shelf, _): return Theme.Metric.rowGap + Theme.Metric.stripPadding
+        default: break
+        }
         var g = Theme.Metric.rowGap
         if case .fold = node { g -= Theme.Metric.foldOutset }
         if case .fold = previous { g -= Theme.Metric.foldOutset }
@@ -442,7 +453,7 @@ import DispatchKit
 
     // MARK: - Cells
 
-    enum CellKind { case day, user, reply, card, empty, live, fold }
+    enum CellKind { case day, user, reply, card, empty, live, fold, step }
 
     private func cellKind(_ id: String) -> CellKind {
         guard let m = measured[id] else { return .empty }
@@ -454,6 +465,7 @@ import DispatchKit
         case .empty: return .empty
         case .live: return .live
         case .fold: return .fold
+        case .step: return .step
         }
     }
 
@@ -463,6 +475,10 @@ import DispatchKit
         if let c = cell as? FoldRowCell, case .fold(let f) = l.body {
             c.onToggle = { [weak self] in self?.toggleFold(f.fold) }
             c.show(foldState(f))
+        }
+        if let c = cell as? StepRowCell, case .step(let s) = l.body {
+            c.onToggle = s.callID.map { callID in { [weak self] in self?.toggleStep(callID) } }
+            c.show(stepState(s))
         }
     }
 
@@ -513,6 +529,42 @@ import DispatchKit
         for case let c as FoldRowCell in cv.visibleCells {
             if case .fold(let f) = c.rowLayout.body { c.show(foldState(f)) }
         }
+        refreshStepCells()
+    }
+
+    // MARK: - Steps (Task 20)
+
+    /// When the app first saw each call run (a step shows the seconds it saw; never a guess at its start).
+    private var stepSeen: [String: Date] = [:]
+
+    private func stepState(_ s: StepLayout) -> StepRowState {
+        var running: String?
+        if s.view.state == .running, let id = s.callID {
+            let start = stepSeen[id] ?? Date()
+            if stepSeen[id] == nil { stepSeen[id] = start }
+            let secs = Int(Date().timeIntervalSince(start).rounded())
+            running = secs >= 1 ? fmtSecs(secs) : "running"
+        }
+        return StepRowState(open: s.callID.map { open.isStepOpen($0) } ?? false, runningText: running)
+    }
+
+    private func refreshStepCells() {
+        guard let cv = collectionView else { return }
+        for case let c as StepRowCell in cv.visibleCells {
+            if case .step(let s) = c.rowLayout.body { c.show(stepState(s)) }
+        }
+        if stepSeen.count > 64 {
+            let live = Set(rows.compactMap { if case .step(let c, _, _) = $0, c.result == nil { c.id } else { nil } })
+            stepSeen = stepSeen.filter { live.contains($0.key) }
+        }
+    }
+
+    /// A tap on a step row: its shelf opens or closes, and the row under the finger does not move.
+    func toggleStep(_ callID: String) {
+        keepingRowInPlace("step:\(callID)") {
+            open.toggleStep(callID)
+            render()
+        }
     }
 
     /// A tap on a fold row: it opens or closes, and the row under the finger does not move.
@@ -542,8 +594,18 @@ import DispatchKit
         change()
         cv.layoutIfNeeded()
         guard let k2 = index[id] else { return }
-        let target = layout.frame(at: k2).minY - before
+        var target = layout.frame(at: k2).minY - before
         let minY = -cv.adjustedContentInset.top
+        // A short list (it sits at the bottom of the view) cannot scroll the row back: a fill over the first
+        // row keeps it in place, and the rows that came grow down. The fill goes when it is not needed.
+        if target < minY - 0.5 {
+            layout.floorFill = layout.topFill + (minY - target)
+            layout.invalidateLayout()
+            cv.layoutIfNeeded()
+            target = layout.frame(at: k2).minY - before
+        } else if layout.floorFill > 0, layout.floorFill <= layout.naturalFill {
+            layout.floorFill = 0
+        }
         let maxY = max(minY, cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
         cv.contentOffset = CGPoint(x: 0, y: min(max(target, minY), maxY))
     }
