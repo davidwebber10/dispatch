@@ -37,6 +37,8 @@ final class GateTransport: HTTPTransport {
     func hold(_ path: String) { state.withLock { _ = $0.held.insert(path) } }
     func never(_ path: String) { state.withLock { _ = $0.never.insert(path) } }
     func fail(_ path: String, _ code: URLError.Code) { state.withLock { $0.failing[path] = code } }
+    /// The path answers again (after `fail`).
+    func pass(_ path: String) { state.withLock { $0.failing[path] = nil } }
     func answer(_ path: String, _ body: String) { state.withLock { $0.bodies[path] = body } }
     func release() { let w = state.withLock { s in defer { s.waiting = []; s.held = [] }; return s.waiting }; w.forEach { $0.resume() } }
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -331,3 +333,123 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(try m.environment.credentials.read());  XCTAssertNil(m.client)
     }
 }
+
+// MARK: - The built-in Tailscale route (review F2)
+
+/// A built-in node for a test: `start` reports Running at once (or nothing with `runs: false`); `send` gives an event.
+actor TestTailscaleNode: TailscaleNodeDriver {
+    private(set) var starts = 0, stops = 0
+    private var out: AsyncStream<TailscaleNodeEvent>.Continuation?
+    private let runs: Bool
+    init(runs: Bool = true) { self.runs = runs }
+    func start() async throws -> AsyncStream<TailscaleNodeEvent> {
+        starts += 1
+        let (s, c) = AsyncStream.makeStream(of: TailscaleNodeEvent.self)
+        out = c
+        if runs { c.yield(.running(tailnet: "example.ts.net", address: "100.64.0.9")) }
+        return s
+    }
+    func stop() async { stops += 1; out?.finish(); out = nil }
+    func signOut() async { out?.finish(); out = nil }
+    func send(_ e: TailscaleNodeEvent) { out?.yield(e) }
+}
+
+/// A sleep that returns when the test calls `tick()`.
+final class AppTicker: Sendable {
+    private let waiting = Mutex<[CheckedContinuation<Void, Never>]>([])
+    let slept = Mutex<[Duration]>([])
+    var sleep: @Sendable (Duration) async -> Void {
+        { [self] d in slept.withLock { $0.append(d) }; await withCheckedContinuation { c in waiting.withLock { $0.append(c) } } }
+    }
+    var sleepers: Int { waiting.withLock { $0.count } }
+    func tick() { let w = waiting.withLock { w in defer { w = [] }; return w }; w.forEach { $0.resume() } }
+}
+
+@MainActor
+final class AppModelTailscaleTests: XCTestCase {
+    private let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("app-ts-\(UUID().uuidString).sqlite")
+
+    /// A paired scene whose built-in node is `node` (the switch on, signed in before).
+    private func model(_ node: TestTailscaleNode, transport: HTTPTransport) throws -> AppModel {
+        var env = try XCTUnwrap(AppEnvironment.scene(named: "chat"))
+        env.cacheURL = cacheURL
+        env.transport = transport
+        env.defaults.set(true, forKey: TailscaleController.wantedKey)
+        env.defaults.set(true, forKey: TailscaleController.signedInKey)
+        let m = AppModel(environment: env)
+        let defaults = env.defaults
+        m.makeTailscale = { (TailscaleController(node: node, defaults: defaults), StandInTailscaleRoute()) }
+        return m
+    }
+
+    func testTwoFailuresThenTheBuiltInRouteIsTriedAgain() async throws {
+        let node = TestTailscaleNode(), gate = GateTransport(scene: "chat"), ticker = AppTicker()
+        let m = try model(node, transport: gate)
+        m.sleep = ticker.sleep
+        await m.start()
+        await waitFor(.seconds(3)) { m.clientRouteKind == .tailscale }
+        XCTAssertEqual(m.route.kind, .tailscale)
+        gate.fail("/api/whoami", .timedOut)
+        await m.check()
+        await m.check()
+        await waitFor(.seconds(3)) { m.clientRouteKind == .direct && ticker.sleepers == 1 }
+        XCTAssertEqual(m.route.kind, .direct)
+        XCTAssertEqual(ticker.slept.withLock { $0 }, [.seconds(30)])
+        gate.pass("/api/whoami")                         // the node's route works again; the direct route gave no answer
+        ticker.tick()
+        await waitFor(.seconds(3)) { m.clientRouteKind == .tailscale && m.lastUnreachable == nil }
+        XCTAssertEqual(m.route.kind, .tailscale)
+        XCTAssertEqual(m.clientRouteKind, .tailscale)
+        XCTAssertNil(m.lastUnreachable)
+    }
+
+    func testAFailureOfADirectClientDoesNotCount() async throws {
+        let node = TestTailscaleNode(runs: false), gate = GateTransport(scene: "chat")
+        let m = try model(node, transport: gate)
+        await m.start()
+        XCTAssertEqual(m.clientRouteKind, .direct)
+        m.route = StandInTailscaleRoute()                // the route changed; the client of now is still direct
+        gate.fail("/api/whoami", .timedOut)
+        await m.check()
+        await m.check()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(m.route.kind, .tailscale)         // two failures of the direct client: no fall back
+    }
+
+    func testTenLinkClosesGiveOneCheckForEachClient() async throws {
+        let node = TestTailscaleNode(runs: false), gate = GateTransport(scene: "chat")
+        let m = try model(node, transport: gate)
+        await m.start()
+        let before = gate.count("/api/whoami")
+        gate.hold("/api/whoami")
+        for _ in 0..<10 { m.linkChanged(.closed) }
+        await waitFor { gate.count("/api/whoami") == before + 1 }
+        await node.send(.running(tailnet: "example.ts.net", address: "100.64.0.9"))     // a new client on the node's route
+        await waitFor { m.clientRouteKind == .tailscale }
+        for _ in 0..<10 { m.linkChanged(.closed) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(gate.count("/api/whoami"), before + 1)        // the new client's check waits for the old one
+        gate.release()
+        await waitFor(.seconds(3)) { gate.count("/api/whoami") == before + 2 }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(gate.count("/api/whoami"), before + 2)        // one check for each client
+        await waitFor { m.facts != nil }
+        XCTAssertEqual(m.facts?.deviceId, "dev-scene")
+    }
+
+    /// Review question 2: iOS can take the loopback listener back while the app is suspended. At the foreground a
+    /// whoami with a limit of 3 s finds it, and the node starts again.
+    func testADeadLoopbackAtTheForegroundRestartsTheNode() async throws {
+        let node = TestTailscaleNode(), gate = GateTransport(scene: "chat")
+        let m = try model(node, transport: gate)
+        await m.start()
+        await waitFor(.seconds(3)) { m.clientRouteKind == .tailscale }
+        let first = await node.starts
+        XCTAssertEqual(first, 1)
+        gate.fail("/api/whoami", .cannotConnectToHost)
+        await m.sceneBecameActive()
+        let starts = await node.starts
+        XCTAssertEqual(starts, 2)
+    }
+}
+

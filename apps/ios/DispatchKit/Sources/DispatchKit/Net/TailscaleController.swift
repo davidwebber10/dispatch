@@ -119,6 +119,14 @@ public enum TailscaleNodeState: Sendable, Equatable {
         }
     }
 
+    /// Stops the node and starts it again (its loopback listener was taken back while the app was suspended).
+    /// Nothing happens when the switch is off.
+    public func restart() async {
+        guard wanted else { return }
+        await stop()
+        await start()
+    }
+
     /// Stops the node. The sign-in stays.
     public func stop() async {
         generation += 1

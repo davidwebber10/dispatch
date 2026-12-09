@@ -57,8 +57,9 @@ import DispatchKit
     @ObservationIgnored private var socket: EventsSocket?
     @ObservationIgnored private var socketTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
-    /// The check that runs (one at a time: a request while one runs joins it).
-    @ObservationIgnored private var checkTask: Task<Void, Never>?
+    /// The check that runs, and the client that it is for. A request for the same client joins it; a request for a
+    /// new client waits for it and then runs its own check (a new client always gets its own facts).
+    @ObservationIgnored private var checkTask: (client: DaemonClient, task: Task<Void, Never>)?
     /// The fetch of the three facts (one at a time); it never holds up a check.
     @ObservationIgnored private var factsTask: Task<Void, Never>?
     @ObservationIgnored private var pathSeen = false
@@ -183,39 +184,57 @@ import DispatchKit
     /// (a new one if not)? The ping runs at the same time as whoami, not before it.
     func sceneBecameActive() async {
         if credentialLocked, phase == .ready { await start(); return }
-        guard phase == .ready, let socket else { return }
+        // MARK: Tailscale
+        guard phase == .ready else { return }
+        retryTailscale(force: true)
+        if await tailscaleLoopbackIsDead() { await tailscale?.restart(); return }
+        guard let socket else { return }
         async let alive: Bool = socket.checkAlive()
         await check()
         _ = await alive
     }
 
     /// Asks the Mac whether this iPhone is still paired (`whoami` alone), then gets its facts in another task. It runs
-    /// in its own task, one at a time: a call while a check runs waits for that check and starts no other.
+    /// in its own task, one at a time: a call while a check of the same client runs waits for that check and starts
+    /// no other; a call for a new client waits for the old check, then checks the new client.
     func check() async {
-        await (checkTask ?? startCheck()).value
+        guard let client else { return }
+        if let c = checkTask, c.client === client { await c.task.value; return }
+        await startCheck(for: client).value
     }
 
-    /// A check with no wait (a link change): joins the one that runs, if any.
+    /// A check with no wait (a link change): joins the one of this client that runs, if any.
     func requestCheck() {
-        if checkTask == nil { startCheck() }
+        guard let client else { return }
+        if let c = checkTask, c.client === client { return }
+        startCheck(for: client)
     }
 
     @discardableResult
-    private func startCheck() -> Task<Void, Never> {
+    private func startCheck(for client: DaemonClient) -> Task<Void, Never> {
+        let previous = checkTask?.task
+        let kind = clientRouteKind ?? route.kind
         let task = Task { [weak self] in
-            await self?.runCheck()
-            self?.checkTask = nil
+            await previous?.value
+            await self?.runCheck(client, kind: kind)
+            if let self, self.checkTask?.client === client { self.checkTask = nil }
         }
-        checkTask = task
+        checkTask = (client, task)
         return task
     }
 
-    private func runCheck() async {
-        guard let client else { return }
-        switch await client.checkWhoami() {
+    /// `kind`: the route of the client that asked (a failure counts for the built-in route only on it).
+    private func runCheck(_ client: DaemonClient, kind: RouteKind) async {
+        let answer = await client.checkWhoami()
+        // The answer of a client that is gone: only a revoke counts (the new client has its own check).
+        guard self.client === client else {
+            if case .mustPair = answer { await revoked() }
+            return
+        }
+        switch answer {
         case .paired(let deviceId, let took):
             lastUnreachable = nil
-            tailscaleCheck(answered: true)          // MARK: Tailscale
+            tailscaleCheck(answered: true, kind: kind)          // MARK: Tailscale
             fallbackCheck(answered: true)           // MARK: Settings
             self.deviceId = deviceId
             tieTheCache(to: deviceId)
@@ -225,7 +244,7 @@ import DispatchKit
             await revoked()
         case .unreachable(let code):
             lastUnreachable = code
-            tailscaleCheck(answered: false)         // MARK: Tailscale
+            tailscaleCheck(answered: false, kind: kind)         // MARK: Tailscale
             fallbackCheck(answered: false)          // MARK: Settings
         case .credentialLocked:
             break                                   // not a revoke: the next foreground asks again
@@ -408,17 +427,27 @@ import DispatchKit
     /// "Disconnect this iPhone" and a revoke do not touch it; only "Sign out of Tailscale" signs it out.
     private(set) var tailscale: TailscaleController?
     @ObservationIgnored private var tailscaleRoute: DaemonRoute?
-    /// Checks in a row over the built-in route that got no answer: at 2 the app uses the direct route until the
-    /// node's state changes.
+    /// Checks in a row of a client on the built-in route that got no answer: at 2 the app uses the direct route, and
+    /// tries the built-in route again at each foreground and after `tailscaleRetryDelays`.
     @ObservationIgnored private var tailscaleFailures = 0
+    /// After a fall back to the direct route: 30 s, then 60 s, then each 120 s (while the node says connected and
+    /// the direct route gives no answer).
+    nonisolated static let tailscaleRetryDelays: [Duration] = [.seconds(30), .seconds(60), .seconds(120)]
+    @ObservationIgnored private var tailscaleRetryRound = 0
+    @ObservationIgnored private var tailscaleRetry: Task<Void, Never>?
     /// Route changes run one after the other.
     @ObservationIgnored private var routeSwitch: Task<Void, Never>?
     /// The connect that runs or ran last (connects run one after the other), and the route of the client it made.
     @ObservationIgnored private var connecting: Task<Void, Never>?
-    @ObservationIgnored private var clientRouteKind: RouteKind?
+    /// The route of the client of now (a check counts for the built-in route only when its client is on it).
+    @ObservationIgnored private(set) var clientRouteKind: RouteKind?
+    /// Makes the node and its route (a test gives a stand-in).
+    @ObservationIgnored lazy var makeTailscale: @MainActor () -> (TailscaleController, DaemonRoute)? = { [environment] in TailscaleSetup.make(environment: environment) }
+    /// The wait of the retries (a test gives a stand-in).
+    @ObservationIgnored var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     private func setUpTailscale() {
-        guard tailscale == nil, let (controller, route) = TailscaleSetup.make(environment: environment) else { return }
+        guard tailscale == nil, let (controller, route) = makeTailscale() else { return }
         tailscale = controller
         tailscaleRoute = route
         controller.onChange = { [weak self] in
@@ -454,10 +483,60 @@ import DispatchKit
         await connect(to: address)
     }
 
-    private func tailscaleCheck(answered: Bool) {
-        guard route.kind == .tailscale else { return }
-        tailscaleFailures = answered ? 0 : tailscaleFailures + 1
-        if tailscaleFailures >= 2 { applyRoute() }
+    /// Counts a check of a client on the built-in route (a check of a direct client does not count).
+    private func tailscaleCheck(answered: Bool, kind: RouteKind) {
+        guard kind == .tailscale else { return }
+        if answered {
+            tailscaleFailures = 0
+            tailscaleRetryRound = 0
+            tailscaleRetry?.cancel(); tailscaleRetry = nil
+            return
+        }
+        tailscaleFailures += 1
+        guard tailscaleFailures == 2 else { return }
+        applyRoute()
+        scheduleTailscaleRetry()
+    }
+
+    /// The next try of the built-in route after a fall back to the direct route.
+    private func scheduleTailscaleRetry() {
+        let delay = Self.tailscaleRetryDelays[min(tailscaleRetryRound, Self.tailscaleRetryDelays.count - 1)]
+        tailscaleRetryRound += 1
+        tailscaleRetry?.cancel()
+        let sleep = sleep
+        tailscaleRetry = Task { [weak self] in
+            await sleep(delay)
+            guard !Task.isCancelled else { return }
+            self?.retryTailscale(force: false)
+        }
+    }
+
+    /// The built-in route again, after a fall back: at a foreground (`force`), or after the delay when the direct
+    /// route gives no answer. Only while the node says connected.
+    private func retryTailscale(force: Bool) {
+        guard tailscaleFailures >= 2, tailscale?.isConnected == true, phase == .ready else { return }
+        guard force || lastUnreachable != nil else { return }
+        tailscaleFailures = 0
+        applyRoute()
+    }
+
+    /// At a foreground on the built-in route: iOS can take the node's loopback listener back while the app is
+    /// suspended. A whoami with a limit of 3 s tells; true when it got no answer.
+    private func tailscaleLoopbackIsDead() async -> Bool {
+        guard route.kind == .tailscale, clientRouteKind == .tailscale, let client, tailscale != nil else { return false }
+        let answer: WhoamiCheck? = await withTaskGroup(of: WhoamiCheck?.self) { group in
+            group.addTask { await client.checkWhoami() }
+            group.addTask { try? await Task.sleep(for: .seconds(3)); return nil }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        switch answer {
+        case .paired?: return false
+        case .mustPair?: await revoked(); return false
+        case .credentialLocked?: return false
+        case .unreachable?, nil: return true
+        }
     }
 
     // MARK: Settings
