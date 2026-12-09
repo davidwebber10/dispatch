@@ -129,7 +129,7 @@ import Testing
         #expect(Set(["apns-v1", "notify-v1", "chat-client-id"]).isSubset(of: Set(caps)))
         #expect(!(try Fixture.decode(UpdateState.self, "update.json").currentVersion.isEmpty))
         let ts = try Fixture.decode(TailscaleState.self, "tailscale.json")
-        #expect(ts.hostname == "mini.tail1a2b.ts.net" && ts.online == true)
+        #expect(ts.hostname == "mini" && ts.online == true)
         let state = try Fixture.decode(ChatState.self, "state.json")
         #expect(state.turn == TurnState(status: .idle, error: nil))
         let settings = try Fixture.decode(ChatSettings.self, "settings.json")

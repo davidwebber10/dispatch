@@ -303,7 +303,8 @@ const host = os.hostname().replace(/\.local$/, '');
 let tsName = null, tsIp = null;
 try { const ts = read('tailscale.json'); tsName = ts.hostname ?? null; tsIp = ts.ip ?? null; } catch { /* none */ }
 const pairs = [[D, '/fixture'], [path.normalize(D), '/fixture'], [fs.realpathSync(D), '/fixture'], [REAL_HOME, '/Users/someone']];
-if (tsName) pairs.push([tsName, 'mini.tail1a2b.ts.net'], [tsName.split('.')[0], 'mini']);
+// `hostname` is the node's HostName (platform/darwin.ts tailscaleStatus), a short name.
+if (tsName) pairs.push([tsName, 'mini']);
 if (tsIp) pairs.push([tsIp, '100.101.102.103']);
 if (host) pairs.push([host, 'mini']);
 if (REAL_USER) pairs.push([REAL_USER, 'someone']);
