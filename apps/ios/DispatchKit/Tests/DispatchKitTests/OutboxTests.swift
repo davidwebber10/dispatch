@@ -343,4 +343,51 @@ final class TestClock: Sendable {
         #expect(held < 100_000, "the Outbox still holds \(held / 1_000_000) MB of base64 of sends that have their rows")
         #expect(o.recentlyConfirmed.count == 8)
     }
+
+    // MARK: - Review E6: a gateway error may hide a send that the daemon took; the age does not trust the wall clock
+
+    /// P6 of review E. A 502 or 504 of a proxy in front of the Mac: the daemon may have the message.
+    @Test func aGatewayErrorIsAnUnknownResultAndAsksAfterTheWindow() async {
+        for status in [502, 504, 520, 524] {
+            let o = outbox(api: SendFakeAPI(send: [.failure(DaemonError.http(status: status, error: String(status)))]))
+            let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+            #expect(o.pending.first?.state == .unknownResult, "\(status) gave \(String(describing: o.pending.first?.state))")
+            #expect(!o.retryNeedsConfirmation(p.clientId))
+            clock.advance(20 * 60)
+            #expect(o.retryNeedsConfirmation(p.clientId), "a \(status) is no proof that the daemon did not take the message")
+        }
+    }
+
+    /// A 503 with no JSON body is a proxy's (the Mac is not reachable behind it); the daemon's own 503 says why.
+    @Test func a503OfAProxyIsAnUnknownResult() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(DaemonError.http(status: 503, error: "503")),
+                                               .failure(DaemonError.http(status: 503, error: "Chat is unavailable"))]))
+        let a = o.enqueue(body("a"));  await o.deliver(a.clientId)
+        let b = o.enqueue(body("b"));  await o.deliver(b.clientId)
+        #expect(o.pending.map(\.state) == [.unknownResult, .failed("Chat is unavailable")])
+    }
+
+    /// P5 of review E. The wall clock goes back one hour after the tap; 20 real minutes later the window is over.
+    @Test func aClockThatWentBackStillAsksAfterTheWindow() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(URLError(.timedOut))]))
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        clock.advance(wall: -3600 + 20 * 60, real: 20 * 60)
+        #expect(o.retryNeedsConfirmation(p.clientId), "a wall clock that went back hides the end of the daemon's window")
+    }
+
+    /// The wall clock goes forward (a time zone fix) inside the window: the real time decides, no question.
+    @Test func aClockThatJumpedForwardDoesNotAskInsideTheWindow() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(URLError(.timedOut))]))
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        clock.advance(wall: 3600, real: 60)
+        #expect(!o.retryNeedsConfirmation(p.clientId))
+    }
+
+    /// A send of an earlier launch: the wall time is all there is. A wall time before the send's time asks.
+    @Test func aSendOfAnEarlierLaunchWithAWallClockBeforeItAsks() async {
+        let p = outbox(api: NeverAPI()).enqueue(body("hi"));  settled()
+        clock.advance(wall: -120, real: 0)
+        let again = outbox(api: SendFakeAPI())
+        #expect(again.retryNeedsConfirmation(p.clientId))
+    }
 }

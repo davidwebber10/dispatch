@@ -74,8 +74,9 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     @ObservationIgnored private let uptime: () -> TimeInterval
     /// The sends that the daemon took (`202`, `duplicate`) with the `uptime` of its answer: each waits for its row.
     @ObservationIgnored private var taken: [String: TimeInterval] = [:]
-    /// The sends that a launch loaded from the disk: the daemon may have them.
-    @ObservationIgnored private var restored: Set<String> = []
+    /// The sends of this launch with the `uptime` of their tap: their age does not trust the wall clock. A send of an
+    /// earlier launch has none (its age is the wall time since `createdAt`).
+    @ObservationIgnored private var born: [String: TimeInterval] = [:]
     /// The rows that confirmed a send by its text (no capability): a row that comes again confirms nothing more.
     @ObservationIgnored private var usedRows: Set<Int> = []
     /// The last delivery: the next one waits for it.
@@ -95,7 +96,6 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
             p.state = .unknownResult
             return p
         }
-        restored = Set(pending.map(\.clientId))
     }
 
     /// The row is in `pending` when this returns (no await). The file is written off the main thread.
@@ -105,12 +105,13 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         b.clientId = hasClientId() ? id : nil
         let p = PendingSend(clientId: id, body: b, state: .sending, createdAt: now(), projectName: projectName)
         pending.append(p)
+        born[id] = uptime()
         disk.write(p)
         return p
     }
 
     /// `POST /api/endless/send`, after the sends before it. `202` and `200 duplicate` keep `.sending` (the row comes);
-    /// a status gives `.failed(<its error>)` (a `503`: "Chat is unavailable"); no answer gives `.unknownResult`.
+    /// a status of the daemon gives `.failed(<its error>)` (its `503`: "Chat is unavailable"); no answer or a gateway error gives `.unknownResult`.
     public func deliver(_ clientId: String) async {
         let previous = chain
         let task = Task { @MainActor [weak self] in
@@ -129,17 +130,27 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     }
 
     /// The Retry may start a second turn: the daemon cannot tell this send from a new one. True with no capability,
-    /// or 9 minutes after the tap, for a send that the daemon may have (no answer, or loaded at a launch).
+    /// 9 minutes after the tap, or when the age is not known (a wall clock before the tap), for a send that the daemon
+    /// may have (`.unknownResult`).
     public func retryNeedsConfirmation(_ clientId: String) -> Bool {
         guard let p = pending.first(where: { $0.clientId == clientId }) else { return false }
         guard p.state == .unknownResult else { return false }
-        return p.body.clientId == nil || !hasClientId() || now().timeIntervalSince(p.createdAt) > Self.safeRetrySeconds
+        guard let age = age(p) else { return true }
+        return p.body.clientId == nil || !hasClientId() || age > Self.safeRetrySeconds
+    }
+
+    /// The seconds since the tap: on `uptime` for a send of this launch; else on the wall clock, nil when the wall
+    /// clock is before the tap (it went back: the true age is not known).
+    private func age(_ p: PendingSend) -> TimeInterval? {
+        if let t = born[p.clientId] { return uptime() - t }
+        let wall = now().timeIntervalSince(p.createdAt)
+        return wall < 0 ? nil : wall
     }
 
     public func discard(_ clientId: String) {
         guard let k = index(clientId) else { return }
         pending.remove(at: k)
-        restored.remove(clientId)
+        born[clientId] = nil
         taken[clientId] = nil
         disk.remove(clientId)
     }
@@ -190,7 +201,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     public func wipe() {
         for p in pending { disk.remove(p.clientId) }
         pending = []
-        restored = []
+        born = [:]
         taken = [:]
         usedRows = []
         recentlyConfirmed = []
@@ -233,9 +244,13 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         }
     }
 
+    /// A gateway error (`502`, `504`, `52x`, or a `503` with no JSON body: a proxy's, not the daemon's) and no answer
+    /// may hide a send that the daemon took: `.unknownResult`. Another status is the daemon's refusal.
     nonisolated static func state(for error: Error) -> PendingSend.State {
         switch error {
+        case DaemonError.http(let status, let text) where status == 503 && text == String(status): return .unknownResult
         case DaemonError.http(status: 503, _): return .failed(unavailableText)
+        case DaemonError.http(let status, _) where status == 502 || status == 504 || (520...529).contains(status): return .unknownResult
         case DaemonError.http(_, let text): return .failed(text)
         case DaemonError.redirected: return .failed(DaemonError.redirectedText)
         default: return .unknownResult           // no answer, a broken answer, a cancel: the daemon may have it
@@ -258,7 +273,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     private func remove(at k: Int) {
         let id = pending[k].clientId
         pending.remove(at: k)
-        restored.remove(id)
+        born[id] = nil
         taken[id] = nil
         disk.remove(id)
     }
