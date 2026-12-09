@@ -28,7 +28,7 @@ this repo and use it with their own Dispatch.
 
 1. Chat in full: read, send, stream, attach, stop, retry, search, model and account controls.
 2. The Inbox in full: every kind of item, copy, read, delete, Send a secret.
-3. Voice: talk to Chat, with both audio transports that the daemon has.
+3. Voice: talk to Chat, with the realtime (WebRTC) providers.
 4. Notifications through APNs, sent by the owner's own daemon.
 5. The app opens with content from its own disk cache, before the network answers.
 6. The app reaches the Mac with no VPN toggle, and always shows its connection state.
@@ -126,11 +126,15 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
   action can send in the background).
 - Each request and each socket upgrade sends `Cookie: dispatch_access=<value>`. The app sends no
   `Origin` header. No change to the gate.
-- The app sends `User-Agent: Dispatch-iOS/<version> (iPhone)`. `push/label.ts` and the device
-  list name such a device "iPhone app".
-- A 401 at any time shows the pairing screen again, with the address kept.
-- The app reads `GET /api/version` and refuses a daemon that lacks the capabilities of section 6,
-  with the text "Update Dispatch on the Mac to 4.22.0 or later".
+- The app sends `User-Agent: Dispatch-iOS/<version> (iPhone)`. The two functions that name a
+  device (`push/label.ts`, `auth/devices.ts`) name such a device "iPhone app".
+- At each launch and each reconnect the app calls `GET /api/whoami`. If the answer does not name
+  the app's own device, the app shows the pairing screen again, with the address kept. (Over a
+  tailnet the gate admits the owner's devices with no cookie, so a revoked app gets a 401 only on
+  a write. The app must not wait for that.)
+- The app reads the capabilities from `GET /api/host-context` and the version from
+  `GET /api/state/update` (`currentVersion`). It refuses a daemon that lacks the capabilities of
+  section 6, with the text "Update Dispatch on the Mac to 4.22.0 or later".
 
 ### 5.3 The connection
 
@@ -141,8 +145,8 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
   device. The owner signs in one time in the app (the package gives a login URL). All daemon
   traffic then uses `URLSessionConfiguration.tailscaleSession`. The system VPN is not used.
 - **This part is behind a test first** (a spike, before the plan commits to it). It passes when,
-  on a real iPhone with the Tailscale app off: an HTTP request, the events socket and the
-  pipeline voice socket all work; the first byte arrives within 2 seconds of a cold start; and
+  on a real iPhone with the Tailscale app off: an HTTP request, the events socket and a web view
+  through the same connection (section 5.4) all work; the first byte arrives within 2 seconds of a cold start; and
   the app returns from the background without a new sign-in.
 - **If the test does not pass**, the app ships with a direct address only. It then detects "no
   route to the Mac while no VPN interface is up" and says so, with a button that opens the
@@ -170,10 +174,14 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
   that open in Quick Look. Text is selectable. A long press gives Copy and Share.
 - **The transcript is a UIKit collection view inside SwiftUI.** That is the builder's to refine,
   but the budget is fixed (section 8).
-- **Chat threads**: a sheet lists the threads that Chat started, in the web client's groups
-  (needs you, running, queued, finished), from `GET /api/endless/projects` and the
-  `terminal:*` events. A row shows the state and the last line. Actions: the bell, archive, and
-  "Open in Dispatch" (the web page). A full thread transcript is not in this version.
+- **Threads**: a sheet lists the threads that Chat started, and any other thread with the bell
+  on, in the web client's groups (needs you, running, queued, finished), from
+  `GET /api/endless/projects` and the `terminal:*` events. A row shows the state, and the
+  question when the thread waits for an answer. Actions: the bell, archive, and Open.
+- **Open shows the thread's page of the web client in a web view inside the app.** The web view
+  uses the app's own connection and credential, so it works with the Tailscale app off. This is
+  the one web view in the app, it is a secondary screen, and it is a stopgap until threads are
+  native. The owner can also ask Chat to answer a thread; Chat has the tools for that.
 
 ### 5.5 The composer
 
@@ -181,12 +189,16 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
 - Attach from Photos, the camera, Files and the clipboard. The app converts HEIC and other
   formats to JPEG, because the daemon takes png, jpeg, gif and webp only. It refuses a file past
   the daemon's limit before upload, with the limit in the message.
-- Send is optimistic: the row shows at once and is confirmed by its `endless:message`. If the
-  send fails, the row shows the error and a Retry.
+- Send is optimistic: the row shows at once and is confirmed by its `endless:message`, matched
+  by a client id (section 6.3). If the send fails, the row stays with the error and a Retry. The
+  Retry sends the same client id, so a message that the daemon did accept cannot start a second
+  turn. The app does not send a message later by itself: a message written offline waits for the
+  owner's tap.
 - Stop while a turn runs (`POST /api/endless/stop`); Retry after a failed turn.
 - The project pick, as in the web composer.
 - A menu for the harness, model, effort, account and fast mode (`GET`/`PUT /api/endless/settings`),
-  with the usage text beside each account, as the web Chat menu shows it.
+  with a short usage text beside each account (`5h 41% · wk 59%`), which the app makes from
+  `GET /api/usage-limits/summary`.
 - The slash commands `/model`, `/effort`, `/stop`.
 - Dictation is the keyboard's own. The app does not call `/api/transcribe`.
 - The Talk button starts voice.
@@ -205,12 +217,15 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
 
 ### 5.7 Voice
 
-- The app reads `GET /api/voice/status` and uses the transport of the picked provider.
-- Realtime provider: WebRTC with a binary package of Google's WebRTC. The app makes the offer,
-  posts it, sets the answer.
-- Pipeline provider: `AVAudioEngine` with voice processing (echo cancel), PCM16 24 kHz both ways
-  on the audio socket, and the `clear` and `played` notes.
-- Both: a ping each 15 s, state from `voice:state`, the cards of `voice:send`, interrupt, end.
+- The app reads `GET /api/voice/status`. Voice works with a realtime provider (OpenAI Realtime,
+  the default, or GPT-Live): WebRTC with a binary package of Google's WebRTC. The app makes the
+  offer, posts it to `POST /api/voice/session`, and sets the answer. The audio goes from the
+  phone to the provider.
+- When the picked provider is a pipeline provider (Cartesia, ElevenLabs, Deepgram), the Talk
+  button says that voice in the app needs a realtime provider for now. The pipeline transport
+  (PCM on the daemon's audio socket) is not in this version: no pipeline provider has run from
+  end to end yet (`docs/voice-mode.md`).
+- A ping each 15 s, state from `voice:state`, the cards of `voice:send`, interrupt, end.
 - The call continues with the screen locked (the audio background mode). The route (speaker,
   earpiece, Bluetooth) follows the system picker.
 - One voice session, to Chat. A call to a thread (4.21.0) is not in this version.
@@ -219,10 +234,10 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
 
 - The app asks for permission after pairing, with one line that says why.
 - It registers its APNs token (section 6.1) at each launch and when the token changes.
-- It reports presence (`POST /api/push/presence`) with `view: 'chat'` while Chat is on screen, so
-  the daemon does not notify about a reply that the owner is reading.
+- It reports presence (`POST /api/push/presence`) with `view: 'chat'` while Chat is on screen
+  (section 6.2 has the rule).
 - A tap opens the right place: a Chat reply or a thread notice opens Chat at that row; a bell
-  opens the Chat threads sheet; an Inbox item opens that item.
+  opens the Threads sheet at that thread; an Inbox item opens that item.
 - A Chat notification has a Reply action (text input). The app sends it in the background.
 - The app icon badge is the Inbox unread count.
 
@@ -237,10 +252,15 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
   `<dataDir>/apns.json` (0600). `GET /api/push/apns` answers `{configured, keyId, teamId,
   bundleId}` and never the key. `DELETE` removes it. Settings > Notifications gets an "iPhone
   app" card for this, with a Test button.
-- Devices: `POST /api/push/apns/devices` with `{deviceId, token, environment: 'sandbox' |
-  'production'}`. They are stored beside the Web Push subscriptions, show in the same list, and
-  the same revoke removes them. Apple's `410` and `BadDeviceToken` remove the row. Other errors
-  log Apple's reason.
+- Devices: `POST /api/push/apns/devices` with `{token, environment: 'sandbox' | 'production'}`.
+  The route needs the cookie of a signed-in device; a request that the gate admitted with no
+  credential is refused. The device id is the id in that cookie, never a value in the body. One
+  signed-in device has at most one token.
+- The token shows in Settings > Notifications with the other subscriptions, and can be removed
+  there. A revoke of the signed-in device (Settings > Devices) removes its token too, and so
+  does "end every device" and `dispatch access rotate`. So a phone that the owner revoked gets
+  no more text.
+- Apple's `410` and `BadDeviceToken` remove the row. Other errors log Apple's reason.
 - `PushService.fanOut` sends each notification to Web Push subscriptions and to APNs devices.
   The presence rule is the same for both.
 - The payload: `aps.alert {title, body}`, `sound`, `thread-id` (a group for each source), and
@@ -249,9 +269,11 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
 
 ### 6.2 What sends a notification
 
-1. **Chat replied.** When a turn ends (`running` to `idle` or `failed`) and no device reports
-   Chat in the foreground: title "Chat", body the first 140 characters of the reply, or
-   "Chat stopped with an error".
+1. **Chat replied.** When a turn ends with a reply or with a failure: title "Chat", body the
+   first 140 characters of the reply, or "Chat stopped with an error". A turn that the owner
+   stopped sends nothing. The presence rule for this sender is for all devices together: if any
+   device reported Chat in the foreground in the last 90 seconds, no device is notified. So a
+   reply that the owner reads on the Mac does not ring the phone.
 2. **A thread with the bell on settled.** As today; it now also reaches the app.
 3. **A thread notifies the owner: a new tool, `notify`,** in the thread tools
    (`overseer/agency-mcp.ts`), with `{text}` (1 to 500 characters). It does two things:
@@ -266,13 +288,23 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
    title's value or note in the body.
 5. The senders that exist (usage warning, roles, plugins, sharing) reach the app with no change.
 
+Each sender goes to Web Push subscriptions and to APNs devices. An iPhone that has the installed
+web page with notifications on, and also the app, gets each one two times. The setup guide tells
+the owner to remove the web page's subscription in Settings > Notifications.
+
 "Notify chat" for a thread that Chat started needs nothing new: the thread's report starts a Chat
 turn, and the reply notifies through rule 1.
 
 ### 6.3 Small changes
 
-- `push/label.ts` and the device list know the app's user agent.
-- `POST /api/push/presence` takes `view: 'chat'`.
+- The two device-name functions know the app's user agent.
+- `POST /api/push/presence` takes `view: 'chat'`. The web client reports it too, for each browser
+  (today it reports presence only when notifications are on in that browser, and never Chat). It
+  reports the foreground only while the page is visible and the owner used it in the last 3
+  minutes, so an open tab on a Mac that nobody uses does not silence the phone.
+- `POST /api/endless/send` takes an optional `clientId` (to 64 characters). The first `user` row
+  of that message carries it in its `endless:message`. A second send with the same `clientId`
+  inside 10 minutes starts no turn and answers `200 {ok: true, duplicate: true}`.
 - `docs/headless-api.md` gets the new routes; a new `docs/ios-app.md` is the setup guide.
 
 ## 7. Calls I made (the owner did not decide these; correct any of them)
@@ -285,13 +317,16 @@ turn, and the reply notifies through rule 1.
    the thread. A thread that reads hostile content can then not send a notification that looks
    like it came from Chat or from Dispatch.
 3. **A thread's notice goes into Chat's log.** That is my reading of "basically notify chat".
-4. **Chat threads are a list, not transcripts**, in this version.
+4. **Threads are a list, and a thread opens in a web view inside the app**, in this version.
 5. **A new Inbox item sends a notification.**
-6. **No call to a thread by voice** in this version; voice talks to Chat.
+6. **Voice talks to Chat, with a realtime provider only.** No call to a thread, and no pipeline
+   provider, in this version.
 7. **The keyboard's dictation** replaces Dispatch's own dictation in the app.
 8. **Plain HTTP is allowed.**
 9. **The minimum is iOS 26.**
 10. **The app's folder is `apps/ios`**, and XcodeGen makes the project.
+11. **A reply that the owner reads on any device rings no device** (the rule of 6.2).
+12. **A message written offline is not sent later by itself.**
 
 ## 8. Budgets and tests
 
@@ -307,16 +342,18 @@ turn, and the reply notifies through rule 1.
 
 - `DispatchKit`: `swift test`. Decoders against fixtures recorded from a real daemon (each row
   kind, each event, each Inbox kind); the socket's reconnect; the cache reconcile; the send
-  queue.
+  with a client id and its Retry.
 - Daemon: vitest for the APNs sender (a fake HTTP/2 server), the routes, each rule of 6.2, the
   `notify` limit and title, and that no route returns the key.
 - End to end on the simulator against an isolated daemon (a fake `HOME`, its own port; never the
   real `~/.dispatch`): pair, load, send, stream, attach, the Inbox, `xcrun simctl push` for each
   notification kind.
-- On the owner's iPhone (the owner's step): a real notification from each rule; voice with each
-  transport; the Tailscale test of 5.3; the budgets above.
+- On the owner's iPhone (the owner's step): a real notification from each rule; voice with a realtime
+  provider; the Tailscale test of 5.3; the budgets above.
 - A security review by a second reviewer of the design and of the merged branch before the
-  release: the APNs key routes, the device token route, `notify`, and the app's Keychain use.
+  release: the APNs key routes, the device token route, `notify`, the app's Keychain use, the
+  web view's credential, and this fact: over a tailnet the gate admits the owner's devices with
+  no cookie, so the app with built-in Tailscale is such a device.
 
 ## 9. What the owner must do
 

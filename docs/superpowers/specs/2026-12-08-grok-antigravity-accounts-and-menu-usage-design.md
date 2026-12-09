@@ -62,11 +62,15 @@ other Google harness.
 | `GROK_HOME=<empty folder> grok models` | "You are not authenticated." The real login still worked after |
 | `GROK_AUTH_PATH=<absent file> grok models` | "You are not authenticated." |
 | `HOME=<empty folder> agy usage --json` | "Please sign in to view account usage." |
-| `agy usage --json` | A weekly limit: `remaining_fraction` and `reset_time` for each model group |
+| `HOME=<folder with only `Library` linked> agy usage --json` | The first account's usage. The login came through the linked `Library` |
+| `agy usage --json` | A weekly limit: `remaining_fraction` and `reset_time` for each model group (one group on this account) |
 | `grok usage --json` | "can't show your plan's usage here yet. Run /usage inside grok instead." |
 
-So a folder separates a Grok login, a home folder separates an Antigravity login, and
-Antigravity reports usage. A second sign-in was not made, so one risk is open (section 5.3).
+So a folder separates a Grok login, and Antigravity reports usage. The Antigravity login is one
+fixed item in the macOS login keychain (service `gemini`, account `antigravity`), which a process
+finds through `Library` in its home folder. It is not a file in `.gemini`. A home folder separates
+an Antigravity login only when that folder does not lead to the owner's keychain. A second sign-in
+was not made, so section 5.3 starts with a test.
 
 ## 4. Approaches
 
@@ -117,26 +121,41 @@ A is the pick. C is the fallback for Antigravity only, if the test of 5.3 fails.
 
 - The folder is `<dataDir>/agy-accounts/<id>`. It stands in for the home folder: a thread of the
   account starts with `HOME=<folder>`.
-- Each entry of the real home folder is linked into the account folder at each start, except
-  `.gemini`, which is the account's own. So git, ssh and other tools of the thread find the
-  owner's files.
-- Sign-in uses the in-app flow that exists (`auth/agy-login.ts`, `agy acp --login`), with the
-  account's environment.
-- **A test with a second Google account comes before any more work on this part.** It passes
-  when, after the sign-in of the second account: `agy usage` with the real home still reports
-  the first account; `agy usage` with the account folder reports the second; and both hold after
-  a restart of the Mac's login session. The risk: `agy` keeps its token in the macOS keychain,
-  and two logins could share one keychain item.
-- **If the test fails**, Antigravity accounts ship as API-key accounts: a row holds the NAME of
-  a secret, and a thread starts with `GEMINI_API_KEY` from it. The menu then shows no usage for
-  such a row. The release note says so.
+- The links, made again at each start:
+  - Each entry of the real home folder is linked, except `.gemini` and `Library`.
+  - `Library` is a real folder. Each entry of the real `Library` is linked into it, except
+    `Keychains`. So the account does not find the first account's keychain item.
+  - `.gemini` is a real folder. Each entry of the real `.gemini` is linked into it (rules, MCP
+    servers, conversations), except the files that hold or mark a login. The builder finds those
+    files in the test below. So a thread keeps its rules and can continue after a change of
+    account. If a conversation cannot continue under another account, the change drops the resume
+    handle, as a Codex change does (`sessions/thread-settings-service.ts`).
+- Sign-in uses the in-app flow that exists (`auth/agy-login.ts`, `agy acp --login`). It gets an
+  account parameter and runs with the account's environment.
+- **A test with a second Google account comes before any more work on this part.** The owner
+  signs in to a second account in an account folder. The test passes when: `agy usage` with the
+  real home still reports the first account; `agy usage` with the account folder reports the
+  second; a thread on each account runs a turn at the same time; and all of this holds after the
+  Mac restarts.
+- **The known cost.** With `Keychains` not linked, a thread on an added Antigravity account
+  cannot read the owner's keychain. A tool in that thread that keeps its login there (`gh`, git
+  over HTTPS with the keychain helper) is signed out. SSH keys and files are not affected. The
+  builder first looks for a way with no such cost (a login file that wins over the keychain
+  item). If there is none, the accounts ship with the cost, and the account row and the release
+  note say it.
+- **If the logins cannot be kept apart at all**, Antigravity accounts ship as API-key accounts:
+  a row holds the NAME of a secret, and a thread starts with `GEMINI_API_KEY` from it. The
+  builder first tests that `agy` reads the variable. The menu then shows no usage for such a
+  row. The release note says so.
 
 ### 5.4 Usage sources
 
 - **Antigravity**: a poll runs `agy usage --json` with the account's environment, as
   `limits/codex-poll.ts` does for Codex. Each bucket becomes a window: `usedPercent = (1 -
   remaining_fraction) * 100`, `resetsAt = reset_time`. A `weekly` bucket maps to `seven_day`.
-  When there is more than one model group, the snapshot keeps each one with its name.
+  When there is more than one model group, `seven_day` is the group with the most used (so the
+  warning, the ring and the menu show the worst case), and the snapshot also keeps each group
+  with its name for the Usage sheet.
 - **Grok**: the builder tests `grok usage --json` with Grok's background service running, and
   the ACP session for a usage message. If one gives a plan limit, it feeds the same snapshot. If
   neither does, Grok rows show no figure, and the release note says so.
@@ -156,11 +175,16 @@ A is the pick. C is the fallback for Antigravity only, if the test of 5.3 fails.
   - No figure, or a figure whose window has reset since it was read: no text.
   - A figure older than 15 minutes: the text ends with its age, for example `· 2 h ago`.
 - The tone follows the warning level of Settings > Usage limits: `warn` at that level, `danger`
-  at 95% or more in any window.
+  at 95% or more. It counts the windows that the usage ring counts: a model's own weekly window
+  counts only when the New Thread window has that model picked (`usageGauge.ts`). When such a
+  window sets the tone, the text names it, for example `5h 41% · wk 59% · Fable 96%`.
 - When the window opens, it asks for a refresh of the picked harness's accounts
   (`POST /api/usage-limits/refresh`), at most one time in 60 seconds. The text changes in place
   when the `usage-limits` event arrives.
-- The same `meta` is used in the Account menu of the iPhone app's composer.
+- The iPhone app shows the same short text in its Chat account menu. It makes the text itself
+  from `GET /api/usage-limits/summary`; the daemon sends no ready text. That line belongs to the
+  iPhone design, not to this work.
+- `POST /api/usage-limits/refresh` gets an optional harness filter.
 
 ## 6. Calls I made (correct any of them)
 
@@ -169,6 +193,9 @@ A is the pick. C is the fallback for Antigravity only, if the test of 5.3 fails.
 3. The order of the accounts does not change with usage, and nothing is picked for the owner.
 4. Grok can ship with accounts and with no usage figure, if Grok gives no source.
 5. Antigravity falls back to API-key accounts if a second Google login cannot be kept apart.
+6. An added Antigravity account can ship with the keychain cost of 5.3, if no way without it exists.
+7. With more than one Antigravity model group, the menu shows the group with the most used.
+8. An added Antigravity account shares the rules, MCP servers and conversations of the first.
 
 ## 7. Tests
 
