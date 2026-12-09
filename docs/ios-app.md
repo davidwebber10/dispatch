@@ -73,15 +73,47 @@ Release build.
 
 1. On the Mac, open Dispatch in the browser.
 2. Open **Settings › Devices & access**.
-3. Check the field **Address the phone will use**. Use your Tailscale address
-   (`http://<mac>.<tailnet>.ts.net:3456`) or an `https` address. A Wi-Fi address
-   (`http://192.168…`) works only on that Wi-Fi.
+3. Check the field **Address the phone will use**. The best protection: built-in Tailscale (section
+   7) or an `https` address. A plain `http` address (your Tailscale address
+   `http://<mac>.<tailnet>.ts.net:3456`, a Wi-Fi address `http://192.168…`, a `.local` name) is
+   acceptable on your home Wi-Fi, with the limits below.
 4. Click **Make a code**. A code `XXXX-XXXX` and a QR code show. The code works one time, for
    5 minutes.
 5. On the iPhone, open Dispatch. "Connect to your Mac" shows.
 6. Point the camera at the QR code. Or tap **Type the address**, type the address and the code, and
    tap **Connect**.
 7. Chat opens. The top line shows the name of the Mac with a green dot.
+
+Do the pairing on a network that you trust. The pairing code goes to the address before the iPhone
+has a secret.
+
+On plain `http`, the app sends its sign-in only after the address proved that it is your Mac. The
+Mac proves it with a secret that only your Mac and this iPhone know. So on another network, a
+machine with the same address gets no sign-in. The app asks for a new proof at each return to the
+foreground, at each change of the network, after a connection error, and at the latest after 10
+minutes. The proof does not encrypt the traffic: on plain `http`, a person on the same network as
+the Mac who can read or relay the traffic can read the conversation and the sign-in.
+
+If a machine cannot make the proof, the Connection sheet says "A machine answered at this address,
+but it is not your Mac. Dispatch sent no sign-in to it." Tap **Try again** on a network that you
+trust. **Pair again** ends the pairing on this iPhone (also after a revoke of this iPhone on the Mac:
+on plain `http` it looks the same).
+
+### What a paired iPhone can do
+
+A paired iPhone has your full rights on Dispatch on the Mac, the same as a browser that is signed
+in. It is not limited to Chat.
+
+If you lose the iPhone:
+
+1. In Dispatch on the Mac, open **Settings › Devices & access** and revoke the iPhone.
+2. In the Tailscale admin console, remove `dispatch-iphone`.
+3. If the iPhone had no passcode, also run `./bin/dispatch access rotate` on the Mac. It signs out
+   every device.
+
+"Disconnect this iPhone", **Pair again** and a revoke delete on the iPhone: the sign-in, the
+conversation cache, the Outbox, the pictures and files of Chat, the Inbox files, and the keys of the
+built-in Tailscale node. A revoke takes effect the next time that the app reaches the Mac.
 
 ## 6. Notifications (paid programme only)
 
@@ -92,6 +124,9 @@ Release build.
 4. Click **Download**. Keep the file `AuthKey_<Key ID>.p8` in a safe place: Apple gives it one
    time only.
 5. Write down the **Key ID** (on that page) and the **Team ID** (**Membership details**).
+   Make the key narrow: if Apple offers **Team Scoped** or **Topic Specific**, select
+   **Topic Specific** and the bundle id of your build. Use a personal team, not a company team with
+   other apps.
 6. On the Mac, in Dispatch in the browser, open **Settings › Notifications**. Find **iPhone app**.
 7. Type the **Key ID**, the **Team ID** and the **Bundle ID** (the one that you gave
    `scripts/setup.sh`).
@@ -102,6 +137,11 @@ Release build.
 11. On the Mac, click **Send a test**. The iPhone shows "Dispatch · Test notification".
 12. If the Dispatch web page is also on this iPhone with notifications on, remove its row in
     **Settings › Notifications** on the Mac. Else each notification comes two times.
+
+Dispatch keeps the key in its data folder on the Mac, where each agent with a shell on the Mac can
+read it. With the key, a person can send notifications to the apps of that team. If you think that
+someone has it, revoke it: **Certificates, Identifiers & Profiles › Keys**, select the key, click
+**Revoke**. Then make a new key.
 
 The environment: a build from Xcode or `scripts/install.sh` uses Apple's sandbox. A TestFlight
 build would use production. The app tells the Mac which one. You set nothing.
@@ -125,6 +165,12 @@ With built-in Tailscale the app joins your tailnet by itself. The Tailscale app 
 
 To remove it: open <https://login.tailscale.com/admin/machines>, find `dispatch-iphone`, and select
 **Remove**. In the app, **Sign out of Tailscale** in the Connection sheet signs it out.
+"Disconnect this iPhone", **Pair again** and a revoke sign it out too. If Tailscale's control server
+does not answer in 5 s, the pairing screen says "Remove dispatch-iphone in the Tailscale admin
+console."
+
+The built-in node talks to Tailscale's control server, and to Tailscale's relay servers (DERP) when
+the iPhone and the Mac have no direct path. The relay servers carry encrypted traffic only.
 
 The fallback rule: when the built-in route gives no answer two times in a row, the app uses the
 address directly, and tries the built-in route again after 30 s, 60 s, then each 120 s, and at each

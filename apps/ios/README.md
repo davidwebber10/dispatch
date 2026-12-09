@@ -124,21 +124,40 @@ The messages of `scripts/install.sh`, and what to do:
 
 ## Addresses
 
-The app sends its sign-in (a cookie) with each request. Pick an address that always reaches your
-Mac and no other machine.
+The app sends its sign-in (a cookie) with its requests. On plain `http`, the app first asks the
+address to prove that it is your Mac. The Mac proves it with a secret that only your Mac and this
+iPhone know, and the app checks the proof. Before a good proof, the app sends no sign-in to the
+address. The app asks again at each return to the foreground, at each change of the network, after
+each connection error, and at the latest after 10 minutes.
 
-| Address | Example | Safe on every network? | What the app does |
+| Address | Example | What protects the sign-in | What the app does |
 |---|---|---|---|
-| `https` | `https://dispatch.example.com` | Yes | Pairs with no question. |
-| Tailscale | `http://mini.tail1a2b.ts.net:3456`, `http://100.101.102.103:3456` | Yes (the tailnet encrypts the traffic and only your devices are on it) | Pairs with no question. |
-| Plain `http` on your Wi-Fi | `http://192.168.1.20:3456`, `http://mini.local:3456` | No. It works only on that Wi-Fi. On another network the same address can be another machine, and the app would send your sign-in to it, unencrypted. | Pairs with no question and no warning (it is a private address). |
-| Plain `http` on a public address | `http://203.0.113.7:3456` | No. Other people can read the traffic. | Shows "This address uses plain HTTP on a public network. Other people can read the traffic." and asks "This address is not encrypted and is not on your tailnet or your Wi-Fi network. The code and your messages could be read on the way. Pair anyway?" **Cancel** is the default. |
+| Built-in Tailscale | the Tailscale address of the Mac, with **Built-in Tailscale** on | Tailscale encrypts the traffic and checks both devices. | Sends the sign-in with no proof. |
+| `https` | `https://dispatch.example.com` | The certificate of the Mac. | Sends the sign-in with no proof. |
+| Plain `http`: a Tailscale address, a Wi-Fi address, a `.local` name | `http://mini.tail1a2b.ts.net:3456`, `http://100.101.102.103:3456`, `http://192.168.1.20:3456`, `http://mini.local:3456` | The proof. On another network, another machine can have the same address: it cannot make the proof, so it gets no sign-in. | Pairs with no question. Proves the address before it sends the sign-in. |
+| Plain `http` on a public address | `http://203.0.113.7:3456` | The proof, but other people can read the traffic. | Shows "This address uses plain HTTP on a public network. Other people can read the traffic." and asks "This address is not encrypted and is not on your tailnet or your Wi-Fi network. The code and your messages could be read on the way. Pair anyway?" **Cancel** is the default. |
 
-Use an `https` address or a Tailscale address. A Wi-Fi address is acceptable only for a phone that
-never leaves that Wi-Fi.
+What the proof does not stop:
+
+- On plain `http`, a person on the same network as the Mac who can read or relay the traffic can
+  read the conversation and the sign-in. The proof does not encrypt the traffic.
+- The pairing code of the first pairing goes to the address before a proof can exist (the iPhone
+  has no secret yet).
+
+So:
+
+1. Pair on a network that you trust.
+2. Use built-in Tailscale or an `https` address for the best protection.
+3. A plain `http` address on your home Wi-Fi is acceptable with the limits above.
+
+If a machine answers at the address but cannot make the proof, the Connection sheet says "A machine
+answered at this address, but it is not your Mac. Dispatch sent no sign-in to it." Tap
+**Try again** on a network that you trust. **Pair again** ends the pairing on this iPhone.
 
 **Settings › Fallback address** (in the app) takes only an `https` or a Tailscale address. The app
-tries it when the first address gives no answer two times in a row.
+tries it when the first address gives no answer two times in a row. A plain `http` fallback (a
+Tailscale address) gets no sign-in before it proved that it is your Mac, and its answer never ends
+the pairing.
 
 ## Notifications
 
@@ -170,6 +189,18 @@ Notifications need the paid Apple Developer Program and `DISPATCH_PUSH = YES`.
    notifications on, each notification comes two times. On the Mac, open
    **Settings › Notifications** and remove the row of the web page.
 
+Make the key as narrow as Apple permits:
+
+- If Apple offers a choice of key configuration (**Team Scoped** or **Topic Specific**), select
+  **Topic Specific** and the bundle id of your build. The key then works for this app only.
+- Make the key in a personal team, not in a company team with other apps.
+
+Dispatch keeps the key in its data folder on the Mac. Each agent that runs on the Mac with a shell
+can read that file. A person who has the key can send notifications to the apps of that team (all
+of them, if the key is team scoped). If you think that someone has the key, revoke it at Apple:
+**Certificates, Identifiers & Profiles › Keys**, select the key, and click **Revoke**. Then make a
+new key and save it on the Mac again.
+
 The APNs environment: a build that Xcode or `scripts/install.sh` signs uses Apple's sandbox. A
 TestFlight or App Store build uses production. The app reads its own signature and tells the Mac
 which one to use. You do not set it.
@@ -198,8 +229,11 @@ There are two ways.
 
 When the built-in route gives no answer two times in a row, the app uses the direct address, and
 tries the built-in route again after 30 s, 60 s, then each 120 s, and at each return to the
-foreground. "Disconnect this iPhone" does not sign out of Tailscale. Only **Sign out of Tailscale**
-in the Connection sheet does.
+foreground. **Sign out of Tailscale** in the Connection sheet signs the iPhone out of the tailnet.
+"Disconnect this iPhone", a revoke on the Mac, and **Pair again** sign it out too: the app logs the
+node out at Tailscale's control server (5 s at most) and deletes the node's keys on the iPhone. If
+the control server did not answer, the pairing screen says "Remove dispatch-iphone in the Tailscale
+admin console." Then remove it there.
 
 **The Tailscale app with VPN On Demand (no Go, no extra build).**
 
@@ -223,21 +257,41 @@ in the Connection sheet does.
 - A free Apple account: no notifications, and the app stops after 7 days until you install it
   again.
 
+## What a paired iPhone can do
+
+A paired iPhone has your full rights on Dispatch on the Mac, the same as a browser that is signed
+in. It is not limited to Chat: it can start threads, read their output, and change settings.
+
+If you lose the iPhone:
+
+1. In Dispatch on the Mac, open **Settings › Devices & access** and revoke the iPhone.
+2. In the Tailscale admin console (<https://login.tailscale.com/admin/machines>), remove
+   `dispatch-iphone`.
+3. If the iPhone had no passcode, also run `./bin/dispatch access rotate` on the Mac. It makes a new
+   access token and signs out every device.
+
 ## Privacy and security
 
 - **The credential.** The sign-in cookie is in the iPhone's Keychain, on this device only, readable
   after the first unlock (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`). It is never in a
   file, a log or a backup.
 - **The conversation cache.** The last 2,000 rows of Chat are in a SQLite file in the app's own
-  folder (Application Support, not in a backup), with iOS file protection. A Disconnect or a revoke
-  on the Mac deletes it.
+  folder (Application Support, not in a backup), with iOS file protection.
+- **What a Disconnect deletes.** "Disconnect this iPhone", **Pair again**, and a revoke on the Mac
+  delete on the iPhone: the sign-in, the conversation cache, the messages that wait to be sent (the
+  Outbox), the pictures and files of Chat (Caches/media), the Inbox files and their previews, and
+  the keys of the built-in Tailscale node. The address stays. A revoke on the Mac takes effect on
+  the iPhone the next time that the app reaches the Mac. On a plain `http` address the app cannot
+  tell a revoke from another machine: it shows "Another machine answers at this address", and you
+  tap **Pair again**.
 - **No analytics.** The app sends nothing to a third party. It talks only to your Mac, plus Apple's
-  push service when notifications are on, plus Tailscale's control server when built-in Tailscale
-  is on.
+  push service when notifications are on, plus Tailscale's control server and Tailscale's relay
+  servers (DERP) when built-in Tailscale is on. The relay servers carry encrypted traffic when the
+  two devices have no direct path.
 - **Plain http.** The app allows plain http to any address (`NSAllowsArbitraryLoads`), because you can
   type a tailnet name, a Wi-Fi address or another name of your network, and a narrower setting does not
   cover all of them. The app sends no sign-in on plain http before the address proved that it is your
-  Mac (see "Which address to use").
+  Mac (see "Addresses").
 - **Tailscale logs.** `scripts/build-tailscale.sh` builds the library with the log upload left out
   (the build tag `ts_omit_logtail`), and checks the device library for the name of Tailscale's log
   server. The app's Settings say so.
@@ -277,6 +331,9 @@ The status line and the Connection sheet (tap the status line):
 | `Dispatch is not running on <Mac>` | The Mac answers, but nothing listens on the port. | On the Mac: `./bin/dispatch status`, then `./bin/dispatch restart`. |
 | `The Mac gave an answer that the app cannot read` | A proxy or another program answers. | Check the address. |
 | `The Mac's certificate is not trusted` | The `https` certificate is not valid for the iPhone. | Fix the certificate, or use a Tailscale address. |
+| `Another machine answers at this address` | A machine answered on plain `http`, but it could not prove that it is your Mac. The app sent no sign-in to it. The Mac gives the same answer after a revoke of this iPhone or a reset of the access. | Go to a network that you trust, and tap **Try again**. If you revoked this iPhone or reset the access, tap **Pair again**. |
+| `Update Dispatch on <Mac>` | The address has no proof route: Dispatch on the Mac is older than 4.22.0 (or another program answers). The sheet says "If this is your Mac, update Dispatch on the Mac to 4.22.0 or later." | Run `./bin/dispatch update` on the Mac. |
+| `Pair this iPhone again` | The iPhone was paired with a Dispatch older than 4.22.0. Its sign-in cannot be proven. | Tap **Pair again**, and pair with a new code. |
 
 Built-in Tailscale (the state line in the Connection sheet):
 
