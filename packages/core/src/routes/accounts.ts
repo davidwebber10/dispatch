@@ -11,6 +11,7 @@ import type { CodexSignOutResult } from '../auth/codex-signout.js';
 import { AGY_LOGIN_MSG, type AgyLogin } from '../auth/agy-login.js';
 import { ownerOnlyStrictRead } from '../auth/owner-read-proof.js';
 import { privsep } from '../privsep/config.js';
+import { currentProfile } from '../os/profile.js';
 
 /** A thread pinned to an account, as the delete notice lists it. */
 export interface PinnedThread { id: string; label: string; sessionId: string }
@@ -50,8 +51,10 @@ const isProvider = isAccountProvider;
  * The providers that take a new account on this daemon (the provider table says which). Under
  * privilege separation an Antigravity account is not offered: its home folder is made of links that
  * the daemon would write below a folder the agent owns (as `writeGrokHome`, which writes none there).
+ * Under the business profile neither (review A11b): its sign-in routes are refused there
+ * (profile/business-routes.ts), so an added account could never sign in.
  */
-const addableNow = (p: AccountProvider): boolean => ACCOUNT_PROVIDER_SPECS[p].addable && !(p === 'agy' && privsep());
+const addableNow = (p: AccountProvider): boolean => ACCOUNT_PROVIDER_SPECS[p].addable && !(p === 'agy' && (privsep() || currentProfile() === 'business'));
 
 /**
  * Accounts per harness (docs/superpowers/specs/2026-11-06-multi-account-design.md). Owner only

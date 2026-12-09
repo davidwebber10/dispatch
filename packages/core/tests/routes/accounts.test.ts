@@ -13,6 +13,9 @@ import { ClaudeLoginService } from '../../src/auth/claude-login.js';
 import { createAccountsRouter, type PinnedThread } from '../../src/routes/accounts.js';
 import type { CodexLoginSession } from '../../src/auth/codex-login.js';
 import { setPrivsepForTest } from '../../src/privsep/config.js';
+import { setProfileSource, fallbackProfile } from '../../src/os/profile.js';
+import { BUSINESS_ROUTES } from '../../src/profile/business-routes.js';
+import { businessVerdict } from '../../src/profile/business-gate.js';
 
 /** The accounts routes (multi-account): names, identities and the delete notice's thread list. */
 describe('accounts routes', () => {
@@ -122,6 +125,27 @@ describe('accounts routes', () => {
     // An account with nothing to keep: no `kept`.
     const g = await request(app).post('/api/accounts/grok').send({ label: 'G' }).expect(201);
     expect((await request(app).delete(`/api/accounts/grok/${g.body.id}`).expect(200)).body).toEqual({ unpinned: 0 });
+  });
+
+  // Review A11b (4.22.0): the business profile refuses the Antigravity sign-in routes, so it offers no
+  // Antigravity account and refuses the add, as privilege separation does.
+  it('under the business profile Antigravity takes no new account', async () => {
+    setProfileSource(() => 'business');
+    try {
+      const r = await request(app).get('/api/accounts').expect(200);
+      expect(r.body.addable).toEqual(['claude', 'codex', 'grok']);
+      await request(app).post('/api/accounts/agy').send({ label: 'x' }).expect(404);
+      expect(store.view().agy.map((a) => a.id)).toEqual(['cli']);
+      await request(app).post('/api/accounts/grok').send({ label: 'G' }).expect(201);
+    } finally { setProfileSource(() => fallbackProfile(process.env)); }
+  });
+
+  it('the business gate refuses POST /api/accounts/agy and allows the other providers', () => {
+    const state = { profile: 'business' as const, table: BUSINESS_ROUTES, ids: new WeakMap(), facts: {} as never, keyKind: () => null };
+    const req = (provider: string) => ({ params: { provider }, body: {} }) as never;
+    expect(businessVerdict(state, 'POST', '/api/accounts/:provider', req('agy'))).not.toBeNull();
+    expect(businessVerdict(state, 'POST', '/api/accounts/:provider', req('grok'))).toBeNull();
+    expect(businessVerdict(state, 'POST', '/api/accounts/:provider', req('codex'))).toBeNull();
   });
 
   it('a Codex account is still added at POST /codex', async () => {

@@ -439,7 +439,9 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/accounts/:provider/:id/threads': allow(),
   'POST /api/accounts/claude/login': allow(),
   'POST /api/accounts/claude/:id/check': allow(),
-  'POST /api/accounts/:provider': allow(), // a new Codex or Grok account folder (was POST /api/accounts/codex)
+  // A new Codex or Grok account folder (was POST /api/accounts/codex). Not Antigravity (review A11b): its
+  // sign-in routes are refused below, so an account added here could never sign in.
+  'POST /api/accounts/:provider': check('accounts.agy', (req) => (String(req.params.provider ?? '') === 'agy' ? { message: NOT_AVAILABLE } : null)),
   'POST /api/accounts/codex/:id/login': allow(),
   'GET /api/accounts/codex/:id/login': allow(),
   'DELETE /api/accounts/codex/:id/login': allow(),
