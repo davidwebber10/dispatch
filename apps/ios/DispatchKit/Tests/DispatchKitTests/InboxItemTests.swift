@@ -45,9 +45,11 @@ import Testing
 
     @Test func csvWithQuotesCommasAndEmptyCells() {
         let csv = "name,note,n\r\n\"Smith, Ann\",\"She said \"\"hi\"\"\",1\nBob,,2\n\"two\nlines\",x,\n"
-        #expect(InboxItem.parseCSV(csv) == [["name", "note", "n"], ["Smith, Ann", "She said \"hi\"", "1"], ["Bob", "", "2"], ["two\nlines", "x", ""]])
-        #expect(InboxItem.parseCSV("a,b") == [["a", "b"]])
-        #expect(InboxItem.parseCSV("") == [])
+        let t = InboxItem.table(csv: csv)
+        #expect(t?.headers == ["name", "note", "n"])
+        #expect(t?.rows == [["Smith, Ann", "She said \"hi\"", "1"], ["Bob", "", "2"], ["two\nlines", "x", ""]])
+        #expect(InboxItem.table(csv: "a,b")?.headers == ["a", "b"])
+        #expect(InboxItem.table(csv: "a,b")?.rows == [])
     }
 
     @Test func aTableShowsFiftyRowsAndCountsTheRest() throws {
@@ -191,5 +193,76 @@ import Testing
         #expect(InboxItem.looksLikeMarkdown("1. a\n2) b\n[x](https://a.b/c)", title: ""))
         #expect(InboxItem.looksLikeMarkdown("| a | b |\n```\ncode\n```", title: ""))
         #expect(!InboxItem.looksLikeMarkdown("just one **bold** word", title: ""))
+    }
+
+    // MARK: Tables (review G6)
+
+    /// 3,000 objects with 4 keys that no other object has: the table is there in well under a second, with 50 columns.
+    @Test func aSparseJSONTableIsFast() {
+        var parts: [String] = []
+        for i in 0..<3_000 { parts.append("{\"k\(i)a\":1,\"k\(i)b\":2,\"k\(i)c\":3,\"k\(i)d\":4}") }
+        let json = Data(("[" + parts.joined(separator: ",") + "]").utf8)
+        var out: TableData?
+        let s = seconds { out = InboxItem.table(json: json) }
+        #expect(s < 1.0, "table(json:) took \(s) s for \(json.count) bytes")
+        #expect(out?.headers.count == InboxItem.tableColumns + 1)
+        #expect(out?.headers.last == "+11,950 more")
+    }
+
+    /// The columns are in the order of the keys of the objects (the web: JSON.parse keeps it).
+    @Test func theColumnsKeepTheOrderOfTheKeys() {
+        let t = InboxItem.table(json: Data(#"[{"a":"b","c":1,"b":2},{"d":true,"a":null,"e":{"z":1,"y":[1,"x"]}}]"#.utf8))
+        #expect(t?.headers == ["a", "c", "b", "d", "e"])
+        #expect(t?.rows == [["b", "1", "2", "", ""], ["", "", "", "true", #"{"z":1,"y":[1,"x"]}"#]])
+    }
+
+    @Test func aJSONListOfListsAndNumbersReadAsTheWebReadsThem() {
+        let t = InboxItem.table(json: Data(#"[["n","x"],[1.50,-2e3],[1e21,"\u00e9\n"]]"#.utf8))
+        #expect(t?.headers == ["n", "x"])
+        #expect(t?.rows == [["1.5", "-2000"], ["1e+21", "\u{E9}\n"]])
+        #expect(InboxItem.table(json: Data("[1,2]".utf8)) == nil)
+        #expect(InboxItem.table(json: Data("{\"a\":1}".utf8)) == nil)
+        #expect(InboxItem.table(json: Data("[{\"a\":1}".utf8)) == nil, "a broken document is no table")
+    }
+
+    /// A nesting deeper than the parser takes is no table (and no crash).
+    @Test func aDeepJSONIsNoTable() {
+        let deep = "[{\"a\":" + String(repeating: "[", count: 100_000) + String(repeating: "]", count: 100_000) + "}]"
+        #expect(InboxItem.table(json: Data(deep.utf8)) == nil)
+    }
+
+    /// A header of 100,000 columns gives 50 columns and a last column "+N more".
+    @Test func aWideTableIsCut() {
+        let csv = String(repeating: "a,", count: 100_000) + "a\n" + "1,2\n"
+        let t = InboxItem.table(csv: csv)
+        #expect(t?.headers.count == InboxItem.tableColumns + 1)
+        #expect(t?.headers.last == "+99,951 more")
+        #expect(t?.rows == [["1", "2"] + Array(repeating: "", count: 49)])
+    }
+
+    /// A quote that never closes makes the rest of the text ONE cell: it is cut at 500 characters with "…".
+    @Test func aHugeCellIsCut() {
+        let csv = "name,value\nx,\"" + String(repeating: "y", count: 250_000)
+        let t = InboxItem.table(csv: csv)
+        let longest = t?.rows.flatMap { $0 }.map(\.count).max() ?? 0
+        #expect(longest == InboxItem.tableCellMax + 1)
+        #expect(t?.rows.first?.last?.hasSuffix("…") == true)
+    }
+
+    @Test func aTableCountsEveryRowButKeepsFifty() {
+        let csv = "a\n" + (0..<10_000).map(String.init).joined(separator: "\n")
+        let t = InboxItem.table(csv: csv)
+        #expect(t?.rows.count == 50 && t?.more == 9_950)
+    }
+
+    /// The source file of a table item (web.js TableBlock), the size limit and the text that Copy gives.
+    @Test func theSourceTheLimitAndCopy() {
+        var d = drop(.table)
+        d.files = [file("a.png", "image/png"), file("Usage.JSON", "text/plain"), file("b.csv", "text/csv")]
+        #expect(InboxItem.tableSource(d)?.name == "Usage.JSON")
+        #expect(InboxItem.tableTooLarge(bytes: 2 * 1024 * 1024) == false)
+        #expect(InboxItem.tableTooLarge(bytes: 2 * 1024 * 1024 + 1))
+        #expect(InboxItem.tableCopyText("a,b") == "a,b")
+        #expect(InboxItem.tableCopyText(String(repeating: "a", count: 1024 * 1024 + 1)) == nil)
     }
 }

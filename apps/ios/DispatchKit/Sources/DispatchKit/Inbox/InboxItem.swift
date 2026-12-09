@@ -92,61 +92,7 @@ public enum InboxItem {
 
     // MARK: Tables
 
-    /// `parseCsv` of web.js (RFC 4180: quotes, doubled quotes, commas and line breaks inside quotes).
-    public static func parseCSV(_ text: String) -> [[String]] {
-        var rows: [[String]] = [], row: [String] = [], cell = "", quoted = false
-        let s = Array(text.unicodeScalars)
-        var i = 0
-        func flushCell() { row.append(cell); cell = "" }
-        while i < s.count {
-            let c = s[i]
-            if quoted {
-                if c == "\"" && i + 1 < s.count && s[i + 1] == "\"" { cell.unicodeScalars.append("\""); i += 1 }
-                else if c == "\"" { quoted = false }
-                else { cell.unicodeScalars.append(c) }
-            } else if c == "\"" && cell.isEmpty { quoted = true }
-            else if c == "," { flushCell() }
-            else if c == "\n" || c == "\r" {
-                if c == "\r" && i + 1 < s.count && s[i + 1] == "\n" { i += 1 }
-                flushCell(); rows.append(row); row = []
-            } else { cell.unicodeScalars.append(c) }
-            i += 1
-        }
-        if !cell.isEmpty || !row.isEmpty { flushCell(); rows.append(row) }
-        return rows
-    }
-
-    /// A CSV text as a table: the first row is the header; the first `tableRows` rows, and the count of the rest.
-    public static func table(csv: String) -> TableData? { table(rows: parseCSV(csv)) }
-
-    /// A JSON file as a table (`tableFromJson` of web.js): a list of objects (the keys are the columns) or of lists.
-    public static func table(json: Data) -> TableData? {
-        guard let v = try? JSONSerialization.jsonObject(with: json, options: [.fragmentsAllowed]) as? [Any], !v.isEmpty else { return nil }
-        func cell(_ x: Any?) -> String {
-            switch x {
-            case nil, is NSNull: return ""
-            case let s as String: return s
-            case let n as NSNumber: return CFGetTypeID(n) == CFBooleanGetTypeID() ? (n.boolValue ? "true" : "false") : n.stringValue
-            case let o?:
-                guard JSONSerialization.isValidJSONObject(o), let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes]) else { return "\(o)" }
-                return String(decoding: d, as: UTF8.self)
-            }
-        }
-        if let lists = v as? [[Any]] { return table(rows: lists.map { $0.map(cell) }) }
-        guard let objects = v as? [[String: Any]] else { return nil }
-        var head: [String] = []
-        // Key order: JSONSerialization does not keep it, so the columns are in the order of the text.
-        let text = String(decoding: json, as: UTF8.self)
-        for o in objects { for k in o.keys.sorted(by: { (text.range(of: "\"\($0)\"")?.lowerBound ?? text.endIndex) < (text.range(of: "\"\($1)\"")?.lowerBound ?? text.endIndex) }) where !head.contains(k) { head.append(k) } }
-        return table(rows: [head] + objects.map { o in head.map { cell(o[$0]) } })
-    }
-
-    private static func table(rows all: [[String]]) -> TableData? {
-        guard let head = all.first, !head.isEmpty else { return nil }
-        let body = all.dropFirst()
-        let shown = body.prefix(tableRows).map { r in (0..<head.count).map { $0 < r.count ? r[$0] : "" } }
-        return TableData(headers: head, rows: Array(shown), more: max(0, body.count - tableRows))
-    }
+    // The table: InboxTable.swift.
 
     // MARK: Files
 

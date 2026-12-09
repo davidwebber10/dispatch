@@ -23,7 +23,7 @@ private struct WidthKey: ViewModifier {
 }
 
 /// The space a block takes while its layout is made (a few ms; a 64 KB text a little more).
-private struct Placeholder: View {
+struct ItemPlaceholder: View {
     var body: some View {
         RoundedRectangle(cornerRadius: Theme.Metric.codeRadius, style: .continuous)
             .fill(Theme.Color.surface.swiftUI)
@@ -41,7 +41,7 @@ struct CodeBlockBox: View {
 
     var body: some View {
         Group {
-            if let l = layout?.value { CodeRep(layout: l).frame(height: l.height) } else { Placeholder() }
+            if let l = layout?.value { CodeRep(layout: l).frame(height: l.height) } else { ItemPlaceholder() }
         }
         .task(id: text) {
             let (language, text) = (language, text)
@@ -56,28 +56,7 @@ struct CodeBlockBox: View {
     }
 }
 
-// MARK: Table
-
-struct TableBox: View {
-    let table: TableData
-    @State private var layout: Built<TableLayout>?
-
-    var body: some View {
-        Group {
-            if let l = layout?.value { TableRep(layout: l).frame(height: l.height) } else { Placeholder() }
-        }
-        .task(id: table) {
-            let t = table
-            layout = await Built.make { TableLayout.make(headers: t.headers, rows: t.rows, measurer: RowSizer.measurer) }
-        }
-    }
-
-    private struct TableRep: UIViewRepresentable {
-        let layout: TableLayout
-        func makeUIView(context: Context) -> TableBlockView { let v = TableBlockView(); v.accessibilityIdentifier = "item-table"; return v }
-        func updateUIView(_ v: TableBlockView, context: Context) { v.configure(layout) }
-    }
-}
+// The table: Kinds/InboxTableView.swift (it draws only its visible box).
 
 // MARK: Markdown
 
@@ -88,7 +67,7 @@ struct MarkdownBox: View {
 
     var body: some View {
         Group {
-            if let l = layout?.value { BlocksRep(layout: l).frame(height: l.height) } else { Placeholder() }
+            if let l = layout?.value { BlocksRep(layout: l).frame(height: l.height) } else { ItemPlaceholder() }
         }
         .frame(maxWidth: .infinity)
         .modifier(WidthKey(width: $width))
@@ -116,7 +95,7 @@ struct DiffBox: View {
 
     var body: some View {
         Group {
-            if let m = mono?.value { DiffRep(lines: m).frame(height: m.height) } else { Placeholder() }
+            if let m = mono?.value { DiffRep(lines: m).frame(height: m.height) } else { ItemPlaceholder() }
         }
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: Theme.Metric.codeRadius, style: .continuous).fill(Theme.Color.surface.swiftUI))
@@ -172,7 +151,7 @@ struct SelectableTextBox: View {
 
     var body: some View {
         Group {
-            if let height { TextRep(text: text).frame(height: height) } else { Placeholder() }
+            if let height { TextRep(text: text).frame(height: height) } else { ItemPlaceholder() }
         }
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: Theme.Metric.codeRadius, style: .continuous).fill(Theme.Color.surface.swiftUI))

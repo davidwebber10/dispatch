@@ -58,6 +58,8 @@ extension Theme.Metric {
     static let itemCopiedSeconds: Double = 2
     /// A text item's box: higher than this, it scrolls inside itself (the web's `pre` has a max height too).
     static let itemTextMaxHeight: CGFloat = 520
+    /// A table item's box: higher than this, it scrolls inside itself (the web's table box: max-height 300).
+    static let itemTableMaxHeight: CGFloat = 300
     /// A step's number: a circle of 26.
     static let itemStepCircle: CGFloat = 26
     /// An image tile of the grid: 2 columns, a gap of 8, radius 14.
