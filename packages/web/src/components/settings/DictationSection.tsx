@@ -45,6 +45,8 @@ export function DictationSection() {
   }, [recordingsOpen]);
 
   function onProvider(id: string) {
+    // The picker reports the current option too. Picking it again must not reset a saved model.
+    if (id === sttProvider) return;
     setSttProvider(id);
     const first = getProvider(id)?.models[0]?.id ?? '';
     setSttModel(first); // keep model valid for the new provider

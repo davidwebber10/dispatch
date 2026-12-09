@@ -10,7 +10,7 @@
  * 2026-12-08. universal-3-5-pro and universal-3-pro were deprecated on 2026-11-17, with no end
  * date yet. Dictation sends recorded audio (/v2/transcript), so the streaming models are not here.
  */
-export const STT_MODELS: Record<string, readonly string[]> = {
+export const STT_MODELS = {
   groq: ['whisper-large-v3-turbo', 'whisper-large-v3', 'distil-whisper-large-v3-en'],
   openai: ['gpt-4o-mini-transcribe', 'gpt-4o-transcribe', 'whisper-1'],
   deepgram: ['nova-3', 'nova-2'],
@@ -18,4 +18,4 @@ export const STT_MODELS: Record<string, readonly string[]> = {
   assemblyai: ['assemblyai-stt-3-7', 'universal-2', 'universal-3-5-pro', 'universal-3-pro'],
   google: [],
   azure: [],
-};
+} as const satisfies Record<string, readonly string[]>;

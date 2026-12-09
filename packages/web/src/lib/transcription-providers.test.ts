@@ -16,7 +16,7 @@ describe('the web list matches the daemon list', () => {
   });
 
   it('has the same model ids, in the same order, for every provider', () => {
-    for (const p of PROVIDERS) expect({ provider: p.id, models: p.models.map((m) => m.id) }).toEqual({ provider: p.id, models: [...STT_MODELS[p.id]] });
+    for (const p of PROVIDERS) expect({ provider: p.id, models: p.models.map((m) => m.id) }).toEqual({ provider: p.id, models: [...STT_MODELS[p.id as keyof typeof STT_MODELS]] });
   });
 });
 
@@ -43,10 +43,10 @@ describe('modelOptions keeps a saved model', () => {
     expect(modelOptions('assemblyai', 'universal-3-pro').map((o) => o.value)).toEqual(['assemblyai-stt-3-7', 'universal-2', 'universal-3-5-pro', 'universal-3-pro']);
   });
 
-  it('shows a saved model that is not in the list first, marked unavailable', () => {
+  it('shows a saved model that is not in the list last, marked unavailable', () => {
     const opts = modelOptions('assemblyai', 'universal-1');
-    expect(opts[0]).toEqual({ value: 'universal-1', label: 'universal-1 (unavailable)' });
-    expect(opts.slice(1).map((o) => o.value)).toEqual(['assemblyai-stt-3-7', 'universal-2', 'universal-3-5-pro', 'universal-3-pro']);
+    expect(opts.map((o) => o.value)).toEqual(['assemblyai-stt-3-7', 'universal-2', 'universal-3-5-pro', 'universal-3-pro', 'universal-1']);
+    expect(opts[4]).toEqual({ value: 'universal-1', label: 'universal-1 (unavailable)' });
   });
 
   it('adds nothing when no model is saved', () => {

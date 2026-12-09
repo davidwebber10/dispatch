@@ -53,6 +53,15 @@ it('shows a saved deprecated model as chosen, labeled deprecated', () => {
   expect(put).not.toHaveBeenCalled();
 });
 
+it('picking the current provider again keeps an unavailable saved model and saves nothing', () => {
+  useSettings.setState({ sttProvider: 'assemblyai', sttModel: 'universal-1' });
+  render(<DictationSection />);
+  pickOption(/Provider/i, /^AssemblyAI/);
+  expect(useSettings.getState().sttProvider).toBe('assemblyai');
+  expect(useSettings.getState().sttModel).toBe('universal-1');
+  expect(put).not.toHaveBeenCalled();
+});
+
 it('choosing AssemblyAI picks assemblyai-stt-3-7 first', () => {
   render(<DictationSection />);
   pickOption(/Provider/i, /^AssemblyAI/);

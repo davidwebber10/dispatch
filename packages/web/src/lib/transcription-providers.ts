@@ -75,12 +75,12 @@ export function getProvider(id: string): ProviderInfo | undefined {
 
 /**
  * The Model menu's options for a provider. A deprecated model says so. A saved model that is not in
- * the list (an older list, or a model the provider removed) stays chosen and shows first as
+ * the list (an older list, or a model the provider removed) stays chosen and shows last as
  * "unavailable": the menu never drops or changes a saved choice by itself.
  */
 export function modelOptions(providerId: string, savedModel: string): { value: string; label: string }[] {
   const models = getProvider(providerId)?.models ?? [];
   const listed = models.map((m) => ({ value: m.id, label: m.deprecated ? `${m.label} (deprecated)` : m.label }));
   if (!savedModel || models.some((m) => m.id === savedModel)) return listed;
-  return [{ value: savedModel, label: `${savedModel} (unavailable)` }, ...listed];
+  return [...listed, { value: savedModel, label: `${savedModel} (unavailable)` }];
 }
