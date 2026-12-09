@@ -1,5 +1,6 @@
 import XCTest
 import WebKit
+import Network
 import DispatchKit
 @testable import DispatchApp
 
@@ -24,6 +25,15 @@ final class ThreadWebTests: XCTestCase {
         let cookies = await cookies(s)
         XCTAssertEqual(cookies.map(\.name), ["dispatch_access"]);  XCTAssertEqual(cookies[0].domain, "mini.tail1a2b.ts.net");  XCTAssertFalse(s.configuration.websiteDataStore.isPersistent)
         XCTAssertEqual(cookies[0].value, "v2.dev-1.sig");  XCTAssertEqual(cookies[0].path, "/");  XCTAssertFalse(cookies[0].isSecure)
+    }
+
+    /// Review F10f: the tailnet proxy of the web view is for the Mac's host only; other hosts do not go through it.
+    func testTheProxyIsForTheMacsHostOnly() {
+        let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 1080))
+        let web = ThreadWebScreen.makeWebView(address: A, credential: nil, proxy: proxy)
+        let set = web.configuration.websiteDataStore.proxyConfigurations
+        XCTAssertEqual(set.count, 1)
+        XCTAssertEqual(set.first?.matchDomains, ["mini.tail1a2b.ts.net"])
     }
 
     func testAnHTTPSAddressGivesASecureCookie() async {

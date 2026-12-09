@@ -46,10 +46,14 @@ struct ThreadWebScreen: View {
     }
 
     /// A web view with one cookie (set at once; `prepare` waits until the store has it), `dispatch_access`, for the Mac's host only, in a store that is not kept on the disk.
-    /// The proxy is the route's (the built-in Tailscale route); nil for a direct route.
+    /// The proxy is the route's (the built-in Tailscale route), for the Mac's host only (`matchDomains`): another
+    /// host that a page loads does not go through the tailnet. Nil for a direct route.
     @MainActor static func makeWebView(address: DaemonAddress, credential: String?, proxy: ProxyConfiguration?) -> WKWebView {
         let store = WKWebsiteDataStore.nonPersistent()
-        if let proxy { store.proxyConfigurations = [proxy] }
+        if var proxy, let host = address.url.host {
+            proxy.matchDomains = [host]
+            store.proxyConfigurations = [proxy]
+        }
         if let credential, let cookie = accessCookie(address: address, value: credential) {
             store.httpCookieStore.setCookie(cookie)
         }
