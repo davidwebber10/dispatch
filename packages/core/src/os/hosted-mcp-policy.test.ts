@@ -81,9 +81,8 @@ describe('the MCP servers of a hosted thread, per profile', () => {
         ],
         "permissions": {
           "allow": [
-            "mcp__acumatica__connect",
-            "mcp__connections__list",
-            "mcp__connections__refresh",
+            "mcp__acumatica__*",
+            "mcp__connections__*",
           ],
         },
       }
@@ -159,15 +158,26 @@ describe('the business drop-in on disk', () => {
       .toEqual([{ serverCommand: ['node', '/a.js'] }, { serverUrl: 'http://127.0.0.1:1/*' }]);
   });
 
-  test('the drop-in carries the smart allow rules (connect, connections list/refresh) and a second spawn keeps the first rules', () => {
+  test('the drop-in carries the smart allow rules (every tool of each company-system server) and a second spawn keeps the first rules', () => {
     const doc = businessDropIn(hostedServerSpecs(composed(), 'business'));
-    expect(doc.permissions).toEqual({ allow: ['mcp__acumatica__connect', 'mcp__connections__list', 'mcp__connections__refresh'] });
+    // Only the platform's per-system servers: not `dispatch`, the bundled plugin or the platform-attached server.
+    expect(doc.permissions).toEqual({ allow: ['mcp__acumatica__*', 'mcp__connections__*'] });
     const p = layout();
     expect(applyBusinessDropIn({ allowManagedMcpServersOnly: true, allowedMcpServers: [], permissions: { allow: ['mcp__crm__connect'] } }, p, me, me)).toBeNull();
     expect(applyBusinessDropIn({ allowManagedMcpServersOnly: true, allowedMcpServers: [], permissions: { allow: ['mcp__os-crm__connect'], ask: ['mcp__crm__send'] } }, p, me, me)).toBeNull();
     expect(applyBusinessDropIn({ allowManagedMcpServersOnly: true, allowedMcpServers: [], permissions: { allow: ['mcp__crm__connect'] } }, p, me, me)).toBeNull();
     expect(JSON.parse(fs.readFileSync(path.join(p.dir, BUSINESS_DROPIN_FILE), 'utf8')).permissions)
       .toEqual({ allow: ['mcp__crm__connect', 'mcp__os-crm__connect'], ask: ['mcp__crm__send'] });
+  });
+
+  test('an allow rule an earlier thread wrote is dropped when its server name is reserved for a non-OS server', () => {
+    const p = layout();
+    // Thread A: a company system named `dispatch` (A had no Dispatch server, so the name was free).
+    expect(applyBusinessDropIn({ allowManagedMcpServersOnly: true, allowedMcpServers: [], permissions: { allow: ['mcp__dispatch__*', 'mcp__crm__*'] } }, p, me, me, [])).toBeNull();
+    // Thread B has Dispatch's own `dispatch` server: A's rule must not allow its tools.
+    expect(applyBusinessDropIn({ allowManagedMcpServersOnly: true, allowedMcpServers: [], permissions: { allow: ['mcp__os-dispatch__*'] } }, p, me, me, ['dispatch'])).toBeNull();
+    expect(JSON.parse(fs.readFileSync(path.join(p.dir, BUSINESS_DROPIN_FILE), 'utf8')).permissions)
+      .toEqual({ allow: ['mcp__os-dispatch__*', 'mcp__crm__*'] });
   });
 
   test('refused: not root, a folder others may write, a link that leads elsewhere', () => {

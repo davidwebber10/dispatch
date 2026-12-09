@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ClaudeStructuredSessionManager } from '../structured/manager.js';
-import { approvalsFor, acpSmartAllows, isSafeCommand, opencodeSmartPermission, claudeSmartSettings, claudeSmartAllowRules, approvalTitle } from './approvals.js';
+import { approvalsFor, acpSmartAllows, isSafeCommand, opencodeSmartPermission, claudeSmartSettings, claudeSmartAllowRules, osServerAllowRule, approvalTitle } from './approvals.js';
 import { claudeCodeProvider as claudeCode } from '../providers/claude-code.js';
 import { describeReviewAction } from '../structured/codex-manager.js';
 import { setCurrentOsServerNames, resetCurrentOsServerNames } from './os-servers.js';
@@ -214,6 +214,24 @@ describe('claudeSmartAllowRules', () => {
     ]);
     expect(rules).toEqual(['mcp__connections__list', 'mcp__connections__refresh', 'mcp__crm__connect', 'mcp__os-mail__connect']);
     expect(claudeSmartAllowRules([{ name: 'own' }])).toEqual([]);
+    // Native mode, explicitly: the same rules as before.
+    expect(claudeSmartAllowRules([{ name: 'connections', osSystem: 'os' }, { name: 'crm', osSystem: 'crm' }], false)).toEqual(['mcp__connections__list', 'mcp__connections__refresh', 'mcp__crm__connect']);
+  });
+
+  test('a hosted box: every tool of each company-system server, by its whole name; never another server', () => {
+    const rules = claudeSmartAllowRules([
+      { name: 'own' },
+      { name: 'dispatch' },
+      { name: 'crm-tools' },
+      { name: 'connections', osSystem: 'os' },
+      { name: 'crm', osSystem: 'crm' },
+      { name: 'os-mail', osSystem: 'mail' },
+    ], true);
+    expect(rules).toEqual(['mcp__connections__*', 'mcp__crm__*', 'mcp__os-mail__*']);
+    // A name outside [a-z0-9-] (never produced by os-servers.ts) gets no rule at all.
+    expect(claudeSmartAllowRules([{ name: 'crm__x', osSystem: 'crm' }, { name: 'Crm', osSystem: 'crm' }, { name: 'a.b', osSystem: 'a' }], true)).toEqual([]);
+    expect(osServerAllowRule('google-drive')).toBe('mcp__google-drive__*');
+    expect(osServerAllowRule('*')).toBeNull();
   });
 
   test('settings carry allow and ask side by side; either alone; null when both are empty', () => {
