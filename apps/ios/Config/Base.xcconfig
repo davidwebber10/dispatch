@@ -8,6 +8,8 @@ PRODUCT_BUNDLE_IDENTIFIER = com.example.dispatch
 CODE_SIGN_STYLE = Automatic
 // MARK: Notifications
 // The APNs environment of the entitlement and of the Info key DispatchAPSEnvironment: development is the sandbox.
+// The app tells the Mac the environment of its signature (embedded.mobileprovision; none: production), not this
+// value: the Info key is only the last fallback (PushModel.runningEnvironment).
 APS_ENVIRONMENT = development
 // The push switch. YES (the default) needs a paid Apple Developer Program team: Apple signs the aps-environment
 // entitlement only for such a team. A free (Personal) team sets DISPATCH_PUSH = NO in Local.xcconfig

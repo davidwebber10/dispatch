@@ -78,10 +78,22 @@ import DispatchKit
         let store = DefaultsStore(suite: isScene ? "dispatch.scene.\(scene ?? "test")" : nil)
         if isScene && !arguments.contains("-askPush") { store.set(askedKey, "1") }
         let m = PushModel(store: store, system: LivePushSystem(), buildHasPush: buildHasPush(info: info),
-                          environment: APSEnvironment(entitlement: info["DispatchAPSEnvironment"] as? String ?? "production"),
+                          environment: runningEnvironment(info: info),
                           registersForRemote: !isScene)
         m.askInScene = isScene && arguments.contains("-askPush")
         return m
+    }
+
+    /// The APNs environment of the signature (review F7): the provisioning profile of the bundle, not the build
+    /// setting (a TestFlight or ad hoc build has a `production` entitlement).
+    static func runningEnvironment(info: [String: Any]) -> APSEnvironment {
+        #if targetEnvironment(simulator)
+        let simulator = true
+        #else
+        let simulator = false
+        #endif
+        let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").flatMap { try? Data(contentsOf: $0) }
+        return apsEnvironment(provisioningProfile: profile, isSimulator: simulator, infoValue: info["DispatchAPSEnvironment"] as? String)
     }
 
     /// The Info key `DispatchPushEnabled` (from `DISPATCH_PUSH` of the build). Only `NO` turns it off.
