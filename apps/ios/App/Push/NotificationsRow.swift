@@ -28,6 +28,13 @@ struct NotificationsRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("push-row-text")
             }
+            if let e = push.switchError {
+                Text(e)
+                    .themeText(Theme.Text.statSub)
+                    .foregroundStyle(Theme.Color.red.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("push-switch-error")
+            }
             if push.permission == .denied, push.buildHasPush {
                 Button("Open iOS Settings") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }

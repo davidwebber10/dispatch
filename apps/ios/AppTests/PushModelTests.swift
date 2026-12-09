@@ -13,6 +13,8 @@ import DispatchKit
     var badges: [Int] = []
     var shown: [LocalNote] = []
     var removedGroups: [String] = []
+    var unregisteredForRemote = 0
+    func unregisterForRemote() { unregisteredForRemote += 1 }
     func authorization() async -> UNAuthorizationStatus { status }
     func requestAuthorization() async -> Bool { asked += 1; status = grant ? .authorized : .denied; return grant }
     func registerForRemote() { registeredForRemote += 1 }
@@ -26,13 +28,17 @@ final class AppFakePushAPI: PushAPI {
     struct Call: Equatable { var what: String; var token: String?; var env: String?; var deviceId: String?; var foreground: Bool?; var chat: Bool? }
     let calls = Mutex<[Call]>([])
     let registerError = Mutex<DaemonError?>(nil)
+    let unregisterError = Mutex<DaemonError?>(nil)
     var all: [Call] { calls.withLock { $0 } }
     func registerDevice(token: String, environment: APSEnvironment) async throws -> String {
         calls.withLock { $0.append(Call(what: "register", token: token, env: environment.rawValue)) }
         if let e = registerError.withLock({ $0 }) { throw e }
         return "dev-1"
     }
-    func unregisterDevice() async throws { calls.withLock { $0.append(Call(what: "unregister")) } }
+    func unregisterDevice() async throws {
+        calls.withLock { $0.append(Call(what: "unregister")) }
+        if let e = unregisterError.withLock({ $0 }) { throw e }
+    }
     func presence(deviceId: String, foreground: Bool, chat: Bool) async throws {
         calls.withLock { $0.append(Call(what: "presence", deviceId: deviceId, foreground: foreground, chat: chat)) }
     }
@@ -153,6 +159,50 @@ final class PushModelTests: XCTestCase {
         await m.connected(facts: facts(apns: true))
         await m.tokenArrived(Data([0xAB]))
         await m.disconnecting()
+        XCTAssertEqual(api.all.last?.what, "unregister")
+    }
+
+    /// Review F6: the Off switch with no answer from the Mac goes back to On and says why; the removal is sent again
+    /// at the next connect, and then the switch is off.
+    func testAnOffThatFailsGoesBackAndIsSentAgain() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        api.unregisterError.withLock { $0 = .unreachable(.timedOut) }
+        await m.setEnabled(false)
+        XCTAssertTrue(m.switchOn)
+        XCTAssertEqual(m.rowText, "On")
+        XCTAssertEqual(m.switchError, PushModel.offFailedText)
+        api.unregisterError.withLock { $0 = nil }
+        await m.connected(facts: facts(apns: true))
+        XCTAssertEqual(api.all.filter { $0.what == "unregister" }.count, 2)
+        XCTAssertEqual(m.rowText, "Off")
+        XCTAssertNil(m.switchError)
+        XCTAssertEqual(api.all.filter { $0.what == "register" }.count, 1)       // no new register while it waited
+    }
+
+    /// Review F6: "Disconnect this iPhone" with no answer: the phone stops the pushes of that Mac by itself.
+    func testADisconnectWithNoAnswerUnregistersThePhone() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        api.unregisterError.withLock { $0 = .unreachable(.timedOut) }
+        let removed = await m.disconnecting()
+        XCTAssertFalse(removed)
+        XCTAssertEqual(system.unregisteredForRemote, 1)
+    }
+
+    /// Review F6: no whoami answered in this launch (no facts): the removal still goes, with the kept device id.
+    func testADisconnectWithNoFactsStillRemovesTheToken() async {
+        let system = FakePushSystem(), api = AppFakePushAPI(), store = MemoryKeyValueStore()
+        store.set(PushRegistrar.deviceIdKey, "dev-old")
+        let m = model(system: system, api: api, store: store)
+        let removed = await m.disconnecting()
+        XCTAssertTrue(removed)
         XCTAssertEqual(api.all.last?.what, "unregister")
     }
 

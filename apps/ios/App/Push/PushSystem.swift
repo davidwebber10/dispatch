@@ -19,6 +19,8 @@ struct LocalNote: Equatable, Sendable {
     /// Asks for alert, sound and badge. True when the owner allows it.
     func requestAuthorization() async -> Bool
     func registerForRemote()
+    /// The phone stops showing the pushes of its token (`unregisterForRemoteNotifications`).
+    func unregisterForRemote()
     func setBadge(_ n: Int) async
     /// Removes the delivered notifications of one `thread-id` group (`chat`, `thread:<id>`, `inbox`).
     func removeDelivered(group: String) async
@@ -30,6 +32,7 @@ struct LocalNote: Equatable, Sendable {
     func authorization() async -> UNAuthorizationStatus { await center.notificationSettings().authorizationStatus }
     func requestAuthorization() async -> Bool { (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false }
     func registerForRemote() { UIApplication.shared.registerForRemoteNotifications() }
+    func unregisterForRemote() { UIApplication.shared.unregisterForRemoteNotifications() }
     func setBadge(_ n: Int) async { try? await center.setBadgeCount(max(0, n)) }
     func show(_ note: LocalNote) async {
         let content = UNMutableNotificationContent()

@@ -31,6 +31,14 @@ struct PairingView: View {
                     .padding(.top, Theme.Metric.scanTop)
                 hint
                     .padding(.top, Theme.Metric.hintTop)
+                if let notice = model.disconnectNotice {
+                    Text(notice)
+                        .themeText(Theme.Text.preview)
+                        .foregroundStyle(Theme.Color.amber.swiftUI)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, Theme.Metric.paragraphGap)
+                        .accessibilityIdentifier("pairing-disconnect-notice")
+                }
                 if let message {
                     Text(message)
                         .themeText(Theme.Text.preview)

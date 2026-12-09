@@ -118,11 +118,17 @@ public actor PushRegistrar {
     }
 
     /// `DELETE /api/push/apns/devices` ("Disconnect this iPhone", notifications off in the app), then forgets.
-    public func unregister() async {
+    /// False when the Mac did not take it: nothing is forgotten (the Mac still has the token), so the caller can
+    /// tell the owner and send it again.
+    @discardableResult public func unregister() async -> Bool {
         do { try await api.unregisterDevice() }
-        catch { Self.log.error("APNs device removal failed: \(Self.reason(error), privacy: .public)") }
+        catch {
+            Self.log.error("APNs device removal failed: \(Self.reason(error), privacy: .public)")
+            return false
+        }
         forget()
         state = .off
+        return true
     }
 
     /// A new pairing (or a revoke): the next `register` sends the token again.

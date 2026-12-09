@@ -15,6 +15,10 @@ import DispatchKit
     static let deviceRequiredText = "Pair this iPhone again to get notifications."
     static let deniedText = "Off in iOS Settings"
     static let askedKey = "push.asked", offKey = "push.off"
+    /// The owner turned notifications off and the Mac did not take the removal: it goes again at the next connect
+    /// and the next foreground (only while paired).
+    static let pendingOffKey = "push.pendingOff"
+    static let offFailedText = "Not turned off: the Mac did not answer. The app tries again when it reaches the Mac."
 
     private(set) var permission: Permission = .unknown
     private(set) var registration: PushRegistrar.State = .idle
@@ -29,6 +33,8 @@ import DispatchKit
     private(set) var place: ScreenPlace = .other
     /// The facts said: no `apns-v1`.
     private(set) var missingAPNS = false
+    /// Why the switch went back (the Mac did not take the removal).
+    private(set) var switchError: String?
 
     @ObservationIgnored let buildHasPush: Bool
     @ObservationIgnored let navigator = PushNavigator()
@@ -110,6 +116,7 @@ import DispatchKit
         await resetting?.value
         if let facts { take(facts) }
         isConnected = true
+        await sendPendingOff()
         await offerAndRegister()
         await navigator.becameReady()
     }
@@ -186,18 +193,40 @@ import DispatchKit
             registerForRemoteOnce()
             await registerIfReady()
         } else {
-            store.set(Self.offKey, "1")
-            await reporter.stop()
-            await registrar.unregister()
-            registration = await registrar.state
+            store.set(Self.pendingOffKey, "1")
+            await sendPendingOff()
         }
     }
 
-    /// "Disconnect this iPhone", before the Mac forgets the device: the daemon deletes the token.
-    func disconnecting() async {
-        guard buildHasPush, hasAPNS else { return }
+    /// The removal of the Off switch: off when the Mac took it; else the switch stays on, says why, and the
+    /// removal goes again at the next connect or foreground.
+    private func sendPendingOff() async {
+        guard store.string(Self.pendingOffKey) == "1" else { return }
+        if await registrar.unregister() {
+            store.set(Self.pendingOffKey, nil)
+            store.set(Self.offKey, "1")
+            switchError = nil
+            await reporter.stop()
+        } else {
+            switchError = Self.offFailedText
+        }
+        registration = await registrar.state
+    }
+
+    /// "Disconnect this iPhone", before the Mac forgets the device: the daemon deletes the token. It goes also when
+    /// no whoami answered in this launch (the kept device id says that the Mac has a token). False when the Mac did
+    /// not take it: the phone then stops the pushes of its token by itself (the credential goes at Disconnect, so the
+    /// app could never remove it later). `client`: the client of the removal when the app has none of the moment.
+    func disconnecting(client: DaemonClient? = nil) async -> Bool {
+        let hasDevice = await registrar.deviceId != nil
+        guard buildHasPush, hasAPNS || hasDevice else { return true }
+        if let client { box.set(client) }
         await reporter.stop()
-        await registrar.unregister()
+        guard await registrar.unregister() else {
+            system.unregisterForRemote()
+            return false
+        }
+        return true
     }
 
     /// The pairing ended (a revoke, a disconnect, a new pairing): nothing of it stays.
@@ -206,6 +235,8 @@ import DispatchKit
         open = nil
         isConnected = false
         registeredForRemote = false
+        switchError = nil
+        store.set(Self.pendingOffKey, nil)
         hasAPNS = false
         missingAPNS = false
         registration = .idle
@@ -219,7 +250,7 @@ import DispatchKit
     }
 
     private func registerIfReady() async {
-        guard buildHasPush, let token, permission == .on, !offInApp else { return }
+        guard buildHasPush, let token, permission == .on, !offInApp, store.string(Self.pendingOffKey) == nil else { return }
         await registrar.register(token: token, environment: environment, hasCapability: hasAPNS)
         let before = registration
         registration = await registrar.state
@@ -234,6 +265,7 @@ import DispatchKit
 
     /// The scene's phase or a cover changed: presence, and the notifications of the place that opened go.
     func update(active: Bool, voice: Bool) async {
+        if active, !self.active, isConnected { await sendPendingOff() }      // a foreground: a removal that waits
         self.active = active
         let now: ScreenPlace = !active || voice ? .other : threadShown.map(ScreenPlace.thread) ?? (inboxShown ? .inbox : .chat)
         let changed = now != place

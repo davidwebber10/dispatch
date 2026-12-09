@@ -84,6 +84,26 @@ import Testing
         #expect(api.registered.count == 2)
     }
 
+    /// Review F6 (the reviewer's probe, with the right result): a removal that fails says so and keeps its trace,
+    /// so that the app can tell the owner and send it again.
+    @Test func anUnregisterThatFailsLeavesATrace() async {
+        let api = FakePushAPI()
+        api.box.withLock { $0.unregisterError = .unreachable(.timedOut) }
+        let store = MemoryKeyValueStore()
+        let r = PushRegistrar(api: api, store: store)
+        await r.register(token: Data([1, 2]), environment: .sandbox, hasCapability: true)
+        let removed = await r.unregister()
+        #expect(!removed)
+        #expect(api.unregistered == 1)
+        #expect(await r.state == .registered)
+        #expect(store.string(PushRegistrar.deviceIdKey) == "dev-1")
+        api.box.withLock { $0.unregisterError = nil }
+        let again = await r.unregister()
+        #expect(again)
+        #expect(await r.state == .off)
+        #expect(store.all.isEmpty)
+    }
+
     @Test func theDeviceIdOfALaunchBeforeIsKept() async {
         let store = MemoryKeyValueStore()
         store.set(PushRegistrar.deviceIdKey, "dev-old")

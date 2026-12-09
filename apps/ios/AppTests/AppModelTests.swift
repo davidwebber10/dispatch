@@ -323,6 +323,23 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .ready);  XCTAssertEqual(m.chat.rows, shown);  XCTAssertEqual(m.lastUnreachable, .timedOut)
     }
 
+    /// Review F6: "Disconnect this iPhone" when the Mac does not answer (and no whoami answered in this launch): the
+    /// app asks with the kept device id, tells the owner, and forgets the pairing.
+    func testADisconnectWithNoAnswerTellsTheOwner() async throws {
+        let gate = GateTransport(scene: "chat")
+        let m = try model(scene: "chat", cached: appRows(1...3), transport: gate)
+        cache.set(AppModel.pairKey, "dev-scene")
+        gate.fail("/api/whoami", .timedOut)
+        gate.fail("/api/access/devices/dev-scene", .timedOut)
+        await m.start()
+        XCTAssertNil(m.deviceId)
+        await m.disconnectThisIPhone()
+        XCTAssertEqual(gate.count("/api/access/devices/dev-scene"), 1)
+        XCTAssertEqual(m.disconnectNotice, "The Mac did not answer. Remove this iPhone on the Mac: Dispatch › Settings › Devices.")
+        XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
+        XCTAssertNil(try m.environment.credentials.read())
+    }
+
     func testDisconnectWipesTheCacheAndKeepsTheAddress() async throws {
         let m = try model(scene: "chat")
         await m.start()

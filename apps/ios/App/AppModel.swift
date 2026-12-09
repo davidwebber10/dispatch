@@ -131,6 +131,7 @@ import DispatchKit
     func pair(address: DaemonAddress, code: String, plainHTTPConfirmed: Bool = false) async throws {
         guard let normalized = PairingLink.normalize(code: code) else { throw PairingInput.Problem.badCode }
         guard !address.needsPlainHTTPWarning || plainHTTPConfirmed else { throw PairingProblem.plainHTTPNotConfirmed }
+        disconnectNotice = nil
         let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: try await makeTransport(), appVersion: environment.appVersion)
         try await candidate.login(code: normalized)
         try await refuseADaemonWithNoDeviceId(candidate)
@@ -166,16 +167,30 @@ import DispatchKit
         phase = .pairing(address: address?.url.absoluteString)
     }
 
-    /// "Disconnect this iPhone": the Mac forgets this device (`DELETE /api/access/devices/<id>`), then the phone
-    /// forgets the pairing. With no answer from the Mac the phone forgets it all the same; the Mac's Settings › Devices can remove it later.
+    /// "Disconnect this iPhone": the Mac forgets this device (`DELETE /api/access/devices/<id>`, with the device id
+    /// kept in the cache when no whoami answered in this launch), then the phone forgets the pairing. With no answer
+    /// from the Mac the phone forgets it all the same, stops the pushes of its token, and says how to remove it on
+    /// the Mac (`disconnectNotice`).
     func disconnectThisIPhone() async {
-        // MARK: Notifications
-        await push.disconnecting()                  // the daemon deletes this iPhone's APNs token while the cookie still works
-        if let client, let id = deviceId ?? facts?.deviceId {
-            _ = try? await client.call("DELETE", "/api/access/devices/\(id)")
+        var reached: DaemonClient? = client
+        if reached == nil, let address, let transport = try? await makeTransport() {
+            reached = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion)
         }
+        // MARK: Notifications
+        var removed = await push.disconnecting(client: reached)   // the daemon deletes this iPhone's APNs token while the cookie still works
+        if let reached, let id = deviceId ?? facts?.deviceId ?? cache.value(Self.pairKey) {
+            do { _ = try await reached.call("DELETE", "/api/access/devices/\(id)") } catch { removed = false }
+        } else {
+            removed = false
+        }
+        if !removed { push.system.unregisterForRemote() }
         await disconnect()
+        if !removed { disconnectNotice = Self.disconnectNoAnswerText }
     }
+
+    /// The line of the pairing screen after a Disconnect that the Mac did not answer.
+    private(set) var disconnectNotice: String?
+    static let disconnectNoAnswerText = "The Mac did not answer. Remove this iPhone on the Mac: Dispatch › Settings › Devices."
 
     func refreshNotificationState() async {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
