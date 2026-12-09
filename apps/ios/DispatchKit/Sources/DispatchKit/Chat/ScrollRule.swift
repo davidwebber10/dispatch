@@ -17,6 +17,10 @@ public enum ScrollRule {
     /// How far from the top the transcript asks for the older page: a fast fling (5,000 pt/s) has half a second for it.
     public static let olderLead: Double = 2500
 
+    /// The lead of a page at a scroll speed (pt/s): 2,500 pt, or 0.8 s of the scroll when that is more (a fast fling
+    /// has the time of the request, the build and the measure before it reaches the end of the rows).
+    public static func pageLead(speed: Double) -> Double { max(olderLead, 0.8 * abs(speed)) }
+
     public static func shouldLoadOlder(offsetY: Double, threshold: Double = 600) -> Bool {
         offsetY < threshold
     }

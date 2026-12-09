@@ -67,6 +67,9 @@ public struct SettingsPatch: Encodable, Sendable, Equatable {
 /// The Chat routes (`/api/endless/*`). Each throws `DaemonError`; a `503` is Chat that is starting or failed to start.
 public protocol ChatAPI: Sendable {
     func messages(limit: Int, before: Int?, around: Int?) async throws -> MessagesPage
+    /// The rows after row `after`, oldest first: the newer page of a window (4.22.0, capability `chat-after-page`).
+    /// A daemon that does not know the parameter answers the tail (the store checks that each row is after `after`).
+    func messages(after: Int, limit: Int) async throws -> MessagesPage
     func state() async throws -> ChatState
     func settings() async throws -> ChatSettings
     func putSettings(_ patch: SettingsPatch) async throws
@@ -77,12 +80,23 @@ public protocol ChatAPI: Sendable {
     func projects() async throws -> ProjectsPage
 }
 
+extension ChatAPI {
+    /// An API with no newer page (a stand-in of a test): the route is not there.
+    public func messages(after: Int, limit: Int) async throws -> MessagesPage {
+        throw DaemonError.http(status: 404, error: "not_found")
+    }
+}
+
 extension DaemonClient: ChatAPI {
     public func messages(limit: Int, before: Int?, around: Int?) async throws -> MessagesPage {
         var q = ["limit": String(limit)]
         if let before { q["before"] = String(before) }
         if let around { q["around"] = String(around) }
         return try await get("/api/endless/messages", query: q)
+    }
+
+    public func messages(after: Int, limit: Int) async throws -> MessagesPage {
+        try await get("/api/endless/messages", query: ["after": String(after), "limit": String(limit)])
     }
 
     public func state() async throws -> ChatState { try await get("/api/endless/state") }
