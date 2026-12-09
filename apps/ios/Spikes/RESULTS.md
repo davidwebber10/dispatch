@@ -64,9 +64,13 @@ Decision: tailscale-builds yes
 - `protocol LogSink: Sendable { var logFileHandle: Int32? { get }; func log(_:) }`. Go writes
   its whole log to `logFileHandle` (the spike writes it to
   `Application Support/tailscale-go.log`; read that file first when a login URL does not appear).
-- The Go log shows `logpolicy: using UserCacheDir` and a `BackendLogID`: the node uses
-  Tailscale's normal log policy (logs upload to Tailscale's log server). Task 32 may want to
-  say so in Settings, or turn it off if the package offers a switch (not checked).
+- The spike's library (a plain build) showed `logpolicy: using UserCacheDir` and a `BackendLogID`:
+  that build uses Tailscale's normal log policy (logs upload to Tailscale's log server).
+  The app's own build of the library leaves the log upload out: `scripts/build-tailscale.sh` builds
+  with the Go tag `ts_omit_logtail` and checks that the library does not name `log.tailscale`.
+  Checked on 2026-12-09 with `TailscaleNodeLiveTests` on the simulator: the node started, the login
+  URL came in 0.7 s, `stop()` ended cleanly in 5 s, and the node's state folder held only
+  `tailscaled.state` (no log buffer files; no Tailscale file elsewhere in the app container).
 
 ### How to embed
 

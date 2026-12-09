@@ -12,6 +12,8 @@ import DispatchKit
 /// - The node's keys and logs are only in `stateFolder` (Application Support, excluded from backups, file
 ///   protection `completeUntilFirstUserAuthentication`). The Go log goes nowhere (fd -1); a DEBUG build with
 ///   `-tailscale-log` writes it to `go-debug.log` in the same folder.
+/// - No log upload: `scripts/build-tailscale.sh` builds the library with `ts_omit_logtail`, so the node sends no
+///   logs to Tailscale's log server (the state folder then holds only `tailscaled.state`).
 /// - The proxy credential and the LocalAPI key stay in memory (`LoopbackConfig`); they are never logged or stored.
 /// - Shields up: the node accepts no incoming connection. It advertises no route and is no exit node.
 /// - `up()` blocks until the node is authorized, so the IPN bus is watched first (the login URL comes from it),
