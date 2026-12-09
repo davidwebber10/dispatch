@@ -21,8 +21,8 @@ struct FoldRowState: Equatable {
             && a.diff?.add == b.diff?.add && a.diff?.del == b.diff?.del && a.kinds == b.kinds && a.open == b.open && a.label == b.label
     }
 
-    static func make(fold: Fold, open: Bool, turn: TurnStatus, seconds: Int?) -> FoldRowState {
-        let stats = foldStats(fold.calls)
+    static func make(fold: Fold, stats: FoldStats? = nil, open: Bool, turn: TurnStatus, seconds: Int?) -> FoldRowState {
+        let stats = stats ?? foldStats(fold.calls)
         let running = foldIsRunning(stats, isTail: fold.isTail, turnRunning: turn == .running)
         let live = foldLiveStep(fold.calls)
         let badge = failedBadge(stats)

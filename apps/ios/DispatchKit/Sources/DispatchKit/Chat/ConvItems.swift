@@ -109,6 +109,32 @@ public enum ConvItem: Sendable, Equatable, Identifiable {
     public var id: String { "e\(i)" }
 }
 
+/// The split of each tool row (`ConvItems.build(_:cache:)`), by the row's `i`. A row whose text changed length is
+/// split again; the entries of rows that are gone are dropped when the cache holds many more rows than the last build.
+public struct ConvItemCache: Sendable {
+    private struct Entry: Sendable { var length: Int; var name: String; var input: String }
+    private var tools: [Int: Entry] = [:]
+    private var used: Set<Int> = []
+    public init() {}
+
+    public var count: Int { tools.count }
+
+    mutating func split(_ row: ChatRow) -> (name: String, input: String) {
+        let length = row.text.utf8.count
+        used.insert(row.i)
+        if let e = tools[row.i], e.length == length { return (e.name, e.input) }
+        let (name, input) = ConvItems.splitTool(row.text)
+        tools[row.i] = Entry(length: length, name: name, input: input)
+        return (name, input)
+    }
+
+    /// Ends a build: drops the entries of rows that the build did not see, when they are many.
+    mutating func endBuild() {
+        if tools.count > used.count * 2 + 64 { tools = tools.filter { used.contains($0.key) } }
+        used.removeAll(keepingCapacity: true)
+    }
+}
+
 /// A voice work request, split (voiceBrief.ts).
 public struct VoiceRequest: Sendable, Equatable {
     public var brief: String
@@ -125,9 +151,10 @@ public struct TalkLine: Sendable, Equatable {
 public enum ConvItems {
     /// A tool row's text is `<name> <input>`.
     public static func splitTool(_ text: String) -> (name: String, input: String) {
-        let u = text.unicodeScalars
-        guard let sp = u.firstIndex(of: " ") else { return (text, "") }
-        return (String(String.UnicodeScalarView(u[..<sp])), String(String.UnicodeScalarView(u[u.index(after: sp)...])))
+        // The first space, found in the UTF-8 bytes (a space is one byte and never part of another character).
+        let u = text.utf8
+        guard let sp = u.firstIndex(of: 0x20) else { return (text, "") }
+        return (String(text[..<sp]), String(text[u.index(after: sp)...]))
     }
 
     /// Each tool row's echo row, by the tool row's `i`. A call with a `ref` pairs with the first later
@@ -173,6 +200,13 @@ public enum ConvItems {
     /// Chat's rows as items, in order. A paired echo is in its call. A row of a kind this version does
     /// not know draws nothing.
     public static func build(_ rows: [ChatRow]) -> [ConvItem] {
+        var cache = ConvItemCache()
+        return build(rows, cache: &cache)
+    }
+
+    /// The same, with the split of each tool row kept in `cache` between calls (a render of 2,000 rows split each
+    /// tool row again: review D4). A row's entry holds while its `i` and its text's length are the same.
+    public static func build(_ rows: [ChatRow], cache: inout ConvItemCache) -> [ConvItem] {
         let echoOf = pairEchoes(rows)
         var callOf: [Int: Int] = [:]   // echo i -> its call's i
         for (tool, echo) in echoOf { callOf[echo.i] = tool }
@@ -199,7 +233,7 @@ public enum ConvItems {
                 } else if hasToolPrefix(m.text, "mcp__memory__spawn_agent") {
                     out.append(.started(parseSpawn(m, echo: echoOf[m.i])))
                 } else {
-                    let (name, input) = splitTool(m.text)
+                    let (name, input) = cache.split(m)
                     var result = echoOf[m.i].map { ToolResult(text: $0.text, isError: $0.isError ?? false, i: $0.i) }
                     // A call whose result was never logged and that the conversation moved past is over (2026-11-05).
                     if result == nil, k < lastTurn { result = ToolResult(text: "(no output recorded)", isError: false) }
@@ -211,6 +245,7 @@ public enum ConvItems {
                 continue
             }
         }
+        cache.endBuild()
         return out
     }
 

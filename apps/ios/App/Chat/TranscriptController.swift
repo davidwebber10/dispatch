@@ -30,6 +30,9 @@ import DispatchKit
     private(set) var rows: [RowNode] = []
     private var index: [String: Int] = [:]
     private var measured: [String: Measured] = [:]
+    /// The split of each tool row and the figures of each fold, kept between renders (review D4: a render read all rows again).
+    private var itemCache = ConvItemCache()
+    private var foldCache = FoldStatsCache()
     private var renderScheduled = false
     /// A snapshot is being applied (`render`).
     private var applying = false
@@ -207,6 +210,7 @@ import DispatchKit
         var next: [RowNode]
         if let prepared, prepared.width == width, prepared.category == category {
             next = prepared.nodes
+            itemCache = prepared.items
             for (id, m) in prepared.made { measured[id] = m }
         } else {
             next = buildRows()
@@ -440,9 +444,10 @@ import DispatchKit
             let s = self.store
             let signature = self.storeSignature
             let (rows, text, thinking, open, focus) = (s.rows, s.liveText, s.liveThinking, self.open, s.focus)
-            let (width, category, known, tabs) = (cv.bounds.width, self.traitCollection.preferredContentSizeCategory, self.measured, self.shelfTabs)
+            let (width, category, known, tabs, items) = (cv.bounds.width, self.traitCollection.preferredContentSizeCategory, self.measured, self.shelfTabs, self.itemCache)
             let prepared = await Task.detached(priority: .userInitiated) {
-                Self.prepare(rows: rows, liveText: text, liveThinking: thinking, open: open, focus: focus, width: width, category: category, known: known, tabs: tabs)
+                Self.prepare(rows: rows, liveText: text, liveThinking: thinking, open: open, focus: focus, width: width, category: category, known: known,
+                             tabs: tabs, items: items)
             }.value
             let same = self.storeSignature == signature && self.open == open
             let lastID = self.rows.last?.id
@@ -477,14 +482,15 @@ import DispatchKit
 
     /// The nodes of the store's rows, in order.
     private func buildRows() -> [RowNode] {
-        Self.buildNodes(rows: store.rows, liveText: store.liveText, liveThinking: store.liveThinking, open: open, focus: store.focus)
+        Self.buildNodes(rows: store.rows, liveText: store.liveText, liveThinking: store.liveThinking, open: open, focus: store.focus, cache: &itemCache)
     }
 
-    nonisolated static func buildNodes(rows: [ChatRow], liveText: String, liveThinking: String, open: OpenState, focus: Int?) -> [RowNode] {
+    nonisolated static func buildNodes(rows: [ChatRow], liveText: String, liveThinking: String, open: OpenState, focus: Int?,
+                                       cache: inout ConvItemCache) -> [RowNode] {
         var created: [Int: Int64] = [:]
         created.reserveCapacity(rows.count)
         for r in rows { created[r.i] = r.createdAt }
-        let items = ConvItems.build(rows)
+        let items = ConvItems.build(rows, cache: &cache)
         let nodes = Timeline.build(items, liveText: liveText, liveThinking: liveThinking, calendar: .current, now: Date(), createdAt: { created[$0] })
         return rowNodes(nodes, open: open, focus: focus)
     }
@@ -493,6 +499,8 @@ import DispatchKit
     /// thread (a page of older rows: the build of all rows grows with their count).
     struct PreparedRows: @unchecked Sendable {
         var nodes: [RowNode]
+        /// The item cache after the build (the controller takes it with the nodes).
+        var items: ConvItemCache
         var made: [String: Measured]
         var width: CGFloat
         var category: UIContentSizeCategory
@@ -500,8 +508,9 @@ import DispatchKit
 
     nonisolated static func prepare(rows: [ChatRow], liveText: String, liveThinking: String, open: OpenState, focus: Int?,
                                     width: CGFloat, category: UIContentSizeCategory, known: [String: Measured],
-                                    tabs: [String: ShelfTab] = [:]) -> PreparedRows {
-        let nodes = buildNodes(rows: rows, liveText: liveText, liveThinking: liveThinking, open: open, focus: focus)
+                                    tabs: [String: ShelfTab] = [:], items: ConvItemCache = ConvItemCache()) -> PreparedRows {
+        var items = items
+        let nodes = buildNodes(rows: rows, liveText: liveText, liveThinking: liveThinking, open: open, focus: focus, cache: &items)
         var shelves: [String: RowSizer.ShelfInput] = [:]
         let missing = nodes.enumerated().filter { k, node in
             if case .live = node { return false }
@@ -517,7 +526,7 @@ import DispatchKit
         let layouts = measure(missing, width: width, shelves: shelves)
         var made: [String: Measured] = [:]
         for (node, l) in zip(missing, layouts) { made[node.id] = Measured(node: node, width: width, category: category, layout: l) }
-        return PreparedRows(nodes: nodes, made: made, width: width, category: category)
+        return PreparedRows(nodes: nodes, items: items, made: made, width: width, category: category)
     }
 
     /// What the store observation draws: when it is the same after a prepared page, no second render.
@@ -603,7 +612,7 @@ import DispatchKit
     private var seenFolds: Set<String> = []
 
     private func foldState(_ f: FoldLayout) -> FoldRowState {
-        FoldRowState.make(fold: f.fold, open: f.open, turn: store.turn.status, seconds: clock.seconds(foldID: f.fold.id, now: Date()))
+        FoldRowState.make(fold: f.fold, stats: foldCache.stats(f.fold), open: f.open, turn: store.turn.status, seconds: clock.seconds(foldID: f.fold.id, now: Date()))
     }
 
     /// Each render: the clock looks at each fold, the cells on screen take their new state, and the meta
@@ -615,11 +624,12 @@ import DispatchKit
         for node in rows {
             guard case .fold(let f, _) = node else { continue }
             ids.insert(f.id)
-            let running = foldIsRunning(foldStats(f.calls), isTail: f.isTail, turnRunning: store.turn.status == .running)
+            let running = foldIsRunning(foldCache.stats(f), isTail: f.isTail, turnRunning: store.turn.status == .running)
             clock.observe(foldID: f.id, steps: f.calls.count, running: running, now: now)
             anyRunning = anyRunning || running
         }
         for gone in seenFolds.subtracting(ids) { clock.forget(foldID: gone) }
+        foldCache.keep(ids)
         seenFolds = ids
         refreshFoldCells()
         if anyRunning, foldTimer == nil {

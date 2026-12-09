@@ -43,6 +43,31 @@ public func foldStats(_ calls: [ToolCall]) -> FoldStats {
                      live: live.map { stepPhrase($0, live: true) })
 }
 
+/// The figures of each fold, kept by its id while its number of calls and of results (and their lengths) is the same (a result never
+/// changes once it came; a new call or result makes them again). Review D4: each render counted each fold again.
+public struct FoldStatsCache: Sendable {
+    private struct Entry: Sendable { var calls: Int; var results: Int; var resultBytes: Int; var stats: FoldStats }
+    private var entries: [String: Entry] = [:]
+    public init() {}
+
+    public var count: Int { entries.count }
+
+    public mutating func stats(_ fold: Fold) -> FoldStats {
+        // The stand-in "(no output recorded)" can give way to the real result: its length is in the key too.
+        var results = 0, bytes = 0
+        for c in fold.calls { if let r = c.result { results += 1; bytes &+= r.text.utf8.count &+ (r.isError ? 1 : 0) } }
+        if let e = entries[fold.id], e.calls == fold.calls.count, e.results == results, e.resultBytes == bytes { return e.stats }
+        let s = foldStats(fold.calls)
+        entries[fold.id] = Entry(calls: fold.calls.count, results: results, resultBytes: bytes, stats: s)
+        return s
+    }
+
+    /// Keeps only the folds with these ids.
+    public mutating func keep(_ ids: Set<String>) {
+        if entries.count > ids.count { entries = entries.filter { ids.contains($0.key) } }
+    }
+}
+
 /// Whether the fold row shows as running: a call has no result, or it is the tail fold and the turn runs
 /// (the pause between two calls, while the model picks the next step).
 public func foldIsRunning(_ s: FoldStats, isTail: Bool, turnRunning: Bool) -> Bool { s.running > 0 || (isTail && turnRunning) }
