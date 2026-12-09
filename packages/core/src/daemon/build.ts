@@ -519,6 +519,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // The APNs sender (push/apns.ts). DISPATCH_APNS_ORIGIN is a test seam (D13): only a loopback http origin.
   const apnsOrigin = apnsOriginFromEnv(env.DISPATCH_APNS_ORIGIN);
   if (env.DISPATCH_APNS_ORIGIN && !apnsOrigin) console.warn('[push] DISPATCH_APNS_ORIGIN is not http://127.0.0.1:<port> or http://localhost:<port>; it is ignored.');
+  else if (apnsOrigin) console.warn(`[push] DISPATCH_APNS_ORIGIN is on: APNs notifications go to ${apnsOrigin} (a test server on this computer). They do not go to Apple.`);
   const apnsSender = createApnsSender(apnsOrigin ? { origin: () => apnsOrigin } : {});
   const pushService = new PushService(db, {
     vapidDir: dataDir,

@@ -8,6 +8,31 @@ import { closeKits, kit } from '../../tests/daemon/kit.js';
 
 afterEach(() => { vi.useRealTimers(); closeKits(); });
 
+describe('the DISPATCH_APNS_ORIGIN test seam (review B7)', () => {
+  const apnsLines = (spy: ReturnType<typeof vi.spyOn>) => spy.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('DISPATCH_APNS_ORIGIN'));
+
+  test('when the seam is on, one warning names the loopback origin and says that notifications do not go to Apple', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      kit({ env: { ...process.env, DISPATCH_APNS_ORIGIN: 'http://127.0.0.1:4871' } });
+      const lines = apnsLines(warn);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('http://127.0.0.1:4871');
+      expect(lines[0]).toMatch(/do not go to Apple/);
+    } finally { warn.mockRestore(); }
+  });
+
+  test('when the seam is off, no line names it', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const env = { ...process.env };
+      delete env.DISPATCH_APNS_ORIGIN;
+      kit({ env });
+      expect(apnsLines(warn)).toEqual([]);
+    } finally { warn.mockRestore(); }
+  });
+});
+
 describe('buildDaemon', () => {
   test('buildDaemon with auth open serves /api/sessions', async () => {
     const k = kit({ auth: 'open' });
