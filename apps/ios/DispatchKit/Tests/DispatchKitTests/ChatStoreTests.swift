@@ -92,6 +92,60 @@ import Testing
         #expect(s.rows.map(\.i) == Array(1...64))
     }
 
+    /// Review C1: the phone slept through more than one page. A row of the socket lands before the reload answers.
+    @Test func aSocketRowBeforeTheReloadLeavesNoHole() async throws {
+        let api = FakeAPI(tail: rows(1...259), turn: .init(status: .running, error: nil))
+        let cache = try ChatCache(url: tmp());  cache.upsert(rows(1...60))
+        let s = ChatStore(api: api, cache: cache);  s.openFromCache()
+        api.set { $0.gated = true }
+        let t = Task { await s.resyncAfterReconnect() }
+        await waitUntil { api.messageCalls.count >= 1 }
+        s.apply(.message(row(260, .tool, "Read {}", ref: "t9")))
+        api.release()
+        await t.value
+        #expect(holes(s.rows).isEmpty, "holes: \(holes(s.rows))");  #expect(s.rows.last?.i == 260)
+        let cached = cache.tail(limit: ChatCache.keep)
+        #expect(holes(cached).isEmpty, "cache holes: \(holes(cached))");  #expect(cached.last?.i == 260)
+    }
+
+    /// Review C1: the same, but the reload fails. A later reload must still heal the hole.
+    @Test func aHoleHealsAtTheNextResync() async {
+        let api = FakeAPI(tail: rows(1...259), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        api.set { $0.fail = .unreachable(.timedOut) }
+        s.apply(.message(row(260, .tool, "Read {}", ref: "t9")))
+        #expect(holes(s.rows).isEmpty, "holes: \(holes(s.rows))")
+        await s.resyncAfterReconnect()
+        api.set { $0.fail = nil; $0.tail = rows(1...261) }
+        await s.resyncAfterReconnect()
+        #expect(holes(s.rows).isEmpty, "holes: \(holes(s.rows))");  #expect(s.rows.last?.i == 261)
+    }
+
+    /// Review C1: rows that skip numbers start one resync (not one for each row), and the resync fills the hole.
+    @Test func socketRowsAfterAHoleStartOneResync() async {
+        let api = FakeAPI(tail: rows(1...65))
+        let s = store(api: api, rows: rows(1...60))
+        api.set { $0.gated = true }
+        for i in 63...65 { s.apply(.message(row(i, .unii, "m\(i)"))) }
+        #expect(s.rows.map(\.i) == Array(1...60))
+        await waitUntil { api.messageCalls.count >= 1 }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(api.messageCalls.count == 1)
+        api.release()
+        await waitUntil { s.rows.last?.i == 65 }
+        #expect(s.rows.map(\.i) == Array(1...65))
+    }
+
+    /// Review C1: a row number at or below a shown one replaces that row and never makes a second one.
+    @Test func aKnownRowNumberReplacesThatRow() {
+        let s = store(rows: rows(1...60))
+        s.apply(.message(row(30, .unii, "m30 again")));  s.apply(.message(row(60, .unii, "m60 again")))
+        #expect(s.rows.map(\.i) == Array(1...60))
+        #expect(s.rows[29].text == "m30 again");  #expect(s.rows[59].text == "m60 again")
+        s.apply(.message(row(0, .unii, "m0")))                          // below the first shown row: not added
+        #expect(s.rows.map(\.i) == Array(1...60))
+    }
+
     @Test func resyncAfterAGapReplacesTheRows() async {
         let api = FakeAPI(tail: rows(1...300))
         let s = store(api: api, rows: rows(1...60))

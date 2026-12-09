@@ -63,11 +63,29 @@ public final class ChatCache: Sendable {
 
     /// The rows become exactly these (a gap: the old rows do not join the new ones).
     public func replaceAll(with rows: [ChatRow]) {
+        db.withLock { db in Self.transaction(db) { Self.replace(db, rows) } }
+    }
+
+    /// A run of rows of the tail (one run, in the order of `i`), so the cache stays one run with no gap: the run
+    /// joins the cached rows when it overlaps them or follows them with no gap and reaches the newest cached row,
+    /// or when it lies inside them. Else (a gap, or a log that started again) it replaces them.
+    public func extend(with rows: [ChatRow]) {
+        guard let first = rows.first?.i, let last = rows.last?.i else { return }
         db.withLock { db in
             Self.transaction(db) {
-                sqlite3_exec(db, "DELETE FROM rows", nil, nil, nil)
-                Self.insert(db, rows)
-                Self.trim(db)
+                let joins = Self.bounds(db).map { low, high in (first <= high + 1 && last >= high) || (first >= low && last <= high) } ?? true
+                if joins { Self.insert(db, rows); Self.trim(db) } else { Self.replace(db, rows) }
+            }
+        }
+    }
+
+    /// A page of older rows: kept when it reaches the oldest cached row with no gap, else left out.
+    public func prepend(_ rows: [ChatRow]) {
+        guard let first = rows.first?.i, let last = rows.last?.i else { return }
+        db.withLock { db in
+            Self.transaction(db) {
+                guard let (low, _) = Self.bounds(db) else { return }
+                if last >= low - 1 && first <= low { Self.insert(db, rows); Self.trim(db) }
             }
         }
     }
@@ -125,6 +143,21 @@ public final class ChatCache: Sendable {
             _ = data.withUnsafeBytes { sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32($0.count), transient) }
             sqlite3_step(stmt)
         }
+    }
+
+    private static func replace(_ db: OpaquePointer?, _ rows: [ChatRow]) {
+        sqlite3_exec(db, "DELETE FROM rows", nil, nil, nil)
+        insert(db, rows)
+        trim(db)
+    }
+
+    /// The oldest and the newest cached `i`; nil when there is no row.
+    private static func bounds(_ db: OpaquePointer?) -> (Int, Int)? {
+        var out: (Int, Int)?
+        query(db, "SELECT MIN(i), MAX(i) FROM rows", bind: { _ in }) { stmt in
+            if sqlite3_column_type(stmt, 0) != SQLITE_NULL { out = (Int(sqlite3_column_int64(stmt, 0)), Int(sqlite3_column_int64(stmt, 1))) }
+        }
+        return out
     }
 
     private static func trim(_ db: OpaquePointer?) {

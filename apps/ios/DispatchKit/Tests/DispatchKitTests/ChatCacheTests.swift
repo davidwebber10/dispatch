@@ -23,6 +23,16 @@ import Testing
         #expect(c.tail(limit: 100).map(\.i) == Array(200...210))
     }
 
+    /// Review C1: the cache is one run with no gap, like the rows on screen.
+    @Test func extendAndPrependKeepOneRun() throws {
+        let c = try ChatCache(url: tmp())
+        c.extend(with: rows(1...60));  c.extend(with: rows(41...70));  #expect(c.tail(limit: 100).map(\.i) == Array(1...70))
+        c.extend(with: [row(30, .unii, "again")]);  #expect(c.tail(limit: 100).map(\.i) == Array(1...70))
+        c.extend(with: rows(200...210));  #expect(c.tail(limit: 100).map(\.i) == Array(200...210))      // a gap: replaced
+        c.extend(with: rows(0...4));  #expect(c.tail(limit: 100).map(\.i) == Array(0...4))              // a log that started again
+        c.prepend(rows(-10 ... -3));  #expect(c.tail(limit: 100).map(\.i) == Array(0...4))             // a gap before: left out
+    }
+
     @Test func theRowsAndTheValuesOutliveTheCacheObject() throws {
         let url = tmp()
         do { let c = try ChatCache(url: url);  c.upsert(rows(1...3));  c.set("draft", "hello") }

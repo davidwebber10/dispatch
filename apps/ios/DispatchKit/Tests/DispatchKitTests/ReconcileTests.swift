@@ -26,5 +26,18 @@ import Testing
         #expect(Reconcile.refresh(current: rows(1...3), fetched: []).map(\.i) == [1, 2, 3])
     }
 
+    /// Review C1: the result is always one run with no gap, and it ends at the newest row.
+    @Test func refreshKeepsOnlyTheRunThatReachesThePageWithNoGap() {
+        // A socket row (260) came before the page: the old rows (1...60) do not reach 199, so they go.
+        #expect(Reconcile.refresh(current: rows(1...60) + [row(260, .tool, "Read {}", ref: "t9")], fetched: rows(200...259)).map(\.i) == Array(200...260))
+        // The older run that reaches the page stays, and a row after the page that does not follow it goes.
+        #expect(Reconcile.refresh(current: rows(1...45) + [row(70, .unii, "m70")], fetched: rows(46...60)).map(\.i) == Array(1...60))
+    }
+
+    @Test func tailIsOneRunToo() {
+        #expect(Reconcile.tail(current: rows(1941...2000), fetched: rows(0...4)).map(\.i) == Array(0...4))
+        #expect(Reconcile.tail(current: rows(1...60) + [row(64, .unii, "m64")], fetched: rows(1...62)).map(\.i) == Array(1...62))
+    }
+
     @Test func olderHasNoRowTwoTimes() { #expect(Reconcile.older(current: rows(41...100), fetched: rows(1...45)).map(\.i) == Array(1...100)) }
 }

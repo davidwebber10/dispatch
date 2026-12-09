@@ -39,6 +39,13 @@ import Observation
     /// After a reconnect, deltas of a reply that is still running miss their start: drop them until the next row.
     @ObservationIgnored private var textGap = false
     @ObservationIgnored private var thinkingGap = false
+    /// Rows of the socket that do not follow the shown rows with no gap (frames were lost). They wait for the
+    /// next tail page, which fills the gap; they are never shown with a hole before them.
+    @ObservationIgnored private var pending: [ChatRow] = []
+    /// The tail loads in flight (`loadTail`, `resyncAfterReconnect`).
+    @ObservationIgnored private var tailLoads = 0
+    /// The resync that a row after a gap started (one at a time).
+    @ObservationIgnored private var gapResync: Task<Void, Never>?
     // The settings arrive three ways (a GET, a save, the `endless:settings` broadcast); see stores/endless.ts.
     @ObservationIgnored private var getGen = 0
     @ObservationIgnored private var writeGen = 0
@@ -66,9 +73,12 @@ import Observation
         loadingOlder = false
         async let state = guarded { try await self.api.state() }
         async let settings: Void = loadSettings()
+        tailLoads += 1
         let page = await guarded { try await self.api.messages(limit: Self.page, before: nil, around: nil) }
+        tailLoads -= 1
         if let page, g == gen {
-            rows = Reconcile.tail(current: atTail ? rows : [], fetched: page.messages)
+            rows = Reconcile.tail(current: withPending(atTail ? rows : []), fetched: page.messages)
+            pending = []
             hasMore = page.hasMore
             atTail = true
             focus = nil
@@ -89,7 +99,7 @@ import Observation
         guard let page = await guarded({ try await self.api.messages(limit: Self.page, before: first.i, around: nil) }), g == gen else { return }
         rows = Reconcile.older(current: rows, fetched: page.messages)
         hasMore = page.hasMore
-        if atTail { cache.upsert(page.messages) }
+        if atTail { cache.prepend(page.messages) }
         announce(page.messages)
     }
 
@@ -121,10 +131,7 @@ import Observation
         case .message(let row):
             if row.kind == .unii { liveText = ""; textGap = false }
             if row.kind == .unii || row.kind == .tool { liveThinking = ""; thinkingGap = false }
-            if atTail && !rows.contains(where: { $0.i == row.i }) {
-                rows.append(row)
-                cache.upsert([row])
-            }
+            if atTail { place(row) }
             announce([row])
         case .delta(.text, let text):
             if !textGap { liveText += text }
@@ -152,15 +159,25 @@ import Observation
         if unavailable != nil || !loaded || atTail || rows.isEmpty {
             gen += 1
             let g = gen
-            if let page = await guarded({ try await self.api.messages(limit: Self.page, before: nil, around: nil) }), g == gen {
-                let joined = Reconcile.refresh(current: atTail ? rows : [], fetched: page.messages)
-                if joined.first?.i != rows.first?.i || !atTail { hasMore = page.hasMore }
+            tailLoads += 1
+            let page = await guarded { try await self.api.messages(limit: Self.page, before: nil, around: nil) }
+            tailLoads -= 1
+            if let page, g == gen, let fetchedFirst = page.messages.first?.i {
+                let joined = Reconcile.refresh(current: withPending(atTail ? rows : []), fetched: page.messages)
+                // Older rows that join the page stay, and so does what the owner knew about rows before them.
+                if joined.first?.i == fetchedFirst || !atTail { hasMore = page.hasMore }
                 rows = joined
+                pending = []
                 atTail = true
                 focus = nil
                 loaded = true
-                cacheTail(page.messages)
+                cacheTail(joined.filter { $0.i >= fetchedFirst })
                 announce(page.messages)
+            } else if let page, g == gen {
+                atTail = true
+                focus = nil
+                loaded = true
+                hasMore = page.hasMore
             }
         }
         if let s = await state { take(s) } else if turn.status != .running && turn.status != .waiting { textGap = false; thinkingGap = false }
@@ -170,6 +187,7 @@ import Observation
     /// Empties the store (a revoke). The caller wipes the cache.
     public func clear() {
         gen += 1
+        gapResync?.cancel(); gapResync = nil; pending = []
         rows = []; hasMore = false; atTail = true; focus = nil; loaded = false; loadingOlder = false
         turn = TurnState(status: .idle, error: nil); liveText = ""; liveThinking = ""; textGap = false; thinkingGap = false
         settings = nil; unavailable = nil; signedOut = []
@@ -221,13 +239,34 @@ import Observation
     }
 
     /// The rows of the tail go to the cache. With a gap after the cached rows (or a log that started again), they replace them.
-    private func cacheTail(_ newRows: [ChatRow]) {
-        guard let first = newRows.first, let last = newRows.last else { return }
-        if let cachedLast = cache.tail(limit: 1).last, first.i <= cachedLast.i + 1, last.i >= cachedLast.i {
-            cache.upsert(newRows)
+    private func cacheTail(_ newRows: [ChatRow]) { cache.extend(with: newRows) }
+
+    /// A row of the socket at the tail. A known `i` replaces its row; a row before the first shown one is left out;
+    /// the next `i` is added. A row after a gap waits in `pending` and starts one resync, which fills the gap.
+    private func place(_ row: ChatRow) {
+        if let k = rows.lastIndex(where: { $0.i == row.i }) {
+            rows[k] = row
+            cache.extend(with: [row])
+        } else if let last = rows.last?.i, row.i != last + 1 {
+            guard row.i > last else { return }
+            if !pending.contains(where: { $0.i == row.i }) { pending.append(row) }
+            if tailLoads == 0 && gapResync == nil {
+                gapResync = Task { [weak self] in
+                    await self?.resyncAfterReconnect()
+                    self?.gapResync = nil
+                }
+            }
         } else {
-            cache.replaceAll(with: newRows)
+            rows.append(row)
+            cache.extend(with: [row])
         }
+    }
+
+    /// `current` with the rows of `pending`, in the order of `i`, each `i` one time.
+    private func withPending(_ current: [ChatRow]) -> [ChatRow] {
+        guard !pending.isEmpty else { return current }
+        let known = Set(current.map(\.i))
+        return (current + pending.filter { !known.contains($0.i) }).sorted { $0.i < $1.i }
     }
 
     private func announce(_ rows: [ChatRow]) {
