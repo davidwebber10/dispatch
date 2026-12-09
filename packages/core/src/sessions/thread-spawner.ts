@@ -53,6 +53,7 @@ import type { SessionWiring } from './session-wiring.js';
 import { AGENCY_MCP_SERVER, type SpawnInjection } from './spawn-injection.js';
 import { grokHomeDir } from '../providers/grok-home.js';
 import { COMPANY_DISALLOWED_TOOLS, companyClaudeEnv, isCompanyClaudeThread } from '../os/company-model.js';
+import { COMPANY_NOT_READY, companyLoginGate, waitForCompanyLogin, type CompanyLoginDecision } from '../os/company-login-gate.js';
 import { opencodeHomesDir } from '../providers/opencode-config.js';
 import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
 
@@ -173,6 +174,68 @@ export class ThreadSpawner {
 
   /** Why the last revive of a structured thread failed, so a send can say so (#76). */
   readonly lastSpawnError = new Map<string, string>();
+
+  /**
+   * Company-model threads that wait for the login decision (os/company-login-gate.ts), each with what
+   * runs once it has started (the messages sent meanwhile). One wait per thread: a second start or a
+   * second message joins it, so nothing starts a process into a certain failure while it waits.
+   */
+  private readonly companyWaits = new Map<string, { after: Array<() => void> }>();
+
+  /** Run `fn` once the waiting thread has started (dropped when it fails). False: the thread does not wait. */
+  afterCompanyStart(terminalId: string, fn: () => void): boolean {
+    const w = this.companyWaits.get(terminalId);
+    if (!w) return false;
+    w.after.push(fn);
+    return true;
+  }
+
+  /**
+   * Hosted box, company-model Claude thread: may it start now? False: start (no gate, another thread,
+   * or the decision permits it). True: it waits (the wait is started here, once). Throws the plain
+   * reason when the decision is known and refuses the company model.
+   */
+  private holdForCompanyLogin(terminal: terminalsDb.TerminalRow, config: Record<string, any>): boolean {
+    if (!isHostedBox() || !isCompanyClaudeThread(terminal.type, config)) return false;
+    const gate = companyLoginGate();
+    if (!gate) return false;
+    if (this.companyWaits.has(terminal.id)) return true;
+    const now = gate.decision();
+    if (now.state === 'ready') return false;
+    if (now.state === 'refused') throw new Error(now.reason);
+    const wait = waitForCompanyLogin(gate);
+    this.companyWaits.set(terminal.id, { after: [] });
+    boxLog('thread.company-wait', { thread: terminal.id, harness: terminal.type });
+    try { gate.markStarting?.(terminal.id); } catch { /* the status line is best effort */ }
+    void wait.promise.then((d) => this.endCompanyWait(terminal.id, d));
+    return true;
+  }
+
+  /** The login decision arrived (or the wait ran out): start the thread, or fail it with the reason. */
+  private endCompanyWait(terminalId: string, d: CompanyLoginDecision): void {
+    const w = this.companyWaits.get(terminalId);
+    if (!w) return;
+    this.companyWaits.delete(terminalId);
+    let reason: string;
+    if (d.state === 'ready') {
+      if (this.ensureStructuredAlive(terminalId)) {
+        boxLog('thread.company-wait.done', { thread: terminalId });
+        for (const fn of w.after) { try { fn(); } catch (err) { console.error(`[structured] thread ${terminalId}: a message sent while it started could not be delivered`, err); } }
+        return;
+      }
+      reason = this.lastSpawnError.get(terminalId) ?? 'the thread did not start';
+    } else {
+      reason = d.state === 'refused' ? d.reason : COMPANY_NOT_READY;
+    }
+    this.lastSpawnError.set(terminalId, reason);
+    boxLog('thread.company-wait.failed', { thread: terminalId, reason }, 'warn');
+    try { companyLoginGate()?.markFailed?.(terminalId); } catch { /* the status line is best effort */ }
+    // The thread has no process, so no session to post in: tell its open views directly. A `result`
+    // error ends a view's busy state and shows the reason (the shape ws/structured.ts uses for an exit).
+    const row = terminalsDb.getById(this.db, terminalId);
+    const manager = row ? this.structuredManagerFor(row.type) : undefined;
+    try { manager?.emit('event', terminalId, { type: 'result', is_error: true, subtype: 'start_failed', result: reason }); } catch { /* best effort */ }
+  }
 
   // The inputs under the names the moved code uses.
   private get db(): Database.Database { return this.deps.db; }
@@ -333,6 +396,12 @@ export class ThreadSpawner {
         this.spawnStructured(terminal, config, workDir);
         return; // structured path complete — skip PTY spawn + session-id capture
       }
+      // A company-model CLI thread on a hosted box: not into a forced login. It does not wait (a CLI
+      // thread has no message queue): the plain reason instead of the harness's managed-settings text.
+      if (isHostedBox() && isCompanyClaudeThread(terminal.type, config)) {
+        const d = companyLoginGate()?.decision();
+        if (d && d.state !== 'ready') throw new Error(d.state === 'refused' ? d.reason : COMPANY_NOT_READY);
+      }
       let cmd: { command: string; args: string[] };
       if (runnerPrompt !== undefined) {
         // Runner launches emit their own structured stream-json; no hooks needed.
@@ -478,6 +547,9 @@ export class ThreadSpawner {
     const manager = this.structuredManagerFor(terminal.type);
     if (!manager) throw new Error('structured transport not supported for this provider');
     if (manager.isAlive(terminal.id)) return; // already running — don't double-spawn
+    // A company-model thread on a hosted box whose login decision is not known yet: it waits, and
+    // starts when the decision permits the company model (os/company-login-gate.ts).
+    if (this.holdForCompanyLogin(terminal, config)) return;
 
     // Mint right before the process starts (this also covers the revive path, ensureStructuredAlive).
     // A Codex Pretty thread keeps one sticky key for its life on this daemon (probe results, Finding 3).

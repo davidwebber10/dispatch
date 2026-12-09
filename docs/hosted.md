@@ -372,6 +372,33 @@ So the image keeps `forceLoginMethod` OUT of its main file and in the drop-in
   the drop-in folder) has `forceLoginMethod`. Like `privsep-v1`, it is a fact of the moment.
 - `DISPATCH_ALLOW_MODEL_GATEWAY=1` writes no login drop-in.
 
+**A company thread in the first minute after a start.** The drop-in is there from the container's
+start, so a company thread that starts before the daemon lifts it stops with the refusal above. Box
+logs of two starts showed `claude.login-policy` `forced:false` about 61 s after `daemon.start`, which
+is the 60 s poll (`OsConnectionsProvider.startPolling`). In other starts it came in 1 to 3 s. The
+cause: the first answer after the start was reachable but granted no company Claude model (the
+platform reads the capabilities of a new start after it wakes the box, and until then
+`box_may_use_company_model` is false). That answer was fresh and reachable, so neither a spawn nor
+the background retry asked again: the next question was the poll, a minute later. Each send in that
+minute started the thread again, and each start failed.
+
+The fix (all hosted only, `daemon/build.ts`; a local install sets no gate and nothing changes):
+
+- **A quick boot schedule.** At start the daemon asks the platform now, then at 1, 2, 4, 8, 16 and
+  32 s (`BOOT_RETRY_DELAYS_MS`, `startBootRefresh` in `integrations/os-provider.ts`), until the
+  answer is settled: reachable, and it grants a company Claude model (or the gateway mode is on).
+  An answer that grants nothing after these delays is the answer: the boot is settled, the forced
+  login stays (fail closed) and the 60 s poll goes on.
+- **A company thread waits for that decision** (`os/company-login-gate.ts`, `sessions/thread-spawner.ts`).
+  A structured Claude Code thread with `modelSource: 'company'` starts at once when no managed file
+  forces the login. While the boot is not settled it does not start: it shows `Starting…`, waits up
+  to 90 s (`COMPANY_LOGIN_WAIT_MS`), then starts and gets the message it was sent. When the boot is
+  settled and the login is still forced, or the 90 s run out, it does not start and fails with one
+  plain sentence (example: "Company tools and the company model are not ready yet. Try again in a
+  minute."), never the harness's text. One wait per thread: a second send joins the first wait, so
+  the starts are not repeated. A PTY (CLI) company thread does not wait: it fails at once with the
+  same sentence. A thread that does not use the company model never waits.
+
 ## The two tokens
 
 `DISPATCH_BOX_TOKEN` admits requests to the daemon. `OS_BOX_TOKEN` signs the daemon's calls to the

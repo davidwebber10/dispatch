@@ -27,8 +27,11 @@ export async function runBootRecovery(s: DaemonServices, opts: { network: boolea
     // appended system prompt in a private file or as command-line text (claude-prompt-file.ts).
     void warmClaudeVersion().then(() => prunePromptFiles());
     // Prime the brokered-tool cache so the FIRST spawn after boot already has tools
-    // (getServerSpecs is sync, so it can only ever serve a cached answer).
-    void s.osConnections.refresh().then((r) => {
+    // (getServerSpecs is sync, so it can only ever serve a cached answer). Asked again after 1, 2, 4 …
+    // 32 s until the answer is settled (os-provider.ts startBootRefresh): on a hosted box, until the
+    // company login decision is in (daemon/build.ts osBootSettled), not at the next minute's poll.
+    void s.osConnections.startBootRefresh(s.osBootSettled).then(() => {
+      const r = s.osConnections.snapshot();
       if (s.osConnections.enabled) console.log(`OS tools: ${r.servers.length} server(s), reachable=${r.reachable}`);
     });
     // Then keep it current (the live profile among it, os/profile.ts) without waiting for a spawn.
