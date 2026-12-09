@@ -38,15 +38,14 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
 /// The sends of Chat, from the tap to their `user` row (Task 26).
 ///
 /// Rules:
-/// - `enqueue` gives each send one `clientId` (a UUID) and shows it at once. The body carries the id when the daemon has
-///   `chat-client-id`; the daemon answers `200 duplicate` for an id that it took in the last 10 minutes.
+/// - `enqueue` gives each send one `clientId` (a UUID) and shows it at once. The body always carries the id; a daemon
+///   with `chat-client-id` answers `200 duplicate` for an id that it took in the last 10 minutes.
 /// - Each send is a file `<folder>/<clientId>.json` until its row arrives (from the socket or a page), or until a
 ///   Discard. `202` and `200 duplicate` only say that the daemon took it: it writes the row later, and a restart in
 ///   between loses it. With no row 45 s after the answer the send is `.unknownResult` ("Not confirmed"); at a launch
 ///   the files load as `.unknownResult`. The app never sends one again by itself.
 /// - Sends go one after the other, in the order of the taps.
-/// - A `user` row with a known `clientId` removes its send. With no capability, the oldest send with the row's text
-///   goes (only a row made after the send, and each row one time).
+/// - Only a `user` row with a known `clientId` removes its send. A row's text confirms nothing.
 @MainActor @Observable public final class Outbox {
     public nonisolated static let notSentText = "Not sent"
     public nonisolated static let notConfirmedText = "Not confirmed"
@@ -77,8 +76,6 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     /// The sends of this launch with the `uptime` of their tap: their age does not trust the wall clock. A send of an
     /// earlier launch has none (its age is the wall time since `createdAt`).
     @ObservationIgnored private var born: [String: TimeInterval] = [:]
-    /// The rows that confirmed a send by its text (no capability): a row that comes again confirms nothing more.
-    @ObservationIgnored private var usedRows: Set<Int> = []
     /// The last delivery: the next one waits for it.
     @ObservationIgnored private var chain: Task<Void, Never>?
 
@@ -91,9 +88,11 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         self.now = now
         self.uptime = uptime
         // A send of an earlier launch: the daemon may have taken it, and no row of this launch proves it.
+        // A file of an earlier version may have no id in its body: it gets its own, so a Retry carries it.
         pending = disk.load().map { p in
             var p = p
             p.state = .unknownResult
+            if p.body.clientId == nil { p.body.clientId = p.clientId }
             return p
         }
     }
@@ -102,7 +101,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     @discardableResult public func enqueue(_ body: SendBody, projectName: String? = nil) -> PendingSend {
         let id = newId()
         var b = body
-        b.clientId = hasClientId() ? id : nil
+        b.clientId = id                                     // always: only a row with this id confirms the send
         let p = PendingSend(clientId: id, body: b, state: .sending, createdAt: now(), projectName: projectName)
         pending.append(p)
         born[id] = uptime()
@@ -137,7 +136,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         guard let p = pending.first(where: { $0.clientId == clientId }) else { return false }
         guard p.state == .unknownResult else { return false }
         guard let age = age(p) else { return true }
-        return p.body.clientId == nil || !hasClientId() || age > Self.safeRetrySeconds
+        return !hasClientId() || age > Self.safeRetrySeconds
     }
 
     /// The seconds since the tap: on `uptime` for a send of this launch; else on the wall clock, nil when the wall
@@ -156,26 +155,15 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         disk.remove(clientId)
     }
 
-    /// The `user` rows of an event or of a page. A row with the `clientId` of a send removes that send. With no capability
-    /// (or a send with no id), the oldest send whose text the row has, made before the row, goes.
+    /// The `user` rows of an event or of a page. Only a row with the `clientId` of a send removes that send (a text is
+    /// no proof: the same text can come from the web or from the history). A daemon with no capability writes no id:
+    /// its sends show "Not confirmed" 45 s after the answer.
     public func confirm(_ rows: [ChatRow]) {
         defer { expireUnconfirmed() }
         for row in rows where row.kind == .user {
-            if let id = row.clientId, let k = index(id) {
-                remember(pending[k])
-                remove(at: k)
-                continue
-            }
-            guard row.clientId == nil, !usedRows.contains(row.i) else { continue }
-            let rowTime = Date(timeIntervalSince1970: TimeInterval(row.createdAt) / 1000)
-            let byText = !hasClientId()
-            if let k = pending.firstIndex(where: { p in
-                (byText || p.body.clientId == nil) && rowTime >= p.createdAt.addingTimeInterval(-120) && Self.textMatches(send: p.body.text, row: row.text)
-            }) {
-                usedRows.insert(row.i)
-                remember(pending[k])
-                remove(at: k)
-            }
+            guard let id = row.clientId, let k = index(id) else { continue }
+            remember(pending[k])
+            remove(at: k)
         }
     }
 
@@ -209,7 +197,6 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         pending = []
         born = [:]
         taken = [:]
-        usedRows = []
         recentlyConfirmed = []
     }
 
@@ -261,12 +248,6 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         case DaemonError.redirected: return .failed(DaemonError.redirectedText)
         default: return .unknownResult           // no answer, a broken answer, a cancel: the daemon may have it
         }
-    }
-
-    /// The row's text is the send's text, or its first piece (the daemon splits a long text over rows).
-    nonisolated static func textMatches(send: String, row: String) -> Bool {
-        guard !row.isEmpty else { return send.isEmpty }
-        return send == row || (row.count >= 1000 && send.hasPrefix(row))
     }
 
     private func remember(_ p: PendingSend) {

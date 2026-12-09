@@ -232,17 +232,18 @@ final class TestClock: Sendable {
         #expect(!o.retryNeedsConfirmation(p.clientId))                           // the daemon refused it: it has no row to repeat
     }
 
-    @Test func withNoCapabilityTheBodyHasNoClientId() async {
+    /// Review E13: with no capability the body still carries its `clientId`, and only a row with that id confirms the
+    /// send. A row with the same text and no id (an old "hi", or the same text typed in the web) confirms nothing.
+    @Test func withNoCapabilityTheSendStillConfirmsByItsId() async {
         let o = outbox(api: SendFakeAPI(send: [.failure(URLError(.timedOut))]), capability: false)
-        let a = o.enqueue(body("hi"));  let b = o.enqueue(body("hi"));  #expect(a.body.clientId == nil)
+        let a = o.enqueue(body("hi"));  let b = o.enqueue(body("hi"))
+        #expect(a.body.clientId == a.clientId);  #expect(b.body.clientId == b.clientId)
         await o.deliver(a.clientId)
-        #expect(o.retryNeedsConfirmation(a.clientId))                            // "This message may be sent already. Send again?"
+        #expect(o.retryNeedsConfirmation(a.clientId))                            // the daemon cannot tell a Retry from a new send
         o.confirm([userRow(9, "hi")])
-        #expect(o.pending.map(\.clientId) == [b.clientId])                         // the oldest send with that text goes
-        o.confirm([userRow(9, "hi")])                                             // the same row again (a page after the socket)
-        #expect(o.pending.map(\.clientId) == [b.clientId])
-        o.confirm([userRow(3, "hi", afterSeconds: -3600)])                         // an old "hi" of the history is not this send
-        #expect(o.pending.map(\.clientId) == [b.clientId])
+        #expect(o.pending.map(\.clientId) == [a.clientId, b.clientId], "a row with the same text and no id confirmed a send")
+        o.confirm([userRow(10, "hi", clientId: b.clientId)])
+        #expect(o.pending.map(\.clientId) == [a.clientId])
     }
 
     @Test func aLongTextConfirmsOneTime() async {
@@ -253,12 +254,18 @@ final class TestClock: Sendable {
         #expect(o.pending.map(\.clientId) == [b.clientId])                         // the rows after the first carry no id and touch no other send
     }
 
-    @Test func aLongTextConfirmsByItsFirstPieceWithNoCapability() async {
-        let long = String(repeating: "a", count: 30_000) + "tail"
-        let o = outbox(api: SendFakeAPI(), capability: false);  let a = o.enqueue(body(long))
-        await o.deliver(a.clientId)
-        o.confirm([userRow(9, String(long.prefix(30_000))), userRow(10, "tail")])
-        #expect(o.pending.isEmpty)
+    /// Review E13: a send of an earlier version (its file has no `clientId` in the body) gets its id at the load, so a
+    /// Retry carries it and only its row confirms it.
+    @Test func aRestoredSendWithNoIdInItsBodyGetsOne() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = PendingSend(clientId: "c-old", body: body("hi"), state: .sending, createdAt: clock.now)
+        try JSONEncoder().encode(old).write(to: folder.appendingPathComponent("c-old.json"))
+        let api = SendFakeAPI();  let o = outbox(api: api)
+        #expect(o.pending.first?.body.clientId == "c-old")
+        o.confirm([userRow(9, "hi")])
+        #expect(o.pending.count == 1, "a row with the same text and no id confirmed a send")
+        await o.retry("c-old")
+        #expect(api.sent.map(\.clientId) == ["c-old"])
     }
 
     @Test func twoSendsKeepTheirOrder() async {
