@@ -18,6 +18,7 @@ import { accountIdFor, tokenAccountId, codexAccountId, codexLoginChangedAt } fro
 import { UsageGauge } from '../limits/gauge.js';
 import { createCodexRefresh, type CodexRefresh } from '../limits/codex-refresh.js';
 import { createCodexPoll, type CodexPoll } from '../limits/codex-poll.js';
+import { createAgyPoll } from '../limits/agy-poll.js';
 import { createClaudeProbe } from '../limits/claude-probe.js';
 import { createClaudeUsageReader, readClaudeToken } from '../limits/claude-usage.js';
 import { childEnv } from '../platform/inherited-env.js';
@@ -154,11 +155,18 @@ export function wireLimits(i: LimitInputs): LimitServices {
     // `cli` too gets its overlay (an empty token): a probe of the CLI login must not run on another login (spec 2026-11-23).
     env: (accountId = 'cli') => childEnv(i.spawnEnv(), accounts.spawnEnv('claude-code', { accountId })),
   });
+  // Antigravity's weekly limit from `agy usage --json` (agy-poll.ts, spec 2026-12-08), run with the env of a
+  // thread of the account: an added account's home folder is made first (prepare), then HOME points at it.
+  const pollAgy = createAgyPoll({
+    snapshots: limitSnapshots, accountFor: limitAccount,
+    env: (accountId) => childEnv(i.spawnEnv(), accounts.threadEnv('antigravity', { accountId })),
+  });
+  const polls = { antigravity: (accountId: string) => pollAgy(accountId) };
   const remote = !i.network ? {}
     : tokenless
-      ? { pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), probeClaude: getUsage }
+      ? { pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), probeClaude: getUsage, polls }
       : {
-        pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), claudeCredits: (accountId?: string) => readClaudeUsage.credits(accountId), readClaudeUsage,
+        pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), claudeCredits: (accountId?: string) => readClaudeUsage.credits(accountId), readClaudeUsage, polls,
         // An account with a login folder (a full sign-in, spec 2026-11-24) holds no token here: its
         // figures come from Claude Code's own get_usage request, with no model turn, as on a hosted box.
         probeClaude: (accountId?: string) => (accountId && accountId !== 'cli' && accounts.claudeConfigDir(accountId) ? getUsage(accountId) : probeClaude(accountId)),

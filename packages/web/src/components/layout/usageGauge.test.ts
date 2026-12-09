@@ -192,3 +192,43 @@ describe('a Codex Business account: credits only (2026-11-07)', () => {
     expect(usageTables(biz(), NOW)[0].rows.map((x) => x.label)).toContain('Credits');
   });
 });
+
+describe('Antigravity model groups (2026-12-08)', () => {
+  const W = (p: number, at = NOW + 50 * H) => ({ usedPercent: p, resetsAt: at });
+  const agy = (groups: { name: string; window: string; usedPercent: number; resetsAt: number | null }[]): UsageSummaryProvider => ({
+    provider: 'antigravity', accountId: 'cli', label: 'CLI login', asOf: NOW - 60_000,
+    windows: { seven_day: W(Math.max(...groups.map((g) => g.usedPercent))) }, groups,
+  });
+
+  it('two groups: one row for each group by name, no weekly row, and the main row is the group with the most used', () => {
+    const [m] = ringModels(sum([agy([{ name: 'Gemini Models', window: 'weekly', usedPercent: 10, resetsAt: NOW + 50 * H }, { name: 'Other Models', window: 'weekly', usedPercent: 60, resetsAt: NOW + 60 * H }])]), NOW, 'UTC');
+    expect(m.rows.map((r) => r.label).sort()).toEqual(['Gemini Models', 'Other Models']);
+    expect(m.rows.map((r) => r.label)).not.toContain('weekly');
+    expect(m.main.label).toBe('Other Models');
+    expect(m.main.left).toBe(40);
+    expect(m.main.reset).toMatch(/^resets /);
+  });
+
+  it('one group: one weekly row', () => {
+    const [m] = ringModels(sum([agy([{ name: 'Gemini Models', window: 'weekly', usedPercent: 3, resetsAt: NOW + 50 * H }])]), NOW, 'UTC');
+    expect(m.rows.map((r) => r.label)).toEqual(['weekly']);
+    expect(m.main.left).toBe(97);
+  });
+
+  it('a group past its reset has no row', () => {
+    const [m] = ringModels(sum([agy([{ name: 'Gemini Models', window: 'weekly', usedPercent: 10, resetsAt: NOW - H }, { name: 'Other Models', window: 'weekly', usedPercent: 60, resetsAt: NOW + 60 * H }])]), NOW, 'UTC');
+    expect(m.rows.map((r) => r.label)).toEqual(['Other Models']);
+  });
+
+  it('the name of an Antigravity entry is Antigravity', () => {
+    const p = agy([{ name: 'G', window: 'weekly', usedPercent: 1, resetsAt: null }]);
+    expect(entryName(p, [p])).toBe('Antigravity');
+  });
+
+  it('the chip marks Grok G and Antigravity A beside another tool', () => {
+    const a = agy([{ name: 'G', window: 'weekly', usedPercent: 90, resetsAt: null }]);
+    expect(chipModel(sum([claude(1, 2), a]), NOW)!.mark).toBe('A');
+    const grok: UsageSummaryProvider = { provider: 'grok', asOf: NOW - 60_000, windows: { seven_day: W(95) } };
+    expect(chipModel(sum([claude(1, 2), grok]), NOW)!.mark).toBe('G');
+  });
+});

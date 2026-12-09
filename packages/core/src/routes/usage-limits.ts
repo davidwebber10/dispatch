@@ -9,11 +9,11 @@ import { createCodexRefresh, type CodexRefresh, type CodexRefreshOpts } from '..
 import { accountIdOf, type UsageSummary } from '../limits/gauge.js';
 import { isAgentType } from '../providers/agent-types.js';
 
-const REPORTING = new Set(['claude-code', 'codex']);
+const REPORTING = new Set(['claude-code', 'codex', 'antigravity']);
 
 /**
  * GET /api/usage-limits?terminalId=… : the account's limit figures for the thread's provider, plus
- * the pause #106 put on this thread. Grok and OpenCode report no limits.
+ * the pause #106 put on this thread. Antigravity reports through its usage poll (agy-poll.ts); Grok and OpenCode report no limits.
  */
 export function createUsageLimitsRouter(db: Database.Database, snapshots: LimitSnapshots, opts: CodexRefreshOpts & {
   /** The daemon's shared refresher (the gauge tick uses it too, so the 30 s throttle holds for both). */

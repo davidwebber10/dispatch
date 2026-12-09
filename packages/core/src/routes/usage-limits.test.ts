@@ -46,6 +46,14 @@ describe('GET /api/usage-limits', () => {
       expect(b).toMatchObject({ supported: false, snapshot: null });
     }
   });
+  it('an Antigravity thread gets the snapshot of its account (the usage poll, 2026-12-08)', async () => {
+    term('a1', 'antigravity');
+    db.prepare('UPDATE terminals SET config = ? WHERE id = ?').run(JSON.stringify({ accountId: 'a2' }), 'a1');
+    snaps.record('antigravity', 'acct-A', { seven_day: { usedPercent: 12, resetsAt: NOW + 1000 } }, NOW, undefined, true, { groups: [{ name: 'G', window: 'weekly', usedPercent: 12, resetsAt: NOW + 1000 }] }, 'a2');
+    const b = (await request(app()).get('/api/usage-limits?terminalId=a1')).body;
+    expect(b).toMatchObject({ provider: 'antigravity', accountId: 'a2', supported: true });
+    expect(b.snapshot.windows.seven_day.usedPercent).toBe(12);
+  });
   it('shows the pause #106 put on the thread, but not a woken one', async () => {
     term('c1', 'claude-code');
     parksDb.upsert(db, { terminal_id: 'c1', provider: 'claude-code', kind: 'session', resets_at: NOW + 5000, wake_at: NOW + 6000, message: 'm', parsed: 1, attempts: 0, state: 'parked', parked_at: NOW }, NOW);

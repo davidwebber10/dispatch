@@ -1227,3 +1227,128 @@ describe('Claude read back-off and usage access (W1-H)', () => {
     expect(g.claudeUsageAccess('cli')).toBeNull(); // nothing known: no state is claimed
   });
 });
+
+// The Antigravity usage poll (spec 2026-12-08, 5.4): `agy usage --json` for each account, in the tick.
+describe('provider polls (Antigravity)', () => {
+  const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  const refs = () => [{ provider: 'antigravity', accountId: 'cli', label: 'CLI login' }, { provider: 'antigravity', accountId: 'a2', label: 'Second' }];
+  const POLL = 5 * MIN;
+  let calls: string[];
+  let g: UsageGauge;
+  const build = (more: Record<string, unknown> = {}) => {
+    gauge.stop();
+    calls = [];
+    g = new UsageGauge({ db, snapshots: snaps, accountFor: (_p, id) => `acct:${id ?? 'cli'}`, now: () => clock, zone: ZONE, broadcast: () => {}, accounts: refs,
+      polls: { antigravity: async (id: string) => { calls.push(id); return true; } }, ...more });
+  };
+  const figure = (id: string, used = 10) => snaps.record('antigravity', `acct:${id}`, { seven_day: { usedPercent: used, resetsAt: WEEK } }, clock, undefined, true, undefined, id);
+  const active = (id: string, type: string, at = clock) => { thread(id, type); db.prepare('UPDATE terminals SET last_activity_at = ? WHERE id = ?').run(new Date(at).toISOString(), id); };
+  afterEach(() => { g?.stop(); });
+
+  it('a poll of a provider runs for each of its accounts, at most one time in pollMs', async () => {
+    build();
+    active('ag1', 'antigravity');
+    g.tick(); await flush();
+    expect(calls.sort()).toEqual(['a2', 'cli']);
+    clock += MIN;
+    g.tick(); await flush();
+    expect(calls).toHaveLength(2);
+    clock = T0 + POLL;
+    db.prepare('UPDATE terminals SET last_activity_at = ? WHERE id = ?').run(new Date(clock).toISOString(), 'ag1');
+    g.tick(); await flush();
+    expect(calls).toHaveLength(4);
+  });
+
+  it('an idle Mac is not polled, but an account with no figure gets its first read', async () => {
+    build();
+    figure('cli');
+    g.tick(); await flush();
+    expect(calls).toEqual(['a2']); // no figure yet: read once, active or not
+    clock += POLL + MIN;
+    g.tick(); await flush();
+    expect(calls).toEqual(['a2']); // nothing active: no read, also not again for the account with no figure
+  });
+
+  it('only a thread of the polled harness counts as active: a busy Claude thread runs no agy', async () => {
+    build();
+    figure('cli'); figure('a2');
+    active('c1', 'claude-code');
+    g.tick(); await flush();
+    expect(calls).toEqual([]);
+    active('ag1', 'antigravity', clock - 20 * MIN); // within claudeIdleMs (30 minutes)
+    g.tick(); await flush();
+    expect(calls.sort()).toEqual(['a2', 'cli']);
+    clock += 31 * MIN; // the Antigravity thread went idle more than 30 minutes ago
+    g.tick(); await flush();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a working Antigravity thread counts as active however old its last activity', async () => {
+    build();
+    figure('cli'); figure('a2');
+    active('ag1', 'antigravity', clock - 5 * 60 * MIN);
+    db.prepare("UPDATE terminals SET status = 'working' WHERE id = ?").run('ag1');
+    g.tick(); await flush();
+    expect(calls.sort()).toEqual(['a2', 'cli']);
+  });
+
+  it('an archived Antigravity thread does not count as active', async () => {
+    build();
+    figure('cli'); figure('a2');
+    active('ag1', 'antigravity');
+    db.prepare('UPDATE terminals SET archived_at = ? WHERE id = ?').run(new Date(clock).toISOString(), 'ag1');
+    g.tick(); await flush();
+    expect(calls).toEqual([]);
+  });
+
+  it('a new account gets its first read when the accounts change, with nothing active', async () => {
+    build();
+    figure('cli'); figure('a2');
+    g.tick(); await flush();
+    expect(calls).toEqual([]);
+    const three = [...refs(), { provider: 'antigravity', accountId: 'a3', label: 'Third' }];
+    (g as unknown as { d: { accounts: () => unknown } }).d.accounts = () => three;
+    g.accountsChanged(); await flush();
+    expect(calls).toEqual(['a3']);
+  });
+
+  it('a poll that throws or rejects does not stop the tick or the other accounts', async () => {
+    gauge.stop();
+    calls = [];
+    g = new UsageGauge({ db, snapshots: snaps, accountFor: (_p, id) => `acct:${id ?? 'cli'}`, now: () => clock, zone: ZONE, broadcast: () => {}, accounts: refs,
+      polls: { antigravity: async (id: string) => { calls.push(id); if (id === 'cli') throw new Error('boom'); return true; } } });
+    g.tick(); await flush();
+    expect(calls.sort()).toEqual(['a2', 'cli']);
+  });
+
+  it('refreshNow reads the polled providers, and the harness filter holds', async () => {
+    const claudeReads: string[] = [];
+    build({ accounts: () => [{ provider: 'claude-code', accountId: 'cli', label: 'CLI' }, ...refs()], readClaudeUsage: async (id = 'cli') => { claudeReads.push(id); return true; } });
+    figure('cli'); figure('a2');
+    await g.refreshNow('antigravity');
+    expect(calls).toEqual(['cli', 'a2']);
+    expect(claudeReads).toEqual([]);
+    await g.refreshNow('codex');
+    expect(calls).toHaveLength(2);
+    await g.refreshNow();
+    expect(calls).toHaveLength(4);
+    expect(claudeReads).toEqual(['cli']);
+  });
+
+  it('the summary of an Antigravity account carries its groups', () => {
+    build();
+    const groups = [{ name: 'Gemini Models', window: 'weekly', usedPercent: 10.4, resetsAt: WEEK }, { name: 'Other Models', window: 'weekly', usedPercent: 59.6, resetsAt: WEEK }];
+    snaps.record('antigravity', 'acct:a2', { seven_day: { usedPercent: 59.6, resetsAt: WEEK } }, clock, undefined, true, { groups }, 'a2');
+    const p = g.summary().providers.find((x) => x.provider === 'antigravity' && x.accountId === 'a2')!;
+    expect(p.label).toBe('Second');
+    expect(p.windows.seven_day.usedPercent).toBe(60);
+    expect(p.groups).toEqual([{ name: 'Gemini Models', window: 'weekly', usedPercent: 10, resetsAt: WEEK }, { name: 'Other Models', window: 'weekly', usedPercent: 60, resetsAt: WEEK }]);
+  });
+
+  it('a crossing of the weekly Antigravity window warns, as any counted window does', () => {
+    build({ push: { notifyAccount: async (i: { title: string; body: string; tag: string }) => { pushes.push(i); } } });
+    snaps.addRecordListener((p, id) => g.onRecord(p, id));
+    snaps.record('antigravity', 'acct:a2', { seven_day: { usedPercent: 85, resetsAt: WEEK } }, clock, undefined, true, undefined, 'a2');
+    expect(pushes.map((p) => p.title)).toEqual(['Antigravity (Second) usage at 85%']);
+  });
+});

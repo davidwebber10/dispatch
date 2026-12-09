@@ -137,6 +137,18 @@ describe('LimitSnapshots', () => {
     expect(s.get('claude-code', 'x')).toBeNull();
     expect(new LimitSnapshots(db).get('codex', 'x')).toMatchObject({ plan: 'plus', windows: { seven_day: { usedPercent: 7 } } });
   });
+  it('keeps the model groups of a report (Antigravity); a later report with no extras carries them forward, as spend is', () => {
+    const { db, s } = fresh();
+    const groups = [{ name: 'Gemini Models', window: 'weekly', usedPercent: 10, resetsAt: NOW + 5000 }, { name: 'Other Models', window: 'weekly', usedPercent: 60, resetsAt: NOW + 6000 }];
+    s.record('antigravity', 'acct:a2', { seven_day: { usedPercent: 60, resetsAt: NOW + 6000 } }, NOW, undefined, true, { groups }, 'a2');
+    expect(s.get('antigravity', 'acct:a2', 'a2')!.groups).toEqual(groups);
+    s.record('antigravity', 'acct:a2', { seven_day: { usedPercent: 61, resetsAt: NOW + 6000 } }, NOW + 10, undefined, true, undefined, 'a2');
+    expect(s.get('antigravity', 'acct:a2', 'a2')!.groups).toEqual(groups);
+    expect(new LimitSnapshots(db).get('antigravity', 'acct:a2', 'a2')!.groups).toEqual(groups);
+    const one = [groups[0]];
+    s.record('antigravity', 'acct:a2', { seven_day: { usedPercent: 10, resetsAt: NOW + 5000 } }, NOW + 20, undefined, true, { groups: one }, 'a2');
+    expect(s.get('antigravity', 'acct:a2', 'a2')!.groups).toEqual(one);
+  });
 });
 
 describe('record listener (#127)', () => {

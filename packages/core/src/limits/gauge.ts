@@ -63,6 +63,8 @@ const DEFAULTS = {
   sameWindowMs: 10 * MIN,
   /** With no active Codex thread, ask Codex directly at most this often. */
   codexPollMs: 5 * MIN,
+  /** A provider poll (`polls`, Antigravity) reads each account at most this often, while a thread of its harness is active. */
+  pollMs: 5 * MIN,
   /** Claude figures older than this get a background probe (a Pretty thread's turns keep them fresher). */
   claudeStaleMs: 5 * MIN,
   /** The usage read (claude-usage.ts) is one cheap request: run it this often while something is active. */
@@ -137,6 +139,12 @@ export interface GaugeDeps {
   accounts?: () => AccountRef[];
   /** Codex writes its limits into the session file: read the newest for one thread (throttled by its owner). */
   refreshCodex?: (terminalId: string, externalId: string | null, accountId?: string) => boolean;
+  /**
+   * Readers by terminal type for a provider whose figures come only from a read (Antigravity: agy-poll.ts).
+   * The tick reads each account of the provider at most every `pollMs` while a thread of that type is
+   * active, and an account with no figure once with nothing active. True when figures were recorded.
+   */
+  polls?: Record<string, (accountId: string) => Promise<boolean>>;
   /** Ask Codex itself for one account's limits (codex-poll.ts): used when no thread of that account gave a newer figure. */
   pollCodex?: (accountId?: string) => Promise<boolean>;
   /** Codex's banked limit resets, from the last direct read. */
@@ -216,6 +224,8 @@ export class UsageGauge {
       ...(credits && credits.available > 0 ? { resetCredits: credits } : {}),
       ...(s.spend ? { spend: s.spend } : {}),
       ...(s.creditBalance ? { creditBalance: s.creditBalance } : {}),
+      // Each model group (Antigravity), its percent rounded as the windows are.
+      ...(s.groups?.length ? { groups: s.groups.map((g) => ({ ...g, usedPercent: Math.round(g.usedPercent) })) } : {}),
     };
   }
 
@@ -411,7 +421,11 @@ export class UsageGauge {
 
   /** The accounts changed (one added or removed): broadcast at once. */
   /** An account added or removed: broadcast, and read a new account at once (it has no figures yet). */
-  accountsChanged(): void { this.flush(); try { this.maybeProbeClaude(); } catch (err) { console.warn('[usage-gauge] account read failed:', err); } }
+  accountsChanged(): void {
+    this.flush();
+    try { this.maybeProbeClaude(); } catch (err) { console.warn('[usage-gauge] account read failed:', err); }
+    try { this.maybePoll(); } catch (err) { console.warn('[usage-gauge] account poll failed:', err); }
+  }
 
   private lastCodexPoll = new Map<string, number>();
   private codexPolling = new Set<string>();
@@ -566,6 +580,9 @@ export class UsageGauge {
         this.lastCodexPoll.set(id, now);
         this.codexPolling.add(id);
         reads.push(this.d.pollCodex(id).catch(() => false).finally(() => { this.codexPolling.delete(id); }));
+      } else if (this.d.polls?.[a.provider]) {
+        const p = this.startPoll(a.provider, id, now);
+        if (p) reads.push(p);
       }
     }
     await Promise.allSettled(reads);
@@ -602,6 +619,7 @@ export class UsageGauge {
       // their files hold nothing new, as after a restart that stamps activity) is asked directly.
       const recorded = this.refreshCodexThreads();
       this.maybePollCodex(recorded);
+      this.maybePoll();
     } finally {
       this.schedule();
     }
@@ -654,6 +672,58 @@ export class UsageGauge {
       this.codexPolling.add(a.accountId);
       const id = a.accountId;
       void this.d.pollCodex(id).catch(() => false).finally(() => { this.codexPolling.delete(id); });
+    }
+  }
+
+  /** When each provider poll last read an account, keyed `${provider}|${accountId}`. An entry also means the account had its first read. */
+  private lastPoll = new Map<string, number>();
+  private polling = new Set<string>();
+
+  /** Start one poll of an account, unless one runs. Never throws; the promise never rejects. */
+  private startPoll(provider: string, accountId: string, now: number): Promise<unknown> | null {
+    const read = this.d.polls?.[provider];
+    const key = `${provider}|${accountId}`;
+    if (!read || this.polling.has(key)) return null;
+    this.lastPoll.set(key, now);
+    this.polling.add(key);
+    let p: Promise<unknown>;
+    try { p = read(accountId); } catch { p = Promise.resolve(false); }
+    return p.catch(() => false).finally(() => { this.polling.delete(key); });
+  }
+
+  /**
+   * The provider polls (Antigravity, spec 2026-12-08): no timer of their own, they run in the tick. Each
+   * account is read at most every `pollMs`, and only while a thread of the provider's type works or was
+   * active within `claudeIdleMs`: an idle Mac, or one busy with other tools only, runs no such read. An
+   * account with no figure yet (just added, or the first tick after a start) is read once, active or not.
+   * The New Thread window asks for a read when it opens (refreshNow with a harness), which covers the rest.
+   */
+  private maybePoll(): void {
+    const polls = this.d.polls;
+    if (!polls) return;
+    const now = this.now();
+    const since = new Date(now - this.o.claudeIdleMs).toISOString();
+    const activeOf = new Map<string, boolean>();
+    for (const a of this.accountRefs()) {
+      if (!polls[a.provider]) continue;
+      const key = `${a.provider}|${a.accountId}`;
+      if (this.polling.has(key)) continue;
+      let active = activeOf.get(a.provider);
+      if (active === undefined) {
+        active = !!this.d.db.prepare(
+          "SELECT 1 FROM terminals WHERE type = ? AND archived_at IS NULL AND (status = 'working' OR last_activity_at >= ?) LIMIT 1",
+        ).get(a.provider, since);
+        activeOf.set(a.provider, active);
+      }
+      const last = this.lastPoll.get(key);
+      if (active) {
+        if (last !== undefined && now - last < this.o.pollMs) continue;
+      } else {
+        // Nothing active: only the first read of an account with no figure.
+        if (last !== undefined) continue;
+        if (this.d.snapshots.get(a.provider, this.d.accountFor(a.provider, a.accountId), a.accountId)) continue;
+      }
+      void this.startPoll(a.provider, a.accountId, now);
     }
   }
 
