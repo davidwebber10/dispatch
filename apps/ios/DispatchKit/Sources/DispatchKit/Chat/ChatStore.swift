@@ -44,8 +44,11 @@ import Observation
     @ObservationIgnored private var pending: [ChatRow] = []
     /// The tail loads in flight (`loadTail`, `resyncAfterReconnect`).
     @ObservationIgnored private var tailLoads = 0
-    /// The resync that a row after a gap started (one at a time).
-    @ObservationIgnored private var gapResync: Task<Void, Never>?
+    /// The resync that a row after a gap or a reopen of the socket started.
+    @ObservationIgnored private var autoResync: Task<Void, Never>?
+    @ObservationIgnored private var autoResyncs = 0
+    /// The socket was open once: a later `.open` is a reconnect.
+    @ObservationIgnored private var sawOpen = false
     // The settings arrive three ways (a GET, a save, the `endless:settings` broadcast); see stores/endless.ts.
     @ObservationIgnored private var getGen = 0
     @ObservationIgnored private var writeGen = 0
@@ -149,6 +152,24 @@ import Observation
         }
     }
 
+    /// One item of the socket's ordered stream (`EventsSocket.signals`). An `.open` after the first one is a
+    /// reconnect: the live text goes at once (before the next frame), and a resync starts.
+    public func take(_ signal: SocketSignal) {
+        switch signal {
+        case .event(let e):
+            apply(e)
+        case .link(.open):
+            if sawOpen {
+                liveText = ""; liveThinking = ""
+                textGap = true; thinkingGap = true
+                startResync()
+            }
+            sawOpen = true
+        case .link:
+            break
+        }
+    }
+
     /// After a socket reconnect (frames were lost): the live text goes, then the settings, the tail and the
     /// state load again. A window of a search jump stays as it is ("Back to latest" goes to the tail).
     public func resyncAfterReconnect() async {
@@ -187,7 +208,7 @@ import Observation
     /// Empties the store (a revoke). The caller wipes the cache.
     public func clear() {
         gen += 1
-        gapResync?.cancel(); gapResync = nil; pending = []
+        autoResync?.cancel(); autoResync = nil; pending = []; sawOpen = false
         rows = []; hasMore = false; atTail = true; focus = nil; loaded = false; loadingOlder = false
         turn = TurnState(status: .idle, error: nil); liveText = ""; liveThinking = ""; textGap = false; thinkingGap = false
         settings = nil; unavailable = nil; signedOut = []
@@ -250,15 +271,19 @@ import Observation
         } else if let last = rows.last?.i, row.i != last + 1 {
             guard row.i > last else { return }
             if !pending.contains(where: { $0.i == row.i }) { pending.append(row) }
-            if tailLoads == 0 && gapResync == nil {
-                gapResync = Task { [weak self] in
-                    await self?.resyncAfterReconnect()
-                    self?.gapResync = nil
-                }
-            }
+            if tailLoads == 0 && autoResync == nil { startResync() }
         } else {
             rows.append(row)
             cache.extend(with: [row])
+        }
+    }
+
+    private func startResync() {
+        autoResyncs += 1
+        let mine = autoResyncs
+        autoResync = Task { [weak self] in
+            await self?.resyncAfterReconnect()
+            if self?.autoResyncs == mine { self?.autoResync = nil }
         }
     }
 

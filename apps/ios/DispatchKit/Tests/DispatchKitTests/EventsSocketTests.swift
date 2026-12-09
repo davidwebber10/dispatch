@@ -229,6 +229,25 @@ func socketRequest() -> URLRequest {
         await s.stop()
     }
 
+    /// Review C3: the frames and the link changes come in one stream, in the order in which they happened.
+    @Test func signalsKeepTheOrderOfFramesAndLinkChanges() async {
+        let first = FakeConnection(), second = FakeConnection()
+        let connector = FakeConnector([.open(first), .open(second)])
+        let s = EventsSocket(request: socketRequest, connector: connector, sleep: Sleeper(hang: [ReconnectPolicy.connectTimeout]).function)
+        let signals = Collector(s.signals)
+        await s.start()
+        await signals.wait { $0.contains(.link(.open)) }
+        await first.push(#"{"type":"endless:delta","kind":"text","text":"old"}"#)
+        await signals.wait { $0.count >= 3 }
+        first.close()
+        await signals.wait { $0.filter { $0 == .link(.open) }.count >= 2 }
+        await second.push(#"{"type":"endless:delta","kind":"text","text":"new"}"#)
+        let got = await signals.wait { $0.count >= 7 }
+        #expect(got == [.link(.connecting), .link(.open), .event(.delta(.text, "old")), .link(.closed), .link(.connecting), .link(.open),
+                        .event(.delta(.text, "new"))])
+        await s.stop()
+    }
+
     @Test func stopEndsTheSocketAndNothingConnectsAgain() async {
         let conn = FakeConnection()
         let connector = FakeConnector([.open(conn)])

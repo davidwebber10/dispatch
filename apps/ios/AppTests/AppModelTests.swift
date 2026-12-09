@@ -20,6 +20,27 @@ final class StuckTransport: HTTPTransport {
     }
 }
 
+/// A scene's transport that counts each path and can hold the requests of chosen paths (until `release()`)
+/// or never answer them (`never`).
+final class GateTransport: HTTPTransport {
+    private let inner: HTTPTransport
+    private let state = Mutex<(counts: [String: Int], held: Set<String>, never: Set<String>, waiting: [CheckedContinuation<Void, Never>])>(([:], [], [], []))
+    init(scene: String, never: Set<String> = []) {
+        inner = FixtureTransport(directory: Bundle.main.url(forResource: "Scenes", withExtension: nil)!.appendingPathComponent(scene, isDirectory: true))
+        state.withLock { $0.never = never }
+    }
+    func count(_ path: String) -> Int { state.withLock { $0.counts[path] ?? 0 } }
+    func hold(_ path: String) { state.withLock { _ = $0.held.insert(path) } }
+    func release() { let w = state.withLock { s in defer { s.waiting = []; s.held = [] }; return s.waiting }; w.forEach { $0.resume() } }
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let path = request.url?.path ?? ""
+        let (held, never) = state.withLock { s in s.counts[path, default: 0] += 1; return (s.held.contains(path), s.never.contains(path)) }
+        if never { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
+        if held { await withCheckedContinuation { c in state.withLock { $0.waiting.append(c) } } }
+        return try await inner.send(request)
+    }
+}
+
 @MainActor
 final class AppModelTests: XCTestCase {
     private let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("app-model-\(UUID().uuidString).sqlite")
@@ -108,6 +129,23 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(AppModel.pairingMessage(for: DaemonError.redirected(status: 302), address: a), "The Mac's address sent the app to another address.")
         XCTAssertEqual(AppModel.plainHTTPWarning(DaemonAddress("http://203.0.113.9:3456")!), "This address uses plain HTTP on a public network. Other people can read the traffic.")
         XCTAssertNil(AppModel.plainHTTPWarning(a))
+    }
+
+    /// Review C3: a check runs in its own task, one at a time. Ten `.closed` in a row while one runs give no other.
+    func testTenClosedLinksInARowGiveOneCheck() async throws {
+        let gate = GateTransport(scene: "chat")
+        let m = try model(scene: "chat", transport: gate)
+        await m.start()
+        let before = gate.count("/api/whoami")
+        gate.hold("/api/whoami")
+        for _ in 0..<10 { m.linkChanged(.closed) }
+        for _ in 0..<200 where gate.count("/api/whoami") == before { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(gate.count("/api/whoami"), before + 1)
+        gate.release()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(gate.count("/api/whoami"), before + 1)
+        XCTAssertEqual(m.phase, .ready)
     }
 
     func testDisconnectWipesTheCacheAndKeepsTheAddress() async throws {

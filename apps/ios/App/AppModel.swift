@@ -44,7 +44,8 @@ import DispatchKit
     @ObservationIgnored private var socket: EventsSocket?
     @ObservationIgnored private var socketTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
-    @ObservationIgnored private var checking = false
+    /// The check that runs (one at a time: a request while one runs joins it).
+    @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var pathSeen = false
 
     init(environment: AppEnvironment) {
@@ -120,11 +121,29 @@ import DispatchKit
         await check()
     }
 
-    /// Asks the Mac whether this iPhone is still paired, and for its facts.
+    /// Asks the Mac whether this iPhone is still paired, and for its facts. It runs in its own task, one at a time:
+    /// a call while a check runs waits for that check and starts no other.
     func check() async {
-        guard let client, !checking else { return }
-        checking = true
-        defer { checking = false }
+        await (checkTask ?? startCheck()).value
+    }
+
+    /// A check with no wait (a link change): joins the one that runs, if any.
+    func requestCheck() {
+        if checkTask == nil { startCheck() }
+    }
+
+    @discardableResult
+    private func startCheck() -> Task<Void, Never> {
+        let task = Task { [weak self] in
+            await self?.runCheck()
+            self?.checkTask = nil
+        }
+        checkTask = task
+        return task
+    }
+
+    private func runCheck() async {
+        guard let client else { return }
         switch await client.check() {
         case .paired(let f):
             facts = f
@@ -185,28 +204,30 @@ import DispatchKit
         let socket = EventsSocket(request: { client.eventsRequest() }, connector: connector)
         self.socket = socket
         hasOpened = false
+        // One ordered stream: the store learns of a reconnect before the next frame.
         socketTasks = [
-            Task { [weak self] in for await event in socket.events { self?.chat.apply(event) } },
-            Task { [weak self] in for await state in socket.states { await self?.linkChanged(state) } },
+            Task { [weak self] in for await signal in socket.signals { self?.take(signal) } },
         ]
         await socket.start()
         watchPath()
     }
 
-    private func linkChanged(_ state: LinkState) async {
+    private func take(_ signal: SocketSignal) {
+        // The store drops the live text and resyncs on a reconnect (frames were lost; deltas are not replayed).
+        chat.take(signal)
+        if case .link(let state) = signal { linkChanged(state) }
+    }
+
+    /// A change of the link. The check runs in its own task and never holds up the next frame.
+    func linkChanged(_ state: LinkState) {
         link = state
         switch state {
         case .open:
-            if hasOpened {
-                // Frames were lost while the link was down (deltas are not replayed).
-                async let resync: Void = chat.resyncAfterReconnect()
-                async let checked: Void = check()
-                _ = await (resync, checked)
-            }
+            if hasOpened { requestCheck() }
             hasOpened = true
         case .closed:
             // The reason for the status line, from an answer of the Mac (one check at a time).
-            await check()
+            requestCheck()
         case .connecting:
             break
         }

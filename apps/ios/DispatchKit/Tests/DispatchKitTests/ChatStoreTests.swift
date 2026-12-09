@@ -68,6 +68,27 @@ import Testing
         s.apply(.message(row(61, .unii, "dup")));  #expect(s.rows.filter { $0.i == 61 }.count == 1)
     }
 
+    /// Review C3: delta, closed, open, delta. The store learns of the open in order with the frames: the first
+    /// delta's text is gone before the second delta is applied, and the open starts the resync by itself.
+    @Test func aReopenInTheSignalsDropsTheLiveTextBeforeTheNextDelta() async {
+        let api = FakeAPI(tail: rows(1...61), turn: .init(status: .idle, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        api.set { $0.gated = true }
+        s.take(.link(.connecting));  s.take(.link(.open))
+        s.take(.event(.turn(.init(status: .running, error: nil))));  s.take(.event(.delta(.text, "half a rep")))
+        #expect(s.liveText == "half a rep")
+        #expect(api.messageCalls.isEmpty)                                 // the first open is not a reconnect
+        s.take(.link(.closed));  s.take(.link(.connecting));  s.take(.link(.open))
+        #expect(s.liveText == "")
+        s.take(.event(.delta(.text, "ly that lost its start")))
+        #expect(s.liveText == "")
+        await waitUntil { api.messageCalls.count == 1 }
+        #expect(api.messageCalls.count == 1)
+        api.release()
+        await waitUntil { s.rows.last?.i == 61 }
+        #expect(s.rows.map(\.i) == Array(1...61));  #expect(s.turn.status == .idle)
+    }
+
     @Test func aReplyThatEndedDuringTheSleepComesFromTheTail() async {
         let api = FakeAPI(tail: rows(1...60) + [row(61, .unii, "The whole reply.")], turn: .init(status: .idle, error: nil))
         let s = store(api: api, rows: rows(1...60))
