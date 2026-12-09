@@ -32,6 +32,18 @@ export function cleanNoticeText(raw: unknown): string | null {
   return text;
 }
 
+/**
+ * One clean line for a notification part: the same unsafe characters as `cleanNoticeText`, each run of white
+ * space as one space, clipped to `max` code points. Empty when nothing usable is left. A notification title
+ * (project name, thread label) and an Inbox body use it.
+ */
+export function cleanNoticeLine(raw: unknown, max: number): string {
+  if (typeof raw !== 'string') return '';
+  const line = raw.replace(UNSAFE_RUN, ' ').replace(/\s+/g, ' ').trim();
+  const points = Array.from(line);
+  return points.length <= max ? line : points.slice(0, max).join('').trim();
+}
+
 export type NotifyOutcome =
   | { ok: true }
   | { ok: false; status: 400 | 404 | 429; error: 'bad_text' | 'not_found' | 'rate_limited'; message: string };

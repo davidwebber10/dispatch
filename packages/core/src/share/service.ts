@@ -36,6 +36,8 @@ import type { AvailableTab, ShareTabSource } from './tabs.js';
 import { LiveStream, liveText, type LiveSource } from './live.js';
 import { LIVE_LIMITS, type StateFrame } from './protocol.js';
 import type { ThreadViewState } from '../journal/recorder.js';
+import * as sessionsDb from '../db/sessions.js';
+import { composeThreadTitle } from '../push/notify.js';
 
 /** The fewest milliseconds between two snapshots the room asked for (`resync`; the room asks at most every 10 s). */
 const RESYNC_MIN_MS = 5_000;
@@ -1809,7 +1811,9 @@ export class ShareService {
     const text = p.text.length > PUSH_TEXT_MAX ? `${p.text.slice(0, PUSH_TEXT_MAX - 1)}…` : p.text;
     // An image never goes in a push payload; the alert says one is attached.
     const what = p.image ? (text ? 'send (an image is attached)' : 'send an image') : 'send';
-    void this.d.push.notifyThread({ terminalId: thread.id, sessionId: thread.sessionId, title: thread.label || 'Shared thread', body: `${p.name} wants to ${what}${text ? `: ${text}` : ''}`, kind: 'share' }).catch(() => {});
+    // The thread can rename itself and its project: the title is the safe thread title, never a bare label.
+    const title = composeThreadTitle(sessionsDb.getById(this.d.db, thread.sessionId)?.name, thread.label, thread.type).title;
+    void this.d.push.notifyThread({ terminalId: thread.id, sessionId: thread.sessionId, title, body: `${p.name} wants to ${what}${text ? `: ${text}` : ''}`, kind: 'share' }).catch(() => {});
   }
 
   private changed(terminalId: string, mode: ShareMode): void {

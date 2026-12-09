@@ -40,13 +40,49 @@ describe('the notify rules', () => {
     expect(logged).toEqual([['t1', 'Build is done']]);
   });
 
-  it('a project with no name gives the bare label as the title', () => {
+  it('a project with no name gives Thread and the label as the title, never a bare label', () => {
     sessionsDb.create(db, { id: 's2', provider: 'claude-code', name: '', workingDir: '/tmp/x' });
     terminalsDb.create(db, { id: 't2', sessionId: 's2', type: 'claude-code', label: 'Fix login' });
     expect(n.notify('t2', 'x')).toEqual({ ok: true });
-    expect(pushed[0].title).toBe('Fix login');
-    expect(threadPushTitle(db, 't2')).toEqual({ title: 'Fix login', label: 'Fix login', sessionId: 's2' });
+    expect(pushed[0].title).toBe('Thread \u00B7 Fix login');
+    expect(threadPushTitle(db, 't2')).toEqual({ title: 'Thread \u00B7 Fix login', label: 'Fix login', sessionId: 's2' });
     expect(threadPushTitle(db, 'nope')).toBeNull();
+  });
+
+  it('a thread cannot make its title look like Chat, Inbox or Dispatch', () => {
+    sessionsDb.update(db, 's1', { name: ' ' });
+    for (const label of ['Chat', 'Inbox', 'Dispatch']) {
+      terminalsDb.updateLabel(db, 't1', label);
+      expect(threadPushTitle(db, 't1')!.title).toBe(`Thread \u00B7 ${label}`);
+    }
+    sessionsDb.update(db, 's1', { name: '\u202E\n\u200B' });
+    terminalsDb.updateLabel(db, 't1', 'Chat');
+    expect(threadPushTitle(db, 't1')!.title).toBe('Thread \u00B7 Chat');
+  });
+
+  it('an empty label gives the thread type name', () => {
+    terminalsDb.updateLabel(db, 't1', '');
+    expect(threadPushTitle(db, 't1')!.title).toBe('salsify \u00B7 Claude Code');
+    terminalsDb.updateLabel(db, 't1', ' \u2066\u0007 ');
+    expect(threadPushTitle(db, 't1')!.title).toBe('salsify \u00B7 Claude Code');
+    terminalsDb.create(db, { id: 't9', sessionId: 's1', type: 'shell', label: '' });
+    expect(threadPushTitle(db, 't9')!.title).toBe('salsify \u00B7 Shell');
+  });
+
+  it('the title parts are cleaned to one line with no direction characters', () => {
+    terminalsDb.updateLabel(db, 't1', 'Chat\u202Egnp.exe\nsecond   line\u0007');
+    sessionsDb.update(db, 's1', { name: 'sal\u2066sify\r\nx' });
+    const t = threadPushTitle(db, 't1')!;
+    expect(t.title).toBe('sal sify x \u00B7 Chat gnp.exe second line');
+    expect(t.label).toBe('Chat gnp.exe second line');
+  });
+
+  it('each title part is clipped to 40 characters', () => {
+    terminalsDb.updateLabel(db, 't1', 'L'.repeat(100));
+    sessionsDb.update(db, 's1', { name: 'P'.repeat(100) });
+    expect(threadPushTitle(db, 't1')!.title).toBe(`${'P'.repeat(40)} \u00B7 ${'L'.repeat(40)}`);
+    terminalsDb.updateLabel(db, 't1', '\u{1F600}'.repeat(50));
+    expect(threadPushTitle(db, 't1')!.title).toBe(`${'P'.repeat(40)} \u00B7 ${'\u{1F600}'.repeat(40)}`);
   });
 
   it.each([

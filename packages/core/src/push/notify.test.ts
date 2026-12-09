@@ -57,12 +57,12 @@ describe('wireThreadSettledPush — per-thread gate + template copy', () => {
     });
   });
 
-  it('falls back to just the thread label when the project has no name', () => {
+  it('uses Thread and the label when the project has no name (never a bare label)', () => {
     seedThread('t6', { alertsEnabled: true });
     db.prepare('UPDATE sessions SET name = ? WHERE id = ?').run('', 's1');
     statusService.markIdle('t6');
     expect(notifyThread).toHaveBeenCalledWith({
-      terminalId: 't6', sessionId: 's1', title: 'Claude Code t6', body: 'Completed its task',
+      terminalId: 't6', sessionId: 's1', title: 'Thread \u00B7 Claude Code t6', body: 'Completed its task',
     });
   });
 
