@@ -42,7 +42,7 @@ The owner asked for the build to run through the night. Tasks 8, 11, 15 and 17, 
 - **Grok: outcome A is assumed** (`GROK_AUTH_PATH`). The measured fact supports it: an absent file at the path gives "You are not authenticated." No email key is known, so `parseGrokAuth` and `grokIdentity` are not written.
 - **Antigravity: outcome K is assumed** (`AGY_LINK_KEYCHAINS = false`), with no known login file: the account's `.gemini` is a real, empty folder with no links (spec 5.3). The list of login files is one exported constant, empty now.
 - Task 15 (API-key accounts) is not built unless the owner test gives outcome API.
-- Until the owner tests pass, the release note and the docs say "tested with one login only", and release 4.22.0 is not cut.
+- **The owner's decision, 2026-12-08:** "i don't have another account, i just want the functionality there. we can test later". So Tasks 8 and 11 and the by-hand steps of Tasks 10 and 14 do not block the release. The docs and the release note say that Grok and Antigravity accounts are built but not yet tested with a second login, and they give the test steps of Tasks 8 and 11 for a person who has two accounts.
 
 ## Review Focus
 
