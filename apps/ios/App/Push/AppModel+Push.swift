@@ -63,7 +63,8 @@ extension AppModel: PushPlaces {
         var api: ChatAPI? = client
         if api == nil, pushPaired, let address {
             let transport: HTTPTransport? = if let t = environment.transport { t } else { try? URLSessionTransport(configuration: await route.configuration()) }
-            if let transport { api = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion) }
+            // Its own client, behind its own gate (security A1): on plain http the Reply proves the address first.
+            if let transport { api = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion, route: route.kind) }
         }
         return ReplyHandler(api: api, cache: composerCache, notify: push.system, credential: environment.credentials.read)
     }

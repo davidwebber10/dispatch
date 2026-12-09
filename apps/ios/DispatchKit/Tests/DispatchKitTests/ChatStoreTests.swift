@@ -404,7 +404,7 @@ import Testing
         let t = RecordingTransport([.json(200, #"{"messages":[],"hasMore":false,"hasMoreAfter":false}"#), .json(202, #"{"ok":true}"#),
                                     .json(200, #"{"ok":true,"duplicate":true}"#), .json(200, "{}"), .json(202, #"{"ok":true}"#),
                                     .json(200, #"{"results":[]}"#)])
-        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v"), transport: t, appVersion: "1.0")
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v2.device-01.sig"), transport: t, appVersion: "1.0")
         _ = try await c.messages(limit: 60, before: 12, around: nil)
         #expect(try await c.send(SendBody(text: "a", project: nil, images: [], files: [], clientId: "x")) == .accepted)
         #expect(try await c.send(SendBody(text: "a", project: nil, images: [], files: [], clientId: "x")) == .duplicate)
@@ -420,7 +420,7 @@ import Testing
     }
 
     @Test func a409OfStopIsAnHTTPError() async {
-        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v"), transport: RecordingTransport([.json(409, #"{"error":"no turn is running"}"#)]), appVersion: "1.0")
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v2.device-01.sig"), transport: RecordingTransport([.json(409, #"{"error":"no turn is running"}"#)]), appVersion: "1.0")
         await #expect(throws: DaemonError.http(status: 409, error: "no turn is running")) { try await c.stop() }
     }
 }

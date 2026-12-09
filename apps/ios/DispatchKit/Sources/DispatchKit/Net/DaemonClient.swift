@@ -10,27 +10,38 @@ public enum DaemonError: Error, Equatable, Sendable {
     case badAnswer(String)
     /// A 3xx answer. The app never follows a redirect: the cookie, a body or a pairing code must not go to another address.
     case redirected(status: Int)
+    /// Plain http on the direct route, and the address did not prove that it is the Mac (security A1): the request
+    /// that needed the cookie did not leave the phone. The credential stays.
+    case notProven(ProofFailure)
 
     public static let redirectedText = "The Mac's address sent the app to another address."
 }
 
-/// The HTTP client of the daemon. Each request sends `Cookie: dispatch_access=<value>` (when the app has
-/// one) and `User-Agent: Dispatch-iOS/<version> (iPhone)`, and never an `Origin` header.
+/// The HTTP client of the daemon. Each request sends `User-Agent: Dispatch-iOS/<version> (iPhone)`, never an
+/// `Origin` header, and `Cookie: dispatch_access=<value>` (when the app has one) only when the client's `ProofGate`
+/// allows it: at once over https and over the built-in Tailscale route; over plain http on the direct route only
+/// after the address proved that it is the Mac (security A1).
 public actor DaemonClient {
     public nonisolated let address: DaemonAddress
     public nonisolated let credentials: CredentialStore
+    /// The route that this client's transport takes (the gate asks no proof on the built-in Tailscale route).
+    public nonisolated let route: RouteKind
     private let transport: HTTPTransport
     private nonisolated let userAgent: String
+    private let proof: ProofGate
 
-    public init(address: DaemonAddress, credentials: CredentialStore, transport: HTTPTransport, appVersion: String) {
+    public init(address: DaemonAddress, credentials: CredentialStore, transport: HTTPTransport, appVersion: String,
+                route: RouteKind = .direct, proofOptions: ProofGate.Options = .init()) {
         self.address = address
         self.credentials = credentials
+        self.route = route
         self.transport = transport
         self.userAgent = DispatchKit.userAgent(version: appVersion)
+        self.proof = ProofGate(address: address, route: route, transport: transport, userAgent: userAgent, options: proofOptions)
     }
 
-    /// A request with the headers of the app. The query items are sorted by name.
-    public nonisolated func request(_ method: String, _ path: String, query: [String: String] = [:]) -> URLRequest {
+    /// A request with the headers of the app but no cookie. The query items are sorted by name.
+    nonisolated func plainRequest(_ method: String, _ path: String, query: [String: String] = [:]) -> URLRequest {
         var c = URLComponents(url: address.url, resolvingAgainstBaseURL: false)!
         c.path = path
         if !query.isEmpty { c.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) } }
@@ -38,9 +49,35 @@ public actor DaemonClient {
         r.httpMethod = method
         r.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         r.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let value = try? credentials.read() { r.setValue("dispatch_access=\(value)", forHTTPHeaderField: "Cookie") }
         return r
     }
+
+    /// A request with the headers of the app and the cookie (when there is one and the gate allows it). Throws
+    /// `DaemonError.notProven` when the address did not prove that it is the Mac.
+    public func request(_ method: String, _ path: String, query: [String: String] = [:]) async throws -> URLRequest {
+        var r = plainRequest(method, path, query: query)
+        if let value = try await cookieValue() { r.setValue("dispatch_access=\(value)", forHTTPHeaderField: "Cookie") }
+        return r
+    }
+
+    /// The credential, when the gate lets it go to this address now (a proof first when one is needed). Nil: no
+    /// credential (or a Keychain that cannot be read now). The thread page's web view takes its cookie from here.
+    public func cookieValue() async throws -> String? {
+        guard let value = (try? credentials.read()).flatMap({ $0 }) else { return nil }
+        switch await proof.allow(value) {
+        case .success: return value
+        case .failure(let f): throw DaemonError.notProven(f)
+        }
+    }
+
+    /// True when the cookie may go now with no request (https, the built-in route, or a proof that is still good).
+    public var proofIsGood: Bool { get async { await proof.isGood } }
+
+    /// Drops the proof (a foreground, a change of the network path): the next request proves again.
+    public func forgetProof() async { await proof.forget() }
+
+    /// One item at each drop of the proof.
+    public func proofDrops() async -> AsyncStream<Void> { await proof.drops() }
 
     public func get<T: Decodable & Sendable>(_ path: String, query: [String: String] = [:]) async throws -> T {
         let (data, _) = try await perform(request("GET", path, query: query))
@@ -54,7 +91,7 @@ public actor DaemonClient {
 
     /// Throws `.http` for a status of 400 or more.
     public func call(_ method: String, _ path: String, body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
-        var r = request(method, path)
+        var r = try await request(method, path)
         if let body {
             r.httpBody = body
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -62,15 +99,17 @@ public actor DaemonClient {
         return try await perform(r)
     }
 
-    /// `POST /api/access/login {code}`, then keeps `dispatch_access` from `Set-Cookie` in the credential store.
+    /// `POST /api/access/login {code}` (no cookie: the phone has no secret yet), then keeps `dispatch_access` from
+    /// `Set-Cookie` in the credential store. This client then counts as proven: the machine that answered made the
+    /// credential (until the first drop of the proof).
     public func login(code: String) async throws {
-        var r = request("POST", "/api/access/login")
-        r.setValue(nil, forHTTPHeaderField: "Cookie")
+        var r = plainRequest("POST", "/api/access/login")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try JSONEncoder().encode(["code": code])
         let (_, response) = try await perform(r)
         guard let value = Self.accessCookie(response) else { throw DaemonError.badAnswer("the sign-in gave no dispatch_access cookie") }
         try credentials.write(value)
+        await proof.markProven()
     }
 
     /// The value of `dispatch_access` in the Set-Cookie header(s) of an answer.
@@ -84,7 +123,11 @@ public actor DaemonClient {
     private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data, response: HTTPURLResponse
         do { (data, response) = try await transport.send(request) }
-        catch let e as URLError { throw DaemonError.unreachable(e.code) }
+        catch let e as URLError {
+            // Any transport error (no connect, a timeout, a lost connection, TLS, DNS): the next request proves again.
+            await proof.forget()
+            throw DaemonError.unreachable(e.code)
+        }
         catch let e as DaemonError { throw e }
         catch { throw DaemonError.badAnswer(String(describing: error)) }
         if (300..<400).contains(response.statusCode) { throw DaemonError.redirected(status: response.statusCode) }

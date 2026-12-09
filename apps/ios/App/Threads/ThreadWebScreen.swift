@@ -4,8 +4,10 @@ import Network
 import DispatchKit
 
 /// The thread page of the web client: the one web view of the app (a stopgap until threads are native).
-/// It uses the app's own route and credential: the cookie goes into the web view's own non-persistent store,
-/// for the Mac's host only. A navigation to any other host opens in Safari and never carries the cookie.
+/// It uses the app's own route and client: the cookie goes into the web view's own non-persistent store, for the
+/// Mac's host only, and only when the client's gate allows it at that moment (security A1: over plain http, after the
+/// address proved that it is the Mac). A drop of the proof takes the cookie out of the store; the next load of a page
+/// proves again. A navigation to any other host opens in Safari and never carries the cookie.
 struct ThreadWebScreen: View {
     /// What the web view does with a navigation.
     enum Policy: Equatable { case allow, openInSafari, refuse }
@@ -31,7 +33,7 @@ struct ThreadWebScreen: View {
                 .padding(.trailing, Theme.Metric.topBarTrailing)
                 .frame(height: Theme.Metric.topBarHeight)
                 if let address = model.reachedAddress {          // MARK: Settings (the fallback address when it is in use)
-                    ThreadWebView(address: address, credential: try? model.environment.credentials.read(), route: model.route,
+                    ThreadWebView(address: address, client: model.client, route: model.route,
                                   url: ThreadGroups.pageURL(address: address, sessionId: thread.project, terminalId: thread.id))
                         .accessibilityLabel(thread.label)
                         .accessibilityIdentifier("thread-web")
@@ -68,13 +70,39 @@ struct ThreadWebScreen: View {
         return web
     }
 
-    /// `makeWebView` with the cookie in the store before it returns: the first request carries it.
-    @MainActor static func prepare(address: DaemonAddress, credential: String?, proxy: ProxyConfiguration?) async -> WKWebView {
+    /// `makeWebView` with the cookie in the store before it returns, when the client's gate allows it (`refreshCookie`):
+    /// the first request carries it.
+    @MainActor static func prepare(address: DaemonAddress, client: DaemonClient?, proxy: ProxyConfiguration?) async -> WKWebView {
         let web = makeWebView(address: address, credential: nil, proxy: proxy)
-        if let credential, let cookie = accessCookie(address: address, value: credential) {
-            await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
-        }
+        await refreshCookie(web, address: address, client: client)
         return web
+    }
+
+    /// The cookie in the store when the client's gate allows it now (a proof first, when one is needed); else no cookie.
+    @MainActor static func refreshCookie(_ web: WKWebView, address: DaemonAddress, client: DaemonClient?) async {
+        var value: String?
+        if let client { value = (try? await client.cookieValue()) ?? nil }
+        if let value, let cookie = accessCookie(address: address, value: value) {
+            await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+        } else {
+            await removeCookie(web)
+        }
+    }
+
+    @MainActor static func removeCookie(_ web: WKWebView) async {
+        let store = web.configuration.websiteDataStore.httpCookieStore
+        for c in await store.allCookies() where c.name == "dispatch_access" { await store.deleteCookie(c) }
+    }
+
+    /// At each drop of the client's proof the cookie leaves the store at once (a page's own requests then go with no
+    /// cookie until the next load proves again).
+    @MainActor static func watchDrops(_ web: WKWebView, client: DaemonClient) -> Task<Void, Never> {
+        Task { @MainActor [weak web] in
+            for await _ in await client.proofDrops() {
+                guard let web else { return }
+                await removeCookie(web)
+            }
+        }
     }
 
     /// The cookie of the credential: the host of the address, path "/", secure for https.
@@ -113,19 +141,20 @@ struct ThreadWebScreen: View {
 /// The `WKWebView` of the thread page.
 private struct ThreadWebView: UIViewRepresentable {
     let address: DaemonAddress
-    let credential: String?
+    let client: DaemonClient?
     let route: DaemonRoute
     let url: URL
 
-    func makeCoordinator() -> Coordinator { Coordinator(address: address) }
+    func makeCoordinator() -> Coordinator { Coordinator(address: address, client: client) }
 
     func makeUIView(context: Context) -> UIView {
         let holder = UIView()
         holder.backgroundColor = Theme.Color.bg
-        let address = address, credential = credential, route = route, url = url
+        let address = address, client = client, route = route, url = url
         let coordinator = context.coordinator
         Task { @MainActor in
-            let web = await ThreadWebScreen.prepare(address: address, credential: credential, proxy: await route.proxy())
+            let web = await ThreadWebScreen.prepare(address: address, client: client, proxy: await route.proxy())
+            if let client { coordinator.drops = ThreadWebScreen.watchDrops(web, client: client) }
             web.navigationDelegate = coordinator
             web.uiDelegate = coordinator
             web.frame = holder.bounds
@@ -138,14 +167,22 @@ private struct ThreadWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {}
 
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) { coordinator.drops?.cancel() }
+
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let address: DaemonAddress
-        init(address: DaemonAddress) { self.address = address }
+        let client: DaemonClient?
+        var drops: Task<Void, Never>?
+        init(address: DaemonAddress, client: DaemonClient?) { self.address = address; self.client = client }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = action.request.url else { return .cancel }
             switch ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) {
             case .allow:
+                // A load of a page after a drop of the proof proves again first (security A1).
+                if action.targetFrame?.isMainFrame ?? true, let client, await !client.proofIsGood {
+                    await ThreadWebScreen.refreshCookie(webView, address: address, client: client)
+                }
                 return .allow
             case .openInSafari:
                 // A tap of the owner (the policy) in the main frame leaves the app; a frame inside the page is refused.

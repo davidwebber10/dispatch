@@ -47,7 +47,7 @@ import Testing
     }
 
     @Test func theCheckTimesTheWhoami() async {
-        guard case .paired(let f) = await client(MemoryCredentialStore("v2.dev-1.sig")).check() else { Issue.record("not paired"); return }
+        guard case .paired(let f) = await client(MemoryCredentialStore("v2.device-01.sig")).check() else { Issue.record("not paired"); return }
         #expect(f.responseTime != nil)
     }
 }

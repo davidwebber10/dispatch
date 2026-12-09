@@ -3,6 +3,22 @@ import Foundation
 /// Why the Mac gives no answer. The status line and the Connection sheet say it in words.
 public enum UnreachableReason: Sendable, Equatable {
     case noNetwork, vpnOff, noAnswer, notRunning, other(String)
+    /// Security A1: a machine answered at a plain-http address, but it did not prove that it is the Mac.
+    case notMyMac
+    /// The prove route is not there (404): a Dispatch older than 4.22.0.
+    case oldDaemon
+    /// The credential has a form older than 4.22.0: it cannot be proven.
+    case oldPairing
+
+    /// The reason of a failed proof; nil for no answer (then the URL error code tells, as for any request).
+    public init?(proof: ProofFailure) {
+        switch proof {
+        case .unreachable: return nil
+        case .notMyMac: self = .notMyMac
+        case .oldDaemon: self = .oldDaemon
+        case .oldPairing: self = .oldPairing
+        }
+    }
 }
 
 /// Why a request got no answer, from its URL error, the address, the route and whether a VPN is up (G26).
@@ -40,6 +56,9 @@ public enum ConnectionStatus: Sendable, Equatable {
         case .unreachable(let mac, .noAnswer): "\(mac) does not answer"
         case .unreachable(let mac, .notRunning): "Dispatch is not running on \(mac)"
         case .unreachable(let mac, .other(let text)): text.isEmpty ? "\(mac) does not answer" : text
+        case .unreachable(_, .notMyMac): "Another machine answers at this address"
+        case .unreachable(let mac, .oldDaemon): "Update Dispatch on \(mac)"
+        case .unreachable(_, .oldPairing): "Pair this iPhone again"
         }
     }
 

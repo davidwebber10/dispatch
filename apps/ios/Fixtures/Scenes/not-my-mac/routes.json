@@ -1,0 +1,11 @@
+{
+  "POST /api/access/prove": {"status": 200, "body": {"proof": "0000000000000000000000000000000000000000000000000000000000000000"}},
+  "GET /api/whoami": {"status": 401, "body": {"error": "auth_required"}},
+  "GET /api/host-context": "host-context.json",
+  "GET /api/state/update": "update.json",
+  "GET /api/state/tailscale": "tailscale.json",
+  "GET /api/endless/messages": "messages-tail.json",
+  "GET /api/endless/state": "state.json",
+  "GET /api/endless/settings": "settings.json",
+  "GET /api/endless/projects": "projects.json"
+}

@@ -51,9 +51,13 @@ import DispatchKit
 
     var vpnUp: Bool { vpnProbe() }
 
+    /// The last check: the address did not prove that it is the Mac (security A1; not for no answer, which is
+    /// `lastUnreachable`). Nil after an answer of the Mac.
+    private(set) var proofProblem: ProofFailure?
+
     /// The status line: from the link, the last check and the VPN.
     var status: ConnectionStatus {
-        let reason = lastUnreachable.map { code in
+        let reason = proofProblem.flatMap(UnreachableReason.init(proof:)) ?? lastUnreachable.map { code in
             address.map { classify(code, address: $0, route: route.kind, vpnUp: vpnUp) } ?? .noAnswer
         }
         return ConnectionStatus.from(link: link, hasOpened: hasOpened, unreachable: reason, mac: macName)
@@ -70,6 +74,8 @@ import DispatchKit
     /// The fetch of the three facts (one at a time); it never holds up a check.
     @ObservationIgnored private var factsTask: Task<Void, Never>?
     @ObservationIgnored private var pathSeen = false
+    /// The last path of the monitor (security A1).
+    @ObservationIgnored private var lastPath: PathSignature?
     /// The last start found the Keychain locked: it did not connect, and it waits for the unlock.
     @ObservationIgnored private var credentialLocked = false
 
@@ -161,7 +167,8 @@ import DispatchKit
         guard let normalized = PairingLink.normalize(code: code) else { throw PairingInput.Problem.badCode }
         guard !address.needsPlainHTTPWarning || plainHTTPConfirmed else { throw PairingProblem.plainHTTPNotConfirmed }
         disconnectNotice = nil
-        let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: try await makeTransport(), appVersion: environment.appVersion)
+        let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: try await makeTransport(),
+                                     appVersion: environment.appVersion, route: route.kind)
         try await candidate.login(code: normalized)
         try await refuseADaemonWithNoDeviceId(candidate)
         // A new pairing (maybe with another Mac): the old rows go.
@@ -172,8 +179,13 @@ import DispatchKit
         // MARK: Tailscale (a first pairing has had no start: the node and the route of the new address)
         setUpTailscale()
         applyRoute()
+        // The client that signed in counts as proven (security A1): the first connect uses it when the route is the same.
+        signedIn = candidate
         await connect(to: address)
     }
+
+    /// The client of the last sign-in, for the first connect after it (`connectNow`).
+    @ObservationIgnored private var signedIn: DaemonClient?
 
     /// Right after a sign-in: a whoami with no device id is a daemon older than 4.22.0 (G2). Each later check would
     /// send the phone back to pairing with no word, and each try would add a device on the Mac. So the phone asks
@@ -208,7 +220,7 @@ import DispatchKit
         voice.hangUp()                              // MARK: Voice (first: the call does not wait for the Mac's answer)
         var reached: DaemonClient? = client
         if reached == nil, let address, let transport = try? await makeTransport() {
-            reached = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion)
+            reached = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion, route: route.kind)
         }
         // MARK: Notifications
         var removed = await push.disconnecting(client: reached)   // the daemon deletes this iPhone's APNs token while the cookie still works
@@ -236,6 +248,8 @@ import DispatchKit
     /// The app came back to the foreground: is this iPhone still paired (whoami, at once), and is the socket alive
     /// (a new one if not)? The ping runs at the same time as whoami, not before it.
     func sceneBecameActive() async {
+        // Security A1: the phone may be on another network now; the next request with the cookie proves the address again.
+        await client?.forgetProof()
         if credentialLocked, phase == .ready { await start(); return }
         // MARK: Tailscale
         guard phase == .ready else { return }
@@ -290,6 +304,7 @@ import DispatchKit
             if case .mustPair = answer { await revoked() }
             return
         }
+        if case .notProven = answer {} else { proofProblem = nil }
         switch answer {
         case .paired(let deviceId, let took):
             lastUnreachable = nil
@@ -307,7 +322,34 @@ import DispatchKit
             fallbackCheck(answered: false, code: code)          // MARK: Settings
         case .credentialLocked:
             break                                   // not a revoke: the next foreground asks again
+        case .notProven(let failure):
+            // Security A1: no cookie went; the credential stays. No answer is "not connected", as for any request; a
+            // machine that is not the Mac, or an old Mac, is said in the Connection sheet. Both count as no answer of
+            // the Mac for the built-in route and the fallback.
+            if case .unreachable(let code) = failure {
+                proofProblem = nil
+                lastUnreachable = code
+                tailscaleCheck(answered: false, kind: kind)     // MARK: Tailscale
+                fallbackCheck(answered: false, code: code)      // MARK: Settings
+            } else {
+                proofProblem = failure
+                lastUnreachable = nil
+                tailscaleCheck(answered: false, kind: kind)     // MARK: Tailscale
+                fallbackCheck(answered: false)                  // MARK: Settings
+            }
         }
+    }
+
+    /// "Try again" of the Connection sheet (a failed proof): a new proof and a new check now.
+    func retryProof() async {
+        await client?.forgetProof()
+        await check()
+        await socket?.checkAlive()
+    }
+
+    /// "Pair again" of the Connection sheet: the owner's choice clears the credential (never a failed proof by itself).
+    func pairAgain() async {
+        await disconnect()
     }
 
     /// The cache holds the rows of one pairing. Another device id (a new pairing with the address kept) wipes it
@@ -359,7 +401,11 @@ import DispatchKit
         let kind = route.kind
         let transport: HTTPTransport
         do { transport = try await makeTransport() } catch { lastUnreachable = .cannotConnectToHost; return }
-        let client = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion)
+        // The client of the sign-in, when it is for this address and route (security A1: it counts as proven).
+        let reuse = signedIn.flatMap { $0.address == address && $0.route == kind ? $0 : nil }
+        signedIn = nil
+        let client = reuse ?? DaemonClient(address: address, credentials: environment.credentials, transport: transport,
+                                           appVersion: environment.appVersion, route: kind)
         self.client = client
         clientRouteKind = kind
         usingFallback = address != self.address     // MARK: Settings
@@ -397,6 +443,7 @@ import DispatchKit
         clientIdSupport.has = true
         facts = nil
         lastUnreachable = nil
+        proofProblem = nil
         environment.defaults.removeObject(forKey: Self.macNameKey)
         clearFallback()                             // MARK: Settings
         // MARK: Notifications
@@ -416,7 +463,9 @@ import DispatchKit
     private func startSocket(_ client: DaemonClient) async {
         await stopSocket()
         guard let connector = try? await makeConnector() else { return }
-        let socket = EventsSocket(request: { client.eventsRequest() }, connector: connector)
+        // The upgrade waits for the client's gate (security A1); a socket's transport error drops the client's proof.
+        let socket = EventsSocket(request: { try await client.eventsRequest() }, connector: connector,
+                                  transportFailed: { await client.forgetProof() })
         self.socket = socket
         hasOpened = false
         // One ordered stream: the store learns of a reconnect before the next frame.
@@ -468,14 +517,20 @@ import DispatchKit
         pathSeen = false
         monitor.pathUpdateHandler = { [weak self] path in
             let up = path.status == .satisfied
-            Task { @MainActor in await self?.pathChanged(up: up) }
+            let signature = PathSignature(path)
+            Task { @MainActor in await self?.pathChanged(up: up, signature: signature) }
         }
         monitor.start(queue: .main)
         pathMonitor = monitor
     }
 
-    /// The first answer of the monitor is the path as it is, not a change.
-    private func pathChanged(up: Bool) async {
+    /// The first answer of the monitor is the path as it is, not a change. Security A1: each path whose status,
+    /// interfaces or gateways differ from the last one drops the client's proof (another network can hold the address).
+    func pathChanged(up: Bool, signature: PathSignature) async {
+        if signature != lastPath {
+            lastPath = signature
+            await client?.forgetProof()
+        }
         let cameBack = up && !networkAvailable
         networkAvailable = up
         guard pathSeen else { pathSeen = true; return }
@@ -605,7 +660,7 @@ import DispatchKit
         case .paired?: return false
         case .mustPair?: await revoked(); return false
         case .credentialLocked?: return false
-        case .unreachable?, nil: return true
+        case .unreachable?, .notProven?, nil: return true
         }
     }
 
