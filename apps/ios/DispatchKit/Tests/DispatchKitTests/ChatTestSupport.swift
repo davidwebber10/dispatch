@@ -20,6 +20,7 @@ final class FakeAPI: ChatAPI {
         var gated = false; var waiting: [CheckedContinuation<Void, Never>] = []
         var messageCalls: [(limit: Int, before: Int?, around: Int?)] = []
         var puts: [SettingsPatch] = []; var putGate = false; var putWaiting: [CheckedContinuation<Void, Never>] = []
+        var afterCalls: [Int] = []; var ignoresAfter = false      // a daemon before `after`: it answers the tail
     }
     let box: Mutex<State>
     init(tail: [ChatRow] = [], turn: TurnState = .init(status: .idle, error: nil), settings: ChatSettings = FakeAPI.settings(model: nil)) {
@@ -42,6 +43,16 @@ final class FakeAPI: ChatAPI {
             if let b = before { let page = s.tail.filter { $0.i < b }.suffix(limit); return MessagesPage(messages: Array(page), hasMore: (page.first?.i ?? 0) > (s.tail.first?.i ?? 0), hasMoreAfter: false) }
             if let a = around { let page = s.tail.filter { abs($0.i - a) <= limit / 2 }; return MessagesPage(messages: page, hasMore: s.hasMore, hasMoreAfter: s.hasMoreAfter) }
             return MessagesPage(messages: Array(s.tail.suffix(limit)), hasMore: s.hasMore || s.tail.count > limit, hasMoreAfter: false)
+        }
+    }
+    func messages(after: Int, limit: Int) async throws -> MessagesPage {
+        let gated = box.withLock { s in s.afterCalls.append(after); return s.gated }
+        if gated { await withCheckedContinuation { c in box.withLock { $0.waiting.append(c) } } }
+        try check()
+        return box.withLock { s in
+            if s.ignoresAfter { return MessagesPage(messages: Array(s.tail.suffix(limit)), hasMore: true, hasMoreAfter: false) }
+            let newer = s.tail.filter { $0.i > after }
+            return MessagesPage(messages: Array(newer.prefix(limit)), hasMore: (s.tail.first?.i ?? 0) <= after, hasMoreAfter: newer.count > limit)
         }
     }
     func state() async throws -> ChatState { try check(); return box.withLock { ChatState(turn: $0.turn, total: $0.tail.count) } }

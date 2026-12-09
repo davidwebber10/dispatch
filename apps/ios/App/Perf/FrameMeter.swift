@@ -9,8 +9,12 @@ import UIKit
 final class FrameMeter {
     private(set) var total = 0, long = 0
     private(set) var worstMs = 0.0
+    /// The long frames: the time of the frame before each, and its length (the transcript's stage log is read against it).
+    private(set) var longFrames: [(start: CFTimeInterval, ms: Double)] = []
     /// Called on `stop()` and every 60 counted frames (the spike updates its label from it).
     var onChange: (() -> Void)?
+    /// Called once, on the first frame after `start()` (the perf overlay takes the launch time there).
+    var onFirstTick: (() -> Void)?
 
     private var link: CADisplayLink?
     private var previous: CFTimeInterval?
@@ -35,7 +39,7 @@ final class FrameMeter {
     }
 
     func reset() {
-        total = 0; long = 0; worstMs = 0
+        total = 0; long = 0; worstMs = 0; longFrames = []
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
@@ -44,10 +48,11 @@ final class FrameMeter {
         if let previous {
             let gap = link.timestamp - previous
             let interval = link.targetTimestamp - link.timestamp
-            if gap > 2 * interval { long += 1 }
+            if gap > 2 * interval { long += 1; if longFrames.count < 200 { longFrames.append((previous, gap * 1000)) } }
             worstMs = max(worstMs, gap * 1000)
         }
         if total % 60 == 0 { onChange?() }
+        if let first = onFirstTick { onFirstTick = nil; first() }
         previous = link.timestamp
     }
 }

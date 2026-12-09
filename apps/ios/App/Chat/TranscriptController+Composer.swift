@@ -115,5 +115,6 @@ extension TranscriptController {
     /// The finger left the list: the keyboard's notifications move the composer from here.
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if model.chatBridge.interactiveKeyboard != nil { model.chatBridge.interactiveKeyboard = nil }
+        if !decelerate { listRested() }         // the window limit (TranscriptController.swift)
     }
 }

@@ -15,9 +15,21 @@ import Observation
     /// A page of older rows: larger than the tail, so a fast scroll up applies fewer pages (each costs one snapshot).
     public static let olderPage = 200
     public static let unavailableText = "Chat is unavailable"
+    /// The window limit (memory): over `holdLimit` rows, with the screen in the newest `screenZone`, the rows above the newest
+    /// `keepAfterDrop` go (`dropOlder`). A memory warning uses the `warning` limits.
+    public struct HoldLimits: Sendable, Equatable {
+        public var holdLimit: Int; public var screenZone: Int; public var keepAfterDrop: Int
+        public init(holdLimit: Int, screenZone: Int, keepAfterDrop: Int) { self.holdLimit = holdLimit; self.screenZone = screenZone; self.keepAfterDrop = keepAfterDrop }
+        public static let normal = HoldLimits(holdLimit: 3000, screenZone: 1000, keepAfterDrop: 1500)
+        public static let warning = HoldLimits(holdLimit: 600, screenZone: 300, keepAfterDrop: 600)
+    }
+    /// The most rows of the socket that a window keeps for the moment it reaches the tail (more: a resync fills the gap).
+    static let laterLimit = 1000
 
     public private(set) var rows: [ChatRow] = []
     public private(set) var hasMore = false
+    /// A window (a search jump) with rows after its last row: `loadNewer` takes the next page. False at the tail.
+    public private(set) var hasMoreAfter = false
     public private(set) var atTail = true
     public private(set) var focus: Int?
     /// One more for each jump (`open(at:)`): a second pick of the same search hit is a new jump (review D10g).
@@ -35,6 +47,11 @@ import Observation
     /// A page of the daemon was taken (the tail or a window). False until then, and after `clear`.
     public private(set) var loaded = false
 
+    /// The time of the last page of older rows: the request with its decode (off the main actor), and the main actor's
+    /// part (the join, the cache's write is queued). The transcript's stage log reads it.
+    public struct PageTiming: Sendable, Equatable { public var fetchMs: Double; public var mainMs: Double }
+    @ObservationIgnored public private(set) var lastPageTiming: PageTiming?
+
     /// Each user row of an event or of a loaded page (Task 26 confirms its sends with them).
     @ObservationIgnored public var onUserRows: (@MainActor ([ChatRow]) -> Void)?
 
@@ -43,6 +60,13 @@ import Observation
     /// Bumped by each load that replaces the window: a load that started under an older value is dropped.
     @ObservationIgnored private var gen = 0
     @ObservationIgnored private var loadingOlder = false
+    @ObservationIgnored private var loadingNewer = false
+    /// The daemon answered a newer page with rows that are not after the window (it does not know `after`): this window
+    /// asks no more; "Back to latest" is the way to the tail.
+    @ObservationIgnored private var newerRefused = false
+    /// Rows of the socket that came while the window was not the tail. They are not shown in the window; when the window
+    /// reaches the tail, those after its last row join it (with a gap, a resync fills it).
+    @ObservationIgnored private var laterRows: [ChatRow] = []
     /// After a reconnect, deltas of a reply that is still running miss their start: drop them until the next row.
     @ObservationIgnored private var textGap = false
     @ObservationIgnored private var thinkingGap = false
@@ -84,6 +108,7 @@ import Observation
         gen += 1
         let g = gen
         loadingOlder = false
+        loadingNewer = false
         let turnsBefore = turnEvents
         async let state = guarded { try await self.api.state() }
         async let settings: Void = loadSettings()
@@ -100,7 +125,9 @@ import Observation
             }
             rows = Reconcile.tail(current: withPending(atTail ? rows : []), fetched: page.messages)
             pending = []
+            laterRows = []
             hasMore = page.hasMore
+            hasMoreAfter = false
             atTail = true
             focus = nil
             loaded = true
@@ -117,11 +144,15 @@ import Observation
         let g = gen
         loadingOlder = true
         defer { if g == gen { loadingOlder = false } }
-        guard let page = await guarded({ try await self.api.messages(limit: Self.olderPage, before: first.i, around: nil) }), g == gen else { return }
+        let t0 = ContinuousClock.now
+        guard let page = await guarded({ try await self.api.messages(limit: Self.olderPage, before: first.i, around: nil) }), g == gen,
+              rows.first?.i == first.i else { return }       // the rows above were dropped meanwhile (`dropOlder`): a hole
+        let t1 = ContinuousClock.now
         rows = Reconcile.older(current: rows, fetched: page.messages)
         hasMore = page.hasMore
         if atTail { cache.prepend(page.messages) }
         announce(page.messages)
+        lastPageTiming = PageTiming(fetchMs: Self.ms(t1 - t0), mainMs: Self.ms(ContinuousClock.now - t1))
     }
 
     /// A window around the row `i` (a search hit, a notification). New rows are not added until `backToLatest`.
@@ -129,15 +160,66 @@ import Observation
         gen += 1
         let g = gen
         loadingOlder = false
+        loadingNewer = false
         guard let page = await guarded({ try await self.api.messages(limit: Self.page, before: nil, around: i) }), g == gen else { return }
         rows = page.messages
         hasMore = page.hasMore
+        hasMoreAfter = page.hasMoreAfter
+        newerRefused = false
+        laterRows = []
         atTail = !page.hasMoreAfter
         focus = i
         jumps &+= 1
         loaded = true
         if atTail { cacheTail(rows) }
         announce(page.messages)
+    }
+
+    /// Drops the rows above the newest `keep` (the window limit, `HoldLimits`): `hasMore` is true again, so a scroll up
+    /// loads them again, and the rows that stay are one unbroken run. The caller keeps the rows on screen in place.
+    /// Returns the count of rows dropped.
+    @discardableResult public func dropOlder(keepingNewest keep: Int) -> Int {
+        guard keep > 0, rows.count > keep else { return 0 }
+        let n = rows.count - keep
+        rows.removeFirst(n)
+        hasMore = true
+        return n
+    }
+
+    /// The page after the last row of a window (`hasMoreAfter`): appended to it. The page that has no rows after it makes
+    /// the window the tail: the socket's rows apply again (those that came while it was a window join it), the live text
+    /// and a running fold show, and the rows already shown stay as they are. An answer with a row at or before the last
+    /// row, or that does not follow it (a daemon that does not know `after` answers the tail), is dropped, and the window
+    /// asks no more.
+    public func loadNewer() async {
+        guard !atTail, hasMoreAfter, !newerRefused, !loadingNewer, let last = rows.last else { return }
+        let g = gen
+        loadingNewer = true
+        defer { if g == gen { loadingNewer = false } }
+        guard let page = await guarded({ try await self.api.messages(after: last.i, limit: Self.olderPage) }), g == gen, !atTail else { return }
+        // The daemon's pages are one unbroken run of row numbers: an answer with a row at or before `after`, or whose first
+        // row does not follow the window (the tail of a daemon that does not know `after`, far from the window), is not a
+        // newer page.
+        guard rows.last?.i == last.i else { return }
+        if page.messages.contains(where: { $0.i <= last.i }) || page.messages.first.map({ $0.i != last.i + 1 }) == true {
+            newerRefused = true
+            return
+        }
+        rows += page.messages
+        hasMoreAfter = page.hasMoreAfter
+        announce(page.messages)
+        if !page.hasMoreAfter { joinTail() }
+    }
+
+    /// The window reached the newest row: it is the tail from now on.
+    private func joinTail() {
+        atTail = true
+        hasMoreAfter = false
+        let after = rows.last?.i ?? -1
+        let later = laterRows.filter { $0.i > after }.sorted { $0.i < $1.i }
+        laterRows = []
+        cacheTail(rows)
+        for row in later { place(row) }
     }
 
     /// Leaves a window and shows the tail. The window stays until the tail comes (review D10c): `loadTail` puts the
@@ -153,7 +235,10 @@ import Observation
             if row.kind == .unii || row.kind == .tool { liveThinking = ""; thinkingGap = false }
             // A reply that starts after a tool call, its result or a message is whole from its first delta.
             if row.kind == .tool || row.kind == .echo || row.kind == .user { textGap = false; thinkingGap = false }
-            if atTail { place(row) }
+            if atTail { place(row) } else if !laterRows.contains(where: { $0.i == row.i }) {
+                laterRows.append(row)
+                if laterRows.count > Self.laterLimit { laterRows.removeFirst(laterRows.count - Self.laterLimit) }
+            }
             announce([row])
         case .delta(.text, let text):
             if !textGap { liveText += text }
@@ -210,12 +295,16 @@ import Observation
                 if joined.first?.i == fetchedFirst || !atTail { hasMore = page.hasMore }
                 rows = joined
                 pending = []
+                laterRows = []
+                hasMoreAfter = false
                 atTail = true
                 focus = nil
                 loaded = true
                 cacheTail(joined.filter { $0.i >= fetchedFirst })
                 announce(page.messages)
             } else if let page, g == gen {
+                laterRows = []
+                hasMoreAfter = false
                 atTail = true
                 focus = nil
                 loaded = true
@@ -230,7 +319,8 @@ import Observation
     public func clear() {
         gen += 1
         autoResync?.cancel(); autoResync = nil; pending = []; sawOpen = false
-        rows = []; hasMore = false; atTail = true; focus = nil; loaded = false; loadingOlder = false
+        rows = []; hasMore = false; hasMoreAfter = false; atTail = true; focus = nil; loaded = false; loadingOlder = false
+        loadingNewer = false; newerRefused = false; laterRows = []
         turn = TurnState(status: .idle, error: nil); liveText = ""; liveThinking = ""; textGap = false; thinkingGap = false
         settings = nil; unavailable = nil; signedOut = []
         writeGen += 1
@@ -314,6 +404,10 @@ import Observation
         guard !pending.isEmpty else { return current }
         let known = Set(current.map(\.i))
         return (current + pending.filter { !known.contains($0.i) }).sorted { $0.i < $1.i }
+    }
+
+    private static func ms(_ d: Duration) -> Double {
+        Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
     }
 
     private func announce(_ rows: [ChatRow]) {

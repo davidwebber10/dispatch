@@ -24,8 +24,13 @@ final class WindowTransport: HTTPTransport {
         let limit = Int(q.first { $0.name == "limit" }?.value ?? "60") ?? 60
         let before = q.first { $0.name == "before" }?.value.flatMap(Int.init)
         let around = q.first { $0.name == "around" }?.value.flatMap(Int.init)
+        let afterRow = q.first { $0.name == "after" }?.value.flatMap(Int.init)
         var page: [ChatRow], after = false
-        if let around {
+        if let afterRow {
+            let newer = all.filter { $0.i > afterRow }
+            page = Array(newer.prefix(limit))
+            after = newer.count > limit
+        } else if let around {
             page = all.filter { $0.i >= around - 8 && $0.i <= around + 2 }
             after = (page.last?.i ?? 0) < (all.last?.i ?? 0)
         } else if let before {
@@ -395,6 +400,171 @@ final class TranscriptConsistencyTests: XCTestCase {
         try await frames(3)
         XCTAssertFalse(c.rows.contains { $0.id == "live" })
         try check(c, "the window while a turn runs")
+    }
+
+    // MARK: - The newer pages of a window, the window limit
+
+    /// The first row on screen and its place on the screen.
+    private func rowOnScreen(_ c: TranscriptController) throws -> (id: String, y: CGFloat) {
+        let cv = c.collectionView!
+        let top = cv.contentOffset.y + cv.adjustedContentInset.top
+        let id = try XCTUnwrap(c.rows.first { node in
+            guard node.id.hasPrefix("e"), let f = c.frameOfRow(node.id) else { return false }
+            return f.minY >= top && f.height > 0
+        }?.id)
+        return (id, try XCTUnwrap(c.frameOfRow(id)).minY - cv.contentOffset.y)
+    }
+
+    /// A window scrolled by the owner near its bottom takes the page after it, appended in one apply with the rows on
+    /// screen in place; the last page makes it the tail (no pill, the socket's rows come again).
+    func testANewerPageOfAWindowAppendsAndJoinsTheTail() async throws {
+        // A jump near the first row: its window (rows 1...7) has no older rows, so the owner's scroll asks only for newer.
+        let (c, model, _) = try await make(rows(1...500))
+        await c.store.open(at: 5)
+        await until { !c.store.atTail && c.rows.contains { $0.id == "e5" } }
+        try await frames(2)
+        try check(c, "the window")
+        XCTAssertTrue(c.store.hasMoreAfter);  XCTAssertFalse(c.store.hasMore)
+        let cv = c.collectionView!
+        let before = try rowOnScreen(c)
+        let whole = c.wholeSnapshots
+        c.fingerDownForTests = true
+        c.scrollViewDidScroll(cv)
+        await until { c.store.rows.last?.i == 207 }
+        XCTAssertEqual(c.store.rows.last?.i, 207, "the first newer page: 8...207")
+        try await frames(3)
+        XCTAssertFalse(c.rows.contains { $0.id == "e207" }, "the page waits for the finger")
+        c.fingerDownForTests = false
+        await until { c.rows.contains { $0.id == "e207" } }
+        try await frames(3)
+        XCTAssertEqual(try XCTUnwrap(c.frameOfRow(before.id)).minY - cv.contentOffset.y, before.y, accuracy: 0.5, "the rows on screen did not move")
+        XCTAssertFalse(c.store.atTail);  XCTAssertTrue(c.showsBackPill)
+        XCTAssertEqual(c.wholeSnapshots, whole, "the page is appended, not a whole new snapshot")
+        try check(c, "the window with its newer page")
+        // The next page (208...407).
+        c.scrollToLatest(animated: false)
+        try await frames(2)
+        c.fingerDownForTests = true
+        c.scrollViewDidScroll(cv)
+        c.fingerDownForTests = false
+        await until { c.rows.contains { $0.id == "e407" } }
+        try await frames(3)
+        XCTAssertFalse(c.store.atTail)
+        try check(c, "the window with two newer pages")
+        // The last page: the window is the tail.
+        c.scrollToLatest(animated: false)
+        try await frames(2)
+        let before2 = try rowOnScreen(c)
+        c.fingerDownForTests = true
+        c.scrollViewDidScroll(cv)
+        c.fingerDownForTests = false
+        await until { c.store.atTail && c.rows.contains { $0.id == "e500" } }
+        try await frames(3)
+        XCTAssertTrue(c.store.atTail);  XCTAssertFalse(c.showsBackPill, "the window is the tail: no pill")
+        XCTAssertEqual(try XCTUnwrap(c.frameOfRow(before2.id)).minY - cv.contentOffset.y, before2.y, accuracy: 0.5, "the rows on screen did not move")
+        XCTAssertEqual(c.wholeSnapshots, whole)
+        try check(c, "the window that became the tail")
+        model.chat.apply(.message(ChatRow(i: 501, kind: .unii, text: "Reply 501.", size: 10, project: nil, ref: nil, media: [],
+                                          createdAt: 1_796_810_901_000, isError: nil, projectName: nil, clientId: nil)))
+        await until { c.rows.contains { $0.id == "e501" } }
+        XCTAssertTrue(c.rows.contains { $0.id == "e501" }, "the socket's rows come again")
+        try check(c, "a socket row at the joined tail")
+    }
+
+    /// The window limit: over 3,000 rows with the screen in the newest 1,000, the rows above the newest 1,500 go in one
+    /// apply with the rows on screen in place; far up, nothing goes; a memory warning takes the tail down to 600.
+    func testTheWindowLimitDropsTheRowsAboveInPlace() async throws {
+        let (c, model, _) = try await make(rows(1...3400))
+        while model.chat.hasMore && model.chat.rows.count <= 3000 { await model.chat.loadOlder() }
+        await until { c.rows.contains { $0.id == "e341" } }
+        c.scrollToLatest(animated: false)
+        try await frames(3)
+        XCTAssertEqual(model.chat.rows.count, 3060)
+        try check(c, "3,060 rows")
+        let cv = c.collectionView!
+        // Far up (row 1,000 on screen): nothing goes.
+        let far = try XCTUnwrap(c.frameOfRow("e1000"))
+        cv.contentOffset.y = far.minY - cv.adjustedContentInset.top
+        XCTAssertEqual(c.dropOlderRowsIfOver(), 0, "far up, no row goes")
+        XCTAssertEqual(model.chat.rows.count, 3060)
+        // Near the tail: the rows above the newest 1,500 go.
+        c.scrollToLatest(animated: false)
+        cv.contentOffset.y -= 600
+        try await frames(2)
+        let before = try rowOnScreen(c)
+        let whole = c.wholeSnapshots
+        XCTAssertEqual(c.dropOlderRowsIfOver(), 1560)
+        await until { !c.rows.contains { $0.id == "e1900" } }
+        try await frames(2)
+        XCTAssertEqual(model.chat.rows.count, 1500);  XCTAssertEqual(model.chat.rows.first?.i, 1901);  XCTAssertTrue(model.chat.hasMore)
+        XCTAssertFalse(c.rows.contains { $0.id == "e1900" })
+        XCTAssertEqual(try XCTUnwrap(c.frameOfRow(before.id)).minY - cv.contentOffset.y, before.y, accuracy: 0.5, "the rows on screen did not move")
+        XCTAssertEqual(c.wholeSnapshots, whole, "the drop deletes the head: no whole new snapshot")
+        try check(c, "after the drop")
+        // A memory warning: 600 rows.
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        await until { model.chat.rows.count == 600 && !c.rows.contains { $0.id == "e2800" } }
+        try await frames(2)
+        XCTAssertEqual(model.chat.rows.count, 600);  XCTAssertEqual(model.chat.rows.first?.i, 2801)
+        XCTAssertEqual(try XCTUnwrap(c.frameOfRow(before.id)).minY - cv.contentOffset.y, before.y, accuracy: 0.5, "the rows on screen did not move")
+        try check(c, "after the memory warning")
+        // A scroll up loads them again.
+        cv.setContentOffset(CGPoint(x: 0, y: -cv.adjustedContentInset.top), animated: false)
+        c.scrollViewDidScroll(cv)
+        await until { model.chat.rows.first?.i == 2601 && c.rows.contains { $0.id == "e2601" } }
+        try await frames(3)
+        XCTAssertEqual(model.chat.rows.first?.i, 2601)
+        try check(c, "an older page after the drop")
+    }
+
+    /// A fold of many calls opens with its rows prepared off the main thread and applied at the start of a frame: the fold
+    /// row stays in place, and the layout, the collection view and the snapshot agree; also with an older page on its way.
+    func testABigFoldOpensFromPreparedRows() async throws {
+        var all = rows(1...300)
+        for i in 241...290 where i % 2 == 1 {
+            all[i - 1] = ChatRow(i: i, kind: .tool, text: #"Bash {"command":"ls \#(i)"}"#, size: 20, project: nil, ref: "b\(i)", media: [],
+                                 createdAt: 1_796_810_400_000 + Int64(i) * 1000, isError: nil, projectName: nil, clientId: nil)
+            all[i] = ChatRow(i: i + 1, kind: .echo, text: "ok", size: 2, project: nil, ref: "b\(i)", media: [],
+                             createdAt: 1_796_810_400_000 + Int64(i + 1) * 1000, isError: nil, projectName: nil, clientId: nil)
+        }
+        let (c, _, _) = try await make(all)
+        let fold = try XCTUnwrap(c.rows.compactMap { if case .fold(let f, _) = $0 { f } else { nil } }.first { $0.calls.count >= 25 })
+        XCTAssertLessThan(fold.calls.count, TranscriptController.foldPrepareLimit, "this fold opens in one render")
+        c.toggleFold(fold)
+        XCTAssertTrue(c.rows.contains { $0.id.hasPrefix("step:") })
+        try check(c, "a fold of 25 calls opened at once")
+        c.toggleFold(fold)
+        // A fold of 50 calls (the limit is 40).
+        var big = rows(1...300)
+        for i in 201...300 where i % 2 == 1 {
+            big[i - 1] = ChatRow(i: i, kind: .tool, text: #"Bash {"command":"ls \#(i)"}"#, size: 20, project: nil, ref: "b\(i)", media: [],
+                                 createdAt: 1_796_810_400_000 + Int64(i) * 1000, isError: nil, projectName: nil, clientId: nil)
+            big[i] = ChatRow(i: i + 1, kind: .echo, text: "ok", size: 2, project: nil, ref: "b\(i)", media: [],
+                             createdAt: 1_796_810_400_000 + Int64(i + 1) * 1000, isError: nil, projectName: nil, clientId: nil)
+        }
+        let (c2, _, transport2) = try await make(big)
+        while c2.store.rows.count < 120, c2.store.hasMore { await c2.store.loadOlder() }
+        try await frames(4)
+        let f2 = try XCTUnwrap(c2.rows.compactMap { if case .fold(let f, _) = $0 { f } else { nil } }.first { $0.calls.count == 50 })
+        let cv2 = c2.collectionView!
+        let y2 = try XCTUnwrap(c2.frameOfRow(f2.id)).minY - cv2.contentOffset.y
+        c2.toggleFold(f2)
+        XCTAssertFalse(c2.rows.contains { $0.id.hasPrefix("step:") }, "the steps come from the prepared rows, a frame later")
+        await until { c2.rows.contains { $0.id.hasPrefix("step:") } }
+        try await frames(2)
+        XCTAssertEqual(c2.rows.filter { $0.id.hasPrefix("step:") }.count, 50)
+        XCTAssertEqual(try XCTUnwrap(c2.frameOfRow(f2.id)).minY - cv2.contentOffset.y, y2, accuracy: 0.5, "the fold row did not move")
+        try check(c2, "a fold of 50 calls opened from prepared rows")
+        c2.toggleFold(f2)
+        try check(c2, "closed again")
+        // Opened while an older page is held: the page's render and the fold's render are one queue.
+        try await holdAnOlderPage(c2, transport2)
+        c2.scrollToLatest(animated: false)
+        c2.toggleFold(f2)
+        await until { c2.rows.contains { $0.id.hasPrefix("step:") } }
+        transport2.release()
+        try await frames(6)
+        try check(c2, "a big fold opened with an older page on its way")
     }
 
     /// D10g: a second pick of the same search hit scrolls to it again.

@@ -7,6 +7,8 @@ import Testing
         #expect(ScrollRule.isAtBottom(offsetY: 1160, viewHeight: 800, contentHeight: 2000));  #expect(!ScrollRule.isAtBottom(offsetY: 1100, viewHeight: 800, contentHeight: 2000))
         #expect(ScrollRule.offsetAfterPrepend(offsetY: 120, oldContentHeight: 2000, newContentHeight: 5400) == 3520)
         #expect(ScrollRule.shouldLoadOlder(offsetY: 599));  #expect(!ScrollRule.shouldLoadOlder(offsetY: 601))
+        #expect(ScrollRule.pageLead(speed: 0) == 2500);  #expect(ScrollRule.pageLead(speed: 3000) == 2500)
+        #expect(ScrollRule.pageLead(speed: 5000) == 4000);  #expect(ScrollRule.pageLead(speed: -10_000) == 8000)
     }
 
     @Test func aShortListIsAlwaysAtTheBottom() {

@@ -1,0 +1,20 @@
+{
+  "GET /api/whoami": "whoami.json",
+  "GET /api/host-context": "host-context.json",
+  "GET /api/state/update": "update.json",
+  "GET /api/state/tailscale": "tailscale.json",
+  "GET /api/endless/state": "state.json",
+  "GET /api/endless/settings": "settings.json",
+  "GET /api/endless/projects": "projects.json",
+  "GET /api/endless/messages": "messages-tail.json",
+  "GET /api/endless/messages?before=1941&limit=200": "messages-before-1941.json",
+  "GET /api/endless/messages?before=1741&limit=200": "messages-before-1741.json",
+  "GET /api/endless/messages?before=1541&limit=200": "messages-before-1541.json",
+  "GET /api/endless/messages?before=1341&limit=200": "messages-before-1341.json",
+  "GET /api/endless/messages?before=1141&limit=200": "messages-before-1141.json",
+  "GET /api/endless/messages?before=941&limit=200": "messages-before-941.json",
+  "GET /api/endless/messages?before=741&limit=200": "messages-before-741.json",
+  "GET /api/endless/messages?before=541&limit=200": "messages-before-541.json",
+  "GET /api/endless/messages?before=341&limit=200": "messages-before-341.json",
+  "GET /api/endless/messages?before=141&limit=200": "messages-before-141.json"
+}

@@ -238,14 +238,18 @@ def main():
     sheet = {"GET /api/accounts": "accounts.json", "GET /api/usage-limits/summary": "usage-summary.json",
              "GET /api/codex/model-efforts": {"status": 200, "body": {"live": None, "defaults": None}}}
     # Search (Task 22): "pair" has one hit at i 3; a jump there answers a window of the first 11 rows, with rows after it.
+    # The newer page of that window (`after`, 4.22.0): the rest of the rows, with none after them (the window becomes the tail).
     chat = chat_rows()
+    window_last = chat[10]["i"]
     search = {"GET /api/endless/search": {"status": 200, "body": {"results": []}},
               "GET /api/endless/search?limit=30&q=pair": "search-pair.json",
-              "GET /api/endless/messages?around=3&limit=60": "messages-around-3.json"}
+              "GET /api/endless/messages?around=3&limit=60": "messages-around-3.json",
+              "GET /api/endless/messages?after=%d&limit=200" % window_last: "messages-after-%d.json" % window_last}
     hit = {"i": 3, "kind": "unii", "project": None, "createdAt": chat[3]["createdAt"], "projectName": None,
            "snippet": "Make a \u0002pair\u0003ing code on the Mac."}
     files["search-pair.json"] = json.dumps({"results": [hit]}, indent=1).encode()
     files["messages-around-3.json"] = json.dumps({"messages": chat[:11], "hasMore": False, "hasMoreAfter": True}, indent=1).encode()
+    files["messages-after-%d.json" % window_last] = json.dumps({"messages": chat[11:], "hasMore": True, "hasMoreAfter": False}, indent=1).encode()
     write("chat", chat, routes_extra={**media, **sheet, **search}, files_extra=files)
     rows, events = streaming()
     write("streaming", rows, turn="running", events=events)
