@@ -142,7 +142,7 @@ export class SpawnInjection {
     return gateHookCommand(ctx.shareGate.script, ctx.shareGate.dir, terminalId, `${ctx.serverUrl}/api/events/claude/${terminalId}?gate=1`);
   }
 
-  buildStatusHooks(terminalId: string, type: string, mcpSpecs: McpServerSpec[] = [], keyed = false): StatusHooksInjection | undefined {
+  buildStatusHooks(terminalId: string, type: string, mcpSpecs: McpServerSpec[] = [], keyed = false, opts: { omitGrokAuth?: boolean } = {}): StatusHooksInjection | undefined {
     const ctx = this.wiring.statusContext;
     if (!ctx) return undefined;
     const provider = getProvider(type);
@@ -165,6 +165,8 @@ export class SpawnInjection {
           mcpServers,
           eventsUrl: plan.grokHooks.eventsUrl,
           hookHelperPath: plan.grokHooks.helperPath,
+          // A thread on an added account (review A2): no link to the first login's auth.json.
+          ...(opts.omitGrokAuth ? { omitAuth: true } : {}),
         });
         return dir ? { grokHomeDir: dir } : undefined;
       } catch {

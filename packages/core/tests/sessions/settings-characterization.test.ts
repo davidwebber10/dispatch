@@ -129,12 +129,18 @@ describe('SessionService thread settings (characterization)', () => {
   });
 
   it('an account switch is refused for a missing thread, a type with no account, and an empty account id', async () => {
-    terminalsDb.create(db, { id: 'gk', sessionId: 's1', type: 'grok', label: 'gk' });
+    terminalsDb.create(db, { id: 'oc', sessionId: 's1', type: 'opencode', label: 'oc' });
     expect(await refusal(svc.switchAccount('missing', 'a'))).toEqual({ status: 404, message: 'Terminal not found' });
-    expect(await refusal(svc.switchAccount('gk', 'a'))).toEqual({ status: 409, message: 'Only a Claude Code or Codex thread runs on an account' });
+    expect(await refusal(svc.switchAccount('oc', 'a'))).toEqual({ status: 409, message: 'This thread type has no accounts' });
     expect(await refusal(svc.switchAccount('t', ''))).toEqual({ status: 400, message: 'accountId is required' });
     svc.setAccountDirectory({ has: () => false, defaultId: () => 'cli' });
     expect(await refusal(svc.switchAccount('t', 'nope'))).toEqual({ status: 404, message: 'Unknown account' });
+  });
+
+  it('a Grok thread takes an account switch: an account the directory does not know is refused', async () => {
+    terminalsDb.create(db, { id: 'gk', sessionId: 's1', type: 'grok', label: 'gk' });
+    svc.setAccountDirectory({ has: (_type, id) => id === 'cli', defaultId: () => 'cli' });
+    expect(await refusal(svc.switchAccount('gk', 'nope'))).toEqual({ status: 404, message: 'Unknown account' });
   });
 
   it('an account switch on a thread with no live process saves the account id only', async () => {

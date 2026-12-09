@@ -65,12 +65,15 @@
 //                   message keeps it (endless/store.ts, column client_id) in its `endless:message` event and in
 //                   GET /api/endless/messages, and a second send with the same id inside 10 minutes starts no
 //                   turn and answers 200 {ok: true, duplicate: true}.
+//   chat-after-page GET /api/endless/messages takes `after=<i>` (routes/endless.ts, endless/store.ts `after`): the
+//                   rows after row i, oldest first, with `hasMoreAfter`: the newer page of a window (`around`).
 // Served by GET /api/host-context (OS reads it at provisioning) and sent on every heartbeat.
 import { execNodumpProven, privsepProven } from '../privsep/selfcheck.js';
 import { companyClaudePermitted } from '../os/login-policy.js';
 import { keyBindingActive } from '../privsep/key-binding.js';
+import { currentProfile } from '../os/profile.js';
 
-export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id'] as const;
+export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page'] as const;
 export type BoxCapability = (typeof BOX_CAPABILITIES)[number];
 
 /**
@@ -106,10 +109,15 @@ export function threadKeysBound(): boolean {
   return privsepProven() && keyBindingActive() && execNodumpProven();
 }
 
-/** What this daemon reports now: the build's list, `company-claude-v1` while the policy permits it, `privsep-v1` when this start proved it. */
+/**
+ * What this daemon reports now: the build's list, `company-claude-v1` while the policy permits it, `privsep-v1`
+ * when this start proved it. `apns-v1` is left out while the live profile (os/profile.ts) is business: that
+ * profile refuses the six APNs routes (profile/business-routes.ts, D12), so a client must not offer them.
+ */
 export function boxCapabilities(env: NodeJS.ProcessEnv = process.env): string[] {
+  const business = currentProfile() === 'business';
   return [
-    ...BOX_CAPABILITIES,
+    ...BOX_CAPABILITIES.filter((c) => !(business && c === 'apns-v1')),
     ...(companyClaudePermitted(env) ? [COMPANY_CLAUDE_CAPABILITY] : []),
     ...(privsepProven() ? [PRIVSEP_CAPABILITY, TURN_SOURCE_CAPABILITY] : []),
     ...(threadKeysBound() ? [THREAD_KEYS_CAPABILITY] : []),

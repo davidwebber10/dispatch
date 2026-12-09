@@ -9,6 +9,9 @@ import { createDatabase } from '../db/connection.js';
 import * as pushDb from '../db/push.js';
 import { PushService } from '../push/service.js';
 import { createPushRouter } from './push.js';
+import { configureRefusalLog } from '../auth/route-policy.js';
+import { createTokenSource } from '../auth/access-token.js';
+import { closeKits, kit } from '../../tests/daemon/kit.js';
 
 let dir: string;
 let db: Database.Database;
@@ -176,5 +179,48 @@ describe("POST /api/push/presence with view 'chat'", () => {
     expect(push.chatInForeground()).toBe(true);
     expect((await request(app).post('/api/push/presence').send({ deviceId: 'd1', foreground: true, view: null })).status).toBe(200);
     expect(push.chatInForeground()).toBe(false);
+  });
+});
+
+// ── Review B5: POST /api/push/presence is owner-strict ──────────────────────────────────────────
+describe('POST /api/push/presence through the gate (auth: gate)', () => {
+  configureRefusalLog({ log: () => {} });
+  afterEach(() => { closeKits(); });
+  const LAN_HOST = '192.168.1.5:3456';
+  const report = { deviceId: 'd1', foreground: true, view: 'chat' };
+
+  it('a local call with no credential is refused, and silences nothing', async () => {
+    const k = kit({ auth: 'gate' });
+    const r = await request(await k.server()).post('/api/push/presence').set('Host', 'localhost:3456').send(report);
+    expect(r.status).toBe(401);
+    expect(r.body.error).toBe('auth_required');
+    expect(k.daemon.services.pushService.chatInForeground()).toBe(false);
+  });
+
+  it('the web page (no credential on this computer, a same-origin request) passes', async () => {
+    const k = kit({ auth: 'gate' });
+    const r = await request(await k.server()).post('/api/push/presence').set('Host', 'localhost:3456').set('Origin', 'http://localhost:3456').send(report);
+    expect(r.status).toBe(200);
+    expect(k.daemon.services.pushService.chatInForeground()).toBe(true);
+  });
+
+  it('a signed-in device (the app: a device cookie, no Origin) passes', async () => {
+    const k = kit({ auth: 'gate' });
+    k.peer.address = '192.168.1.9';
+    const server = await k.server();
+    const login = await request(server).post('/api/access/login').set('Host', LAN_HOST).send({ token: createTokenSource(k.dir)() });
+    expect(login.status).toBe(200);
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+    const r = await request(server).post('/api/push/presence').set('Host', LAN_HOST).set('Cookie', cookie).send(report);
+    expect(r.status).toBe(200);
+    expect(k.daemon.services.pushService.chatInForeground()).toBe(true);
+  });
+
+  it('a thread key is refused', async () => {
+    const k = kit({ auth: 'gate' });
+    const key = k.daemon.services.keys.mint({ kind: 'thread', terminalId: 't1' }).key;
+    const r = await request(await k.server()).post('/api/push/presence').set('Host', 'localhost:3456').set('Authorization', `Bearer ${key}`).send(report);
+    expect([401, 403]).toContain(r.status);
+    expect(k.daemon.services.pushService.chatInForeground()).toBe(false);
   });
 });

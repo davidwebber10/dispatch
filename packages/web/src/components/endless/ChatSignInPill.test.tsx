@@ -116,6 +116,33 @@ describe('Sign in opens the existing flow for that account', () => {
     expect(await screen.findByText('ABCD-1234')).toBeInTheDocument();
   });
 
+  // Review A1 (4.22.0): before the account list loads, an added account is still the sign-in target.
+  it('an added Codex account while the list is not loaded: the device code for THAT account, never the CLI sign-in thread', async () => {
+    vi.spyOn(api, 'getAccounts').mockReturnValue(new Promise(() => {}) as never);
+    useAccounts.setState({ view: null, loading: false } as never);
+    const codex = vi.spyOn(api, 'accountsCodexLogin').mockResolvedValue({ status: 'awaiting_user', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234', error: null } as never);
+    vi.spyOn(api, 'accountsCodexLoginStatus').mockResolvedValue({ status: 'awaiting_user', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234', error: null } as never);
+    const thread = vi.spyOn(api, 'createTerminal').mockResolvedValue({ id: 'x' } as never);
+    useEndless.setState({ signedOut: [entry({ provider: 'codex', accountId: 'cx2', threads: threads.slice(0, 1) })] } as never);
+    render(<ChatSignInPill />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(codex).toHaveBeenCalledWith('cx2'));
+    expect(thread).not.toHaveBeenCalled();
+  });
+
+  it('an added Claude account while the list is not loaded: setup-token for THAT account, never the daemon login', async () => {
+    vi.spyOn(api, 'getAccounts').mockReturnValue(new Promise(() => {}) as never);
+    useAccounts.setState({ view: null, loading: false } as never);
+    const added = vi.spyOn(api, 'accountsClaudeLogin').mockResolvedValue({ status: 'awaiting_code', url: 'https://claude.ai/oauth', error: null } as never);
+    const daemon = vi.spyOn(api, 'claudeLoginStart').mockResolvedValue({ status: 'awaiting_code', url: 'https://claude.ai/oauth', error: null } as never);
+    useEndless.setState({ signedOut: [entry({ accountId: 'u2', threads: threads.slice(0, 1) })] } as never);
+    render(<ChatSignInPill />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(added).toHaveBeenCalled());
+    expect(added.mock.calls[0][1]).toBe('u2');
+    expect(daemon).not.toHaveBeenCalled();
+  });
+
   it('a sign-in of that account made elsewhere (a thread\'s card, Settings) answers the pill too', async () => {
     useEndless.setState({ signedOut: [entry({ accountId: 'u2', threads: threads.slice(0, 2) })] } as never);
     render(<ChatSignInPill />);

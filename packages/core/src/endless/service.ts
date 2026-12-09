@@ -151,6 +151,8 @@ export interface EndlessServiceOptions {
   lookup?: { command?: string; commandArgs?: string[]; timeoutMs?: number; model?: string };
   /** A thread's final output for its report (SessionService.finalOutput). */
   finalOutput?: (terminalId: string) => string;
+  /** The model a thread runs now, for the Chat pane's thread rows (SessionService.activeModel). */
+  activeModel?: (terminalId: string) => string | undefined;
   /** A window of a thread's transcript (SessionService.getConversation), for Chat's read_thread. */
   conversation?: (terminalId: string, opts: ConvPageOptions) => Promise<ConvPage>;
   /** The question or gated tool a thread waits on (SessionService.getPendingPermission). */
@@ -997,6 +999,7 @@ export class EndlessService {
 
   page(opts: { before?: number; limit: number; project: string | null }) { return this.wirePage(this.store.page(opts)); }
   around(i: number, limit: number, project: string | null) { return this.wirePage(this.store.around(i, limit, project)); }
+  after(opts: { after: number; limit: number; project: string | null }) { return this.wirePage(this.store.after(opts)); }
 
   search(q: string, project: string | null, limit: number) {
     return this.store.search(q, { project, limit }).map((h) => redactKeysDeep({ ...h, projectName: this.projectName(h.project) }));
@@ -1007,7 +1010,7 @@ export class EndlessService {
   }
 
   projects(): { projects: ProjectStatus[]; threads: PaneThread[]; truncated: boolean } {
-    const pane = collectPaneThreads(this.o.db, { now: this.now(), timeZone: this.timeZone, question: (id) => this.waitingText(id) });
+    const pane = collectPaneThreads(this.o.db, { now: this.now(), timeZone: this.timeZone, question: (id) => this.waitingText(id), model: this.o.activeModel });
     return redactKeysDeep({ projects: collectProjects(this.o.db, this.store), ...pane });
   }
 

@@ -9,8 +9,8 @@ export const COUNTED = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_s
 const WEEKLY = COUNTED.filter((t) => t !== 'five_hour');
 /** Figures older than this render dimmed: CLI threads never report, so the last figure can be old. */
 export const STALE_MS = 30 * 60_000;
-export const PROVIDER_NAME: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', grok: 'Grok' };
-const MARK: Record<string, string> = { 'claude-code': 'C', codex: 'X' };
+export const PROVIDER_NAME: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
+const MARK: Record<string, string> = { 'claude-code': 'C', codex: 'X', grok: 'G', antigravity: 'A' };
 export const CLI_NOTE = 'Only Pretty threads and Chat report usage. CLI threads do not.';
 
 export type ChipTone = 'normal' | 'amber' | 'red';
@@ -264,6 +264,22 @@ export function ringModels(s: UsageSummary | null, now: number, zone?: string): 
         estimate: est?.short ?? null, estimateTitle: est?.long ?? null,
       };
     }).filter((r) => r.left !== null);
+    // Antigravity with more than one weekly model group: one row for each group, by name, in place of
+    // the weekly row (which is the group with the most used). With one group the weekly row says it all.
+    const weeklyGroups = (p.groups ?? []).filter((g) => g.window === 'weekly');
+    if (weeklyGroups.length > 1) {
+      const at = rows.findIndex((r) => r.type === 'seven_day');
+      if (at >= 0) rows.splice(at, 1);
+      for (const g of weeklyGroups) {
+        const used = Number.isFinite(g.usedPercent) ? liveValue({ usedPercent: g.usedPercent, resetsAt: g.resetsAt }, now) : null;
+        if (used === null) continue;
+        rows.push({
+          type: `group:${g.name}`, label: g.name, left: Math.max(0, 100 - used), tone: ringTone(used, s.warnPercent),
+          reset: g.resetsAt !== null && g.resetsAt > now ? `resets ${whenLabel(g.resetsAt, now, zone)}` : null,
+          estimate: null, estimateTitle: null,
+        });
+      }
+    }
     if (!rows.length && !p.spend && !p.creditBalance) continue;
     rows.sort((a, b) => (a.left as number) - (b.left as number));
     out.push({

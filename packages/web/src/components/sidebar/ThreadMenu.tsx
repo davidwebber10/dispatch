@@ -15,6 +15,7 @@ import { RenameThreadModal } from './RenameThreadModal';
 import { AutoArchiveModal } from './AutoArchiveModal';
 import { SIZES, FlyOut, MenuRow, MenuTiles, moveFocus, rule, captionBase, type Density } from './menuParts';
 import { AccountSwitchModal } from '../common/AccountSwitchModal';
+import { useAccounts, accountProviderOf } from '../../stores/accounts';
 import { NewThreadModal } from './NewThreadModal';
 import { Modal } from '../common/Modal';
 import { DetailsPane } from '../inspector/DetailsPane';
@@ -83,6 +84,9 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
   const menuOpen = !!at;
   // No secrets call where Doppler is hidden (lib/profile.ts): the business workspace has none.
   useEffect(() => { if (menuOpen && can('settings.secrets')) void useSecrets.getState().loadScope(); }, [menuOpen]);
+  // A Grok or Antigravity thread needs the account lists to know whether "Switch account…" applies.
+  const menuProvider = at ? accountProviderOf(at.tab.type) : null;
+  useEffect(() => { if (menuProvider === 'grok' || menuProvider === 'agy') void useAccounts.getState().load(); }, [menuProvider]);
 
   async function archive(tab: Terminal) {
     setArchiveTarget(null);
@@ -146,7 +150,17 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
   const pick = (fn: (tab: Terminal) => void) => () => { if (!at) return; const t = at.tab; onClose(); fn(t); };
 
   const isThread = (t: Terminal) => THREAD_TYPES.includes(t.type);
-  const hasAccount = (t: Terminal) => t.type === 'claude-code' || t.type === 'codex';
+  // "Switch account…" reads the provider table (plan 2026-12-08). Claude Code and Codex keep it as
+  // before; a Grok or Antigravity thread shows it when the daemon sent that provider's list and the
+  // list holds an added account (an older daemon sends none; with only the CLI login there is no switch).
+  const accountsView = useAccounts((s) => s.view);
+  const hasAccount = (t: Terminal) => {
+    const p = accountProviderOf(t.type);
+    if (p === 'claude' || p === 'codex') return true;
+    return !!p && (accountsView?.[p]?.length ?? 0) > 1;
+  };
+  // Alerts keep their own rule: Claude Code and Codex threads.
+  const takesAlerts = (t: Terminal) => t.type === 'claude-code' || t.type === 'codex';
   const secretsEnvOn = (t: Terminal) => (t.config as { secretsEnv?: boolean })?.secretsEnv === true;
   // Every Codex Pretty thread shares one app-server process, so no per-thread environment reaches it.
   const canTakeToken = (t: Terminal) => !(t.type === 'codex' && (t.config as { transport?: string })?.transport === 'structured');
@@ -170,7 +184,7 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
       ...(BRANCHABLE.includes(t.type) && can('threads.git') ? [{ key: 'branch', Glyph: GitBranch, label: 'Branch', name: 'Branch thread', onClick: pick((x) => void branch(x)) }] : []),
       ...(HANDOFFABLE.includes(t.type) && can('threads.git') ? [{ key: 'handoff', Glyph: ArrowsLeftRight, label: 'Hand off', name: 'Hand off to…', onClick: pick(setHandoffTarget) }] : []),
       ...(hasAccount(t) ? [{ key: 'account', Glyph: UserSwitch, label: 'Account', name: 'Switch account…', onClick: pick(setAccountTarget) }] : []),
-      ...(hasAccount(t) && canReceiveAlerts()
+      ...(takesAlerts(t) && canReceiveAlerts()
         ? [{ key: 'alerts', Glyph: alertsOn(t) ? Bell : BellSlash, label: 'Alerts', name: alertsOn(t) ? 'Disable alerts' : 'Enable alerts', pressed: alertsOn(t), onClick: pick((x) => void toggleAlerts(x)) }]
         : []),
     ];

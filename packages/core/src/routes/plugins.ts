@@ -238,6 +238,36 @@ const INBOX_KINDS = new Set(['command', 'link', 'code', 'secret', 'steps', 'diff
 /** An Inbox drop's storage key: `preview:<id>`. */
 const INBOX_DROP_PREFIX = 'preview:';
 
+/**
+ * The source of an Inbox write that may ring: `thread:<terminalId>` for a thread key (a role run's too) or
+ * `plugin:<pluginId>` for a plugin key. Null for the owner, Chat, a shell or no credential: the Inbox page's
+ * own writes (seen, read) and the owner's never ring.
+ */
+function inboxSourceOf(req: Request): string | null {
+  let p;
+  try { p = principalOf(req); } catch { return null; }
+  if (p.kind === 'thread') return `thread:${p.terminalId}`;
+  if (p.kind === 'plugin') return `plugin:${p.pluginId}`;
+  return null;
+}
+
+/** How old a new Inbox item's `createdAt` may be. The Inbox tool writes it at the moment it posts. */
+const NEW_ITEM_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * A real Inbox item that is new, as the Inbox tool writes it (packages/plugins/previews/mcp/server.mjs `post`):
+ * an object whose `id` is the key's id, not seen (`seenAt` empty), made in the last 10 minutes. An item that the
+ * owner deleted and a later write brings back (the tool's prune rewrites an old secret) is older, so it does
+ * not ring again.
+ */
+export function newInboxItem(value: unknown, dropId: string, nowMs: number): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as { id?: unknown; seenAt?: unknown; createdAt?: unknown };
+  if (v.id !== dropId || v.seenAt) return false;
+  const made = typeof v.createdAt === 'string' ? Date.parse(v.createdAt) : NaN;
+  return Number.isFinite(made) && nowMs - made <= NEW_ITEM_MAX_AGE_MS && made - nowMs <= 60_000;
+}
+
 /** Who called: a thread, a plugin, the owner (any other principal), or unknown. */
 function callerKind(req: Request): string {
   try { return principalOf(req).kind; } catch { return 'unknown'; }
@@ -291,7 +321,7 @@ export interface AssistLimitsDeps {
    * The first write of an Inbox item (`previews`, key `preview:<id>`): the "Inbox" notification (4.22.0, design
    * 6.2 rule 4). It gets the item's title only, never its text or its note. A later write of the same key does not call it.
    */
-  onInboxDrop?: (drop: { dropId: string; title: string }) => void;
+  onInboxDrop?: (drop: { dropId: string; title: string; source: string }) => void;
 }
 
 export function createPluginsRouter(plugins: PluginRegistry, db: Database.Database, assist: AssistRunner | null = null, limits: AssistLimitsDeps = {}): Router {
@@ -407,8 +437,12 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
     try {
       const writer = writerOf(req);
       const isDrop = req.params.id === INBOX_PLUGIN && req.params.key.startsWith(INBOX_DROP_PREFIX);
-      // A new Inbox item: no doc with this key yet. A later write (seen, renamed) sends no notification.
-      const fresh = isDrop && !pluginData.getDoc(db, req.params.id, req.params.key);
+      // A new Inbox item (review B2): no doc with this key yet, and `newInboxItem` (a thread key or a plugin key
+      // wrote a real, unseen item that was made just now). A later write (seen, renamed), an owner write, and a
+      // write that brings back a deleted item send no notification.
+      const source = isDrop ? inboxSourceOf(req) : null;
+      const fresh = source !== null && !pluginData.getDoc(db, req.params.id, req.params.key)
+        && newInboxItem(body.value, req.params.key.slice(INBOX_DROP_PREFIX.length), Date.now());
       const doc = pluginData.setDoc(db, req.params.id, req.params.key, body.value, writer);
       plugins.broadcast({ type: 'plugin:data', id: req.params.id, key: req.params.key });
       if (isDrop) logInboxPut(req.params.key, body.value, writer, req);
@@ -416,7 +450,7 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
         const value = body.value as { title?: unknown } | null;
         // Only the title: never `text` (a secret's value) and never `note`.
         const title = value && typeof value === 'object' && typeof value.title === 'string' ? value.title : '';
-        try { limits.onInboxDrop({ dropId: req.params.key.slice(INBOX_DROP_PREFIX.length), title }); }
+        try { limits.onInboxDrop({ dropId: req.params.key.slice(INBOX_DROP_PREFIX.length), title, source: source! }); }
         catch (err) { console.warn('[push] the Inbox notification failed:', err instanceof Error ? err.message : String(err)); }
       }
       res.json(doc);

@@ -33,6 +33,7 @@ import { AuthRequestService } from '../auth/service.js';
 import { ClaudeLoginService } from '../auth/claude-login.js';
 import { CodexLoginService } from '../auth/codex-login.js';
 import { AccountsStore, adoptClaudeLoginToken, genericClaudeSignInTarget, type AccountProvider } from '../auth/accounts.js';
+import { accountProviderOfType } from '../providers/account-providers.js';
 import { claudeLoginSources, makeBoxClaudeAuthenticated, makeClaudeSignedIn, setClaudeSignedInSource } from '../auth/claude-login-sources.js';
 import { seedAccountClaudeState } from '../auth/claude-account-state.js';
 import type { KeyRegistry } from '../auth/principals.js';
@@ -69,7 +70,8 @@ import { setProfileSource, resolveProfile } from '../os/profile.js';
 import { setCompanyModelSource } from '../os/company-model.js';
 import { createModelRelayRouter } from '../os/model-relay.js';
 import { syncLoginPolicy } from '../os/login-policy.js';
-import { detectProvider } from '../setup/detect.js';
+import { agySignedInWith, detectProvider } from '../setup/detect.js';
+import { AgyLogin } from '../auth/agy-login.js';
 import { IntegrationsService, type IntegrationLauncher } from '../integrations/service.js';
 import { HeartbeatService } from '../platform/heartbeat.js';
 import { bestEffort, compactLimits, diskUse } from '../platform/fleet-stats.js';
@@ -519,6 +521,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // The APNs sender (push/apns.ts). DISPATCH_APNS_ORIGIN is a test seam (D13): only a loopback http origin.
   const apnsOrigin = apnsOriginFromEnv(env.DISPATCH_APNS_ORIGIN);
   if (env.DISPATCH_APNS_ORIGIN && !apnsOrigin) console.warn('[push] DISPATCH_APNS_ORIGIN is not http://127.0.0.1:<port> or http://localhost:<port>; it is ignored.');
+  else if (apnsOrigin) console.warn(`[push] DISPATCH_APNS_ORIGIN is on: APNs notifications go to ${apnsOrigin} (a test server on this computer). They do not go to Apple.`);
   const apnsSender = createApnsSender(apnsOrigin ? { origin: () => apnsOrigin } : {});
   const pushService = new PushService(db, {
     vapidDir: dataDir,
@@ -611,13 +614,14 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     limits: limitsFromEnv(env.DISPATCH_ENDLESS_LIMITS),
     openRouterKey: resolveOpenRouterKey,
     finalOutput: (id) => sessionService.finalOutput(id),
+    activeModel: (id) => sessionService.activeModel(id),
     conversation: (id, o) => sessionService.getConversation(id, o),
     pendingPermission: (id) => sessionService.getPendingPermission(id),
     // 4.22.0: a Chat turn that replied or failed notifies the owner (design 6.2 rule 1). Never awaited.
     onTurnDone: (t) => { void pushService.notifyChat(t); },
   });
   // 4.22.0: the notify thread tool. Its Chat row goes to the service built here, never the opts.endless stand-in.
-  const notifier = createThreadNotifier({ db, push: pushService, logNotice: (id, text) => endless.logNotice(id, text) });
+  const notifier = createThreadNotifier({ db, push: pushService, logNotice: (id, text) => endless.logNotice(id, text), limits: pushService.noticeLimits });
   // Stage 2: a thread Chat started reports when it settles (finished or asking) or fails.
   endless.setKeyRegistry(keys);
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
@@ -706,6 +710,19 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     env: () => childEnv(spawnEnv.current()),
     isSignedIn: (home) => fs.existsSync(path.join(home, 'auth.json')),
   });
+  // Antigravity's in-app sign-in (auth/agy-login.ts): ONE for the daemon, shared by the Setup screen
+  // (the CLI login) and Settings → Accounts (an added account, with its HOME). One attempt runs at a
+  // time; a start for another login ends the one that waits (plan 2026-12-08 Task 13).
+  const agyLogin = new AgyLogin();
+  // The environment of an added Antigravity account: its home folder made first, then the threads'
+  // spawn env with the account's HOME over it.
+  const agyEnv = (accountId: string): Record<string, string> => {
+    accounts.prepare('antigravity', { accountId });
+    return childEnv(spawnEnv.current(), accounts.spawnEnv('antigravity', { accountId }), { BROWSER: 'true' });
+  };
+  // The sign-in check of the account list (routes/accounts.ts) makes no links: the thread start and the
+  // sign-in build the account's home (review A10). A home not built yet reads as not signed in.
+  const agySignedIn = (accountId: string) => agySignedInWith(childEnv(spawnEnv.current(), accounts.spawnEnv('antigravity', { accountId }), { BROWSER: 'true' }));
   const limits = wireLimits({
     db, env, sessionService, statusService, endless, endlessManager, claudeManager: harnesses.claude,
     accounts, claudeLogin, pushService, broadcaster, spawnEnv: () => spawnEnv.current(), network, clock: opts.clock,
@@ -854,7 +871,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // Whether each bundled CLI can really sign in from a thread: runs its authCheck with the
   // thread spawn env (kept current by the refresh below), not this daemon's bare env.
   const toolsAuth = new ToolAuthProber({ base: toolsBase });
-  const providerOfType = (type: string): AccountProvider | null => (type === 'claude-code' ? 'claude' : type === 'codex' ? 'codex' : null);
+  const providerOfType = (type: string): AccountProvider | null => accountProviderOfType(type);
   wireSessionService(sessionService, {
     onUserPrompt: (id, text, source) => { if (source === 'user') { threadAutoNamer.notifyPrompt(id, text); notePersonMessage(db, new Date()); } threadEvents.onPrompt(id, text, source); },
     onSpawned: (id, tools) => threadEvents.onSpawned(id, tools),
@@ -864,7 +881,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     onTerminalChanged: (sessionId) => broadcaster.broadcast({ type: 'session:tabs-changed', sessionId }),
     usageLimits,
     wakeWorkingMarker: (id) => statusService.markWorking(id, 'Thinking…'),
-    accountEnv: (type, config) => ({ ...accounts.spawnEnv(type, config), ...secretsService.getThreadTokenEnv(config) }),
+    // `threadEnv` makes the account's files first (an Antigravity account's home folder, made again at
+    // each start: spec 5.3), then gives its environment.
+    accountEnv: (type, config) => ({ ...accounts.threadEnv(type, config), ...secretsService.getThreadTokenEnv(config) }),
     accountDirectory: {
       has: (type, id) => { const p = providerOfType(type); return p ? accounts.has(p, id) : false; },
       defaultId: (type) => { const p = providerOfType(type); return p ? accounts.defaultId(p) : 'cli'; },
@@ -1059,7 +1078,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
-    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, apnsKeys, notifier, ledgerService,
+    claudeLogin, codexLogin, agyLogin, agyEnv, agySignedIn, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, apnsKeys, notifier, ledgerService,
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',

@@ -11,6 +11,7 @@
 //   The old text stays at the call site so the local install is byte for byte the same.
 // - Name the product with PRODUCT_NAME, never a literal, so a rename is one line.
 import { realHostContext, usesPlainWording } from './hostContext';
+import { ACCOUNT_PROVIDER_SPECS, type AccountProvider } from './accountProviders';
 
 /** The product's name in every hosted sentence and in the page title. A rename is this one line. */
 export const PRODUCT_NAME = 'Dispatch';
@@ -71,9 +72,10 @@ export const STOCK_CLI_ACCOUNT_LABEL = 'CLI login (this computer)';
 
 /**
  * An account's name as the page shows it. With plain wording the CLI login's stock name ("CLI login
- * (this computer)") becomes "Your Claude account" / "Your Codex account"; a name the person chose stays.
+ * (this computer)") becomes "Your Claude account" / "Your Codex account" (the provider table's title);
+ * a name the person chose stays.
  */
-export function accountDisplayLabel(provider: 'claude' | 'codex', label: string, isCli: boolean): string {
+export function accountDisplayLabel(provider: AccountProvider, label: string, isCli: boolean): string {
   if (!isCli || label !== STOCK_CLI_ACCOUNT_LABEL || !usesPlainWording()) return label;
-  return provider === 'claude' ? 'Your Claude account' : 'Your Codex account';
+  return `Your ${ACCOUNT_PROVIDER_SPECS[provider].title} account`;
 }

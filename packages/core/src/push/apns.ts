@@ -61,6 +61,10 @@ export function apnsOriginFromEnv(value: string | undefined): string | null {
 
 type Outcome = ApnsResult | { ok: false; status: 0; reason: 'stale_session' };
 
+/** A result that says the connection, not Apple, failed: worth one more try on a new connection when it was a reused one. */
+const isConnectionFailure = (r: Outcome): r is { ok: false; status: 0; reason: string } =>
+  !r.ok && r.status === 0 && (r.reason === 'timeout' || r.reason === 'unreachable' || r.reason === 'stale_session');
+
 export function createApnsSender(opts: { origin?: (env: ApnsEnvironment) => string; now?: () => number; timeoutMs?: number } = {}): { send: ApnsSend; close(): void } {
   const originOf = opts.origin ?? ((env: ApnsEnvironment) => `https://${APNS_HOSTS[env]}`);
   const now = opts.now ?? Date.now;
@@ -90,30 +94,44 @@ export function createApnsSender(opts: { origin?: (env: ApnsEnvironment) => stri
     if (sessions.get(origin) === s) sessions.delete(origin);
   }
 
-  function sessionFor(origin: string): http2.ClientHttp2Session {
+  /** Drop a session and end it, so no later send waits on a connection whose packets vanish. */
+  function kill(origin: string, s: http2.ClientHttp2Session | undefined): void {
+    if (!s) return;
+    drop(origin, s);
+    try { s.destroy(); } catch { /* already gone */ }
+  }
+
+  /** The cached session for the origin, or a new one. `reused` says whether it was in the cache. */
+  function sessionFor(origin: string): { s: http2.ClientHttp2Session; reused: boolean } {
     const have = sessions.get(origin);
-    if (have && !have.closed && !have.destroyed) return have;
+    if (have && !have.closed && !have.destroyed) return { s: have, reused: true };
     const s = http2.connect(origin);
     s.unref();
     s.on('error', () => drop(origin, s));
     s.on('close', () => drop(origin, s));
     s.on('goaway', () => drop(origin, s));
     sessions.set(origin, s);
-    return s;
+    return { s, reused: false };
   }
 
-  function post(origin: string, key: ApnsKey, token: string, msg: ApnsMessage): Promise<Outcome> {
-    return new Promise<Outcome>((resolve) => {
+  /**
+   * One POST. A timeout destroys the session (its packets may vanish for hours: the Mac slept, a router dropped
+   * the flow), so the next send connects again. `reused` says whether the POST went on a cached session.
+   */
+  function post(origin: string, key: ApnsKey, token: string, msg: ApnsMessage): Promise<{ r: Outcome; reused: boolean }> {
+    return new Promise((resolve) => {
       let settled = false;
-      let s: http2.ClientHttp2Session;
+      let s: http2.ClientHttp2Session | undefined;
+      let reused = false;
       let req: http2.ClientHttp2Stream;
-      const finish = (r: Outcome) => { if (settled) return; settled = true; clearTimeout(timer); resolve(r); };
+      const finish = (r: Outcome) => { if (settled) return; settled = true; clearTimeout(timer); resolve({ r, reused }); };
       const timer = setTimeout(() => {
         finish({ ok: false, status: 0, reason: 'timeout' });
         try { req?.close(http2.constants.NGHTTP2_CANCEL); } catch { /* already gone */ }
+        kill(origin, s);
       }, timeoutMs);
       try {
-        s = sessionFor(origin);
+        ({ s, reused } = sessionFor(origin));
         const headers: http2.OutgoingHttpHeaders = {
           ':method': 'POST',
           ':path': `/3/device/${msg.token}`,
@@ -127,7 +145,7 @@ export function createApnsSender(opts: { origin?: (env: ApnsEnvironment) => stri
         req = s.request(headers);
       } catch {
         // The cached session closed between the check and the request (a GOAWAY on its way).
-        if (s!) drop(origin, s);
+        if (s) drop(origin, s);
         finish({ ok: false, status: 0, reason: 'stale_session' });
         return;
       }
@@ -144,8 +162,8 @@ export function createApnsSender(opts: { origin?: (env: ApnsEnvironment) => stri
         } catch { /* keep unknown */ }
         finish({ ok: false, status, reason });
       });
-      req.on('error', () => { drop(origin, s); finish({ ok: false, status: 0, reason: 'unreachable' }); });
-      req.on('close', () => { if (!settled) { drop(origin, s); finish({ ok: false, status: 0, reason: 'unreachable' }); } });
+      req.on('error', () => { if (s) drop(origin, s); finish({ ok: false, status: 0, reason: 'unreachable' }); });
+      req.on('close', () => { if (!settled) { if (s) drop(origin, s); finish({ ok: false, status: 0, reason: 'unreachable' }); } });
       req.end(msg.payload);
     });
   }
@@ -154,8 +172,11 @@ export function createApnsSender(opts: { origin?: (env: ApnsEnvironment) => stri
     const token = tokenFor(key, fresh);
     if (!token) return { ok: false, status: 0, reason: 'bad_key' };
     const origin = originOf(msg.environment);
-    let r = await post(origin, key, token, msg);
-    if (!r.ok && r.reason === 'stale_session') r = await post(origin, key, token, msg);
+    const first = await post(origin, key, token, msg);
+    let r = first.r;
+    // The connection failed on a session that sat in the cache: it may have died while idle. Try exactly one
+    // time more; that try is on a new session (the failure dropped the old one), and it does not try again.
+    if (isConnectionFailure(r) && (first.reused || r.reason === 'stale_session')) r = (await post(origin, key, token, msg)).r;
     if (!r.ok && r.reason === 'stale_session') return { ok: false, status: 0, reason: 'unreachable' };
     return r;
   }

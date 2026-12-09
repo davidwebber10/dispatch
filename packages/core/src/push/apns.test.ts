@@ -1,4 +1,5 @@
 import { generateKeyPairSync, verify } from 'node:crypto';
+import net from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { startFakeApns, type FakeApns } from '../../scripts/fake-apns.mjs';
 import { apnsOriginFromEnv, collapseIdOf, createApnsSender, providerToken } from './apns.js';
@@ -107,5 +108,91 @@ describe('APNs sender', () => {
     expect(apnsOriginFromEnv('http://127.0.0.1:4871')).toBe('http://127.0.0.1:4871');
     expect(apnsOriginFromEnv('http://localhost:4871')).toBe('http://localhost:4871');
     for (const v of [undefined, '', 'https://evil.example', 'http://10.0.0.5:4871', 'http://127.0.0.1.evil.example:80', 'http://127.0.0.1', 'http://user@127.0.0.1:4871']) expect(apnsOriginFromEnv(v)).toBeNull();
+  });
+});
+
+/**
+ * A TCP proxy in front of the fake APNs server. `kill(mode)` breaks every connection that is open now:
+ * `drop` makes its bytes vanish (the Mac slept, a router dropped the flow), `reset` resets it on the next byte.
+ * A connection made after `kill` works.
+ */
+async function startProxy(upstreamPort: number) {
+  const conns: { c: net.Socket; u: net.Socket; dead: false | 'drop' | 'reset' }[] = [];
+  const server = net.createServer((c) => {
+    const u = net.connect(upstreamPort, '127.0.0.1');
+    const e: (typeof conns)[number] = { c, u, dead: false };
+    conns.push(e);
+    c.on('data', (d) => {
+      if (e.dead === 'reset') { c.resetAndDestroy(); u.destroy(); return; }
+      if (e.dead === 'drop') return;
+      u.write(d);
+    });
+    u.on('data', (d) => { if (!e.dead) c.write(d); });
+    c.on('error', () => {}); u.on('error', () => {});
+    c.on('close', () => u.destroy());
+    u.on('close', () => { if (!e.dead) c.destroy(); });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as net.AddressInfo).port;
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    conns,
+    kill(mode: 'drop' | 'reset') { for (const e of conns) e.dead = mode; },
+    close() { for (const e of conns) { e.c.destroy(); e.u.destroy(); } return new Promise<void>((r) => server.close(() => r())); },
+  };
+}
+
+describe('APNs sender on a connection that died while idle', () => {
+  let fake: FakeApns;
+  let proxy: Awaited<ReturnType<typeof startProxy>>;
+  let sender: ReturnType<typeof createApnsSender>;
+
+  beforeEach(async () => {
+    fake = await startFakeApns();
+    proxy = await startProxy(fake.port);
+    sender = createApnsSender({ origin: () => proxy.origin, timeoutMs: 300 });
+  });
+  afterEach(async () => {
+    sender.close();
+    await proxy.close();
+    await fake.close();
+  });
+
+  it('a connection whose bytes vanish: the next send arrives on a new connection, in bounded time', async () => {
+    expect(await sender.send(GOOD, MSG)).toEqual({ ok: true });
+    proxy.kill('drop');
+    const t0 = Date.now();
+    expect(await sender.send(GOOD, MSG)).toEqual({ ok: true });
+    expect(Date.now() - t0).toBeLessThan(2 * 300 + 500);
+    expect(fake.requests).toHaveLength(2);
+    expect(proxy.conns).toHaveLength(2);
+    // The dead session was dropped: a third send uses the new connection and opens no other.
+    expect(await sender.send(GOOD, MSG)).toEqual({ ok: true });
+    expect(proxy.conns).toHaveLength(2);
+  });
+
+  it('a connection that the peer resets: the next send arrives', async () => {
+    expect(await sender.send(GOOD, MSG)).toEqual({ ok: true });
+    proxy.kill('reset');
+    expect(await sender.send(GOOD, MSG)).toEqual({ ok: true });
+    expect(fake.requests).toHaveLength(2);
+  });
+
+  it('a send on a new session that fails does not try again', async () => {
+    await proxy.close();
+    await fake.close();
+    const r = await sender.send(GOOD, MSG);
+    expect(r).toEqual({ ok: false, status: 0, reason: 'unreachable' });
+    expect(proxy.conns).toHaveLength(0);
+    fake = await startFakeApns();
+    proxy = await startProxy(fake.port);
+  });
+
+  it('a timeout on a new session gives timeout after one try only', async () => {
+    fake.respond(() => ({ status: 200, delayMs: 2_000 }));
+    const t0 = Date.now();
+    expect(await sender.send(GOOD, MSG)).toEqual({ ok: false, status: 0, reason: 'timeout' });
+    expect(Date.now() - t0).toBeLessThan(300 + 400);
+    expect(proxy.conns).toHaveLength(1);
   });
 });

@@ -3,6 +3,7 @@ import { SignIn, WarningCircle } from '@phosphor-icons/react';
 import { Modal } from '../common/Modal';
 import { Spinner } from '../common/Spinner';
 import { SearchSelect } from '../common/SearchSelect';
+import { Button } from '../ui';
 import { HarnessStrip } from '../common/HarnessStrip';
 import { ClaudeLogin } from '../endless/ClaudeLogin';
 import { CodexLogin } from '../settings/CodexLogin';
@@ -23,6 +24,11 @@ import { fontVar } from '../../lib/fontSize';
 import { can } from '../../lib/profile';
 import { hostCopy } from '../../lib/hostCopy';
 import { useNavigation } from '../../stores/navigation';
+import { useUsageLimits } from '../../stores/usageLimits';
+import { usageAccessOf, canAddAccount, useAccounts } from '../../stores/accounts';
+import { accountProviderOfType } from '../../lib/accountProviders';
+import { useNow } from '../../hooks/useNow';
+import { accountUsageMeta } from './accountUsageMeta';
 
 /** The harness (agent/shell) a new thread runs. Maps to the wire `type`. */
 type Harness = Harnesses['id'];
@@ -159,6 +165,8 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const [accountError, setAccountError] = useState<string | null>(null);
   // The Codex account whose device-code sign-in shows now (a new one, or "Sign in again").
   const [codexSignIn, setCodexSignIn] = useState<string | null>(null);
+  /** The added Antigravity account whose in-app sign-in shows in the add panel (plan 2026-12-08 Task 14). */
+  const [agySignIn, setAgySignIn] = useState<string | null>(null);
   const [keyDraft, setKeyDraft] = useState('');
   const [keySaving, setKeySaving] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -175,10 +183,30 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   }, [sessionId]);
 
   const spec = harnesses.find((h) => h.id === harness)!;
-  const accountProvider: AccountProvider | null = spec.type === 'claude-code' ? 'claude' : spec.type === 'codex' ? 'codex' : null;
+  // The provider table says which harness has accounts; the row shows only when the daemon sent that
+  // provider's list (an older daemon sends no `grok` or `agy`).
+  const typeProvider = accountProviderOfType(spec.type);
+  const accountProvider: AccountProvider | null = typeProvider && Array.isArray(accounts?.[typeProvider]) ? typeProvider : null;
   // A handoff runs Pretty, and a Codex Pretty thread runs only on the CLI login (see prettyDisabled below).
   const accountList = (accountProvider ? accounts?.[accountProvider] ?? [] : []).filter((a) => !(handoff && accountProvider === 'codex' && !a.isCli));
   const effectiveAccountId = accountProvider ? (accountId && accountList.some((a) => a.id === accountId) ? accountId : accounts?.defaults[accountProvider] ?? 'cli') : null;
+  // Usage in the Account menu (spec 2026-12-08, 5.5): the figures of each account, read fresh for the
+  // picked harness at most one time a minute, and updated in place by the `usage-limits` event.
+  const usageSummary = useUsageLimits((s) => s.summary);
+  const usageNow = useNow(60_000);
+  const hasAccountRow = !!accountProvider && !!accounts;
+  useEffect(() => {
+    if (!hasAccountRow) return;
+    const store = useUsageLimits.getState();
+    if (store.summary === null) void store.load();
+    void store.refreshFor(spec.type);
+  }, [spec.type, accountProvider, hasAccountRow]);
+
+  /**
+   * The accounts changed here (an add, a finished sign-in): the shared list loads again too (review A3),
+   * so the thread menu's "Switch account…" and a signed-out card know the new account at once.
+   */
+  const accountsChanged = () => { void useAccounts.getState().reload(); };
 
   /** After a Claude login finished: reload the list and pick the account that was not there before. */
   async function accountAdded() {
@@ -187,7 +215,8 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     try {
       const v = await api.getAccounts();
       setAccounts(v);
-      const fresh = accountProvider ? v[accountProvider].find((a) => !before.has(a.id)) : undefined;
+      accountsChanged();
+      const fresh = accountProvider ? v[accountProvider]?.find((a) => !before.has(a.id)) : undefined;
       if (fresh) setAccountId(fresh.id);
     } catch { /* the list stays as it was; the account is still in Settings → Accounts */ }
   }
@@ -203,6 +232,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     setAccountError(null);
     try {
       const a = await api.accountsAddCodex(accountLabel.trim());
+      accountsChanged();
       setCodexSignIn(a.id);
     } catch (err) {
       setAccountError(err instanceof Error ? err.message : 'Could not add the Codex account.');
@@ -210,11 +240,59 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
       setAccountBusy(false);
     }
   }
+  /**
+   * A new Grok account (plan 2026-12-08 Task 10): make its folder, pick it, then open the "Sign in —
+   * Grok (<name>)" thread, which runs `grok login` with that account's GROK_AUTH_PATH. The window
+   * closes on the sign-in thread, as the CLI sign-in does. A left sign-in keeps the account, which
+   * then offers its sign-in thread again when it is picked.
+   */
+  async function addGrokAccount() {
+    if (accountBusy || !spec.provider) return;
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      const a = await api.accountsAdd('grok', accountLabel.trim());
+      accountsChanged();
+      try { setAccounts(await api.getAccounts()); } catch { /* the list stays; Settings → Accounts has it */ }
+      setAccountId(a.id);
+      setAddingAccount(false);
+      await signIn(spec.provider, a);
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Could not add the Grok account.');
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+  /**
+   * A new Antigravity account (plan 2026-12-08 Task 14): make its folder, then sign it in right here
+   * with Google's page and the code (CliAppSignIn with the account). A left sign-in keeps the account,
+   * which then offers its sign-in again when it is picked.
+   */
+  async function addAgyAccount() {
+    if (accountBusy) return;
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      const a = await api.accountsAdd('agy', accountLabel.trim());
+      accountsChanged();
+      setAgySignIn(a.id);
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Could not add the Antigravity account.');
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+  /** An Antigravity sign-in ended: reload the list and pick that account, as `codexSignInEnded` does. */
+  async function agySignInEnded(id: string) {
+    setAgySignIn(null);
+    setAddingAccount(false);
+    try { setAccounts(await api.getAccounts()); setAccountId(id); accountsChanged(); } catch { /* the list stays; Settings → Accounts has it */ }
+  }
   /** A Codex sign-in ended (done or cancelled): reload the list and keep that account picked. */
   async function codexSignInEnded(id: string) {
     setCodexSignIn(null);
     setAddingAccount(false);
-    try { setAccounts(await api.getAccounts()); setAccountId(id); } catch { /* the list stays; Settings → Accounts has it */ }
+    try { setAccounts(await api.getAccounts()); setAccountId(id); accountsChanged(); } catch { /* the list stays; Settings → Accounts has it */ }
   }
   const statusFor = useCallback(
     (p: ProviderName | null) => (p === null ? null : providers?.find((s) => s.name === p) ?? null),
@@ -237,7 +315,9 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   // The machine's own Claude login gates a thread only when the thread will run on it. A thread on a
   // saved sign-in (picked here, or the default) starts whatever the machine login says (one source
   // for the Claude login, spec 2026-11-23): an install can have a working account and no machine login.
-  const onOtherClaudeAccount = harness === 'claude' && effectiveAccountId !== null && effectiveAccountId !== 'cli';
+  // The same for an added Grok or Antigravity account (plan 2026-12-08): it has its own login, and
+  // its own sign-in panel below the Account row when it is not signed in.
+  const onOtherClaudeAccount = (harness === 'claude' || accountProvider === 'grok' || accountProvider === 'agy') && effectiveAccountId !== null && effectiveAccountId !== 'cli';
   // For Claude the daemon gives two answers: `signedIn` is the default account's, `machineSignedIn`
   // the machine login's. A thread on the CLI login asks the machine's, so it never borrows the
   // answer of a saved default. An older daemon sends one answer: the machine's.
@@ -327,11 +407,11 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
    * which is both what makes the daemon spawn the login command directly (rather than a
    * shell) and the only place Dispatch reads output for a sign-in URL.
    */
-  async function signIn(name: ProviderName) {
+  async function signIn(name: ProviderName, account?: { id: string; label: string }) {
     if (signingIn) return;
     setSigningIn(true);
     try {
-      const id = await startCliSignIn(sessionId, name, spec.label);
+      const id = await startCliSignIn(sessionId, name, spec.label, account);
       onCreated(id, sessionId);
       onClose();
     } catch { setSigningIn(false); }
@@ -632,9 +712,14 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                     setAccountId(v || null);
                   }}
                   options={[
-                    ...accountList.map((a) => ({ value: a.id, label: a.label, hint: a.email ?? (a.isCli ? hostCopy('accounts.cli.hint', 'this computer') : undefined) })),
+                    ...accountList.map((a) => {
+                      const signedOut = a.signedIn === false || usageAccessOf(a)?.state === 'sign-in-needed' || (a.isCli && loginStatus === false);
+                      const u = accountUsageMeta({ summary: usageSummary, type: spec.type, accountId: a.id, signedOut, model, now: usageNow });
+                      return { value: a.id, label: a.label, hint: a.email ?? (a.isCli ? hostCopy('accounts.cli.hint', 'this computer') : undefined), ...(u ? { meta: u.text, metaTone: u.tone } : {}) };
+                    }),
                     // A new Codex account is CLI-mode only, and a handoff runs Pretty.
-                    ...(handoff && accountProvider === 'codex' ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
+                    // A provider the daemon does not take new accounts for (the provider table) has no add.
+                    ...((handoff && accountProvider === 'codex') || !canAddAccount(accounts, accountProvider) ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
                   ]} />
               </div>
             </Row>
@@ -658,6 +743,31 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
               </div>
             );
           })()}
+          {accountProvider === 'grok' && accounts && !addingAccount && (() => {
+            // A Grok account with no login (plan 2026-12-08 Task 10): its own "Sign in — Grok" thread.
+            const picked = accountList.find((a) => a.id === effectiveAccountId);
+            if (!picked || picked.isCli || picked.signedIn !== false || !spec.provider) return null;
+            return (
+              <div data-testid="account-signin" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: m ? '8px 0 12px' : '10px 2px', borderBottom: `1px solid ${DIVIDER}` }}>
+                <span style={rowHint}>"{picked.label}" is not signed in. Dispatch opens a “Sign in — {spec.label}” thread for it.</span>
+                <Button variant="secondary" size={m ? 'md' : 'sm'} icon={<SignIn size={14} />} loading={signingIn}
+                  style={{ alignSelf: 'flex-start' }} onClick={() => void signIn(spec.provider!, { id: picked.id, label: picked.label })}>
+                  Sign in to {picked.label}
+                </Button>
+              </div>
+            );
+          })()}
+          {accountProvider === 'agy' && accounts && !addingAccount && (() => {
+            // An Antigravity account with no login (plan 2026-12-08 Task 14): its sign-in, right here.
+            const picked = accountList.find((a) => a.id === effectiveAccountId);
+            if (!picked || picked.isCli || picked.signedIn !== false) return null;
+            return (
+              <div data-testid="account-signin" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: m ? '8px 0 12px' : '10px 2px', borderBottom: `1px solid ${DIVIDER}` }}>
+                <span style={rowHint}>"{picked.label}" is not signed in.</span>
+                <CliAppSignIn key={picked.id} provider="agy" accountId={picked.id} label={picked.label} onDone={() => void agySignInEnded(picked.id)} />
+              </div>
+            );
+          })()}
           {accountProvider && accounts && addingAccount && (
             <div data-testid="add-account" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: m ? '8px 0 12px' : '10px 2px', borderBottom: `1px solid ${DIVIDER}` }}>
               <input aria-label="Account name" value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)}
@@ -667,17 +777,23 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                 <ClaudeLogin buttonLabel="Log in to the new Claude account" start={() => api.accountsClaudeLogin(accountLabel.trim())} onDone={() => void accountAdded()} />
               ) : codexSignIn ? (
                 <CodexLogin accountId={codexSignIn} onDone={() => void codexSignInEnded(codexSignIn)} onCancel={() => void codexSignInEnded(codexSignIn)} />
+              ) : agySignIn ? (
+                <CliAppSignIn key={agySignIn} provider="agy" accountId={agySignIn} label="Antigravity" autoStart onDone={() => void agySignInEnded(agySignIn)} />
               ) : (
                 <>
-                  <span style={rowHint}>Dispatch shows a link and a code. Open the link on any device, sign in to ChatGPT, and enter the code.</span>
-                  <button type="button" disabled={accountBusy} onClick={() => void addCodexAccount()}
+                  <span style={rowHint}>{accountProvider === 'grok'
+                    ? `Dispatch opens a “Sign in — ${spec.label}” thread for the new account. Finish the sign-in there.`
+                    : accountProvider === 'agy'
+                      ? 'Dispatch shows a link to Google’s sign-in page. Sign in there, then paste the code here.'
+                      : 'Dispatch shows a link and a code. Open the link on any device, sign in to ChatGPT, and enter the code.'}</span>
+                  <button type="button" disabled={accountBusy} onClick={() => void (accountProvider === 'grok' ? addGrokAccount() : accountProvider === 'agy' ? addAgyAccount() : addCodexAccount())}
                     style={{ ...control, alignSelf: 'flex-start', height: m ? 36 : 30, padding: '0 12px', font: `500 ${fontVar(m ? 14 : 12.5)} var(--font-sans)`, cursor: accountBusy ? 'default' : 'pointer', opacity: accountBusy ? 0.7 : 1 }}>
                     {accountBusy ? 'Adding…' : 'Add and sign in'}
                   </button>
                 </>
               )}
               {accountError && <span style={{ fontSize: fontVar(12), color: 'var(--color-status-red)' }}>{accountError}</span>}
-              <button type="button" onClick={() => { if (codexSignIn) void api.accountsCodexLoginCancel(codexSignIn).catch(() => {}); setCodexSignIn(null); setAddingAccount(false); setAccountError(null); }}
+              <button type="button" onClick={() => { if (codexSignIn) void api.accountsCodexLoginCancel(codexSignIn).catch(() => {}); if (agySignIn) void api.accountsAgyLoginCancel(agySignIn).catch(() => {}); setCodexSignIn(null); setAgySignIn(null); setAddingAccount(false); setAccountError(null); }}
                 style={{ alignSelf: 'flex-start', background: 'none', border: 'none', padding: 0, font: `500 ${fontVar(m ? 14 : 12.5)} var(--font-sans)`, color: 'var(--color-text-tertiary)', cursor: 'pointer' }}>Cancel</button>
             </div>
           )}

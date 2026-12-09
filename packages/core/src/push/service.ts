@@ -9,6 +9,8 @@ import { APNS_HOSTS, collapseIdOf, type ApnsEnvironment, type ApnsKey, type Apns
 import { apnsPayload, webPayload, type PushNote } from './note.js';
 import { isAllowedPushEndpoint } from './endpoints.js';
 import { maxPushSubscriptions } from '../caps.js';
+import { createNoticeLimits, type NoticeLimits } from './notice-limits.js';
+import { cleanNoticeLine } from './thread-notify.js';
 
 export type Sender = (sub: pushDb.PushSub, payload: string) => Promise<void>;
 
@@ -61,14 +63,17 @@ export class PushService {
   private send: Sender;
   private apns: ApnsDeps | null;
   private showText: () => boolean;
+  /** The limits of Inbox notifications and the daemon-wide limit that `notify` shares (review B2). */
+  readonly noticeLimits: NoticeLimits;
   private presence = new Map<string, { foreground: boolean; activeTerminalId: string | null; view: 'chat' | null; ts: number }>();
 
   /**
    * `showText`: the owner's switch "Show message text in notifications" (`notificationText`, D7 and D15). False:
    * a Chat reply says "Chat replied" and a notice says "Sent you a notice". Default: on.
    */
-  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps; showText?: () => boolean } = {}) {
+  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps; showText?: () => boolean; noticeLimits?: NoticeLimits } = {}) {
     this.db = db;
+    this.noticeLimits = opts.noticeLimits ?? createNoticeLimits();
     this.apns = opts.apns ?? null;
     this.showText = opts.showText ?? (() => true);
     const dir = opts.vapidDir ?? path.join(os.homedir(), '.dispatch');
@@ -247,14 +252,17 @@ export class PushService {
   }
 
   /**
-   * A new Inbox item (design 6.2 rule 4; routes/plugins.ts calls it for the first write of a drop). Title
-   * `Inbox`; the body is the item's title with each run of white space as one space, clipped to 140 code
-   * points, or `New item` when that is empty. Never the item's text or note. Every device gets it (no skip),
-   * kind `inbox`, group `inbox`, no tag. Never rejects.
+   * A new Inbox item (design 6.2 rule 4; routes/plugins.ts calls it for a new, unseen item that a thread key or
+   * a plugin key wrote). Title `Inbox`; the body is the item's title as one clean line (the notice cleaner),
+   * clipped to 140 code points, or `New item` when that is empty. Never the item's text or note. Every device
+   * gets it (no skip), kind `inbox`, group `inbox`, no tag. `source` (`thread:<id>` or `plugin:<id>`) has 12
+   * in a rolling hour, inside the daemon-wide limit; over a limit nothing is sent (the item is saved as
+   * before). Never rejects.
    */
-  async notifyInbox(t: { dropId: string; title: string }): Promise<void> {
+  async notifyInbox(t: { dropId: string; title: string; source: string }): Promise<void> {
     try {
-      const body = clipCodePoints(String(t.title ?? '').replace(/\s+/g, ' ').trim(), CHAT_BODY_MAX) || 'New item';
+      if (!this.noticeLimits.allowInbox(t.source)) return;
+      const body = cleanNoticeLine(t.title, CHAT_BODY_MAX) || 'New item';
       await this.fanOut({ kind: 'inbox', title: 'Inbox', body, group: 'inbox', ...(t.dropId ? { dropId: t.dropId } : {}) }, () => false);
     } catch (err) {
       console.warn('[push] the Inbox notification failed:', err instanceof Error ? err.message : String(err));

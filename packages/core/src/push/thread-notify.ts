@@ -1,23 +1,28 @@
 /**
  * The rules of the `notify` thread tool (design 6.2 rule 3, plan 4.22.0 task 8): a thread tells the owner one
- * short thing. The text is cleaned to one line, the daemon sets the title (`<project> · <thread label>`), one
+ * short thing. The text is cleaned to one line, the daemon sets the title (`<project> <middle dot> <thread label>`, see `threadPushTitle`), one
  * `work` row goes to Chat's log (it starts no turn), and one notification goes to every device that does not
  * view the thread. A thread may send 6 notices in a rolling hour.
  */
 import type Database from 'better-sqlite3';
 import type { PushService } from './service.js';
 import { threadPushTitle } from './notify.js';
+import { DAEMON_NOTICE_LIMIT, type NoticeLimits } from './notice-limits.js';
 
 export const NOTIFY_LIMIT = 6;
 export const NOTIFY_WINDOW_MS = 3_600_000;
 export const NOTIFY_TEXT_MAX = 500;
 
 /**
- * Line breaks (CR, LF, U+2028, U+2029), C0 and C1 control characters, DEL, the zero-width and direction marks
- * U+200B to U+200F, the direction embeddings and overrides U+202A to U+202E, the isolates U+2066 to U+2069, and
- * U+FEFF. Each run becomes one space: a notice is one clean line that cannot reorder the text around it.
+ * Line breaks (CR, LF, U+2028, U+2029), C0 and C1 control characters, DEL, the soft hyphen U+00AD, the Arabic
+ * letter mark U+061C, the zero-width and direction marks U+200B to U+200F, the direction embeddings and
+ * overrides U+202A to U+202E, the word joiner and invisible operators U+2060 to U+2064, the isolates U+2066 to
+ * U+2069, the deprecated format characters U+206A to U+206F, U+FEFF, and the tag characters U+E0000 to U+E007F.
+ * Each run becomes one space: a notice is one clean line that cannot reorder or hide the text around it.
+ * Keep this source ASCII: write each character as a `\u` escape (the `u` flag reads the tag characters as one
+ * code point each, not as surrogate halves).
  */
-const UNSAFE_RUN = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]+/g;
+const UNSAFE_RUN = /[\u{0000}-\u{001F}\u{007F}-\u{009F}\u{00AD}\u{061C}\u{200B}-\u{200F}\u{2028}\u{2029}\u{202A}-\u{202E}\u{2060}-\u{2064}\u{2066}-\u{206F}\u{FEFF}\u{E0000}-\u{E007F}]+/gu;
 
 /** The notice as one clean line, or null: not a string, empty after the clean-up, or over 500 code points. */
 export function cleanNoticeText(raw: unknown): string | null {
@@ -28,6 +33,18 @@ export function cleanNoticeText(raw: unknown): string | null {
   return text;
 }
 
+/**
+ * One clean line for a notification part: the same unsafe characters as `cleanNoticeText`, each run of white
+ * space as one space, clipped to `max` code points. Empty when nothing usable is left. A notification title
+ * (project name, thread label) and an Inbox body use it.
+ */
+export function cleanNoticeLine(raw: unknown, max: number): string {
+  if (typeof raw !== 'string') return '';
+  const line = raw.replace(UNSAFE_RUN, ' ').replace(/\s+/g, ' ').trim();
+  const points = Array.from(line);
+  return points.length <= max ? line : points.slice(0, max).join('').trim();
+}
+
 export type NotifyOutcome =
   | { ok: true }
   | { ok: false; status: 400 | 404 | 429; error: 'bad_text' | 'not_found' | 'rate_limited'; message: string };
@@ -36,6 +53,7 @@ export interface ThreadNotifier { notify(terminalId: string, text: unknown): Not
 
 const BAD_TEXT = `text must be 1 to ${NOTIFY_TEXT_MAX} characters.`;
 const RATE_LIMITED = `This thread sent ${NOTIFY_LIMIT} notices in the last hour. That is the limit. Try again later.`;
+const DAEMON_LIMITED = `Dispatch sent ${DAEMON_NOTICE_LIMIT} notifications in the last hour. That is the limit. Try again later.`;
 
 export function createThreadNotifier(deps: {
   db: Database.Database;
@@ -43,6 +61,8 @@ export function createThreadNotifier(deps: {
   /** Logs the Chat row: its `i`, or null when Chat is not ready (the notice is still sent). */
   logNotice: (terminalId: string, text: string) => number | null;
   now?: () => number;
+  /** The daemon-wide limit of notices and Inbox notifications together (review B2). Absent: no such limit. */
+  limits?: Pick<NoticeLimits, 'allowNotice'>;
 }): ThreadNotifier {
   const now = deps.now ?? (() => Date.now());
   /** The times of the accepted notices of each thread inside the window. In memory: a restart starts again. */
@@ -58,6 +78,7 @@ export function createThreadNotifier(deps: {
       const recent = (sent.get(terminalId) ?? []).filter((x) => at - x < NOTIFY_WINDOW_MS);
       if (recent.length) sent.set(terminalId, recent); else sent.delete(terminalId);
       if (recent.length >= NOTIFY_LIMIT) return { ok: false, status: 429, error: 'rate_limited', message: RATE_LIMITED };
+      if (deps.limits && !deps.limits.allowNotice()) return { ok: false, status: 429, error: 'rate_limited', message: DAEMON_LIMITED };
       recent.push(at);
       sent.set(terminalId, recent);
       let i: number | null = null;

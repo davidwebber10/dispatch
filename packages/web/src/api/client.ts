@@ -8,6 +8,7 @@ import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from '
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
 import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings, ApnsKeyInfo, ApnsTestResult } from './types';
+import { ACCOUNT_PROVIDERS } from '../lib/accountProviders';
 
 /**
  * A content block for a structured `user` turn (mirrors the daemon's wire shape). A
@@ -293,8 +294,8 @@ export const api = {
   getTerminal: (id: string) => req<Terminal>(`/api/terminals/${id}`),
   getUsageLimits: (terminalId: string) => req<ThreadUsageLimits>(`/api/usage-limits?terminalId=${encodeURIComponent(terminalId)}`),
   getUsageSummary: () => req<UsageSummary>('/api/usage-limits/summary'),
-  /** The Refresh button (2026-11-09): the daemon reads every account now and answers the new summary. */
-  refreshUsage: () => req<UsageSummary & { partial?: boolean }>('/api/usage-limits/refresh', { method: 'POST' }),
+  /** The Refresh button (2026-11-09): the daemon reads every account now and answers the new summary. With a harness (a terminal type), only that harness's accounts. */
+  refreshUsage: (harness?: string) => req<UsageSummary & { partial?: boolean }>('/api/usage-limits/refresh', { method: 'POST', ...(harness ? { body: body({ harness }) } : {}) }),
   getUsageLimitSettings: () => req<UsageLimitSettings>('/api/settings/usage-limits'),
   setUsageLimitSettings: (patch: Partial<UsageLimitSettings>) => req<UsageLimitSettings>('/api/settings/usage-limits', { method: 'PUT', body: body(patch) }),
   getConversation: (id: string, params: { since?: number; before?: number; beforeUuid?: string; limit?: number } = {}) => {
@@ -417,6 +418,12 @@ export const api = {
   cliSignInStart: (name: ProviderName) => req<CliSignInSession>(`/api/setup/signin/${name}`, { method: 'POST' }),
   cliSignInCode: (name: ProviderName, code: string, id?: string) => req<CliSignInSession>(`/api/setup/signin/${name}/code`, { method: 'POST', body: body({ code, ...(id ? { id } : {}) }) }),
   cliSignInCancel: (name: ProviderName) => req<void>(`/api/setup/signin/${name}`, { method: 'DELETE' }),
+  // The in-app sign-in of an added Antigravity account (plan 2026-12-08 Task 13): the same attempt as
+  // cliSignIn*, run with that account's HOME, so the login lands in its folder.
+  accountsAgyLogin: (id: string) => req<CliSignInSession>(`/api/accounts/agy/${encodeURIComponent(id)}/login`, { method: 'POST' }),
+  accountsAgyLoginCode: (id: string, code: string, sessionId?: string) => req<CliSignInSession>(`/api/accounts/agy/${encodeURIComponent(id)}/login/code`, { method: 'POST', body: body({ code, ...(sessionId ? { id: sessionId } : {}) }) }),
+  accountsAgyLoginStatus: (id: string) => req<{ session: CliSignInSession | null }>(`/api/accounts/agy/${encodeURIComponent(id)}/login`),
+  accountsAgyLoginCancel: (id: string) => req<void>(`/api/accounts/agy/${encodeURIComponent(id)}/login`, { method: 'DELETE' }),
   updateTerminal: (id: string, fields: { label?: string; config?: Record<string, unknown> }) =>
     req<Terminal>(`/api/terminals/${id}`, { method: 'PATCH', body: body(fields) }),
   /** Spend one banked limit reset (Codex). Owner only. */
@@ -576,11 +583,16 @@ export const api = {
   },
   // Accounts per harness (multi-account spec 2026-11-06).
   // The CLI login's stock name reads as "Your Claude account" on a hosted workspace (lib/hostCopy.ts).
-  getAccounts: () => req<AccountsView>('/api/accounts').then((v) => (v && Array.isArray(v.claude) && Array.isArray(v.codex) ? {
-    ...v,
-    claude: v.claude.map((a) => ({ ...a, label: accountDisplayLabel('claude', a.label, a.isCli) })),
-    codex: v.codex.map((a) => ({ ...a, label: accountDisplayLabel('codex', a.label, a.isCli) })),
-  } : v)),
+  // Each list the daemon sent is mapped; `grok` and `agy` stay absent when an older daemon sent none.
+  getAccounts: () => req<AccountsView>('/api/accounts').then((v) => {
+    if (!v || !Array.isArray(v.claude) || !Array.isArray(v.codex)) return v;
+    const out: AccountsView = { ...v };
+    for (const p of ACCOUNT_PROVIDERS) {
+      const list = v[p];
+      if (Array.isArray(list)) out[p] = list.map((a) => ({ ...a, label: accountDisplayLabel(p, a.label, a.isCli) }));
+    }
+    return out;
+  }),
   // Company connections on a hosted box (core os/tools-proxy.ts). A local daemon answers hosted:false.
   getOsConnections: () => req<OsConnections>('/api/os/connections'),
   refreshOsConnections: () => req<OsConnections>('/api/os/connections/refresh', { method: 'POST' }),
@@ -590,12 +602,14 @@ export const api = {
   accountsClaudeLogin: (label: string, accountId?: string, kind?: 'folder') => req<ClaudeLoginSessionT>('/api/accounts/claude/login', { method: 'POST', body: body({ label, ...(accountId ? { accountId } : {}), ...(kind ? { kind } : {}) }) }),
   /** "Check again": the daemon reads that Claude account's usage and profile now, whatever its wait. */
   accountsCheckUsage: (id: string) => req<{ ok: boolean }>(`/api/accounts/claude/${encodeURIComponent(id)}/check`, { method: 'POST' }),
-  accountsAddCodex: (label: string) => req<{ id: string; label: string }>('/api/accounts/codex', { method: 'POST', body: body({ label }) }),
+  /** A new account folder (not signed in yet) for a provider that the daemon calls addable (plan 2026-12-08 Task 9). */
+  accountsAdd: (provider: 'codex' | 'grok' | 'agy', label: string) => req<{ id: string; label: string }>(`/api/accounts/${provider}`, { method: 'POST', body: body({ label }) }),
+  accountsAddCodex: (label: string) => api.accountsAdd('codex', label),
   accountsCodexLogin: (id: string) => req<CodexLoginSession>(`/api/accounts/codex/${encodeURIComponent(id)}/login`, { method: 'POST' }),
   accountsCodexLoginStatus: (id: string) => req<CodexLoginSession>(`/api/accounts/codex/${encodeURIComponent(id)}/login`),
   accountsCodexLoginCancel: (id: string) => req<void>(`/api/accounts/codex/${encodeURIComponent(id)}/login`, { method: 'DELETE' }),
-  accountsSetDefault: (provider: AccountProvider, id: string) => req<Record<AccountProvider, string>>(`/api/accounts/${provider}/default`, { method: 'PUT', body: body({ id }) }),
-  accountsRemove: (provider: AccountProvider, id: string) => req<{ unpinned: number } | void>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  accountsSetDefault: (provider: AccountProvider, id: string) => req<AccountsView['defaults']>(`/api/accounts/${provider}/default`, { method: 'PUT', body: body({ id }) }),
+  accountsRemove: (provider: AccountProvider, id: string) => req<{ unpinned: number; kept?: { dir: string; count: number } } | void>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   accountsRename: (provider: AccountProvider, id: string, label: string) => req<AccountsView>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ label }) }),
   accountsThreads: (provider: AccountProvider, id: string) => req<AccountThread[]>(`/api/accounts/${provider}/${encodeURIComponent(id)}/threads`),
   // Previews: what threads handed the user to look at or copy.

@@ -411,7 +411,7 @@ describe('PushService fan-out to Web Push and APNs', () => {
   // ── 4.22.0 plan, task 9: a new Inbox item ──
   it('Inbox: each device gets it, also one that has a thread or Chat in the foreground; an empty title says "New item"', async () => {
     push.setPresence('a1', true, null, 'chat'); push.setPresence('a2', true, 't1');
-    await push.notifyInbox({ dropId: 'd1', title: '  ' });
+    await push.notifyInbox({ dropId: 'd1', title: '  ', source: 'thread:t1' });
     expect(apnsSent).toHaveLength(2); expect(JSON.parse(webSent[0])).toEqual({ title: 'Inbox', body: 'New item' });
     expect(JSON.parse(apnsSent[0].payload)).toEqual({
       aps: { alert: { title: 'Inbox', body: 'New item' }, sound: 'default', 'thread-id': 'inbox', badge: 2 },
@@ -420,7 +420,7 @@ describe('PushService fan-out to Web Push and APNs', () => {
   });
 
   it('Inbox: the title with each run of white space as one space, clipped to 140 code points', async () => {
-    await push.notifyInbox({ dropId: 'd2', title: `  Sales\n\tby   region ${'\u{1F600}'.repeat(200)}` });
+    await push.notifyInbox({ dropId: 'd2', title: `  Sales\n\tby   region ${'\u{1F600}'.repeat(200)}`, source: 'thread:t1' });
     const body: string = JSON.parse(apnsSent[0].payload).aps.alert.body;
     expect(body.startsWith('Sales by region ')).toBe(true);
     expect(Array.from(body)).toHaveLength(140);
@@ -443,7 +443,7 @@ describe('PushService fan-out to Web Push and APNs', () => {
     show = false;
     await push.notifyChat({ stopped: false, error: 'boom', reply: null });
     await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'P · T', body: 'Completed its task' });
-    await push.notifyInbox({ dropId: 'd1', title: 'Sales by region' });
+    await push.notifyInbox({ dropId: 'd1', title: 'Sales by region', source: 'thread:t1' });
     expect(apnsSent.filter((m) => m.token === TOKEN).map((m) => JSON.parse(m.payload).aps.alert.body)).toEqual(['Chat stopped with an error', 'Completed its task', 'Sales by region']);
   });
 

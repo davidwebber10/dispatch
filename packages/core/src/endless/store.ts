@@ -98,6 +98,15 @@ export class EndlessStore {
     return { messages: rows.slice(0, opts.limit).reverse().map(toMessage), hasMore, hasMoreAfter: false };
   }
 
+  /** The rows after row `after`, oldest first: the newer page of a window (`around`). `hasMore` says that older rows exist. */
+  after(opts: { after: number; limit: number; project?: string | null }): Page {
+    const project = opts.project ?? null;
+    const rows = this.db.prepare('SELECT * FROM endless_messages WHERE i > ? AND (? IS NULL OR project = ?) ORDER BY i ASC LIMIT ?')
+      .all(opts.after, project, project, opts.limit + 1) as Row[];
+    const older = this.db.prepare('SELECT 1 FROM endless_messages WHERE i <= ? AND (? IS NULL OR project = ?) LIMIT 1').get(opts.after, project, project);
+    return { messages: rows.slice(0, opts.limit).map(toMessage), hasMore: older !== undefined, hasMoreAfter: rows.length > opts.limit };
+  }
+
   around(i: number, limit: number, project: string | null = null): Page {
     const half = Math.max(1, Math.floor(limit / 2));
     const older = this.db.prepare('SELECT * FROM endless_messages WHERE i <= ? AND (? IS NULL OR project = ?) ORDER BY i DESC LIMIT ?')

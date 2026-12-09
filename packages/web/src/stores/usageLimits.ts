@@ -30,6 +30,13 @@ interface UsageLimitsState {
   load: () => Promise<void>;
   /** The Refresh button (2026-11-09): read every account now. Resolves with `partial` when a read was still running; throws when the daemon could not be asked. */
   refresh: () => Promise<{ partial: boolean }>;
+  /** When `refreshFor` last asked for each harness (ms, `Date.now`). */
+  refreshedAt: Record<string, number>;
+  /**
+   * The New Thread window (2026-12-08): read the accounts of one harness (a terminal type) now, at
+   * most one time in REFRESH_FOR_MIN_MS. It never throws: the figures shown stay when the daemon cannot be asked.
+   */
+  refreshFor: (harness: string) => Promise<void>;
   applyEvent: (e: ServerEvent) => void;
 }
 
@@ -55,6 +62,9 @@ function parse(e: Record<string, unknown>): Parsed | null {
 }
 
 const RETIRED_MAX = 8;
+
+/** `refreshFor` asks for one harness at most one time in this span. */
+export const REFRESH_FOR_MIN_MS = 60_000;
 
 /** Where the store stands: the epoch it shows, the floor revision in it, and the epochs it moved past. */
 export interface Position { epoch: string | null; rev: number; retired: string[] }
@@ -103,6 +113,7 @@ export const useUsageLimits = create<UsageLimitsState>((set, get) => {
     epoch: null,
     retired: [],
     rev: 0,
+    refreshedAt: {},
     load: async () => {
       const seq = ++loadSeq;
       // The epoch held when the GET went out. If a socket event moved the store to a new epoch
@@ -124,6 +135,17 @@ export const useUsageLimits = create<UsageLimitsState>((set, get) => {
       ++loadSeq; // an older load in flight must not replace these figures
       take(parse(answer));
       return { partial: answer.partial === true };
+    },
+    refreshFor: async (harness) => {
+      const now = Date.now();
+      const last = get().refreshedAt[harness];
+      if (last !== undefined && now - last < REFRESH_FOR_MIN_MS) return;
+      set({ refreshedAt: { ...get().refreshedAt, [harness]: now } });
+      try {
+        const answer = (await api.refreshUsage(harness)) as unknown as Record<string, unknown>;
+        ++loadSeq; // as refresh: an older load in flight must not replace these figures
+        take(parse(answer));
+      } catch { /* an older daemon, or the network dropped: keep the figures shown */ }
     },
     applyEvent: (e) => {
       if (e.type !== 'usage-limits') return;

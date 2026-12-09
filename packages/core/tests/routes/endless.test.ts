@@ -177,6 +177,12 @@ describe('endless routes', () => {
     expect(around.body.messages.map((m: any) => m.i)).toEqual([2, 3]);
     const s1 = await request(app).get('/api/endless/messages?project=s1');
     expect(s1.body.messages.map((m: any) => m.i)).toEqual([1, 3, 5]);
+    const newer = await request(app).get('/api/endless/messages?after=2&limit=2');
+    expect(newer.body.messages.map((m: any) => m.i)).toEqual([3, 4]);
+    expect(newer.body).toMatchObject({ hasMore: true, hasMoreAfter: true });
+    const end = await request(app).get('/api/endless/messages?after=3&limit=5');
+    expect(end.body.messages.map((m: any) => m.i)).toEqual([4, 5]);
+    expect(end.body.hasMoreAfter).toBe(false);
   });
 
   it('searches the full text and returns the inspector view', async () => {

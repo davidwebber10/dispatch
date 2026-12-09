@@ -440,10 +440,17 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/accounts/:provider/:id/threads': allow(),
   'POST /api/accounts/claude/login': allow(),
   'POST /api/accounts/claude/:id/check': allow(),
-  'POST /api/accounts/codex': allow(),
+  // A new Codex or Grok account folder (was POST /api/accounts/codex). Not Antigravity (review A11b): its
+  // sign-in routes are refused below, so an account added here could never sign in.
+  'POST /api/accounts/:provider': check('accounts.agy', (req) => (String(req.params.provider ?? '') === 'agy' ? { message: NOT_AVAILABLE } : null)),
   'POST /api/accounts/codex/:id/login': allow(),
   'GET /api/accounts/codex/:id/login': allow(),
   'DELETE /api/accounts/codex/:id/login': allow(),
+  // An Antigravity account's in-app sign-in (plan 2026-12-08): the same verdict as the Setup screen's.
+  'POST /api/accounts/agy/:id/login': refuse('setup.signin'), // the answer holds a sign-in link
+  'POST /api/accounts/agy/:id/login/code': refuse('setup.signin'),
+  'GET /api/accounts/agy/:id/login': refuse('setup.signin'),
+  'DELETE /api/accounts/agy/:id/login': refuse('setup.signin'),
   'PUT /api/accounts/:provider/default': allow(),
   'DELETE /api/accounts/:provider/:id': allow(),
 

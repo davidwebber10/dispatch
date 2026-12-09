@@ -612,7 +612,7 @@ export interface EndlessViewLine { name: string; l: number; i: number; text: str
 export interface EndlessView { lines: EndlessViewLine[]; bytes: number; rendered: string }
 export interface EndlessProject { id: string; name: string; folder: string; live: number; needsYou: number; openItems: number; lastReport: string | null; messages: number }
 export type EndlessPaneState = 'working' | 'needs_you' | 'queued' | 'error' | 'done' | 'idle';
-export interface EndlessPaneThread { id: string; project: string; label: string; harness: string; state: EndlessPaneState; startedBy: 'chat' | 'overseer' | 'thread' | 'role' | 'user'; via: string | null; startedAt: string; lastActivityAt: string | null; question: string | null; /** A chat thread, not a terminal one. Absent on an older daemon. */ structured?: boolean }
+export interface EndlessPaneThread { id: string; project: string; label: string; harness: string; state: EndlessPaneState; startedBy: 'chat' | 'overseer' | 'thread' | 'role' | 'user'; via: string | null; startedAt: string; lastActivityAt: string | null; question: string | null; /** A chat thread, not a terminal one. Absent on an older daemon. */ structured?: boolean; /** The model the thread runs (live, else the saved choice); null = the CLI's default. Absent on an older daemon. */ model?: string | null }
 export interface EndlessProjectsResponse { projects: EndlessProject[]; threads: EndlessPaneThread[]; truncated: boolean }
 export interface EndlessImage { media_type: string; data: string }
 /** A document attached to a Chat message (PDF, TXT, MD, CSV, JSON): saved by the daemon, named by path for the model. */
@@ -675,7 +675,11 @@ export interface UsageSummaryProvider {
   spend?: { usedMinor: number; limitMinor: number | null; currency: string };
   /** A prepaid credit balance in the tool's own units (Codex). */
   creditBalance?: { balance: number; unlimited: boolean };
+  /** Each model group with its own figure (Antigravity, 2026-12-08); `seven_day` is the group with the most used. An older daemon sends none. */
+  groups?: UsageGroup[];
 }
+/** One model group of a tool that reports its limits by group (Antigravity): its window name (`weekly`), percent used, reset (ms or null). */
+export interface UsageGroup { name: string; window: string; usedPercent: number; resetsAt: number | null }
 /** Threads of one provider stopped on a limit, for the paused banner. */
 export interface UsagePausedGroup {
   provider: string;
@@ -719,7 +723,8 @@ export interface ApnsTestResult { sent: number; failed: { deviceId: string; reas
 
 
 /** Accounts per harness (multi-account spec 2026-11-06). `cli` is the CLI's own login on the daemon's computer. */
-export type AccountProvider = 'claude' | 'codex';
+export type { AccountProvider } from '../lib/accountProviders';
+import type { AccountProvider } from '../lib/accountProviders';
 /**
  * What a Claude account's sign-in can do for the usage figures (W1-H): `sign-in-needed` (a new sign-in
  * repairs it), `not-available` (it runs threads but may not read usage), `rate-limited` (the last
@@ -729,7 +734,19 @@ export type UsageAccessState = 'ok' | 'sign-in-needed' | 'not-available' | 'rate
 export interface Account { id: string; label: string; email?: string; plan?: string; isCli: boolean; /** `saved`: a sign-in that Dispatch keeps; it has no claude.ai connectors. Absent on an older daemon. */ kind?: 'cli' | 'saved' | 'folder'; addedAt: string | null; signedIn?: boolean; threadCount?: number; usageAccess?: { state: UsageAccessState; lastOkAt: number | null } }
 /** A thread pinned to an account (the delete notice lists them). */
 export interface AccountThread { id: string; label: string; sessionId: string }
-export interface AccountsView { claude: Account[]; codex: Account[]; defaults: Record<AccountProvider, string>; /** A local daemon that can sign a Claude account in with a folder of its own, which keeps its claude.ai connectors (spec 2026-11-24). */ claudeFullSignIn?: boolean }
+/**
+ * Every account of each provider. `grok` and `agy` (spec 2026-12-08) are absent from an older daemon:
+ * every control then shows nothing for them. `defaults` of an older daemon has only `claude` and `codex`.
+ */
+export interface AccountsView {
+  claude: Account[]; codex: Account[]; grok?: Account[]; agy?: Account[];
+  /** The default account of each provider. An older daemon sends `claude` and `codex` only. */
+  defaults: Record<'claude' | 'codex', string> & Partial<Record<AccountProvider, string>>;
+  /** A local daemon that can sign a Claude account in with a folder of its own, which keeps its claude.ai connectors (spec 2026-11-24). */
+  claudeFullSignIn?: boolean;
+  /** The providers that offer "Add account…". Absent from an older daemon: Claude and Codex. */
+  addable?: AccountProvider[];
+}
 
 /** Plugins (docs/superpowers/specs/2026-11-07-plugins-design.md): one row of GET /api/plugins. */
 export interface PluginInstall { marketplace: string; version: string; sha256: string; installedAt: string; commit?: string }

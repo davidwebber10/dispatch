@@ -18,11 +18,13 @@ import { accountIdFor, tokenAccountId, codexAccountId, codexLoginChangedAt } fro
 import { UsageGauge } from '../limits/gauge.js';
 import { createCodexRefresh, type CodexRefresh } from '../limits/codex-refresh.js';
 import { createCodexPoll, type CodexPoll } from '../limits/codex-poll.js';
+import { createAgyPoll } from '../limits/agy-poll.js';
 import { createClaudeProbe } from '../limits/claude-probe.js';
 import { createClaudeUsageReader, readClaudeToken } from '../limits/claude-usage.js';
 import { childEnv } from '../platform/inherited-env.js';
 import { createClaudeGetUsageProbe } from '../limits/claude-get-usage.js';
 import { usageWithoutToken } from '../os/hosted-mode.js';
+import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS } from '../providers/account-providers.js';
 
 /** The account a thread is pinned to (multi-account), read from its stored config. Null: the default. */
 function threadAccountId(config: string | null | undefined): string | null {
@@ -89,8 +91,12 @@ export function wireLimits(i: LimitInputs): LimitServices {
   const limitAccount = (provider: string, accountId = 'cli'): string => {
     if (accountId !== 'cli') {
       if (provider === 'claude-code') return tokenAccountId(accounts.claudeToken(accountId)) || `acct:${accountId}`;
-      const dir = accounts.codexHome(accountId);
-      return (dir && codexAccountId({ ...i.env, CODEX_HOME: dir })) || `acct:${accountId}`;
+      if (provider === 'codex') {
+        const dir = accounts.codexHome(accountId);
+        return (dir && codexAccountId({ ...i.env, CODEX_HOME: dir })) || `acct:${accountId}`;
+      }
+      // Grok and Antigravity (spec 2026-12-08): the Dispatch account is the identity of the login.
+      return `acct:${accountId}`;
     }
     // The identity of the CLI login is the CLI's own credential, never a saved token (spec 2026-11-23):
     // with the old token here, the figures of this login were filed under another account.
@@ -137,10 +143,9 @@ export function wireLimits(i: LimitInputs): LimitServices {
     snapshots: limitSnapshots, accountFor: limitAccount,
     token: async (accountId) => (accountId === 'cli' ? readClaudeToken({}) : accounts.claudeToken(accountId)),
   });
-  const accountRefs = () => [
-    ...accounts.list('claude').map((a) => ({ provider: 'claude-code', accountId: a.id, label: a.label })),
-    ...accounts.list('codex').map((a) => ({ provider: 'codex', accountId: a.id, label: a.label })),
-  ];
+  // Every account of the four providers (spec 2026-12-08). A snapshot's `provider` is the terminal type.
+  const accountRefs = () => ACCOUNT_PROVIDERS.flatMap((p) =>
+    accounts.list(p).map((a) => ({ provider: ACCOUNT_PROVIDER_SPECS[p].type as string, accountId: a.id, label: a.label })));
   // The readers that leave the process (Anthropic, the Codex CLI, a Claude turn) exist only with the network.
   // A hosted box (the clean login) reads no Claude credential: no token reader, no credits read, and the
   // probe is Claude Code's own get_usage control request (no model turn). With no figures the rings hide.
@@ -150,11 +155,18 @@ export function wireLimits(i: LimitInputs): LimitServices {
     // `cli` too gets its overlay (an empty token): a probe of the CLI login must not run on another login (spec 2026-11-23).
     env: (accountId = 'cli') => childEnv(i.spawnEnv(), accounts.spawnEnv('claude-code', { accountId })),
   });
+  // Antigravity's weekly limit from `agy usage --json` (agy-poll.ts, spec 2026-12-08), run with the env of a
+  // thread of the account: an added account's home folder is made first (prepare), then HOME points at it.
+  const pollAgy = createAgyPoll({
+    snapshots: limitSnapshots, accountFor: limitAccount,
+    env: (accountId) => childEnv(i.spawnEnv(), accounts.threadEnv('antigravity', { accountId })),
+  });
+  const polls = { antigravity: (accountId: string) => pollAgy(accountId) };
   const remote = !i.network ? {}
     : tokenless
-      ? { pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), probeClaude: getUsage }
+      ? { pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), probeClaude: getUsage, polls }
       : {
-        pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), claudeCredits: (accountId?: string) => readClaudeUsage.credits(accountId), readClaudeUsage,
+        pollCodex, codexCredits: (accountId?: string) => pollCodex.credits(accountId), claudeCredits: (accountId?: string) => readClaudeUsage.credits(accountId), readClaudeUsage, polls,
         // An account with a login folder (a full sign-in, spec 2026-11-24) holds no token here: its
         // figures come from Claude Code's own get_usage request, with no model turn, as on a hosted box.
         probeClaude: (accountId?: string) => (accountId && accountId !== 'cli' && accounts.claudeConfigDir(accountId) ? getUsage(accountId) : probeClaude(accountId)),
@@ -183,7 +195,7 @@ export function wireLimits(i: LimitInputs): LimitServices {
     usageLimits, limitSnapshots, usageGauge, limitAccount, refreshCodex, pollCodex,
     routeDeps: {
       snapshots: limitSnapshots, accountFor: limitAccount, refreshCodex,
-      summary: () => usageGauge.summary(), refresh: () => usageGauge.refreshNow(), onSettingsChange: () => usageGauge.settingsChanged(),
+      summary: () => usageGauge.summary(), refresh: (harness?: string) => usageGauge.refreshNow(harness), onSettingsChange: () => usageGauge.settingsChanged(),
       useResetCredit: (p: string, creditId?: string, accountId?: string) => (p === 'codex' && i.network ? pollCodex.useCredit(creditId, accountId) : Promise.resolve(null)),
     },
   };

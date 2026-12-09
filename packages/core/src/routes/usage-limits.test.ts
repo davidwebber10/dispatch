@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import fs from 'fs';
@@ -45,6 +45,14 @@ describe('GET /api/usage-limits', () => {
       const b = (await request(app()).get(`/api/usage-limits?terminalId=${id}`)).body;
       expect(b).toMatchObject({ supported: false, snapshot: null });
     }
+  });
+  it('an Antigravity thread gets the snapshot of its account (the usage poll, 2026-12-08)', async () => {
+    term('a1', 'antigravity');
+    db.prepare('UPDATE terminals SET config = ? WHERE id = ?').run(JSON.stringify({ accountId: 'a2' }), 'a1');
+    snaps.record('antigravity', 'acct-A', { seven_day: { usedPercent: 12, resetsAt: NOW + 1000 } }, NOW, undefined, true, { groups: [{ name: 'G', window: 'weekly', usedPercent: 12, resetsAt: NOW + 1000 }] }, 'a2');
+    const b = (await request(app()).get('/api/usage-limits?terminalId=a1')).body;
+    expect(b).toMatchObject({ provider: 'antigravity', accountId: 'a2', supported: true });
+    expect(b.snapshot.windows.seven_day.usedPercent).toBe(12);
   });
   it('shows the pause #106 put on the thread, but not a woken one', async () => {
     term('c1', 'claude-code');
@@ -159,6 +167,21 @@ describe('POST /api/usage-limits/refresh', () => {
     expect(done).toBe(true);
     expect(res.status).toBe(200);
     expect(res.body.warnPercent).toBe(80);
+  });
+
+  it('passes the harness of the body', async () => {
+    const refresh = vi.fn(async (_h?: string) => {});
+    const res = await request(withRefresh(refresh)).post('/api/usage-limits/refresh').set('Sec-Fetch-Site', 'same-origin').send({ harness: 'codex' });
+    expect(res.status).toBe(200);
+    expect(refresh).toHaveBeenCalledWith('codex');
+  });
+
+  it('refuses a harness it does not know', async () => {
+    const refresh = vi.fn(async (_h?: string) => {});
+    const res = await request(withRefresh(refresh)).post('/api/usage-limits/refresh').set('Sec-Fetch-Site', 'same-origin').send({ harness: 'nope' });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'unknown harness' });
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it('answers 503 without a gauge', async () => {

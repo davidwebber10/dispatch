@@ -37,6 +37,8 @@ export function createEndlessRouter(svc: EndlessService): Router {
     const project = str(req.query.project);
     const limit = int(req.query.limit, 50, 1, 200);
     if (req.query.around !== undefined) { res.json(svc.around(int(req.query.around, 0, 0, Number.MAX_SAFE_INTEGER), limit, project)); return; }
+    // The newer page of a window (4.22.0, capability `chat-after-page`): the rows after `after`, oldest first.
+    if (req.query.after !== undefined) { res.json(svc.after({ after: int(req.query.after, 0, 0, Number.MAX_SAFE_INTEGER), limit, project })); return; }
     const before = req.query.before !== undefined ? int(req.query.before, 0, 0, Number.MAX_SAFE_INTEGER) : undefined;
     res.json(svc.page({ before, limit, project }));
   });

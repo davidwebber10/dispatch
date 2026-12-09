@@ -17,6 +17,7 @@ import { KeyRegistry } from '../../src/auth/principals.js';
 import { GATE_VIA } from '../../src/auth/access-gate.js';
 import { createSetupRouter, type SetupRouterDeps } from '../../src/routes/setup.js';
 import { _resetInstallProgress } from '../../src/setup/install.js';
+import { AgyLogin } from '../../src/auth/agy-login.js';
 
 const ROUTES: [method: 'get' | 'post' | 'delete', url: string][] = [
   ['post', '/api/setup/install/agy'],
@@ -141,5 +142,22 @@ describe('agy install progress and sign-in routes', () => {
     expect((await request(a).post('/api/setup/signin/agy/code').send({})).status).toBe(400);
     expect((await request(a).delete('/api/setup/signin/agy')).status).toBe(204);
     expect((await request(a).post('/api/setup/signin/grok')).status).toBe(404);
+  });
+
+  // Plan 2026-12-08 Task 13: one AgyLogin serves the Setup screen (the CLI login) and the accounts.
+  // The Setup routes see, answer and end the CLI login's attempt only.
+  it('the setup routes show the CLI login only', async () => {
+    const { spawn } = await import('node:child_process');
+    const fake = "console.log('Open this link:\\n\\n  https://accounts.google.com/o/oauth2/auth?x=1\\n'); process.stdin.resume();";
+    const agyLogin = new AgyLogin({ resolveBin: async () => '/x/agy', spawn: () => spawn(process.execPath, ['-e', fake], { stdio: ['pipe', 'pipe', 'pipe'] }), signedIn: async () => true });
+    try {
+      const s = await agyLogin.start({ accountId: 'g2', env: { HOME: '/acct/g2' } });
+      expect(s.status).toBe('awaiting_code');
+      const a = await app({ agyLogin });
+      expect((await request(a).get('/api/setup/signin/agy')).body).toEqual({ session: null });
+      expect((await request(a).delete('/api/setup/signin/agy')).status).toBe(204);
+      expect(agyLogin.status('g2')?.id).toBe(s.id); // the account's attempt still waits
+      expect((await request(a).post('/api/setup/signin/agy/code').send({ code: 'abc' })).status).toBe(400); // no CLI attempt to take it
+    } finally { agyLogin.cancel('g2'); }
   });
 });

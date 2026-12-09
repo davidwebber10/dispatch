@@ -1,12 +1,17 @@
 import { isHostedBox } from '../os/hosted-mode.js';
 import type { Response, Router } from 'express';
-import { policyRouter } from '../auth/route-policy.js';
+import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
 import type { ClaudeLoginService } from '../auth/claude-login.js';
 import type { CodexLoginService } from '../auth/codex-login.js';
-import { ACCOUNT_PROVIDERS, type AccountProvider, type AccountsStore } from '../auth/accounts.js';
+import type { AccountsStore } from '../auth/accounts.js';
+import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, isAccountProvider, type AccountProvider } from '../providers/account-providers.js';
 import { clientMessage } from '../http/client-message.js';
 import { nextReadAfter, type UsageReadResult } from '../limits/claude-usage.js';
 import type { CodexSignOutResult } from '../auth/codex-signout.js';
+import { AGY_LOGIN_MSG, type AgyLogin } from '../auth/agy-login.js';
+import { ownerOnlyStrictRead } from '../auth/owner-read-proof.js';
+import { privsep } from '../privsep/config.js';
+import { currentProfile } from '../os/profile.js';
 
 /** A thread pinned to an account, as the delete notice lists it. */
 export interface PinnedThread { id: string; label: string; sessionId: string }
@@ -22,19 +27,42 @@ export interface AccountsRouteExtras {
   codexLogin?: Pick<CodexLoginService, 'start' | 'status' | 'cancel'>;
   /** Sign the CLI's own Codex login out (hosted box, codex-signout-v1; auth/codex-signout.ts). Absent: 501. */
   codexSignOut?: () => Promise<CodexSignOutResult>;
+  /**
+   * The in-app sign-in of Antigravity (auth/agy-login.ts), the daemon's one instance, shared with the
+   * Setup screen (plan 2026-12-08 Task 13). Absent: the account sign-in routes answer 501.
+   */
+  agyLogin?: Pick<AgyLogin, 'start' | 'status' | 'submit' | 'cancel'>;
+  /** The environment of a thread of an added Antigravity account (its home folder made first). */
+  agyEnv?: (accountId: string) => Record<string, string>;
+  /** Whether an added Antigravity account is signed in (`agy models` with its environment). */
+  agySignedIn?: (accountId: string) => Promise<boolean | 'unknown'>;
   /** The clock (tests). */
   now?: () => number;
+  /** How long the list waits for a profile or a sign-in check (tests). */
+  profileWaitMs?: number;
 }
 const PROFILE_TTL_MS = 10 * 60_000;
 const PROFILE_WAIT_MS = 3_000;
+/** After how long the kept answer "is this Antigravity account signed in" is checked again (after the answer): `agy models` takes a process. */
+const AGY_SIGNED_IN_TTL_MS = 30_000;
 
-const isProvider = (v: unknown): v is AccountProvider => typeof v === 'string' && (ACCOUNT_PROVIDERS as readonly string[]).includes(v);
+const isProvider = isAccountProvider;
+/**
+ * The providers that take a new account on this daemon (the provider table says which). Under
+ * privilege separation an Antigravity account is not offered: its home folder is made of links that
+ * the daemon would write below a folder the agent owns (as `writeGrokHome`, which writes none there).
+ * Under the business profile neither (review A11b): its sign-in routes are refused there
+ * (profile/business-routes.ts), so an added account could never sign in.
+ */
+const addableNow = (p: AccountProvider): boolean => ACCOUNT_PROVIDER_SPECS[p].addable && !(p === 'agy' && (privsep() || currentProfile() === 'business'));
 
 /**
  * Accounts per harness (docs/superpowers/specs/2026-11-06-multi-account-design.md). Owner only
  * (policyRouter's default): a thread key may not list or change logins.
  *
- *   GET    /api/accounts                      every account, no tokens
+ *   GET    /api/accounts                      every account of the four providers (claude, codex,
+ *                                             grok, agy), no tokens; `addable` lists the providers
+ *                                             that take a new account (the provider table)
  *   POST   /api/accounts/claude/login { label, accountId? } start the headless login for a NEW Claude
  *                                             account, or with `accountId` "Sign in again" for that saved
  *                                             account: its token is replaced in place
@@ -44,15 +72,25 @@ const isProvider = (v: unknown): v is AccountProvider => typeof v === 'string' &
  *                                             of its own and keeps its claude.ai connectors. "Sign in
  *                                             again" follows the kind of the account.
  *   POST   /api/accounts/claude/:id/check     "Check again": read that account's usage and profile now
- *   POST   /api/accounts/codex { label }      a new Codex account folder (not signed in yet)
+ *   POST   /api/accounts/:provider { label }  a new account folder (not signed in yet) for a provider
+ *                                             that the table calls addable (codex, grok); 404 else
  *   POST   /api/accounts/codex/:id/login      sign it in (or again): `codex login --device-auth`
  *                                             in its folder; answers the link and one-time code
  *   GET    /api/accounts/codex/:id/login      that attempt (poll); idle/complete when none runs
  *   DELETE /api/accounts/codex/:id/login      abandon the attempt
  *   PUT    /api/accounts/:provider/default { id }
- *   DELETE /api/accounts/:provider/:id
+ *   DELETE /api/accounts/:provider/:id       { unpinned, kept? }: `kept` { dir, count } names the folder
+ *                                             that holds what threads wrote in an Antigravity account's home
  *   DELETE /api/accounts/codex/cli             on a hosted box: sign the CLI's own Codex login out
  *                                             (codex-signout-v1). 409 while a Codex thread works.
+ *   POST   /api/accounts/agy/:id/login         sign an added Antigravity account in (plan 2026-12-08):
+ *                                             `agy acp --login` with its HOME; answers the Google link
+ *   POST   /api/accounts/agy/:id/login/code { code, id? }  the code of that account's attempt
+ *   GET    /api/accounts/agy/:id/login         { session }: that account's attempt, or null
+ *   DELETE /api/accounts/agy/:id/login         end that account's attempt
+ *                                             The four answer the CLI login 400, an unknown id 404, and
+ *                                             501 with no sign-in service; strictly the owner's, as the
+ *                                             Setup screen's sign-in routes (routes/setup.ts).
  */
 export function createAccountsRouter(accounts: AccountsStore, claudeLogin: ClaudeLoginService, extras: AccountsRouteExtras = {}): Router {
   const router = policyRouter();
@@ -62,6 +100,32 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
   // refused sign-in (a `claude setup-token` token: 403 for scope) waits 6 hours, not 2 minutes;
   // any other miss 4, 8, 16 and at most 30 minutes. A new token or "Check again" asks at once.
   const now = extras.now ?? Date.now;
+  const waitMs = extras.profileWaitMs ?? PROFILE_WAIT_MS;
+  // Whether each added Antigravity account is signed in, by account id (review A10). The list answers
+  // at once with the kept answer (none yet: no `signedIn`), and a check older than AGY_SIGNED_IN_TTL_MS,
+  // or none, starts AFTER the answer: `agy models` is a process, and the list must not wait for it.
+  // One check at a time for an account.
+  const agySignedIn = new Map<string, { at: number; value: boolean | 'unknown' }>();
+  const agyChecking = new Set<string>();
+  // A sign-in (or a removal) forgets the kept answer; a check that started before it writes nothing.
+  const agyGen = new Map<string, number>();
+  const forgetAgy = (id: string): void => { agySignedIn.delete(id); agyGen.set(id, (agyGen.get(id) ?? 0) + 1); };
+  const agyKeptSignedIn = (id: string): { value: boolean | 'unknown' | null; stale: boolean } => {
+    const hit = agySignedIn.get(id);
+    return { value: hit ? hit.value : null, stale: !hit || now() - hit.at >= AGY_SIGNED_IN_TTL_MS };
+  };
+  const agyCheckLater = (id: string): void => {
+    const check = extras.agySignedIn;
+    if (!check || agyChecking.has(id)) return;
+    agyChecking.add(id);
+    const gen = agyGen.get(id) ?? 0;
+    setImmediate(() => {
+      void check(id).catch(() => 'unknown' as const).then((value) => {
+        // An account removed, or signed in, meanwhile keeps no answer from before.
+        if (accounts.has('agy', id) && (agyGen.get(id) ?? 0) === gen) agySignedIn.set(id, { at: now(), value });
+      }).finally(() => agyChecking.delete(id));
+    });
+  };
   const profiles = new Map<string, { at: number; p: { email?: string; plan?: string } | null; failures: number; retryAt: number; stamp: string | null }>();
   const missOf = (id: string): UsageReadResult => {
     const state = accounts.claudeUsageAccess(id)?.state;
@@ -91,15 +155,30 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
     });
     const claude = await Promise.all(v.claude.map(async (a) => {
       const need = !a.email || !a.plan;
-      const p = need ? await Promise.race([claudeProfileOf(a.id), new Promise<null>((r) => setTimeout(() => r(null), PROFILE_WAIT_MS).unref?.())]) : null;
+      const p = need ? await Promise.race([claudeProfileOf(a.id), new Promise<null>((r) => setTimeout(() => r(null), waitMs).unref?.())]) : null;
       // An account with a login folder on a local install: Claude Code's own answer for that folder,
       // so the page can say "Not signed in" and offer the sign-in again. No answer: nothing is said.
       const folder = claudeLogin.offersFolderLogin === true ? accounts.claudeConfigDir(a.id) : null;
-      const st = folder ? await Promise.race([claudeLogin.cliStatus({ configDir: folder }).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), PROFILE_WAIT_MS).unref?.())]) : null;
+      const st = folder ? await Promise.race([claudeLogin.cliStatus({ configDir: folder }).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), waitMs).unref?.())]) : null;
       return { ...a, ...(p?.email && !a.email ? { email: p.email } : {}), ...(p?.plan && !a.plan ? { plan: p.plan } : {}), ...(st ? { signedIn: st.loggedIn === true } : {}), ...count('claude', a.id) };
     }));
+    // Grok and Antigravity (spec 2026-12-08): as Codex, without the identity read.
+    const grok = v.grok.map((a) => ({ ...a, signedIn: a.isCli ? undefined : accounts.signedIn('grok', a.id), ...count('grok', a.id) }));
+    // An added Antigravity account: the kept answer of `agy models` with its HOME (review A10); an old or
+    // absent one is checked after this answer. No answer, or one not known: nothing is said. The CLI
+    // login is the Setup screen's to check.
+    const toCheck: string[] = [];
+    const agy = v.agy.map((a) => {
+      if (a.isCli) return { ...a, ...count('agy', a.id) };
+      const kept = agyKeptSignedIn(a.id);
+      if (kept.stale) toCheck.push(a.id);
+      return { ...a, ...(typeof kept.value === 'boolean' ? { signedIn: kept.value } : {}), ...count('agy', a.id) };
+    });
     // `claudeFullSignIn`: "Add account" can offer a sign-in that keeps the claude.ai connectors (a local install).
-    res.json({ ...v, claude, codex, claudeFullSignIn: claudeLogin.offersFolderLogin === true });
+    // `addable`: the providers that offer "Add account…" (the provider table says which).
+    const addable = ACCOUNT_PROVIDERS.filter(addableNow);
+    res.json({ ...v, claude, codex, grok, agy, claudeFullSignIn: claudeLogin.offersFolderLogin === true, addable });
+    for (const id of toCheck) agyCheckLater(id);
   });
 
   router.patch('/:provider/:id', (req, res) => {
@@ -146,9 +225,13 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
     res.status(202).json({ ok: true });
   });
 
-  router.post('/codex', (req, res) => {
+  // A new folder account (Codex, Grok; plan 2026-12-08 Task 9): its folder, not signed in yet.
+  // Only a provider that the table calls addable and that keeps a folder; Claude adds through its login.
+  router.post('/:provider', (req, res) => {
+    const { provider } = req.params;
+    if (!isProvider(provider) || provider === 'claude' || !addableNow(provider)) return void res.status(404).json({ error: 'unknown provider' });
     const label = typeof req.body?.label === 'string' ? req.body.label : '';
-    const a = accounts.addCodex(label);
+    const a = accounts.addFolderAccount(provider, label);
     res.status(201).json({ id: a.id, label: a.label });
   });
 
@@ -182,6 +265,47 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
   router.delete('/codex/:id/login', (req, res) => {
     if (!codexAccount(req.params.id, res)) return;
     extras.codexLogin!.cancel(req.params.id);
+    res.status(204).end();
+  });
+
+  // An added Antigravity account signs in here with the Google link and a code (auth/agy-login.ts),
+  // with that account's HOME, so the login lands in its folder. The answers carry a sign-in link,
+  // so even the read is strictly the owner's (as routes/setup.ts).
+  const agyAccount = (id: string, res: Response): boolean => {
+    if (id === 'cli') { res.status(400).json({ error: 'the CLI login signs in under Settings → Setup' }); return false; }
+    if (!accounts.accountDir('agy', id)) { res.status(404).json({ error: 'unknown account' }); return false; }
+    if (!extras.agyLogin || !extras.agyEnv) { res.status(501).json({ error: 'this daemon cannot sign Antigravity accounts in' }); return false; }
+    return true;
+  };
+  router.post('/agy/:id/login', ownerOnlyStrict, async (req, res) => {
+    const id = String(req.params.id);
+    if (!agyAccount(id, res)) return;
+    forgetAgy(id);
+    try { res.json(await extras.agyLogin!.start({ accountId: id, env: extras.agyEnv!(id) })); } catch (err) { res.status(500).json({ error: clientMessage(err) }); }
+  });
+  router.post('/agy/:id/login/code', ownerOnlyStrict, async (req, res) => {
+    const id = String(req.params.id);
+    if (!agyAccount(id, res)) return;
+    // Only this account's own attempt takes the code: never the CLI login's, never another account's.
+    const mine = extras.agyLogin!.status(id);
+    const sessionId = typeof req.body?.id === 'string' && req.body.id ? req.body.id : mine?.id;
+    if (!mine || mine.status !== 'awaiting_code' || sessionId !== mine.id) return void res.status(400).json({ error: AGY_LOGIN_MSG.notWaiting });
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    try {
+      const s = await extras.agyLogin!.submit(code, sessionId);
+      forgetAgy(id);
+      res.json(s);
+    } catch (err) { res.status(400).json({ error: (err as Error).message }); }
+  });
+  router.get('/agy/:id/login', ownerOnlyStrictRead, (req, res) => {
+    const id = String(req.params.id);
+    if (!agyAccount(id, res)) return;
+    res.json({ session: extras.agyLogin!.status(id) });
+  });
+  router.delete('/agy/:id/login', ownerOnlyStrict, (req, res) => {
+    const id = String(req.params.id);
+    if (!agyAccount(id, res)) return;
+    extras.agyLogin!.cancel(id);
     res.status(204).end();
   });
 
@@ -224,10 +348,14 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
         try { await claudeLogin.signOutAccountFolder?.(folder); }
         catch (err) { return void res.status(500).json({ error: `The account was not removed. ${clientMessage(err)}` }); }
       }
-      if (!accounts.remove(provider, id)) return void res.status(404).json({ error: 'unknown account' });
+      // An Antigravity account's sign-in that still waits ends with it: its folder goes now.
+      if (provider === 'agy' && accounts.has('agy', id)) { try { extras.agyLogin?.cancel(id); } catch { /* best effort */ } forgetAgy(id); }
+      const removed = accounts.remove(provider, id);
+      if (!removed) return void res.status(404).json({ error: 'unknown account' });
       // Its threads lose the pin and run on the default from their next start (what the notice said).
       const unpinned = extras.threads?.unpin(provider, id) ?? 0;
-      res.json({ unpinned });
+      // `kept` (review A4): the files that threads wrote in an Antigravity account's home, moved out first.
+      res.json({ unpinned, ...(removed.kept ? { kept: removed.kept } : {}) });
     } catch (err) { res.status(400).json({ error: clientMessage(err) }); }
   });
 
