@@ -67,4 +67,5 @@ public enum IconName: String, Sendable, CaseIterable {
     case phoneDisconnectFill = "phone-disconnect-fill"
     case bellFill = "bell-fill"
     case trayFill = "tray-fill"
+    case warningCircleFill = "warning-circle-fill"
 }

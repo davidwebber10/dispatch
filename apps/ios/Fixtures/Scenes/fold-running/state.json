@@ -1,0 +1,39 @@
+{
+ "turn": {
+  "status": "running",
+  "error": null
+ },
+ "total": 11,
+ "compactor": {
+  "unbuilt": 0,
+  "merges": 0,
+  "running": 0
+ },
+ "usage": {
+  "turns": [
+   {
+    "input": 10,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "output": 20,
+    "harness": "claude"
+   },
+   {
+    "input": 10,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "output": 20,
+    "harness": "claude"
+   }
+  ],
+  "compactions": [
+   {
+    "input": 10,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "output": 20
+   }
+  ]
+ },
+ "signedOut": []
+}

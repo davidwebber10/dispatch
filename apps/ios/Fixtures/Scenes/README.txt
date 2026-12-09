@@ -12,3 +12,7 @@ whoami, host-context, update and tailscale, which are by hand.
 
 scripts/make-scenes.py writes the rows of the transcript scenes (chat after its recorded rows, and the
 scenes of the tool call rows). Run it after a change, then `xcodegen generate`.
+- streaming: screen 2 while the reply streams (the socket plays the turn, the deltas and the reply row).
+- fold-running: screen 12, a fold of 6 steps whose last run has no result, turn running.
+  With the DEBUG launch argument `-marqueeOffset -330`: screen 13 (the line held, both edges fade).
+- fold-done: screen 14, the fold of 7 steps (1 failed, +16 −4) and the reply, turn idle.

@@ -35,7 +35,7 @@ import DispatchKit
     private var measuredWidth: CGFloat = 0
     private var measuredCategory: UIContentSizeCategory = .unspecified
 
-    private struct Measured { var node: RowNode; var width: CGFloat; var category: UIContentSizeCategory; var layout: RowLayout }
+    struct Measured: @unchecked Sendable { var node: RowNode; var width: CGFloat; var category: UIContentSizeCategory; var layout: RowLayout }
 
     init(model: AppModel) {
         self.model = model
@@ -68,6 +68,7 @@ import DispatchKit
         let card = UICollectionView.CellRegistration<CardCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let empty = UICollectionView.CellRegistration<EmptyCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let live = UICollectionView.CellRegistration<LiveBubbleCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
+        let fold = UICollectionView.CellRegistration<FoldRowCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: cv) { [weak self] cv, path, id in
             switch self?.cellKind(id) ?? .empty {
             case .day: cv.dequeueConfiguredReusableCell(using: day, for: path, item: id)
@@ -76,6 +77,7 @@ import DispatchKit
             case .card: cv.dequeueConfiguredReusableCell(using: card, for: path, item: id)
             case .empty: cv.dequeueConfiguredReusableCell(using: empty, for: path, item: id)
             case .live: cv.dequeueConfiguredReusableCell(using: live, for: path, item: id)
+            case .fold: cv.dequeueConfiguredReusableCell(using: fold, for: path, item: id)
             }
         }
         setUpLatestButton()
@@ -135,6 +137,8 @@ import DispatchKit
             guard let self else { return }
             self.renderScheduled = false
             self.observeStore()
+            // A page of older rows is being prepared: it draws the store as it is when it lands.
+            if self.prepending { self.renderWanted = true; return }
             let pinned = !self.renderedOnce || self.isPinnedToBottom
             self.render()
             if pinned { self.scrollToBottom() }
@@ -144,7 +148,7 @@ import DispatchKit
     // MARK: - Render
 
     /// The rows of the transcript from the store, as one snapshot.
-    func render() {
+    func render(prepared: PreparedRows? = nil) {
         guard isViewLoaded, let cv = collectionView else { return }
         let width = cv.bounds.width
         guard width > 0 else { return }
@@ -152,7 +156,15 @@ import DispatchKit
         measuredWidth = width
         measuredCategory = category
 
-        let next = buildRows()
+        let t0 = CACurrentMediaTime()
+        let next: [RowNode]
+        if let prepared, prepared.width == width, prepared.category == category {
+            next = prepared.nodes
+            for (id, m) in prepared.made { measured[id] = m }
+        } else {
+            next = buildRows()
+        }
+        let t1 = CACurrentMediaTime()
         // Measure the rows that are new or changed, many at once off the main thread. The live bubble is
         // measured here from the store's text (its node holds no text).
         var missing: [(Int, RowNode)] = []
@@ -168,6 +180,7 @@ import DispatchKit
         }
         drawnRevision = store.liveRevision
         let made = Self.measure(missing.map(\.1), width: width)
+        let t2 = CACurrentMediaTime()
         var changed: [String] = []
         let old = Set(rows.map(\.id))
         for ((_, node), layout) in zip(missing, made) {
@@ -196,12 +209,22 @@ import DispatchKit
         if liveChanged && old.contains("live") { changed.append("live") }
         let kept = changed.filter { dataSource.snapshot().indexOfItem($0) != nil }
         if !kept.isEmpty { snapshot.reconfigureItems(kept) }
+        // (A reload for a prepended page costs more: each visible cell draws again; measured 22 long frames against 4.)
         dataSource.apply(snapshot, animatingDifferences: false)
+        let t3 = CACurrentMediaTime()
+        renderTimes.append(RenderTime(rows: next.count, measured: missing.count, buildMs: (t1 - t0) * 1000, measureMs: (t2 - t1) * 1000,
+                                      applyMs: (t3 - t2) * 1000))
+        if renderTimes.count > 400 { renderTimes.removeFirst(200) }
         renderedOnce = renderedOnce || !next.isEmpty
         let streaming = [.running, .waiting].contains(store.turn.status) || index["live"] != nil
         if streaming { ticker.start() } else { ticker.stop() }
         updateLatestButton()
+        updateFolds()
     }
+
+    /// The time of the last renders, for the frame meter test: the rows, the rows measured, and the parts.
+    struct RenderTime { var rows: Int; var measured: Int; var buildMs: Double; var measureMs: Double; var applyMs: Double }
+    private(set) var renderTimes: [RenderTime] = []
 
     // MARK: - The stream (Task 18)
 
@@ -284,6 +307,9 @@ import DispatchKit
     // MARK: - Older rows
 
     private var loadingOlder = false
+    /// A page of older rows is prepared off the main thread; a render that the store asks for waits.
+    private var prepending = false
+    private var renderWanted = false
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         updateLatestButton()
@@ -299,12 +325,28 @@ import DispatchKit
             guard let self else { return }
             defer { self.loadingOlder = false }
             let first = self.store.rows.first?.i
+            self.prepending = true
+            self.renderWanted = false
+            defer {
+                self.prepending = false
+                if self.renderWanted { self.renderWanted = false; self.scheduleRender() }
+            }
             await self.store.loadOlder()
             guard self.store.rows.first?.i != first else { return }
+            // The build and the measure of all rows run off the main thread; the main thread only applies them.
+            let s = self.store
+            let signature = self.storeSignature
+            let (rows, text, thinking, open, focus) = (s.rows, s.liveText, s.liveThinking, self.open, s.focus)
+            let (width, category, known) = (cv.bounds.width, self.traitCollection.preferredContentSizeCategory, self.measured)
+            let prepared = await Task.detached(priority: .userInitiated) {
+                Self.prepare(rows: rows, liveText: text, liveThinking: thinking, open: open, focus: focus, width: width, category: category, known: known)
+            }.value
+            let same = self.storeSignature == signature && self.open == open
             let lastID = self.rows.last?.id
             let oldHeight = cv.contentSize.height, oldOffset = cv.contentOffset.y
             let anchor = self.firstVisibleRow()
-            self.render()
+            self.render(prepared: same ? prepared : nil)
+            if same { self.renderWanted = false }
             cv.layoutIfNeeded()
             if self.rows.last?.id == lastID {
                 // Rows came only before: the rows on screen move down by the height that came in.
@@ -332,13 +374,46 @@ import DispatchKit
 
     /// The nodes of the store's rows, in order.
     private func buildRows() -> [RowNode] {
-        let s = store
+        Self.buildNodes(rows: store.rows, liveText: store.liveText, liveThinking: store.liveThinking, open: open, focus: store.focus)
+    }
+
+    nonisolated static func buildNodes(rows: [ChatRow], liveText: String, liveThinking: String, open: OpenState, focus: Int?) -> [RowNode] {
         var created: [Int: Int64] = [:]
-        created.reserveCapacity(s.rows.count)
-        for r in s.rows { created[r.i] = r.createdAt }
-        let items = ConvItems.build(s.rows)
-        let nodes = Timeline.build(items, liveText: s.liveText, liveThinking: s.liveThinking, calendar: .current, now: Date(), createdAt: { created[$0] })
-        return rowNodes(nodes, open: open, focus: s.focus)
+        created.reserveCapacity(rows.count)
+        for r in rows { created[r.i] = r.createdAt }
+        let items = ConvItems.build(rows)
+        let nodes = Timeline.build(items, liveText: liveText, liveThinking: liveThinking, calendar: .current, now: Date(), createdAt: { created[$0] })
+        return rowNodes(nodes, open: open, focus: focus)
+    }
+
+    /// The nodes of a store, and the layouts of the rows that `known` does not hold, made off the main
+    /// thread (a page of older rows: the build of all rows grows with their count).
+    struct PreparedRows: @unchecked Sendable {
+        var nodes: [RowNode]
+        var made: [String: Measured]
+        var width: CGFloat
+        var category: UIContentSizeCategory
+    }
+
+    nonisolated static func prepare(rows: [ChatRow], liveText: String, liveThinking: String, open: OpenState, focus: Int?,
+                                    width: CGFloat, category: UIContentSizeCategory, known: [String: Measured]) -> PreparedRows {
+        let nodes = buildNodes(rows: rows, liveText: liveText, liveThinking: liveThinking, open: open, focus: focus)
+        let missing = nodes.filter { node in
+            if case .live = node { return false }
+            guard let m = known[node.id] else { return true }
+            return !(m.width == width && m.category == category && m.node == node)
+        }
+        let layouts = measure(missing, width: width)
+        var made: [String: Measured] = [:]
+        for (node, l) in zip(missing, layouts) { made[node.id] = Measured(node: node, width: width, category: category, layout: l) }
+        return PreparedRows(nodes: nodes, made: made, width: width, category: category)
+    }
+
+    /// What the store observation draws: when it is the same after a prepared page, no second render.
+    private var storeSignature: [Int] {
+        let s = store
+        return [s.rows.count, s.rows.first?.i ?? -1, s.rows.last?.i ?? -1, s.focus ?? -1, s.atTail ? 1 : 0, s.hasMore ? 1 : 0,
+                s.turn.status.hashValue, s.liveRevision]
     }
 
     /// The gap over a row: 20 between rows; a fold row reaches 4 pt into the gap at each side.
@@ -367,7 +442,7 @@ import DispatchKit
 
     // MARK: - Cells
 
-    enum CellKind { case day, user, reply, card, empty, live }
+    enum CellKind { case day, user, reply, card, empty, live, fold }
 
     private func cellKind(_ id: String) -> CellKind {
         guard let m = measured[id] else { return .empty }
@@ -378,11 +453,74 @@ import DispatchKit
         case .card: return .card
         case .empty: return .empty
         case .live: return .live
+        case .fold: return .fold
         }
     }
 
     private func fill(_ cell: TranscriptCell, _ id: String) {
-        cell.configure(measured[id]?.layout ?? .empty, actions: self)
+        let l = measured[id]?.layout ?? .empty
+        cell.configure(l, actions: self)
+        if let c = cell as? FoldRowCell, case .fold(let f) = l.body {
+            c.onToggle = { [weak self] in self?.toggleFold(f.fold) }
+            c.show(foldState(f))
+        }
+    }
+
+    // MARK: - Folds (Task 19)
+
+    /// The time of each fold, as the app saw it.
+    var clock = SeenClock()
+    private var foldTimer: Task<Void, Never>?
+    private var seenFolds: Set<String> = []
+
+    private func foldState(_ f: FoldLayout) -> FoldRowState {
+        FoldRowState.make(fold: f.fold, open: f.open, turn: store.turn.status, seconds: clock.seconds(foldID: f.fold.id, now: Date()))
+    }
+
+    /// Each render: the clock looks at each fold, the cells on screen take their new state, and the meta
+    /// timer runs while a fold runs.
+    private func updateFolds() {
+        let now = Date()
+        var anyRunning = false
+        var ids: Set<String> = []
+        for node in rows {
+            guard case .fold(let f, _) = node else { continue }
+            ids.insert(f.id)
+            let running = foldIsRunning(foldStats(f.calls), isTail: f.isTail, turnRunning: store.turn.status == .running)
+            clock.observe(foldID: f.id, steps: f.calls.count, running: running, now: now)
+            anyRunning = anyRunning || running
+        }
+        for gone in seenFolds.subtracting(ids) { clock.forget(foldID: gone) }
+        seenFolds = ids
+        refreshFoldCells()
+        if anyRunning, foldTimer == nil {
+            // One tick each second gives the meta line its new time.
+            foldTimer = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, !Task.isCancelled else { return }
+                    self.refreshFoldCells()
+                }
+            }
+        } else if !anyRunning {
+            foldTimer?.cancel()
+            foldTimer = nil
+        }
+    }
+
+    private func refreshFoldCells() {
+        guard let cv = collectionView else { return }
+        for case let c as FoldRowCell in cv.visibleCells {
+            if case .fold(let f) = c.rowLayout.body { c.show(foldState(f)) }
+        }
+    }
+
+    /// A tap on a fold row: it opens or closes, and the row under the finger does not move.
+    func toggleFold(_ fold: Fold) {
+        keepingRowInPlace(fold.id) {
+            open.toggleFold(fold, focus: store.focus)
+            render()
+        }
     }
 
     // MARK: - Scroll

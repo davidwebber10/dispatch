@@ -21,6 +21,8 @@ struct RowLayout: @unchecked Sendable {
         case card(CardLayout)
         /// The reply that streams: its thinking (if any) over the reply text so far.
         case live(LiveLayout)
+        /// The row of a run of tool calls (Task 19). Its height does not change between running and done.
+        case fold(FoldLayout)
     }
 
     static let empty = RowLayout(height: 0, body: .empty)
@@ -167,4 +169,22 @@ struct LiveLayout {
     var thinkingFrame: CGRect
     var blocks: BlocksLayout
     var blocksOrigin: CGPoint
+}
+
+/// The fold row: the fold and whether it is open. What it shows (running or done, the time) comes from the
+/// controller when the cell is filled, because the turn and the clock are not in the node.
+struct FoldLayout {
+    var fold: Fold
+    var open: Bool
+
+    /// The height of the second line: the meta text, or the badge with its padding.
+    static var secondLine: CGFloat {
+        ceil(max(Theme.Font.foldMeta().lineHeight, Theme.Font.chip().lineHeight + Theme.Metric.warnBadgePaddingV * 2))
+    }
+    /// The first line: 22 pt at the default text size (the line height of `foldLine`), scaled with Dynamic Type.
+    static var lineHeight: CGFloat {
+        let font = Theme.Font.foldLine()
+        return ceil(max(font.lineHeight, font.pointSize * (Theme.Text.foldLine.line ?? 1)))
+    }
+    static var height: CGFloat { Theme.Metric.foldPaddingV * 2 + lineHeight + Theme.Metric.foldMetaTop + secondLine }
 }

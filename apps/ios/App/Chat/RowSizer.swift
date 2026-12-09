@@ -14,6 +14,8 @@ enum RowSizer {
             return RowLayout(height: ceil(Theme.Font.dayLabel().lineHeight), body: .day(label))
         case .item(let item):
             return itemLayout(item, content: content)
+        case .fold(let fold, let open):
+            return RowLayout(height: FoldLayout.height, body: .fold(FoldLayout(fold: fold, open: open)))
         default:
             // A row that a later task draws (the steps, the shelf) is a plain row of height 0 until then.
             return .empty

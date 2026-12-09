@@ -71,7 +71,8 @@ def seven_steps(r, running=False):
     test = {"command": "pnpm vitest run src/components/common/SearchSelect.test.tsx src/components/NewThreadModal.test.tsx",
             "description": "Run the menu tests"}
     if running:
-        r.tool("Bash", test)
+        # Screen 12 names the command of the run that goes on (a call with no description).
+        r.tool("Bash", {"command": test["command"]})
         return
     r.tool("Bash", test, "Exit code 1\nFAIL src/components/common/SearchSelect.test.tsx > keeps the old label", error=True)
     r.tool("Bash", test, lines(62, "ok"))
