@@ -65,4 +65,9 @@ if [ "$GENERATE" = 1 ]; then
   if [ -d "$IOS/Frameworks/TailscaleKit.xcframework" ] && [ -f "$IOS/Tailscale.yml" ]; then TS=true; fi
   (cd "$IOS" && DISPATCH_TAILSCALE=$TS xcodegen generate)
   echo "Generated Dispatch.xcodeproj (built-in Tailscale: $TS)."
+  if [ "$TS" = true ]; then
+    echo "Built with built-in Tailscale."
+  else
+    echo "Built without built-in Tailscale: run scripts/build-tailscale.sh to add it."
+  fi
 fi

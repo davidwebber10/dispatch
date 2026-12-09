@@ -17,8 +17,8 @@ details.
 - An Apple ID. A free Apple account is enough for the app. Notifications need the paid Apple
   Developer Program (see "Free or paid Apple account" below).
 - An iPhone with iOS 26 or later, and a USB cable.
-- Dispatch 4.22.0 or later on the Mac. An older Dispatch works, but without notifications and some
-  other parts. The app then says "Update Dispatch on the Mac to 4.22.0 or later".
+- Dispatch 4.22.0 or later on the Mac. The app does not pair with an older Dispatch: it says
+  "Update Dispatch on the Mac to 4.22.0 or later".
 - Go, only for built-in Tailscale. Install it with `brew install go`.
 
 ## Free or paid Apple account
@@ -38,7 +38,7 @@ the switch `DISPATCH_PUSH = NO` for a free account (see "The two build switches"
 | Switch | Where | What it does | When to use it |
 |---|---|---|---|
 | `DISPATCH_PUSH` | `Config/Local.xcconfig` (`scripts/setup.sh` asks), or `scripts/install.sh --no-push` for one build | `YES`: the app has notifications. `NO`: the app is signed with no notification entitlement and never asks for notifications. All else works. | `NO` with a free Apple account. `YES` with the paid programme. |
-| `DISPATCH_TAILSCALE` | Set by `scripts/setup.sh`, `scripts/install.sh` and `xcodegen` from the files on disk, or `scripts/install.sh --no-tailscale` for one build | `true`: the app has built-in Tailscale (it joins your tailnet by itself; the Tailscale app is not necessary). `false`: the app uses the address that you type, directly. | `true` only when `Frameworks/TailscaleKit.xcframework` exists (made by `scripts/build-tailscale.sh`, which needs Go). Without the framework the app builds with the direct address only. |
+| `DISPATCH_TAILSCALE` | Set by `scripts/setup.sh` and `scripts/install.sh` from the files on disk, or `scripts/install.sh --no-tailscale` for one build. By hand: `DISPATCH_TAILSCALE=true xcodegen generate` (after `scripts/build-tailscale.sh`). A plain `xcodegen generate` makes a project with no built-in Tailscale, and it does not say so. | `true`: the app has built-in Tailscale (it joins your tailnet by itself; the Tailscale app is not necessary). `false`: the app uses the address that you type, directly. | `true` only when `Frameworks/TailscaleKit.xcframework` exists (made by `scripts/build-tailscale.sh`, which needs Go). Without the framework the app builds with the direct address only. The scripts print `Built with built-in Tailscale` or `Built without built-in Tailscale: …`. |
 
 The flags `--no-push` and `--no-tailscale` of `scripts/install.sh` change only that build. They do
 not change `Config/Local.xcconfig`.
@@ -263,7 +263,7 @@ The pairing screen:
 | `<host> does not answer like Dispatch. Check the address.` | Another program answers at that address and port. | Check the address and the port. |
 | `Cannot reach <host>.` | No answer: the Mac is off, Dispatch does not run, or the phone is on another network. | Check that `./bin/dispatch status` on the Mac says HTTP reachable, and that the phone can reach the Mac. |
 | `The Mac's address sent the app to another address.` | The address answers with a redirect (often a proxy or a sign-in page). | Use the address of Dispatch itself. |
-| `Update Dispatch on the Mac to 4.22.0 or later` | Dispatch on the Mac is older than 4.22.0: it does not name the device. | Run `./bin/dispatch update` on the Mac. |
+| `Update Dispatch on the Mac to 4.22.0 or later` | Dispatch on the Mac is older than 4.22.0: it does not name the device. | In the root folder of your Dispatch checkout on the Mac, run `./bin/dispatch update`. |
 | `The Mac did not answer. Remove this iPhone on the Mac: Dispatch › Settings › Devices & access.` | "Disconnect this iPhone" got no answer from the Mac. | Remove the iPhone in that list on the Mac. |
 
 The status line and the Connection sheet (tap the status line):
@@ -294,7 +294,8 @@ From this folder (`apps/ios`):
 
 ```bash
 (cd DispatchKit && swift test)                                    # the package, on the Mac
-xcodegen generate                                                 # once, or after a change to project.yml
+DISPATCH_TAILSCALE=true xcodegen generate                         # once, or after a change to project.yml (after scripts/build-tailscale.sh;
+                                                                  # a plain `xcodegen generate` gives a build with no built-in Tailscale)
 xcodebuild -project Dispatch.xcodeproj -scheme Dispatch \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test   # the app's unit and UI tests
 scripts/e2e.sh --simulator "iPhone 17 Pro"                        # the whole flow against a real, isolated daemon

@@ -116,6 +116,13 @@ if ! (cd "$IOS" && xcodebuild -project Dispatch.xcodeproj -scheme Dispatch -conf
 fi
 APP="$WORK/dd/Build/Products/$CONFIG-iphoneos/Dispatch.app"
 [ -d "$APP" ] || fail "The build made no app at $APP." 1
+if [ "$TS" = true ]; then
+  echo "Built with built-in Tailscale."
+elif [ "$TAILSCALE" = 0 ]; then
+  echo "Built without built-in Tailscale (--no-tailscale)."
+else
+  echo "Built without built-in Tailscale: run scripts/build-tailscale.sh to add it."
+fi
 
 # 4. The install.
 echo "Install on \"$PHONE_NAME\"."

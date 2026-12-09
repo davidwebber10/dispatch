@@ -12,7 +12,8 @@ cd ~/Sites/dispatch/apps/ios
 
 ## 1. What you need
 
-- The Mac that runs Dispatch 4.22.0 or later (`./bin/dispatch status` shows the version).
+- The Mac that runs Dispatch 4.22.0 or later. To see the version, open Dispatch in a browser on the Mac
+  (for example `http://localhost:3456`): **Settings › About & updates** shows it in the row **Version**.
 - Xcode 27 or later (App Store), opened one time.
 - XcodeGen: `brew install xcodegen`.
 - An Apple ID. Notifications need the paid Apple Developer Program. A free Apple account gives the
@@ -191,15 +192,22 @@ The simulator cannot do these. Do each list one time on the iPhone.
 ```bash
 TEST_RUNNER_PERF_STRICT=1 xcodebuild -project Dispatch.xcodeproj -scheme Dispatch \
   -destination 'platform=iOS,name=<your iPhone>' -configuration Release \
+  SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG EXCLUDED_SOURCE_FILE_NAMES= ENABLE_TESTABILITY=YES \
+  -allowProvisioningUpdates \
   -only-testing:DispatchUITests/BudgetUITests -only-testing:DispatchTests/SendBudgetTests test
 ```
+
+The three settings keep the optimized code of a Release build and add what the tests need: the
+`DEBUG` code of the test scenes, the folders `Scenes` and `Push` that a Release build leaves out, and
+the import of the app by the unit tests. Without them the build of the tests fails.
 
 It passes when the launch takes 400 ms or less, the three scroll tests have no long frame, and
 `SendBudgetTests` passes. (`BudgetUITests` comes with the speed work of release 4.22.0.)
 
 ## 10. Update the app after a new release
 
-1. Update Dispatch on the Mac: `./bin/dispatch update`.
+1. Update Dispatch on the Mac: in the root folder of your Dispatch checkout (`cd ~/Sites/dispatch`, not
+   `apps/ios`), run `./bin/dispatch update`.
 2. In `apps/ios`, run `scripts/install.sh` (a Release build).
 3. The app keeps its pairing and its cache. You do not pair again.
 
