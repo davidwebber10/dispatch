@@ -43,6 +43,8 @@ import DispatchKit
     @ObservationIgnored private var hasAPNS = false
     @ObservationIgnored private var active = false
     @ObservationIgnored private var resetting: Task<Void, Never>?
+    /// A scene with `-askPush`: the sheet shows one time whatever iOS answered before (UI tests).
+    @ObservationIgnored var askInScene = false
     @ObservationIgnored private static let log = Logger(subsystem: "dispatch.ios", category: "push")
 
     /// `api`: the push routes (nil: the client of the moment). `registersForRemote`: false in a scene (no APNs).
@@ -65,9 +67,11 @@ import DispatchKit
         let scene = arguments.firstIndex(of: "-scene").flatMap { arguments.dropFirst($0 + 1).first }
         let store = DefaultsStore(suite: isScene ? "dispatch.scene.\(scene ?? "test")" : nil)
         if isScene && !arguments.contains("-askPush") { store.set(askedKey, "1") }
-        return PushModel(store: store, system: LivePushSystem(), buildHasPush: buildHasPush(info: info),
-                         environment: APSEnvironment(entitlement: info["DispatchAPSEnvironment"] as? String ?? "production"),
-                         registersForRemote: !isScene)
+        let m = PushModel(store: store, system: LivePushSystem(), buildHasPush: buildHasPush(info: info),
+                          environment: APSEnvironment(entitlement: info["DispatchAPSEnvironment"] as? String ?? "production"),
+                          registersForRemote: !isScene)
+        m.askInScene = isScene && arguments.contains("-askPush")
+        return m
     }
 
     /// The Info key `DispatchPushEnabled` (from `DISPATCH_PUSH` of the build). Only `NO` turns it off.
@@ -102,7 +106,8 @@ import DispatchKit
             missingAPNS = !hasAPNS
         }
         await refreshPermission()
-        if buildHasPush, hasAPNS, permission == .notDetermined, store.string(Self.askedKey) == nil { showPermission = true }
+        if buildHasPush, hasAPNS, askInScene || (permission == .notDetermined && store.string(Self.askedKey) == nil) { showPermission = true }
+        askInScene = false
         if buildHasPush, permission == .on, !offInApp, registersForRemote { system.registerForRemote() }
         await registerIfReady()
         await navigator.becameReady()
