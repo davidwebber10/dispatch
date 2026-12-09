@@ -37,9 +37,11 @@ export function createPushRouter(push: PushService, deps: { deviceOf?: (req: Req
     push.unsubscribe(req.body.deviceId);
     res.json({ ok: true });
   });
-  // Owner-strict (review B5): a report of Chat in the foreground silences the Chat notification on every device,
-  // so a local process with no credential may not send one. The web page (same-origin) and a signed-in device
-  // (the app's cookie) pass.
+  // Owner-strict (review B5): a report of Chat in the foreground silences the Chat notification on every device.
+  // Who passes (route-policy.ts `ownerOnlyStrict`): the owner's credential (a device cookie, the access token);
+  // a caller with no credential that the gate admitted (on this computer, or the owner's tailnet) only when it
+  // sends an `Origin` header or `Sec-Fetch-Site: same-origin`. That is a drift check, not a lock (SEC-05): a
+  // process on this computer that sets the header by hand passes, as the web page does. Any key gets 403.
   router.post('/presence', ownerOnlyStrict, (req, res) => {
     const { deviceId, foreground, activeTerminalId, view } = req.body ?? {};
     if (typeof deviceId !== 'string' || typeof foreground !== 'boolean') return res.status(400).json({ error: 'deviceId + foreground required' });

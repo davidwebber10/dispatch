@@ -690,7 +690,10 @@ route answers it, and the file routes do not serve it.
 | `POST /api/push/apns/test` (owner-strict) | | One test notification ("Dispatch", "Test notification") to every registered iPhone, presence ignored, not to Web Push: `200 {"sent":1,"failed":[{"deviceId":"…","reason":"BadDeviceToken"}]}`. `reason` is Apple's reason, or `error` when the send did not reach Apple. No key saved: `409 {"error":"apns_not_configured"}`. |
 
 Owner-strict: a local call with no credential must look like the web page. The business profile
-refuses the six APNs routes (a hosted box has no signed-in devices).
+refuses the six APNs routes (a hosted box has no signed-in devices). This check is not a lock: a
+process on the Mac with no credential that sends an `Origin` header (or `Sec-Fetch-Site: same-origin`)
+passes it, as the web page does (rule SEC-05). So any program that runs as the owner on the Mac can
+read and replace the APNs key and report presence; a key (a thread's, Chat's, a plugin's) cannot.
 
 ### A device token
 
