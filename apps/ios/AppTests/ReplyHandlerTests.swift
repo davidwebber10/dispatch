@@ -242,8 +242,10 @@ final class ReplyHandlerTests: XCTestCase {
     var begun = 0
     var ended: [Int] = []
     var onEnd: (() -> Void)?
+    /// Runs in `begin`, after the expiry handler is kept (a test that expires at once).
+    var onBegin: (() -> Void)?
     private var handler: (@MainActor @Sendable () -> Void)?
-    func begin(_ name: String, expired: @escaping @MainActor @Sendable () -> Void) -> Int { begun += 1; handler = expired; return begun }
+    func begin(_ name: String, expired: @escaping @MainActor @Sendable () -> Void) -> Int { begun += 1; handler = expired; onBegin?(); return begun }
     func end(_ id: Int) { onEnd?(); ended.append(id) }
     func expire() { handler?() }
 }

@@ -56,6 +56,8 @@ import DispatchKit
     @ObservationIgnored private var sending = false
     /// The sends (Task 26): a message goes here, never to `api.send` directly.
     @ObservationIgnored let outbox: Outbox
+    /// The background tasks that keep a send going when the phone is locked (R2; tests give a stand-in).
+    @ObservationIgnored private let tasks: BackgroundTasks
     /// The tap on Send (the send budget's clock starts) and the send in the Outbox (the transcript draws it now).
     @ObservationIgnored var onSubmit: (() -> Void)?
     @ObservationIgnored var onEnqueued: (() -> Void)?
@@ -70,13 +72,14 @@ import DispatchKit
 
     /// `outbox` nil: an Outbox of its own in a new temporary folder (tests).
     /// `convert`: what each image goes through before it is attached (tests give their own).
-    init(chat: ChatStore, api: ChatAPI, cache: ChatCache, outbox: Outbox? = nil, draftDelay: Duration = .milliseconds(300),
+    init(chat: ChatStore, api: ChatAPI, cache: ChatCache, outbox: Outbox? = nil, tasks: BackgroundTasks = LiveBackgroundTasks(), draftDelay: Duration = .milliseconds(300),
          convert: @escaping @Sendable (Data, String) -> ImageConverter.Prepared = { ImageConverter.prepare($0, mediaType: $1, maxBytes: AttachmentRules.maxImageBytes) }) {
         self.chat = chat
         self.api = api
         self.outbox = outbox ?? Outbox(api: api, folder: FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true),
                                        hasClientId: { true })
         self.cache = cache
+        self.tasks = tasks
         self.draftDelay = draftDelay
         self.convert = convert
         text = cache.value(Self.draftKey) ?? ""
@@ -260,21 +263,25 @@ import DispatchKit
         project = nil
         attachments = []
         Haptics.shared.play(.send)
-        var body = SendBody(text: t, project: proj?.id, images: [], files: [], clientId: nil)
-        if !items.isEmpty {
-            // Base64 of up to 36 MB is not work for the main thread. A second tap waits for it.
-            sending = true
-            let (images, files) = await Task.detached(priority: .userInitiated) { Self.encode(items) }.value
-            sending = false
-            body.images = images
-            body.files = files
+        // R2: from here to the daemon's answer the send runs in a background task (a lock does not stop it).
+        await SendWork.run(tasks: tasks) { started in
+            var body = SendBody(text: t, project: proj?.id, images: [], files: [], clientId: nil)
+            if !items.isEmpty {
+                // Base64 of up to 36 MB is not work for the main thread. A second tap waits for it.
+                sending = true
+                let (images, files) = await Task.detached(priority: .userInitiated) { Self.encode(items) }.value
+                sending = false
+                body.images = images
+                body.files = files
+            }
+            let p = outbox.enqueue(body, projectName: proj?.name)
+            started(p.clientId, outbox)
+            onEnqueued?()
+            await outbox.written()
+            draftHeld = false
+            saveDraft()                                     // the box as it is now (empty, or what the owner typed since)
+            await outbox.deliver(p.clientId)
         }
-        let p = outbox.enqueue(body, projectName: proj?.name)
-        onEnqueued?()
-        await outbox.written()
-        draftHeld = false
-        saveDraft()                                         // the box as it is now (empty, or what the owner typed since)
-        await outbox.deliver(p.clientId)
     }
 
     nonisolated static func encode(_ items: [Attachment]) -> ([SendImage], [SendFile]) {

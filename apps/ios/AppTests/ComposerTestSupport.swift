@@ -14,6 +14,9 @@ final class ComposerFakeAPI: ChatAPI {
         var stopCalls = 0
         var putError: DaemonError?
         var stopError: DaemonError?
+        var sendError: DaemonError?
+        /// The send waits until it is cancelled (the phone is locked).
+        var sendHangs = false
     }
     let box = Mutex(State())
     func set(_ change: (inout State) -> Void) { box.withLock { change(&$0) } }
@@ -36,7 +39,12 @@ final class ComposerFakeAPI: ChatAPI {
             if let f = patch.fast { s.settings.fast = f }
         }
     }
-    func send(_ body: SendBody) async throws -> SendAnswer { box.withLock { $0.sent.append(body) }; return .accepted }
+    func send(_ body: SendBody) async throws -> SendAnswer {
+        let (error, hangs) = box.withLock { s in s.sent.append(body); return (s.sendError, s.sendHangs) }
+        if hangs { try await Task.sleep(for: .seconds(60)) }
+        if let error { throw error }
+        return .accepted
+    }
     func retry() async throws {}
     func stop() async throws { try box.withLock { s in s.stopCalls += 1; if let e = s.stopError { throw e } } }
     func search(_ q: String, limit: Int) async throws -> [SearchHit] { [] }

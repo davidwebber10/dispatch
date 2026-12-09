@@ -119,12 +119,12 @@ extension TranscriptController {
     func retrySend(_ clientId: String) {
         let outbox = model.outbox
         guard outbox.retryNeedsConfirmation(clientId) else {
-            Task { await outbox.retry(clientId) }
+            Task { await SendWork.retry(outbox, clientId) }
             return
         }
         let alert = UIAlertController(title: nil, message: Outbox.sendAgainQuestion, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Send again", style: .default) { _ in Task { await outbox.retry(clientId) } })
+        alert.addAction(UIAlertAction(title: "Send again", style: .default) { _ in Task { await SendWork.retry(outbox, clientId) } })
         present(alert, animated: true)
     }
 

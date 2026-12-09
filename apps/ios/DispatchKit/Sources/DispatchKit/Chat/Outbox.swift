@@ -82,6 +82,10 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     @ObservationIgnored private var chain: Task<Void, Never>?
     /// The store searches older pages for the rows of the waiting sends: no send becomes "Not confirmed" meanwhile.
     @ObservationIgnored private var expiryHeld = false
+    /// The requests that run, by `clientId` (`interrupt` cancels one).
+    @ObservationIgnored private var requests: [String: Task<SendAnswer, Error>] = [:]
+    /// Sends that were interrupted before their request: the delivery chain does not send them when it reaches them.
+    @ObservationIgnored private var held: Set<String> = []
 
     public init(api: ChatAPI, folder: URL, hasClientId: @escaping () -> Bool, newId: @escaping () -> String = { UUID().uuidString },
                 now: @escaping () -> Date = Date.init, uptime: @escaping () -> TimeInterval = Outbox.continuousSeconds) {
@@ -129,8 +133,25 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     /// (a second tap while the first request runs) does nothing.
     public func retry(_ clientId: String) async {
         guard let k = index(clientId), pending[k].state != .sending else { return }
+        held.remove(clientId)
         pending[k].state = .sending
         await deliver(clientId)
+    }
+
+    /// The app's time in the background ran out while this send was on its way (R2). A request that runs is cancelled:
+    /// the daemon may have it, so the send is `.unknownResult` ("Not confirmed"). A send that waits for the one before it
+    /// never left the phone: `.failed("Not sent")`, and the chain does not send it later by itself. Its file stays, and
+    /// a Retry carries the same `clientId`. A send that the daemon took (its row comes) and one that is not sending are
+    /// left as they are.
+    public func interrupt(_ clientId: String) {
+        guard let k = index(clientId), pending[k].state == .sending, taken[clientId] == nil else { return }
+        if let request = requests[clientId] {
+            request.cancel()
+            return
+        }
+        held.insert(clientId)
+        pending[k].state = .failed(Self.notSentText)
+        onFailure?(pending[k])
     }
 
     /// The Retry may start a second turn: the daemon cannot tell this send from a new one. True with no capability,
@@ -156,6 +177,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         pending.remove(at: k)
         born[clientId] = nil
         taken[clientId] = nil
+        held.remove(clientId)
         disk.remove(clientId)
     }
 
@@ -223,6 +245,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         pending = []
         born = [:]
         taken = [:]
+        held = []
         recentlyConfirmed = []
     }
 
@@ -232,17 +255,21 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     // MARK: - Inside
 
     private func post(_ clientId: String) async {
-        guard let k = index(clientId) else { return }
+        guard let k = index(clientId), !held.contains(clientId) else { return }
         pending[k].state = .sending
         let body = pending[k].body
         let result: PendingSend.State?
         var answer: SendAnswer?
+        let api = api
+        let request = Task { try await api.send(body) }
+        requests[clientId] = request
         do {
-            answer = try await api.send(body)
+            answer = try await request.value
             result = nil
         } catch {
             result = Self.state(for: error)
         }
+        requests[clientId] = nil
         guard let k2 = index(clientId) else { return }        // confirmed or discarded while the request ran
         if let result {
             taken[clientId] = nil
@@ -285,6 +312,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
 
     private func remove(at k: Int) {
         let id = pending[k].clientId
+        held.remove(id)
         pending.remove(at: k)
         born[id] = nil
         taken[id] = nil
