@@ -53,4 +53,14 @@ import Testing
     @Test func eachErrorHasAText() {
         for e in [SecretRequestError.nameMissing, .nameTooLong, .valueMissing, .valueTooLarge, .targetMissing] { #expect(!e.text.isEmpty) }
     }
+
+    /// The web's field is an `<input type="password">`: its value sanitization strips CR and LF (the HTML standard,
+    /// "strip newlines"), so a pasted value with a line break goes to the Mac with no line break. The phone sends the
+    /// same. Other characters, tabs and spaces included, stay as they are (the value is not trimmed).
+    @Test func aPastedValueLosesItsLineBreaksAsInTheWebField() {
+        #expect(SecretRequest.fieldValue("sk-test-\nEXAMPLE\r\n-not-\ra-key") == "sk-test-EXAMPLE-not-a-key")
+        #expect(SecretRequest.fieldValue(" a\tb ") == " a\tb ")
+        #expect(SecretRequest.fieldValue("\n\r\n") == "")
+        #expect(SecretRequest.fieldValue("caf\u{E9}\u{2028}x") == "caf\u{E9}\u{2028}x")
+    }
 }

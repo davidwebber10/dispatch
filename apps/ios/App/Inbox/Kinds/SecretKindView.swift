@@ -6,10 +6,13 @@ import DispatchKit
 /// The value is not selectable (a selection would copy it with no expiry) and leaves memory when the page closes.
 struct SecretKindView: View {
     @State private var reveal: SecretReveal
+    /// The item pages on the Inbox's stack: when this one leaves it, the value goes.
+    let path: [String]
     @Environment(\.scenePhase) private var scenePhase
     @Environment(InboxNavigation.self) private var nav: InboxNavigation?
 
-    init(drop: InboxDrop, api: InboxAPI, auth: OwnerAuthenticator) {
+    init(drop: InboxDrop, path: [String], api: InboxAPI, auth: OwnerAuthenticator) {
+        self.path = path
         let expired = drop.secret.map { $0.expired || !$0.present } ?? false
         _reveal = State(initialValue: SecretReveal(dropId: drop.id, expired: expired, api: api, auth: auth, pasteboard: SystemSecretPasteboard()))
     }
@@ -34,8 +37,10 @@ struct SecretKindView: View {
                         IconView(reveal.value == nil ? .lock : .key, size: Theme.Metric.itemCopyIcon)
                             .foregroundStyle(Theme.Color.accent.swiftUI)
                         Group {
-                            if let v = reveal.value {
+                            if let v = reveal.value, reveal.showsValue {
                                 Text(v).foregroundStyle(Theme.Color.text.swiftUI)
+                            } else if reveal.captured && (reveal.value != nil || reveal.captureNotice) {
+                                Text(SecretCapture.text).themeText(Theme.Text.itemHint).foregroundStyle(Theme.Color.sec.swiftUI)
                             } else {
                                 Text("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}").foregroundStyle(Theme.Color.dim.swiftUI)
                             }
@@ -46,8 +51,9 @@ struct SecretKindView: View {
                     }
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(reveal.value ?? reveal.accessibilityText)
-                .accessibilityIdentifier(reveal.value == nil ? "item-secret-hidden" : "item-secret-value")
+                .accessibilityLabel(reveal.accessibilityText)
+                .accessibilityValue(reveal.accessibilityValue ?? "")       // review G9g: the value only while shown
+                .accessibilityIdentifier(reveal.showsValue ? "item-secret-value" : "item-secret-hidden")
                 HStack(spacing: Theme.Metric.itemCardGap) {
                     if reveal.value == nil {
                         ItemButton(title: reveal.state == .working ? "Checking…" : "Show", icon: .eye) { Task { await reveal.show() } }
@@ -67,6 +73,8 @@ struct SecretKindView: View {
         }
         .onChange(of: scenePhase) { _, p in reveal.scenePhaseChanged(p) }
         .onAppear { if let nav { reveal.follow(nav) } }
+        .background(SecretCaptureReader { reveal.captureChanged($0) }.frame(width: 0, height: 0))
+        .onChange(of: path) { _, p in reveal.pathChanged(p) }
         .onDisappear { reveal.clear() }
     }
 }

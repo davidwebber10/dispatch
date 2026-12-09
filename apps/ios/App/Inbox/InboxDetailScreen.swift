@@ -16,7 +16,7 @@ struct InboxDetailScreen: View {
         self.app = app
         self.nav = nav
         _model = State(initialValue: InboxDetailModel(id: id, store: app.side.inbox, api: app.side.api))
-        _files = State(initialValue: InboxFileLoader(pageId: id, box: app.side.api))
+        _files = State(initialValue: InboxFileLoader(pageId: id, box: app.side.api, downloader: app.inboxDownloader))
     }
 
     var body: some View {
@@ -32,7 +32,7 @@ struct InboxDetailScreen: View {
                 }
                 .scrollIndicators(.hidden)
             }
-            if isSecret && scenePhase != .active { privacyCover }
+            if isSecret && scenePhase != .active { SecretPrivacyCover() }
         }
         .background(BackSwipe().frame(width: 0, height: 0))
         .toolbar(.hidden, for: .navigationBar)
@@ -40,6 +40,11 @@ struct InboxDetailScreen: View {
         .onChange(of: nav.dropEvents) {
             guard let e = nav.dropEvent, e.id == model.id else { return }
             Task { await model.dropChanged(deleted: e.deleted) }
+        }
+        // The page left the stack (Back, another item in its place, the Inbox closed): its downloads stop and its
+        // files go. Not `onDisappear`: the picture pager's full-screen cover makes the page disappear too.
+        .onChange(of: nav.path) { _, path in
+            if !path.contains(model.id) { let f = files; Task { await f.close() } }
         }
         .onChange(of: model.phase) { _, p in
             if p == .gone { nav.itemGone(model.id) }
@@ -53,7 +58,7 @@ struct InboxDetailScreen: View {
         }
     }
 
-    private var isSecret: Bool { model.drop.map { InboxItem.kind(of: $0) == .secret } ?? false }
+    private var isSecret: Bool { model.kind == .secret }
 
     // MARK: The parts
 
@@ -72,7 +77,7 @@ struct InboxDetailScreen: View {
             .accessibilityIdentifier("item-back")
             Spacer(minLength: 0)
             Menu {
-                if let d = model.drop, let text = InboxItem.shareText(d) {
+                if let d = model.drop, let kind = model.kind, let text = InboxItem.shareText(d, kind: kind) {
                     Button { ItemPresenter.share([text]) } label: { Label("Share", image: IconName.export.assetName) }
                 }
                 Button(role: .destructive) { askDelete = true } label: { Label("Delete", image: IconName.trash.assetName) }
@@ -90,6 +95,9 @@ struct InboxDetailScreen: View {
     @ViewBuilder private var content: some View {
         if let d = model.drop {
             VStack(alignment: .leading, spacing: Theme.Metric.itemGap) {
+                if let problem = model.deleteProblem {
+                    ItemHint(text: problem).accessibilityIdentifier("item-delete-problem")
+                }
                 fromLine(d)
                 Text(d.title)
                     .themeText(Theme.Text.itemTitle)
@@ -120,7 +128,7 @@ struct InboxDetailScreen: View {
         let time = InboxPreview.time(d.createdAt, now: SceneClock.now, calendar: .current)
         let parts = [d.projectName, d.threadTitle, time].compactMap { $0?.isEmpty == false ? $0 : nil }
         return HStack(spacing: Theme.Metric.itemFromGap) {
-            IconView(InboxPreview.icon(InboxItem.kind(of: d)), size: Theme.Metric.itemFromIcon)
+            IconView(InboxPreview.icon(model.kind ?? .unknown), size: Theme.Metric.itemFromIcon)
                 .foregroundStyle(Theme.Color.accent.swiftUI)
             Text(parts.joined(separator: " · "))
                 .themeText(Theme.Text.fromLine)
@@ -132,11 +140,13 @@ struct InboxDetailScreen: View {
     }
 
     @ViewBuilder private func kindView(_ d: InboxDrop) -> some View {
-        switch InboxItem.kind(of: d) {
+        switch model.kind {
+        case nil:
+            ProgressView().tint(Theme.Color.sec.swiftUI).frame(maxWidth: .infinity).accessibilityLabel("Loading the item")
         case .command: CommandKindView(drop: d)
         case .link: LinkKindView(drop: d)
         case .code: CodeKindView(drop: d)
-        case .secret: SecretKindView(drop: d, api: app.side.api, auth: authenticator)
+        case .secret: SecretKindView(drop: d, path: nav.path, api: app.side.api, auth: authenticator).id(d.id)
         case .steps: StepsKindView(drop: d)
         case .diff: DiffKindView(drop: d)
         case .table: TableKindView(drop: d, files: files)
@@ -154,15 +164,6 @@ struct InboxDetailScreen: View {
         if app.environment.isScene { return SceneAuthenticator() }
         #endif
         return DeviceOwnerAuthenticator()
-    }
-
-    /// Over the page while the app is not active, so the app switcher's picture has no secret in it.
-    private var privacyCover: some View {
-        ZStack {
-            Theme.Color.bg.swiftUI.ignoresSafeArea()
-            IconView(.lock, size: Theme.Metric.stateTileIcon).foregroundStyle(Theme.Color.dim.swiftUI)
-        }
-        .accessibilityHidden(true)
     }
 }
 

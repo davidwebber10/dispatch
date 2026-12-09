@@ -1,28 +1,42 @@
 import SwiftUI
 import UIKit
 import QuickLook
+import Synchronization
 import DispatchKit
 
 /// The files of one item's page: `GET /api/inbox/drops/<drop>/files/<file>` with the cookie (the client's own
-/// headers), into a folder of the temporary directory for that page. The folder goes when the page closes
-/// (`InboxLayer` removes it) and at the next open of the Inbox. One download for each file.
+/// headers), downloaded to a file (never whole into memory), 200 MB at most, into a folder of the temporary directory
+/// for that page with the protection class `complete`. The page's close cancels its downloads, and a download that
+/// ends after the close writes nothing (the generation). The folders go at the page's close, at the Inbox's close and
+/// at each app start (`SideStores`). One download for each file.
 actor InboxFileLoader {
     nonisolated let folder: URL
     private let box: ClientBox
+    private let downloader: InboxDownloader
     private var loading: [String: Task<URL, Error>] = [:]
+    /// Goes up at the close: a download of an older generation drops its file.
+    private var generation = 0
 
-    enum Problem: Error { case http(Int) }
+    enum Problem: Error, Equatable { case http(Int), tooLarge, closed }
 
-    init(pageId: String, box: ClientBox) {
+    init(pageId: String, box: ClientBox, downloader: InboxDownloader) {
         folder = InboxFileLoader.folder(for: pageId)
         self.box = box
+        self.downloader = downloader
     }
 
     /// The root of all pages' folders.
     nonisolated static let root = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-files", isDirectory: true)
+    /// Where a download lands before it is checked and moved into its page's folder.
+    nonisolated static let staging = root.appendingPathComponent(".staging", isDirectory: true)
 
     nonisolated static func folder(for pageId: String) -> URL {
         root.appendingPathComponent(InboxItem.segment(pageId), isDirectory: true)
+    }
+
+    /// A folder with the protection class `complete` (no download goes on while the phone is locked).
+    nonisolated static func makeFolder(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
     }
 
     /// The folder of a page, gone (the page closed).
@@ -35,23 +49,161 @@ actor InboxFileLoader {
         for u in all where !keep.contains(u.lastPathComponent) { try? FileManager.default.removeItem(at: u) }
     }
 
-    func file(dropId: String, _ f: InboxFile) async throws -> URL {
+    /// The file under the name that Quick Look gets: the same file when the name is the same, else a hard link named
+    /// `name` in a folder beside it (Quick Look picks its renderer from that name's extension).
+    nonisolated static func quickLookCopy(of url: URL, named name: String) throws -> URL {
+        if url.lastPathComponent == name { return url }
+        let dir = url.deletingLastPathComponent().appendingPathComponent("quicklook", isDirectory: true)
+        let out = dir.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: out.path) { return out }
+        try makeFolder(dir)
+        try FileManager.default.linkItem(at: url, to: out)
+        return out
+    }
+
+    /// The file on disk. `progress` gets the bytes that came and the bytes expected (nil when the Mac does not say).
+    func file(dropId: String, _ f: InboxFile, progress: @escaping @Sendable (Int64, Int64?) -> Void = { _, _ in }) async throws -> URL {
+        if InboxItem.fileTooLarge(declared: f.size, expected: nil, received: 0) { throw Problem.tooLarge }
         let dir = folder.appendingPathComponent(InboxItem.segment(f.id), isDirectory: true)
         let url = dir.appendingPathComponent(InboxItem.diskName(f.name))
         if FileManager.default.fileExists(atPath: url.path) { return url }
         if let t = loading[f.id] { return try await t.value }
-        let box = box
-        let path = InboxItem.filePath(dropId: dropId, file: f)
+        let gen = generation
+        let request = try box.client().request("GET", InboxItem.filePath(dropId: dropId, file: f))
+        let landing = Self.staging.appendingPathComponent(UUID().uuidString)
+        let downloader = downloader, declared = f.size
         let t = Task<URL, Error> {
-            let (data, response) = try await box.client().call("GET", path)
-            guard response.statusCode == 200 else { throw Problem.http(response.statusCode) }
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
-            return url
+            try Self.makeFolder(Self.staging)
+            try await downloader.download(request, to: landing, declared: declared, progress: progress)
+            return landing
         }
         loading[f.id] = t
-        defer { loading[f.id] = nil }
-        return try await t.value
+        do {
+            let got = try await t.value
+            if loading[f.id] == t { loading[f.id] = nil }
+            guard gen == generation else { try? FileManager.default.removeItem(at: got); throw Problem.closed }
+            try Self.makeFolder(dir)
+            if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: got); return url }
+            try FileManager.default.moveItem(at: got, to: url)
+            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+            return url
+        } catch {
+            if loading[f.id] == t { loading[f.id] = nil }
+            try? FileManager.default.removeItem(at: landing)
+            throw gen == generation ? error : Problem.closed
+        }
+    }
+
+    /// The page closed: its downloads stop, a late one writes nothing, and its folder goes.
+    func close() {
+        generation &+= 1
+        for t in loading.values { t.cancel() }
+        loading = [:]
+        try? FileManager.default.removeItem(at: folder)
+    }
+}
+
+/// Moves the bytes of one request into a file. `declared` is the size of the list: the download stops above
+/// `InboxItem.fileLimit` by it, by `Content-Length` or by the bytes that came (`InboxFileLoader.Problem.tooLarge`).
+protocol InboxDownloader: Sendable {
+    func download(_ request: URLRequest, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws
+}
+
+/// The real download: a `URLSessionDownloadTask` on the route's configuration, with no cookie storage (the request
+/// has the cookie), no cache and no redirect.
+struct URLSessionInboxDownloader: InboxDownloader {
+    let configuration: @Sendable () async throws -> URLSessionConfiguration
+
+    func download(_ request: URLRequest, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
+        let c = try await configuration().copy() as! URLSessionConfiguration
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        c.httpCookieStorage = nil
+        c.urlCache = nil
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let delegate = DownloadDelegate(destination: destination, declared: declared, progress: progress)
+        let session = URLSession(configuration: c, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.downloadTask(with: request)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
+                delegate.wait(k)
+                task.resume()
+            }
+        } onCancel: { task.cancel() }
+    }
+
+    private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, Sendable {
+        private struct S { var waiting: CheckedContinuation<Void, Error>?; var failure: Error?; var done = false }
+        private let s = Mutex(S())
+        let destination: URL
+        let declared: Int
+        let progress: @Sendable (Int64, Int64?) -> Void
+
+        init(destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) {
+            self.destination = destination; self.declared = declared; self.progress = progress
+        }
+
+        func wait(_ k: CheckedContinuation<Void, Error>) { s.withLock { $0.waiting = k } }
+
+        private func fail(_ e: Error) { s.withLock { if $0.failure == nil { $0.failure = e } } }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+            let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : nil
+            if InboxItem.fileTooLarge(declared: declared, expected: expected, received: totalBytesWritten) {
+                fail(InboxFileLoader.Problem.tooLarge)
+                downloadTask.cancel()
+                return
+            }
+            progress(totalBytesWritten, expected)
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+            let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else { fail(status >= 300 && status < 400 ? DaemonError.redirected(status: status) : InboxFileLoader.Problem.http(status)); return }
+            let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int) ?? 0
+            guard !InboxItem.fileTooLarge(declared: declared, expected: nil, received: Int64(size)) else { fail(InboxFileLoader.Problem.tooLarge); return }
+            do { try FileManager.default.moveItem(at: location, to: destination) } catch { fail(error) }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let (k, failure) = s.withLock { s -> (CheckedContinuation<Void, Error>?, Error?) in
+                guard !s.done else { return (nil, nil) }
+                s.done = true
+                defer { s.waiting = nil }
+                return (s.waiting, s.failure ?? error.map { e in (e as? URLError).map { DaemonError.unreachable($0.code) } ?? e })
+            }
+            if let failure { k?.resume(throwing: failure) } else { k?.resume() }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+}
+
+/// A scene (DEBUG): the fixture transport answers the file; its bytes go to the file with the same limits.
+struct SceneInboxDownloader: InboxDownloader {
+    let box: ClientBox
+
+    func download(_ request: URLRequest, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
+        let (data, response) = try await box.client().call("GET", request.url?.path ?? "/")
+        guard response.statusCode == 200 else { throw InboxFileLoader.Problem.http(response.statusCode) }
+        guard !InboxItem.fileTooLarge(declared: declared, expected: nil, received: Int64(data.count)) else { throw InboxFileLoader.Problem.tooLarge }
+        progress(Int64(data.count), Int64(data.count))
+        try data.write(to: destination, options: [.atomic, .completeFileProtection])
+    }
+}
+
+extension AppModel {
+    /// The download of an Inbox file: the fixture's in a scene, else a download task on the route of the moment.
+    var inboxDownloader: InboxDownloader {
+        if environment.transport != nil { return SceneInboxDownloader(box: side.api) }
+        return URLSessionInboxDownloader { [weak self] in
+            guard let self else { throw DaemonError.unreachable(.cancelled) }
+            return try await self.route.configuration()
+        }
     }
 }
 

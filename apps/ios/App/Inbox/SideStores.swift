@@ -12,6 +12,8 @@ import DispatchKit
     let nav = InboxNavigation()
 
     init() {
+        // The files of Inbox items that an earlier run left (a crash, a kill in the background) go at each start.
+        InboxFileLoader.removeAll()
         inbox = InboxStore(api: api)
         threads = ThreadsStore(api: api, sleep: { try? await Task.sleep(for: $0) })
     }

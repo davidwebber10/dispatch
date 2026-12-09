@@ -8,6 +8,8 @@ import UIKit
 extension Theme.Color {
     /// `.copy`: white at 7%.
     static let itemCopyFill = UIColor(white: 1, alpha: 0.07)
+    /// A hidden character's mark and the warning line of a command (review G8): the warn colour.
+    static let itemHiddenMark = Theme.Color.amber
     /// The pager of images: black.
     static let itemPagerBg = UIColor(white: 0, alpha: 1)
 }
@@ -58,6 +60,8 @@ extension Theme.Metric {
     static let itemCopiedSeconds: Double = 2
     /// A text item's box: higher than this, it scrolls inside itself (the web's `pre` has a max height too).
     static let itemTextMaxHeight: CGFloat = 520
+    /// A table item's box: higher than this, it scrolls inside itself (the web's table box: max-height 300).
+    static let itemTableMaxHeight: CGFloat = 300
     /// A step's number: a circle of 26.
     static let itemStepCircle: CGFloat = 26
     /// An image tile of the grid: 2 columns, a gap of 8, radius 14.
@@ -71,6 +75,9 @@ extension Theme.Metric {
     static let itemSecretSeconds: Double = 30
     /// The time that a copied secret stays on the pasteboard.
     static let itemSecretPasteSeconds: Double = 60
+    /// Send a secret: the typed value stays this long while the app is in the background (time to copy a second part
+    /// from a password manager), then it goes.
+    static let itemSecretFieldBackgroundSeconds: Double = 60
     /// The line "This item is no longer in the Inbox." stays this long.
     static let itemNoticeSeconds: Double = 4
 }

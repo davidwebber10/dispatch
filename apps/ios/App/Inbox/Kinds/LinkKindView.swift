@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 import DispatchKit
 
-/// `link`: the host in full (so the owner sees where it goes), the URL, "Open" (Safari, only on a tap) and Copy.
+/// `link`: the host in full (so the owner sees where it goes), the URL, "Open" (a Safari page in the app on that
+/// host, only on a tap: `BrowserPage`) and Copy.
 /// Only http and https open; any other text is shown and copied, never opened.
 struct LinkKindView: View {
     let drop: InboxDrop
@@ -20,16 +21,15 @@ struct LinkKindView: View {
                             .foregroundStyle(Theme.Color.text.swiftUI)
                             .accessibilityIdentifier("item-host")
                     }
-                    Text(raw)
+                    HiddenText(text: raw, color: url == nil ? Theme.Color.body : Theme.Color.accent)
                         .themeText(Theme.Text.command)
-                        .foregroundStyle((url == nil ? Theme.Color.body : Theme.Color.accent).swiftUI)
                         .textSelection(.enabled)
                         .accessibilityIdentifier("item-url")
                 }
             }
             HStack(spacing: Theme.Metric.itemCardGap) {
                 if let url {
-                    ItemButton(title: "Open", icon: .arrowSquareOut) { UIApplication.shared.open(url) }
+                    ItemButton(title: "Open", icon: .arrowSquareOut) { BrowserPage.open(url) }
                         .accessibilityIdentifier("item-open")
                 }
                 CopyPill(text: raw)

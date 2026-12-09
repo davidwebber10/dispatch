@@ -66,6 +66,7 @@ extension DaemonClient: InboxAPI {
 
     private let api: InboxAPI
     /// Goes up at each event that changed a drop; `touched` has the count of the last event of each drop.
+    @ObservationIgnored private var running: Running?
     @ObservationIgnored private var events = 0
     @ObservationIgnored private var touched: [String: Int] = [:]
     /// Goes up at each count that the daemon gave: a failed write does not put back an older count over it.
@@ -75,7 +76,19 @@ extension DaemonClient: InboxAPI {
 
     /// The first page. A page made before an event that arrived while it loaded is merged by id (the event's drop
     /// wins, a drop that the event deleted stays out, the count of the event stays), then the page loads again once.
+    /// One load of the first page (review G9e): a call while a load of the same filter runs waits for that load, so
+    /// the Inbox layer and the Inbox screen, which both ask when the Inbox opens, make one request.
     public func load() async {
+        if let r = running, r.filter == filter { await r.task.value; return }
+        let r = Running(filter: filter, task: Task { await self.fetch() })
+        running = r
+        await r.task.value
+        if running?.task == r.task { running = nil }
+    }
+
+    private struct Running { let filter: Filter; let task: Task<Void, Never> }
+
+    private func fetch() async {
         for attempt in 0..<2 {
             let f = filter
             let seen = events
@@ -94,6 +107,9 @@ extension DaemonClient: InboxAPI {
             } catch { self.error = Self.text(error); return }
         }
     }
+
+    /// The first load of the list: nothing when it is loaded, else `load()` (which joins a load that runs).
+    public func loadOnce() async { if !loaded { await load() } }
 
     public func loadMore() async {
         guard hasMore, let before = drops.last?.createdAt else { return }
@@ -152,13 +168,20 @@ extension DaemonClient: InboxAPI {
         }
     }
 
-    public func delete(_ id: String) async {
-        guard let k = drops.firstIndex(where: { $0.id == id }) else { return }
+    /// Delete: the row goes at once. Nil when the Mac deleted it (or no longer had it); else the reason, and the list
+    /// loads again so the item comes back (review G9f).
+    @discardableResult
+    public func delete(_ id: String) async -> String? {
+        guard let k = drops.firstIndex(where: { $0.id == id }) else { return nil }
         let gone = drops.remove(at: k)
         if !gone.read { unread = max(0, unread - 1) }
-        do { try await api.delete(id) }
-        catch DaemonError.http(status: 404, _, _) {}
-        catch { await load() }
+        do { try await api.delete(id); return nil }
+        catch DaemonError.http(status: 404, _, _) { return nil }
+        catch {
+            let reason = Self.text(error)
+            await load()
+            return reason
+        }
     }
 
     /// The pairing ended: nothing of the old Mac stays.

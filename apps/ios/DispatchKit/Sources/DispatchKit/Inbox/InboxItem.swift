@@ -11,9 +11,13 @@ public enum InboxItem {
     /// The kind to draw: the drop's own kind, else (null, or a kind newer than this app) the look the content asks
     /// for, as `inferKind` of web.js: pictures only → images; other files → files; a lone http(s) URL → link;
     /// Markdown → doc; any other text → text.
+    /// Above this many characters a text with no kind is `text`: no detection runs on it.
+    public static let kindDetectMax = 100_000
+
     public static func kind(of d: InboxDrop) -> InboxKind {
         if d.kind != .unknown { return d.kind }
         let text = d.text ?? ""
+        if text.utf16.count > kindDetectMax { return .text }
         if JS.trim(text).isEmpty {
             if !d.files.isEmpty && d.files.allSatisfy({ $0.type.hasPrefix("image/") }) { return .images }
             return d.files.isEmpty ? .text : .files
@@ -24,14 +28,27 @@ public enum InboxItem {
         return .text
     }
 
+    /// The marks of `looksLikeMarkdown` of web.js, compiled one time. Each runs in a time that grows in a line with the
+    /// text: a list line starts with `^[ \t]*` (the web's `^\s*` crosses blank lines, so 60,000 of them took a
+    /// minute), and a link's two parts cannot hold their own opening bracket (a line of "[" or of "[a](" was quadratic).
+    /// A link with a nested bracket still has an inner part that matches, so the answer is the web's.
+    private static let marks: [NSRegularExpression] = [
+        #"^#{1,6}\s+\S"#, #"\*\*[^*\n]+\*\*"#, #"(^[ \t]*[-*+]\s+\S.*\n){2,}"#, #"(^[ \t]*\d+[.)]\s+\S.*\n){2,}"#,
+        #"^```"#, #"^\|.+\|\s*$"#, #"\[[^\[\]\n]+\]\([^()\s]+\)"#,
+    ].map { try! NSRegularExpression(pattern: $0, options: [.anchorsMatchLines]) }
+
     /// `looksLikeMarkdown` of web.js: a title that ends in .md, or two different Markdown marks.
     public static func looksLikeMarkdown(_ text: String, title: String) -> Bool {
         let tl = JS.trim(title).lowercased()
         if tl.hasSuffix(".md") || tl.hasSuffix(".markdown") { return true }
         let s = text.hasSuffix("\n") ? text : text + "\n"
-        let marks = [#"(?m)^#{1,6}\s+\S"#, #"\*\*[^*\n]+\*\*"#, #"(?m)(^\s*[-*+]\s+\S.*\n){2,}"#, #"(?m)(^\s*\d+[.)]\s+\S.*\n){2,}"#,
-                     #"(?m)^```"#, #"(?m)^\|.+\|\s*$"#, #"\[[^\]\n]+\]\([^)\s]+\)"#]
-        return marks.filter { s.range(of: $0, options: .regularExpression) != nil }.count >= 2
+        let all = NSRange(location: 0, length: (s as NSString).length)
+        var found = 0
+        for m in marks where m.firstMatch(in: s, range: all) != nil {
+            found += 1
+            if found >= 2 { return true }
+        }
+        return false
     }
 
     // MARK: Links
@@ -45,10 +62,12 @@ public enum InboxItem {
         return u
     }
 
-    /// The host in full, with the port (`URL.host` of the web): the owner sees where a link goes. No user part.
+    /// The host in full (the owner sees where a link goes), as the browser will reach it (review G9a): Punycode for
+    /// a host that is not ASCII, brackets for IPv6, and the port only when it is not the scheme's default. No user part.
     public static func host(of u: URL) -> String {
-        let h = u.host(percentEncoded: true) ?? ""
-        return u.port.map { "\(h):\($0)" } ?? h
+        var h = asciiHost(u.host(percentEncoded: false) ?? "")
+        if let p = u.port, p != defaultPort(u.scheme) { h += ":\(p)" }
+        return h
     }
 
     // MARK: Commands, steps, diff
@@ -75,61 +94,7 @@ public enum InboxItem {
 
     // MARK: Tables
 
-    /// `parseCsv` of web.js (RFC 4180: quotes, doubled quotes, commas and line breaks inside quotes).
-    public static func parseCSV(_ text: String) -> [[String]] {
-        var rows: [[String]] = [], row: [String] = [], cell = "", quoted = false
-        let s = Array(text.unicodeScalars)
-        var i = 0
-        func flushCell() { row.append(cell); cell = "" }
-        while i < s.count {
-            let c = s[i]
-            if quoted {
-                if c == "\"" && i + 1 < s.count && s[i + 1] == "\"" { cell.unicodeScalars.append("\""); i += 1 }
-                else if c == "\"" { quoted = false }
-                else { cell.unicodeScalars.append(c) }
-            } else if c == "\"" && cell.isEmpty { quoted = true }
-            else if c == "," { flushCell() }
-            else if c == "\n" || c == "\r" {
-                if c == "\r" && i + 1 < s.count && s[i + 1] == "\n" { i += 1 }
-                flushCell(); rows.append(row); row = []
-            } else { cell.unicodeScalars.append(c) }
-            i += 1
-        }
-        if !cell.isEmpty || !row.isEmpty { flushCell(); rows.append(row) }
-        return rows
-    }
-
-    /// A CSV text as a table: the first row is the header; the first `tableRows` rows, and the count of the rest.
-    public static func table(csv: String) -> TableData? { table(rows: parseCSV(csv)) }
-
-    /// A JSON file as a table (`tableFromJson` of web.js): a list of objects (the keys are the columns) or of lists.
-    public static func table(json: Data) -> TableData? {
-        guard let v = try? JSONSerialization.jsonObject(with: json, options: [.fragmentsAllowed]) as? [Any], !v.isEmpty else { return nil }
-        func cell(_ x: Any?) -> String {
-            switch x {
-            case nil, is NSNull: return ""
-            case let s as String: return s
-            case let n as NSNumber: return CFGetTypeID(n) == CFBooleanGetTypeID() ? (n.boolValue ? "true" : "false") : n.stringValue
-            case let o?:
-                guard JSONSerialization.isValidJSONObject(o), let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes]) else { return "\(o)" }
-                return String(decoding: d, as: UTF8.self)
-            }
-        }
-        if let lists = v as? [[Any]] { return table(rows: lists.map { $0.map(cell) }) }
-        guard let objects = v as? [[String: Any]] else { return nil }
-        var head: [String] = []
-        // Key order: JSONSerialization does not keep it, so the columns are in the order of the text.
-        let text = String(decoding: json, as: UTF8.self)
-        for o in objects { for k in o.keys.sorted(by: { (text.range(of: "\"\($0)\"")?.lowerBound ?? text.endIndex) < (text.range(of: "\"\($1)\"")?.lowerBound ?? text.endIndex) }) where !head.contains(k) { head.append(k) } }
-        return table(rows: [head] + objects.map { o in head.map { cell(o[$0]) } })
-    }
-
-    private static func table(rows all: [[String]]) -> TableData? {
-        guard let head = all.first, !head.isEmpty else { return nil }
-        let body = all.dropFirst()
-        let shown = body.prefix(tableRows).map { r in (0..<head.count).map { $0 < r.count ? r[$0] : "" } }
-        return TableData(headers: head, rows: Array(shown), more: max(0, body.count - tableRows))
-    }
+    // The table: InboxTable.swift.
 
     // MARK: Files
 
@@ -143,20 +108,61 @@ public enum InboxItem {
     /// A picture the app draws itself (SVG is markup: it is a file, not a picture).
     public static func isImage(_ f: InboxFile) -> Bool { f.type.hasPrefix("image/") && f.type != "image/svg+xml" }
 
-    /// Quick Look shows pictures, PDF, plain text, CSV, JSON, Markdown, audio and video. Markup (HTML, SVG, XML)
-    /// goes to Share only: a file that a thread made never runs as a page (routes/inbox.ts says the same).
-    public static func canQuickLook(_ f: InboxFile) -> Bool {
-        let t = f.type.lowercased()
-        if t.contains("html") || t.contains("svg") || t.contains("xml") || t.contains("javascript") { return false }
-        if isImage(f) || t.hasPrefix("video/") || t.hasPrefix("audio/") { return true }
-        return ["application/pdf", "text/plain", "text/csv", "text/markdown", "application/json"].contains(t)
+    /// The files that Quick Look may show: a passive extension, and the types that agree with it. Quick Look picks its
+    /// renderer from the extension of the file on disk, and both the name and the type come from a thread, so both
+    /// must agree. Markdown, CSV, JSON and logs go to disk with `.txt` added: Quick Look shows them as plain text.
+    private static let quickLook: [String: (types: Set<String>, asText: Bool)] = [
+        "pdf": (["application/pdf"], false),
+        "png": (["image/png"], false),
+        "jpg": (["image/jpeg", "image/jpg"], false),
+        "jpeg": (["image/jpeg", "image/jpg"], false),
+        "gif": (["image/gif"], false),
+        "webp": (["image/webp"], false),
+        "heic": (["image/heic", "image/heif"], false),
+        "txt": (["text/plain"], false),
+        "md": (["text/markdown", "text/x-markdown", "text/plain"], true),
+        "csv": (["text/csv", "text/plain"], true),
+        "json": (["application/json", "text/plain"], true),
+        "log": (["text/plain"], true),
+    ]
+
+    /// The name of the file that Quick Look gets (the safe disk name, `.txt` added for a text kind), or nil: the file
+    /// goes to Share only, with its real name (HTML, SVG, webloc, mobileconfig, shortcut, an unknown extension, or a
+    /// type that does not agree with the extension).
+    public static func quickLookName(_ f: InboxFile) -> String? {
+        let name = diskName(f.name)
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return nil }
+        let ext = name[name.index(after: dot)...].lowercased()
+        let type = f.type.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+        guard let rule = quickLook[ext], rule.types.contains(type) else { return nil }
+        return rule.asText ? name + ".txt" : name
     }
 
-    /// A file name that is safe as the last part of a path on the phone.
+    /// Quick Look, or Share only (`quickLookName`).
+    public static func canQuickLook(_ f: InboxFile) -> Bool { quickLookName(f) != nil }
+
+    /// The most characters of a name on disk before its extension (review G9b).
+    public static let diskNameMax = 120
+    /// The longest extension that stays an extension; a longer one is part of the name.
+    static let diskExtensionMax = 16
+
+    /// The name of a file on disk (review G9b): the last part after "/", with no control, format, direction or
+    /// separator character (`InboxHidden.isHidden`, tab and newline too), trimmed, the part before the extension cut to
+    /// `diskNameMax` characters, never more than 255 bytes, and never empty, "." or "..".
     public static func diskName(_ name: String) -> String {
         let last = name.split(separator: "/").last.map(String.init) ?? ""
-        let clean = last.replacingOccurrences(of: "\0", with: "")
-        return clean.isEmpty || clean == "." || clean == ".." ? "file" : clean
+        let scalars = last.unicodeScalars.filter { !InboxHidden.isHidden($0) && $0 != "\t" && $0 != "\n" }
+        let clean = JS.trim(String(String.UnicodeScalarView(scalars)))
+        guard !clean.isEmpty, clean != ".", clean != ".." else { return "file" }
+        var stem = clean, ext = ""
+        if let dot = clean.lastIndex(of: "."), dot != clean.startIndex {
+            let e = String(clean[clean.index(after: dot)...])
+            if !e.isEmpty, e.count <= diskExtensionMax { stem = String(clean[..<dot]); ext = "." + e }
+        }
+        stem = String(stem.prefix(diskNameMax))
+        while !stem.isEmpty, (stem + ext).utf8.count > 255 { stem.removeLast() }
+        if JS.trim(stem).isEmpty || stem == "." || stem == ".." { stem = "file" }
+        return stem + ext
     }
 
     /// One path segment (or folder name): a "/" or ".." cannot leave its place.
@@ -171,9 +177,12 @@ public enum InboxItem {
     // MARK: Share
 
     /// What "Share" of the menu gives: the title and the content. A secret has nothing to share.
-    public static func shareText(_ d: InboxDrop) -> String? {
+    public static func shareText(_ d: InboxDrop) -> String? { shareText(d, kind: kind(of: d)) }
+
+    /// The same, with the kind that the page already worked out.
+    public static func shareText(_ d: InboxDrop, kind: InboxKind) -> String? {
         let body: String
-        switch kind(of: d) {
+        switch kind {
         case .secret: return nil
         case .command: body = commands(d).joined(separator: "\n")
         case .link, .card: body = [d.text, d.url].compactMap { $0 }.joined(separator: "\n")

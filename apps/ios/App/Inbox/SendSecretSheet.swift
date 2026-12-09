@@ -4,8 +4,10 @@ import DispatchKit
 
 // Inbox → Send a secret (packages/plugins/previews/web.js, SendSecret): a name, the value, "For" (a project, then a
 // thread of it or the whole project) and "Let the thread read it". Send posts it once; the sheet then shows the
-// 6-character ID with Copy, and the line to give the thread. The value is cleared from memory at the send and when
-// the sheet closes; it is never in the cache, a log or a scene, and the field does not learn it.
+// 6-character ID with Copy, and the line to give the thread. The value is cleared from memory at a send that
+// succeeded, at Cancel and when the sheet closes, and 60 s after the app went to the background; it is never in the
+// cache, a log or a scene, and the field does not learn it. A cover hides the sheet while the scene is not active, and
+// a recording or a mirror of the screen never sees the value in plain text.
 
 extension ClientBox: SecretsAPI {
     func sendSecret(_ request: SecretRequest) async throws -> SecretRecord { try await client().sendSecret(request) }
@@ -23,13 +25,62 @@ extension ClientBox: SecretsAPI {
     private(set) var error: String?
     private(set) var made: SecretRecord?
     private(set) var page: ProjectsPage?
+    /// The eye of the value field: on, the field is plain text.
+    private(set) var shown = false
+    /// True while the screen is recorded or mirrored.
+    private(set) var captured = false
+    /// The eye was tapped while the screen is recorded: the sheet says why nothing shows.
+    private(set) var captureNotice = false
 
     @ObservationIgnored private let api: SecretsAPI
     @ObservationIgnored private let projects: () async throws -> ProjectsPage
+    @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
+    @ObservationIgnored private var backgroundClear: Task<Void, Never>?
 
-    init(api: SecretsAPI, projects: @escaping () async throws -> ProjectsPage) {
+    init(api: SecretsAPI, projects: @escaping () async throws -> ProjectsPage,
+         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.api = api
         self.projects = projects
+        self.sleep = sleep
+    }
+
+    /// The value is in plain text on screen.
+    var revealed: Bool { shown && !captured }
+
+    /// The eye. While the screen is recorded it shows nothing and says why.
+    func toggleShown() {
+        if captured { shown = false; captureNotice = true; return }
+        shown.toggle()
+    }
+
+    /// A key or a paste in the value field: the field keeps what the web's field keeps (no line breaks).
+    func typed(_ text: String) { value = SecretRequest.fieldValue(text) }
+
+    func captureChanged(_ on: Bool) {
+        captured = on
+        if on { if shown { captureNotice = true }; shown = false } else { captureNotice = false }
+    }
+
+    /// The background turns the eye off at once and clears the value after 60 s there. The 60 s let the owner go to a
+    /// password manager to copy a second part of the value and come back; a longer stay ends the value. Back in front
+    /// before then, the value stays (in memory only).
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            backgroundClear?.cancel(); backgroundClear = nil
+        case .inactive:
+            break                                               // the sheet's cover is up; nothing else changes
+        default:
+            shown = false
+            guard backgroundClear == nil else { return }
+            let sleep = sleep
+            backgroundClear = Task { [weak self] in
+                await sleep(.seconds(Theme.Metric.itemSecretFieldBackgroundSeconds))
+                guard !Task.isCancelled, let self else { return }
+                self.value = ""
+                self.backgroundClear = nil
+            }
+        }
     }
 
     var ready: Bool { !itemTrim(name).isEmpty && !value.isEmpty && projectId != nil && !busy }
@@ -55,7 +106,7 @@ extension ClientBox: SecretsAPI {
 
     func send() async {
         guard !busy else { return }
-        switch SecretRequest.make(name: name, value: value, projectId: projectId, threadId: threadId, allowReveal: allowReveal) {
+        switch SecretRequest.make(name: name, value: SecretRequest.fieldValue(value), projectId: projectId, threadId: threadId, allowReveal: allowReveal) {
         case .failure(let e):
             error = e.text
         case .success(var request):
@@ -78,20 +129,29 @@ extension ClientBox: SecretsAPI {
 
     /// The sheet closes: nothing of the form stays.
     func close() {
-        value = ""; name = ""; threadId = nil; allowReveal = false; error = nil; made = nil
+        backgroundClear?.cancel(); backgroundClear = nil
+        value = ""; name = ""; threadId = nil; allowReveal = false; error = nil; made = nil; shown = false; captureNotice = false
     }
+
+    /// Cancel (the close button of the form): the value goes at once.
+    func cancel() { close() }
 }
 
-/// The value field: a `UITextField` with secure entry and a "Show" toggle. It offers no autocorrection, no spell
-/// check, no prediction and no smart punctuation, so the keyboard learns nothing, and no password content type (the
-/// web marks its field for password managers to ignore). Secure entry also turns off dictation and keyboard learning.
+/// The value field: a `UITextField`. With the eye off it is a secure field (iOS gives it the system keyboard, no
+/// dictation and no keyboard learning). With the eye on it is plain text that offers no autocorrection, no spell
+/// check, no prediction, no smart punctuation and no content type (`oneTimeCode` would offer SMS codes; a password
+/// type would offer to save it). The web's field takes any character, so the keyboard is the default one. A paste
+/// with line breaks keeps what the web's `<input>` keeps (`SecretRequest.fieldValue`).
+///
+/// The text is a `Binding`: with a plain value and a closure in its place, iOS put up "Save Password?" after a send
+/// (seen on the simulator, iOS 26; the binding gives no prompt), which would offer to keep the secret in the Keychain.
+/// `InboxDetailUITests.testSendASecretShowsTheID` fails when the prompt comes back.
 struct SecretValueField: UIViewRepresentable {
     @Binding var text: String
     var shown: Bool
 
     static func makeTextField() -> UITextField {
         let f = UITextField()
-        f.isSecureTextEntry = true
         f.autocorrectionType = .no
         f.spellCheckingType = .no
         f.autocapitalizationType = .none
@@ -99,8 +159,8 @@ struct SecretValueField: UIViewRepresentable {
         f.smartDashesType = .no
         f.smartInsertDeleteType = .no
         f.inlinePredictionType = .no
-        f.keyboardType = .asciiCapable
-        f.textContentType = .oneTimeCode
+        f.keyboardType = .default
+        f.textContentType = nil
         f.writingToolsBehavior = .none
         f.font = Theme.Text.command.font()
         f.textColor = Theme.Color.text
@@ -108,7 +168,17 @@ struct SecretValueField: UIViewRepresentable {
         f.attributedPlaceholder = NSAttributedString(string: "Paste the value", attributes: [.foregroundColor: Theme.Color.dim, .font: Theme.Text.itemField.font()])
         f.accessibilityLabel = "Value"
         f.accessibilityIdentifier = "secret-value-field"
+        apply(f, shown: false)
         return f
+    }
+
+    /// The eye: secure entry off only while the value shows. A secure field clears itself at the next key after a
+    /// toggle, so the text is set again to keep it.
+    static func apply(_ f: UITextField, shown: Bool) {
+        guard f.isSecureTextEntry == shown else { return }
+        let t = f.text
+        f.isSecureTextEntry = !shown
+        f.text = ""; f.text = t
     }
 
     func makeUIView(context: Context) -> UITextField {
@@ -121,12 +191,7 @@ struct SecretValueField: UIViewRepresentable {
     }
 
     func updateUIView(_ f: UITextField, context: Context) {
-        if f.isSecureTextEntry == shown {
-            // A secure field clears itself at the next key after a toggle: set the text again to keep it.
-            let t = f.text
-            f.isSecureTextEntry = !shown
-            f.text = ""; f.text = t
-        }
+        Self.apply(f, shown: shown)
         if f.text != text { f.text = text }
     }
 
@@ -135,7 +200,11 @@ struct SecretValueField: UIViewRepresentable {
     final class Coordinator: NSObject, UITextFieldDelegate {
         var text: Binding<String>
         init(text: Binding<String>) { self.text = text }
-        @MainActor @objc func changed(_ f: UITextField) { text.wrappedValue = f.text ?? "" }
+        @MainActor @objc func changed(_ f: UITextField) {
+            let clean = SecretRequest.fieldValue(f.text ?? "")
+            if f.text != clean { f.text = clean }
+            text.wrappedValue = clean
+        }
         func textFieldShouldReturn(_ f: UITextField) -> Bool { f.resignFirstResponder(); return true }
     }
 }
@@ -143,7 +212,7 @@ struct SecretValueField: UIViewRepresentable {
 /// The sheet of Send a secret.
 struct SendSecretSheet: View {
     @State private var model: SendSecretModel
-    @State private var shown = false
+    @Environment(\.scenePhase) private var scenePhase
     /// Changes when the client comes or changes: the projects load again.
     let reload: ObjectIdentifier?
     let onClose: () -> Void
@@ -167,9 +236,12 @@ struct SendSecretSheet: View {
                 .padding(.bottom, Theme.Metric.sheetPaddingBottom)
             }
             .scrollDismissesKeyboard(.interactively)
+            if scenePhase != .active { SecretPrivacyCover() }
         }
+        .background(SecretCaptureReader { model.captureChanged($0) }.frame(width: 0, height: 0))
         .task(id: reload) { await model.loadProjects() }
-        .onDisappear { model.close(); shown = false }
+        .onChange(of: scenePhase) { _, p in model.scenePhaseChanged(p) }
+        .onDisappear { model.close() }
         .presentationDetents([.large])
         .presentationCornerRadius(Theme.Metric.sheetTopRadius)
         .presentationBackground(Theme.Color.sheet.swiftUI)
@@ -183,7 +255,7 @@ struct SendSecretSheet: View {
                 .themeText(Theme.Text.sheetTitle).foregroundStyle(Theme.Color.text.swiftUI)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            Button { close() } label: { RoundIcon(icon: .x) }.buttonStyle(.plain).accessibilityLabel("Close")
+            Button { model.cancel(); onClose() } label: { RoundIcon(icon: .x) }.buttonStyle(.plain).accessibilityLabel("Close")
         }
     }
 
@@ -204,14 +276,18 @@ struct SendSecretSheet: View {
             }
             field("Value") {
                 HStack(spacing: Theme.Metric.itemCardGap) {
-                    SecretValueField(text: $model.value, shown: shown)
-                    Button { shown.toggle() } label: {
-                        IconView(shown ? .eyeSlash : .eye, size: Theme.Metric.itemCopyIcon + 2).foregroundStyle(Theme.Color.sec.swiftUI)
+                    SecretValueField(text: Binding(get: { model.value }, set: { model.typed($0) }), shown: model.revealed)
+                    Button { model.toggleShown() } label: {
+                        IconView(model.revealed ? .eyeSlash : .eye, size: Theme.Metric.itemCopyIcon + 2).foregroundStyle(Theme.Color.sec.swiftUI)
                             .frame(width: Theme.Metric.copyPillHeight, height: Theme.Metric.copyPillHeight).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(shown ? "Hide the value" : "Show the value")
+                    .accessibilityLabel(model.revealed ? "Hide the value" : "Show the value")
+                    .accessibilityIdentifier("secret-eye")
                 }
+            }
+            if model.captured && model.captureNotice {
+                ItemHint(text: SecretCapture.text).accessibilityIdentifier("secret-captured")
             }
             field("For") { forMenu }
             if let scope = model.scope { ItemHint(text: scope).accessibilityIdentifier("secret-scope") }
@@ -308,7 +384,6 @@ struct SendSecretSheet: View {
 
     private func close() {
         model.close()
-        shown = false
         onClose()
     }
 }

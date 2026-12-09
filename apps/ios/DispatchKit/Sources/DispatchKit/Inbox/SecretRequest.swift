@@ -23,6 +23,16 @@ public struct SecretRequest: Encodable, Sendable, Equatable {
     /// `SECRET_NAME_MAX` and `SECRET_VALUE_MAX` of secret-store.ts, in UTF-16 units (JavaScript's `length`).
     public static let nameMax = 100, valueMax = 64 * 1024
 
+    /// What the value field holds after a paste or a key: the value with no CR and no LF. The web's field is an
+    /// `<input type="password">`, whose value sanitization (the HTML standard, "strip newlines") removes them, so the
+    /// phone sends what the web sends for the same paste. Nothing else changes (the value is not trimmed).
+    public static func fieldValue(_ s: String) -> String {
+        guard s.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" }) else { return s }
+        var out = String.UnicodeScalarView()
+        out.append(contentsOf: s.unicodeScalars.lazy.filter { $0 != "\n" && $0 != "\r" })
+        return String(out)
+    }
+
     /// The checks of the route, in its order. The name is trimmed; the value is not.
     public static func make(name: String, value: String, projectId: String?, threadId: String?, allowReveal: Bool = false) -> Result<SecretRequest, SecretRequestError> {
         let n = JS.trim(name)

@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import Photos
+import ImageIO
 import DispatchKit
 
 /// `images`: a grid of the pictures (loaded with the cookie from the Mac only, never from another address); a tap
@@ -72,7 +74,7 @@ struct ImagePager: View {
     let files: InboxFileLoader
     let onClose: () -> Void
     @State private var index: Int
-    @State private var saved = false
+    @State private var saving = PictureSave()
 
     init(dropId: String, pictures: [InboxFile], start: Int, files: InboxFileLoader, onClose: @escaping () -> Void) {
         self.dropId = dropId; self.pictures = pictures; self.files = files; self.onClose = onClose
@@ -84,7 +86,7 @@ struct ImagePager: View {
             Theme.Color.itemPagerBg.swiftUI.ignoresSafeArea()
             TabView(selection: $index) {
                 ForEach(Array(pictures.enumerated()), id: \.element.id) { k, f in
-                    ZoomPage(dropId: dropId, file: f, files: files).tag(k)
+                    ZoomPage(dropId: dropId, file: f, files: files, kept: InboxItem.pagerKeeps(k, current: index)).tag(k)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: pictures.count > 1 ? .automatic : .never))
@@ -92,25 +94,42 @@ struct ImagePager: View {
             HStack(spacing: Theme.Metric.roundButtonGap) {
                 Button(action: onClose) { RoundIcon(icon: .x) }.buttonStyle(.plain).accessibilityLabel("Close")
                 Spacer(minLength: 0)
-                Button { Task { await save() } } label: { RoundIcon(icon: saved ? .check : .downloadSimple) }
-                    .buttonStyle(.plain).accessibilityLabel(saved ? "Saved" : "Save")
+                Button { Task { await save() } } label: { RoundIcon(icon: saving.state == .saved ? .check : .downloadSimple) }
+                    .buttonStyle(.plain).accessibilityLabel(saving.state == .saved ? "Saved" : "Save")
                 Button { Task { await share() } } label: { RoundIcon(icon: .export) }
                     .buttonStyle(.plain).accessibilityLabel("Share")
             }
             .padding(.horizontal, Theme.Metric.topBarTrailing)
             .frame(height: Theme.Metric.topBarHeight)
+            if case .failed(let reason) = saving.state {
+                ItemHint(text: reason)
+                    .padding(.horizontal, Theme.Metric.topBarTrailing)
+                    .padding(.top, Theme.Metric.topBarHeight)
+                    .accessibilityIdentifier("pager-save-problem")
+            }
         }
         .preferredColorScheme(.dark)
-        .onChange(of: index) { saved = false }
+        .onChange(of: index) { saving.reset() }
     }
 
     private var current: InboxFile? { pictures.indices.contains(index) ? pictures[index] : nil }
 
+    /// Save: the original file goes to Photos (no decode in the app). "Saved" only when Photos took it (review G9c).
     private func save() async {
-        guard let f = current, let url = try? await files.file(dropId: dropId, f), let image = UIImage(contentsOfFile: url.path) else { return }
-        UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        saved = true
+        guard let f = current else { return }
+        let files = files, dropId = dropId
+        await saving.save(
+            load: { try await files.file(dropId: dropId, f) },
+            allowed: {
+                let s = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                return s == .authorized || s == .limited
+            },
+            write: { url in
+                try await PHPhotoLibrary.shared().performChanges {
+                    _ = PHAssetCreationRequest.creationRequestForAssetFromImage(atFileURL: url)
+                }
+            })
+        UINotificationFeedbackGenerator().notificationOccurred(saving.state == .saved ? .success : .error)
     }
 
     private func share() async {
@@ -119,20 +138,40 @@ struct ImagePager: View {
     }
 }
 
-/// One picture in a scroll view that zooms (1 to 4 times).
+/// One picture in a scroll view that zooms (1 to 4 times). It is decoded only while it is the current page or a
+/// neighbour (`InboxItem.pagerKeeps`): at most 3 decoded pictures, each at 4,096 pixels on its long side at most.
 private struct ZoomPage: View {
     let dropId: String
     let file: InboxFile
     let files: InboxFileLoader
+    let kept: Bool
     @State private var image: UIImage?
 
     var body: some View {
-        ZoomView(image: image)
+        ZoomView(image: kept ? image : nil)
             .accessibilityLabel(file.name)
-            .task(id: file.id) {
+            .task(id: kept) {
+                guard kept else { image = nil; return }
                 guard let url = try? await files.file(dropId: dropId, file) else { return }
-                image = await Built.make { UIImage(contentsOfFile: url.path)?.preparingForDisplay() }.value
+                image = await Built.make { InboxPicture.display(url) }.value
             }
+    }
+}
+
+/// A picture for the screen: the pixel size is read from the image source first, then the picture is decoded through
+/// `CGImageSourceCreateThumbnailAtIndex` at `InboxItem.imageDecodeSide` (never the whole of a 20,000 by 20,000 file).
+enum InboxPicture {
+    nonisolated static func display(_ url: URL) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
+        let w = (props[kCGImagePropertyPixelWidth] as? Int) ?? 0, h = (props[kCGImagePropertyPixelHeight] as? Int) ?? 0
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: InboxItem.imageDecodeSide(width: w, height: h),
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
     }
 }
 
@@ -166,5 +205,31 @@ private struct ZoomView: UIViewRepresentable {
             if zoomScale > 1 { setZoomScale(1, animated: true) }
             else { zoom(to: CGRect(origin: g.location(in: imageView), size: .zero).insetBy(dx: -bounds.width / 5, dy: -bounds.height / 5), animated: true) }
         }
+    }
+}
+
+/// The state of Save in the pager (review G9c): "Saved" only after Photos took the file; otherwise the reason.
+@MainActor @Observable
+final class PictureSave {
+    enum State: Equatable { case idle, working, saved, failed(String) }
+
+    static let loadFailed = "Could not load the picture."
+    static let notAllowed = "Dispatch may not add to Photos. Allow it in Settings."
+    static let writeFailed = "Could not save the picture to Photos."
+
+    private(set) var state = State.idle
+
+    func reset() { state = .idle }
+
+    func save(load: () async throws -> URL, allowed: () async -> Bool, write: (URL) async throws -> Void) async {
+        guard state != .working else { return }
+        state = .working
+        let url: URL
+        do { url = try await load() }
+        catch InboxFileLoader.Problem.tooLarge { state = .failed(InboxItem.fileTooLargeText); return }
+        catch { state = .failed(Self.loadFailed); return }
+        guard await allowed() else { state = .failed(Self.notAllowed); return }
+        do { try await write(url); state = .saved }
+        catch { state = .failed(Self.writeFailed) }
     }
 }

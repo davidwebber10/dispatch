@@ -24,6 +24,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // The simulator, or a build with no aps-environment. The error has no token.
         Self.log.error("remote notification registration failed: \((error as NSError).code, privacy: .public)")
     }
+
+    // MARK: Inbox (review G3)
+    /// No keyboard of another company in this app: a secret is typed or shown in it (`SecretKeyboardRule`).
+    func application(_ application: UIApplication, shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier) -> Bool {
+        SecretKeyboardRule.allows(extensionPointIdentifier)
+    }
 }
 
 /// Brings the events of the system to the app's `PushModel`. An event that comes before the model exists (a
