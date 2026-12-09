@@ -2,8 +2,9 @@ import UIKit
 import DispatchKit
 
 /// The rail of an open fold (screen 15): a line of 1.5 pt in `rail` at x 29.25 that joins the icon of each step
-/// to the next one. A step row draws its part: up from 2 pt over its icon box, down from 2 pt under it, or
-/// both. The line never crosses an icon, and a fold of one step has no line (the web client's G strip).
+/// to the next one. A step row draws its part: up from the top of its icon box, down from its bottom, or both
+/// (`railGap` 0: the mockup's `.strip::before` is one line behind the boxes). The line never crosses an icon, and a
+/// fold of one step has no line (the web client's G strip).
 final class RailLayer: CALayer {
     private var parts: [CALayer] = []
 

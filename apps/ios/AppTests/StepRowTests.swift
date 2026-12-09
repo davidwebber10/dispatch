@@ -8,10 +8,11 @@ final class StepRowTests: XCTestCase {
     func testTheRailSegments() {
         XCTAssertEqual(RailLayer.segments(for: .none, height: 38).count, 0)
         XCTAssertEqual(RailLayer.segments(for: .both, height: 38).count, 2)
-        // The icon box is 24 high and centred: 7 ... 31, plus the gap of 2.
-        XCTAssertEqual(RailLayer.segments(for: .below, height: 38), [CGRect(x: 28.5, y: 33, width: 1.5, height: 5)])
-        XCTAssertEqual(RailLayer.segments(for: .above, height: 38), [CGRect(x: 28.5, y: 0, width: 1.5, height: 5)])
-        XCTAssertEqual(RailLayer.segments(for: .both, height: 38), [CGRect(x: 28.5, y: 0, width: 1.5, height: 5), CGRect(x: 28.5, y: 33, width: 1.5, height: 5)])
+        // The icon box is 24 high and centred: 7 ... 31. The line meets the box with no gap (review D11c: the mockup's
+        // `.strip::before` is one line behind the icon boxes).
+        XCTAssertEqual(RailLayer.segments(for: .below, height: 38), [CGRect(x: 28.5, y: 31, width: 1.5, height: 7)])
+        XCTAssertEqual(RailLayer.segments(for: .above, height: 38), [CGRect(x: 28.5, y: 0, width: 1.5, height: 7)])
+        XCTAssertEqual(RailLayer.segments(for: .both, height: 38), [CGRect(x: 28.5, y: 0, width: 1.5, height: 7), CGRect(x: 28.5, y: 31, width: 1.5, height: 7)])
     }
 
     private func call(_ i: Int, _ name: String, _ input: String, result: String? = nil, error: Bool = false) -> ToolCall {

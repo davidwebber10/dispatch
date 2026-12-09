@@ -345,7 +345,7 @@ enum Theme {
         static let stepSpinner: CGFloat = 13
         static let railX: CGFloat = 29.25
         static let railWidth: CGFloat = 1.5
-        static let railGap: CGFloat = 2
+        static let railGap: CGFloat = 0            // the line meets the icon box (review D11c)
         /// A fraction of the row width.
         static let stepTitleMax: CGFloat = 0.6
         static let chipGap: CGFloat = 8
