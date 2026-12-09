@@ -128,7 +128,7 @@ const EXPECTED_KEY_ROUTES: string[] = [
 
 /** Routes under `/api` that any principal may call (`publicRoute`). */
 const EXPECTED_PUBLIC_API_ROUTES: string[] = ['GET /api/whoami'];
-// (`POST /api/access/login` is public too; it exists only with the access gate, which `createApp` does not build.)
+// (`POST /api/access/login` and `POST /api/access/prove` are public too; they exist only with the access gate, which `createApp` does not build.)
 
 interface Found { id: string; kind: PolicyKind | undefined }
 
@@ -300,5 +300,6 @@ describe('one mount list', () => {
     // None: the login route is in a policyRouter too (daemon/wire-auth.ts), like every route.
     expect(own).toEqual([]);
     expect(read('daemon/wire-auth.ts')).toContain("login.post('/api/access/login', publicRoute,");
+    expect(read('daemon/wire-auth.ts')).toContain("login.post('/api/access/prove', publicRoute,");
   });
 });

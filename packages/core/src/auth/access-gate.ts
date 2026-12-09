@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { isLoopbackAddress } from '../files/reveal.js';
 import { tokenMatches } from './box-token.js';
@@ -293,6 +294,8 @@ export interface AccessGate {
   middleware: express.RequestHandler;
   /** Mount as `app.post('/api/access/login', ...gate.loginRoute)` before the middleware. */
   loginRoute: (express.RequestHandler | express.ErrorRequestHandler)[];
+  /** Mount as `app.post('/api/access/prove', ...gate.proveRoute)` before the middleware, as the sign-in route. */
+  proveRoute: (express.RequestHandler | express.ErrorRequestHandler)[];
   /** Decision for a WebSocket upgrade. */
   upgradeDecision(req: IncomingMessage, strippedUrl: string): Promise<Decision>;
   /** Key that ties an upgrade made with the shared cookie to the device later made from that cookie. */
@@ -303,6 +306,10 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
   const now = opts.now ?? Date.now;
   const cookiePath = opts.basePath || '/';
   const failures = createLoginLimiter(now);
+  // POST /api/access/prove: the same limiter rule, its own counters, so a proof never locks out a sign-in.
+  const proveTries = createLoginLimiter(now);
+  // The HMAC key for a device id that is not in the device list: random, made once per process run.
+  const proveDecoyKey = crypto.randomBytes(32);
 
   const peerOf = (f: GateRequest): Peer => describePeer(f.remoteAddress, f.nearestForwardedFor, opts.isGatewayPeer);
 
@@ -393,8 +400,46 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
     res.json({ ok: true });
   };
 
+  /**
+   * POST /api/access/prove (4.22.0 security review, S1). Before the iPhone app sends its cookie over plain
+   * http, it asks the address to prove that it knows the cookie: `proof = HMAC-SHA256(SHA-256(cookie value),
+   * "dispatch-prove-v1|<nonce>|<deviceId>")`, hex. No credential: like the sign-in route it passes no gate, and
+   * it reads no cookie and sets none. A device id that is not in the list (never made, revoked, or of an older
+   * token) gets the same answer made with a random key of this process, so the route says nothing about which
+   * ids exist. Each request counts against a limiter of the sign-in route's rule.
+   */
+  const prove: express.RequestHandler = (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const peer = req.socket.remoteAddress ?? '?';
+    const proxied = isLoopbackAddress(peer) || opts.isGatewayPeer(peer);
+    const bucket = proxied ? `${peer}|${lastForwarded(req.headers)}` : peer;
+    if (!originAllowed(factsFrom(req, true, false), opts.config)) {
+      return void res.status(403).json({ error: 'origin_refused' });
+    }
+    if (proveTries.blocked(bucket)) return void res.status(429).json({ error: 'too_many_tries' });
+    proveTries.fail(bucket);
+    const given = (req.body as { deviceId?: unknown; nonce?: unknown } | undefined) ?? {};
+    const { deviceId, nonce } = given;
+    if (typeof nonce !== 'string' || !/^[0-9a-f]{64}$/.test(nonce) || typeof deviceId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(deviceId)) {
+      return void res.status(400).json({ error: 'bad_request' });
+    }
+    // Both keys are made on every request, then one is picked: no early return that a timer could see.
+    const realKey = crypto.createHash('sha256').update(deviceCookieValue(opts.getToken(), deviceId), 'utf8').digest();
+    const known = opts.devices ? opts.devices.has(deviceId) : false;
+    const key = known ? realKey : proveDecoyKey;
+    const proof = crypto.createHmac('sha256', key).update(`dispatch-prove-v1|${nonce}|${deviceId}`, 'utf8').digest('hex');
+    res.json({ proof });
+  };
+
+  /** A malformed or oversized body must not reach the default handler: it prints a stack trace. */
+  const badBody = ((err, _req, res, _next) => {
+    void err;
+    res.status(typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 400).json({ error: 'bad_request' });
+  }) as express.ErrorRequestHandler;
+
   return {
     middleware,
+    proveRoute: [express.json({ limit: '4kb' }), badBody, prove],
     loginRoute: [
       express.json({ limit: '4kb' }),
       // A malformed or oversized body must not reach the default handler: it prints a stack trace.

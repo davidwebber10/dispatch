@@ -33,7 +33,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 
 ```json
 {"profile":"business","hosted":true,"osBaseUrl":"http://127.0.0.1:48812","ownerEmail":"person@example.com",
- "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","apns-v1","notify-v1","chat-client-id","chat-after-page","turn-source-v1","company-claude-v1","privsep-v1","thread-keys-v1"]}
+ "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","apns-v1","notify-v1","chat-client-id","chat-after-page","access-prove-v1","turn-source-v1","company-claude-v1","privsep-v1","thread-keys-v1"]}
 ```
 
 | Capability | Meaning |
@@ -53,6 +53,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 | `notify-v1` | The `notify` thread tool and `POST /api/terminals/:terminalId/notify` (section 14). |
 | `chat-client-id` | `POST /api/endless/send` takes `clientId`, and a second send with the same id inside 10 minutes starts no turn (section 14). |
 | `chat-after-page` | `GET /api/endless/messages` takes `after=<i>`: the rows after row i, oldest first, with `hasMoreAfter` (the newer page of a window that `around` opened). |
+| `access-prove-v1` | `POST /api/access/prove` (section 14): with no credential, the daemon proves that it knows a device's cookie, so a native app checks an address before it sends the cookie over plain http. |
 | `company-claude-v1` | Reported only while no managed Claude Code file forces the person's own login (on a hosted box: while the platform grants a company Claude model and `subscriptions.claude` is `false`). A Claude Code thread may run on a company model the platform grants (`modelAccess` in the broker answer). `POST …/terminals` takes `config.modelSource` (`company` or `subscription`); a model that is not granted gets `403 {"error":"This model is not available to you."}`. `GET /api/chats` reports `modelSource`. The thread's Messages traffic goes through the daemon's loopback relay with its own key (`docs/hosted.md`, "Company models"). |
 | `privsep-v1` | Only when THIS START proved privilege separation (`docs/hosted-privilege-separation.md`): absent on a box that runs as one user. Require it for a business person. |
 | `turn-source-v1` | Only with `privsep-v1` (a fact of this start). Every call the box makes to the platform for a thread carries `x-dispatch-turn-source` (section 8, "Who started the turn"). |
@@ -640,6 +641,40 @@ Capabilities `apns-v1`, `notify-v1` and `chat-client-id` (section 1). A native a
 app) checks for each one before it uses its part. The app signs in like a phone browser (the access
 token or a pairing code on `POST /api/access/login`) and sends the device cookie it gets on every call.
 No route, event, log line or error holds the APNs key or a device token.
+
+### Check the address before the cookie (capability `access-prove-v1`)
+
+Over plain http (a LAN address) anyone on the path can see a cookie. So before the app sends its
+cookie to an address, it asks that address to prove that it knows the cookie, without the cookie.
+
+`POST /api/access/prove` `{"deviceId":"<the device id of the cookie>","nonce":"<64 lowercase hex characters>"}`
+
+- No credential: the route passes the access gate as `POST /api/access/login` does, under each profile,
+  with or without `Origin` (a web page's `Origin` must still be allowed, as on the sign-in route). It
+  reads no cookie and sets none. A key (a thread's, Chat's, a plugin's) is not looked at: it gets the
+  answer of a caller with nothing.
+- `nonce`: `^[0-9a-f]{64}$` (the app makes 32 new random bytes for each check). `deviceId`:
+  `^[A-Za-z0-9_-]{8,64}$`, the id part of the cookie `v2.<deviceId>.<mac>`. Else `400 {"error":"bad_request"}`.
+- `200 {"proof":"<64 lowercase hex characters>"}`, where
+  `proof = hex(HMAC-SHA256(key, UTF-8("dispatch-prove-v1|" + nonce + "|" + deviceId)))` and
+  `key = SHA-256(UTF-8(cookie value))`, the 32 raw bytes. The cookie value is the whole value of the
+  `dispatch_access` cookie (`v2.<deviceId>.<mac>`). The app computes the same from its own cookie and
+  compares in constant time; it sends the cookie only on a match.
+- A device id that is not in the device list (never made, revoked, or of a token before
+  `dispatch access rotate`) gets the same `200` shape, made with a random key of this daemon run. It
+  is stable for one run and does not verify, so the answer says nothing about which ids exist.
+- Limit: the rule of the sign-in route (10 requests a minute for each caller), with its own counters.
+  Each request counts. Then `429 {"error":"too_many_tries"}`.
+
+Worked example (the daemon's test and the app's test use it):
+
+| | |
+| --- | --- |
+| access token | `vector-token-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` |
+| `deviceId` | `iphone-vector-01` |
+| cookie value | `v2.iphone-vector-01.YgzFTxpAreVjrIqZ-yHLbHEwZwlCXqyTHErrG34eVM0` |
+| `nonce` | `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef` |
+| `proof` | `8e02da6afa759815eda7d1137d1aa900b989052d1dec3a6a3c582232292302df` |
 
 ### The APNs key (owner)
 
