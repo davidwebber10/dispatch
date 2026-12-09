@@ -1,0 +1,182 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import DispatchKit
+
+/// A transport that answers from a list (in order) or by path, and keeps each request.
+final class RecordingTransport: HTTPTransport {
+    enum Answer: Sendable {
+        case json(Int, String, headers: [String: String] = [:])
+        case fail(URLError.Code)
+    }
+    private let state: Mutex<(queue: [Answer], byPath: [String: Answer], requests: [URLRequest])>
+
+    init(_ answers: [Answer] = [], byPath: [String: Answer] = [:]) { state = Mutex((answers, byPath, [])) }
+
+    var requests: [URLRequest] { state.withLock { $0.requests } }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let answer: Answer? = state.withLock { s in
+            s.requests.append(request)
+            if let a = s.byPath[request.url?.path ?? ""] { return a }
+            return s.queue.isEmpty ? nil : s.queue.removeFirst()
+        }
+        switch answer {
+        case .json(let status, let body, let headers)?:
+            let r = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"].merging(headers) { $1 })!
+            return (Data(body.utf8), r)
+        case .fail(let code)?: throw URLError(code)
+        case nil: throw URLError(.cannotConnectToHost)
+        }
+    }
+}
+
+let A = DaemonAddress("http://mini.tail1a2b.ts.net:3456")!
+
+/// A client whose whoami answers dev-1 and whose other routes answer from the recorded fixtures, except `answers`.
+func client(_ store: CredentialStore, answers: [String: String] = [:]) -> DaemonClient {
+    var byPath: [String: RecordingTransport.Answer] = ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"dev-1"}"#)]
+    for (path, file) in ["/api/host-context": "host-context.json", "/api/state/update": "update.json", "/api/state/tailscale": "tailscale.json"] {
+        byPath[path] = .json(200, String(decoding: (try? Fixture.data(file)) ?? Data(), as: UTF8.self))
+    }
+    for (path, body) in answers { byPath[path] = .json(200, body) }
+    return DaemonClient(address: A, credentials: store, transport: RecordingTransport(byPath: byPath), appVersion: "1.0")
+}
+
+@Suite struct ClientTests {
+    @Test func eachRequestHasTheCookieAndTheUserAgentAndNoOrigin() async throws {
+        let t = RecordingTransport([.json(200, #"{"kind":"owner","deviceId":"dev-1"}"#)])
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v2.dev-1.sig"), transport: t, appVersion: "1.0")
+        let _: WhoAmI = try await c.get("/api/whoami")
+        #expect(t.requests[0].value(forHTTPHeaderField: "Cookie") == "dispatch_access=v2.dev-1.sig")
+        #expect(t.requests[0].value(forHTTPHeaderField: "User-Agent") == "Dispatch-iOS/1.0 (iPhone)")
+        #expect(t.requests[0].value(forHTTPHeaderField: "Origin") == nil)
+    }
+
+    @Test func theRequestHasTheAddressThePathAndTheQuery() {
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore(), transport: RecordingTransport(), appVersion: "1.0")
+        let r = c.request("GET", "/api/endless/messages", query: ["limit": "60", "before": "12"])
+        #expect(r.url?.absoluteString == "http://mini.tail1a2b.ts.net:3456/api/endless/messages?before=12&limit=60")
+        #expect(r.httpMethod == "GET")
+        #expect(r.value(forHTTPHeaderField: "Cookie") == nil)          // no credential, no cookie
+    }
+
+    @Test func loginKeepsTheCookieAndNamesTheErrors() async throws {
+        let store = MemoryCredentialStore()
+        let ok = RecordingTransport([.json(200, #"{"ok":true}"#, headers: ["Set-Cookie": "dispatch_access=v2.dev-9.abc; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax"])])
+        try await DaemonClient(address: A, credentials: store, transport: ok, appVersion: "1.0").login(code: "ABCD2345")
+        #expect(store.read() == "v2.dev-9.abc")
+        #expect(String(decoding: ok.requests[0].httpBody ?? Data(), as: UTF8.self) == #"{"code":"ABCD2345"}"#)
+        #expect(ok.requests[0].httpMethod == "POST" && ok.requests[0].url?.path == "/api/access/login")
+        let bad = RecordingTransport([.json(401, #"{"error":"bad_code"}"#)])
+        await #expect(throws: DaemonError.http(status: 401, error: "bad_code")) { try await DaemonClient(address: A, credentials: store, transport: bad, appVersion: "1.0").login(code: "ZZZZ2222") }
+    }
+
+    @Test func aLoginWithNoCookieIsABadAnswerAndTooManyTriesIsNamed() async {
+        let store = MemoryCredentialStore()
+        let none = RecordingTransport([.json(200, #"{"ok":true}"#)])
+        await #expect(throws: DaemonError.badAnswer("the sign-in gave no dispatch_access cookie")) { try await DaemonClient(address: A, credentials: store, transport: none, appVersion: "1.0").login(code: "ABCD2345") }
+        #expect(store.read() == nil)
+        let many = RecordingTransport([.json(429, #"{"error":"too_many_tries"}"#)])
+        await #expect(throws: DaemonError.http(status: 429, error: "too_many_tries")) { try await DaemonClient(address: A, credentials: store, transport: many, appVersion: "1.0").login(code: "ABCD2345") }
+    }
+
+    @Test func anErrorWithNoJSONBodyNamesTheStatus() async {
+        let t = RecordingTransport([.json(502, "Bad Gateway")])
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v"), transport: t, appVersion: "1.0")
+        await #expect(throws: DaemonError.http(status: 502, error: "502")) { _ = try await c.call("GET", "/api/whoami") }
+    }
+
+    @Test func aBodyThatDoesNotDecodeIsABadAnswerAndNoRouteIsUnreachable() async {
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v"), transport: RecordingTransport([.json(200, "[]"), .fail(.cannotConnectToHost)]), appVersion: "1.0")
+        await #expect { let _: WhoAmI = try await c.get("/api/whoami") } throws: { e in if case DaemonError.badAnswer = e { return true } else { return false } }
+        await #expect(throws: DaemonError.unreachable(.cannotConnectToHost)) { let _: WhoAmI = try await c.get("/api/whoami") }
+    }
+
+    @Test func sendEncodesTheBodyAsJSON() async throws {
+        struct Body: Encodable, Sendable { var text: String }
+        struct Ok: Decodable, Sendable { var ok: Bool }
+        let t = RecordingTransport([.json(202, #"{"ok":true}"#)])
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v"), transport: t, appVersion: "1.0")
+        let ok: Ok = try await c.send("POST", "/api/endless/send", body: Body(text: "hi"))
+        #expect(ok.ok)
+        #expect(t.requests[0].value(forHTTPHeaderField: "Content-Type") == "application/json")
+        #expect(String(decoding: t.requests[0].httpBody ?? Data(), as: UTF8.self) == #"{"text":"hi"}"#)
+    }
+
+    @Test func whoamiWithNoDeviceIdMeansPairAgain() async {
+        let store = MemoryCredentialStore("v2.dev-1.sig")
+        let c = client(store, answers: ["/api/whoami": #"{"kind":"owner"}"#])            // the other three routes answer from the fixtures
+        #expect(await c.check() == .mustPair);  #expect(store.read() == nil)
+    }
+
+    @Test func noCredentialOrA401MeansPairAgain() async {
+        #expect(await client(MemoryCredentialStore()).check() == .mustPair)
+        let store = MemoryCredentialStore("v2.dev-1.sig")
+        let t = RecordingTransport(byPath: ["/api/whoami": .json(401, #"{"error":"auth_required"}"#)])
+        #expect(await DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0").check() == .mustPair)
+        #expect(store.read() == nil)
+    }
+
+    @Test func aDaemonOf4_21IsPairedWithItsMissingCapabilitiesNamed() async {
+        let c = client(MemoryCredentialStore("v2.dev-1.sig"), answers: ["/api/host-context": #"{"capabilities":["inbox-v1"]}"#])
+        guard case .paired(let f) = await c.check() else { Issue.record("not paired"); return }
+        #expect(f.missing == [.apns, .notify, .chatClientId]);  #expect(f.deviceId == "dev-1")
+    }
+
+    @Test func aDaemonOf4_22HasEachCapabilityAndTheMacName() async {
+        guard case .paired(let f) = await client(MemoryCredentialStore("v2.dev-1.sig")).check() else { Issue.record("not paired"); return }
+        #expect(f.missing.isEmpty);  #expect(f.has(.apns));  #expect(f.macName == "mini")
+        #expect(f.version == (try? Fixture.decode(UpdateState.self, "update.json").currentVersion))
+    }
+
+    @Test func noTailscaleNameGivesTheFirstLabelOfTheAddress() async {
+        let c = client(MemoryCredentialStore("v2.dev-1.sig"), answers: ["/api/state/tailscale": #"{"ip":null,"hostname":null,"online":false}"#])
+        guard case .paired(let f) = await c.check() else { Issue.record("not paired"); return }
+        #expect(f.macName == "mini")
+        let broken = DaemonClient(address: DaemonAddress("http://studio.tail1a2b.ts.net:3456")!, credentials: MemoryCredentialStore("v"),
+                                  transport: RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"d"}"#),
+                                                                         "/api/host-context": .json(200, #"{"capabilities":[]}"#),
+                                                                         "/api/state/update": .json(200, #"{"currentVersion":"4.22.0"}"#),
+                                                                         "/api/state/tailscale": .json(500, #"{"error":"x"}"#)]), appVersion: "1.0")
+        guard case .paired(let g) = await broken.check() else { Issue.record("not paired"); return }
+        #expect(g.macName == "studio")
+    }
+
+    @Test func noNetworkIsUnreachableAndKeepsTheCredential() async {
+        let store = MemoryCredentialStore("v2.dev-1.sig")
+        let t = RecordingTransport(byPath: ["/api/whoami": .fail(.timedOut), "/api/host-context": .fail(.timedOut), "/api/state/update": .fail(.timedOut), "/api/state/tailscale": .fail(.timedOut)])
+        let c = DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0")
+        #expect(await c.check() == .unreachable(.timedOut));  #expect(store.read() != nil)
+    }
+
+    @Test func theCheckAsksTheFourRoutes() async {
+        let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"d"}"#), "/api/host-context": .json(200, #"{"capabilities":[]}"#),
+                                            "/api/state/update": .json(200, #"{"currentVersion":"4.22.0"}"#), "/api/state/tailscale": .json(200, #"{"hostname":"mini"}"#)])
+        _ = await DaemonClient(address: A, credentials: MemoryCredentialStore("v"), transport: t, appVersion: "1.0").check()
+        #expect(Set(t.requests.compactMap { $0.url?.path }) == ["/api/whoami", "/api/host-context", "/api/state/update", "/api/state/tailscale"])
+        #expect(updateText == "Update Dispatch on the Mac to 4.22.0 or later")
+    }
+
+    @Test func theFixtureTransportAnswersItsRoutesAnd404() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fixture-transport-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data(#"{"kind":"owner","deviceId":"scene"}"#.utf8).write(to: dir.appendingPathComponent("whoami.json"))
+        try Data(#"{"error":"bad_code"}"#.utf8).write(to: dir.appendingPathComponent("bad.json"))
+        try Data(#"{"GET /api/whoami":"whoami.json","POST /api/access/login":{"status":401,"file":"bad.json"},"GET /api/endless/messages?limit=2":{"status":200,"body":{"messages":[],"hasMore":false,"hasMoreAfter":false}}}"#.utf8)
+            .write(to: dir.appendingPathComponent("routes.json"))
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v"), transport: FixtureTransport(directory: dir), appVersion: "1.0")
+        let who: WhoAmI = try await c.get("/api/whoami")
+        #expect(who.deviceId == "scene")
+        await #expect(throws: DaemonError.http(status: 401, error: "bad_code")) { try await c.login(code: "ZZZZ2222") }
+        let page: MessagesPage = try await c.get("/api/endless/messages", query: ["limit": "2"])
+        #expect(page.messages.isEmpty)
+        await #expect(throws: DaemonError.http(status: 404, error: "not_found")) { _ = try await c.call("GET", "/api/nope") }
+    }
+
+    @Test func theMemoryStoreKeepsAndClears() throws {
+        let s = MemoryCredentialStore()
+        #expect(s.read() == nil);  try s.write("x");  #expect(s.read() == "x");  s.clear();  #expect(s.read() == nil)
+    }
+}
