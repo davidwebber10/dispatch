@@ -9,7 +9,9 @@ import DispatchKit
 ///   only after the gate allowed the cookie; else the screen shows the app's error state.
 /// - Each navigation of the web view (main frame and frames, a fragment change too) is cancelled while the proof is
 ///   not good; then the page proves again.
-/// - Each drop of the proof (10 minutes, a transport error, a foreground, a path change) and each new client (a route
+/// - While the web view is open the page holds the proof: the gate renews it at minute 9 with no drop. Only a renewal
+///   that fails lets the proof end at its 10 minutes.
+/// - Each drop of the proof (a failed renewal, a transport error, a foreground, a path change) and each new client (a route
 ///   or an address change) discards the document: the store's data goes, the web view loads `about:blank`, and it is
 ///   released. A fresh web view, with a fresh store, loads the page after a good proof (else the error state).
 /// - The cookie goes into a store only for that first load of a new web view, never at a navigation.
@@ -31,6 +33,9 @@ import DispatchKit
     private var client: DaemonClient?
     private var address: DaemonAddress?
     private var drops: Task<Void, Never>?
+    /// The page's hold of the proof (security review 2, B6): while the web view is open, the gate renews the proof
+    /// at minute 9, so the 10 minutes end with no drop. Only a renewal that fails ends the proof.
+    private var hold: (client: DaemonClient, id: UUID)?
     /// The web view of each write of the cookie into a store (a test counts them).
     private(set) var cookieWrites: [ObjectIdentifier] = []
     private var busy = false
@@ -101,6 +106,7 @@ import DispatchKit
         await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
         cookieWrites.append(ObjectIdentifier(web))
         let stream = await client.proofDrops()
+        hold = (client, await client.holdProof())
         self.client = client
         address = client.address
         self.web = web
@@ -127,6 +133,7 @@ import DispatchKit
     /// The document goes: no script of it stays alive and its store keeps nothing.
     private func discard() async {
         drops?.cancel(); drops = nil
+        if let h = hold { hold = nil; await h.client.releaseProof(h.id) }
         guard let web else { return }
         self.web = nil
         client = nil

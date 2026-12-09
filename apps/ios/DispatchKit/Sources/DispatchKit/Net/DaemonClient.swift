@@ -81,6 +81,12 @@ public actor DaemonClient {
     /// Drops the proof (a foreground, a change of the network path): the next request proves again.
     public func forgetProof() async { await proof.forget() }
 
+    /// Keeps the proof good while the handle is held (an open thread page): the gate renews it before its end.
+    public func holdProof() async -> UUID { await proof.hold() }
+
+    /// Ends a hold of `holdProof`.
+    public func releaseProof(_ id: UUID) async { await proof.release(id) }
+
     /// One item at each drop of the proof.
     public func proofDrops() async -> AsyncStream<Void> { await proof.drops() }
 
@@ -115,7 +121,7 @@ public actor DaemonClient {
         let (_, response) = try await perform(r, limit: AddressProof.answerLimit)
         guard let value = Self.accessCookie(response) else { throw DaemonError.badAnswer("the sign-in gave no dispatch_access cookie") }
         try credentials.write(value)
-        await proof.markProven()
+        await proof.markProven(value)
     }
 
     /// The value of `dispatch_access` in the Set-Cookie header(s) of an answer.

@@ -202,6 +202,73 @@ final class ThreadPageTests: XCTestCase {
         XCTAssertEqual(a.withCookie.count, mark, "the old address still gets the cookie")
     }
 
+    // MARK: - B6: an open page keeps its proof (a renewal at minute 9, no drop)
+
+    private func run(_ clock: ManualClock, from: Int = 0, to minutes: Int) async {
+        for _ in (from * 2)..<(minutes * 2) {
+            clock.advance(.seconds(30))
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+    }
+
+    private func client(_ s: HostileServer, manual clock: ManualClock) async throws -> DaemonClient {
+        DaemonClient(address: DaemonAddress("http://\(s.host):\(s.port)")!, credentials: MemoryCredentialStore(Self.cookie),
+                     transport: URLSessionTransport(configuration: try await DirectRoute().configuration()),
+                     appVersion: "1.0", proofOptions: clock.options)
+    }
+
+    func testAnOpenPageKeepsItsDocumentFor25Minutes() async throws {
+        let s = try await server(.good)
+        let clock = ManualClock()
+        let c = try await client(s, manual: clock)
+        let p = page({ c })
+        await p.start()
+        await loaded(p, s)
+        let web = try XCTUnwrap(p.web)
+        let proofs = s.requests.filter { $0.path == AddressProof.path }.count
+        await run(clock, to: 25)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(p.web === web, "the page was discarded")
+        XCTAssertEqual(s.pageLoads.count, 1, "the page loaded again")
+        let extra = s.requests.filter { $0.path == AddressProof.path }.count - proofs
+        XCTAssertLessThanOrEqual(extra, 3)
+        XCTAssertGreaterThanOrEqual(extra, 2, "no renewal")
+        let kept = await accessCookies(web)
+        XCTAssertEqual(kept.count, 1, "the cookie left the open page")
+        XCTAssertNil(p.load.problem)
+    }
+
+    func testARenewalThatFailsDropsThePageAtMinute10() async throws {
+        let s = try await server(.good)
+        let clock = ManualClock()
+        let c = try await client(s, manual: clock)
+        let p = page({ c })
+        await p.start()
+        await loaded(p, s)
+        let web = try XCTUnwrap(p.web)
+        s.setProve(.junk)
+        await run(clock, to: 9)
+        XCTAssertTrue(p.web === web, "a drop before minute 10")
+        await run(clock, from: 9, to: 10)
+        await wait { p.web !== web }
+        XCTAssertFalse(p.web === web, "no drop at minute 10 after a failed renewal")
+        await wait { p.load.problem != nil }
+        XCTAssertEqual(p.load.problem, .proof(.notMyMac))
+    }
+
+    func testAClosedPageMakesNoRenewal() async throws {
+        let s = try await server(.good)
+        let clock = ManualClock()
+        let c = try await client(s, manual: clock)
+        let p = page({ c })
+        await p.start()
+        await loaded(p, s)
+        await p.close()
+        let proofs = s.requests.filter { $0.path == AddressProof.path }.count
+        await run(clock, to: 25)
+        XCTAssertEqual(s.requests.filter { $0.path == AddressProof.path }.count, proofs, "a renewal with no page open")
+    }
+
     // MARK: - Point 5
 
     /// An http redirect of the page to another host is cancelled: the other host gets no request.
@@ -296,4 +363,40 @@ struct StubRoute: DaemonRoute {
     var kind: RouteKind { .tailscale }
     func configuration() async throws -> URLSessionConfiguration { try await DirectRoute().configuration() }
     func proxy() async -> ProxyConfiguration? { given }
+}
+
+/// A clock that a test moves, with the gate's long waits on it (a wait under 30 s, the 3 s limit of a proof, is real).
+final class ManualClock: Sendable {
+    private struct Sleeper { let until: Duration; let go: CheckedContinuation<Void, Never> }
+    private let state = Mutex<(now: Duration, sleepers: [UUID: Sleeper])>((.zero, [:]))
+    var now: Duration { state.withLock { $0.now } }
+
+    func sleep(_ d: Duration) async {
+        if d < .seconds(30) { try? await Task.sleep(for: d); return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let due: Bool = state.withLock { s in
+                    if Task.isCancelled { return true }
+                    s.sleepers[id] = Sleeper(until: s.now + d, go: c)
+                    return false
+                }
+                if due { c.resume() }
+            }
+        } onCancel: {
+            state.withLock { $0.sleepers.removeValue(forKey: id) }?.go.resume()
+        }
+    }
+
+    func advance(_ d: Duration) {
+        let due: [Sleeper] = state.withLock { s in
+            s.now += d
+            let ready = s.sleepers.filter { $0.value.until <= s.now }
+            for k in ready.keys { s.sleepers.removeValue(forKey: k) }
+            return Array(ready.values)
+        }
+        for s in due { s.go.resume() }
+    }
+
+    var options: ProofGate.Options { ProofGate.Options(now: { self.now }, sleep: { await self.sleep($0) }) }
 }
