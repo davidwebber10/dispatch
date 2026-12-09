@@ -61,10 +61,19 @@ struct CodeLayout {
     var textSize: CGSize
     var headerHeight: CGFloat
 
-    static func make(language: String?, raw: String, measurer: RowMeasurer) -> CodeLayout {
-        let text = MarkdownRenderer.highlight(raw, language: language)
-        let header = Theme.Metric.codeHeaderPaddingV * 2 + ceil(max(Theme.Font.codeHeader().lineHeight, Theme.Font.codeCopy().lineHeight)) + Theme.Metric.hairline
-        return CodeLayout(language: language, raw: raw, text: text, textSize: measurer.unwrapped(text), headerHeight: header)
+    /// `highlight`: false for a fence that is not closed yet (plain mono text until it closes).
+    static func make(language: String?, raw: String, measurer: RowMeasurer, highlight: Bool = true) -> CodeLayout {
+        let text = MarkdownRenderer.highlight(raw, language: highlight ? language : nil)
+        return CodeLayout(language: language, raw: raw, text: text, textSize: measurer.unwrapped(text), headerHeight: headerHeightNow)
+    }
+
+    /// Plain mono code of a size that the caller counted (the open fence of the live bubble).
+    static func plain(language: String?, raw: String, size: CGSize) -> CodeLayout {
+        CodeLayout(language: language, raw: raw, text: MarkdownRenderer.highlight(raw, language: nil), textSize: size, headerHeight: headerHeightNow)
+    }
+
+    static var headerHeightNow: CGFloat {
+        Theme.Metric.codeHeaderPaddingV * 2 + ceil(max(Theme.Font.codeHeader().lineHeight, Theme.Font.codeCopy().lineHeight)) + Theme.Metric.hairline
     }
 
     var height: CGFloat { headerHeight + Theme.Metric.codePaddingV * 2 + textSize.height }

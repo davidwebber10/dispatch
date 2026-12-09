@@ -341,8 +341,11 @@ import DispatchKit
     /// The `liveRevision` of the store that is on screen.
     private var drawnRevision = -1
 
+    /// The live bubble's blocks before its last closed code fence, kept between frames (review D5).
+    private var liveCache = LiveBlocksCache()
+
     private func liveLayout(width: CGFloat) -> RowLayout {
-        RowSizer.liveLayout(text: store.liveText, thinking: store.liveThinking, width: width)
+        RowSizer.liveLayout(text: store.liveText, thinking: store.liveThinking, width: width, cache: &liveCache)
     }
 
     /// Once for each display frame while a turn runs: when the live text moved, set the text of the one live

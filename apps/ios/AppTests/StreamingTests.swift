@@ -129,4 +129,54 @@ final class StreamingTests: XCTestCase {
         XCTAssertLessThan(abs(cv.contentSize.height - height), 2)
         XCTAssertTrue(c.isPinnedToBottom)
     }
+
+    // MARK: - The cost of the live bubble for each frame (review D5)
+
+    /// One layout of the live bubble, as the frame ticker makes it.
+    private func liveHeight(_ text: String, _ cache: inout LiveBlocksCache) -> CGFloat {
+        RowSizer.liveLayout(text: text, thinking: "", width: 402, cache: &cache).height
+    }
+
+    /// A reply of 100,000 characters streams: each delta after the first costs under 4 ms (a debug build), and the
+    /// bubble has the height of the reply row that replaces it.
+    func testEachDeltaOfALongReplyCostsLittle() {
+        let json = "```json\n" + String(repeating: "\"k\": true, \n", count: 8_300) + "```\n\n"
+        // A closed block of 100,000 characters, then prose; and a fence that is still open.
+        for start in ["Here is the file.\n\n" + json + "It holds each key.", "Here is the file.\n\n" + json + "And the next one:\n\n```json\n" + String(repeating: "\"k\": true, \n", count: 8_300)] {
+            var cache = LiveBlocksCache()
+            var text = start
+            _ = liveHeight(text, &cache)
+            var worst = 0.0, total = 0.0
+            for n in 0..<200 {
+                text += n % 20 == 19 ? "\"k\": \(n),\n" : "word\(n) "
+                let t = CACurrentMediaTime()
+                _ = liveHeight(text, &cache)
+                let ms = (CACurrentMediaTime() - t) * 1000
+                worst = max(worst, ms); total += ms
+            }
+            print(String(format: "LIVE-COST %d characters: mean %.2f ms, worst %.2f ms for each delta", text.utf16.count, total / 200, worst))
+            XCTAssertLessThan(worst, 4, "the slowest delta")
+            // The row that replaces the bubble: the same height (no jump), when the reply ends as it is.
+            var fresh = LiveBlocksCache()
+            XCTAssertEqual(liveHeight(text, &cache), liveHeight(text, &fresh), accuracy: 0.5)
+            if start.hasSuffix("each key.") {
+                let row = RowSizer.blocksLayout(text, width: 402 - Theme.Metric.sidePadding * 2).height
+                XCTAssertEqual(liveHeight(text, &cache), row, accuracy: 1)
+            }
+        }
+    }
+
+    /// The bubble that the cache keeps is the bubble of the whole text, for text cut at any place.
+    func testTheKeptBlocksAreTheBlocksOfTheWholeText() {
+        let reply = "Intro **bold**.\n\n```bash\nls -la\n```\n\n1. One\n2. Two\n\n```swift\nlet a = 1\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nEnd."
+        var cache = LiveBlocksCache()
+        var shown = ""
+        for ch in reply {
+            shown.append(ch)
+            var fresh = LiveBlocksCache()
+            XCTAssertEqual(liveHeight(shown, &cache), liveHeight(shown, &fresh), accuracy: 0.5, shown)
+        }
+        // A text that is not a continuation (a new turn) starts again.
+        XCTAssertEqual(liveHeight("New.", &cache), { var f = LiveBlocksCache(); return liveHeight("New.", &f) }(), accuracy: 0.5)
+    }
 }

@@ -81,7 +81,10 @@ enum RowSizer {
     static func blocksLayout(_ markdown: String, width: CGFloat, images: [String] = [], files: [String] = []) -> BlocksLayout {
         var placed: [BlocksLayout.Placed] = []
         var y: CGFloat = 0
-        for block in MarkdownRenderer.blocks(markdown) {
+        // A fence that is not closed yet (the live bubble) is plain mono text until it closes.
+        let blocks = MarkdownRenderer.blocks(markdown)
+        let open = blocks.last.map { if case .code = $0 { MarkdownFence.scan(Array(markdown.utf8)).open != nil } else { false } } ?? false
+        for (k, block) in blocks.enumerated() {
             if !placed.isEmpty { y += Theme.Metric.paragraphGap }
             let prepared: BlocksLayout.Prepared
             let h: CGFloat
@@ -89,7 +92,7 @@ enum RowSizer {
             case .text(let s):
                 prepared = .text(s); h = measurer.height(of: s, width: width)
             case .code(let language, let text):
-                let c = CodeLayout.make(language: language, raw: text, measurer: measurer)
+                let c = CodeLayout.make(language: language, raw: text, measurer: measurer, highlight: !(open && k == blocks.count - 1))
                 prepared = .code(c); h = c.height
             case .table(let headers, let rows):
                 let t = TableLayout.make(headers: headers, rows: rows, measurer: measurer)
@@ -123,6 +126,13 @@ enum RowSizer {
     /// The live bubble for a width of the list. With no thinking, its height is the height of the reply row of
     /// the same text.
     static func liveLayout(text: String, thinking: String, width: CGFloat) -> RowLayout {
+        var cache = LiveBlocksCache()
+        return liveLayout(text: text, thinking: thinking, width: width, cache: &cache)
+    }
+
+    /// The same, with the blocks before the last closed code fence kept in `cache` between frames: only the open tail
+    /// is parsed and measured again (review D5).
+    static func liveLayout(text: String, thinking: String, width: CGFloat, cache: inout LiveBlocksCache) -> RowLayout {
         let content = max(1, width - Theme.Metric.sidePadding * 2)
         var y: CGFloat = 0
         var t: NSAttributedString?
@@ -134,7 +144,7 @@ enum RowSizer {
             tf = CGRect(x: 0, y: 0, width: content, height: h)
             y = h
         }
-        let b = blocksLayout(text, width: content)
+        let b = cache.blocks(text, width: content)
         if t != nil && b.height > 0 { y += Theme.Metric.paragraphGap }
         let origin = CGPoint(x: 0, y: y)
         y += b.height
@@ -231,5 +241,141 @@ enum RowSizer {
         case .note(_, let text), .recalled(_, let text): return text
         case .tool, .loneResult: return nil
         }
+    }
+}
+
+// MARK: - The live bubble's blocks (review D5)
+
+/// The code fences of a text: the end of the last top-level fence that closed, and the fence that is open at its end.
+/// A fence counts only at the start of a line (column 0): one there ends any list or quote before it, so the blocks
+/// before its close are the blocks of the whole text.
+struct MarkdownFence {
+    struct Open: Equatable { var mark: UInt8; var count: Int; var language: String?; var bodyStart: Int }
+    /// Where the next line to look at starts (a line with no line end yet is looked at again).
+    var offset = 0
+    var open: Open?
+    /// The end (after its line end) of the last fence that closed; 0: none.
+    var lastClosedEnd = 0
+
+    static func scan(_ u: [UInt8]) -> MarkdownFence { var f = MarkdownFence(); f.advance(u); return f }
+
+    /// Looks at the whole lines of `u` from `offset`.
+    mutating func advance(_ u: [UInt8]) {
+        while offset < u.count, let nl = u[offset...].firstIndex(of: 0x0A) {
+            let line = u[offset..<nl]
+            if let o = open {
+                if Self.closes(line, o) { open = nil; lastClosedEnd = nl + 1 }
+            } else if let (mark, count, info) = Self.opens(line) {
+                let lang = String(decoding: info, as: UTF8.self).trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init)
+                open = Open(mark: mark, count: count, language: lang, bodyStart: nl + 1)
+            }
+            offset = nl + 1
+        }
+    }
+
+    static func opens(_ line: ArraySlice<UInt8>) -> (UInt8, Int, ArraySlice<UInt8>)? {
+        guard let c = line.first, c == 0x60 || c == 0x7E else { return nil }
+        let run = line.prefix { $0 == c }.count
+        guard run >= 3 else { return nil }
+        let info = line.dropFirst(run)
+        if c == 0x60 && info.contains(0x60) { return nil }
+        return (c, run, info)
+    }
+
+    static func closes(_ line: ArraySlice<UInt8>, _ o: Open) -> Bool {
+        let run = line.prefix { $0 == o.mark }.count
+        return run >= o.count && line.dropFirst(run).allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D }
+    }
+}
+
+/// The live bubble's Markdown, kept between the frames of one reply: the placed blocks of the text up to the end of the
+/// last closed code fence, and the line count of a fence that is still open. A frame parses and measures only the text
+/// after the last closed fence; an open fence is plain mono text whose size is counted from its new characters only.
+struct LiveBlocksCache {
+    private var width: CGFloat = 0
+    /// The UTF-8 of the text the cache was made from (the live text only grows while a turn runs).
+    private var known: [UInt8] = []
+    private var fence = MarkdownFence()
+    /// The blocks of `known[..<kept]`, placed from y 0, and the bottom of the last one.
+    private var kept = 0
+    private var placed: [BlocksLayout.Placed] = []
+    private var keptHeight: CGFloat = 0
+    /// The open fence's body, counted so far.
+    private var count = FenceCount()
+
+    struct FenceCount { var start = -1; var scanned = 0; var newlines = 0; var lines = 0; var cols = 0; var maxCols = 0 }
+
+    init() {}
+
+    mutating func blocks(_ text: String, width: CGFloat) -> BlocksLayout {
+        let u = Array(text.utf8)
+        // A text that does not go on from the one before (a new reply), or a new width: start again.
+        if width != self.width || u.count < known.count || !u.withUnsafeBufferPointer({ a in known.withUnsafeBufferPointer { b in
+            b.count == 0 || memcmp(a.baseAddress!, b.baseAddress!, b.count) == 0 } }) {
+            self = LiveBlocksCache()
+            self.width = width
+        }
+        known = u
+        fence.advance(u)
+        // Each fence that closed since the last frame: the text up to it is kept as placed blocks.
+        if fence.lastClosedEnd > kept {
+            let part = String(decoding: u[kept..<fence.lastClosedEnd], as: UTF8.self)
+            let b = RowSizer.blocksLayout(part, width: width)
+            for p in b.blocks {
+                if !placed.isEmpty { keptHeight += Theme.Metric.paragraphGap }
+                placed.append(.init(block: p.block, frame: p.frame.offsetBy(dx: 0, dy: keptHeight - p.frame.minY)))
+                keptHeight += p.frame.height
+            }
+            kept = fence.lastClosedEnd
+            count = FenceCount()
+        }
+        var out = placed
+        var y = keptHeight
+        func put(_ b: BlocksLayout.Placed) {
+            if !out.isEmpty { y += Theme.Metric.paragraphGap }
+            out.append(.init(block: b.block, frame: CGRect(x: 0, y: y, width: width, height: b.frame.height)))
+            y += b.frame.height
+        }
+        // The text after the kept part: its prose, then an open fence.
+        let proseEnd = fence.open.map { o in
+            // The fence line starts after the last line end before the body.
+            var k = o.bodyStart - 1
+            while k > kept, u[k - 1] != 0x0A { k -= 1 }
+            return k
+        } ?? u.count
+        if proseEnd > kept {
+            let prose = String(decoding: u[kept..<proseEnd], as: UTF8.self)
+            for p in RowSizer.blocksLayout(prose, width: width).blocks { put(p) }
+        }
+        if let o = fence.open {
+            let c = openCode(u, o)
+            put(.init(block: .code(c), frame: CGRect(x: 0, y: 0, width: width, height: c.height)))
+        }
+        return BlocksLayout(blocks: out, media: nil, height: y)
+    }
+
+    /// The open fence's body as plain mono code; its size is the line count times the line height and the longest line
+    /// times the mono advance, counted from the characters that came since the last frame.
+    private mutating func openCode(_ u: [UInt8], _ o: MarkdownFence.Open) -> CodeLayout {
+        if count.start != o.bodyStart { count = FenceCount(start: o.bodyStart, scanned: o.bodyStart) }
+        var k = count.scanned
+        while k < u.count {
+            let b = u[k]
+            if b == 0x0A { count.newlines += 1; count.cols = 0 }
+            else if b & 0xC0 != 0x80 {
+                count.cols += b == 0x09 ? 4 : 1
+                count.lines = count.newlines + 1
+                count.maxCols = max(count.maxCols, count.cols)
+            }
+            k += 1
+        }
+        count.scanned = u.count
+        var raw = String(decoding: u[min(o.bodyStart, u.count)...], as: UTF8.self)
+        while raw.hasSuffix("\n") { raw.removeLast() }
+        let font = Theme.Font.code()
+        let line = Theme.Text.code.lineHeight(for: font) ?? font.lineHeight
+        let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+        let size = count.lines == 0 ? .zero : CGSize(width: ceil(CGFloat(count.maxCols) * advance), height: ceil(CGFloat(count.lines) * line))
+        return CodeLayout.plain(language: o.language, raw: raw, size: size)
     }
 }
