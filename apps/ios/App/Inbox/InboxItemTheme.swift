@@ -71,6 +71,9 @@ extension Theme.Metric {
     static let itemSecretSeconds: Double = 30
     /// The time that a copied secret stays on the pasteboard.
     static let itemSecretPasteSeconds: Double = 60
+    /// Send a secret: the typed value stays this long while the app is in the background (time to copy a second part
+    /// from a password manager), then it goes.
+    static let itemSecretFieldBackgroundSeconds: Double = 60
     /// The line "This item is no longer in the Inbox." stays this long.
     static let itemNoticeSeconds: Double = 4
 }

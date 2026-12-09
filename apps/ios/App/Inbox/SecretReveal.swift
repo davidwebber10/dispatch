@@ -70,6 +70,13 @@ struct SystemSecretPasteboard: SecretPasteboard {
     private(set) var value: String?
     /// True while the app is not active: the page is covered, so no picture of the app switcher holds the value.
     private(set) var covered = false
+    /// True while the screen is recorded or mirrored: the value is not drawn, and Show only says why.
+    private(set) var captured = false
+    /// Show was tapped while the screen is recorded: the page shows `SecretCapture.text`.
+    private(set) var captureNotice = false
+
+    /// The value is on screen: it is held, and no recording or mirror sees it.
+    var showsValue: Bool { value != nil && !captured }
 
     @ObservationIgnored private let dropId: String
     @ObservationIgnored private let api: InboxAPI
@@ -102,6 +109,7 @@ struct SystemSecretPasteboard: SecretPasteboard {
     /// clear (the background, the page's close, another item) is dropped: it is never assigned.
     /// A tap while a check or a request runs does nothing: one check, one request.
     func show() async {
+        if captured { captureNotice = true; return }
         guard state != .expired, state != .working, value == nil else { return }
         let gen = generation
         guard let v = await fetch(), gen == generation else { return }
@@ -153,6 +161,12 @@ struct SystemSecretPasteboard: SecretPasteboard {
         case .background: covered = true; clear()
         @unknown default: covered = true; clear()
         }
+    }
+
+    /// The screen's recording or mirror started or ended.
+    func captureChanged(_ on: Bool) {
+        captured = on
+        if !on { captureNotice = false }
     }
 
     /// The item pages on the Inbox's stack changed: when this page is no longer on it (Back, a notification that put

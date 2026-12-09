@@ -36,8 +36,10 @@ struct SecretKindView: View {
                         IconView(reveal.value == nil ? .lock : .key, size: Theme.Metric.itemCopyIcon)
                             .foregroundStyle(Theme.Color.accent.swiftUI)
                         Group {
-                            if let v = reveal.value {
+                            if let v = reveal.value, reveal.showsValue {
                                 Text(v).foregroundStyle(Theme.Color.text.swiftUI)
+                            } else if reveal.captured && (reveal.value != nil || reveal.captureNotice) {
+                                Text(SecretCapture.text).themeText(Theme.Text.itemHint).foregroundStyle(Theme.Color.sec.swiftUI)
                             } else {
                                 Text("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}").foregroundStyle(Theme.Color.dim.swiftUI)
                             }
@@ -48,8 +50,8 @@ struct SecretKindView: View {
                     }
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(reveal.value ?? reveal.accessibilityText)
-                .accessibilityIdentifier(reveal.value == nil ? "item-secret-hidden" : "item-secret-value")
+                .accessibilityLabel(reveal.showsValue ? (reveal.value ?? "") : reveal.accessibilityText)
+                .accessibilityIdentifier(reveal.showsValue ? "item-secret-value" : "item-secret-hidden")
                 HStack(spacing: Theme.Metric.itemCardGap) {
                     if reveal.value == nil {
                         ItemButton(title: reveal.state == .working ? "Checking…" : "Show", icon: .eye) { Task { await reveal.show() } }
@@ -68,6 +70,7 @@ struct SecretKindView: View {
             }
         }
         .onChange(of: scenePhase) { _, p in reveal.scenePhaseChanged(p) }
+        .background(SecretCaptureReader { reveal.captureChanged($0) }.frame(width: 0, height: 0))
         .onChange(of: path) { _, p in reveal.pathChanged(p) }
         .onDisappear { reveal.clear() }
     }

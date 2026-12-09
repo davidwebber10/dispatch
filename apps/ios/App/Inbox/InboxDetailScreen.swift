@@ -32,7 +32,7 @@ struct InboxDetailScreen: View {
                 }
                 .scrollIndicators(.hidden)
             }
-            if isSecret && scenePhase != .active { privacyCover }
+            if isSecret && scenePhase != .active { SecretPrivacyCover() }
         }
         .background(BackSwipe().frame(width: 0, height: 0))
         .toolbar(.hidden, for: .navigationBar)
@@ -154,15 +154,6 @@ struct InboxDetailScreen: View {
         if app.environment.isScene { return SceneAuthenticator() }
         #endif
         return DeviceOwnerAuthenticator()
-    }
-
-    /// Over the page while the app is not active, so the app switcher's picture has no secret in it.
-    private var privacyCover: some View {
-        ZStack {
-            Theme.Color.bg.swiftUI.ignoresSafeArea()
-            IconView(.lock, size: Theme.Metric.stateTileIcon).foregroundStyle(Theme.Color.dim.swiftUI)
-        }
-        .accessibilityHidden(true)
     }
 }
 
