@@ -42,6 +42,8 @@ import DispatchKit
     let outbox: Outbox
     /// The composer and the transcript (two layers of ChatScreen) through the model.
     let chatBridge = ChatBridge()
+    /// The open thread pages (security check 3, T2: the background discards them; `AppModel+Suspension.swift`).
+    let threadPages = ThreadPageList()
     /// Whether the Mac takes a `clientId` (nil until the first facts: the app sends it; a daemon before 4.22.0 ignores it).
     @ObservationIgnored private let clientIdSupport = ClientIdSupport()
     /// Whether the owner allows notifications (the "Notifications" row).
@@ -287,6 +289,7 @@ import DispatchKit
     func sceneBecameActive() async {
         // Security A1: the phone may be on another network now; the next request with the cookie proves the address again.
         await client?.forgetProof()
+        resumeThreadPages()                         // security check 3, T2: the pages that the background discarded
         if credentialLocked, phase == .ready { await start(); return }
         // MARK: Tailscale
         guard phase == .ready else { return }

@@ -17,6 +17,8 @@ import DispatchKit
 /// - The cookie goes into a store only for that first load of a new web view, never at a navigation.
 /// - A close at any time (security check 3, T3): `open` and `restart` check `closed` after each wait, so a closed page
 ///   ends with no web view, no cookie in a store and no hold of the proof.
+/// - The app in the background (security check 3, T2): `suspend` discards the document the same way; `resume` at the
+///   foreground opens it again by the normal path (a proof first).
 @MainActor final class ThreadPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Where the page comes from: the client of the moment with the plan of its network (security check 3, T1: the
     /// web view's proxy comes from that plan, never from the route of now), and the page's URL at an address.
@@ -43,6 +45,10 @@ import DispatchKit
     private var busy = false
     private var again = false
     private var closed = false
+    /// The app is in the background (security check 3, T2): no document, and no page opens until `resume()`.
+    private var suspended = false
+    /// Closed or suspended: `open` and `restart` stop at their next step.
+    private var stopped: Bool { closed || suspended }
     #if DEBUG
     /// Each web view that the page makes (a test looks into each store).
     var onWebView: ((WKWebView) -> Void)?
@@ -62,7 +68,7 @@ import DispatchKit
     /// "Try again": a new proof now (the gate's wait after a failure ends), then a fresh page.
     func tryAgain() async {
         await source.connection()?.client.forgetProof()
-        guard !closed else { return }
+        guard !stopped else { return }
         await restart()
     }
 
@@ -78,6 +84,40 @@ import DispatchKit
         await discard()
     }
 
+    /// The app goes to the background (security check 3, T2): from now no page opens (a drop of the proof does not
+    /// open one again).
+    func willSuspend() { suspended = true }
+
+    /// The app goes to the background: the document, its store and the hold go, so nothing with the cookie is alive
+    /// while the app is suspended.
+    func suspend() async {
+        suspended = true
+        await discard()
+    }
+
+    /// The background task's time ended before `suspend` did: the web view leaves at once (its store, which is not
+    /// kept on disk, goes with it).
+    func dropNow() {
+        suspended = true
+        drops?.cancel(); drops = nil
+        guard let web else { return }
+        self.web = nil
+        client = nil
+        web.stopLoading()
+        web.load(URLRequest(url: URL(string: "about:blank")!))
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+        web.removeFromSuperview()
+    }
+
+    /// The app is in the foreground again: the page opens by the normal path (a proof first).
+    func resume() async {
+        guard suspended else { return }
+        suspended = false
+        guard !closed else { return }
+        await restart()
+    }
+
     /// Discards the document, then opens a fresh one. One round at a time; a drop in the middle makes one more round.
     private func restart() async {
         if busy { again = true; return }
@@ -86,21 +126,20 @@ import DispatchKit
         repeat {
             again = false
             await discard()
-            if closed { return }
-            await open()
-            if closed { await discard(); return }
-        } while again
+            if !stopped { await open() }
+            if stopped { await discard() }
+        } while again && !closed
     }
 
     private func open() async {
-        guard !closed else { return }
+        guard !stopped else { return }
         guard let planned = source.connection() else { load.problem = .unreachable; return }
         let client = planned.client
         let value: String?
         do { value = try await client.cookieValue() }
-        catch DaemonError.notProven(let f) { if !closed { load.problem = Self.problem(f) }; return }
-        catch { if !closed { load.problem = .unreachable }; return }
-        guard !closed else { return }
+        catch DaemonError.notProven(let f) { if !stopped { load.problem = Self.problem(f) }; return }
+        catch { if !stopped { load.problem = .unreachable }; return }
+        guard !stopped else { return }
         guard let value, let cookie = ThreadWebScreen.accessCookie(address: client.address, value: value) else {
             load.problem = .unreachable; return
         }
@@ -111,7 +150,7 @@ import DispatchKit
             guard let p = planned.plan.webProxy else { load.problem = .unreachable; return }
             proxy = p
         }
-        guard !closed, !again else { return }
+        guard !stopped, !again else { return }
         let web = ThreadWebScreen.makeWebView(address: client.address, proxy: proxy)
         #if DEBUG
         onWebView?(web)
@@ -144,9 +183,9 @@ import DispatchKit
         web.load(URLRequest(url: source.url(client.address)))
     }
 
-    /// False after a close (the page and `web` are discarded): `open` stops at once.
+    /// False after a close or a suspension (the page and `web` are discarded): `open` stops at once.
     private func stillOpen(_ web: WKWebView) async -> Bool {
-        guard closed else { return true }
+        guard stopped else { return true }
         await discard()
         await Self.scrub(web)           // a cookie write that ended after the close's own discard goes too
         return false
@@ -154,7 +193,7 @@ import DispatchKit
 
     /// A drop of the proof of the page's client. Over https or the built-in route a drop changes nothing here.
     private func dropped() async {
-        guard let client, client.proofNeeded, !closed else { return }
+        guard let client, client.proofNeeded, !stopped else { return }
         await restart()
     }
 

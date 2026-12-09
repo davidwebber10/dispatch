@@ -54,6 +54,7 @@ struct ThreadWebScreen: View {
                         }
                         // A route or an address change makes a new client: a fresh page with it.
                         .onChange(of: model.client.map(ObjectIdentifier.init)) { Task { await page.clientChanged() } }
+                        .onAppear { model.register(page) }   // security check 3, T2: the background discards it
                         .onDisappear { Task { await page.close() } }
                 } else {
                     Spacer()
