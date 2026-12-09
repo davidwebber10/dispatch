@@ -70,7 +70,7 @@ final class Collector<T: Sendable>: Sendable {
 }
 
 /// Waits (at most 2 s) until the condition is true.
-func waitUntil(_ condition: () -> Bool) async {
+func waitUntil(isolation: isolated (any Actor)? = #isolation, _ condition: () -> Bool) async {
     for _ in 0..<400 { if condition() { return }; try? await Task.sleep(for: .milliseconds(5)) }
 }
 

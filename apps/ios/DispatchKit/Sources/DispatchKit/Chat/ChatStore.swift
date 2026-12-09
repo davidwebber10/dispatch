@@ -1,0 +1,251 @@
+import Foundation
+import Observation
+
+/// The conversation: the rows that are shown, the turn, the live text of a reply, and Chat's settings.
+/// The rules of `apply` are those of `applyEvent` in packages/web/src/stores/endless.ts.
+///
+/// The rows are a window: the tail (`atTail`), or a window around a row after a search jump. A row of the
+/// daemon never changes, so a row with a known `i` is the same row and is never added two times.
+///
+/// Deltas are not replayed after a reconnect. So after a reconnect the live text is dropped, and while a turn
+/// still runs the deltas wait for the next reply or tool row: the owner never sees a half reply that misses
+/// its start, and the row brings the whole reply one time.
+@MainActor @Observable public final class ChatStore {
+    public static let page = 60
+    public static let unavailableText = "Chat is unavailable"
+
+    public private(set) var rows: [ChatRow] = []
+    public private(set) var hasMore = false
+    public private(set) var atTail = true
+    public private(set) var focus: Int?
+    public private(set) var turn = TurnState(status: .idle, error: nil)
+    public private(set) var liveText = ""
+    public private(set) var liveThinking = ""
+    public private(set) var settings: ChatSettings?
+    /// "Chat is unavailable" while the daemon answers 503; nil after the next good load.
+    public private(set) var unavailable: String?
+    public private(set) var signedOut: [SignedOutEntry] = []
+    /// A page of the daemon was taken (the tail or a window). False until then, and after `clear`.
+    public private(set) var loaded = false
+
+    /// Each user row of an event or of a loaded page (Task 26 confirms its sends with them).
+    @ObservationIgnored public var onUserRows: (@MainActor ([ChatRow]) -> Void)?
+
+    @ObservationIgnored private let api: ChatAPI
+    @ObservationIgnored private let cache: ChatCache
+    /// Bumped by each load that replaces the window: a load that started under an older value is dropped.
+    @ObservationIgnored private var gen = 0
+    @ObservationIgnored private var loadingOlder = false
+    /// After a reconnect, deltas of a reply that is still running miss their start: drop them until the next row.
+    @ObservationIgnored private var textGap = false
+    @ObservationIgnored private var thinkingGap = false
+    // The settings arrive three ways (a GET, a save, the `endless:settings` broadcast); see stores/endless.ts.
+    @ObservationIgnored private var getGen = 0
+    @ObservationIgnored private var writeGen = 0
+    @ObservationIgnored private var broadcastGen = 0
+    @ObservationIgnored private var putGen = 0
+    @ObservationIgnored private var putInstalled = 0
+
+    public init(api: ChatAPI, cache: ChatCache) {
+        self.api = api
+        self.cache = cache
+    }
+
+    /// The last rows of the cache, with no network: the app draws them before any answer.
+    public func openFromCache() {
+        rows = cache.tail(limit: Self.page)
+        hasMore = (rows.first?.i ?? 0) > 0
+        atTail = true
+        focus = nil
+    }
+
+    /// The tail page, the state and the settings together.
+    public func loadTail() async {
+        gen += 1
+        let g = gen
+        loadingOlder = false
+        async let state = guarded { try await self.api.state() }
+        async let settings: Void = loadSettings()
+        let page = await guarded { try await self.api.messages(limit: Self.page, before: nil, around: nil) }
+        if let page, g == gen {
+            rows = Reconcile.tail(current: atTail ? rows : [], fetched: page.messages)
+            hasMore = page.hasMore
+            atTail = true
+            focus = nil
+            loaded = true
+            cacheTail(rows)
+            announce(page.messages)
+        }
+        if let s = await state { take(s) }
+        await settings
+    }
+
+    /// The page before the first row that is shown.
+    public func loadOlder() async {
+        guard hasMore, !loadingOlder, let first = rows.first else { return }
+        let g = gen
+        loadingOlder = true
+        defer { if g == gen { loadingOlder = false } }
+        guard let page = await guarded({ try await self.api.messages(limit: Self.page, before: first.i, around: nil) }), g == gen else { return }
+        rows = Reconcile.older(current: rows, fetched: page.messages)
+        hasMore = page.hasMore
+        if atTail { cache.upsert(page.messages) }
+        announce(page.messages)
+    }
+
+    /// A window around the row `i` (a search hit, a notification). New rows are not added until `backToLatest`.
+    public func open(at i: Int) async {
+        gen += 1
+        let g = gen
+        loadingOlder = false
+        guard let page = await guarded({ try await self.api.messages(limit: Self.page, before: nil, around: i) }), g == gen else { return }
+        rows = page.messages
+        hasMore = page.hasMore
+        atTail = !page.hasMoreAfter
+        focus = i
+        loaded = true
+        if atTail { cacheTail(rows) }
+        announce(page.messages)
+    }
+
+    /// Leaves a window and shows the tail.
+    public func backToLatest() async {
+        atTail = true
+        focus = nil
+        rows = []
+        await loadTail()
+    }
+
+    public func apply(_ event: ServerEvent) {
+        switch event {
+        case .message(let row):
+            if row.kind == .unii { liveText = ""; textGap = false }
+            if row.kind == .unii || row.kind == .tool { liveThinking = ""; thinkingGap = false }
+            if atTail && !rows.contains(where: { $0.i == row.i }) {
+                rows.append(row)
+                cache.upsert([row])
+            }
+            announce([row])
+        case .delta(.text, let text):
+            if !textGap { liveText += text }
+        case .delta(.thinking, let text):
+            if !thinkingGap { liveThinking += text }
+        case .turn(let t):
+            take(t)
+        case .settings(let s):
+            broadcastGen += 1; writeGen += 1
+            settings = s
+        case .signedOut(let entries):
+            signedOut = entries
+        default:
+            break
+        }
+    }
+
+    /// After a socket reconnect (frames were lost): the live text goes, then the settings, the tail and the
+    /// state load again. A window of a search jump stays as it is ("Back to latest" goes to the tail).
+    public func resyncAfterReconnect() async {
+        liveText = ""; liveThinking = ""
+        textGap = true; thinkingGap = true
+        async let settings: Void = loadSettings()
+        async let state = guarded { try await self.api.state() }
+        if unavailable != nil || !loaded || atTail || rows.isEmpty {
+            gen += 1
+            let g = gen
+            if let page = await guarded({ try await self.api.messages(limit: Self.page, before: nil, around: nil) }), g == gen {
+                let joined = Reconcile.refresh(current: atTail ? rows : [], fetched: page.messages)
+                if joined.first?.i != rows.first?.i || !atTail { hasMore = page.hasMore }
+                rows = joined
+                atTail = true
+                focus = nil
+                loaded = true
+                cacheTail(page.messages)
+                announce(page.messages)
+            }
+        }
+        if let s = await state { take(s) } else if turn.status != .running && turn.status != .waiting { textGap = false; thinkingGap = false }
+        await settings
+    }
+
+    /// Empties the store (a revoke). The caller wipes the cache.
+    public func clear() {
+        gen += 1
+        rows = []; hasMore = false; atTail = true; focus = nil; loaded = false; loadingOlder = false
+        turn = TurnState(status: .idle, error: nil); liveText = ""; liveThinking = ""; textGap = false; thinkingGap = false
+        settings = nil; unavailable = nil; signedOut = []
+        writeGen += 1
+    }
+
+    // MARK: - Settings
+
+    /// The latest GET wins; it gives way to a broadcast or a save that came after it was sent.
+    public func loadSettings() async {
+        getGen += 1
+        let mine = getGen, wrote = writeGen
+        guard let next = await guarded({ try await self.api.settings() }) else { return }
+        if mine == getGen && wrote == writeGen { settings = next }
+    }
+
+    /// Saves a change, then reads what the daemon holds. A broadcast that came while the save was in flight is newer
+    /// (maybe from another device): the save does not put its older answer back.
+    public func saveSettings(_ patch: SettingsPatch) async throws {
+        putGen += 1
+        let mine = putGen, heard = broadcastGen
+        try await api.putSettings(patch)
+        let next = try await api.settings()
+        if heard == broadcastGen && mine > putInstalled {
+            putInstalled = mine
+            writeGen += 1
+            settings = next
+        }
+    }
+
+    // MARK: - Inside
+
+    private func take(_ state: ChatState) {
+        take(state.turn)
+        if let s = state.signedOut { signedOut = s }
+    }
+
+    private func take(_ t: TurnState) {
+        turn = t
+        switch t.status {
+        case .idle, .failed, .interrupted:
+            liveText = ""; liveThinking = ""
+            textGap = false; thinkingGap = false
+        case .running, .waiting:
+            break
+        case .unknown:
+            break
+        }
+    }
+
+    /// The rows of the tail go to the cache. With a gap after the cached rows (or a log that started again), they replace them.
+    private func cacheTail(_ newRows: [ChatRow]) {
+        guard let first = newRows.first, let last = newRows.last else { return }
+        if let cachedLast = cache.tail(limit: 1).last, first.i <= cachedLast.i + 1, last.i >= cachedLast.i {
+            cache.upsert(newRows)
+        } else {
+            cache.replaceAll(with: newRows)
+        }
+    }
+
+    private func announce(_ rows: [ChatRow]) {
+        let users = rows.filter { $0.kind == .user }
+        if !users.isEmpty { onUserRows?(users) }
+    }
+
+    /// Runs a load. A 503 sets `unavailable`; a good answer clears it; any other error gives nil and changes nothing.
+    private func guarded<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async -> T? {
+        do {
+            let v = try await body()
+            unavailable = nil
+            return v
+        } catch DaemonError.http(status: 503, _) {
+            unavailable = Self.unavailableText
+            return nil
+        } catch {
+            return nil
+        }
+    }
+}
