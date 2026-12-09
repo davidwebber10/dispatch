@@ -14,6 +14,8 @@ struct SettingsLayer: View {
             }
         }
         .animation(Motion.animation(.snappy(duration: 0.3)), value: model.showSettings)
+        // A tap on a notification closes Settings and its sheets (final review R8a).
+        .onChange(of: model.push.open?.id) { _, id in if id != nil { model.showSettings = false } }
         #if DEBUG
         // A screen check opens Settings at launch: `-open settings`.
         .onAppear {

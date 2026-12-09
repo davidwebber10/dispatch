@@ -84,10 +84,21 @@ struct ChatSideButtons: View {
         // A tap on a notification opens its place (Task 31); the covers tell presence; the badge is the unread count.
         .onChange(of: model.push.open) { _, open in
             guard let target = open?.target else { return }
+            // Final review R8a: each sheet and cover goes first (each layer closes its own on this change: Settings,
+            // the Connection sheet, the model sheet and the composer's pickers, a voice screen with no live call).
+            // A live call keeps its screen: the place opens under it, and shows when the owner closes the voice screen.
             showThreads = false
-            // The Inbox opens at the item's page (Task 28), or at the list when the notification names no item.
-            if case .inbox(let item) = target { nav.open(itemId: item ?? "") } else { nav.close() }
-            openThread = { if case .thread(let t) = target { t } else { nil } }()
+            showSearch = false
+            openThread = nil
+            // The place opens when the sheets and covers that close now have gone: the Inbox hides the composer, and a
+            // cover whose view goes while it is up stays on the screen, empty, over the place (seen with the model sheet).
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(450))
+                guard model.push.open?.id == open?.id else { return }
+                // The Inbox opens at the item's page (Task 28), or at the list when the notification names no item.
+                if case .inbox(let item) = target { nav.open(itemId: item ?? "") } else { nav.close() }
+                if case .thread(let t) = target { openThread = t }
+            }
         }
         .onChange(of: nav.isOpen, initial: true) { _, shown in model.push.inboxShown = shown }
         .onChange(of: openThread?.id, initial: true) { _, id in model.push.threadShown = id }

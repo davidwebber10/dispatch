@@ -199,6 +199,8 @@ struct VoiceLayer: View {
             }
         }
         .animation(Motion.animation(.snappy(duration: 0.3)), value: voice.showScreen)
+        // A tap on a notification closes the voice screen when no call is live; a live call keeps it (final review R8a).
+        .onChange(of: model.push.open?.id) { _, id in if id != nil, !voice.session.isLive { voice.showScreen = false } }
         .task(id: model.client.map(ObjectIdentifier.init)) {
             Self.wire(model)
         }

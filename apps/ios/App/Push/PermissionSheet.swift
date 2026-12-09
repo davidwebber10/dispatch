@@ -92,6 +92,8 @@ struct PushLayer: View {
                   let url = Bundle.main.url(forResource: "Push", withExtension: nil)?.appendingPathComponent("\(kind).apns"),
                   let data = try? Data(contentsOf: url),
                   let info = try? JSONSerialization.jsonObject(with: data) as? [AnyHashable: Any] else { return }
+            // With `-sheet <name>`, the tap comes 5 s later, when a sheet is up, as a real tap does (final review R8a).
+            if args.contains("-sheet") { try? await Task.sleep(for: .seconds(5)) }
             await PushRelay.shared.tapped(PushPayload(userInfo: info))
         }
         #endif

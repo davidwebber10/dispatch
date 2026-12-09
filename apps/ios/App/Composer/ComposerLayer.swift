@@ -119,6 +119,19 @@ struct ComposerLayer: View {
             .task(id: model.client.map(ObjectIdentifier.init)) { await sheetData.load(model.client) }
         }
         .onChange(of: composer.showModelSheet) { _, show in if show { presentSheet() } }
+        // A tap on a notification closes the model sheet, the camera, the pickers and the menus (final review R8a).
+        .onChange(of: model.push.open?.id) { _, id in
+            guard id != nil else { return }
+            menu = .closed
+            showPhotos = false
+            showFiles = false
+            showCamera = false
+            if sheetCover {             // the cover goes now, before the Inbox hides the composer
+                sheetUp = false
+                withoutAnimation { sheetCover = false }
+                composer.showModelSheet = false
+            }
+        }
         .onChange(of: sheetUp) { _, up in
             guard !up else { return }
             // The sheet slides down first; then the cover goes, with no animation of its own.

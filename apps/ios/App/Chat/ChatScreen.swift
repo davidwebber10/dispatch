@@ -36,6 +36,8 @@ struct ChatScreen: View {
             // MARK: Settings
             SettingsLayer(model: model).zIndex(6)   // the Settings page over Chat and its sheets (Task 33)
         }
+        // A tap on a notification closes the Connection sheet (final review R8a; ChatSideButtons opens the place).
+        .onChange(of: model.push.open?.id) { _, id in if id != nil { showConnection = false } }
         // VoiceOver: one announcement when a reply ends; the focus stays where it is (the live reply is not read piece by piece).
         .onChange(of: model.chat.turn.status) { old, new in
             guard UIAccessibility.isVoiceOverRunning, let text = Self.announcement(from: old, to: new) else { return }

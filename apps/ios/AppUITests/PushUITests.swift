@@ -87,4 +87,33 @@ final class PushUITests: XCTestCase {
         app.buttons["push-not-now"].tap()
         XCTAssertFalse(app.buttons["push-turn-on"].waitForExistence(timeout: 2))
     }
+
+    /// Final review R8a: a tap on a notification first closes what covers Chat (Settings, the model sheet, the Connection
+    /// sheet), then opens its place, which the owner can use at once.
+    @MainActor
+    func testATapClosesWhatCoversChat() {
+        let settings = launch("inbox", more: ["-open", "settings"])
+        let title = any(settings, "item-title")
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        XCTAssertFalse(any(settings, "settings-root").waitForExistence(timeout: 2), "Settings stays over the item")
+        XCTAssertTrue(title.isHittable)
+        XCTAssertTrue(settings.buttons["item-back"].isHittable)
+        settings.terminate()
+
+        // `-sheet later` holds the tap for 5 s: the owner opens the model sheet first, as before a real tap.
+        let sheet = launch("inbox", more: ["-sheet", "later"])
+        sheet.buttons["model-pill"].tap()
+        XCTAssertTrue(sheet.staticTexts["MODEL"].waitForExistence(timeout: 3), "the model sheet is up before the tap")
+        XCTAssertTrue(any(sheet, "item-title").waitForExistence(timeout: 8))
+        XCTAssertFalse(sheet.staticTexts["MODEL"].waitForExistence(timeout: 2), "the model sheet stays over the item")
+        let back = sheet.buttons["item-back"]
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: back)
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 3), .completed, "the item can be used when the sheet has gone")
+        sheet.terminate()
+
+        let connection = launch("inbox", more: ["-sheet", "connection"])
+        XCTAssertTrue(any(connection, "item-title").waitForExistence(timeout: 8))
+        XCTAssertFalse(any(connection, "connection-settings").waitForExistence(timeout: 2), "the Connection sheet stays over the item")
+        XCTAssertTrue(connection.buttons["item-back"].isHittable)
+    }
 }
