@@ -24,8 +24,7 @@ struct ThreadWebScreen: View {
         self.thread = thread
         self.onClose = onClose
         _page = State(initialValue: ThreadPage(source: .init(
-            client: { [weak model] in model?.client },
-            route: { [weak model] in model?.route ?? DirectRoute() },
+            connection: { [weak model] in model?.connection },
             url: { address in ThreadGroups.pageURL(address: address, sessionId: thread.project, terminalId: thread.id) })))
     }
 

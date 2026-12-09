@@ -69,13 +69,15 @@ actor InboxFileLoader {
         if FileManager.default.fileExists(atPath: url.path) { return url }
         if let t = loading[f.id] { return try await t.value }
         let gen = generation
-        // The client's request: the cookie only after its gate allowed it (security A1).
-        let request = try await box.client().request("GET", InboxItem.filePath(dropId: dropId, file: f))
+        // The client's request: the cookie only after its gate allowed it (security A1). The download takes the network
+        // of that client's own plan (security check 3, T1).
+        let (client, plan) = try box.current()
+        let request = try await client.request("GET", InboxItem.filePath(dropId: dropId, file: f))
         let landing = Self.staging.appendingPathComponent(UUID().uuidString)
         let downloader = downloader, declared = f.size
         let t = Task<URL, Error> {
             try Self.makeFolder(Self.staging)
-            try await downloader.download(request, to: landing, declared: declared, progress: progress)
+            try await downloader.download(request, plan: plan, to: landing, declared: declared, progress: progress)
             return landing
         }
         loading[f.id] = t
@@ -106,17 +108,17 @@ actor InboxFileLoader {
 
 /// Moves the bytes of one request into a file. `declared` is the size of the list: the download stops above
 /// `InboxItem.fileLimit` by it, by `Content-Length` or by the bytes that came (`InboxFileLoader.Problem.tooLarge`).
+/// `plan`: the plan of the client that made the request (security check 3, T1): the download takes its network from it.
 protocol InboxDownloader: Sendable {
-    func download(_ request: URLRequest, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws
+    func download(_ request: URLRequest, plan: RoutePlan?, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws
 }
 
-/// The real download: a `URLSessionDownloadTask` on the route's configuration, with no cookie storage (the request
-/// has the cookie), no cache and no redirect.
+/// The real download: a `URLSessionDownloadTask` on the configuration of the plan of the client that made the request
+/// (never the route of the moment), with no cookie storage (the request has the cookie), no cache and no redirect.
 struct URLSessionInboxDownloader: InboxDownloader {
-    let configuration: @Sendable () async throws -> URLSessionConfiguration
-
-    func download(_ request: URLRequest, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
-        let c = try await configuration().copy() as! URLSessionConfiguration
+    func download(_ request: URLRequest, plan: RoutePlan?, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
+        guard let plan else { throw DaemonError.unreachable(.notConnectedToInternet) }
+        let c = plan.downloadConfiguration()
         c.httpShouldSetCookies = false
         c.httpCookieAcceptPolicy = .never
         c.httpCookieStorage = nil
@@ -188,7 +190,7 @@ struct URLSessionInboxDownloader: InboxDownloader {
 struct SceneInboxDownloader: InboxDownloader {
     let box: ClientBox
 
-    func download(_ request: URLRequest, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
+    func download(_ request: URLRequest, plan: RoutePlan?, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
         let (data, response) = try await box.client().call("GET", request.url?.path ?? "/")
         guard response.statusCode == 200 else { throw InboxFileLoader.Problem.http(response.statusCode) }
         guard !InboxItem.fileTooLarge(declared: declared, expected: nil, received: Int64(data.count)) else { throw InboxFileLoader.Problem.tooLarge }
@@ -198,13 +200,11 @@ struct SceneInboxDownloader: InboxDownloader {
 }
 
 extension AppModel {
-    /// The download of an Inbox file: the fixture's in a scene, else a download task on the route of the moment.
+    /// The download of an Inbox file: the fixture's in a scene, else a download task on the plan of the client that
+    /// made the request.
     var inboxDownloader: InboxDownloader {
         if environment.transport != nil { return SceneInboxDownloader(box: side.api) }
-        return URLSessionInboxDownloader { [weak self] in
-            guard let self else { throw DaemonError.unreachable(.cancelled) }
-            return try await self.route.configuration()
-        }
+        return URLSessionInboxDownloader()
     }
 }
 

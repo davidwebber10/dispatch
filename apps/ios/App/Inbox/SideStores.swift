@@ -18,10 +18,10 @@ import DispatchKit
         threads = ThreadsStore(api: api, sleep: { try? await Task.sleep(for: $0) })
     }
 
-    /// The client of the moment (ChatSideButtons sets it when Chat shows). A new client (a new pairing)
-    /// drops what the stores held for the old one.
-    func attach(_ client: DaemonClient?) {
-        guard api.set(client) else { return }
+    /// The client of the moment and its plan (ChatSideButtons sets it when Chat shows). A new client (a new pairing,
+    /// a route change) drops what the stores held for the old one.
+    func attach(_ planned: PlannedClient?) {
+        guard api.set(planned?.client, plan: planned?.plan) else { return }
         inbox.clear()
         threads.clear()
     }
@@ -49,19 +49,24 @@ import DispatchKit
 /// The routes of the Inbox and of the threads, on the client of the moment. With no client each call
 /// fails as if there were no network.
 final class ClientBox: Sendable {
-    private let current = Mutex<DaemonClient?>(nil)
+    /// The client and the plan of its network (security check 3, T1): they are set and read together.
+    private let held = Mutex<(client: DaemonClient?, plan: RoutePlan?)>((nil, nil))
 
     /// True when the client changed.
-    @discardableResult func set(_ client: DaemonClient?) -> Bool {
-        current.withLock { c in
-            defer { c = client }
-            return c !== client
+    @discardableResult func set(_ client: DaemonClient?, plan: RoutePlan? = nil) -> Bool {
+        held.withLock { h in
+            defer { h = (client, plan) }
+            return h.client !== client
         }
     }
 
-    func client() throws -> DaemonClient {
-        guard let c = current.withLock({ $0 }) else { throw DaemonError.unreachable(.notConnectedToInternet) }
-        return c
+    func client() throws -> DaemonClient { try current().client }
+
+    /// The client and its plan, read at once (a download takes the network of the client that made its request).
+    func current() throws -> (client: DaemonClient, plan: RoutePlan?) {
+        let h = held.withLock { $0 }
+        guard let c = h.client else { throw DaemonError.unreachable(.notConnectedToInternet) }
+        return (c, h.plan)
     }
 }
 

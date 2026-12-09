@@ -18,10 +18,10 @@ import DispatchKit
 /// - A close at any time (security check 3, T3): `open` and `restart` check `closed` after each wait, so a closed page
 ///   ends with no web view, no cookie in a store and no hold of the proof.
 @MainActor final class ThreadPage: NSObject, WKNavigationDelegate, WKUIDelegate {
-    /// Where the page comes from: the client and the route of the moment, and the page's URL at an address.
+    /// Where the page comes from: the client of the moment with the plan of its network (security check 3, T1: the
+    /// web view's proxy comes from that plan, never from the route of now), and the page's URL at an address.
     struct Source {
-        var client: @MainActor () -> DaemonClient?
-        var route: @MainActor () -> DaemonRoute
+        var connection: @MainActor () -> PlannedClient?
         var url: @MainActor (DaemonAddress) -> URL
     }
 
@@ -61,14 +61,14 @@ import DispatchKit
 
     /// "Try again": a new proof now (the gate's wait after a failure ends), then a fresh page.
     func tryAgain() async {
-        await source.client()?.forgetProof()
+        await source.connection()?.client.forgetProof()
         guard !closed else { return }
         await restart()
     }
 
     /// The model's client changed (a route or an address change): a fresh page with the new client.
     func clientChanged() async {
-        guard source.client() !== client || web == nil else { return }
+        guard source.connection()?.client !== client || web == nil else { return }
         await restart()
     }
 
@@ -94,7 +94,8 @@ import DispatchKit
 
     private func open() async {
         guard !closed else { return }
-        guard let client = source.client() else { load.problem = .unreachable; return }
+        guard let planned = source.connection() else { load.problem = .unreachable; return }
+        let client = planned.client
         let value: String?
         do { value = try await client.cookieValue() }
         catch DaemonError.notProven(let f) { if !closed { load.problem = Self.problem(f) }; return }
@@ -103,12 +104,11 @@ import DispatchKit
         guard let value, let cookie = ThreadWebScreen.accessCookie(address: client.address, value: value) else {
             load.problem = .unreachable; return
         }
-        // The built-in Tailscale route: through the node's proxy only. No proxy (the node is down): no load, never a
-        // direct connection.
+        // The built-in Tailscale route: through the proxy of the client's plan only. No proxy (the node was down at the
+        // plan's read): no load, never a direct connection.
         var proxy: ProxyConfiguration?
-        if client.route == .tailscale {
-            let route = source.route()
-            guard route.kind == .tailscale, let p = await route.proxy() else { if !closed { load.problem = .unreachable }; return }
+        if planned.plan.kind == .tailscale {
+            guard let p = planned.plan.webProxy else { load.problem = .unreachable; return }
             proxy = p
         }
         guard !closed, !again else { return }

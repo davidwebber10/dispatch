@@ -45,8 +45,9 @@ final class ThreadPageTests: XCTestCase {
     }
 
     /// A page in a visible window (a page out of a window may run its timers slowly).
-    private func page(_ client: @escaping @MainActor () -> DaemonClient?, route: DaemonRoute = DirectRoute()) -> ThreadPage {
-        let p = ThreadPage(source: .init(client: client, route: { route },
+    /// `webProxy`: the proxy of the client's plan (a client on the built-in route).
+    private func page(_ client: @escaping @MainActor () -> DaemonClient?, webProxy: ProxyConfiguration? = nil) -> ThreadPage {
+        let p = ThreadPage(source: .init(connection: { client().map { RoutePlan.standIn(for: $0, webProxy: webProxy) } },
                                          url: { ThreadGroups.pageURL(address: $0, sessionId: "s1", terminalId: "t1") }))
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         let w = window ?? UIWindow(windowScene: scene)
@@ -332,7 +333,7 @@ final class ThreadPageTests: XCTestCase {
     func testTheBuiltInRouteWithNoProxyLoadsNothing() async throws {
         let s = try await server(.good)
         let c = try await client(s, route: .tailscale)
-        let p = page({ c }, route: StubRoute(proxy: nil))
+        let p = page({ c }, webProxy: nil)
         await p.start()
         await wait { p.load.problem != nil }
         try await Task.sleep(for: .milliseconds(500))
@@ -353,7 +354,7 @@ final class ThreadPageTests: XCTestCase {
         let s = try await server(.good, host: lan)
         let c = try await client(s, route: .tailscale)
         let dead = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 9))   // nothing listens on port 9
-        let p = page({ c }, route: StubRoute(proxy: dead))
+        let p = page({ c }, webProxy: dead)
         await p.start()
         await wait(.seconds(10)) { p.load.problem != nil }
         try await Task.sleep(for: .milliseconds(500))
@@ -398,13 +399,14 @@ final class ThreadPageTests: XCTestCase {
     }
 }
 
-/// A route of a test: the kind of the built-in node, with a given proxy.
-struct StubRoute: DaemonRoute {
-    let given: ProxyConfiguration?
-    init(proxy: ProxyConfiguration?) { given = proxy }
-    var kind: RouteKind { .tailscale }
-    func configuration() async throws -> URLSessionConfiguration { try await DirectRoute().configuration() }
-    func proxy() async -> ProxyConfiguration? { given }
+extension RoutePlan {
+    /// The plan of a test's client: its route kind, a direct configuration, and `webProxy` for the web view. One plan
+    /// object for each client (a new call makes the same values).
+    @MainActor static func standIn(for client: DaemonClient, webProxy: ProxyConfiguration? = nil) -> PlannedClient {
+        let c = URLSessionConfiguration.ephemeral
+        return PlannedClient(client: client, plan: RoutePlan(kind: client.route, configuration: c, transport: URLSessionTransport(configuration: c),
+                                                             connector: URLSessionConnector(configuration: c), webProxy: webProxy))
+    }
 }
 
 /// A clock that a test moves, with the gate's long waits on it (a wait under 30 s, the 3 s limit of a proof, is real).
