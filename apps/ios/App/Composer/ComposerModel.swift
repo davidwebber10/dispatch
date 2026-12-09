@@ -33,7 +33,12 @@ import DispatchKit
     }
 
     /// There is a text or an attachment to send.
-    var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !extraContent.isEmpty }
+    var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
+
+    /// The attachments of the next message (Task 24), in the order they were added.
+    private(set) var attachments: [Attachment] = []
+    /// Images that are being converted to JPEG; a send waits for none.
+    private(set) var converting = 0
 
     /// The voice button's action (Task 29 sets it).
     @ObservationIgnored var onTalk: (() -> Void)?
@@ -44,8 +49,6 @@ import DispatchKit
     @ObservationIgnored private let draftDelay: Duration
     @ObservationIgnored private var draftTask: Task<Void, Never>?
     @ObservationIgnored private var sending = false
-    /// The attachments (Task 24 fills it); a placeholder so that `hasContent` has one rule.
-    var extraContent: [Int] { [] }
 
     convenience init(model: AppModel) {
         self.init(chat: model.chat, api: model.composerAPI, cache: model.composerCache)
@@ -88,15 +91,60 @@ import DispatchKit
         if let p = project, !projects.contains(where: { $0.id == p.id }) { project = nil }
     }
 
+    // MARK: - Attachments
+
+    static let unreadableImageText = "This image cannot be read."
+
+    /// Adds an item from Photos, the camera, Files or a paste. The check runs here, before any upload: a refused
+    /// item is not added and the notice says why. An image of another type becomes a JPEG off the main thread.
+    func add(data: Data, name: String, mediaType: String) {
+        switch AttachmentRules.check(mediaType: mediaType, bytes: data.count) {
+        case .refused(let why):
+            say(why, error: true)
+        case .image:
+            append(Attachment(id: UUID(), name: name, mediaType: mediaType.lowercased(), data: data, isImage: true))
+        case .file:
+            append(Attachment(id: UUID(), name: name, mediaType: mediaType.lowercased(), data: data, isImage: false))
+        case .convertToJPEG:
+            converting += 1
+            Task {
+                let jpeg = await Task.detached(priority: .userInitiated) { ImageConverter.jpeg(from: data, maxBytes: AttachmentRules.maxImageBytes) }.value
+                converting -= 1
+                guard let jpeg else {
+                    say(ImageConverter.canRead(data) ? AttachmentRules.imageTooBigText : Self.unreadableImageText, error: true)
+                    return
+                }
+                let base = (name as NSString).deletingPathExtension
+                append(Attachment(id: UUID(), name: "\(base.isEmpty ? "image" : base).jpg", mediaType: "image/jpeg", data: jpeg, isImage: true))
+            }
+        }
+    }
+
+    func remove(_ id: UUID) {
+        attachments.removeAll { $0.id == id }
+    }
+
+    /// A refusal from a picker (a file that cannot be read, no camera).
+    func refuse(_ why: String) { say(why, error: true) }
+
+    private func append(_ a: Attachment) {
+        if let why = AttachmentRules.totalRefusal(current: attachments.reduce(0) { $0 + $1.data.count }, adding: a.data.count) {
+            say(why, error: true)
+            return
+        }
+        notice = nil
+        attachments.append(a)
+    }
+
     // MARK: - Submit
 
     /// A slash command runs here; a message is sent (Task 26 moves the send to the Outbox).
     func submit() async {
         let raw = text
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (!t.isEmpty || !extraContent.isEmpty), !sending else { return }
+        guard (!t.isEmpty || !attachments.isEmpty), !sending, converting == 0 else { return }
         notice = nil
-        if extraContent.isEmpty {
+        if attachments.isEmpty {
             if let refusal = slashRefusal(t) { say(refusal, error: true); return }
             switch parseSlash(t) {
             case .stop?:
@@ -152,18 +200,29 @@ import DispatchKit
     /// Until Task 26: the send itself. The box is cleared at once; a failure puts the text back and says why.
     private func send(text t: String, raw: String) async {
         let proj = project
+        let items = attachments
         sending = true
         setText("")
         project = nil
+        attachments = []
         defer { sending = false }
+        // Base64 of up to 36 MB is not work for the main thread.
+        let (images, files) = await Task.detached(priority: .userInitiated) { Self.encode(items) }.value
         do {
-            _ = try await api.send(SendBody(text: t, project: proj?.id, images: [], files: [], clientId: nil))
+            _ = try await api.send(SendBody(text: t, project: proj?.id, images: images, files: files, clientId: nil))
         } catch {
             let now = text
             setText(now.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? raw : "\(raw) \(now)")
             project = project ?? proj
+            attachments = items + attachments
             say("Send failed: \(Self.errorText(error))", error: true)
         }
+    }
+
+    nonisolated static func encode(_ items: [Attachment]) -> ([SendImage], [SendFile]) {
+        let images = items.filter(\.isImage).map { SendImage(media_type: $0.mediaType, data: $0.data.base64EncodedString()) }
+        let files = items.filter { !$0.isImage }.map { SendFile(name: $0.name, media_type: $0.mediaType, data: $0.data.base64EncodedString()) }
+        return (images, files)
     }
 
     private func setText(_ value: String) {

@@ -7,7 +7,7 @@ import UIKit
 struct GrowingTextView: UIViewRepresentable {
     @Binding var text: String
     /// A paste of an image or a file (Task 24). Nil: the text view pastes as usual.
-    var onPasteItems: (([NSItemProvider]) -> Void)?
+    var onPasteItems: (@MainActor ([NSItemProvider]) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
 
@@ -65,7 +65,7 @@ struct GrowingTextView: UIViewRepresentable {
 
 /// The text view of the composer, with its placeholder and the paste of images and files.
 final class ComposerTextView: UITextView {
-    var onPasteItems: (([NSItemProvider]) -> Void)?
+    var onPasteItems: (@MainActor ([NSItemProvider]) -> Void)?
     private let placeholder = UILabel()
 
     static var font: UIFont { Theme.Text.composerText.font() }

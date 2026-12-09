@@ -31,6 +31,8 @@ final class ComposerUITests: XCTestCase {
         let plus = app.buttons["composer-plus"]
         XCTAssertTrue(plus.waitForExistence(timeout: 5))
         plus.tap()
+        for row in ["attach-photos", "attach-camera", "attach-files"] { XCTAssertTrue(app.buttons[row].waitForExistence(timeout: 3), row) }
+        app.buttons["attach-project"].tap()
         let reports = app.buttons["project-Reports"]
         XCTAssertTrue(reports.waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["project-none"].exists)

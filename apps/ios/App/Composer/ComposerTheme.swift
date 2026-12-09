@@ -80,7 +80,7 @@ extension Theme.Metric {
     static let attachMenuIcon: CGFloat = 21
     static let attachMenuShadowRadius: CGFloat = 30
     static let attachMenuShadowY: CGFloat = 22
-    static let attachMenuGap: CGFloat = 10
+    static let attachMenuGap: CGFloat = 17
     static let attachMenuLeading: CGFloat = 2
     /// The list of projects in the menu: at most this tall.
     static let projectListMax: CGFloat = 320
@@ -113,4 +113,8 @@ extension Theme.Metric {
     static let segOnShadowY: CGFloat = 2
     /// The sheet is at most this part of the screen; more scrolls.
     static let sheetMaxFraction: CGFloat = 0.9
+    /// A file chip is at most this wide; a long name is cut in the middle.
+    static let fileChipMaxWidth: CGFloat = 220
+    /// The remove badge takes a tap this far outside its circle.
+    static let removeHitSlop: CGFloat = 6
 }

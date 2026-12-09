@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import DispatchKit
 
 /// The space at the bottom of Chat that the composer covers, in points from the bottom of the screen: the
@@ -20,7 +21,11 @@ struct ComposerLayer: View {
     @State private var keyboard: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
 
-    enum Menu: Equatable { case closed, projects }
+    enum Menu: Equatable { case closed, attach, projects }
+    @State private var showPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showCamera = false
+    @State private var showFiles = false
 
     init(model: AppModel) {
         self.model = model
@@ -41,6 +46,12 @@ struct ComposerLayer: View {
                         .transition(.opacity)
                 }
                 VStack(alignment: .leading, spacing: Theme.Metric.attachMenuGap) {
+                    if menu == .attach {
+                        AttachMenu(project: composer.project?.name, photos: { open { showPhotos = true } }, camera: openCamera,
+                                   files: { open { showFiles = true } }, projects: { menu = .projects })
+                            .padding(.leading, Theme.Metric.attachMenuLeading)
+                            .transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity))
+                    }
                     if menu == .projects {
                         ProjectMenu(composer: composer) { closeMenu() }
                             .padding(.leading, Theme.Metric.attachMenuLeading)
@@ -61,6 +72,24 @@ struct ComposerLayer: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardMoved($0) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { keyboardMoved($0, hide: true) }
         .onChange(of: scenePhase) { _, phase in if phase != .active { composer.saveDraft() } }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images, preferredItemEncoding: .current)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            let composer = composer
+            Task { await Pickers.load(items, into: composer) }
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: Pickers.fileTypes, allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            let composer = composer
+            Task { await Pickers.load(urls, into: composer) }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker(onImage: { composer.addPhoto($0) }, onClose: { showCamera = false }).ignoresSafeArea()
+        }
+        #if DEBUG
+        .onAppear { AttachDemo.run(composer) { menu = .attach } }
+        #endif
     }
 
     /// The keyboard's curve (7) is a spring; this spring has the same shape and length.
@@ -79,13 +108,24 @@ struct ComposerLayer: View {
     private func togglePlus() {
         if menu == .closed {
             dismissKeyboard()
-            menu = .projects
+            menu = .attach
         } else {
             closeMenu()
         }
     }
 
     private func closeMenu() { menu = .closed }
+
+    /// Closes the menu, then shows a picker.
+    private func open(_ show: () -> Void) {
+        menu = .closed
+        show()
+    }
+
+    private func openCamera() {
+        menu = .closed
+        if Pickers.hasCamera { showCamera = true } else { composer.refuse(Pickers.noCameraText) }
+    }
 
     private func openModel() {
         dismissKeyboard()

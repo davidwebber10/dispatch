@@ -21,7 +21,13 @@ struct ComposerView: View {
                     .padding(.trailing, Theme.Metric.composerPaddingLeading - Theme.Metric.composerPaddingTrailing)
                     .accessibilityIdentifier("composer-notice")
             }
-            GrowingTextView(text: $composer.text)
+            if !composer.attachments.isEmpty {
+                AttachmentStrip(attachments: composer.attachments) { composer.remove($0) }
+            }
+            GrowingTextView(text: $composer.text) { providers in
+                let composer = composer
+                Task { await Pickers.load(providers, into: composer) }
+            }
                 .padding(.top, Theme.Metric.composerTextTop)
                 .padding(.bottom, Theme.Metric.composerTextBottom)
                 .padding(.trailing, Theme.Metric.composerPaddingLeading - Theme.Metric.composerPaddingTrailing)
