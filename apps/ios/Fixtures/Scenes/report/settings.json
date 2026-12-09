@@ -1,0 +1,13 @@
+{
+ "harness": "claude",
+ "harnesses": [
+  "claude",
+  "codex"
+ ],
+ "model": null,
+ "effort": "high",
+ "defaultModel": "opus",
+ "fast": true,
+ "fastAvailable": true,
+ "accountId": null
+}

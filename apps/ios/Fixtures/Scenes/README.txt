@@ -42,6 +42,8 @@ scenes of the tool call rows). Run it after a change, then `xcodegen generate`.
   screen 15; the first test run fails (its output is the one of screen 16); the first edit is the diff of screen 17.
 - fold-grow: the fold of fold-running with a thinking text under it; 4 s after the start the run ends and 3 more calls come.
 - fold-200: one fold of 200 calls, then the reply (Task 35).
+- report: a long report (it folds to its head and the first line of its body), a short report, and a reply whose first
+  words link the thread (`[Chat pill thread](/p/<project>/t/<thread>)`). GET /api/terminals/<id> answers both threads.
 - settings: a paired Mac ("Mac mini", Dispatch 4.22.0) with no rows, for Settings (Task 33): the text switch of
   /api/settings/usage-limits (a PUT answers with the value it got), an APNs key, a test notification that fails for
   one device ("iPad"), and the device list. `-open settings` opens Settings; `-sheet connection` the Connection sheet (its last row opens
