@@ -1,7 +1,9 @@
 # Dispatch for iPhone: Chat as a native app (design)
 
-Date: 2026-12-08. Status: design, waits for the owner's approval. Target release: 4.22.0 for the
-daemon parts; the app has its own version (1.0).
+Date: 2026-12-08. Status: approved by the owner on 2026-12-08 ("all one release. looks good").
+Target release: 4.22.0, one release: the daemon parts, the accounts work of the second design,
+and the app (which has its own version, 1.0). 4.22.0 is cut when the app works on the owner's
+iPhone.
 
 Base: `origin/main` at 4.21.0 (`cafee333`), branch `release/4.22.0`.
 

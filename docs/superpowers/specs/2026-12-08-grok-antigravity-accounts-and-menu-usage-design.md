@@ -1,6 +1,7 @@
 # Grok and Antigravity accounts, and usage in the account menu (design)
 
-Date: 2026-12-08. Status: design, waits for the owner's approval. Target release: 4.22.0.
+Date: 2026-12-08. Status: approved by the owner on 2026-12-08 ("all one release. looks good").
+Target release: 4.22.0, in one release with the iPhone app design of the same date.
 
 Base: `origin/main` at 4.21.0 (`cafee333`), branch `release/4.22.0`.
 
