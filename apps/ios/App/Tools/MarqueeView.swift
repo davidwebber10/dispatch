@@ -9,8 +9,9 @@ import DispatchKit
 /// With Reduce Motion the fade stays, the line never moves by itself, and the drag still works.
 final class MarqueeView: UIView {
     var text: String = "" { didSet { if text != oldValue { label.text = text; textChanged() } } }
-    var font: UIFont = Theme.Font.foldLine() { didSet { label.font = font; textChanged() } }
-    var textColor: UIColor = Theme.Color.body { didSet { label.textColor = textColor } }
+    /// A new font restarts the line; the same font again does nothing (review D2: the fold row set it each second).
+    var font: UIFont = Theme.Font.foldLine() { didSet { if !font.isEqual(oldValue) { label.font = font; textChanged() } } }
+    var textColor: UIColor = Theme.Color.body { didSet { if !textColor.isEqual(oldValue) { label.textColor = textColor } } }
     /// A tap on the line (a touch that ended with less than 8 pt of movement).
     var onTap: (() -> Void)?
     private(set) var machine = MarqueeMachine(reduceMotion: UIAccessibility.isReduceMotionEnabled)
@@ -60,7 +61,7 @@ final class MarqueeView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let width = ceil(label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: bounds.height)).width)
-        if measuredFor?.text != text || measuredFor?.width != bounds.width || measuredFor?.font != font {
+        if measuredFor?.text != text || measuredFor?.width != bounds.width || !(measuredFor?.font.isEqual(font) ?? false) {
             measuredFor = (text, bounds.width, font)
             stopMotion()
             machine = MarqueeMachine(reduceMotion: UIAccessibility.isReduceMotionEnabled)

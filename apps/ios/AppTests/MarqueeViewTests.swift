@@ -54,6 +54,57 @@ final class MarqueeViewTests: XCTestCase {
         XCTAssertEqual(v.machine.offset, 0)
     }
 
+    private func running(meta: String) -> FoldRowState {
+        FoldRowState(running: true, line: "Running pnpm vitest run src/components/common/SearchSelect.test.tsx --reporter verbose", meta: meta,
+                     badge: nil, failedTurn: false, diff: nil, kinds: [], open: false, label: "x")
+    }
+
+    /// Review D2: the meta line of a running fold gets a new time each second ("34s" to "35s"). That must not put the
+    /// Marquee line back to its start: after 5 s of new times the line has started to move, and a drag stays.
+    func testANewSecondDoesNotResetTheMarqueeLine() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let w = UIWindow(windowScene: scene)
+        w.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let host = UIViewController()
+        w.rootViewController = host
+        w.makeKeyAndVisible()
+        defer { w.isHidden = true }
+        let cell = FoldRowCell(frame: CGRect(x: 0, y: 100, width: 402, height: 56))
+        host.view.addSubview(cell)
+        cell.show(running(meta: "30s · 6 steps"))
+        cell.layoutIfNeeded()
+        let line = try XCTUnwrap(cell.contentView.subviews.compactMap { $0 as? MarqueeView }.first)
+        XCTAssertTrue(line.machine.edges.right, "the line is longer than the row")
+        for s in 31...35 {
+            try await Task.sleep(for: .seconds(1))
+            cell.show(running(meta: "\(s)s · 6 steps"))
+            cell.layoutIfNeeded()
+        }
+        XCTAssertEqual(line.machine.phase, .out, "after 5 s the line slides (the delay is 3 s)")
+
+        // A drag holds the line; the next second does not move it back.
+        line.beginTouch(at: .zero)
+        line.moveTouch(dx: -60, dy: 0)
+        let held = line.machine.offset
+        XCTAssertLessThan(held, -50)
+        cell.show(running(meta: "36s · 6 steps"))
+        cell.layoutIfNeeded()
+        XCTAssertEqual(line.machine.offset, held, "one second later the line is where the finger put it")
+        XCTAssertTrue(line.machine.held)
+        line.endTouch()
+    }
+
+    /// The same font or text again does not restart the line.
+    func testTheSameFontAgainKeepsTheLine() {
+        let v = view(long)
+        v.beginTouch(at: .zero)
+        v.moveTouch(dx: -90, dy: 0)
+        v.font = Theme.Font.foldLine()
+        v.text = long
+        v.layoutIfNeeded()
+        XCTAssertEqual(v.machine.offset, -90)
+    }
+
     func testADragSwallowsTheTap() {
         let v = view(long)
         var taps = 0

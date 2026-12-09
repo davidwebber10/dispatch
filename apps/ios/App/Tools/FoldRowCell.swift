@@ -111,9 +111,13 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
         let (glyph, tint) = s.failedTurn ? (IconName.warningCircleFill, Theme.Color.red) : (IconName.checkCircleFill, Theme.Color.dim)
         icon.image = glyph.image.withRenderingMode(.alwaysTemplate)
         icon.tintColor = tint
-        line.font = s.running ? Theme.Font.foldLineLive() : Theme.Font.foldLine()
-        line.textColor = s.running ? Theme.Color.text : Theme.Color.sec
-        line.text = s.line
+        // The meta line changes each second: the Marquee line takes a new font only when the run starts or ends, and a
+        // new text only when its text differs (each restarts the line at its start).
+        if old?.running != s.running {
+            line.font = s.running ? Theme.Font.foldLineLive() : Theme.Font.foldLine()
+            line.textColor = s.running ? Theme.Color.text : Theme.Color.sec
+        }
+        if line.text != s.line { line.text = s.line }
         meta.isHidden = !s.running
         meta.text = s.meta
         let showBadge = !s.running && s.badge != nil
