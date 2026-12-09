@@ -38,6 +38,10 @@ import DispatchKit
     // MARK: Send
     /// The sends and the line of a failed turn (Task 26; `TranscriptController+Outbox.swift`).
     var sendState = SendState()
+    // MARK: Composer inset
+    /// The keyboard layout guide's top, as a view (`TranscriptController+Composer.swift`), and its moves under a finger.
+    var keyboardProbe: KeyboardProbe?
+    var interactiveKeyboardMoves = 0
 
     struct Measured: @unchecked Sendable { var node: RowNode; var width: CGFloat; var category: UIContentSizeCategory; var layout: RowLayout }
 
@@ -92,6 +96,7 @@ import DispatchKit
         }
         setUpLatestButton()
         setUpSends()                            // MARK: Send
+        setUpComposerInset()                    // MARK: Composer inset
         ticker.onFrame = { [weak self] in self?.frameTick() }
         updateInsets()
         observeStore()
