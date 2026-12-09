@@ -39,6 +39,8 @@
 	<string>Reach Dispatch on your Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Talk to Chat.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save a picture from the Inbox.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

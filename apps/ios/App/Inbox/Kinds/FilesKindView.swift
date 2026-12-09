@@ -1,0 +1,70 @@
+import SwiftUI
+import UIKit
+import DispatchKit
+
+/// `files`: a list with name, size and type. A tap opens Quick Look for a type it can show, else the share sheet;
+/// each row has Share.
+struct FilesKindView: View {
+    let drop: InboxDrop
+    let files: InboxFileLoader
+    @State private var busy: String?
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Metric.itemCardGap) {
+            if drop.files.isEmpty { ItemHint(text: "This item has no files.") }
+            ForEach(drop.files, id: \.id) { f in row(f) }
+            if let problem { ItemHint(text: problem) }
+            if let text = drop.text, !text.isEmpty { TextKindView(drop: drop) }
+        }
+    }
+
+    private func row(_ f: InboxFile) -> some View {
+        ItemCard {
+            HStack(spacing: Theme.Metric.itemCardGap) {
+                Button { Task { await open(f) } } label: {
+                    HStack(spacing: Theme.Metric.itemCardGap) {
+                        IconView(InboxItem.isImage(f) ? .image : .file, size: Theme.Metric.itemFileIcon)
+                            .foregroundStyle(Theme.Color.accent.swiftUI)
+                        VStack(alignment: .leading, spacing: Theme.Metric.previewTop) {
+                            Text(f.name).themeText(Theme.Text.inboxTitle).foregroundStyle(Theme.Color.text.swiftUI).lineLimit(2)
+                            Text(busy == f.id ? "Loading…" : "\(InboxItem.size(f.size)) · \(f.type)")
+                                .themeText(Theme.Text.meta).foregroundStyle(Theme.Color.dim.swiftUI).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(f.name), \(InboxItem.size(f.size))")
+                .accessibilityHint(InboxItem.canQuickLook(f) ? "Opens Quick Look" : "Opens Share")
+                Button { Task { await share(f) } } label: {
+                    IconView(.export, size: Theme.Metric.itemCopyIcon)
+                        .foregroundStyle(Theme.Color.body.swiftUI)
+                        .frame(width: Theme.Metric.copyPillHeight, height: Theme.Metric.copyPillHeight)
+                        .background(Circle().fill(Theme.Color.itemCopyFill.swiftUI))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Share \(f.name)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func load(_ f: InboxFile) async -> URL? {
+        busy = f.id; problem = nil
+        defer { busy = nil }
+        do { return try await files.file(dropId: drop.id, f) }
+        catch { problem = "Could not load \(f.name)."; return nil }
+    }
+
+    private func open(_ f: InboxFile) async {
+        guard let url = await load(f) else { return }
+        if InboxItem.canQuickLook(f) { ItemPresenter.quickLook([url]) } else { ItemPresenter.share([url]) }
+    }
+
+    private func share(_ f: InboxFile) async {
+        guard let url = await load(f) else { return }
+        ItemPresenter.share([url])
+    }
+}

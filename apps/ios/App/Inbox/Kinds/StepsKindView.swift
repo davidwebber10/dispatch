@@ -1,0 +1,34 @@
+import SwiftUI
+import DispatchKit
+
+/// `steps`: a numbered list; a step with a command has the command's card and its Copy.
+struct StepsKindView: View {
+    let drop: InboxDrop
+
+    var body: some View {
+        let steps = drop.steps ?? []
+        VStack(alignment: .leading, spacing: Theme.Metric.itemGap) {
+            if steps.isEmpty { ItemHint(text: "This item has no steps.") }
+            ForEach(Array(steps.enumerated()), id: \.offset) { k, step in
+                HStack(alignment: .top, spacing: Theme.Metric.itemCardGap) {
+                    Text("\(k + 1)")
+                        .themeText(Theme.Text.itemStepNumber)
+                        .foregroundStyle(Theme.Color.accent.swiftUI)
+                        .frame(width: Theme.Metric.itemStepCircle, height: Theme.Metric.itemStepCircle)
+                        .background(Circle().fill(Theme.Color.accentSoft.swiftUI))
+                        .accessibilityLabel("Step \(k + 1)")
+                    VStack(alignment: .leading, spacing: Theme.Metric.itemCardGap) {
+                        Text(step.text)
+                            .themeText(Theme.Text.itemBody)
+                            .foregroundStyle(Theme.Color.text.swiftUI)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 2)
+                        if let c = step.command, !c.isEmpty { CommandCard(command: c) }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+            }
+        }
+    }
+}

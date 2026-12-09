@@ -1,0 +1,39 @@
+{
+ "projects": [
+  {
+   "id": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "name": "Dispatch"
+  },
+  {
+   "id": "7c1e2a40-5d1f-4b8e-9a0c-2f6b1d3e4a55",
+   "name": "Analytics"
+  }
+ ],
+ "threads": [
+  {
+   "id": "t-ios",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "label": "iOS build",
+   "harness": "claude",
+   "state": "working",
+   "startedBy": "chat",
+   "startedAt": "2026-12-09T13:00:00.000Z",
+   "lastActivityAt": "2026-12-09T14:38:00.000Z",
+   "question": null,
+   "structured": true
+  },
+  {
+   "id": "t-notify",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "label": "Notifications",
+   "harness": "claude",
+   "state": "idle",
+   "startedBy": "user",
+   "startedAt": "2026-12-09T12:00:00.000Z",
+   "lastActivityAt": "2026-12-09T13:50:00.000Z",
+   "question": null,
+   "structured": true
+  }
+ ],
+ "truncated": false
+}

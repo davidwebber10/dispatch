@@ -1,0 +1,54 @@
+import SwiftUI
+import DispatchKit
+
+/// The Inbox over Chat: the list (screen 5) at the root of a navigation stack, so a row pushes its item (screen 6)
+/// and the normal back swipe goes back; the sheet of Send a secret; and the line that says an item went away.
+struct InboxLayer: View {
+    let model: AppModel
+    @Bindable var nav: InboxNavigation
+
+    var body: some View {
+        NavigationStack(path: $nav.path) {
+            InboxScreen(store: model.side.inbox, onBack: { nav.close() }, onOpen: { nav.push($0.id) }, onSendSecret: { nav.sendingSecret = true })
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: String.self) { id in
+                    InboxDetailScreen(app: model, nav: nav, id: id)
+                }
+        }
+        .overlay(alignment: .top) { if let notice = nav.notice { noticeLine(notice) } }
+        .animation(.snappy(duration: 0.25), value: nav.notice)
+        .sheet(isPresented: $nav.sendingSecret) {
+            let api = model.side.api
+            SendSecretSheet(api: api, projects: { try await api.projects() }, reload: model.client.map(ObjectIdentifier.init)) { nav.sendingSecret = false }
+        }
+        // Opened at launch (a notification, `-open`), the list's own first load can run before the Mac is attached:
+        // load it again when the client comes.
+        .task(id: model.client.map(ObjectIdentifier.init)) {
+            if model.client != nil && !model.side.inbox.loaded { await model.side.inbox.load() }
+        }
+        .onAppear { InboxFileLoader.removeAll(keeping: nav.path) }
+        .onDisappear { InboxFileLoader.removeAll() }
+        .onChange(of: nav.path) { old, new in
+            for id in Set(old).subtracting(new) { InboxFileLoader.remove(pageId: id) }
+        }
+        .task(id: nav.notice) {
+            guard nav.notice != nil else { return }
+            try? await Task.sleep(for: .seconds(Theme.Metric.itemNoticeSeconds))
+            if !Task.isCancelled { nav.notice = nil }
+        }
+    }
+
+    private func noticeLine(_ text: String) -> some View {
+        Text(text)
+            .themeText(Theme.Text.status)
+            .foregroundStyle(Theme.Color.text.swiftUI)
+            .padding(.horizontal, Theme.Metric.latestPillPaddingH)
+            .frame(height: Theme.Metric.latestPillHeight)
+            .background(Capsule().fill(Theme.Color.raised2.swiftUI))
+            .overlay(Capsule().strokeBorder(Theme.Color.hair2.swiftUI, lineWidth: Theme.Metric.hairline))
+            .padding(.top, Theme.Metric.topBarHeight + Theme.Metric.itemTop)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .accessibilityIdentifier("inbox-notice")
+            .onTapGesture { nav.notice = nil }
+    }
+}

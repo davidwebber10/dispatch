@@ -8,6 +8,8 @@ import DispatchKit
     let api = ClientBox()
     let inbox: InboxStore
     let threads: ThreadsStore
+    /// Where the Inbox is (Task 28): open, the item page, Send a secret.
+    let nav = InboxNavigation()
 
     init() {
         inbox = InboxStore(api: api)
@@ -33,6 +35,7 @@ import DispatchKit
         case .pluginData:
             let inbox = inbox
             Task { await inbox.apply(event) }
+            nav.apply(event)
         case .terminal:
             threads.apply(event)
         default:

@@ -1,0 +1,79 @@
+import Foundation
+import Observation
+import DispatchKit
+
+/// One Inbox item's page: the drop (from the list at once, then fresh from the Mac), its read mark and Delete.
+/// It never holds a secret's value (a drop answer has none; `SecretReveal` fetches it on request).
+@MainActor @Observable final class InboxDetailModel {
+    enum Phase: Equatable { case loading, ready, failed(String), gone, deleted }
+
+    static let goneText = "This item is no longer in the Inbox."
+
+    let id: String
+    private(set) var drop: InboxDrop?
+    private(set) var phase: Phase
+
+    @ObservationIgnored private let store: InboxStore
+    @ObservationIgnored private let api: InboxAPI
+
+    init(id: String, store: InboxStore, api: InboxAPI) {
+        self.id = id
+        self.store = store
+        self.api = api
+        let d = store.drops.first { $0.id == id }
+        drop = d
+        phase = d == nil ? .loading : .ready
+    }
+
+    /// Marks the item read (the store's optimistic mark when the list has it; else the route and the count again),
+    /// then reads it fresh. A 404 closes the page.
+    func load() async {
+        if let d = store.drops.first(where: { $0.id == id }) {
+            if !d.read { await store.open(id) }
+            if let now = store.drops.first(where: { $0.id == id }) { drop = now }
+        }
+        do {
+            var fresh = try await api.drop(id)
+            if !fresh.read && !store.drops.contains(where: { $0.id == id }) {
+                // Not in the list (a notification, an older page): the route itself, then the badge.
+                if let marked = try? await api.markRead(id) { fresh = marked }
+                await store.refreshUnread()
+            }
+            drop = fresh
+            if phase != .deleted { phase = .ready }
+        } catch DaemonError.http(status: 404, _) {
+            if phase != .deleted { phase = .gone }
+        } catch {
+            if drop == nil { phase = .failed(Self.text(error)) }
+        }
+    }
+
+    /// A `plugin:data` event for this item: deleted closes the page; a change reads the item again (a 404 closes it).
+    func dropChanged(deleted: Bool) async {
+        guard phase == .ready || phase == .loading else { return }
+        if deleted { phase = .gone; return }
+        do { drop = try await api.drop(id); phase = .ready }
+        catch DaemonError.http(status: 404, _) { phase = .gone }
+        catch {}
+    }
+
+    /// Delete (after the owner said yes): the store's delete when the list has the item, else the route.
+    func delete() async {
+        if store.drops.contains(where: { $0.id == id }) {
+            await store.delete(id)
+            phase = .deleted
+            return
+        }
+        do { try await api.delete(id); phase = .deleted }
+        catch DaemonError.http(status: 404, _) { phase = .deleted }
+        catch { phase = .failed(Self.text(error)) }
+    }
+
+    private static func text(_ error: Error) -> String {
+        switch error {
+        case DaemonError.http(_, let e): e
+        case DaemonError.unreachable: "No answer from the Mac."
+        default: "The item could not load."
+        }
+    }
+}

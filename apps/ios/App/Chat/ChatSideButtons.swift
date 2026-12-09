@@ -5,13 +5,14 @@ import DispatchKit
 /// the Chat menu (`dotsThree`: Search and Tool calls; Task 22), the Threads sheet (`treeStructure`, the count that needs you; Task 30) and the Inbox (`tray`, the unread count; Task 27). ChatScreen draws this layer over the conversation.
 struct ChatSideButtons: View {
     let model: AppModel
-    @State private var showInbox = false
     @State private var showUpdate = false
     @State private var showThreads = false
     @State private var showSearch = false
     @State private var openThread: PaneThread?
 
     private var inbox: InboxStore { model.side.inbox }
+    /// Open or not, and the item page (Task 28): on the model, so a notification can open an item.
+    private var nav: InboxNavigation { model.side.nav }
     private var threads: ThreadsStore { model.side.threads }
     /// Off only when the Mac answered and has no `inbox-v1`; with no answer yet the button works.
     private var inboxOn: Bool { model.facts.map { $0.has(.inbox) } ?? true }
@@ -31,8 +32,8 @@ struct ChatSideButtons: View {
             }
             // The buttons sit at the real safe area, level with the status line of ChatScreen.
 
-            if showInbox {
-                InboxScreen(store: inbox, onBack: { showInbox = false })
+            if nav.isOpen {
+                InboxLayer(model: model, nav: nav)
                     .transition(.move(edge: .trailing))
                     .zIndex(1)
             }
@@ -44,7 +45,7 @@ struct ChatSideButtons: View {
             }
             .zIndex(2)
         }
-        .animation(.snappy(duration: 0.3), value: showInbox)
+        .animation(.snappy(duration: 0.3), value: nav.isOpen)
         .sheet(isPresented: $showSearch) {
             SearchSheet(chat: model.client) { hit in Task { await model.chat.open(at: hit.i) } }
         }
@@ -79,11 +80,14 @@ struct ChatSideButtons: View {
         .onChange(of: showThreads, initial: true) { _, shown in model.push.threadsSheetShown = shown }
         .onChange(of: inbox.unread) { _, unread in Task { await model.push.badge(unread) } }
         #if DEBUG
-        // A screen check opens the Inbox or the Threads sheet at launch: `-open inbox`, `-open threads`.
+        // A screen check opens the Inbox or the Threads sheet at launch: `-open inbox`, `-open threads`;
+        // an Inbox item `-open item:<id>`, and Send a secret `-open send-secret`.
         .onAppear {
             let args = ProcessInfo.processInfo.arguments
             guard let i = args.firstIndex(of: "-open"), let what = args.dropFirst(i + 1).first else { return }
-            if what == "inbox" { showInbox = true }
+            if what == "inbox" { nav.isOpen = true }
+            if what.hasPrefix("item:") { model.openInboxItem(String(what.dropFirst(5))) }
+            if what == "send-secret" { nav.isOpen = true; nav.sendingSecret = true }
             if what == "threads" { showThreads = true }
         }
         #endif
@@ -104,7 +108,7 @@ struct ChatSideButtons: View {
 
     private var inboxButton: some View {
         Button {
-            if inboxOn { showInbox = true } else { showUpdate = true }
+            if inboxOn { nav.isOpen = true } else { showUpdate = true }
         } label: {
             RoundIcon(icon: .tray)
                 .opacity(inboxOn ? 1 : 0.4)

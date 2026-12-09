@@ -11,6 +11,10 @@ starts paired at http://mini.tail1a2b.ts.net:3456, but `pairing` and `pairing-42
   add `-now 2026-12-09T14:41:00Z` for fresh usage). The accounts and the usage are by hand. A PUT of the settings is kept
   for the next GET, and `-requestLog <path>` writes each request line to that file (SceneTransport).
 - inbox: screen 5, the six rows of the mockup (3 unread). Add `-now 2026-12-09T14:41:00Z` for the mockup's times, `-open inbox` to open it.
+- inbox-items: screen 6 and Send a secret (Task 28): the six rows of screen 5, then one item of each other kind, an
+  expired secret (its route answers 410), a drop with kind null, a kind from a newer Mac, a text of 64 KB, a table of
+  1,000 rows and an item that the Mac removed (404). `-open item:d-install` opens screen 6 at launch, `-open send-secret`
+  the sheet. A scene skips Face ID. scripts/make-inbox-items-scene.py writes it.
 - threads: screen 8, five threads of Chat (bells on for two) and one thread of the owner with no bell (not listed). `-open threads` opens the sheet.
 - push: the inbox scene and the threads of the threads scene (GET /api/terminals/<id>). `-openPush <kind>` gives
   Fixtures/Push/<kind>.apns to the handler of a tap, as from a cold start (Task 31). `-askPush` shows the permission sheet.
