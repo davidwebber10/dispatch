@@ -57,6 +57,26 @@ final class FakeInboxAPI: InboxAPI {
         #expect(s.drops.map(\.id) == ["d2"]);  #expect(api.box.withLock { $0.listCalls.last?.unreadOnly } == true)
     }
 
+    /// Review G9e: the Inbox layer and the Inbox screen both ask for the first load when the Inbox opens; the list
+    /// loads one time.
+    @Test func twoFirstLoadsAtTheSameTimeAskOnce() async {
+        let inner = FakeInboxAPI(drops: [drop(.command, id: "d1", createdAt: "2026-12-09T09:00:00Z")], unread: 1)
+        let api = GatedInboxAPI(inner)
+        let s = InboxStore(api: api)
+        async let a: Void = s.load()          // InboxScreen's .task
+        async let b: Void = s.loadOnce()      // InboxLayer's .task
+        while api.waiting == 0 { await Task.yield() }
+        for _ in 0..<20 { await Task.yield() }
+        api.release()
+        _ = await (a, b)
+        #expect(inner.box.withLock { $0.listCalls.count } == 1)
+        #expect(s.loaded && s.drops.map(\.id) == ["d1"])
+        await s.loadOnce()
+        #expect(inner.box.withLock { $0.listCalls.count } == 1, "a loaded list does not load again by itself")
+        await s.load()
+        #expect(inner.box.withLock { $0.listCalls.count } == 2, "Pull to refresh and a filter still load")
+    }
+
     @Test func loadMoreAsksBeforeTheLastRow() async {
         let many = (0..<70).map { drop(.text, id: "d\($0)", createdAt: String(format: "2026-12-09T09:00:00.%03dZ", 999 - $0)) }   // newest first
         let api = FakeInboxAPI(drops: many, unread: 70)

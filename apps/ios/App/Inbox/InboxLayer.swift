@@ -25,7 +25,7 @@ struct InboxLayer: View {
         // Opened at launch (a notification, `-open`), the list's own first load can run before the Mac is attached:
         // load it again when the client comes.
         .task(id: model.client.map(ObjectIdentifier.init)) {
-            if model.client != nil && !model.side.inbox.loaded { await model.side.inbox.load() }
+            if model.client != nil { await model.side.inbox.loadOnce() }   // joins the screen's first load (review G9e)
         }
         .onAppear { InboxFileLoader.removeAll(keeping: nav.path) }
         .onDisappear { InboxFileLoader.removeAll() }
