@@ -48,9 +48,10 @@ describe('the test build and the production build', () => {
     const t = routeTable(testBuild());
     const p = routeTable(productionBuild());
     expect(t.length).toBeGreaterThan(150);
-    // The sign-in route belongs to the gate, and the test build has no gate. It is the one difference.
-    expect(p.filter((r) => !t.includes(r))).toEqual(['POST /api/access/login']);
-    expect(p.filter((r) => r !== 'POST /api/access/login')).toEqual(t);
+    // The sign-in route and the address check of the iPhone app belong to the gate, and the test build has no gate. They are the one difference.
+    const gateOnly = ['POST /api/access/login', 'POST /api/access/prove'];
+    expect(p.filter((r) => !t.includes(r))).toEqual(gateOnly);
+    expect(p.filter((r) => !gateOnly.includes(r))).toEqual(t);
     for (const must of ['/usage-limits/refresh', '/terminals/stalls', 'accounts', '/api/whoami', '/api/access/devices']) expect(t.some((r) => r.includes(must)), must).toBe(true);
   });
 

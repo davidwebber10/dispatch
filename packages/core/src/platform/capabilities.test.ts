@@ -10,7 +10,7 @@ import { TOOLS } from '../overseer/agency-mcp.js';
 
 describe('the advertised capabilities are true of this tree', () => {
   test('the list', () => {
-    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page']);
+    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1']);
     // company-claude-v1 is a fact of the moment (os/login-policy.ts, login-policy.test.ts), like privsep-v1.
   });
   test('inbox-v1: the Inbox routes exist, each has a row in the business table, and the secret value is refused there', async () => {
@@ -134,6 +134,11 @@ describe('the advertised capabilities are true of this tree', () => {
       setProfileSource(() => 'developer');
       expect(boxCapabilities()).toContain('apns-v1');
     } finally { setProfileSource(() => fallbackProfile(process.env)); }
+  });
+  test('access-prove-v1: the route has a row in the business table that every caller may use, and the gate mounts it', async () => {
+    expect(BUSINESS_ROUTES['POST /api/access/prove']?.business).toBe('allow');
+    const fs = await import('node:fs');
+    expect(fs.readFileSync(new URL('../daemon/wire-auth.ts', import.meta.url), 'utf8')).toContain("login.post('/api/access/prove'");
   });
   test('notify-v1: the tool and its route exist', () => {
     expect(TOOLS.some((t) => t.name === 'notify')).toBe(true);

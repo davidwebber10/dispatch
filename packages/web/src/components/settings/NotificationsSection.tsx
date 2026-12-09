@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { api } from '../../api/client';
+import { hostCopy } from '../../lib/hostCopy';
 import { useSettings } from '../../stores/settings';
 import { useUsageLimitSettings } from './UsageLimitsSection';
 import { PushSubscriptionsList } from './PushSubscriptionsList';
@@ -29,9 +31,50 @@ function MessageTextGroup() {
   );
 }
 
+/** The two browser switches of the daemon's notification settings (final review D1). Absent in an older daemon's answer: on. */
+type BrowserKinds = { browserChatReplies: boolean; browserInboxItems: boolean };
+const browserKindsOf = (s: object): BrowserKinds => {
+  const o = s as Partial<BrowserKinds>;
+  return { browserChatReplies: o.browserChatReplies !== false, browserInboxItems: o.browserInboxItems !== false };
+};
+
+/**
+ * Whether browsers (Web Push: a browser or the installed web app) get Chat replies and new Inbox items. All
+ * browsers; the iPhone app, thread bells and notices are not affected. Its own copy of the two values: the
+ * usage broadcast does not carry them. A failed save rolls the row back.
+ */
+function BrowserKindsGroup() {
+  const [cfg, setCfg] = useState<BrowserKinds | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.getUsageLimitSettings().then((s) => { if (alive) setCfg(browserKindsOf(s)); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const save = (field: keyof BrowserKinds) => {
+    if (!cfg) return;
+    const prior = cfg;
+    setCfg({ ...cfg, [field]: !cfg[field] });
+    setErr(null);
+    api.setUsageLimitSettings({ [field]: !cfg[field] } as never)
+      .then((s) => setCfg(browserKindsOf(s)))
+      .catch(() => { setErr(hostCopy('settings.save.failed', 'Could not save. The daemon kept the old value.')); setCfg(prior); });
+  };
+  const hint = 'Turn this off if the iPhone app also notifies you.';
+  return (
+    <SettingsGroup title="Browsers" footer={err ? <span role="alert" style={{ color: 'var(--color-status-red)' }}>{err}</span> : undefined}>
+      <SettingsRow label="Chat replies in browser notifications" hint={hint}
+        control={cfg ? <Toggle on={cfg.browserChatReplies} onClick={() => save('browserChatReplies')} label="Chat replies in browser notifications" /> : null} />
+      <SettingsRow label="Inbox items in browser notifications" hint={hint}
+        control={cfg ? <Toggle on={cfg.browserInboxItems} onClick={() => save('browserInboxItems')} label="Inbox items in browser notifications" /> : null} />
+    </SettingsGroup>
+  );
+}
+
 /**
  * Settings → Notifications. This device: whether this browser or phone receives push. Usage alerts:
- * the alert the daemon sends beyond the per-thread bell. Message text: the text switch. The iPhone app: its
+ * the alert the daemon sends beyond the per-thread bell. Message text: the text switch. Browsers: whether
+ * browsers get Chat replies and Inbox items. The iPhone app: its
  * APNs key. Then the devices that receive them.
  */
 export function NotificationsSection() {
@@ -59,6 +102,7 @@ export function NotificationsSection() {
       </SettingsGroup>
       <UsageAlertGroup />
       <MessageTextGroup />
+      <BrowserKindsGroup />
       <IphoneAppCard />
       <PushSubscriptionsList />
     </SettingsPage>

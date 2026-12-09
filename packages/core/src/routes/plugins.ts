@@ -232,6 +232,25 @@ function writerOf(req: Request): pluginData.Writer | null {
   return { terminalId: p.terminalId, sessionId: c?.sessionId ?? '', label: c?.label ?? null };
 }
 
+/**
+ * An Inbox item that a thread key writes, bound to that key (security review S3): `terminalId` and `sessionId`
+ * come from the key, whatever the body says. A body that named another thread or project also loses the
+ * labels it stored with it (`terminalLabel`, `sessionName`), which become the key's own. The Inbox tool
+ * writes the key's own ids (packages/plugins/previews/mcp/server.mjs), so its items are kept as they are.
+ * A value that is not a plain object is kept as it is (it is not an item and never rings).
+ */
+function boundToWriter(db: Database.Database, value: unknown, writer: pluginData.Writer): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const v = value as Record<string, unknown>;
+  const sessionId = writer.sessionId || null;
+  if (v.terminalId === writer.terminalId && v.sessionId === sessionId) return value;
+  const named = 'terminalId' in v || 'sessionId' in v;
+  return {
+    ...v, terminalId: writer.terminalId, sessionId,
+    ...(named ? { terminalLabel: writer.label, sessionName: (sessionId && sessionsDb.getById(db, sessionId)?.name) || null } : {}),
+  };
+}
+
 /** The drop kinds of the Inbox tool (packages/plugins/previews/mcp/kinds.mjs): only these are logged by name. */
 const INBOX_KINDS = new Set(['command', 'link', 'code', 'secret', 'steps', 'diff', 'table', 'doc', 'text', 'images', 'files']);
 
@@ -437,19 +456,21 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
     try {
       const writer = writerOf(req);
       const isDrop = req.params.id === INBOX_PLUGIN && req.params.key.startsWith(INBOX_DROP_PREFIX);
+      // A thread key's Inbox item names the key's thread and project (security review S3): never another thread.
+      const value = isDrop && writer ? boundToWriter(db, body.value, writer) : body.value;
       // A new Inbox item (review B2): no doc with this key yet, and `newInboxItem` (a thread key or a plugin key
       // wrote a real, unseen item that was made just now). A later write (seen, renamed), an owner write, and a
       // write that brings back a deleted item send no notification.
       const source = isDrop ? inboxSourceOf(req) : null;
       const fresh = source !== null && !pluginData.getDoc(db, req.params.id, req.params.key)
-        && newInboxItem(body.value, req.params.key.slice(INBOX_DROP_PREFIX.length), Date.now());
-      const doc = pluginData.setDoc(db, req.params.id, req.params.key, body.value, writer);
+        && newInboxItem(value, req.params.key.slice(INBOX_DROP_PREFIX.length), Date.now());
+      const doc = pluginData.setDoc(db, req.params.id, req.params.key, value, writer);
       plugins.broadcast({ type: 'plugin:data', id: req.params.id, key: req.params.key });
-      if (isDrop) logInboxPut(req.params.key, body.value, writer, req);
+      if (isDrop) logInboxPut(req.params.key, value, writer, req);
       if (fresh && limits.onInboxDrop) {
-        const value = body.value as { title?: unknown } | null;
+        const v = value as { title?: unknown } | null;
         // Only the title: never `text` (a secret's value) and never `note`.
-        const title = value && typeof value === 'object' && typeof value.title === 'string' ? value.title : '';
+        const title = v && typeof v === 'object' && typeof v.title === 'string' ? v.title : '';
         try { limits.onInboxDrop({ dropId: req.params.key.slice(INBOX_DROP_PREFIX.length), title, source: source! }); }
         catch (err) { console.warn('[push] the Inbox notification failed:', err instanceof Error ? err.message : String(err)); }
       }

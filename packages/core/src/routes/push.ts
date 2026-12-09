@@ -1,10 +1,12 @@
-import type { Router } from 'express';
+import type { Request, Router } from 'express';
 import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
 import { PushLimitError, type PushService } from '../push/service.js';
 import { deviceLabelFromUserAgent } from '../push/label.js';
 import { isAllowedPushEndpoint } from '../push/endpoints.js';
+import { cookieDeviceOf } from './push-apns.js';
 
-export function createPushRouter(push: PushService): Router {
+export function createPushRouter(push: PushService, deps: { deviceOf?: (req: Request) => string | null } = {}): Router {
+  const deviceOf = deps.deviceOf ?? cookieDeviceOf;
   const router = policyRouter();
   router.get('/key', (_req, res) => res.json({ publicKey: push.getPublicKey() }));
   router.post('/subscribe', (req, res) => {
@@ -35,9 +37,11 @@ export function createPushRouter(push: PushService): Router {
     push.unsubscribe(req.body.deviceId);
     res.json({ ok: true });
   });
-  // Owner-strict (review B5): a report of Chat in the foreground silences the Chat notification on every device,
-  // so a local process with no credential may not send one. The web page (same-origin) and a signed-in device
-  // (the app's cookie) pass.
+  // Owner-strict (review B5): a report of Chat in the foreground silences the Chat notification on every device.
+  // Who passes (route-policy.ts `ownerOnlyStrict`): the owner's credential (a device cookie, the access token);
+  // a caller with no credential that the gate admitted (on this computer, or the owner's tailnet) only when it
+  // sends an `Origin` header or `Sec-Fetch-Site: same-origin`. That is a drift check, not a lock (SEC-05): a
+  // process on this computer that sets the header by hand passes, as the web page does. Any key gets 403.
   router.post('/presence', ownerOnlyStrict, (req, res) => {
     const { deviceId, foreground, activeTerminalId, view } = req.body ?? {};
     if (typeof deviceId !== 'string' || typeof foreground !== 'boolean') return res.status(400).json({ error: 'deviceId + foreground required' });
@@ -46,7 +50,13 @@ export function createPushRouter(push: PushService): Router {
     }
     // 4.22.0: `view: 'chat'` while Chat is on the screen (design 6.3). No view, or null: not Chat.
     if (view !== undefined && view !== null && view !== 'chat') return res.status(400).json({ error: "view must be 'chat'" });
-    push.setPresence(deviceId, foreground, activeTerminalId ?? null, view === 'chat' ? 'chat' : null);
+    // Security review S8: a signed-in device (a device cookie) reports for itself. A body id that differs is
+    // ignored, except as the Web Push subscription of that browser (its own id in localStorage), so its thread
+    // bells stay quiet while it views the thread. A caller with no device cookie keeps the id of its body.
+    const own = deviceOf(req);
+    const id = own ?? deviceId;
+    const webPushId = own && deviceId !== own && push.hasWebPushDevice(deviceId) ? deviceId : null;
+    push.setPresence(id, foreground, activeTerminalId ?? null, view === 'chat' ? 'chat' : null, webPushId);
     res.json({ ok: true });
   });
   return router;

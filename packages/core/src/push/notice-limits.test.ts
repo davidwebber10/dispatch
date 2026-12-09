@@ -1,6 +1,6 @@
 // Review B2(c): the limits of the Inbox sender and the daemon-wide limit of notify and Inbox notifications.
 import { describe, expect, it } from 'vitest';
-import { createNoticeLimits, DAEMON_NOTICE_LIMIT, INBOX_SOURCE_LIMIT, NOTICE_WINDOW_MS } from './notice-limits.js';
+import { createNoticeLimits, DAEMON_NOTICE_LIMIT, INBOX_SOURCE_LIMIT, NOTICE_WINDOW_MS, THREAD_NOTICE_LIMIT } from './notice-limits.js';
 
 const HOUR = 3_600_000;
 
@@ -24,6 +24,18 @@ describe('notice limits', () => {
     expect(limits.allowInbox('plugin:p1')).toBe(true);
     tick(HOUR - 12 * 60_000 + 1);
     expect(limits.allowInbox('thread:t1')).toBe(true);
+  });
+
+  it('a thread has one budget of 6 in a rolling hour (security review S3); a refusal counts nothing', () => {
+    const { limits, tick } = make();
+    expect(THREAD_NOTICE_LIMIT).toBe(6);
+    for (let k = 0; k < 6; k++) { expect(limits.allowThread('t1')).toBe('ok'); tick(60_000); }
+    expect(limits.allowThread('t1')).toBe('thread');
+    expect(limits.allowThread('t2')).toBe('ok');
+    tick(HOUR - 6 * 60_000 + 1);
+    expect(limits.allowThread('t1')).toBe('ok');
+    for (let k = 0; k < DAEMON_NOTICE_LIMIT; k++) limits.allowInbox(`plugin:p${k}`);
+    expect(limits.allowThread('t3')).toBe('daemon');
   });
 
   it('one daemon-wide limit covers notices and Inbox items together: 60 in a rolling hour', () => {

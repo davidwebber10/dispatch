@@ -50,6 +50,19 @@ afterEach(() => {
 });
 
 describe('checkForUpdateOnce', () => {
+  // Final review D4: a check that is in flight when the daemon stops answers after the database closed.
+  it('a check whose answer arrives after the database closed writes nothing, broadcasts nothing, and does not reject', async () => {
+    const broadcaster = fakeBroadcaster();
+    let answer!: (r: Response) => void;
+    const fetchImpl = vi.fn().mockImplementation(() => new Promise<Response>((r) => { answer = r; }));
+    const run = checkForUpdateOnce(db, broadcaster, { currentVersion: '1.0.0', fetchImpl, git: onMain() });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalled());
+    db.close();
+    answer(releaseResponse([release('v1.2.0')]));
+    await expect(run).resolves.toBeUndefined();
+    expect(broadcaster.events).toEqual([]);
+  });
+
   it('broadcasts update:available and persists app_state when the release is newer', async () => {
     const broadcaster = fakeBroadcaster();
     const fetchImpl = vi.fn().mockResolvedValue(releaseResponse([release('v1.2.0')]));

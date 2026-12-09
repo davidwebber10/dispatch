@@ -63,6 +63,8 @@ export type VoiceFeed =
 export type { VoiceRecord } from '../voice/target.js';
 import type { VoiceRecord } from '../voice/target.js';
 import { createThreadDirectory } from '../voice/directory.js';
+import { cleanNoticeLine } from '../push/thread-notify.js';
+import { TITLE_PART_MAX } from '../push/notify.js';
 /** What the voice may read of Chat on request (the `chat_status` tool). Texts are raw: the voice layer scrubs them. */
 /** What a voice session starts with (voice/context.ts builds the text). Texts are raw: the voice layer scrubs them. */
 export interface VoiceContextRaw {
@@ -792,13 +794,15 @@ export class EndlessService {
   /**
    * A thread's notice (the `notify` tool, 4.22.0): one `work` row, `[<thread label>] notice: <text>`, with the
    * thread as `ref`. It starts no turn: Chat reads it at its next turn, as it reads a report. Answers the row's
-   * `i`, or null when Chat is not ready or the thread is unknown. The caller cleaned the text to one line.
+   * `i`, or null when Chat is not ready or the thread is unknown. The caller cleaned the text to one line; the
+   * label (a thread can set it) is cleaned here the same way and clipped to the label part of a notice title.
    */
   logNotice(terminalId: string, text: string): number | null {
     if (this.phase !== 'ready' || this.closed) return null;
     const t = terminalsDb.getById(this.o.db, terminalId);
     if (!t) return null;
-    const written = this.log({ kind: 'work', text: `[${t.label || terminalId}] notice: ${text}`, project: t.session_id, ref: terminalId });
+    const label = cleanNoticeLine(t.label, TITLE_PART_MAX) || terminalId;
+    const written = this.log({ kind: 'work', text: `[${label}] notice: ${text}`, project: t.session_id, ref: terminalId });
     return written.length ? written[0].i : null;
   }
 

@@ -117,6 +117,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/host-context': allow(),
   'GET /api/bootstrap': allow(),
   'POST /api/access/login': allow(), // the sign-in page of a local install
+  'POST /api/access/prove': allow(), // the iPhone app's address check (no credential; it gives a key nothing more)
   'GET /api/access/no-credential-stats': devices,
   'POST /api/access/pair-code': devices,
   'GET /api/access/devices': devices,
