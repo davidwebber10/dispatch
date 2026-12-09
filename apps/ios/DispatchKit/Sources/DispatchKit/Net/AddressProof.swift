@@ -149,11 +149,15 @@ public actor ProofGate {
     private var renewal: Task<Void, Never>?
     /// The credential of the last good proof (in memory only; the renewal proves with it).
     private var provenValue: String?
+    /// False from `.background` until `.active` (security check 4, F1): the gate keeps no proof, and each request that
+    /// needs one makes its own fresh proof first (it allows only that request; no renewal runs).
+    private var active: Bool
 
     deinit { expiry?.cancel(); renewal?.cancel() }
 
-    init(address: DaemonAddress, route: RouteKind, transport: HTTPTransport, userAgent: String, options: Options) {
+    init(address: DaemonAddress, route: RouteKind, transport: HTTPTransport, userAgent: String, options: Options, active: Bool = true) {
         needed = address.isPlainHTTP && route == .direct
+        self.active = active
         var c = URLComponents(url: address.url, resolvingAgainstBaseURL: false)!
         c.path = AddressProof.path
         url = c.url!
@@ -166,7 +170,7 @@ public actor ProofGate {
     public var isGood: Bool { !needed || fresh }
 
     private var fresh: Bool {
-        guard let provenAt else { return false }
+        guard active, let provenAt else { return false }
         return options.now() - provenAt < AddressProof.maxAge
     }
 
@@ -178,6 +182,13 @@ public actor ProofGate {
             if fresh { return .success(()) }
             if let f = lastFailure, options.now() - f.at < f.wait { return .failure(f.failure) }
             let gen = generation
+            if !active {
+                // Not active (security check 4, F1): a fresh proof of its own for this one request; nothing is kept.
+                let result = await Self.prove(url: url, cookieValue: cookieValue, transport: transport, userAgent: userAgent, options: options)
+                guard gen == generation else { continue }
+                failed(result)
+                return result
+            }
             let task: Task<Result<Void, ProofFailure>, Never>
             if let a = attempt, a.gen == gen {
                 task = a.task
@@ -190,21 +201,33 @@ public actor ProofGate {
             if let a = attempt, a.gen == gen, a.task == task { attempt = nil }
             // Dropped while it ran (a path change, a foreground): its answer may be of the old network. Again.
             guard gen == generation else { continue }
-            switch result {
-            case .success:
-                lastFailure = nil
-                // Each good proof starts its own 10 minutes (an expired time is renewed, security review 2, B3).
-                proven(cookieValue)
-            case .failure(let f):
-                let busy = f == .unreachable(AddressProof.tooManyTriesCode)
-                lastFailure = (f, options.now(), busy ? AddressProof.tooManyTriesWait : AddressProof.retryAfter)
-            }
+            failed(result)
+            // Each good proof starts its own 10 minutes (an expired time is renewed, security review 2, B3).
+            if case .success = result { proven(cookieValue) }
             return result
         }
     }
 
+    /// Keeps the failure of an attempt for the wait of `retryAfter` (`tooManyTriesWait` for a 429); a success clears it.
+    private func failed(_ result: Result<Void, ProofFailure>) {
+        switch result {
+        case .success: lastFailure = nil
+        case .failure(let f):
+            let busy = f == .unreachable(AddressProof.tooManyTriesCode)
+            lastFailure = (f, options.now(), busy ? AddressProof.tooManyTriesWait : AddressProof.retryAfter)
+        }
+    }
+
+    /// The app's state (security check 4, F1): false at `.background` drops the proof (with the drop event); true at
+    /// `.active` starts with no proof (none was kept while not active).
+    public func setActive(_ value: Bool) {
+        guard value != active else { return }
+        active = value
+        if !value { forget() }
+    }
+
     /// The client that just completed the sign-in: the same machine just made the credential.
-    func markProven(_ cookieValue: String) { if needed { proven(cookieValue) } }
+    func markProven(_ cookieValue: String) { if needed, active { proven(cookieValue) } }
 
     /// A good proof now, the wait of its end, and (while it is held) the wait of its renewal.
     private func proven(_ cookieValue: String) {
@@ -221,7 +244,7 @@ public actor ProofGate {
     }
 
     /// Keeps the proof good while the handle is held: a new proof at `renewAfter`. Only plain http on the direct route
-    /// has a proof; elsewhere a hold does nothing.
+    /// has a proof; elsewhere, and while the gate is not active, a hold does nothing.
     public func hold() -> UUID {
         let id = UUID()
         holders.insert(id)
@@ -237,7 +260,7 @@ public actor ProofGate {
 
     private func scheduleRenewal() {
         renewal?.cancel(); renewal = nil
-        guard needed, !holders.isEmpty, let provenAt, let value = provenValue else { return }
+        guard needed, active, !holders.isEmpty, let provenAt, let value = provenValue else { return }
         let wait = max(.zero, provenAt + AddressProof.renewAfter - options.now())
         let gen = generation, sleep = options.sleep
         renewal = Task { [weak self] in

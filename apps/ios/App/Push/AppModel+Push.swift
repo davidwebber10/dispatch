@@ -68,7 +68,7 @@ extension AppModel: PushPlaces {
             // Its own client with a plan of its own (one read of the route), behind its own gate (security A1): on plain
             // http on the direct route the Reply proves the address first.
             if let plan = try? await makePlan(route) {
-                api = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport, appVersion: environment.appVersion, route: plan.kind)
+                api = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport, appVersion: environment.appVersion, route: plan.kind, proofActive: appActive)
             }
         }
         return ReplyHandler(api: api, cache: composerCache, notify: push.system, credential: environment.credentials.read)

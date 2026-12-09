@@ -75,7 +75,13 @@ import DispatchKit
 
     @ObservationIgnored let environment: AppEnvironment
     @ObservationIgnored private let cache: ChatCache
-    @ObservationIgnored private var socket: EventsSocket?
+    @ObservationIgnored private(set) var socket: EventsSocket?
+    /// False from `.background` until `.active` (security check 4, F1; `AppModel+Suspension.swift`).
+    @ObservationIgnored var appActive: Bool
+    /// The last change of the gate's state (the changes run one after the other).
+    @ObservationIgnored var activity: Task<Void, Never>?
+    /// The wait of the socket's reconnects (a test gives a stand-in).
+    @ObservationIgnored var socketSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     @ObservationIgnored private var socketTasks: [Task<Void, Never>] = []
     /// The one path monitor of the app (made at the first connect; security A1).
     @ObservationIgnored private var pathWatcher: PathWatching?
@@ -92,11 +98,13 @@ import DispatchKit
     /// The last start found the Keychain locked: it did not connect, and it waits for the unlock.
     @ObservationIgnored private var credentialLocked = false
 
-    init(environment: AppEnvironment, voice: VoiceModel = VoiceModel()) {
+    /// `active`: the app's state at launch (a notification Reply or a push launches it in the background, not active).
+    init(environment: AppEnvironment, voice: VoiceModel = VoiceModel(), active: Bool = AppModel.launchedActive) {
         #if DEBUG
         LaunchClock.mark("model-init")
         #endif
         self.environment = environment
+        appActive = active
         self.voice = voice
         cache = AppModel.openCache(at: environment.cacheURL)
         let api = CurrentChatAPI()
@@ -182,7 +190,7 @@ import DispatchKit
         tailscaleRemoveNotice = nil
         let plan = try await makePlan(route)
         let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport,
-                                     appVersion: environment.appVersion, route: plan.kind)
+                                     appVersion: environment.appVersion, route: plan.kind, proofActive: appActive)
         try await candidate.login(code: normalized)
         try await refuseADaemonWithNoDeviceId(candidate)
         // A new pairing (maybe with another Mac): the old rows go.
@@ -264,7 +272,7 @@ import DispatchKit
         var reached: DaemonClient? = client
         // No client now: a new one, with a plan of its own from one read of the route.
         if reached == nil, let address, let plan = try? await makePlan(route) {
-            reached = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport, appVersion: environment.appVersion, route: plan.kind)
+            reached = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport, appVersion: environment.appVersion, route: plan.kind, proofActive: appActive)
         }
         // MARK: Notifications
         var removed = await push.disconnecting(client: reached)   // the daemon deletes this iPhone's APNs token while the cookie still works
@@ -453,7 +461,8 @@ import DispatchKit
         // connector, the downloads and the web view's proxy. A route change after this read retires the client.
         let route = self.route, generation = routeGeneration
         // The client of the sign-in, when it is for this address and route (security A1: it counts as proven).
-        let reuse = signedIn.flatMap { $0.client.address == address && $0.plan.kind == route.kind ? $0 : nil }
+        // Not while the app is not active (its gate keeps no proof then, security check 4, F1).
+        let reuse = signedIn.flatMap { appActive && $0.client.address == address && $0.plan.kind == route.kind ? $0 : nil }
         signedIn = nil
         let planned: PlannedClient
         if let reuse {
@@ -466,7 +475,7 @@ import DispatchKit
                 return
             }
             planned = PlannedClient(client: DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport,
-                                                         appVersion: environment.appVersion, route: plan.kind), plan: plan)
+                                                         appVersion: environment.appVersion, route: plan.kind, proofActive: appActive), plan: plan)
         }
         guard phase == .ready, generation == routeGeneration else { return }
         let client = planned.client
@@ -577,8 +586,9 @@ import DispatchKit
         let client = planned.client
         guard isCurrent(client) else { return }
         // The upgrade waits for the client's gate (security A1); a socket's transport error drops the client's proof.
-        let socket = EventsSocket(request: { try await client.eventsRequest() }, connector: planned.plan.connector,
-                                  transportFailed: { await client.forgetProof() })
+        // Plain http on the direct route, not active: no connect until `.active` (each one costs a proof; F1).
+        let socket = EventsSocket(request: { try await client.eventsRequest() }, connector: planned.plan.connector, sleep: socketSleep,
+                                  active: appActive || !client.proofNeeded, transportFailed: { await client.forgetProof() })
         self.socket = socket
         hasOpened = false
         // One ordered stream: the store learns of a reconnect before the next frame.

@@ -61,11 +61,16 @@ public actor EventsSocket {
     /// The checks that wait for the pong (`checkAlive`).
     private var aliveWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var aliveTimers: [UUID: Task<Void, Never>] = [:]
+    /// False while the app is not active (security check 4, F1): no connect until `.active` (each connect on plain http
+    /// costs a proof). An open connection stays open.
+    private var active: Bool
+    private var activeWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(request: @escaping @Sendable () async throws -> URLRequest, connector: SocketConnector,
                 sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-                transportFailed: @escaping @Sendable () async -> Void = {}) {
+                active: Bool = true, transportFailed: @escaping @Sendable () async -> Void = {}) {
         self.makeRequest = request
+        self.active = active
         self.connector = connector
         self.sleep = sleep
         self.transportFailed = transportFailed
@@ -97,6 +102,19 @@ public actor EventsSocket {
         connection?.cancel(); connection = nil
         state = .closed
         finishAliveWaiters(false)
+        releaseActiveWaiters()
+    }
+
+    /// The app's state: not active, the next connect waits for `setActive(true)`.
+    public func setActive(_ value: Bool) {
+        active = value
+        if value { releaseActiveWaiters() }
+    }
+
+    private func releaseActiveWaiters() {
+        let w = activeWaiters
+        activeWaiters = []
+        w.forEach { $0.resume() }
     }
 
     /// Drops the connection (it may be dead with no close: iOS kills sockets in the background), reports
@@ -109,6 +127,7 @@ public actor EventsSocket {
         policy.opened()
         if state != .closed { report(.closed) }
         finishAliveWaiters(false)
+        releaseActiveWaiters()
         begin()
     }
 
@@ -153,6 +172,10 @@ public actor EventsSocket {
 
     private func run(_ gen: Int) async {
         while current(gen) {
+            if !active {
+                await withCheckedContinuation { activeWaiters.append($0) }
+                continue
+            }
             report(.connecting)
             let outcome: Outcome
             do { outcome = await open(try await makeRequest()) } catch { outcome = .notAllowed }

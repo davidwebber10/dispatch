@@ -20,9 +20,9 @@ struct DispatchApp: App {
                 }
                 // `.background` discards the thread pages and drops the proof; `.active` proves again (security
                 // check 3, T2); `.inactive` changes nothing.
+                // The gate's state follows `.active` also before the first start ended (a launch in the background).
                 .onChange(of: scenePhase) { _, phase in
-                    guard started || phase == .background else { return }
-                    model.scenePhaseChanged(phase)
+                    model.scenePhaseChanged(phase, started: started)
                 }
                 // A start that found the Keychain locked goes on at the unlock.
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
