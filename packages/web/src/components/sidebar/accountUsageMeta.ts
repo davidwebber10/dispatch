@@ -21,8 +21,9 @@ export function ageLabel(ms: number): string {
 }
 
 const BASE_TYPES = new Set(['five_hour', 'seven_day', 'credits']);
+const WINDOW_SHORT: Record<string, string> = { five_hour: '5h', seven_day: 'wk' };
 
-export function accountUsageMeta(i: {
+export interface AccountUsageInput {
   summary: UsageSummary | null;
   /** The terminal type: 'claude-code' | 'codex' | 'grok' | 'antigravity'. */
   type: string;
@@ -31,16 +32,18 @@ export function accountUsageMeta(i: {
   /** The model picked in the window, or null for Default. */
   model: string | null;
   now: number;
-}): AccountUsageMeta | null {
-  if (i.signedOut) return { text: 'sign in', tone: 'normal' };
+}
+
+/** The figures of one account: each part of the text, and the window that decides the tone. */
+function usageParts(i: AccountUsageInput): { parts: string[]; peak: { type: string; value: number } | null; tone: AccountUsageMeta['tone']; stale: string | null } | null {
   const entry = i.summary?.providers.find((p) => p.provider === i.type && (p.accountId ?? 'cli') === i.accountId);
   if (!i.summary || !entry) return null;
   const { now } = i;
   const parts: string[] = [];
   const five = liveValue(entry.windows.five_hour, now);
   const week = liveValue(entry.windows.seven_day, now);
-  if (five !== null) parts.push(`5h ${five}%`);
-  if (week !== null) parts.push(`wk ${week}%`);
+  if (five !== null) parts.push(`${WINDOW_SHORT.five_hour} ${five}%`);
+  if (week !== null) parts.push(`${WINDOW_SHORT.seven_day} ${week}%`);
   if (parts.length === 0) {
     const balance = creditBalanceLabel(entry.creditBalance);
     const credits = liveValue(entry.windows.credits, now);
@@ -52,8 +55,30 @@ export function accountUsageMeta(i: {
   const tone: AccountUsageMeta['tone'] = !peak ? 'normal'
     : peak.value >= META_DANGER_PERCENT ? 'danger'
     : peak.value >= i.summary.warnPercent ? 'warn' : 'normal';
-  if (peak && tone !== 'normal' && !BASE_TYPES.has(peak.type)) parts.push(`${TYPE_LABEL[peak.type] ?? peak.type} ${peak.value}%`);
+  // The window that decides the tone is always in the text (final review W1: the closed control shows it alone).
+  if (peak && !BASE_TYPES.has(peak.type)) parts.push(`${TYPE_LABEL[peak.type] ?? peak.type} ${peak.value}%`);
   // A browser clock behind the daemon's gives a negative age: no suffix then.
-  if (now - entry.asOf > META_STALE_MS) parts.push(ageLabel(now - entry.asOf));
-  return { text: parts.join(' · '), tone };
+  const stale = now - entry.asOf > META_STALE_MS ? ageLabel(now - entry.asOf) : null;
+  return { parts, peak, tone, stale };
+}
+
+export function accountUsageMeta(i: AccountUsageInput): AccountUsageMeta | null {
+  if (i.signedOut) return { text: 'sign in', tone: 'normal' };
+  const u = usageParts(i);
+  if (!u) return null;
+  return { text: [...u.parts, ...(u.stale ? [u.stale] : [])].join(' · '), tone: u.tone };
+}
+
+/**
+ * The short form for the closed Account control (final review W1, 4.22.0): only the window that
+ * decides the tone ("wk 59%", "5h 96%", "Fable 96%"), or the credits text when there is no window.
+ * The same tone as the full text; no age. The full text is the control's tooltip.
+ */
+export function accountUsageShort(i: AccountUsageInput): AccountUsageMeta | null {
+  if (i.signedOut) return { text: 'sign in', tone: 'normal' };
+  const u = usageParts(i);
+  if (!u) return null;
+  // A 5h or weekly window is the peak whenever there is one; with neither, the one part is the credits text.
+  const text = u.peak && u.peak.type !== 'credits' ? `${WINDOW_SHORT[u.peak.type] ?? TYPE_LABEL[u.peak.type] ?? u.peak.type} ${u.peak.value}%` : u.parts[0];
+  return { text, tone: u.tone };
 }

@@ -28,7 +28,7 @@ import { useUsageLimits } from '../../stores/usageLimits';
 import { usageAccessOf, canAddAccount, useAccounts } from '../../stores/accounts';
 import { accountProviderOfType } from '../../lib/accountProviders';
 import { useNow } from '../../hooks/useNow';
-import { accountUsageMeta } from './accountUsageMeta';
+import { accountUsageMeta, accountUsageShort } from './accountUsageMeta';
 
 /** The harness (agent/shell) a new thread runs. Maps to the wire `type`. */
 type Harness = Harnesses['id'];
@@ -714,8 +714,11 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                   options={[
                     ...accountList.map((a) => {
                       const signedOut = a.signedIn === false || usageAccessOf(a)?.state === 'sign-in-needed' || (a.isCli && loginStatus === false);
-                      const u = accountUsageMeta({ summary: usageSummary, type: spec.type, accountId: a.id, signedOut, model, now: usageNow });
-                      return { value: a.id, label: a.label, hint: a.email ?? (a.isCli ? hostCopy('accounts.cli.hint', 'this computer') : undefined), ...(u ? { meta: u.text, metaTone: u.tone } : {}) };
+                      const usageIn = { summary: usageSummary, type: spec.type, accountId: a.id, signedOut, model, now: usageNow };
+                      const u = accountUsageMeta(usageIn);
+                      // The closed control shows the short form; the list keeps the full text (final review W1).
+                      const short = u ? accountUsageShort(usageIn) : null;
+                      return { value: a.id, label: a.label, hint: a.email ?? (a.isCli ? hostCopy('accounts.cli.hint', 'this computer') : undefined), ...(u ? { meta: u.text, metaTone: u.tone, ...(short ? { triggerMeta: short.text } : {}) } : {}) };
                     }),
                     // A new Codex account is CLI-mode only, and a handoff runs Pretty.
                     // A provider the daemon does not take new accounts for (the provider table) has no add.

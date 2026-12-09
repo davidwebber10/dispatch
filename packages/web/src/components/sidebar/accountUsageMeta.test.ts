@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { UsageSummary, UsageSummaryProvider } from '../../api/types';
-import { accountUsageMeta, ageLabel, META_STALE_MS, META_DANGER_PERCENT } from './accountUsageMeta';
+import { accountUsageMeta, accountUsageShort, ageLabel, META_STALE_MS, META_DANGER_PERCENT } from './accountUsageMeta';
 
 const NOW = 1_800_000_000_000, H = 3_600_000, MIN = 60_000;
 const entry = (over: Partial<UsageSummaryProvider> = {}): UsageSummaryProvider => ({ provider: 'claude-code', accountId: 'cli', asOf: NOW - 60_000,
@@ -76,10 +76,66 @@ describe('accountUsageMeta', () => {
     expect(meta(sum(entry({ asOf: NOW + 20 * MIN })))?.text).toBe('5h 41% · wk 59%');
   });
 
+  // Final review W1 (4.22.0): the closed Account control is about 124 px wide inside; the full text cut there.
+  it('a model window that is the peak is always named, so the closed short form is in the full text', () => {
+    const e = entry({ windows: { ...entry().windows, seven_day_fable: { usedPercent: 62, resetsAt: NOW + 24 * H } } });
+    expect(meta(sum(e), { model: 'fable' })?.text).toBe('5h 41% · wk 59% · Fable 62%');
+  });
+
   it('Review Focus 4: older daemon', () => {
     const e = entry();
     delete e.accountId;
     expect('accountId' in e).toBe(false);
     expect(meta(sum(e))?.text).toBe('5h 41% · wk 59%');
+  });
+});
+
+// Final review W1 (4.22.0): the closed Account control shows only the window that decides the tone.
+describe('accountUsageShort', () => {
+  const short = (s: UsageSummary | null, over = {}) => accountUsageShort({ summary: s, type: 'claude-code', accountId: 'cli', signedOut: false, model: null, now: NOW, ...over });
+  const both = (s: UsageSummary | null, over = {}) => ({ short: short(s, over), full: meta(s, over) });
+
+  it('two windows: the higher one, in the tone of the full text', () => {
+    const { short: s, full } = both(sum(entry()));
+    expect(s).toEqual({ text: 'wk 59%', tone: full!.tone });
+    const hot = entry({ windows: { five_hour: { usedPercent: 96, resetsAt: NOW + H }, seven_day: { usedPercent: 59, resetsAt: NOW + 24 * H } } });
+    expect(short(sum(hot))).toEqual({ text: '5h 96%', tone: meta(sum(hot))!.tone });
+  });
+
+  it('one window', () => {
+    const e = entry({ provider: 'antigravity', windows: { seven_day: { usedPercent: 3, resetsAt: NOW + H } } });
+    expect(short(sum(e), { type: 'antigravity' })?.text).toBe('wk 3%');
+    expect(short(sum(entry({ windows: { five_hour: { usedPercent: 41, resetsAt: NOW + H } } })))?.text).toBe('5h 41%');
+  });
+
+  it('credits: the balance, or the credits percent', () => {
+    const e = entry({ provider: 'codex', windows: { credits: { usedPercent: 12, resetsAt: NOW + H } }, creditBalance: { balance: 83273, unlimited: false } });
+    expect(short(sum(e), { type: 'codex' })).toEqual({ text: '83,273 credits', tone: meta(sum(e), { type: 'codex' })!.tone });
+    const f = entry({ provider: 'codex', windows: { credits: { usedPercent: 12, resetsAt: NOW + H } } });
+    expect(short(sum(f), { type: 'codex' })?.text).toBe('credits 12%');
+  });
+
+  it("a model's window that is the peak", () => {
+    const e = entry({ windows: { ...entry().windows, seven_day_fable: { usedPercent: 96, resetsAt: NOW + 24 * H } } });
+    expect(both(sum(e), { model: 'fable' })).toEqual({ short: { text: 'Fable 96%', tone: 'danger' }, full: { text: '5h 41% · wk 59% · Fable 96%', tone: 'danger' } });
+    expect(short(sum(e), { model: 'opus' })?.text).toBe('wk 59%');
+    const low = entry({ windows: { ...entry().windows, seven_day_fable: { usedPercent: 62, resetsAt: NOW + 24 * H } } });
+    expect(short(sum(low), { model: 'fable' })?.text).toBe('Fable 62%');
+  });
+
+  it('stale data: no age', () => {
+    expect(short(sum(entry({ asOf: NOW - 2 * H })))).toEqual({ text: 'wk 59%', tone: meta(sum(entry({ asOf: NOW - 2 * H })))!.tone });
+    const e = entry({ provider: 'codex', asOf: NOW - 2 * H, windows: { credits: { usedPercent: 12, resetsAt: NOW + H } }, creditBalance: { balance: 83273, unlimited: false } });
+    expect(short(sum(e), { type: 'codex' })?.text).toBe('83,273 credits');
+  });
+
+  it('no data', () => {
+    expect(short(null)).toBeNull();
+    expect(short(sum(entry()), { accountId: 'acc-2' })).toBeNull();
+    expect(short(sum(entry({ windows: { five_hour: { usedPercent: 41, resetsAt: NOW - 1 } } })))).toBeNull();
+  });
+
+  it('a signed-out account', () => {
+    expect(short(sum(entry()), { signedOut: true })).toEqual({ text: 'sign in', tone: 'normal' });
   });
 });

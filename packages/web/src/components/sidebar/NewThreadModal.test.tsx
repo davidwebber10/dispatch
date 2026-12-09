@@ -827,9 +827,15 @@ describe('NewThreadModal account usage', () => {
   });
   afterEach(() => { (api.getAccounts as any).mockRejectedValue(new Error('no accounts route')); });
 
-  it('the closed Account menu shows the usage of the picked account', async () => {
+  // Final review W1 (4.22.0): the closed control shows the short form; the full text is its tooltip.
+  it('the closed Account menu shows the short usage of the picked account, and the full text as its tooltip', async () => {
     render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
-    expect(within(await screen.findByRole('combobox', { name: 'Account' })).getByTestId('trigger-meta')).toHaveTextContent('5h 41% · wk 59%');
+    const combo = await screen.findByRole('combobox', { name: 'Account' });
+    expect(within(combo).getByTestId('trigger-meta')).toHaveTextContent(/^wk 59%$/);
+    expect(combo).toHaveAttribute('title', '5h 41% · wk 59%');
+    expect(combo).toHaveAccessibleDescription(/, 5h 41% · wk 59%$/);
+    await openAccounts();
+    expect(within(screen.getByRole('option', { name: /Work/ })).getByTestId('option-meta')).toHaveTextContent('wk 96% · 2 h ago');
   });
 
   it('an old figure ends with its age and a figure at 95% is red', async () => {
