@@ -163,7 +163,7 @@ enum RowSizer {
         let p = MarkdownRenderer.Style.paragraph(font: font, lineMultiple: Theme.Text.bubble.line ?? 1.38)
         let line = p.maximumLineHeight
         return NSAttributedString(string: text, attributes: [
-            .font: font, .foregroundColor: Theme.Color.text, .paragraphStyle: p,
+            .font: font, .foregroundColor: Theme.Color.bubbleInk, .paragraphStyle: p,
             .kern: -0.012 * font.pointSize, .baselineOffset: max(0, (line - font.lineHeight) / 4),
         ])
     }

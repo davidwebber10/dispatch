@@ -55,6 +55,12 @@ final class ContrastTests: XCTestCase {
         XCTAssertLessThan(ratio(Theme.Color.dim, Theme.Color.bg), ratio(Theme.Color.sec, Theme.Color.bg))
     }
 
+    /// The owner's green bubble: its text, and its voice icon (72% of the text's colour over the bubble).
+    func testTheOwnersBubbleReachesFourAndAHalf() {
+        XCTAssertGreaterThanOrEqual(ratio(Theme.Color.bubbleInk, Theme.Color.bubble), 4.5)
+        XCTAssertGreaterThanOrEqual(ratio(over(Theme.Color.bubbleInk.withAlphaComponent(0.72), Theme.Color.bubble), Theme.Color.bubble), 3)
+    }
+
     func testSecAndTextReachFourAndAHalf() {
         for (name, background) in dimBackgrounds {
             XCTAssertGreaterThanOrEqual(ratio(Theme.Color.sec, background), 4.5, "sec on \(name)")

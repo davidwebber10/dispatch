@@ -17,7 +17,10 @@ class UserBubbleCell: TranscriptCell {
         project.adjustsFontForContentSizeCategory = true
         project.textColor = Theme.Color.dim
         project.textAlignment = .right
-        voice.tintColor = Theme.Color.sec
+        voice.tintColor = Theme.Color.bubbleInk.withAlphaComponent(0.72)
+        // On the green bubble a link is the text's colour with a line under it, and the selection is the same colour.
+        text.linkTextAttributes = [.foregroundColor: Theme.Color.bubbleInk, .underlineStyle: NSUnderlineStyle.single.rawValue]
+        text.tintColor = Theme.Color.bubbleInk
         voice.contentMode = .scaleAspectFit
         voice.isAccessibilityElement = false
         for v in [project, media, bubble] { contentView.addSubview(v) }
@@ -69,9 +72,8 @@ final class BubbleView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        shape.fillColor = Theme.Color.raised.cgColor
-        shape.strokeColor = Theme.Color.hair.cgColor
-        shape.lineWidth = Theme.Metric.hairline
+        shape.fillColor = Theme.Color.bubble.cgColor
+        shape.strokeColor = nil                  // a filled bubble has no line
         layer.addSublayer(shape)
     }
 

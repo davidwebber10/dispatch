@@ -21,6 +21,7 @@ final class ThemeTests: XCTestCase {
             (Theme.Color.diffAddText, "#BDE6C8"), (Theme.Color.diffDelText, "#F0AEB3"), (Theme.Color.sheet, "#151517"),
             (Theme.Color.segOn, "#2C2C31"), (Theme.Color.syntaxKeyword, "#C678DD"), (Theme.Color.syntaxString, "#98C379"),
             (Theme.Color.markTop, "#8FD0DB"), (Theme.Color.markBottom, "#4A8E9A"),
+            (Theme.Color.bubble, "#3ECF6A"), (Theme.Color.bubbleInk, "#08240F"),       // the web's accent and on-accent
         ]
         for (c, hex) in solid { XCTAssertEqual(c.hex, hex); XCTAssertEqual(c.alpha, 1, accuracy: 0.001) }
         let clear: [(UIColor, String, CGFloat)] = [

@@ -25,6 +25,9 @@ enum Theme {
         static let red = UIColor(hex: 0xF0616D)
         static let amber = UIColor(hex: 0xE8B04B)
         static let green = UIColor(hex: 0x3ECF6A)
+        /// The owner's message: the web's accent bubble (`--color-accent`) and its text (`--color-on-accent`), 8.1:1.
+        static let bubble = UIColor(hex: 0x3ECF6A)
+        static let bubbleInk = UIColor(hex: 0x08240F)
         static let addText = UIColor(hex: 0x9FD8AE)
         static let warnBg = UIColor(hex: 0xE8B04B, alpha: 0.13)
         static let diffAddBg = UIColor(hex: 0x3ECF6A, alpha: 0.10)
