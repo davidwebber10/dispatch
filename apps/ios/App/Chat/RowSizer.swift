@@ -16,6 +16,11 @@ enum RowSizer {
             return itemLayout(item, content: content)
         case .fold(let fold, let open):
             return RowLayout(height: FoldLayout.height, body: .fold(FoldLayout(fold: fold, open: open)))
+        // MARK: Send
+        case .send(let s):
+            return sendLayout(s, width: width)
+        case .turnError(let text):
+            return turnErrorLayout(text, width: width)
         default:
             // A row that a later task draws (the steps, the shelf) is a plain row of height 0 until then.
             return .empty

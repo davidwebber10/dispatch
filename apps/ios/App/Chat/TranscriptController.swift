@@ -35,6 +35,10 @@ import DispatchKit
     private var measuredWidth: CGFloat = 0
     private var measuredCategory: UIContentSizeCategory = .unspecified
 
+    // MARK: Send
+    /// The sends and the line of a failed turn (Task 26; `TranscriptController+Outbox.swift`).
+    var sendState = SendState()
+
     struct Measured: @unchecked Sendable { var node: RowNode; var width: CGFloat; var category: UIContentSizeCategory; var layout: RowLayout }
 
     init(model: AppModel) {
@@ -69,8 +73,14 @@ import DispatchKit
         let empty = UICollectionView.CellRegistration<EmptyCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let live = UICollectionView.CellRegistration<LiveBubbleCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let fold = UICollectionView.CellRegistration<FoldRowCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
+        // MARK: Send
+        let pending = UICollectionView.CellRegistration<PendingBubbleCell, String> { [weak self] cell, _, id in self?.fill(cell, id); self?.fillSend(cell, id) }
+        let turnError = UICollectionView.CellRegistration<TurnErrorCell, String> { [weak self] cell, _, id in self?.fill(cell, id); self?.fillTurnError(cell) }
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: cv) { [weak self] cv, path, id in
-            switch self?.cellKind(id) ?? .empty {
+            // MARK: Send
+            if id.hasPrefix("pending:") { return cv.dequeueConfiguredReusableCell(using: pending, for: path, item: id) }
+            if id == "turn-error" { return cv.dequeueConfiguredReusableCell(using: turnError, for: path, item: id) }
+            return switch self?.cellKind(id) ?? .empty {
             case .day: cv.dequeueConfiguredReusableCell(using: day, for: path, item: id)
             case .user: cv.dequeueConfiguredReusableCell(using: user, for: path, item: id)
             case .reply: cv.dequeueConfiguredReusableCell(using: reply, for: path, item: id)
@@ -81,6 +91,7 @@ import DispatchKit
             }
         }
         setUpLatestButton()
+        setUpSends()                            // MARK: Send
         ticker.onFrame = { [weak self] in self?.frameTick() }
         updateInsets()
         observeStore()
@@ -157,13 +168,14 @@ import DispatchKit
         measuredCategory = category
 
         let t0 = CACurrentMediaTime()
-        let next: [RowNode]
+        var next: [RowNode]
         if let prepared, prepared.width == width, prepared.category == category {
             next = prepared.nodes
             for (id, m) in prepared.made { measured[id] = m }
         } else {
             next = buildRows()
         }
+        next = withSends(next)                  // MARK: Send
         let t1 = CACurrentMediaTime()
         // Measure the rows that are new or changed, many at once off the main thread. The live bubble is
         // measured here from the store's text (its node holds no text).
@@ -583,6 +595,7 @@ import DispatchKit
     }
 
     func thumbnail(_ name: String, done: @escaping @MainActor (UIImage?) -> Void) {
+        if sendThumbnail(name, done: done) { return }      // MARK: Send
         if let image = thumbs.object(forKey: name as NSString) { done(image); return }
         guard let loader = mediaLoader() else { done(nil); return }
         let side = Theme.Metric.mediaTile, scale = traitCollection.displayScale

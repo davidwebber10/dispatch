@@ -145,6 +145,10 @@ def write(name, rows, turn="idle", copy_from="chat", routes_extra=None, files_ex
         "GET /api/endless/settings": "settings.json",
         "GET /api/endless/projects": "projects.json",
         "DELETE /api/access/devices/dev-scene": {"status": 200, "body": {"ok": True}},
+        # Send: the daemon takes a send and a Stop (Task 26). `-sendFails` changes the send's answer (SceneTransport).
+        "POST /api/endless/send": {"status": 202, "body": {"ok": True}},
+        "POST /api/endless/stop": {"status": 202, "body": {"ok": True}},
+        "POST /api/endless/retry": {"status": 202, "body": {"ok": True}},
     }
     routes.update(routes_extra or {})
     json.dump(routes, open(os.path.join(d, "routes.json"), "w"), indent=2)

@@ -1,0 +1,308 @@
+import Foundation
+import Observation
+
+/// A message that the owner sent and that no `user` row confirms yet. Its row shows at once (spec 5.5: the send is
+/// optimistic) and goes when the row of the daemon with the same `clientId` arrives.
+public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
+    public enum State: Sendable, Equatable, Codable {
+        /// The request runs, or the daemon took the message and its row is not here yet.
+        case sending
+        /// The daemon refused it (the text says why), or the app started again with it on the disk ("Not sent").
+        case failed(String)
+        /// No answer: the daemon may have it. A Retry with the same `clientId` is safe for 10 minutes.
+        case unknownResult
+
+        /// The line under a row that is not sending: "Not sent", with the daemon's reason when it gave one.
+        public var text: String? {
+            switch self {
+            case .sending: nil
+            case .unknownResult: Outbox.notSentText
+            case .failed(let why): why == Outbox.notSentText ? why : "\(Outbox.notSentText): \(why)"
+            }
+        }
+    }
+    public var clientId: String
+    public var body: SendBody
+    public var state: State
+    public var createdAt: Date
+    /// The name of the project of `body.project`, for the line over the bubble (the confirmed row has it too).
+    public var projectName: String?
+    public var id: String { clientId }
+
+    public init(clientId: String, body: SendBody, state: State, createdAt: Date, projectName: String? = nil) {
+        self.clientId = clientId; self.body = body; self.state = state; self.createdAt = createdAt; self.projectName = projectName
+    }
+}
+
+/// The sends of Chat, from the tap to their `user` row (Task 26).
+///
+/// Rules:
+/// - `enqueue` gives each send one `clientId` (a UUID) and shows it at once. The body carries the id when the daemon has
+///   `chat-client-id`; the daemon answers `200 duplicate` for an id that it took in the last 10 minutes.
+/// - Each send is a file `<folder>/<clientId>.json` until the daemon answers `202` or `200 duplicate` (it has the
+///   message then: its row comes from the socket or from the next page), until its row arrives, or until a Discard.
+///   At a launch the files load as "Not sent". The app never sends one again by itself.
+/// - Sends go one after the other, in the order of the taps.
+/// - A `user` row with a known `clientId` removes its send. With no capability, the oldest send with the row's text
+///   goes (only a row made after the send, and each row one time).
+@MainActor @Observable public final class Outbox {
+    public nonisolated static let notSentText = "Not sent"
+    public nonisolated static let unavailableText = "Chat is unavailable"
+    /// The Retry of a send that the daemon may have, when a second turn is possible (no capability, or past the window).
+    public nonisolated static let sendAgainQuestion = "This message may be sent already. Send again?"
+    /// The daemon's duplicate window is 10 minutes from its receipt; the app asks from 9 minutes after the tap.
+    public nonisolated static let safeRetrySeconds: TimeInterval = 9 * 60
+
+    public private(set) var pending: [PendingSend] = []
+    /// The last sends that a row confirmed (newest last, at most 8), with the time. The transcript keeps a bubble until
+    /// its row is drawn (a row after a gap waits for a resync) and draws the row's images from the send's own data.
+    @ObservationIgnored public private(set) var recentlyConfirmed: [(send: PendingSend, at: Date)] = []
+    /// A send ended with `.failed` or `.unknownResult` (the app plays the error haptic).
+    @ObservationIgnored public var onFailure: (@MainActor (PendingSend) -> Void)?
+
+    @ObservationIgnored private let api: ChatAPI
+    @ObservationIgnored private let disk: OutboxDisk
+    @ObservationIgnored private let hasClientId: () -> Bool
+    @ObservationIgnored private let newId: () -> String
+    @ObservationIgnored private let now: () -> Date
+    /// The sends that a launch loaded from the disk: the daemon may have them.
+    @ObservationIgnored private var restored: Set<String> = []
+    /// The rows that confirmed a send by its text (no capability): a row that comes again confirms nothing more.
+    @ObservationIgnored private var usedRows: Set<Int> = []
+    /// The last delivery: the next one waits for it.
+    @ObservationIgnored private var chain: Task<Void, Never>?
+
+    public init(api: ChatAPI, folder: URL, hasClientId: @escaping () -> Bool, newId: @escaping () -> String = { UUID().uuidString },
+                now: @escaping () -> Date = Date.init) {
+        self.api = api
+        self.disk = OutboxDisk(folder: folder)
+        self.hasClientId = hasClientId
+        self.newId = newId
+        self.now = now
+        pending = disk.load().map { p in
+            var p = p
+            p.state = .failed(Self.notSentText)
+            return p
+        }
+        restored = Set(pending.map(\.clientId))
+    }
+
+    /// The row is in `pending` when this returns (no await). The file is written off the main thread.
+    @discardableResult public func enqueue(_ body: SendBody, projectName: String? = nil) -> PendingSend {
+        let id = newId()
+        var b = body
+        b.clientId = hasClientId() ? id : nil
+        let p = PendingSend(clientId: id, body: b, state: .sending, createdAt: now(), projectName: projectName)
+        pending.append(p)
+        disk.write(p)
+        return p
+    }
+
+    /// `POST /api/endless/send`, after the sends before it. `202` and `200 duplicate` keep `.sending` (the row comes);
+    /// a status gives `.failed(<its error>)` (a `503`: "Chat is unavailable"); no answer gives `.unknownResult`.
+    public func deliver(_ clientId: String) async {
+        let previous = chain
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?.post(clientId)
+        }
+        chain = task
+        await task.value
+    }
+
+    /// The same body with the same `clientId`. The row shows "sending" at once.
+    public func retry(_ clientId: String) async {
+        guard let k = index(clientId) else { return }
+        pending[k].state = .sending
+        await deliver(clientId)
+    }
+
+    /// The Retry may start a second turn: the daemon cannot tell this send from a new one. True with no capability,
+    /// or 9 minutes after the tap, for a send that the daemon may have (no answer, or loaded at a launch).
+    public func retryNeedsConfirmation(_ clientId: String) -> Bool {
+        guard let p = pending.first(where: { $0.clientId == clientId }) else { return false }
+        let mayHaveIt = p.state == .unknownResult || (restored.contains(clientId) && p.state == .failed(Self.notSentText))
+        guard mayHaveIt else { return false }
+        return p.body.clientId == nil || !hasClientId() || now().timeIntervalSince(p.createdAt) > Self.safeRetrySeconds
+    }
+
+    public func discard(_ clientId: String) {
+        guard let k = index(clientId) else { return }
+        pending.remove(at: k)
+        restored.remove(clientId)
+        disk.remove(clientId)
+    }
+
+    /// The `user` rows of an event or of a page. A row with the `clientId` of a send removes that send. With no capability
+    /// (or a send with no id), the oldest send whose text the row has, made before the row, goes.
+    public func confirm(_ rows: [ChatRow]) {
+        for row in rows where row.kind == .user {
+            if let id = row.clientId, let k = index(id) {
+                remember(pending[k])
+                remove(at: k)
+                continue
+            }
+            guard row.clientId == nil, !usedRows.contains(row.i) else { continue }
+            let rowTime = Date(timeIntervalSince1970: TimeInterval(row.createdAt) / 1000)
+            let byText = !hasClientId()
+            if let k = pending.firstIndex(where: { p in
+                (byText || p.body.clientId == nil) && rowTime >= p.createdAt.addingTimeInterval(-120) && Self.textMatches(send: p.body.text, row: row.text)
+            }) {
+                usedRows.insert(row.i)
+                remember(pending[k])
+                remove(at: k)
+            }
+        }
+    }
+
+    /// A revoke or a new pairing: no send stays.
+    public func wipe() {
+        for p in pending { disk.remove(p.clientId) }
+        pending = []
+        restored = []
+        usedRows = []
+        recentlyConfirmed = []
+    }
+
+    /// Tests: the disk writes of every Outbox are done.
+    public nonisolated static func waitForDisk() { OutboxDisk.queue.sync {} }
+
+    // MARK: - Inside
+
+    private func post(_ clientId: String) async {
+        guard let k = index(clientId) else { return }
+        pending[k].state = .sending
+        let body = pending[k].body
+        let result: PendingSend.State?
+        do {
+            _ = try await api.send(body)
+            result = nil
+        } catch {
+            result = Self.state(for: error)
+        }
+        guard let k2 = index(clientId) else { return }        // confirmed or discarded while the request ran
+        if let result {
+            pending[k2].state = result
+            onFailure?(pending[k2])
+        } else {
+            // The daemon has the message: it is no longer a file. Its row comes (the socket, or the next page).
+            restored.remove(clientId)
+            disk.remove(clientId)
+        }
+    }
+
+    nonisolated static func state(for error: Error) -> PendingSend.State {
+        switch error {
+        case DaemonError.http(status: 503, _): return .failed(unavailableText)
+        case DaemonError.http(_, let text): return .failed(text)
+        case DaemonError.redirected: return .failed(DaemonError.redirectedText)
+        default: return .unknownResult           // no answer, a broken answer, a cancel: the daemon may have it
+        }
+    }
+
+    /// The row's text is the send's text, or its first piece (the daemon splits a long text over rows).
+    nonisolated static func textMatches(send: String, row: String) -> Bool {
+        guard !row.isEmpty else { return send.isEmpty }
+        return send == row || (row.count >= 1000 && send.hasPrefix(row))
+    }
+
+    private func remember(_ p: PendingSend) {
+        recentlyConfirmed.append((p, now()))
+        if recentlyConfirmed.count > 8 { recentlyConfirmed.removeFirst(recentlyConfirmed.count - 8) }
+    }
+
+    private func index(_ clientId: String) -> Int? { pending.firstIndex { $0.clientId == clientId } }
+
+    private func remove(at k: Int) {
+        let id = pending[k].clientId
+        pending.remove(at: k)
+        restored.remove(id)
+        disk.remove(id)
+    }
+}
+
+/// The files of the Outbox: one JSON file for each send, written and removed in order on one serial queue.
+final class OutboxDisk: Sendable {
+    static let queue = DispatchQueue(label: "dispatch.outbox", qos: .userInitiated)
+    let folder: URL
+
+    init(folder: URL) {
+        self.folder = folder
+    }
+
+    func load() -> [PendingSend] {
+        Self.queue.sync {
+            let fm = FileManager.default
+            guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return [] }
+            var out: [PendingSend] = []
+            for name in names where name.hasSuffix(".json") {
+                let url = folder.appendingPathComponent(name)
+                if let data = try? Data(contentsOf: url), let p = try? JSONDecoder().decode(PendingSend.self, from: data), "\(p.clientId).json" == name {
+                    out.append(p)
+                } else {
+                    try? fm.removeItem(at: url)          // a broken file is only a lost draft of a send: it goes
+                }
+            }
+            return out.sorted { $0.createdAt < $1.createdAt }
+        }
+    }
+
+    func write(_ p: PendingSend) {
+        let folder = folder
+        Self.queue.async {
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: folder.path) {
+                try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                var f = folder
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? f.setResourceValues(values)
+            }
+            guard let data = try? JSONEncoder().encode(p) else { return }
+            #if os(iOS)
+            try? data.write(to: folder.appendingPathComponent("\(p.clientId).json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try? data.write(to: folder.appendingPathComponent("\(p.clientId).json"), options: .atomic)
+            #endif
+        }
+    }
+
+    func remove(_ clientId: String) {
+        let url = folder.appendingPathComponent("\(clientId).json")
+        Self.queue.async { try? FileManager.default.removeItem(at: url) }
+    }
+}
+
+/// What the transcript draws for a send: the fields of its `user` row to be, so the bubble has the size of that row.
+/// Images are named `outbox/<clientId>/<k>.<ext>` (the app draws them from the send's own data); a file is its name.
+public struct SendRow: Sendable, Equatable {
+    public var clientId: String
+    public var text: String
+    public var projectName: String?
+    public var images: [String]
+    public var files: [String]
+    public var state: PendingSend.State
+
+    public init(_ p: PendingSend) {
+        clientId = p.clientId
+        text = p.body.text
+        projectName = p.projectName
+        images = p.body.images.enumerated().map { k, img in "\(SendRow.imagePrefix)\(p.clientId)/\(k).\(SendRow.ext(img.media_type))" }
+        files = p.body.files.map(\.name)
+        state = p.state
+    }
+
+    public static let imagePrefix = "outbox/"
+
+    /// The send and the index of the image of a name of `images`; nil for another name.
+    public static func image(of name: String) -> (clientId: String, index: Int)? {
+        guard name.hasPrefix(imagePrefix) else { return nil }
+        let parts = name.dropFirst(imagePrefix.count).split(separator: "/")
+        guard parts.count == 2, let k = Int(parts[1].split(separator: ".").first ?? "") else { return nil }
+        return (String(parts[0]), k)
+    }
+
+    static func ext(_ mediaType: String) -> String {
+        switch mediaType { case "image/jpeg": "jpg"; case "image/gif": "gif"; case "image/webp": "webp"; default: "png" }
+    }
+}

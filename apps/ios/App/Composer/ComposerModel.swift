@@ -49,16 +49,26 @@ import DispatchKit
     @ObservationIgnored private let draftDelay: Duration
     @ObservationIgnored private var draftTask: Task<Void, Never>?
     @ObservationIgnored private var sending = false
+    /// The sends (Task 26): a message goes here, never to `api.send` directly.
+    @ObservationIgnored let outbox: Outbox
+    /// The tap on Send (the send budget's clock starts) and the send in the Outbox (the transcript draws it now).
+    @ObservationIgnored var onSubmit: (() -> Void)?
+    @ObservationIgnored var onEnqueued: (() -> Void)?
 
     convenience init(model: AppModel) {
-        self.init(chat: model.chat, api: model.composerAPI, cache: model.composerCache)
+        self.init(chat: model.chat, api: model.composerAPI, cache: model.composerCache, outbox: model.outbox)
+        onSubmit = { [weak model] in model?.chatBridge.submitted() }
+        onEnqueued = { [weak model] in model?.chatBridge.sent() }
         // MARK: Voice
         onTalk = { [weak self, weak model] in model?.voice.talk(project: self?.project?.id) }
     }
 
-    init(chat: ChatStore, api: ChatAPI, cache: ChatCache, draftDelay: Duration = .milliseconds(300)) {
+    /// `outbox` nil: an Outbox of its own in a new temporary folder (tests).
+    init(chat: ChatStore, api: ChatAPI, cache: ChatCache, outbox: Outbox? = nil, draftDelay: Duration = .milliseconds(300)) {
         self.chat = chat
         self.api = api
+        self.outbox = outbox ?? Outbox(api: api, folder: FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true),
+                                       hasClientId: { true })
         self.cache = cache
         self.draftDelay = draftDelay
         text = cache.value(Self.draftKey) ?? ""
@@ -140,8 +150,9 @@ import DispatchKit
 
     // MARK: - Submit
 
-    /// A slash command runs here; a message is sent (Task 26 moves the send to the Outbox).
+    /// A slash command runs here; a message goes to the Outbox (Task 26).
     func submit() async {
+        onSubmit?()
         let raw = text
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!t.isEmpty || !attachments.isEmpty), !sending, converting == 0 else { return }
@@ -207,26 +218,28 @@ import DispatchKit
         }
     }
 
-    /// Until Task 26: the send itself. The box is cleared at once; a failure puts the text back and says why.
+    /// The send (Task 26): the box clears and the bubble shows in the same run of the main actor (text only: no await
+    /// before `enqueue`), with the light haptic; then the request. A failure stays on the bubble ("Not sent", Retry,
+    /// Discard): the text does not come back to the box, and the app does not send it again by itself.
     private func send(text t: String, raw: String) async {
         let proj = project
         let items = attachments
-        sending = true
         setText("")
         project = nil
         attachments = []
-        defer { sending = false }
-        // Base64 of up to 36 MB is not work for the main thread.
-        let (images, files) = await Task.detached(priority: .userInitiated) { Self.encode(items) }.value
-        do {
-            _ = try await api.send(SendBody(text: t, project: proj?.id, images: images, files: files, clientId: nil))
-        } catch {
-            let now = text
-            setText(now.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? raw : "\(raw) \(now)")
-            project = project ?? proj
-            attachments = items + attachments
-            say("Send failed: \(Self.errorText(error))", error: true)
+        Haptics.shared.play(.send)
+        var body = SendBody(text: t, project: proj?.id, images: [], files: [], clientId: nil)
+        if !items.isEmpty {
+            // Base64 of up to 36 MB is not work for the main thread. A second tap waits for it.
+            sending = true
+            let (images, files) = await Task.detached(priority: .userInitiated) { Self.encode(items) }.value
+            sending = false
+            body.images = images
+            body.files = files
         }
+        let p = outbox.enqueue(body, projectName: proj?.name)
+        onEnqueued?()
+        await outbox.deliver(p.clientId)
     }
 
     nonisolated static func encode(_ items: [Attachment]) -> ([SendImage], [SendFile]) {

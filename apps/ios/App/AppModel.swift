@@ -31,6 +31,13 @@ import DispatchKit
     /// The one voice call, to Chat (Task 29; `Voice/`). It outlives its screen.
     let voice = VoiceModel()
     private(set) var client: DaemonClient?
+    // MARK: Send
+    /// The sends of Chat, from the tap to their row (Task 26). The store's user rows confirm them.
+    let outbox: Outbox
+    /// The composer and the transcript (two layers of ChatScreen) through the model.
+    let chatBridge = ChatBridge()
+    /// Whether the Mac takes a `clientId` (nil until the first facts: the app sends it; a daemon before 4.22.0 ignores it).
+    @ObservationIgnored private let clientIdSupport = ClientIdSupport()
     /// Whether the owner allows notifications (the "Notifications" row).
     private(set) var notificationsOn = false
 
@@ -68,6 +75,11 @@ import DispatchKit
         let api = CurrentChatAPI()
         chatAPI = api
         chat = ChatStore(api: api, cache: cache)
+        // MARK: Send
+        let support = clientIdSupport
+        outbox = Outbox(api: api, folder: environment.outboxURL, hasClientId: { support.has })
+        outbox.onFailure = { _ in Haptics.shared.play(.error) }
+        chat.onUserRows = { [weak outbox] rows in outbox?.confirm(rows) }
         let address = environment.defaults.string(forKey: Self.addressKey)
         // A credential that cannot be read now (a locked Keychain) is kept: no pairing screen for it.
         phase = Self.mayHaveCredential(environment.credentials) && address != nil ? .ready : .pairing(address: address)
@@ -94,6 +106,7 @@ import DispatchKit
     func start() async {
         guard Self.mayHaveCredential(environment.credentials), let address else { phase = .pairing(address: address?.url.absoluteString); return }
         chat.openFromCache()
+        outbox.confirm(chat.rows)                   // MARK: Send (a send whose row is in the cache is not "Not sent")
         phase = .ready
         // MARK: Tailscale
         setUpTailscale()                            // the node starts beside the first draw of the cache, not before it
@@ -240,6 +253,7 @@ import DispatchKit
             factsTask = nil
             guard self.client === client, phase == .ready else { return }
             facts = f
+            clientIdSupport.has = f.has(.chatClientId)       // MARK: Send
             environment.defaults.set(f.macName, forKey: Self.macNameKey)
         }
     }
@@ -295,6 +309,8 @@ import DispatchKit
         deviceId = nil
         chat.clear()
         cache.wipe()
+        outbox.wipe()                               // MARK: Send
+        clientIdSupport.has = true
         facts = nil
         lastUnreachable = nil
         environment.defaults.removeObject(forKey: Self.macNameKey)
@@ -326,7 +342,10 @@ import DispatchKit
 
     private func take(_ signal: SocketSignal) {
         // The store drops the live text and resyncs on a reconnect (frames were lost; deltas are not replayed).
+        // MARK: Send (the haptic of a turn that ended or failed, from the turn events only)
+        let turnBefore = chat.turn.status
         chat.take(signal)
+        if let h = haptic(from: turnBefore, to: chat.turn.status), case .event(.turn) = signal { Haptics.shared.play(h) }
         // MARK: Inbox (the side stores take each frame from the one consumer of the socket)
         if case .event(let event) = signal { side.apply(event) }
         if case .link(let state) = signal { linkChanged(state) }
@@ -481,6 +500,12 @@ import DispatchKit
     static func plainHTTPWarning(_ address: DaemonAddress) -> String? {
         address.needsPlainHTTPWarning ? "This address uses plain HTTP on a public network. Other people can read the traffic." : nil
     }
+}
+
+// MARK: Send
+/// Whether the Mac takes a `clientId`; true until its facts say no.
+@MainActor final class ClientIdSupport {
+    var has = true
 }
 
 /// The Chat API of the client of the moment. With no client, each call fails as if there were no network.

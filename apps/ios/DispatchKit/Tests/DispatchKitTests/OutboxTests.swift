@@ -1,0 +1,260 @@
+import Foundation
+import Testing
+import Synchronization
+@testable import DispatchKit
+
+/// A Chat API for the Outbox: each send takes the next answer of its list (a send past the list is accepted). A gate holds
+/// the sends until `release()`. It keeps each body that it got, in order.
+final class SendFakeAPI: ChatAPI {
+    struct State { var answers: [Result<SendAnswer, Error>]; var sent: [SendBody] = []; var gated = false; var waiting: [CheckedContinuation<Void, Never>] = []
+        var inFlight = 0; var mostInFlight = 0 }
+    let box: Mutex<State>
+    init(send answers: [Result<SendAnswer, Error>] = [], gated: Bool = false) { box = Mutex(State(answers: answers, gated: gated)) }
+    var sent: [SendBody] { box.withLock { $0.sent } }
+    var mostInFlight: Int { box.withLock { $0.mostInFlight } }
+    var waitingCount: Int { box.withLock { $0.waiting.count } }
+    func release() { let w = box.withLock { s in defer { s.waiting = []; s.gated = false }; return s.waiting }; w.forEach { $0.resume() } }
+    /// Lets one held send go.
+    func releaseOne() { let c = box.withLock { s in s.waiting.isEmpty ? nil : s.waiting.removeFirst() }; c?.resume() }
+
+    func send(_ body: SendBody) async throws -> SendAnswer {
+        let gated = box.withLock { s in s.sent.append(body); s.inFlight += 1; s.mostInFlight = max(s.mostInFlight, s.inFlight); return s.gated }
+        if gated { await withCheckedContinuation { c in box.withLock { $0.waiting.append(c) } } }
+        let answer = box.withLock { s in s.inFlight -= 1; return s.answers.isEmpty ? .success(.accepted) : s.answers.removeFirst() }
+        return try answer.get()
+    }
+    func messages(limit: Int, before: Int?, around: Int?) async throws -> MessagesPage { MessagesPage(messages: [], hasMore: false, hasMoreAfter: false) }
+    func state() async throws -> ChatState { ChatState(turn: TurnState(status: .idle, error: nil), total: 0) }
+    func settings() async throws -> ChatSettings { FakeAPI.settings(model: nil) }
+    func putSettings(_ patch: SettingsPatch) async throws {}
+    func retry() async throws {}
+    func stop() async throws {}
+    func search(_ q: String, limit: Int) async throws -> [SearchHit] { [] }
+    func projects() async throws -> ProjectsPage { ProjectsPage(projects: [], threads: [], truncated: false) }
+}
+
+/// A clock that a test moves.
+final class TestClock: Sendable {
+    private let t = Mutex(Date(timeIntervalSince1970: 1_796_794_787))
+    var now: Date { t.withLock { $0 } }
+    func advance(_ s: TimeInterval) { t.withLock { $0 += s } }
+}
+
+@MainActor
+@Suite struct OutboxTests {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true)
+    let clock = TestClock()
+
+    func outbox(api: ChatAPI, capability: Bool = true) -> Outbox {
+        let clock = clock
+        return Outbox(api: api, folder: folder, hasClientId: { capability }, now: { clock.now })
+    }
+    func body(_ text: String, images: [SendImage] = [], files: [SendFile] = []) -> SendBody {
+        SendBody(text: text, project: nil, images: images, files: files, clientId: nil)
+    }
+    /// A user row made at the test clock's time (ms), `afterSeconds` later.
+    func userRow(_ i: Int, _ text: String, clientId: String? = nil, afterSeconds: Double = 1) -> ChatRow {
+        ChatRow(i: i, kind: .user, text: text, size: text.count, project: nil, ref: nil, media: [],
+                createdAt: Int64((clock.now.timeIntervalSince1970 + afterSeconds) * 1000), isError: nil, projectName: nil, clientId: clientId)
+    }
+    var files: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+    /// The disk writes run on the Outbox's own queue: wait for them.
+    func settled() { Outbox.waitForDisk() }
+
+    @Test func theRowIsThereBeforeAnyNetwork() {
+        let o = outbox(api: NeverAPI());  let p = o.enqueue(body("hi"))
+        #expect(o.pending == [p]);  #expect(p.body.clientId == p.clientId);  #expect(p.clientId.wholeMatch(of: /[A-Za-z0-9_-]{1,64}/) != nil)
+        #expect(p.state == .sending)
+    }
+
+    @Test func retryKeepsTheClientId() async {
+        let api = SendFakeAPI(send: [.failure(URLError(.networkConnectionLost)), .success(.duplicate)]);  let o = outbox(api: api)
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId);  #expect(o.pending[0].state == .unknownResult)
+        await o.retry(p.clientId)
+        #expect(api.sent.map(\.clientId) == [p.clientId, p.clientId]);  #expect(o.pending[0].state == .sending)        // the daemon had it: no second turn
+        o.confirm([userRow(9, "hi", clientId: p.clientId)]);  #expect(o.pending.isEmpty)
+    }
+
+    @Test func lateEchoConfirmsAFailedRow() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(URLError(.timedOut))]));  let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        #expect(o.pending[0].state == .unknownResult)
+        o.confirm([userRow(9, "hi", clientId: p.clientId)]);  #expect(o.pending.isEmpty)
+        settled();  #expect(files.isEmpty)
+    }
+
+    @Test func aNetworkErrorOfTheClientIsAnUnknownResult() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(DaemonError.unreachable(.notConnectedToInternet))]))
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        #expect(o.pending[0].state == .unknownResult)
+        #expect(o.pending[0].state.text == "Not sent")
+    }
+
+    @Test func aRefusedMessageSaysWhy() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(DaemonError.http(status: 400, error: "unsupported image type: image/tiff"))]))
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        #expect(o.pending[0].state == .failed("unsupported image type: image/tiff"))
+    }
+
+    @Test func chatThatStartsSaysSo() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(DaemonError.http(status: 503, error: "Chat is unavailable"))]))
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        #expect(o.pending[0].state == .failed("Chat is unavailable"))
+    }
+
+    @Test func theAnswerThenTheRow() async {
+        let o = outbox(api: SendFakeAPI(send: [.success(.accepted)]));  let p = o.enqueue(body("hi"))
+        settled();  #expect(files == ["\(p.clientId).json"])
+        await o.deliver(p.clientId)
+        #expect(o.pending[0].state == .sending)                                   // it waits for its row
+        settled();  #expect(files.isEmpty)                                         // the daemon has it: no "Not sent" after a restart
+        o.confirm([userRow(9, "hi", clientId: p.clientId)]);  #expect(o.pending.isEmpty)
+    }
+
+    @Test func theRowBeforeTheAnswer() async {
+        let api = SendFakeAPI(gated: true);  let o = outbox(api: api);  let p = o.enqueue(body("hi"))
+        async let done: Void = o.deliver(p.clientId)
+        while api.waitingCount == 0 { await Task.yield() }
+        o.confirm([userRow(9, "hi", clientId: p.clientId)]);  #expect(o.pending.isEmpty)
+        api.release();  await done
+        #expect(o.pending.isEmpty);  settled();  #expect(files.isEmpty)
+    }
+
+    @Test func aRowThatComesTwoTimesConfirmsOneTime() async {
+        let o = outbox(api: SendFakeAPI());  let a = o.enqueue(body("hi"));  let b = o.enqueue(body("hi"))
+        await o.deliver(a.clientId);  await o.deliver(b.clientId)
+        let rowA = userRow(9, "hi", clientId: a.clientId)
+        o.confirm([rowA]);  o.confirm([rowA])                                     // the socket, then a page
+        #expect(o.pending.map(\.clientId) == [b.clientId])
+    }
+
+    @Test func aPendingSendIsBackAfterARestart() async {
+        let o = outbox(api: NeverAPI());  let p = o.enqueue(body("hi", files: [SendFile(name: "q4.pdf", media_type: "application/pdf", data: "JVBERi0=")]))
+        settled()
+        let again = outbox(api: NeverAPI())
+        #expect(again.pending.count == 1);  #expect(again.pending[0].clientId == p.clientId);  #expect(again.pending[0].state == .failed("Not sent"))
+        #expect(again.pending[0].body == p.body)                                  // the text and the attachment, with the same id
+        again.discard(p.clientId);  #expect(again.pending.isEmpty)
+        settled();  #expect(files.isEmpty)
+        #expect(outbox(api: NeverAPI()).pending.isEmpty)
+    }
+
+    @Test func aBrokenFileIsDropped() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("{not json".utf8).write(to: folder.appendingPathComponent("abc.json"))
+        #expect(outbox(api: NeverAPI()).pending.isEmpty)
+        settled();  #expect(files.isEmpty)
+    }
+
+    @Test func aRestoredSendIsNeverSentByItself() async {
+        let api = SendFakeAPI()
+        _ = outbox(api: NeverAPI()).enqueue(body("hi"));  settled()
+        let again = outbox(api: api)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(api.sent.isEmpty);  #expect(again.pending[0].state == .failed("Not sent"))
+    }
+
+    @Test func afterTenMinutesARetryAsksFirst() async {
+        let p = outbox(api: NeverAPI()).enqueue(body("hi"));  settled()
+        let again = outbox(api: SendFakeAPI())
+        #expect(!again.retryNeedsConfirmation(p.clientId))                       // inside the window the daemon answers duplicate
+        clock.advance(9 * 60 + 1)
+        #expect(again.retryNeedsConfirmation(p.clientId))                        // past it the daemon may take it as new
+    }
+
+    @Test func aRefusalNeedsNoQuestion() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(DaemonError.http(status: 400, error: "a message needs text or an attachment"))]))
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId);  clock.advance(3600)
+        #expect(!o.retryNeedsConfirmation(p.clientId))                           // the daemon refused it: it has no row to repeat
+    }
+
+    @Test func withNoCapabilityTheBodyHasNoClientId() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(URLError(.timedOut))]), capability: false)
+        let a = o.enqueue(body("hi"));  let b = o.enqueue(body("hi"));  #expect(a.body.clientId == nil)
+        await o.deliver(a.clientId)
+        #expect(o.retryNeedsConfirmation(a.clientId))                            // "This message may be sent already. Send again?"
+        o.confirm([userRow(9, "hi")])
+        #expect(o.pending.map(\.clientId) == [b.clientId])                         // the oldest send with that text goes
+        o.confirm([userRow(9, "hi")])                                             // the same row again (a page after the socket)
+        #expect(o.pending.map(\.clientId) == [b.clientId])
+        o.confirm([userRow(3, "hi", afterSeconds: -3600)])                         // an old "hi" of the history is not this send
+        #expect(o.pending.map(\.clientId) == [b.clientId])
+    }
+
+    @Test func aLongTextConfirmsOneTime() async {
+        let long = String(repeating: "a", count: 30_000) + String(repeating: "b", count: 5_000)
+        let o = outbox(api: SendFakeAPI());  let a = o.enqueue(body(long));  let b = o.enqueue(body("next"))
+        await o.deliver(a.clientId);  await o.deliver(b.clientId)
+        o.confirm([userRow(9, String(long.prefix(30_000)), clientId: a.clientId), userRow(10, String(long.suffix(5_000)))])
+        #expect(o.pending.map(\.clientId) == [b.clientId])                         // the rows after the first carry no id and touch no other send
+    }
+
+    @Test func aLongTextConfirmsByItsFirstPieceWithNoCapability() async {
+        let long = String(repeating: "a", count: 30_000) + "tail"
+        let o = outbox(api: SendFakeAPI(), capability: false);  let a = o.enqueue(body(long))
+        await o.deliver(a.clientId)
+        o.confirm([userRow(9, String(long.prefix(30_000))), userRow(10, "tail")])
+        #expect(o.pending.isEmpty)
+    }
+
+    @Test func twoSendsKeepTheirOrder() async {
+        let api = SendFakeAPI(gated: true);  let o = outbox(api: api)
+        let a = o.enqueue(body("one"));  let b = o.enqueue(body("two"))
+        async let first: Void = o.deliver(a.clientId)
+        async let second: Void = o.deliver(b.clientId)
+        while api.waitingCount == 0 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(api.sent.map(\.text) == ["one"])                                   // the second waits for the answer to the first
+        api.releaseOne()
+        while api.waitingCount == 0 { await Task.yield() }
+        api.releaseOne()
+        _ = await (first, second)
+        #expect(api.sent.map(\.text) == ["one", "two"]);  #expect(api.mostInFlight == 1)
+        #expect(o.pending.map(\.body.text) == ["one", "two"])
+    }
+
+    @Test func aRetryOfAnAttachmentSendsTheSameBody() async {
+        let image = SendImage(media_type: "image/png", data: "iVBORw0KGgo=")
+        let api = SendFakeAPI(send: [.failure(URLError(.networkConnectionLost)), .success(.duplicate)]);  let o = outbox(api: api)
+        let p = o.enqueue(body("look", images: [image]));  await o.deliver(p.clientId);  await o.retry(p.clientId)
+        #expect(api.sent.count == 2);  #expect(api.sent[0] == api.sent[1]);  #expect(api.sent[1].images == [image])
+    }
+
+    @Test func aFailureIsReported() async {
+        let o = outbox(api: SendFakeAPI(send: [.failure(URLError(.timedOut))]))
+        var failed: [String] = []
+        o.onFailure = { failed.append($0.clientId) }
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        #expect(failed == [p.clientId])
+    }
+
+    @Test func aRetryShowsSendingAtOnce() async {
+        let api = SendFakeAPI(send: [.failure(URLError(.timedOut))]);  let o = outbox(api: api)
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        api.box.withLock { $0.gated = true }
+        async let done: Void = o.retry(p.clientId)
+        while api.waitingCount == 0 { await Task.yield() }
+        #expect(o.pending[0].state == .sending)
+        api.release();  await done
+    }
+
+    @Test func wipeForgetsEverySend() {
+        let o = outbox(api: NeverAPI());  _ = o.enqueue(body("a"));  let b = o.enqueue(body("b"))
+        o.confirm([userRow(9, "b", clientId: b.clientId)])
+        o.wipe();  #expect(o.pending.isEmpty);  #expect(o.recentlyConfirmed.isEmpty);  settled();  #expect(files.isEmpty)
+    }
+
+    @Test func aConfirmIsRememberedAndADiscardIsNot() {
+        let o = outbox(api: NeverAPI());  let a = o.enqueue(body("a"));  let b = o.enqueue(body("b"))
+        o.discard(a.clientId);  o.confirm([userRow(9, "b", clientId: b.clientId)])
+        #expect(o.recentlyConfirmed.map(\.send.clientId) == [b.clientId])
+    }
+
+    @Test func aDiscardDuringTheSendStaysDiscarded() async {
+        let api = SendFakeAPI(send: [.failure(URLError(.timedOut))], gated: true);  let o = outbox(api: api)
+        let p = o.enqueue(body("hi"))
+        async let done: Void = o.deliver(p.clientId)
+        while api.waitingCount == 0 { await Task.yield() }
+        o.discard(p.clientId);  api.release();  await done
+        #expect(o.pending.isEmpty)
+    }
+}
