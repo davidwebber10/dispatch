@@ -125,7 +125,9 @@ export class AccountsStore {
     try {
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       // An accounts.json of 4.21 or older has no `grok` and no `agy`: they start empty.
-      const folders = (v: unknown): FolderAccount[] => (Array.isArray(v) ? v.filter((a: any) => a && typeof a.id === 'string' && typeof a.dir === 'string') : []);
+      // Each `dir` is read as its resolved path (review A5): a trailing "/" or "/./" in a hand-edited row
+      // must not make a check see one folder and a file call reach another (lstat of "x/" follows a link).
+      const folders = (v: unknown): FolderAccount[] => (Array.isArray(v) ? v.filter((a: any) => a && typeof a.id === 'string' && typeof a.dir === 'string' && a.dir).map((a: FolderAccount) => ({ ...a, dir: path.resolve(a.dir) })) : []);
       return {
         claude: Array.isArray(j?.claude) ? j.claude.filter((a: any) => a && typeof a.id === 'string' && typeof a.token === 'string' && (a.token !== '' || typeof a.configDir === 'string')) : [],
         codex: folders(j?.codex),
@@ -331,20 +333,24 @@ export class AccountsStore {
   }
 
   /**
-   * Whether a row's folder is where this store makes account folders: `<…>/<spec.folder>/<id>`. A
-   * row that names any other folder (an accounts.json edited by hand, or by a tool) is never
-   * written into, linked into or deleted.
+   * Whether a row's folder is where this store makes account folders: `<dataDir>/<spec.folder>/<id>`
+   * (resolved), and a real folder, not a link. A row that names any other folder (an accounts.json
+   * edited by hand, or by a tool) is never written into, linked into or deleted: remove and prepare
+   * act on the row only.
    */
   private isAccountFolder(provider: FolderAccountProvider, a: FolderAccount): boolean {
     const dir = path.resolve(a.dir);
-    return path.basename(dir) === a.id && path.basename(path.dirname(dir)) === ACCOUNT_PROVIDER_SPECS[provider].folder;
+    // Directly in THIS store's folder for the provider (review A5): a `…/agy-accounts/<id>` elsewhere is not one.
+    if (path.basename(dir) !== a.id || path.dirname(dir) !== path.resolve(agentDirFor(this.dataDir, ACCOUNT_PROVIDER_SPECS[provider].folder!))) return false;
+    // A folder that is a link (planted, or left by a tool) is never written through or deleted through.
+    try { return !fs.lstatSync(dir).isSymbolicLink(); } catch { return true; /* absent: nothing to reach */ }
   }
 
   /**
    * Delete an added account's folder (plan 2026-12-08, Review Focus 2). An Antigravity account's
    * folder is full of links into the real home folder: only the links go, never what they point to.
-   * `fs.rmSync` does not follow a link at any depth (it removes the link itself), and a folder that
-   * is itself a link loses the link only. A row whose folder is not an account folder keeps it.
+   * `fs.rmSync` does not follow a link at any depth (it removes the link itself). A row whose folder is
+   * not an account folder, or is a link (isAccountFolder), keeps that folder or link: only the row goes.
    */
   private removeAccountFolder(provider: FolderAccountProvider, a: FolderAccount): RemoveResult['kept'] {
     if (!this.isAccountFolder(provider, a)) {
@@ -354,8 +360,7 @@ export class AccountsStore {
     let kept: RemoveResult['kept'];
     try {
       const st = fs.lstatSync(a.dir);
-      if (st.isSymbolicLink()) fs.unlinkSync(a.dir);
-      else if (st.isDirectory()) {
+      if (st.isDirectory() && !st.isSymbolicLink()) {
         if (provider === 'agy') {
           const r = this.keepThreadFiles(provider, a);
           // A file that could not be moved is never deleted: the folder stays, and the log says so.

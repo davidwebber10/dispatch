@@ -462,15 +462,70 @@ describe('Antigravity accounts (plan Task 13)', () => {
     expect(fs.existsSync(path.join(data, 'removed-accounts'))).toBe(false);
   });
 
-  it('an account folder that is a link: removing the account removes the link only', () => {
+  it('an account folder that is a link: removing the account removes the row only (review A5)', () => {
     const a = new AccountsStore(data, realHome);
     const g = a.addFolderAccount('agy', 'Second');
     fs.rmSync(g.dir, { recursive: true });
     fs.symlinkSync(realHome, g.dir); // planted, or left by a broken tool
     const before = realFiles();
     expect(a.remove('agy', g.id)).toBeTruthy();
-    expect(() => fs.lstatSync(g.dir)).toThrow();
+    expect(a.has('agy', g.id)).toBe(false);
+    expect(fs.readlinkSync(g.dir)).toBe(realHome);
     expect(realFiles()).toEqual(before);
+  });
+
+  // Review A5 (4.22.0): a hand-edited row. The checks use the resolved folder, and the folder must be a
+  // real folder directly in <dataDir>/agy-accounts; else prepare and remove act on the row only.
+  const snapshot = (d: string) => {
+    const out: string[] = [];
+    const walk = (x: string) => { for (const n of fs.readdirSync(x).sort()) { const p = path.join(x, n); const st = fs.lstatSync(p); out.push(`${path.relative(d, p)}:${st.isSymbolicLink() ? 'L' : st.isDirectory() ? 'D' : fs.readFileSync(p, 'utf8')}`); if (st.isDirectory() && !st.isSymbolicLink()) walk(p); } };
+    walk(d);
+    return out;
+  };
+  const editRows = (edit: (j: any) => void) => {
+    const file = path.join(data, 'accounts.json');
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    edit(j);
+    fs.writeFileSync(file, JSON.stringify(j));
+    return new AccountsStore(data, realHome);
+  };
+
+  it('a row whose dir ends with "/" and whose folder is a link to another folder: prepare and remove leave that folder as it was', () => {
+    const victim = path.join(dir, 'victim');
+    fs.mkdirSync(victim);
+    fs.writeFileSync(path.join(victim, 'keep.txt'), 'keep');
+    const a = new AccountsStore(data, realHome);
+    const g = a.addFolderAccount('agy', 'B');
+    fs.rmSync(g.dir, { recursive: true });
+    fs.symlinkSync(victim, g.dir);
+    const b = editRows((j) => { j.agy.find((x: any) => x.id === g.id).dir = `${g.dir}/`; });
+    const before = snapshot(victim);
+    b.prepare('antigravity', { accountId: g.id });
+    expect(snapshot(victim)).toEqual(before);
+    b.remove('agy', g.id);
+    expect(snapshot(victim)).toEqual(before);
+    expect(b.has('agy', g.id)).toBe(false);
+  });
+
+  it('a row that names a folder outside the data dir (…/agy-accounts/<id> elsewhere): prepare and remove leave it as it was', () => {
+    const out = path.join(dir, 'elsewhere', 'agy-accounts', 'zz');
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, 'mine.txt'), 'mine');
+    new AccountsStore(data, realHome).addFolderAccount('agy', 'A'); // makes accounts.json
+    const b = editRows((j) => { j.agy.push({ id: 'zz', label: 'x', dir: out, addedAt: '' }); });
+    const before = snapshot(out);
+    b.prepare('antigravity', { accountId: 'zz' });
+    expect(snapshot(out)).toEqual(before);
+    b.remove('agy', 'zz');
+    expect(snapshot(out)).toEqual(before);
+    expect(b.has('agy', 'zz')).toBe(false);
+  });
+
+  it('a row with a relative or untidy dir is read as its resolved path', () => {
+    const a = new AccountsStore(data, realHome);
+    const g = a.addFolderAccount('agy', 'B');
+    const b = editRows((j) => { j.agy.find((x: any) => x.id === g.id).dir = `${g.dir}/./`; });
+    expect(b.accountDir('agy', g.id)).toBe(g.dir);
   });
 
   it('a row whose folder is not an account folder (an edited accounts.json) never deletes that folder', () => {
