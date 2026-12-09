@@ -1,23 +1,51 @@
 import Foundation
 
+/// Why a typed address is refused. `text` is the line that the pairing screen shows.
+public enum AddressProblem: Error, Sendable, Equatable {
+    case noAddress, badPort, hasPath
+
+    public var text: String {
+        switch self {
+        case .noAddress: "Type the address of the Mac, for example mini.tail1a2b.ts.net:3456."
+        case .badPort: "The port must be a number from 1 to 65535."
+        case .hasPath: "Use the address only, with no path."
+        }
+    }
+}
+
 /// The address of the Mac's daemon: a scheme (http or https), a host and a port. No path.
 public struct DaemonAddress: Sendable, Equatable, Codable {
     public let url: URL
 
-    /// Adds "http://" when there is no scheme. Nil for no host, or a scheme that is not http or https.
+    /// `parse`, with no reason: nil for each text that `parse` refuses.
     public init?(_ text: String) {
+        guard case .success(let a) = Self.parse(text) else { return nil }
+        self = a
+    }
+
+    private init(checked url: URL) { self.url = url }
+
+    /// Adds "http://" when there is no scheme. A bare IPv6 address (no brackets, so no port) is the host. A trailing
+    /// dot on a name is dropped (`mini.tail1a2b.ts.net.` is the same name). A fragment is dropped (a pairing link's
+    /// `#code=`). Refused: no host or a scheme that is not http or https; a port that is not 1 to 65535; a path
+    /// (but `/`) or a query.
+    public static func parse(_ text: String) -> Result<DaemonAddress, AddressProblem> {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return nil }
+        guard !t.isEmpty else { return .failure(.noAddress) }
+        if !t.contains("://"), !t.contains("["), IPv6(t) != nil { t = "[\(t)]" }
         if !t.contains("://") { t = "http://" + t }
         guard let c = URLComponents(string: t), let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let bracketed = c.host, !bracketed.isEmpty else { return nil }
+              let bracketed = c.host, !bracketed.isEmpty else { return .failure(.noAddress) }
+        if let port = c.port, !(1...65535).contains(port) { return .failure(.badPort) }
+        guard c.path.isEmpty || c.path == "/", c.query == nil else { return .failure(.hasPath) }
         // URLComponents keeps the brackets of an IPv6 host.
-        let host = bracketed.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        guard !host.isEmpty else { return nil }
+        var host = bracketed.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host.hasSuffix("."), !host.contains(":") { host.removeLast() }
+        guard !host.isEmpty, !host.hasSuffix(".") else { return .failure(.noAddress) }
         let shownHost = host.contains(":") ? "[\(host)]" : host
         let port = c.port.map { ":\($0)" } ?? ""
-        guard let url = URL(string: "\(scheme)://\(shownHost)\(port)") else { return nil }
-        self.url = url
+        guard let url = URL(string: "\(scheme)://\(shownHost)\(port)") else { return .failure(.noAddress) }
+        return .success(DaemonAddress(checked: url))
     }
 
     public init(from decoder: Decoder) throws {
@@ -132,9 +160,10 @@ public struct PairingLink: Sendable, Equatable {
 
     static let alphabet = Set("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
 
-    /// 8 characters of ABCDEFGHJKLMNPQRSTUVWXYZ23456789 in upper case; case, dashes and spaces are ignored. Else nil.
+    /// 8 characters of ABCDEFGHJKLMNPQRSTUVWXYZ23456789 in upper case. As the daemon reads a code (pair-code.ts), case
+    /// is ignored and each sign that is not an ASCII letter or digit is left out (a dash of any length, a dot, spaces). Else nil.
     public static func normalize(code: String) -> String? {
-        let c = code.uppercased().filter { $0 != "-" && !$0.isWhitespace }
+        let c = code.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
         guard c.count == 8, c.allSatisfy({ alphabet.contains($0) }) else { return nil }
         return c
     }

@@ -66,7 +66,12 @@ struct PairingView: View {
     }
 
     private func scanned(_ text: String) {
-        guard !busy, unconfirmed == nil, let link = PairingInput.scanned(text) else { return }
+        guard !busy, unconfirmed == nil else { return }
+        guard let link = PairingInput.scanned(text) else {
+            // A pairing link whose address is refused (a path, a port) says why; another code says nothing.
+            if text.contains("#code="), case .failure(.address(let problem)) = PairingInput.resolve(address: text, code: "") { message = problem.text }
+            return
+        }
         if link.address.needsPlainHTTPWarning { unconfirmed = link; return }
         pair(link, confirmed: false)
     }

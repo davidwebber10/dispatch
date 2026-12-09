@@ -330,7 +330,9 @@ import DispatchKit
         case PairingInput.Problem.badCode, DaemonError.http(status: 401, _), DaemonError.http(status: 400, _):
             return wrongCodeText
         case PairingInput.Problem.noAddress:
-            return "Type the address of the Mac, for example mini.tail1a2b.ts.net:3456."
+            return AddressProblem.noAddress.text
+        case PairingInput.Problem.address(let problem):
+            return problem.text
         case DaemonError.http(status: 429, _):
             return "Too many tries. Wait one minute."
         case DaemonError.redirected:

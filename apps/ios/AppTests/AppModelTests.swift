@@ -196,6 +196,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(AppModel.pairingMessage(for: DaemonError.unreachable(.cannotConnectToHost), address: a), "Cannot reach mini.tail1a2b.ts.net.")
         XCTAssertEqual(AppModel.pairingMessage(for: PairingInput.Problem.badCode, address: a), "That code is not correct, or it is too old. Make a new code on the Mac.")
         XCTAssertEqual(AppModel.pairingMessage(for: DaemonError.redirected(status: 302), address: a), "The Mac's address sent the app to another address.")
+        XCTAssertEqual(AppModel.pairingMessage(for: PairingInput.Problem.address(.hasPath), address: a), "Use the address only, with no path.")
         XCTAssertEqual(AppModel.plainHTTPWarning(DaemonAddress("http://203.0.113.9:3456")!), "This address uses plain HTTP on a public network. Other people can read the traffic.")
         XCTAssertNil(AppModel.plainHTTPWarning(a))
     }

@@ -14,8 +14,9 @@ import Testing
         #expect(DaemonAddress("   ") == nil)
     }
 
-    @Test func anAddressDropsThePathTheQueryAndSpaces() {
-        #expect(DaemonAddress("  http://mini:3456/some/page?x=1#code=ABCD-2345 ")?.url.absoluteString == "http://mini:3456")
+    @Test func anAddressDropsTheFragmentAndSpaces() {
+        #expect(DaemonAddress("  http://mini:3456/#code=ABCD-2345 ")?.url.absoluteString == "http://mini:3456")
+        #expect(DaemonAddress("  http://mini:3456/some/page?x=1#code=ABCD-2345 ") == nil)                 // review C14: a path is refused
         #expect(DaemonAddress("https://d.example.com")!.eventsURL.absoluteString == "wss://d.example.com/api/events")
         #expect(DaemonAddress("ftp://mini") == nil)
         #expect(DaemonAddress("http://") == nil)
@@ -49,6 +50,41 @@ import Testing
             #expect(DaemonAddress(text)?.needsPlainHTTPWarning == false, "\(text)")
         }
         #expect(PairingLink(scanned: "http://203.0.113.9:3456/#code=ABCD-2345")?.address.needsPlainHTTPWarning == true)
+    }
+
+    /// Review C14: the forms of an address, as a table: the text, then the URL (nil: refused) or the problem.
+    @Test func addressForms() {
+        let ok: [(String, String)] = [
+            ("[fd7a:115c::1]:3456", "http://[fd7a:115c::1]:3456"),
+            ("fd7a:115c:a1e0::1", "http://[fd7a:115c:a1e0::1]"),
+            ("http://[fd7a:115c::1]", "http://[fd7a:115c::1]"),
+            ("mini.tail1a2b.ts.net.", "http://mini.tail1a2b.ts.net"),
+            ("http://mini.tail1a2b.ts.net.:3456/", "http://mini.tail1a2b.ts.net:3456"),
+            ("http://mini:3456/#code=ABCD-2345", "http://mini:3456"),
+            ("mini:65535", "http://mini:65535"),
+        ]
+        for (text, url) in ok { #expect(DaemonAddress.parse(text) == .success(DaemonAddress(url)!), "\(text)") }
+        #expect(DaemonAddress("mini.tail1a2b.ts.net.")?.isTailnet == true)
+        #expect(DaemonAddress("mini.tail1a2b.ts.net.")?.firstLabel == "mini")
+        #expect(DaemonAddress("fd7a:115c:a1e0::1")?.isPrivateOrTailnet == true)
+        let refused: [(String, AddressProblem)] = [
+            ("http://example.com:99999", .badPort), ("mini:0", .badPort), ("mini:65536", .badPort),
+            ("http://mini:3456/some/page", .hasPath), ("http://mini:3456/dispatch/#code=ABCD-2345", .hasPath), ("mini:3456?x=1", .hasPath),
+            ("   ", .noAddress), ("ftp://mini", .noAddress), ("http://", .noAddress),
+        ]
+        for (text, problem) in refused { #expect(DaemonAddress.parse(text) == .failure(problem), "\(text)") }
+        #expect(AddressProblem.hasPath.text == "Use the address only, with no path.")
+        #expect(AddressProblem.badPort.text == "The port must be a number from 1 to 65535.")
+        #expect(PairingInput.resolve(address: "http://mini:3456/dispatch", code: "ABCD-2345") == .failure(.address(.hasPath)))
+        #expect(PairingInput.resolve(address: "http://mini:3456/dispatch/#code=ABCD-2345", code: "") == .failure(.address(.hasPath)))
+    }
+
+    /// Review C14: the code is read as the daemon reads it (pair-code.ts: upper case, each other sign left out).
+    @Test func codeForms() {
+        for c in ["abcd 2345", "ABCD-2345", "ABCD–2345", "ABCD—2345", "ABCD.2345", "ABCD 2345", " abcd-2345\n", "ABCD\u{00A0}2345", "ABCD2345", "abcd - 2345"] {
+            #expect(PairingLink.normalize(code: c) == "ABCD2345", "[\(c)]")
+        }
+        for c in ["ABCD-234O", "ABCD-2341", "ABCD-234", "ＡＢＣＤ2345"] { #expect(PairingLink.normalize(code: c) == nil, "[\(c)]") }
     }
 
     @Test func theFirstLabelNamesTheMac() {
