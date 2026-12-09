@@ -36,6 +36,8 @@ public enum TailscaleNodeState: Sendable, Equatable {
     /// Signed in, and the switch is off.
     case stopped
     case failed(String)
+    /// The node gave a sign-in address that is not Tailscale's: the app does not open it.
+    case badSignInAddress
 
     public static let nodeEndedText = "The Tailscale node stopped. Turn the switch off and on to start it again."
 
@@ -49,6 +51,7 @@ public enum TailscaleNodeState: Sendable, Equatable {
         case .connected(let tailnet, let address): "Connected to \(tailnet) as \(address)"
         case .stopped: "Off. You stay signed in to Tailscale."
         case .failed(let reason): reason.isEmpty ? "Tailscale failed" : "Tailscale failed: \(reason)"
+        case .badSignInAddress: "The sign-in address was not Tailscale's."
         }
     }
 }
@@ -149,6 +152,17 @@ public enum TailscaleNodeState: Sendable, Equatable {
         await node.signOut()
     }
 
+    /// The hosts of a Tailscale sign-in page: login.tailscale.com, and controlplane.tailscale.com (the control
+    /// server that the library uses, `kDefaultControlURL`).
+    nonisolated public static let signInHosts: Set<String> = ["login.tailscale.com", "controlplane.tailscale.com"]
+
+    /// An https address on one of `signInHosts`, with no user and no other port.
+    nonisolated public static func isTailscaleSignIn(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(), signInHosts.contains(host),
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return false }
+        return true
+    }
+
     private func take(_ e: TailscaleNodeEvent, _ gen: Int) {
         guard gen == generation else { return }
         switch e {
@@ -157,7 +171,7 @@ public enum TailscaleNodeState: Sendable, Equatable {
             if case .waitingForSignIn(.some) = state { return }   // the bus repeats the state with no URL
             set(.waitingForSignIn(nil))
         case .loginURL(let url):
-            set(.waitingForSignIn(url))
+            set(Self.isTailscaleSignIn(url) ? .waitingForSignIn(url) : .badSignInAddress)
         case .needsApproval:
             set(.needsApproval)
         case .running(let tailnet, let address):

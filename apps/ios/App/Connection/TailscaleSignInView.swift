@@ -60,7 +60,7 @@ struct TailscaleSignInView: View {
         switch s {
         case .connected: Theme.Color.green
         case .needsApproval, .waitingForSignIn: Theme.Color.amber
-        case .failed: Theme.Color.red
+        case .failed, .badSignInAddress: Theme.Color.red
         default: Theme.Color.sec
         }
     }

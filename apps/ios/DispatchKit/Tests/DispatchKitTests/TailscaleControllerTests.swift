@@ -105,6 +105,26 @@ struct StubError: Error, LocalizedError { let text: String; var errorDescription
         #expect(c.state == .waitingForSignIn(login2))
     }
 
+    /// Review F10d: the app opens only a sign-in page of Tailscale (https, login.tailscale.com, or the control
+    /// server that the library uses). Any other address is not shown, and the state says why.
+    @Test func onlyTailscaleSignInPagesAreOpened() async {
+        #expect(TailscaleController.isTailscaleSignIn(URL(string: "https://login.tailscale.com/a/abc123")!))
+        #expect(TailscaleController.isTailscaleSignIn(URL(string: "https://controlplane.tailscale.com/a/abc123")!))
+        for bad in ["http://login.tailscale.com/a/x", "https://login.tailscale.com.evil.example/a/x", "https://evil.example/login.tailscale.com",
+                    "https://login.tailscale.com:8443/a/x", "https://user@login.tailscale.com/a/x", "https://tailscale.com/a/x"] {
+            #expect(!TailscaleController.isTailscaleSignIn(URL(string: bad)!), "\(bad)")
+        }
+        let (c, node, _) = make()
+        await c.setWanted(true)
+        await node.send(.loginURL(URL(string: "https://evil.example/a/x")!))
+        await until { c.state == .badSignInAddress }
+        #expect(c.state == .badSignInAddress)
+        #expect(c.state.text == "The sign-in address was not Tailscale's.")
+        await node.send(.loginURL(login))
+        await until { c.state == .waitingForSignIn(login) }
+        #expect(c.state == .waitingForSignIn(login))
+    }
+
     @Test func signOutDuringTheSignIn() async {
         let (c, node, d) = make()
         await c.setWanted(true)
