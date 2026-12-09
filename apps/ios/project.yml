@@ -50,8 +50,8 @@ targets:
         # "Dispatch" is also the name of the system module (libdispatch), and a module of that
         # name gives a module cycle. The app is still named Dispatch; its Swift module is DispatchApp.
         PRODUCT_MODULE_NAME: DispatchApp
-        # No app icon yet; without this line the asset catalog asks for an "AppIcon" set.
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        # The home screen icon: the Dispatch mark of the web app (green field, dark prompt glyph; Icons.xcassets/AppIcon.appiconset).
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # Notifications: the entitlements file of the push switch.
         CODE_SIGN_ENTITLEMENTS: $(DISPATCH_ENTITLEMENTS_$(DISPATCH_PUSH))
       configs:
