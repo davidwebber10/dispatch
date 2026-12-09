@@ -43,6 +43,10 @@ public func rowNodes(_ nodes: [TimelineNode], open: OpenState, focus: Int?) -> [
     for node in nodes {
         switch node {
         case .day(let label, let first): rows.append(.day(label, first: first))
+        case .item(.work(var w)) where !w.short:
+            // A long report carries its open state, so a tap on it makes a new node (and a new layout for its row).
+            w.open = open.isReportOpen(w.i)
+            rows.append(.item(.work(w)))
         case .item(let item): rows.append(.item(item))
         case .live: rows.append(.live)
         case .fold(let f):
