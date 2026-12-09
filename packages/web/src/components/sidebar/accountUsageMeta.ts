@@ -2,14 +2,19 @@
 // (spec 2026-12-08, section 5.5): "5h 41% · wk 59%", "wk 3%", "83,273 credits", "sign in".
 // Percent used, as the Usage sheet says it. The web makes the text; the daemon sends figures only.
 import type { UsageSummary } from '../../api/types';
-import { liveValue, peakWindow, ringTypes, creditBalanceLabel } from '../layout/usageGauge';
+import { liveValue, peakWindow, ringTypes, creditBalanceLabel, ringTone, type RingTone } from '../layout/usageGauge';
 import { TYPE_LABEL } from '../inspector/usageLimits';
 
 export interface AccountUsageMeta { text: string; tone: 'normal' | 'warn' | 'danger' }
 /** A figure older than this ends with its age. */
 export const META_STALE_MS = 15 * 60_000;
-/** At or above this percent the text is red. */
-export const META_DANGER_PERCENT = 95;
+/**
+ * The tone of a percent used: the Usage card's rule (ringTone), so the same account at the same
+ * moment has the same colour in both places (final review W2, 4.22.0): yellow from 30 points under
+ * the warning level, red from the warning level.
+ */
+const TONE_OF_RING: Record<RingTone, AccountUsageMeta['tone']> = { green: 'normal', yellow: 'warn', red: 'danger' };
+export const usageTone = (used: number, warnPercent: number): AccountUsageMeta['tone'] => TONE_OF_RING[ringTone(used, warnPercent)];
 
 /** '16 min ago' below 60 minutes, '2 h ago' below 48 hours, then '3 d ago'. Rounded. */
 export function ageLabel(ms: number): string {
@@ -52,9 +57,7 @@ function usageParts(i: AccountUsageInput): { parts: string[]; peak: { type: stri
   }
   if (parts.length === 0) return null;
   const peak = peakWindow(entry, now, ringTypes(i.model)) ?? peakWindow(entry, now, ['credits']);
-  const tone: AccountUsageMeta['tone'] = !peak ? 'normal'
-    : peak.value >= META_DANGER_PERCENT ? 'danger'
-    : peak.value >= i.summary.warnPercent ? 'warn' : 'normal';
+  const tone = peak ? usageTone(peak.value, i.summary.warnPercent) : 'normal';
   // The window that decides the tone is always in the text (final review W1: the closed control shows it alone).
   if (peak && !BASE_TYPES.has(peak.type)) parts.push(`${TYPE_LABEL[peak.type] ?? peak.type} ${peak.value}%`);
   // A browser clock behind the daemon's gives a negative age: no suffix then.
