@@ -18,6 +18,8 @@ import DispatchKit
 /// - Shields up: the node accepts no incoming connection. It advertises no route and is no exit node.
 /// - `up()` blocks until the node is authorized, so the IPN bus is watched first (the login URL comes from it),
 ///   and `up()` runs in its own task.
+/// - A watch of the bus that ends (TailscaleKit's 60 s idle limit) or fails opens again (`keepWatching`); it is not a
+///   failure of the node.
 actor TailscaleRoute: DaemonRoute, TailscaleNodeDriver {
     nonisolated let kind: RouteKind = .tailscale
     nonisolated static let hostName = "dispatch-iphone"
@@ -27,6 +29,9 @@ actor TailscaleRoute: DaemonRoute, TailscaleNodeDriver {
     private var api: LocalAPIClient?
     private var processor: MessageProcessor?
     private var upTask: Task<Void, Never>?
+    private var watchTask: Task<Void, Never>?
+    /// The start waits for the first watch (open or failed).
+    private var firstOpen: CheckedContinuation<Void, Never>?
     private var out: AsyncStream<TailscaleNodeEvent>.Continuation?
     private var logFD: Int32 = -1
     /// The node is on the tailnet now (the bus said Running).
@@ -58,25 +63,37 @@ actor TailscaleRoute: DaemonRoute, TailscaleNodeDriver {
         self.api = api
         let (stream, out) = AsyncStream.makeStream(of: TailscaleNodeEvent.self)
         self.out = out
+        // The watch of the bus opens again each time that it ends: TailscaleKit reads it with a session whose idle
+        // limit is 60 s, and the node sends nothing while nothing changes. The end of a watch is not a failure.
+        // The first watch is open before `up()` (the login URL comes from it).
+        let events = keepWatching(BusWatcher(route: self))
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            firstOpen = c
+            watchTask = Task { [weak self] in for await e in events { await self?.forward(e) } }
+        }
         do {
-            processor = try await api.watchIPNBus(mask: [.initialState, .prefs], consumer: Bus(route: self))
             // No incoming connection (Taildrop, PeerAPI, a port of another device): shields up at each start.
             _ = try await api.editPrefs(mask: Ipn.MaskedPrefs().shieldsUp(true))
         } catch {
             await stop()
             throw error
         }
-        upTask = Task.detached { try? await node.up() }
+        // Only a failed `up()` (or a state that the node itself reports as failed) is a failure of the node.
+        upTask = Task.detached { [weak self] in
+            do { try await node.up() } catch { await self?.upFailed(error, of: node) }
+        }
         return stream
     }
 
     func stop() async {
         signedIn = false
-        await processor?.cancel(); processor = nil
-        if let node { try? await node.close() }
-        upTask?.cancel(); upTask = nil
-        node = nil
+        let node = node
+        self.node = nil
         api = nil
+        watchTask?.cancel(); watchTask = nil
+        await processor?.cancel(); processor = nil
+        upTask?.cancel(); upTask = nil
+        if let node { try? await node.close() }
         out?.finish(); out = nil
         if logFD >= 0 { close(logFD); logFD = -1 }
     }
@@ -139,31 +156,66 @@ actor TailscaleRoute: DaemonRoute, TailscaleNodeDriver {
 
     // MARK: The bus
 
-    fileprivate func take(_ n: Ipn.Notify) async {
-        if let s = n.BrowseToURL, let url = URL(string: s), url.scheme == "https" { out?.yield(.loginURL(url)) }
-        switch n.State {
-        case .NeedsLogin?:
-            signedIn = false
-            out?.yield(.needsLogin)
-        case .NeedsMachineAuth?:
-            out?.yield(.needsApproval)
-        case .Running?:
-            signedIn = true
-            out?.yield(await running())
-        default:
-            break
-        }
-        if let e = n.ErrMessage, !e.isEmpty { out?.yield(.failed(e)) }
+    /// Opens one watch of the bus (`keepWatching` calls it again when a watch ends). The stream ends when the watch
+    /// fails or ends.
+    fileprivate func openWatch() async throws -> AsyncStream<TailscaleNodeEvent> {
+        defer { firstOpen?.resume(); firstOpen = nil }
+        guard let api else { throw URLError(.cancelled) }
+        await processor?.cancel(); processor = nil
+        let (stream, out) = AsyncStream.makeStream(of: TailscaleNodeEvent.self)
+        let processor = try await api.watchIPNBus(mask: [.initialState, .prefs], consumer: Bus(route: self, out: out))
+        self.processor = processor
+        out.onTermination = { _ in Task { await processor.cancel() } }
+        return stream
     }
 
-    fileprivate func busFailed(_ error: any Error) {
-        guard node != nil else { return }
+    /// The node's state of now (before a watch opens again: a change in the gap is not missed).
+    fileprivate func readState() async -> TailscaleNodeEvent? {
+        guard let api, let status = try? await api.backendStatus() else { return nil }
+        switch status.BackendState {
+        case "NeedsLogin":
+            signedIn = false
+            return .needsLogin
+        case "NeedsMachineAuth":
+            return .needsApproval
+        case "Running":
+            signedIn = true
+            return Self.running(status)
+        default:
+            return nil
+        }
+    }
+
+    private func forward(_ e: TailscaleNodeEvent) { out?.yield(e) }
+
+    private func upFailed(_ error: any Error, of node: TailscaleNode) {
+        guard self.node === node else { return }             // a stop, not a failure
         out?.yield(.failed(error.localizedDescription))
     }
 
+    /// The events of one notification of the bus.
+    fileprivate func events(_ n: Ipn.Notify) async -> [TailscaleNodeEvent] {
+        var events: [TailscaleNodeEvent] = []
+        if let s = n.BrowseToURL, let url = URL(string: s), url.scheme == "https" { events.append(.loginURL(url)) }
+        switch n.State {
+        case .NeedsLogin?:
+            signedIn = false
+            events.append(.needsLogin)
+        case .NeedsMachineAuth?:
+            events.append(.needsApproval)
+        case .Running?:
+            signedIn = true
+            let status = try? await api?.backendStatus()
+            events.append(Self.running(status))
+        default:
+            break
+        }
+        if let e = n.ErrMessage, !e.isEmpty { events.append(.failed(e)) }
+        return events
+    }
+
     /// The tailnet's name and this node's IPv4 address.
-    private func running() async -> TailscaleNodeEvent {
-        let status = try? await api?.backendStatus()
+    private static func running(_ status: IpnState.Status?) -> TailscaleNodeEvent {
         let tailnet = status?.CurrentTailnet?.Name ?? "your tailnet"
         let address = status?.TailscaleIPs?.first(where: { !$0.contains(":") }) ?? status?.TailscaleIPs?.first ?? "no address yet"
         return .running(tailnet: tailnet, address: address)
@@ -206,12 +258,20 @@ actor TailscaleRoute: DaemonRoute, TailscaleNodeDriver {
     }
 }
 
-/// The IPN bus of the node, given to the route in order.
+/// One watch of the IPN bus, given to the route in order. An error ends the watch (`keepWatching` opens another).
 private actor Bus: MessageConsumer {
     let route: TailscaleRoute
-    init(route: TailscaleRoute) { self.route = route }
-    func notify(_ notify: Ipn.Notify) async { await route.take(notify) }
-    func error(_ error: any Error) { Task { [route] in await route.busFailed(error) } }
+    let out: AsyncStream<TailscaleNodeEvent>.Continuation
+    init(route: TailscaleRoute, out: AsyncStream<TailscaleNodeEvent>.Continuation) { self.route = route; self.out = out }
+    func notify(_ notify: Ipn.Notify) async { for e in await route.events(notify) { out.yield(e) } }
+    func error(_ error: any Error) { out.finish() }
+}
+
+/// The watch of the route's bus, for `keepWatching`.
+private struct BusWatcher: TailscaleBusWatcher {
+    let route: TailscaleRoute
+    func open() async throws -> AsyncStream<TailscaleNodeEvent> { try await route.openWatch() }
+    func readState() async -> TailscaleNodeEvent? { await route.readState() }
 }
 
 /// The Swift side of the node's log says nothing (a line can name the loopback address); the Go log goes to

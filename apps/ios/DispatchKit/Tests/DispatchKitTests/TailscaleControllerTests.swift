@@ -203,3 +203,116 @@ struct StubError: Error, LocalizedError { let text: String; var errorDescription
         #expect(await node.starts == 1)
     }
 }
+
+// MARK: - The watch of the bus (review F1)
+
+/// A stand-in watch of the IPN bus: each `open()` gives a new watch that the test ends (as TailscaleKit's 60 s idle
+/// limit does); `readState()` gives the node's state of now. A new watch sends nothing at first: only `readState()`
+/// tells a change that came while no watch was open.
+actor StubBusWatcher: TailscaleBusWatcher {
+    private(set) var opens = 0, reads = 0
+    private var current: AsyncStream<TailscaleNodeEvent>.Continuation?
+    private var openWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
+    /// The node's state, as `readState()` gives it.
+    var state: TailscaleNodeEvent?
+
+    func open() async throws -> AsyncStream<TailscaleNodeEvent> {
+        opens += 1
+        let (s, c) = AsyncStream.makeStream(of: TailscaleNodeEvent.self)
+        current = c
+        let ready = openWaiters.filter { $0.0 <= opens }
+        openWaiters.removeAll { $0.0 <= opens }
+        ready.forEach { $0.1.resume() }
+        return s
+    }
+    func readState() async -> TailscaleNodeEvent? { reads += 1; return state }
+
+    func send(_ e: TailscaleNodeEvent) { state = e; current?.yield(e) }
+    /// The watch ends (an error, or the idle limit).
+    func endWatch() { current?.finish(); current = nil }
+    func set(_ e: TailscaleNodeEvent) { state = e }
+    /// Returns when the watch was opened `n` times.
+    func waitForOpen(_ n: Int) async {
+        if opens >= n { return }
+        await withCheckedContinuation { openWaiters.append((n, $0)) }
+    }
+}
+
+/// A node whose events come from `keepWatching` over a stand-in watch (the rule that the app's route uses).
+actor WatchedStubNode: TailscaleNodeDriver {
+    let watcher: StubBusWatcher
+    init(watcher: StubBusWatcher) { self.watcher = watcher }
+    func start() async throws -> AsyncStream<TailscaleNodeEvent> {
+        keepWatching(watcher, sleep: { _ in await Task.yield() })
+    }
+    func stop() async {}
+    func signOut() async {}
+}
+
+@MainActor
+@Suite struct TailscaleBusWatchTests {
+    func make() -> (TailscaleController, StubBusWatcher) {
+        let d = UserDefaults(suiteName: "ts.watch.\(UUID().uuidString)")!
+        let w = StubBusWatcher()
+        return (TailscaleController(node: WatchedStubNode(watcher: w), defaults: d), w)
+    }
+
+    func until(_ ok: @MainActor () -> Bool) async {
+        for _ in 0..<200 where !ok() { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    @Test func aWatchThatEndsThreeTimesIsNoFailure() async {
+        let (c, w) = make()
+        await c.setWanted(true)
+        await w.waitForOpen(1)
+        await w.send(.running(tailnet: "t", address: "100.64.0.1"))
+        await until { c.isConnected }
+        for n in 2...4 {
+            await w.endWatch()
+            await w.waitForOpen(n)
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(c.state == .connected(tailnet: "t", address: "100.64.0.1"))
+        #expect(await w.opens == 4)
+    }
+
+    @Test func aChangeInTheGapIsSeenAfterTheRestart() async {
+        let (c, w) = make()
+        await c.setWanted(true)
+        await w.waitForOpen(1)
+        await w.send(.running(tailnet: "t", address: "100.64.0.1"))
+        await until { c.isConnected }
+        await w.set(.needsLogin)                          // the key expired while no watch was open
+        await w.endWatch()
+        await w.waitForOpen(2)
+        await until { c.state == .waitingForSignIn(nil) }
+        #expect(c.state == .waitingForSignIn(nil))
+        #expect(!c.signedIn)
+        #expect(await w.reads >= 1)
+    }
+
+    @Test func aSignInThatWaitsSurvivesARestart() async {
+        let (c, w) = make()
+        let login = URL(string: "https://login.tailscale.com/a/one")!
+        await c.setWanted(true)
+        await w.waitForOpen(1)
+        await w.send(.needsLogin)
+        await w.send(.loginURL(login))
+        await until { c.state == .waitingForSignIn(login) }
+        await w.endWatch()
+        await w.waitForOpen(2)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(c.state == .waitingForSignIn(login))      // the page stays open
+        await w.send(.running(tailnet: "t", address: "100.64.0.1"))
+        await until { c.isConnected }
+        #expect(c.isConnected)
+    }
+
+    @Test func theDelaysOfTheRestarts() {
+        var b = BusWatchBackoff()
+        #expect([b.next(gotEvents: false), b.next(gotEvents: false), b.next(gotEvents: false), b.next(gotEvents: false), b.next(gotEvents: false)]
+                == [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(5)])
+        #expect(b.next(gotEvents: false) == .seconds(5))
+        #expect(b.next(gotEvents: true) == .milliseconds(500))
+    }
+}
