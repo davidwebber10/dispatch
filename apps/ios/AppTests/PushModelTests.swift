@@ -279,6 +279,19 @@ final class PushModelTests: XCTestCase {
         XCTAssertEqual(system.registeredForRemote, 2)
     }
 
+    /// Review F10a: the app icon's badge is set at each foreground to the unread count, also when the count is the
+    /// same as before (a badge of an older count stays on the icon otherwise).
+    func testTheBadgeIsSetAtEachForeground() async throws {
+        var env = try XCTUnwrap(AppEnvironment.scene(named: "inbox"))
+        env.cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("badge-\(UUID().uuidString).sqlite")
+        let m = AppModel(environment: env)
+        await m.start()
+        XCTAssertNil(m.push.badgeCount)
+        await m.sceneBecameActive()
+        await waitFor(.seconds(2)) { m.push.badgeCount == 3 }
+        XCTAssertEqual(m.push.badgeCount, 3)
+    }
+
     func testTheRowText() async {
         let system = FakePushSystem()
         let m = model(system: system)

@@ -48,6 +48,15 @@ extension AppModel: PushPlaces {
 
     func present(_ target: PushTarget) { push.present(target) }
 
+    /// The Inbox unread count again, then the app icon's badge set to it: after each refresh and at each
+    /// foreground, also when the count did not change (an older badge would stay on the icon).
+    func refreshUnread() async {
+        guard let client else { return }
+        side.attach(client)
+        await side.inbox.refreshUnread()
+        await push.badge(side.inbox.unread)
+    }
+
     /// A Reply with the client of the moment, or (a launch in the background, before the app connected) a client
     /// made from the address and the Keychain. Not paired: no client, and the text goes to the draft.
     func replyHandler() async -> ReplyHandler? {

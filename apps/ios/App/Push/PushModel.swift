@@ -33,6 +33,8 @@ import DispatchKit
     private(set) var place: ScreenPlace = .other
     /// The facts said: no `apns-v1`.
     private(set) var missingAPNS = false
+    /// The count that the app icon's badge got last (nil: none in this launch).
+    private(set) var badgeCount: Int?
     /// Why the switch went back (the Mac did not take the removal).
     private(set) var switchError: String?
 
@@ -297,6 +299,7 @@ import DispatchKit
 
     /// The badge of the app icon is the Inbox unread count.
     func badge(_ unread: Int) async {
+        badgeCount = unread
         await system.setBadge(unread)
     }
 

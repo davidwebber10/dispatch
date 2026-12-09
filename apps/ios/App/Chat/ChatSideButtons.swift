@@ -51,14 +51,14 @@ struct ChatSideButtons: View {
         .task(id: model.client.map(ObjectIdentifier.init)) {
             model.side.attach(model.client)
             if model.client != nil {
-                async let unread: Void = inbox.refreshUnread()
+                async let unread: Void = model.refreshUnread()          // and the badge
                 async let listed: Void = threads.load()
                 _ = await (unread, listed)
             }
         }
         .onChange(of: model.link) { _, link in
             // Events were lost while the link was down: the count again.
-            if link == .open { Task { await inbox.refreshUnread(); await threads.load() } }
+            if link == .open { Task { await model.refreshUnread(); await threads.load() } }
         }
         .alert(updateText, isPresented: $showUpdate) { Button("OK", role: .cancel) {} }
         // MARK: Notifications

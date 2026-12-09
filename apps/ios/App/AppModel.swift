@@ -206,6 +206,8 @@ import DispatchKit
         if credentialLocked, phase == .ready { await start(); return }
         // MARK: Tailscale
         guard phase == .ready else { return }
+        // MARK: Notifications (the badge at each foreground)
+        Task { [weak self] in await self?.refreshUnread() }
         // MARK: Settings (the fallback is for a moment: each foreground tries the first address again)
         if usingFallback, let address { await connect(to: address); return }
         retryTailscale(force: true)
