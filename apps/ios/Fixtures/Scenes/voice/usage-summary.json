@@ -1,0 +1,59 @@
+{
+ "type": "usage-limits",
+ "at": 1796827200000,
+ "epoch": "scene",
+ "rev": 1796827200000,
+ "warnPercent": 80,
+ "pushOnWarn": true,
+ "providers": [
+  {
+   "provider": "claude-code",
+   "accountId": "ultra-1",
+   "label": "Claude",
+   "asOf": 1796827200000,
+   "windows": {
+    "five_hour": {
+     "usedPercent": 41,
+     "resetsAt": 1830000000000
+    },
+    "seven_day": {
+     "usedPercent": 59,
+     "resetsAt": 1830000000000
+    }
+   }
+  },
+  {
+   "provider": "claude-code",
+   "accountId": "team",
+   "label": "Claude",
+   "asOf": 1796827200000,
+   "windows": {
+    "five_hour": {
+     "usedPercent": 8,
+     "resetsAt": 1830000000000
+    },
+    "seven_day": {
+     "usedPercent": 22,
+     "resetsAt": 1830000000000
+    }
+   }
+  },
+  {
+   "provider": "claude-code",
+   "accountId": "ultra-2",
+   "label": "Claude",
+   "asOf": 1796827200000,
+   "windows": {
+    "five_hour": {
+     "usedPercent": 96,
+     "resetsAt": 1830000000000
+    },
+    "seven_day": {
+     "usedPercent": 71,
+     "resetsAt": 1830000000000
+    }
+   }
+  }
+ ],
+ "paused": []
+}

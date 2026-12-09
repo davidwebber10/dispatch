@@ -52,6 +52,8 @@ import DispatchKit
 
     convenience init(model: AppModel) {
         self.init(chat: model.chat, api: model.composerAPI, cache: model.composerCache)
+        // MARK: Voice
+        onTalk = { [weak self, weak model] in model?.voice.talk(project: self?.project?.id) }
     }
 
     init(chat: ChatStore, api: ChatAPI, cache: ChatCache, draftDelay: Duration = .milliseconds(300)) {

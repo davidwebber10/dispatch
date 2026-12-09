@@ -23,6 +23,9 @@ import DispatchKit
     // MARK: Inbox
     /// The Inbox and the Threads sheet (Tasks 27, 30; `Inbox/SideStores.swift`). The socket's events reach them after Chat.
     let side = SideStores()
+    // MARK: Voice
+    /// The one voice call, to Chat (Task 29; `Voice/`). It outlives its screen.
+    let voice = VoiceModel()
     private(set) var client: DaemonClient?
     /// Whether the owner allows notifications (the "Notifications" row).
     private(set) var notificationsOn = false

@@ -26,6 +26,8 @@ struct StatusLine: View {
             if status.showsOpenTailscale {
                 OpenTailscaleButton()
             }
+            // MARK: Voice
+            VoiceReturnButton()                 // "Voice · 0:42" while a call runs behind Chat (Task 29)
         }
     }
 }

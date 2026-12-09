@@ -22,8 +22,13 @@ import DispatchKit
         threads.clear()
     }
 
+    // MARK: Voice
+    /// The voice call takes the voice:* events (Task 29; VoiceLayer sets it).
+    var onVoice: ((ServerEvent) -> Void)?
+
     /// Each event of the socket, after Chat took it.
     func apply(_ event: ServerEvent) {
+        onVoice?(event)
         switch event {
         case .pluginData:
             let inbox = inbox

@@ -10,6 +10,8 @@ starts paired at http://mini.tail1a2b.ts.net:3456, but `pairing` (no credential,
   for the next GET, and `-requestLog <path>` writes each request line to that file (SceneTransport).
 - inbox: screen 5, the six rows of the mockup (3 unread). Add `-now 2026-12-09T14:41:00Z` for the mockup's times, `-open inbox` to open it.
 - threads: screen 8, five threads of Chat (bells on for two) and one thread of the owner with no bell (not listed). `-open threads` opens the sheet.
+- voice: screen 7. The voice button starts a call with a stand-in media (no WebRTC, no microphone); after the
+  start the app plays voice-events.jsonl (listening, one card). `-open voice` starts it at launch, `-voiceElapsed 42` sets the clock.
 
 The JSON files are copies of DispatchKit/Tests/DispatchKitTests/Fixtures (recorded), but for
 whoami, host-context, update and tailscale, which are by hand.
