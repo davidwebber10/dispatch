@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, SignIn, UserSwitch, WarningCircle } from '@phosphor-icons/react';
-import type { Terminal } from '../../../api/types';
+import type { Account, Terminal } from '../../../api/types';
 import { useAccounts, accountProviderOf, threadAccount } from '../../../stores/accounts';
 import { useIsMobile } from '../../../hooks/useIsMobile';
 import { AccountSwitchModal } from '../../common/AccountSwitchModal';
@@ -44,9 +44,22 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   const current = threadAccount(view, tab);
   const harness = HARNESSES.find((h) => h.type === tab.type);
   const harnessLabel = harness?.label ?? tab.type;
+  // Review A1: the frame names an added account. That account is the sign-in target, with or without
+  // the list: a sign-in that falls back to the CLI login would sign the second account in over the first.
+  const frameAccountId = typeProvider && auth.accountId && auth.accountId !== 'cli' ? auth.accountId : null;
+  // The list was loaded before that account was added (an add in another window): load it again, once.
+  const stale = !!(frameAccountId && provider && !signedOut);
+  const [staleChecked, setStaleChecked] = useState(false);
+  useEffect(() => {
+    if (!stale || staleChecked) return;
+    void useAccounts.getState().reload().finally(() => setStaleChecked(true));
+  }, [stale, staleChecked]);
+  // A frame with no account and no list yet: the target is not known, so no sign-in is offered.
+  const waitingForList = !!typeProvider && !frameAccountId && !view;
   const who = provider ? signedOut?.label ?? current?.label ?? harnessLabel : harnessLabel;
-  // The thread was moved to another account since the failure (Switch account).
-  const moved = !!(provider && auth.accountId && current && current.id !== auth.accountId);
+  // The thread was moved to another account since the failure (Switch account). A stale list is
+  // not a move until it has loaded again.
+  const moved = !!(provider && auth.accountId && current && current.id !== auth.accountId) && !(stale && !staleChecked);
   const [phase, setPhase] = useState<Phase>('idle');
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,20 +71,22 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   const recoveredAt = useSignInRecovered((s) => s.at[key]);
   const recovered = recoveredAt !== undefined && recoveredAt > (auth.at ?? mountedAt.current);
 
+  // The added account the sign-in is for (absent: the CLI login): the account that failed (from the
+  // list, or a stand-in with its id when the list does not hold it), or for a frame with no account
+  // the thread's own account.
+  const addedAccount: Account | undefined = (() => {
+    if (frameAccountId) return signedOut ?? { id: frameAccountId, label: `${harnessLabel} account`, isCli: false, addedAt: null };
+    const a = current && !auth.accountId ? accounts.find((x) => x.id === current.id) : undefined;
+    return a && !a.isCli ? a : undefined;
+  })();
   // The EXISTING flow for this login (signInFlow.tsx, shared with Chat's sign-in pill).
-  const flow = signInFlowOf(tab.type, signedOut);
+  const flow = signInFlowOf(tab.type, addedAccount ?? signedOut);
 
   // Plain wording (hosted, or the business preview): "Your Claude account is not connected." and a
   // Connect button; the CLI's own words stay for a developer only. Without the CLI there is no
   // sign-in shell: a login that needs one goes to Settings > Accounts instead.
   const plain = usesPlainWording();
   const cli = can('threads.cli');
-  // The added account the sign-in is for (absent: the CLI login): the account that failed, or for a
-  // frame with no account the thread's own account.
-  const addedAccount = (() => {
-    const a = signedOut ?? (current && !auth.accountId ? accounts.find((x) => x.id === current.id) : undefined);
-    return a && !a.isCli ? a : undefined;
-  })();
   const signIn = async () => {
     setError(null);
     if (flow !== 'cli-thread') { setPhase('signing-in'); return; }
@@ -105,6 +120,9 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
         <div>{retryBtn}</div>
       </>
     );
+  } else if (waitingForList) {
+    // The account of the thread is not known yet: no sign-in control until the list is here (Review A1).
+    body = <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>Loading accounts…</span>;
   } else if (tab.type === 'antigravity' && cli) {
     // Antigravity signs in here, with a link and a code: no sign-in thread. An added account signs in
     // with its own routes (its HOME; plan 2026-12-08 Task 14), the CLI login as before.
@@ -125,7 +143,7 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
     );
   } else if (phase === 'signing-in' && flow !== 'cli-thread') {
     const done = () => { noteSignedIn(auth.provider, auth.accountId); setPhase('signed-in'); };
-    body = <SignInFlowBody flow={flow} account={signedOut} onDone={done} onCancel={() => setPhase('idle')} />;
+    body = <SignInFlowBody flow={flow} account={addedAccount ?? signedOut} onDone={done} onCancel={() => setPhase('idle')} />;
   } else {
     body = (
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

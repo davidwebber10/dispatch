@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, CheckCircle, SignIn, UserSwitch, WarningCircle, X } from '@phosphor-icons/react';
-import type { EndlessSignedOutEntry } from '../../api/types';
+import type { Account, EndlessSignedOutEntry } from '../../api/types';
 import { api } from '../../api/client';
 import { useEndless } from '../../stores/endless';
 import { useAccounts, shortAccountLabel } from '../../stores/accounts';
@@ -56,7 +56,10 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
   const account = accounts.find((a) => a.id === entry.accountId);
   const short = account ? shortAccountLabel(account.label) : entry.accountId === 'cli' ? 'CLI login' : entry.accountId;
   const who = entry.provider === 'codex' ? `${short} (Codex)` : short;
-  const flow = signInFlowOf(typeOf(entry.provider), account);
+  // Review A1: an added account is the sign-in target also before the list loads (a stand-in with its
+  // id), so a sign-in never falls back to the CLI login's and signs this account in over that one.
+  const target: Account | undefined = account ?? (entry.accountId && entry.accountId !== 'cli' ? { id: entry.accountId, label: short, isCli: false, addedAt: null } : undefined);
+  const flow = signInFlowOf(typeOf(entry.provider), target);
   const stopped = entry.threads.length;
 
   async function tellSignedIn(e: EndlessSignedOutEntry) {
@@ -71,7 +74,7 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
     // project (or the CLI), Settings > Accounts.
     const sessionId = entry.threads[0]?.sessionId;
     if (!can('threads.cli') || !sessionId) { useNavigation.getState().navigate({ view: 'settings', section: 'accounts' }); return; }
-    try { await openCliSignInThread(sessionId, typeOf(entry.provider)); }
+    try { await openCliSignInThread(sessionId, typeOf(entry.provider), target && !target.isCli ? { id: target.id, label: target.label } : undefined); }
     catch (err) { setError(errorText(err) || 'Could not start the sign-in.'); }
   };
 
@@ -140,7 +143,7 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
         <Modal open sheet={mobile} title={`Sign in to ${who}`} onClose={() => setSigningIn(false)} maxWidth={440}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>{entry.reason}.</span>
-            <SignInFlowBody flow={flow} account={account} onDone={done} onCancel={() => setSigningIn(false)} />
+            <SignInFlowBody flow={flow} account={target} onDone={done} onCancel={() => setSigningIn(false)} />
           </div>
         </Modal>
       )}
