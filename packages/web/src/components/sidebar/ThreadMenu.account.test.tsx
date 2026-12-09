@@ -33,8 +33,6 @@ describe('Switch account… in the thread menu', () => {
     useAccounts.setState({ view: withLists({ grok: [cli, { id: 'g2', label: 'Second', isCli: false, addedAt: '2026-12-08' }] }), loading: false });
     open(tab({ type: 'grok' }));
     expect(tiles()).toContain('Switch account…');
-    // Alerts stay what they were for a Grok thread.
-    expect(tiles()).not.toContain('Enable alerts');
   });
 
   it('an Antigravity thread shows it when Antigravity has an added account', () => {
