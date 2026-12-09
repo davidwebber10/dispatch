@@ -511,7 +511,7 @@ import DispatchKit
         b.accessibilityLabel = "Scroll to the newest message"
         b.accessibilityIdentifier = "scroll-to-latest"
         b.isHidden = true
-        b.addAction(UIAction { [weak self] _ in self?.scrollToLatest(animated: true) }, for: .primaryActionTriggered)
+        b.addAction(UIAction { [weak self] _ in self?.endFling(); self?.scrollToLatest(animated: true) }, for: .primaryActionTriggered)
         view.addSubview(b)
     }
 
@@ -614,6 +614,13 @@ import DispatchKit
 
     /// The finger is on the list. The code moves the list only when it is not (review D10e).
     var fingerIsDown: Bool { fingerDownForTests || (collectionView.map { $0.isTracking || $0.isDragging } ?? false) }
+
+    /// The owner's tap on a button asks for a move while a fling still moves the list: the fling ends here. `isDragging`
+    /// stays true until the list rests, so `moveList` would refuse the move. A finger that holds the list keeps it.
+    func endFling() {
+        guard let cv = collectionView, !cv.isTracking, cv.isDragging || cv.isDecelerating else { return }
+        cv.setContentOffset(cv.contentOffset, animated: false)
+    }
 
     /// The one way that the code moves the list: never under the finger.
     @discardableResult
@@ -1055,6 +1062,7 @@ import DispatchKit
         backPill.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.backPill.isHidden = true
+            self.endFling()
             self.cancelOlderPage()                 // review D10a: the tail draws when it comes, with no page to wait for
             Task { await self.store.backToLatest() }
         }, for: .primaryActionTriggered)
