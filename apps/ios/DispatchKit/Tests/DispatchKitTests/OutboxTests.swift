@@ -7,7 +7,9 @@ import Synchronization
 /// the sends until `release()`. It keeps each body that it got, in order.
 final class SendFakeAPI: ChatAPI {
     struct State { var answers: [Result<SendAnswer, Error>]; var sent: [SendBody] = []; var gated = false; var waiting: [CheckedContinuation<Void, Never>] = []
-        var inFlight = 0; var mostInFlight = 0 }
+        var inFlight = 0; var mostInFlight = 0
+        /// The rows of `messages` (the tail), and the count of its calls.
+        var tail: [ChatRow] = []; var pages = 0 }
     let box: Mutex<State>
     init(send answers: [Result<SendAnswer, Error>] = [], gated: Bool = false) { box = Mutex(State(answers: answers, gated: gated)) }
     var sent: [SendBody] { box.withLock { $0.sent } }
@@ -23,7 +25,10 @@ final class SendFakeAPI: ChatAPI {
         let answer = box.withLock { s in s.inFlight -= 1; return s.answers.isEmpty ? .success(.accepted) : s.answers.removeFirst() }
         return try answer.get()
     }
-    func messages(limit: Int, before: Int?, around: Int?) async throws -> MessagesPage { MessagesPage(messages: [], hasMore: false, hasMoreAfter: false) }
+    func messages(limit: Int, before: Int?, around: Int?) async throws -> MessagesPage {
+        let rows = box.withLock { s in s.pages += 1; return s.tail }
+        return MessagesPage(messages: Array(rows.suffix(limit)), hasMore: false, hasMoreAfter: false)
+    }
     func state() async throws -> ChatState { ChatState(turn: TurnState(status: .idle, error: nil), total: 0) }
     func settings() async throws -> ChatSettings { FakeAPI.settings(model: nil) }
     func putSettings(_ patch: SettingsPatch) async throws {}
@@ -33,11 +38,15 @@ final class SendFakeAPI: ChatAPI {
     func projects() async throws -> ProjectsPage { ProjectsPage(projects: [], threads: [], truncated: false) }
 }
 
-/// A clock that a test moves.
+/// A clock that a test moves: the wall time (`now`) and a clock that never goes back (`uptime`, the seconds of this launch).
 final class TestClock: Sendable {
-    private let t = Mutex(Date(timeIntervalSince1970: 1_796_794_787))
-    var now: Date { t.withLock { $0 } }
-    func advance(_ s: TimeInterval) { t.withLock { $0 += s } }
+    private let t = Mutex((wall: Date(timeIntervalSince1970: 1_796_794_787), up: TimeInterval(1000)))
+    var now: Date { t.withLock { $0.wall } }
+    var uptime: TimeInterval { t.withLock { $0.up } }
+    /// Both clocks move by `s`.
+    func advance(_ s: TimeInterval) { advance(wall: s, real: s) }
+    /// The wall time moves by `wall` (it can go back: a time zone fix, a manual change); the real time by `real`.
+    func advance(wall: TimeInterval, real: TimeInterval) { t.withLock { $0.wall += wall; $0.up += real } }
 }
 
 @MainActor
@@ -47,7 +56,7 @@ final class TestClock: Sendable {
 
     func outbox(api: ChatAPI, capability: Bool = true) -> Outbox {
         let clock = clock
-        return Outbox(api: api, folder: folder, hasClientId: { capability }, now: { clock.now })
+        return Outbox(api: api, folder: folder, hasClientId: { capability }, now: { clock.now }, uptime: { clock.uptime })
     }
     func body(_ text: String, images: [SendImage] = [], files: [SendFile] = []) -> SendBody {
         SendBody(text: text, project: nil, images: images, files: files, clientId: nil)
@@ -86,7 +95,7 @@ final class TestClock: Sendable {
         let o = outbox(api: SendFakeAPI(send: [.failure(DaemonError.unreachable(.notConnectedToInternet))]))
         let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
         #expect(o.pending[0].state == .unknownResult)
-        #expect(o.pending[0].state.text == "Not sent")
+        #expect(o.pending[0].state.text == "Not confirmed")
     }
 
     @Test func aRefusedMessageSaysWhy() async {
@@ -106,8 +115,64 @@ final class TestClock: Sendable {
         settled();  #expect(files == ["\(p.clientId).json"])
         await o.deliver(p.clientId)
         #expect(o.pending[0].state == .sending)                                   // it waits for its row
-        settled();  #expect(files.isEmpty)                                         // the daemon has it: no "Not sent" after a restart
+        settled();  #expect(files == ["\(p.clientId).json"])                     // the daemon took it; only its row proves that it has it
         o.confirm([userRow(9, "hi", clientId: p.clientId)]);  #expect(o.pending.isEmpty)
+        settled();  #expect(files.isEmpty)
+    }
+
+    // MARK: - Review E1: 202 and duplicate mean "the daemon took it"; only the row confirms
+
+    /// P1 of review E. The daemon answers 202 and writes the user row up to 30 s later; it can restart in between.
+    @Test func aSendThatGot202AndNoRowIsBackAfterARestart() async {
+        let o = outbox(api: SendFakeAPI(send: [.success(.accepted)]))
+        let p = o.enqueue(body("deploy it"));  await o.deliver(p.clientId);  settled()
+        let again = outbox(api: SendFakeAPI())
+        #expect(again.pending.map(\.clientId) == [p.clientId], "the file went at the 202: the message is lost with no word")
+        #expect(again.pending.first?.state == .unknownResult)                     // an item of an earlier launch: not confirmed at once
+        #expect(again.pending.first?.state.text == "Not confirmed")
+    }
+
+    /// P2 of review E. A 202 and no row for 45 s: the bubble no longer looks sent.
+    @Test func aSendThatGot202AndNoRowIsNotConfirmedAfter45Seconds() async {
+        let o = outbox(api: SendFakeAPI(send: [.success(.accepted)]))
+        var failed: [String] = []
+        o.onFailure = { failed.append($0.clientId) }
+        let p = o.enqueue(body("deploy it"));  await o.deliver(p.clientId)
+        clock.advance(44);  o.expireUnconfirmed()
+        #expect(o.pending.first?.state == .sending)
+        clock.advance(2);  o.confirm([])                                         // a page with no row for it
+        #expect(o.pending.first?.state == .unknownResult, "after 46 s with no row the send still shows as a sent bubble")
+        #expect(failed == [p.clientId])
+        o.confirm([userRow(9, "deploy it", clientId: p.clientId)])               // the row comes late: it confirms
+        #expect(o.pending.isEmpty);  settled();  #expect(files.isEmpty)
+    }
+
+    /// The 45 s count from the answer, on the clock that does not go back.
+    @Test func theLimitUsesTheRealTimeNotTheWallClock() async {
+        let o = outbox(api: SendFakeAPI(send: [.success(.accepted)]))
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        clock.advance(wall: 3600, real: 10);  o.expireUnconfirmed()
+        #expect(o.pending.first?.state == .sending)
+    }
+
+    /// P3 of review E. `duplicate`: the app asks the daemon for the tail; the row there confirms the send.
+    @Test func aDuplicateLooksForItsRowInTheTail() async {
+        let api = SendFakeAPI(send: [.failure(URLError(.timedOut)), .success(.duplicate)]);  let o = outbox(api: api)
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        api.box.withLock { $0.tail = [userRow(40, "hi", clientId: p.clientId), userRow(41, "the reply")] }
+        await o.retry(p.clientId)
+        #expect(api.box.withLock { $0.pages } == 1)
+        #expect(o.pending.isEmpty, "duplicate: the daemon has the row, but the bubble stays as .sending")
+        settled();  #expect(files.isEmpty)
+    }
+
+    /// `duplicate` with no row in the tail (the daemon took it and has not written its row): it waits like a 202.
+    @Test func aDuplicateWithNoRowWaitsForIt() async {
+        let api = SendFakeAPI(send: [.failure(URLError(.timedOut)), .success(.duplicate)]);  let o = outbox(api: api)
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId);  await o.retry(p.clientId)
+        #expect(o.pending.first?.state == .sending);  settled();  #expect(files == ["\(p.clientId).json"])
+        clock.advance(46);  o.expireUnconfirmed()
+        #expect(o.pending.first?.state == .unknownResult)
     }
 
     @Test func theRowBeforeTheAnswer() async {
@@ -131,7 +196,7 @@ final class TestClock: Sendable {
         let o = outbox(api: NeverAPI());  let p = o.enqueue(body("hi", files: [SendFile(name: "q4.pdf", media_type: "application/pdf", data: "JVBERi0=")]))
         settled()
         let again = outbox(api: NeverAPI())
-        #expect(again.pending.count == 1);  #expect(again.pending[0].clientId == p.clientId);  #expect(again.pending[0].state == .failed("Not sent"))
+        #expect(again.pending.count == 1);  #expect(again.pending[0].clientId == p.clientId);  #expect(again.pending[0].state == .unknownResult)
         #expect(again.pending[0].body == p.body)                                  // the text and the attachment, with the same id
         again.discard(p.clientId);  #expect(again.pending.isEmpty)
         settled();  #expect(files.isEmpty)
@@ -150,7 +215,7 @@ final class TestClock: Sendable {
         _ = outbox(api: NeverAPI()).enqueue(body("hi"));  settled()
         let again = outbox(api: api)
         try? await Task.sleep(for: .milliseconds(50))
-        #expect(api.sent.isEmpty);  #expect(again.pending[0].state == .failed("Not sent"))
+        #expect(api.sent.isEmpty);  #expect(again.pending[0].state == .unknownResult)
     }
 
     @Test func afterTenMinutesARetryAsksFirst() async {

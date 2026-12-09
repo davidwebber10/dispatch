@@ -99,7 +99,7 @@ final class SendTranscriptTests: XCTestCase {
         XCTAssertEqual(chat.composer.text, "")                                     // the text stays on the bubble, not in the box
         await chat.until { (self.cell("pending:\(p.clientId)", in: c) as PendingBubbleCell?)?.send?.state == .unknownResult }
         let failed: PendingBubbleCell = try XCTUnwrap(cell("pending:\(p.clientId)", in: c))
-        XCTAssertEqual(failed.send?.state.text, "Not sent")
+        XCTAssertEqual(failed.send?.state.text, "Not confirmed")
         XCTAssertTrue(haptics.contains(.send));  XCTAssertTrue(haptics.contains(.error))
 
         chat.transport.box.withLock { $0.mode = .accept }
@@ -176,7 +176,7 @@ final class SendTranscriptTests: XCTestCase {
         await model.start()
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(model.outbox.pending.map(\.clientId), [p.clientId])
-        XCTAssertEqual(model.outbox.pending.first?.state, .failed("Not sent"))
+        XCTAssertEqual(model.outbox.pending.first?.state, .unknownResult)                // an earlier launch: not confirmed
         XCTAssertTrue(transport.bodies.isEmpty)                                    // only the owner's tap sends it
     }
 }

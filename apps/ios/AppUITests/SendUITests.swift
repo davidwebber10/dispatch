@@ -1,6 +1,6 @@
 import XCTest
 
-/// Task 26 in the scene `chat`: a send shows at once; with no network it says "Not sent", and Retry sends the same
+/// Task 26 in the scene `chat`: a send shows at once; with no network it says "Not confirmed", and Send again sends the same
 /// `clientId` again; Discard removes it.
 final class SendUITests: XCTestCase {
     private var log: URL!
@@ -47,9 +47,10 @@ final class SendUITests: XCTestCase {
         send(app, "hello from the train")
         let status = app.descendants(matching: .any)["send-status"]
         XCTAssertTrue(status.waitForExistence(timeout: 3))
-        XCTAssertEqual(status.label, "Not sent")
+        XCTAssertEqual(status.label, "Not confirmed")
         let retry = app.buttons["send-retry"]
         XCTAssertTrue(retry.exists)
+        XCTAssertEqual(retry.label, "Send again")
         XCTAssertTrue(app.buttons["send-discard"].exists)
         retry.tap()
         let twice = expectation(for: NSPredicate { _, _ in self.sentIds.count == 2 }, evaluatedWith: nil)

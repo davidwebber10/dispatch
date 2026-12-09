@@ -5,18 +5,19 @@ import Observation
 /// optimistic) and goes when the row of the daemon with the same `clientId` arrives.
 public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     public enum State: Sendable, Equatable, Codable {
-        /// The request runs, or the daemon took the message and its row is not here yet.
+        /// The request runs, or the daemon took the message (`202`, `duplicate`) and its row is not here yet.
         case sending
-        /// The daemon refused it (the text says why), or the app started again with it on the disk ("Not sent").
+        /// The daemon refused it (the text says why).
         case failed(String)
-        /// No answer: the daemon may have it. A Retry with the same `clientId` is safe for 10 minutes.
+        /// The daemon may have it and no row proves it: no answer, no row 45 s after the answer, or a send of an earlier
+        /// launch ("Not confirmed", with "Send again"). A Retry with the same `clientId` is safe for 10 minutes.
         case unknownResult
 
-        /// The line under a row that is not sending: "Not sent", with the daemon's reason when it gave one.
+        /// The line under a row that is not sending: "Not sent", with the daemon's reason when it gave one, or "Not confirmed".
         public var text: String? {
             switch self {
             case .sending: nil
-            case .unknownResult: Outbox.notSentText
+            case .unknownResult: Outbox.notConfirmedText
             case .failed(let why): why == Outbox.notSentText ? why : "\(Outbox.notSentText): \(why)"
             }
         }
@@ -39,14 +40,18 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
 /// Rules:
 /// - `enqueue` gives each send one `clientId` (a UUID) and shows it at once. The body carries the id when the daemon has
 ///   `chat-client-id`; the daemon answers `200 duplicate` for an id that it took in the last 10 minutes.
-/// - Each send is a file `<folder>/<clientId>.json` until the daemon answers `202` or `200 duplicate` (it has the
-///   message then: its row comes from the socket or from the next page), until its row arrives, or until a Discard.
-///   At a launch the files load as "Not sent". The app never sends one again by itself.
+/// - Each send is a file `<folder>/<clientId>.json` until its row arrives (from the socket or a page), or until a
+///   Discard. `202` and `200 duplicate` only say that the daemon took it: it writes the row later, and a restart in
+///   between loses it. With no row 45 s after the answer the send is `.unknownResult` ("Not confirmed"); at a launch
+///   the files load as `.unknownResult`. The app never sends one again by itself.
 /// - Sends go one after the other, in the order of the taps.
 /// - A `user` row with a known `clientId` removes its send. With no capability, the oldest send with the row's text
 ///   goes (only a row made after the send, and each row one time).
 @MainActor @Observable public final class Outbox {
     public nonisolated static let notSentText = "Not sent"
+    public nonisolated static let notConfirmedText = "Not confirmed"
+    /// How long a send that the daemon took waits for its row before it shows as not confirmed.
+    public nonisolated static let rowWaitSeconds: TimeInterval = 45
     public nonisolated static let unavailableText = "Chat is unavailable"
     /// The Retry of a send that the daemon may have, when a second turn is possible (no capability, or past the window).
     public nonisolated static let sendAgainQuestion = "This message may be sent already. Send again?"
@@ -65,6 +70,10 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     @ObservationIgnored private let hasClientId: () -> Bool
     @ObservationIgnored private let newId: () -> String
     @ObservationIgnored private let now: () -> Date
+    /// Seconds on a clock that does not go back inside one launch (it counts while the phone sleeps).
+    @ObservationIgnored private let uptime: () -> TimeInterval
+    /// The sends that the daemon took (`202`, `duplicate`) with the `uptime` of its answer: each waits for its row.
+    @ObservationIgnored private var taken: [String: TimeInterval] = [:]
     /// The sends that a launch loaded from the disk: the daemon may have them.
     @ObservationIgnored private var restored: Set<String> = []
     /// The rows that confirmed a send by its text (no capability): a row that comes again confirms nothing more.
@@ -73,15 +82,17 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     @ObservationIgnored private var chain: Task<Void, Never>?
 
     public init(api: ChatAPI, folder: URL, hasClientId: @escaping () -> Bool, newId: @escaping () -> String = { UUID().uuidString },
-                now: @escaping () -> Date = Date.init) {
+                now: @escaping () -> Date = Date.init, uptime: @escaping () -> TimeInterval = Outbox.continuousSeconds) {
         self.api = api
         self.disk = OutboxDisk(folder: folder)
         self.hasClientId = hasClientId
         self.newId = newId
         self.now = now
+        self.uptime = uptime
+        // A send of an earlier launch: the daemon may have taken it, and no row of this launch proves it.
         pending = disk.load().map { p in
             var p = p
-            p.state = .failed(Self.notSentText)
+            p.state = .unknownResult
             return p
         }
         restored = Set(pending.map(\.clientId))
@@ -121,8 +132,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     /// or 9 minutes after the tap, for a send that the daemon may have (no answer, or loaded at a launch).
     public func retryNeedsConfirmation(_ clientId: String) -> Bool {
         guard let p = pending.first(where: { $0.clientId == clientId }) else { return false }
-        let mayHaveIt = p.state == .unknownResult || (restored.contains(clientId) && p.state == .failed(Self.notSentText))
-        guard mayHaveIt else { return false }
+        guard p.state == .unknownResult else { return false }
         return p.body.clientId == nil || !hasClientId() || now().timeIntervalSince(p.createdAt) > Self.safeRetrySeconds
     }
 
@@ -130,12 +140,14 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         guard let k = index(clientId) else { return }
         pending.remove(at: k)
         restored.remove(clientId)
+        taken[clientId] = nil
         disk.remove(clientId)
     }
 
     /// The `user` rows of an event or of a page. A row with the `clientId` of a send removes that send. With no capability
     /// (or a send with no id), the oldest send whose text the row has, made before the row, goes.
     public func confirm(_ rows: [ChatRow]) {
+        defer { expireUnconfirmed() }
         for row in rows where row.kind == .user {
             if let id = row.clientId, let k = index(id) {
                 remember(pending[k])
@@ -155,11 +167,31 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         }
     }
 
+    /// The sends that the daemon took 45 s ago or more and whose row has not come show as `.unknownResult`. Runs at
+    /// each `confirm` and 45 s after each answer.
+    public func expireUnconfirmed() {
+        let t = uptime()
+        for (id, at) in taken where t - at >= Self.rowWaitSeconds {
+            taken[id] = nil
+            guard let k = index(id), pending[k].state == .sending else { continue }
+            pending[k].state = .unknownResult
+            onFailure?(pending[k])
+        }
+    }
+
+    private nonisolated static let origin = ContinuousClock.now
+    /// The seconds of `ContinuousClock` since the first call (it does not go back, and it counts while the phone sleeps).
+    public nonisolated static func continuousSeconds() -> TimeInterval {
+        let c = (ContinuousClock.now - origin).components
+        return TimeInterval(c.seconds) + TimeInterval(c.attoseconds) * 1e-18
+    }
+
     /// A revoke or a new pairing: no send stays.
     public func wipe() {
         for p in pending { disk.remove(p.clientId) }
         pending = []
         restored = []
+        taken = [:]
         usedRows = []
         recentlyConfirmed = []
     }
@@ -174,20 +206,30 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         pending[k].state = .sending
         let body = pending[k].body
         let result: PendingSend.State?
+        var answer: SendAnswer?
         do {
-            _ = try await api.send(body)
+            answer = try await api.send(body)
             result = nil
         } catch {
             result = Self.state(for: error)
         }
         guard let k2 = index(clientId) else { return }        // confirmed or discarded while the request ran
         if let result {
+            taken[clientId] = nil
             pending[k2].state = result
             onFailure?(pending[k2])
-        } else {
-            // The daemon has the message: it is no longer a file. Its row comes (the socket, or the next page).
-            restored.remove(clientId)
-            disk.remove(clientId)
+            return
+        }
+        // The daemon took the message. The file stays until its row comes (the socket, or a page): the daemon writes
+        // the row later, and a restart in between loses the message.
+        taken[clientId] = uptime()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.rowWaitSeconds))
+            self?.expireUnconfirmed()
+        }
+        // `duplicate`: the daemon had this id. Its row may be older than the loaded rows: look in the tail once.
+        if answer == .duplicate, let page = try? await api.messages(limit: ChatStore.page, before: nil, around: nil) {
+            confirm(page.messages)
         }
     }
 
@@ -217,6 +259,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         let id = pending[k].clientId
         pending.remove(at: k)
         restored.remove(id)
+        taken[id] = nil
         disk.remove(id)
     }
 }

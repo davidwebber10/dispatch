@@ -2,8 +2,9 @@ import UIKit
 import DispatchKit
 
 /// A send with no row yet (Task 26). While it sends it is the owner's bubble as its row will draw it, at the same
-/// place and the same size, so the row takes its place with no flash and no jump. A send that failed, or whose result
-/// is unknown, has "Not sent" in red under the bubble, with Retry and Discard. The app never sends it again by itself.
+/// place and the same size, so the row takes its place with no flash and no jump. A send that failed has "Not sent" in
+/// red under the bubble, with Retry and Discard; one whose result is unknown has "Not confirmed" in amber, with Send
+/// again and Discard. The app never sends it again by itself.
 final class PendingBubbleCell: UserBubbleCell {
     private let status = UILabel()
     private let retry = UIButton(type: .system)
@@ -39,8 +40,13 @@ final class PendingBubbleCell: UserBubbleCell {
     func show(_ s: SendRow?) {
         send = s
         let text = s?.state.text
-        statusLayout = text.map { SendStatusLayout.make(text: $0, content: max(1, bounds.width - inset * 2)) }
+        statusLayout = s.flatMap { s in text.map { _ in SendStatusLayout.make(s.state, content: max(1, bounds.width - inset * 2)) } }
         status.attributedText = statusLayout?.text
+        if let s {
+            let title = SendStatusLayout.retryTitle(s.state)
+            retry.setTitle(title, for: .normal)
+            retry.accessibilityLabel = title
+        }
         for v in [status, retry, discard] { v.isHidden = text == nil }
         accessibilityIdentifier = s.map { "pending:\($0.clientId)" }
         setNeedsLayout()
@@ -48,9 +54,9 @@ final class PendingBubbleCell: UserBubbleCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard let text = send?.state.text else { return }
+        guard let state = send?.state, state.text != nil else { return }
         let content = max(1, bounds.width - inset * 2)
-        if statusLayout == nil || statusLayout?.textFrame.maxX != content { statusLayout = SendStatusLayout.make(text: text, content: content) }
+        if statusLayout == nil || statusLayout?.textFrame.maxX != content { statusLayout = SendStatusLayout.make(state, content: content) }
         guard let l = statusLayout else { return }
         let top = bounds.height - l.height
         status.frame = l.textFrame.offsetBy(dx: inset, dy: top)
