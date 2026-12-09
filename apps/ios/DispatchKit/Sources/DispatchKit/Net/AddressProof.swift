@@ -22,6 +22,9 @@ public enum AddressProof {
     public static let path = "/api/access/prove"
     /// The limit of one attempt.
     public static let timeout: Duration = .seconds(3)
+    /// The most bytes of a body that the app reads from an address that has not proven (the proof answer, the
+    /// sign-in answer). A longer proof answer is not a proof (security review 2, B4).
+    public static let answerLimit = 4096
     /// A good proof is dropped at the latest after this time.
     public static let maxAge: Duration = .seconds(600)
     /// After a failed attempt, the requests of this time get the same failure with no new attempt (the daemon allows
@@ -221,12 +224,14 @@ public actor ProofGate {
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try? JSONSerialization.data(withJSONObject: ["deviceId": deviceId, "nonce": nonce], options: [.sortedKeys])
         let request = r
-        enum Outcome: Sendable { case answer(Data, Int), failed(URLError.Code), timedOut }
+        enum Outcome: Sendable { case answer(Data, Int), failed(URLError.Code), timedOut, tooLarge }
         let outcome: Outcome = await withTaskGroup(of: Outcome?.self) { group in
             group.addTask {
                 do {
-                    let (data, response) = try await transport.send(request)
+                    let (data, response) = try await transport.send(request, limit: AddressProof.answerLimit)
                     return .answer(data, response.statusCode)
+                } catch is AnswerTooLarge {
+                    return Task.isCancelled ? nil : .tooLarge
                 } catch let e as URLError {
                     return Task.isCancelled ? nil : .failed(e.code)
                 } catch {
@@ -246,6 +251,7 @@ public actor ProofGate {
         }
         switch outcome {
         case .timedOut: return .failure(.unreachable(.timedOut))
+        case .tooLarge: return .failure(.notMyMac)          // the Mac's answer is some 80 bytes
         case .failed(let code): return .failure(.unreachable(code))
         case .answer(_, 404): return .failure(.oldDaemon)
         case .answer(_, 429): return .failure(.unreachable(AddressProof.tooManyTriesCode))
