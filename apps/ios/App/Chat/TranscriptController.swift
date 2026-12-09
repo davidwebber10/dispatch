@@ -31,6 +31,8 @@ import DispatchKit
     private var index: [String: Int] = [:]
     private var measured: [String: Measured] = [:]
     private var renderScheduled = false
+    /// A snapshot is being applied (`render`).
+    private var applying = false
     private var renderedOnce = false
     private var measuredWidth: CGFloat = 0
     private var measuredCategory: UIContentSizeCategory = .unspecified
@@ -174,6 +176,15 @@ import DispatchKit
     /// The rows of the transcript from the store, as one snapshot.
     func render(prepared: PreparedRows? = nil) {
         guard isViewLoaded, let cv = collectionView else { return }
+        // One render at a time: a render asked for inside an apply (a layout pass, a scroll) runs after it, with the
+        // newest state.
+        if applying {
+            #if DEBUG
+            consistencyProblems.append("a render was asked for inside an apply")
+            #endif
+            scheduleRender()
+            return
+        }
         let width = cv.bounds.width
         guard width > 0 else { return }
         let category = traitCollection.preferredContentSizeCategory
@@ -235,7 +246,8 @@ import DispatchKit
             gaps.append(h == 0 ? 0 : gap(before: node, after: previous))
             if h > 0 { previous = node }
         }
-        layout.setRows(heights: heights, gaps: gaps)
+        // The layout takes these rows in the update that applies the snapshot, not before (see `TranscriptLayout`).
+        layout.stageRows(heights: heights, gaps: gaps)
 
         var snapshot: NSDiffableDataSourceSnapshot<Int, String>
         let shown = dataSource.snapshot()
@@ -256,7 +268,10 @@ import DispatchKit
         if !kept.isEmpty { snapshot.reconfigureItems(kept) }
         // (A reload for a prepended page costs more: each visible cell draws again; measured 22 long frames against 4.)
         checkConsistency("before the apply", layoutHolds: shownIDs.count)
+        applying = true
         dataSource.apply(snapshot, animatingDifferences: false)
+        layout.commitStagedRows()
+        applying = false
         checkConsistency("after the apply", layoutHolds: next.count)
         let t3 = CACurrentMediaTime()
         renderTimes.append(RenderTime(rows: next.count, measured: missing.count, buildMs: (t1 - t0) * 1000, measureMs: (t2 - t1) * 1000,

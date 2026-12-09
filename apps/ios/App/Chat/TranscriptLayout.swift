@@ -4,11 +4,20 @@ import UIKit
 /// at the height the controller measured, with a gap before it. No cell sizes itself. When the rows are
 /// shorter than the view they sit at its bottom, as in a chat.
 ///
-/// A whole rebuild (`setRows`) is O(n) and runs only when the rows change. One height (the live bubble)
-/// moves only the items after it (`setHeight`).
+/// A whole rebuild (`stageRows`, then the update of the snapshot) is O(n) and runs only when the rows change. One
+/// height (the live bubble) moves only the items after it (`setHeight`).
+///
+/// The rows of a new snapshot are staged, not set: until the collection view takes the snapshot, the layout keeps
+/// describing the items that it holds. When an update starts, UIKit asks the layout for the attributes of each visible
+/// cell at its index path in the old snapshot; a layout that already held the new rows had none for a cell past the
+/// end of a shorter list (a search jump from the tail: "missing final attributes for cell"). The staged rows become the
+/// rows in the update itself (`prepare(forCollectionViewUpdates:)`, or `prepare` once the collection view holds
+/// their count), or in `commitStagedRows` after an apply that made no update.
 final class TranscriptLayout: UICollectionViewLayout {
     private var heights: [CGFloat] = []
     private var gaps: [CGFloat] = []
+    /// The rows of the snapshot being applied, until the collection view takes it.
+    private var staged: (heights: [CGFloat], gaps: [CGFloat])?
     /// The top of each item, before the fill at the top.
     private var tops: [CGFloat] = []
     private var total: CGFloat = 0
@@ -19,18 +28,37 @@ final class TranscriptLayout: UICollectionViewLayout {
     var floorFill: CGFloat = 0
     private var builtFor = CGSize.zero
 
-    /// All rows: their heights, and the gap before each.
-    func setRows(heights: [CGFloat], gaps: [CGFloat]) {
+    /// All rows of the next snapshot: their heights, and the gap before each. Apply the snapshot next, then call
+    /// `commitStagedRows`.
+    func stageRows(heights: [CGFloat], gaps: [CGFloat]) {
         precondition(heights.count == gaps.count)
-        self.heights = heights
-        self.gaps = gaps
-        rebuild(from: 0)
+        staged = (heights, gaps)
+    }
+
+    /// The staged rows become the rows (when the apply made no update, they are still staged). Each apply ends here.
+    func commitStagedRows() {
+        adoptStagedRows()
         invalidateLayout()
+    }
+
+    /// The collection view took the new snapshot: its item counts are the staged rows'.
+    override func prepare(forCollectionViewUpdates updateItems: [UICollectionViewUpdateItem]) {
+        adoptStagedRows()
+        super.prepare(forCollectionViewUpdates: updateItems)
+    }
+
+    private func adoptStagedRows() {
+        guard let s = staged else { return }
+        staged = nil
+        heights = s.heights
+        gaps = s.gaps
+        rebuild(from: 0)
+        if let cv = collectionView { topFill = max(0, visibleHeight(cv) - total, floorFill) }
     }
 
     /// One row changed its height: only the rows after it move.
     func setHeight(_ h: CGFloat, at index: Int) {
-        guard index < heights.count, heights[index] != h else { return }
+        guard staged == nil, index < heights.count, heights[index] != h else { return }
         let oldSize = collectionViewContentSize.height
         heights[index] = h
         rebuild(from: index)
@@ -66,6 +94,8 @@ final class TranscriptLayout: UICollectionViewLayout {
     override func prepare() {
         super.prepare()
         guard let cv = collectionView else { return }
+        // A snapshot that the collection view took with no update (a reload) holds the staged rows' count.
+        if let s = staged, cv.numberOfSections > 0, cv.numberOfItems(inSection: 0) == s.heights.count { adoptStagedRows() }
         builtFor = cv.bounds.size
         topFill = max(0, visibleHeight(cv) - total, floorFill)
     }
