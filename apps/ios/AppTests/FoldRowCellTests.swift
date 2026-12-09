@@ -34,4 +34,19 @@ final class FoldRowCellTests: XCTestCase {
         XCTAssertEqual(colors.add, Theme.Color.addText)
         XCTAssertEqual(colors.del, Theme.Color.addText)
     }
+
+    /// D11b: a fold that runs and has a failed call shows the badge, then the meta text after it.
+    func testTheFailedBadgeShowsWhileTheFoldRuns() throws {
+        let f = try fold([row(1, .tool, #"Bash {"command":"pnpm test"}"#, ref: "b1"), row(2, .echo, "Exit code 1\nFAIL", ref: "b1", error: true),
+                          row(3, .tool, #"Bash {"command":"pnpm test again"}"#, ref: "b3")])
+        let s = FoldRowState.make(fold: f, open: false, turn: .running, seconds: 12)
+        XCTAssertTrue(s.running);  XCTAssertNotNil(s.badge)
+        let c = cell(s)
+        let badge = try XCTUnwrap(c.badgeFrameForTests, "the badge shows while the fold runs")
+        XCTAssertLessThanOrEqual(badge.maxX, c.metaTextFrameForTests.minX, "the badge comes before the meta text")
+        XCTAssertEqual(badge.minY, c.metaTextFrameForTests.minY, accuracy: 0.5)
+        // Settled, the badge stays, with no meta text.
+        let done = cell(FoldRowState.make(fold: f, open: false, turn: .idle, seconds: 12))
+        XCTAssertNotNil(done.badgeFrameForTests)
+    }
 }

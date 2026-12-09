@@ -30,10 +30,8 @@ struct FoldRowState: Equatable {
         let badge = failedBadge(stats)
         let diff = stats.diff.map(diffText)
         var label = foldAccessibilityLabel(stats, seconds: seconds, liveStep: live, running: running)
-        if !running {
-            if let badge { label += ", \(badge)" }
-            if let diff { label += ", \(diff.add) \(diff.del)" }
-        }
+        if let badge { label += ", \(badge)" }                     // also while it runs (review D11b)
+        if !running, let diff { label += ", \(diff.add) \(diff.del)" }
         return FoldRowState(running: running, line: running ? live : settledLine(stats, seconds: seconds), meta: liveMeta(stats, seconds: seconds),
                             badge: badge, failedTurn: fold.isTail && turn == .failed, diff: diff, kinds: kindStack(fold.calls),
                             open: open, label: label)
@@ -129,7 +127,8 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
         if line.text != s.line { line.text = s.line }
         meta.isHidden = !s.running
         meta.text = s.meta
-        let showBadge = !s.running && s.badge != nil
+        // The failed badge shows while the fold runs too, before the meta text (the web client's meta row; review D11b).
+        let showBadge = s.badge != nil
         badge.isHidden = !showBadge
         badgeBack.isHidden = !showBadge
         badge.text = s.badge
@@ -179,7 +178,6 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
 
         let y1 = y0 + lineH + m.foldMetaTop
         let h1 = FoldLayout.secondLine
-        meta.frame = CGRect(x: textX, y: y1, width: max(0, caretX - textX), height: h1)
         var x = textX
         if !badge.isHidden {
             let w = ceil(badge.sizeThatFits(CGSize(width: 400, height: h1)).width)
@@ -187,6 +185,7 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
             badge.frame = badgeBack.frame.insetBy(dx: m.warnBadgePaddingH, dy: 0)
             x = badgeBack.frame.maxX + m.foldMetaGap
         }
+        meta.frame = CGRect(x: x, y: y1, width: max(0, caretX - x), height: h1)
         if !add.isHidden {
             for l in [add, del] {
                 let w = ceil(l.sizeThatFits(CGSize(width: 200, height: h1)).width)
