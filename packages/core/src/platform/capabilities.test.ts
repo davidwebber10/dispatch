@@ -2,10 +2,15 @@ import { describe, expect, test } from 'vitest';
 import { BOX_CAPABILITIES } from './capabilities.js';
 import { normalizeBasePath } from '../daemon/base-path.js';
 import { createOsToolsRouter } from '../os/tools-proxy.js';
+import Database from 'better-sqlite3';
+import { initSchema } from '../db/schema.js';
+import { EndlessStore } from '../endless/store.js';
+import { BUSINESS_ROUTES } from '../profile/business-routes.js';
+import { TOOLS } from '../overseer/agency-mcp.js';
 
 describe('the advertised capabilities are true of this tree', () => {
   test('the list', () => {
-    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1']);
+    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id']);
     // company-claude-v1 is a fact of the moment (os/login-policy.ts, login-policy.test.ts), like privsep-v1.
   });
   test('inbox-v1: the Inbox routes exist, each has a row in the business table, and the secret value is refused there', async () => {
@@ -61,7 +66,7 @@ describe('the advertised capabilities are true of this tree', () => {
     const { parseThreadOrigin, hostIdentityPrompt } = await import('../sessions/thread-origin.js');
     const ok = parseThreadOrigin({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' });
     expect(ok.ok && ok.origin).toEqual({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' });
-    expect(hostIdentityPrompt({ kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' })).toMatch(/You are Ask, the assistant in Acme Hub/);
+    expect(hostIdentityPrompt({ hostName: 'Acme Hub', assistantName: 'Ask' })).toMatch(/You are Ask, the assistant in Acme Hub/);
   });
   test('turn-source-v1: the company-tools and model-relay routes send the turn source the daemon recorded', async () => {
     const { TURN_SOURCE_HEADER, TurnSources } = await import('../sessions/turn-source.js');
@@ -114,6 +119,19 @@ describe('the advertised capabilities are true of this tree', () => {
       // Not shown to be bound: never trusted as the person's.
       for (const t of [undefined, '', 'no-such-harness']) expect(keyBoundFor(t)).toBe(false);
     } finally { setSelfCheckVerdict(null); setKeyBindingActiveForTest(false); }
+  });
+  // 4.22.0 plan, task 11: what a native app needs (docs/headless-api.md section 14).
+  test('apns-v1: the key routes and the device routes exist', () => {
+    for (const r of ['GET /api/push/apns', 'PUT /api/push/apns', 'DELETE /api/push/apns', 'POST /api/push/apns/test', 'POST /api/push/apns/devices', 'DELETE /api/push/apns/devices']) expect(BUSINESS_ROUTES[r], r).toBeDefined();
+  });
+  test('notify-v1: the tool and its route exist', () => {
+    expect(TOOLS.some((t) => t.name === 'notify')).toBe(true);
+    expect(BUSINESS_ROUTES['POST /api/terminals/:terminalId/notify']).toBeDefined();
+  });
+  test('chat-client-id: a logged row keeps its client id', () => {
+    const db = new Database(':memory:'); initSchema(db);
+    expect(new EndlessStore(db).append({ kind: 'user', text: 'x', clientId: 'c-1' }).clientId).toBe('c-1');
+    db.close();
   });
   test('base-path', () => {
     expect(normalizeBasePath('/dispatch/')).toBe('/dispatch');

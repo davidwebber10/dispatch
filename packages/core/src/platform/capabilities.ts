@@ -52,12 +52,25 @@
 //                   workloads) and non-dumpable workloads (docker/hosted/workload-nodump.c: no
 //                   /proc/<pid>/mem, environ or fd/ between workloads), proven by the start-up self-check.
 //                   A thread whose key cannot be bound (Codex) sends `user-unbound`, never `user`.
+//   apns-v1         notifications to the Dispatch iPhone app through APNs (push/apns.ts, routes/push-apns.ts,
+//                   docs/headless-api.md section 14): the owner saves the APNs key (GET/PUT/DELETE
+//                   /api/push/apns, kept in <dataDir>/apns.json, mode 0600, never answered) and sends a test
+//                   (POST /api/push/apns/test); a signed-in device registers its token (POST/DELETE
+//                   /api/push/apns/devices, the device cookie only); every sender reaches both Web Push and
+//                   APNs (push/service.ts fanOut); a revoke or a rotate removes the token.
+//   notify-v1       the `notify` thread tool (overseer/agency-mcp.ts) and POST /api/terminals/:terminalId/notify
+//                   (routes/notify.ts, push/thread-notify.ts): one notification with the daemon's title and one
+//                   line in Chat's log, 1 to 500 characters, 6 for one thread in a rolling hour.
+//   chat-client-id  POST /api/endless/send takes `clientId` (routes/endless.ts): the first user row of that
+//                   message keeps it (endless/store.ts, column client_id) in its `endless:message` event and in
+//                   GET /api/endless/messages, and a second send with the same id inside 10 minutes starts no
+//                   turn and answers 200 {ok: true, duplicate: true}.
 // Served by GET /api/host-context (OS reads it at provisioning) and sent on every heartbeat.
 import { execNodumpProven, privsepProven } from '../privsep/selfcheck.js';
 import { companyClaudePermitted } from '../os/login-policy.js';
 import { keyBindingActive } from '../privsep/key-binding.js';
 
-export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1'] as const;
+export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id'] as const;
 export type BoxCapability = (typeof BOX_CAPABILITIES)[number];
 
 /**
