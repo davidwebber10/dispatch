@@ -23,6 +23,10 @@ import { fontVar } from '../../lib/fontSize';
 import { can } from '../../lib/profile';
 import { hostCopy } from '../../lib/hostCopy';
 import { useNavigation } from '../../stores/navigation';
+import { useUsageLimits } from '../../stores/usageLimits';
+import { usageAccessOf } from '../../stores/accounts';
+import { useNow } from '../../hooks/useNow';
+import { accountUsageMeta } from './accountUsageMeta';
 
 /** The harness (agent/shell) a new thread runs. Maps to the wire `type`. */
 type Harness = Harnesses['id'];
@@ -179,6 +183,17 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   // A handoff runs Pretty, and a Codex Pretty thread runs only on the CLI login (see prettyDisabled below).
   const accountList = (accountProvider ? accounts?.[accountProvider] ?? [] : []).filter((a) => !(handoff && accountProvider === 'codex' && !a.isCli));
   const effectiveAccountId = accountProvider ? (accountId && accountList.some((a) => a.id === accountId) ? accountId : accounts?.defaults[accountProvider] ?? 'cli') : null;
+  // Usage in the Account menu (spec 2026-12-08, 5.5): the figures of each account, read fresh for the
+  // picked harness at most one time a minute, and updated in place by the `usage-limits` event.
+  const usageSummary = useUsageLimits((s) => s.summary);
+  const usageNow = useNow(60_000);
+  const hasAccountRow = !!accountProvider && !!accounts;
+  useEffect(() => {
+    if (!hasAccountRow) return;
+    const store = useUsageLimits.getState();
+    if (store.summary === null) void store.load();
+    void store.refreshFor(spec.type);
+  }, [spec.type, accountProvider, hasAccountRow]);
 
   /** After a Claude login finished: reload the list and pick the account that was not there before. */
   async function accountAdded() {
@@ -632,7 +647,11 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                     setAccountId(v || null);
                   }}
                   options={[
-                    ...accountList.map((a) => ({ value: a.id, label: a.label, hint: a.email ?? (a.isCli ? hostCopy('accounts.cli.hint', 'this computer') : undefined) })),
+                    ...accountList.map((a) => {
+                      const signedOut = a.signedIn === false || usageAccessOf(a)?.state === 'sign-in-needed' || (a.isCli && loginStatus === false);
+                      const u = accountUsageMeta({ summary: usageSummary, type: spec.type, accountId: a.id, signedOut, model, now: usageNow });
+                      return { value: a.id, label: a.label, hint: a.email ?? (a.isCli ? hostCopy('accounts.cli.hint', 'this computer') : undefined), ...(u ? { meta: u.text, metaTone: u.tone } : {}) };
+                    }),
                     // A new Codex account is CLI-mode only, and a handoff runs Pretty.
                     ...(handoff && accountProvider === 'codex' ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
                   ]} />

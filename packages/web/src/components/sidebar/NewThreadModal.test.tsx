@@ -5,6 +5,8 @@ import { api } from '../../api/client';
 import { useTabs } from '../../stores/tabs';
 import { codexLoginTiming } from '../settings/CodexLogin';
 import { pickOption, selectedText } from '../../test/select';
+import { useUsageLimits } from '../../stores/usageLimits';
+import { act } from '@testing-library/react';
 
 vi.mock('../../api/client', () => ({
   api: {
@@ -35,6 +37,9 @@ vi.mock('../../api/client', () => ({
     setSecret: vi.fn().mockResolvedValue({}),
     // Accounts (2026-11-06): most tests run against a daemon without the route, so no Account row.
     getAccounts: vi.fn().mockRejectedValue(new Error('no accounts route')),
+    // Usage in the Account menu (2026-12-08): no daemon answers by default.
+    getUsageSummary: vi.fn().mockRejectedValue(new Error('none')),
+    refreshUsage: vi.fn().mockRejectedValue(new Error('none')),
     accountsClaudeLogin: vi.fn().mockResolvedValue({ url: 'https://claude.ai/login?x', error: null }),
     accountsAddCodex: vi.fn().mockResolvedValue({ id: 'cx-2', label: 'Work' }),
     accountsCodexLogin: vi.fn().mockImplementation(async (id: string) => ({ accountId: id, status: 'awaiting_user', url: 'https://auth.openai.com/codex/device', code: 'ABCD-12345', error: null, createdAt: 'x' })),
@@ -712,6 +717,72 @@ describe('NewThreadModal accounts', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in again to Old' }));
     await waitFor(() => expect(api.accountsCodexLogin).toHaveBeenCalledWith('cx-3'));
     expect(await screen.findByText('ABCD-12345')).toBeInTheDocument();
+  });
+});
+
+/** Usage in the Account menu (spec 2026-12-08, section 5.5). */
+describe('NewThreadModal account usage', () => {
+  const NOW = Date.now(), H = 3_600_000;
+  const cli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };
+  const view = {
+    claude: [cli, { id: 'acc-2', label: 'Work', isCli: false, kind: 'saved', addedAt: '2026-11-06' }],
+    codex: [cli, { id: 'cx-1', label: 'Biz', isCli: false, kind: 'folder', addedAt: '2026-11-07', signedIn: false }],
+    defaults: { claude: 'cli', codex: 'cli' },
+  };
+  const summary = {
+    warnPercent: 80, paused: [],
+    providers: [
+      { provider: 'claude-code', accountId: 'cli', asOf: NOW, windows: { five_hour: { usedPercent: 41, resetsAt: NOW + 5 * H }, seven_day: { usedPercent: 59, resetsAt: NOW + 48 * H } } },
+      { provider: 'claude-code', accountId: 'acc-2', asOf: NOW - 2 * H, windows: { seven_day: { usedPercent: 96, resetsAt: NOW + 48 * H } } },
+    ],
+  };
+  const openAccounts = async () => fireEvent.click(await screen.findByRole('combobox', { name: 'Account' }));
+
+  beforeEach(() => {
+    useUsageLimits.setState({ summary: null, rev: 0, epoch: null, retired: [], refreshedAt: {} } as any);
+    (api.getAccounts as any).mockResolvedValue(view);
+    useUsageLimits.setState({ summary: summary as any });
+  });
+  afterEach(() => { (api.getAccounts as any).mockRejectedValue(new Error('no accounts route')); });
+
+  it('the closed Account menu shows the usage of the picked account', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    expect(within(await screen.findByRole('combobox', { name: 'Account' })).getByTestId('trigger-meta')).toHaveTextContent('5h 41% · wk 59%');
+  });
+
+  it('an old figure ends with its age and a figure at 95% is red', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await openAccounts();
+    const m = within(screen.getByRole('option', { name: /Work/ })).getByTestId('option-meta');
+    expect(m).toHaveTextContent('wk 96% · 2 h ago');
+    expect(m.style.color).toBe('var(--color-status-red)');
+  });
+
+  it('Codex: an account that is not signed in says "sign in"; an account with no figure has no text', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await openAccounts();
+    expect(within(screen.getByRole('option', { name: /Biz/ })).getByTestId('option-meta')).toHaveTextContent('sign in');
+    expect(within(screen.getByRole('option', { name: /CLI login/ })).queryByTestId('option-meta')).toBeNull();
+  });
+
+  it('asks for a refresh of the picked harness, one time for each harness', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await waitFor(() => expect(api.refreshUsage).toHaveBeenCalledWith('claude-code'));
+    fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await waitFor(() => expect(api.refreshUsage).toHaveBeenCalledWith('codex'));
+    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    expect(api.refreshUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it('the text changes in place when a usage-limits event arrives', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    const combo = await screen.findByRole('combobox', { name: 'Account' });
+    act(() => useUsageLimits.getState().applyEvent({ type: 'usage-limits', warnPercent: 80, paused: [],
+      providers: [{ provider: 'claude-code', accountId: 'cli', asOf: NOW, windows: { five_hour: { usedPercent: 50, resetsAt: NOW + 5 * H } } }] } as any));
+    expect(within(combo).getByTestId('trigger-meta')).toHaveTextContent('5h 50%');
   });
 });
 
