@@ -1,0 +1,111 @@
+import UIKit
+
+/// The measured layout of the transcript (RESULTS.md `Decision: layout measured`): one column, each item
+/// at the height the controller measured, with a gap before it. No cell sizes itself. When the rows are
+/// shorter than the view they sit at its bottom, as in a chat.
+///
+/// A whole rebuild (`setRows`) is O(n) and runs only when the rows change. One height (the live bubble)
+/// moves only the items after it (`setHeight`).
+final class TranscriptLayout: UICollectionViewLayout {
+    private var heights: [CGFloat] = []
+    private var gaps: [CGFloat] = []
+    /// The top of each item, before the fill at the top.
+    private var tops: [CGFloat] = []
+    private var total: CGFloat = 0
+    /// Empty space over the first row when the rows are shorter than the view.
+    private(set) var topFill: CGFloat = 0
+    private var builtFor = CGSize.zero
+
+    /// All rows: their heights, and the gap before each.
+    func setRows(heights: [CGFloat], gaps: [CGFloat]) {
+        precondition(heights.count == gaps.count)
+        self.heights = heights
+        self.gaps = gaps
+        rebuild(from: 0)
+        invalidateLayout()
+    }
+
+    /// One row changed its height: only the rows after it move.
+    func setHeight(_ h: CGFloat, at index: Int) {
+        guard index < heights.count, heights[index] != h else { return }
+        heights[index] = h
+        rebuild(from: index)
+        let ctx = UICollectionViewLayoutInvalidationContext()
+        ctx.invalidateItems(at: (index..<heights.count).map { IndexPath(item: $0, section: 0) })
+        ctx.contentSizeAdjustment = .zero
+        invalidateLayout(with: ctx)
+    }
+
+    var count: Int { heights.count }
+    func height(at index: Int) -> CGFloat { index < heights.count ? heights[index] : 0 }
+
+    private func rebuild(from index: Int) {
+        if tops.count != heights.count { tops = [CGFloat](repeating: 0, count: heights.count) }
+        var y: CGFloat = index == 0 ? 0 : tops[index - 1] + heights[index - 1]
+        for k in index..<heights.count {
+            y += gaps[k]
+            tops[k] = y
+            y += heights[k]
+        }
+        total = y
+    }
+
+    private var visibleHeight: CGFloat {
+        guard let cv = collectionView else { return 0 }
+        return cv.bounds.height - cv.adjustedContentInset.top - cv.adjustedContentInset.bottom
+    }
+
+    override func prepare() {
+        super.prepare()
+        guard let cv = collectionView else { return }
+        builtFor = cv.bounds.size
+        topFill = max(0, visibleHeight - total)
+    }
+
+    override var collectionViewContentSize: CGSize {
+        CGSize(width: collectionView?.bounds.width ?? 0, height: total + topFill)
+    }
+
+    /// The frame of item `index` (no view needed).
+    func frame(at index: Int) -> CGRect {
+        guard index < tops.count else { return .zero }
+        return CGRect(x: 0, y: topFill + tops[index], width: collectionView?.bounds.width ?? 0, height: heights[index])
+    }
+
+    private func attributes(_ index: Int) -> UICollectionViewLayoutAttributes {
+        let a = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: 0))
+        a.frame = frame(at: index)
+        a.isHidden = heights[index] == 0
+        return a
+    }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        guard !tops.isEmpty, let cv = collectionView, cv.numberOfSections > 0 else { return [] }
+        let n = min(tops.count, cv.numberOfItems(inSection: 0))
+        // The first item whose bottom reaches into the rect.
+        var lo = 0, hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if topFill + tops[mid] + heights[mid] < rect.minY { lo = mid + 1 } else { hi = mid }
+        }
+        var out: [UICollectionViewLayoutAttributes] = []
+        var k = lo
+        while k < n, topFill + tops[k] <= rect.maxY {
+            out.append(attributes(k)); k += 1
+        }
+        return out
+    }
+
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        indexPath.item < tops.count ? attributes(indexPath.item) : nil
+    }
+
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        newBounds.size != builtFor
+    }
+
+    /// The list does not move its rows to animate an insert: a new row is there in the same frame.
+    override func initialLayoutAttributesForAppearingItem(at itemIndexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        layoutAttributesForItem(at: itemIndexPath)
+    }
+}

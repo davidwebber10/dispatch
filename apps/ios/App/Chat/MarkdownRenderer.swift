@@ -1,0 +1,295 @@
+import UIKit
+import Markdown
+
+/// One block of a reply. Paragraphs, lists, headings and quotes that follow each other are one `.text`
+/// (one text view, so a selection can cross them); code, a table and a rule are their own views.
+enum MarkdownBlock: Equatable {
+    case text(NSAttributedString)
+    case code(language: String?, text: String)
+    case table(headers: [String], rows: [[String]])
+    case rule
+}
+
+/// Markdown to blocks, with swift-markdown. Never throws: a text that is cut at any place (the live
+/// bubble) still gives blocks. Safe on any thread (the transcript measures off the main thread).
+enum MarkdownRenderer {
+    static func blocks(_ markdown: String) -> [MarkdownBlock] {
+        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        var builder = Builder()
+        for child in Document(parsing: markdown).children { builder.block(child, depth: 0) }
+        builder.flush()
+        if builder.out.isEmpty { return [.text(NSAttributedString(string: markdown, attributes: Style.base().attributes))] }
+        return builder.out
+    }
+
+    /// The text of a code block, with colour for keywords and strings in the languages that the plan names.
+    static func highlight(_ code: String, language: String?) -> NSAttributedString {
+        let font = Theme.Font.code()
+        let para = NSMutableParagraphStyle()
+        let line = Theme.Text.code.lineHeight(for: font) ?? font.lineHeight
+        para.minimumLineHeight = line; para.maximumLineHeight = line
+        let s = NSMutableAttributedString(string: code, attributes: [
+            .font: font, .foregroundColor: Theme.Color.text, .paragraphStyle: para,
+            .baselineOffset: (line - font.lineHeight) / 4,
+        ])
+        guard let lang = language?.lowercased(), let words = keywords[lang] else { return s }
+        let ns = code as NSString
+        // A shell line's command in `accent` (the mockup's `.pre pre em`).
+        if lang == "bash" || lang == "sh", let re = try? NSRegularExpression(pattern: #"(?m)^\s*(?:\$\s+)?([^\s=]+)(?=\s|$)"#) {
+            for m in re.matches(in: code, range: NSRange(location: 0, length: ns.length)) where m.range(at: 1).location != NSNotFound {
+                s.addAttribute(.foregroundColor, value: Theme.Color.accent, range: m.range(at: 1))
+            }
+        }
+        // Strings first; a keyword inside a string stays the string's colour.
+        var strings: [NSRange] = []
+        if let re = try? NSRegularExpression(pattern: #""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`"#) {
+            for m in re.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
+                strings.append(m.range)
+                s.addAttribute(.foregroundColor, value: Theme.Color.syntaxString, range: m.range)
+            }
+        }
+        if let re = try? NSRegularExpression(pattern: #"\b("# + words.joined(separator: "|") + #")\b"#) {
+            for m in re.matches(in: code, range: NSRange(location: 0, length: ns.length))
+            where !strings.contains(where: { NSIntersectionRange($0, m.range).length > 0 }) {
+                s.addAttribute(.foregroundColor, value: Theme.Color.syntaxKeyword, range: m.range)
+            }
+        }
+        return s
+    }
+
+    private static let shell = ["if", "then", "else", "fi", "for", "do", "done", "while", "case", "esac", "function", "export", "local", "return", "in", "echo", "cd", "sudo"]
+    private static let script = ["const", "let", "var", "function", "return", "if", "else", "for", "while", "import", "from", "export", "default",
+                                 "class", "new", "await", "async", "type", "interface", "extends", "true", "false", "null", "undefined", "of", "in"]
+    private static let keywords: [String: [String]] = [
+        "bash": shell, "sh": shell, "js": script, "ts": script, "tsx": script,
+        "swift": ["let", "var", "func", "return", "if", "else", "guard", "for", "while", "import", "struct", "class", "enum", "case",
+                  "switch", "async", "await", "try", "throws", "true", "false", "nil", "self", "in", "private", "public", "static", "final"],
+        "json": ["true", "false", "null"],
+    ]
+
+    // MARK: - Styles
+
+    /// The attributes of a run of reply text.
+    struct Style {
+        var font: UIFont
+        var color: UIColor
+        var link: URL?
+        var code = false
+        var strike = false
+        var para: NSParagraphStyle
+
+        static func base() -> Style {
+            let font = Theme.Font.reply()
+            return Style(font: font, color: Theme.Color.body, para: paragraph(font: font, lineMultiple: Theme.Text.reply.line ?? 1.5))
+        }
+
+        static func paragraph(font: UIFont, lineMultiple: CGFloat, indent: CGFloat = 0, spacing: CGFloat = 0) -> NSMutableParagraphStyle {
+            let p = NSMutableParagraphStyle()
+            let line = (font.pointSize * lineMultiple).rounded(.toNearestOrAwayFromZero)
+            p.minimumLineHeight = line; p.maximumLineHeight = line
+            p.headIndent = indent; p.firstLineHeadIndent = indent
+            p.paragraphSpacing = spacing
+            return p
+        }
+
+        var attributes: [NSAttributedString.Key: Any] {
+            let line = para.maximumLineHeight > 0 ? para.maximumLineHeight : font.lineHeight
+            var a: [NSAttributedString.Key: Any] = [
+                .font: font, .foregroundColor: color, .paragraphStyle: para,
+                .kern: -0.012 * font.pointSize,
+                .baselineOffset: max(0, (line - font.lineHeight) / 4),
+            ]
+            if let link { a[.link] = link; a[.foregroundColor] = Theme.Color.accent }
+            if code { a[.backgroundColor] = Theme.Color.raised }
+            if strike { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            return a
+        }
+    }
+
+    // MARK: - The walk
+
+    private struct Builder {
+        var out: [MarkdownBlock] = []
+        /// The paragraphs of the text block that is open.
+        var text = NSMutableAttributedString()
+
+        mutating func flush() {
+            guard text.length > 0 else { return }
+            // No space after the last paragraph: the gap between blocks is the transcript's.
+            let last = (text.string as NSString).paragraphRange(for: NSRange(location: text.length - 1, length: 0))
+            text.enumerateAttribute(.paragraphStyle, in: last) { value, range, _ in
+                guard let p = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle else { return }
+                p.paragraphSpacing = 0
+                text.addAttribute(.paragraphStyle, value: p, range: range)
+            }
+            out.append(.text(text))
+            text = NSMutableAttributedString()
+        }
+
+        /// Starts a paragraph in the open text block.
+        mutating func newParagraph() {
+            if text.length > 0 { text.append(NSAttributedString(string: "\n")) }
+        }
+
+        mutating func block(_ m: Markup, depth: Int, style: Style = .base(), listGap: CGFloat = Theme.Metric.paragraphGap) {
+            switch m {
+            case let p as Paragraph:
+                newParagraph()
+                var s = style
+                s.para = paragraphStyle(from: style.para, spacing: listGap)
+                inlines(p, s)
+            case let h as Heading:
+                newParagraph()
+                let size: CGFloat = h.level <= 1 ? 22 : h.level == 2 ? 19 : 17
+                let font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: size, weight: .semibold))
+                var s = style
+                s.font = font; s.color = Theme.Color.text
+                s.para = Style.paragraph(font: font, lineMultiple: 1.3, indent: style.para.headIndent, spacing: Theme.Metric.paragraphGap)
+                inlines(h, s)
+            case let code as CodeBlock:
+                flush()
+                var body = code.code
+                while body.hasSuffix("\n") { body.removeLast() }
+                let lang = code.language.map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 }
+                out.append(.code(language: lang, text: body))
+            case let t as Markdown.Table:
+                flush()
+                let headers = Array(t.head.cells.map { $0.plainText.trimmingCharacters(in: .whitespaces) })
+                let rows = t.body.rows.map { row in Array(row.cells.map { $0.plainText.trimmingCharacters(in: .whitespaces) }) }
+                out.append(.table(headers: headers, rows: Array(rows)))
+            case is ThematicBreak:
+                flush()
+                out.append(.rule)
+            case let list as OrderedList:
+                appendList(list.listItems.map { $0 }, ordered: true, start: Int(list.startIndex), depth: depth, style: style)
+            case let list as UnorderedList:
+                appendList(list.listItems.map { $0 }, ordered: false, start: 1, depth: depth, style: style)
+            case let q as BlockQuote:
+                var s = style
+                s.color = Theme.Color.sec
+                let indent = style.para.headIndent + Theme.Metric.listNumberWidth
+                s.para = Style.paragraph(font: style.font, lineMultiple: Theme.Text.reply.line ?? 1.5, indent: indent, spacing: Theme.Metric.paragraphGap)
+                for child in q.children { block(child, depth: depth, style: s) }
+            case let html as HTMLBlock:
+                newParagraph()
+                text.append(NSAttributedString(string: html.rawHTML.trimmingCharacters(in: .newlines), attributes: style.attributes))
+            default:
+                // A block this renderer does not know: its plain text, never nothing.
+                let plain = (m as? PlainTextConvertibleMarkup)?.plainText ?? m.format()
+                guard !plain.isEmpty else { return }
+                newParagraph()
+                text.append(NSAttributedString(string: plain, attributes: style.attributes))
+            }
+        }
+
+        private func paragraphStyle(from p: NSParagraphStyle, spacing: CGFloat) -> NSParagraphStyle {
+            let m = p.mutableCopy() as! NSMutableParagraphStyle
+            m.paragraphSpacing = spacing
+            return m
+        }
+
+        /// A list: the number (or the bullet) in a column of 24, the text after a tab.
+        mutating func appendList(_ items: [ListItem], ordered: Bool, start: Int, depth: Int, style: Style) {
+            let indent = style.para.headIndent
+            let column = indent + Theme.Metric.listNumberWidth
+            for (k, item) in items.enumerated() {
+                let last = k == items.count - 1
+                var first = true
+                for child in item.children {
+                    if first, let p = child as? Paragraph {
+                        newParagraph()
+                        let para = Style.paragraph(font: style.font, lineMultiple: Theme.Text.reply.line ?? 1.5, indent: column,
+                                                   spacing: last ? Theme.Metric.paragraphGap : Theme.Metric.listItemGap)
+                        para.firstLineHeadIndent = indent
+                        para.tabStops = [NSTextTab(textAlignment: .left, location: column)]
+                        para.defaultTabInterval = Theme.Metric.listNumberWidth
+                        let numberFont = Theme.Font.listNumber()
+                        var marker = style.attributes
+                        marker[.font] = numberFont
+                        marker[.foregroundColor] = ordered ? Theme.Color.accent : Theme.Color.sec
+                        marker[.paragraphStyle] = para
+                        marker[.kern] = 0
+                        // The number sits on the text's baseline (the mockup's 3.5 pt from the top of a 13 pt number).
+                        marker[.baselineOffset] = (style.attributes[.baselineOffset] as? CGFloat ?? 0)
+                        let label = ordered ? "\(start + k)" : "\u{2022}"
+                        text.append(NSAttributedString(string: label + "\t", attributes: marker))
+                        var s = style
+                        s.para = para
+                        inlines(p, s)
+                    } else if first {
+                        // An item with no text yet ("1. " while a reply streams): its number alone.
+                        newParagraph()
+                        var marker = style.attributes
+                        marker[.font] = Theme.Font.listNumber()
+                        marker[.foregroundColor] = ordered ? Theme.Color.accent : Theme.Color.sec
+                        text.append(NSAttributedString(string: (ordered ? "\(start + k)" : "\u{2022}") + "\t", attributes: marker))
+                        var s = style
+                        s.para = Style.paragraph(font: style.font, lineMultiple: Theme.Text.reply.line ?? 1.5, indent: column, spacing: Theme.Metric.listItemGap)
+                        block(child, depth: depth + 1, style: s, listGap: Theme.Metric.listItemGap)
+                    } else {
+                        var s = style
+                        s.para = Style.paragraph(font: style.font, lineMultiple: Theme.Text.reply.line ?? 1.5, indent: column, spacing: Theme.Metric.listItemGap)
+                        block(child, depth: depth + 1, style: s, listGap: Theme.Metric.listItemGap)
+                    }
+                    first = false
+                }
+                if first {
+                    newParagraph()
+                    var marker = style.attributes
+                    marker[.font] = Theme.Font.listNumber()
+                    marker[.foregroundColor] = ordered ? Theme.Color.accent : Theme.Color.sec
+                    text.append(NSAttributedString(string: (ordered ? "\(start + k)" : "\u{2022}") + "\t", attributes: marker))
+                }
+            }
+        }
+
+        mutating func inlines(_ m: Markup, _ style: Style) {
+            for child in m.children { inline(child, style) }
+        }
+
+        mutating func inline(_ m: Markup, _ style: Style) {
+            switch m {
+            case let t as Markdown.Text:
+                text.append(NSAttributedString(string: t.string, attributes: style.attributes))
+            case let s as Strong:
+                var st = style
+                st.font = .systemFont(ofSize: style.font.pointSize, weight: Theme.Text.replyBold.weight)
+                if style.link == nil { st.color = Theme.Color.text }
+                inlines(s, st)
+            case let e as Emphasis:
+                var st = style
+                if let d = style.font.fontDescriptor.withSymbolicTraits(style.font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
+                    st.font = UIFont(descriptor: d, size: style.font.pointSize)
+                }
+                inlines(e, st)
+            case let s as Strikethrough:
+                var st = style
+                st.strike = true
+                inlines(s, st)
+            case let c as InlineCode:
+                var st = style
+                st.font = Theme.Font.inlineCode()
+                st.color = Theme.Color.text
+                st.code = true
+                // A thin space each side stands for the 6 pt padding of the mockup's code.
+                text.append(NSAttributedString(string: "\u{2009}" + c.code + "\u{2009}", attributes: st.attributes))
+            case let l as Markdown.Link:
+                var st = style
+                st.link = l.destination.flatMap { URL(string: $0) }
+                inlines(l, st)
+            case let i as Markdown.Image:
+                let alt = i.plainText
+                text.append(NSAttributedString(string: alt.isEmpty ? (i.source ?? "") : alt, attributes: style.attributes))
+            case is SoftBreak:
+                text.append(NSAttributedString(string: " ", attributes: style.attributes))
+            case is LineBreak:
+                text.append(NSAttributedString(string: "\u{2028}", attributes: style.attributes))
+            case let h as InlineHTML:
+                text.append(NSAttributedString(string: h.rawHTML, attributes: style.attributes))
+            default:
+                if m.childCount > 0 { inlines(m, style) }
+                else if let p = m as? PlainTextConvertibleMarkup { text.append(NSAttributedString(string: p.plainText, attributes: style.attributes)) }
+            }
+        }
+    }
+}

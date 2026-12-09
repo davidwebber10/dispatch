@@ -7,5 +7,12 @@
   "GET /api/endless/state": "state.json",
   "GET /api/endless/settings": "settings.json",
   "GET /api/endless/projects": "projects.json",
-  "DELETE /api/access/devices/dev-scene": {"status": 200, "body": {"ok": true}}
+  "DELETE /api/access/devices/dev-scene": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "GET /api/endless/media/1796794789259-0-d99807b1.png": "media-chart.png",
+  "GET /api/endless/media/1796794789259-1-be722dd4-q4-notes.txt": "media-notes.txt"
 }

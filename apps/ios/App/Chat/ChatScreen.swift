@@ -1,7 +1,8 @@
 import SwiftUI
 import DispatchKit
 
-/// Chat (the frame): the status line in the top bar. Task 17 adds the transcript; Task 23 the composer.
+/// Chat: the status line in the top bar, the transcript under it (with a fade at its top), and the quiet
+/// lines over the composer. Task 23 adds the composer.
 struct ChatScreen: View {
     let model: AppModel
     @State private var showConnection = false
@@ -29,11 +30,38 @@ struct ChatScreen: View {
             .padding(.leading, Theme.Metric.topBarLeading)
             .padding(.trailing, Theme.Metric.topBarTrailing)
             .frame(height: Theme.Metric.topBarHeight)
-            Spacer(minLength: 0)
+            ZStack(alignment: .top) {
+                TranscriptView(model: model)
+                    .ignoresSafeArea(edges: .bottom)
+                // The rows fade out under the top bar (`.tfade`).
+                LinearGradient(colors: [Theme.Color.bg.swiftUI, Theme.Color.bg.swiftUI.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Theme.Metric.transcriptFade)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            QuietLines(chat: model.chat)
         }
         #if DEBUG
         // A screen check opens the sheet at launch: `-sheet connection`.
         .onAppear { if ProcessInfo.processInfo.arguments.contains("connection"), ProcessInfo.processInfo.arguments.contains("-sheet") { showConnection = true } }
         #endif
+    }
+}
+
+/// The quiet lines over the composer: Chat is unavailable, or its account is signed out.
+struct QuietLines: View {
+    let chat: ChatStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Metric.foldMetaTop) {
+            if let text = chat.unavailable { line(text) }
+            if chat.signedOut.contains(where: { $0.signedOut }) { line("Chat's account is signed out. Sign in on the Mac.") }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Metric.sidePadding)
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(text).themeText(Theme.Text.foldMeta).foregroundStyle(Theme.Color.amber.swiftUI).padding(.vertical, Theme.Metric.foldMetaTop)
     }
 }

@@ -78,7 +78,7 @@ targets:
   SpikeScroll:
     type: application
     platform: iOS
-    sources: [Scroll]
+    sources: [Scroll, ../App/Perf/FrameMeter.swift, ../App/Perf/RowMeasurer.swift]
     info:
       path: Scroll/Info.plist
       properties:
