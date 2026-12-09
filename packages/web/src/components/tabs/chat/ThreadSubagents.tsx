@@ -170,7 +170,7 @@ function SubagentComposer({ terminalId, agent }: { terminalId: string; agent: Th
   return (
     <div style={{ flexShrink: 0, borderTop: '1px solid var(--color-border)', background: 'var(--color-pane)', padding: '10px 14px max(10px, env(safe-area-inset-bottom))' }}>
       <div style={{ maxWidth: 768, margin: '0 auto' }}>
-        <PillComposer value={value} onChange={setValue} onSend={send} canSend={!!value.trim()} placeholder={`Message ${agent.title || 'the subagent'}…`}
+        <PillComposer value={value} onChange={setValue} onSend={send} canSend={!!value.trim()} placeholder="Message…"
           dictation={dictation} sttConfigured={sttConfigured} mobile={mobile}
           textareaProps={{ 'aria-label': 'Message the subagent', autoCapitalize: 'off', autoCorrect: 'on', spellCheck: true }} />
         <div style={{ margin: '6px 2px 0', font: `400 ${fontVar(11)} var(--font-sans)`, color: note?.error ? 'var(--color-status-red)' : 'var(--color-text-tertiary)' }}>
