@@ -27,7 +27,7 @@ extension AppModel: PushPlaces {
         if let client {
             do {
                 // The id passed PushPayload's check ([A-Za-z0-9_.:-], not "." or ".."): it cannot change the route.
-                let t: Terminal = try await client.get("/api/terminals/\(terminalId)")
+                let t: Terminal = try await client.get("/api/terminals/\(terminalId)", limit: Self.shortAnswerLimit)
                 session = t.sessionId ?? session
                 label = t.label ?? label
             } catch DaemonError.http(status: 404, _, _) {

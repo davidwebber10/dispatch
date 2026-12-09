@@ -78,8 +78,8 @@ import DispatchKit
     func start() async { await restart() }
 
     /// "Try again": a fresh page, which proves again in its new web view. The client's proof is dropped only when it
-    /// is not good (its wait after a failure ends): a good one is not asked again (the daemon allows 10 proofs a
-    /// minute from one address).
+    /// is not good (its wait after a failure ends): a good one is not asked again (the daemon allows 30 proofs a
+    /// minute from one caller).
     func tryAgain() async {
         if let client = source.connection()?.client, await !client.proofIsGood { await client.forgetProof() }
         guard !stopped else { return }

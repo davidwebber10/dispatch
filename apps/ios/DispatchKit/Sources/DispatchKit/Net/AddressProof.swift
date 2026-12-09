@@ -31,7 +31,7 @@ public enum AddressProof {
     /// so that a good renewal comes before `maxAge` and no drop is needed (security review 2, B6).
     public static let renewAfter: Duration = .seconds(540)
     /// After a failed attempt, the requests of this time get the same failure with no new attempt (the daemon allows
-    /// 10 proofs a minute from one address: a burst of failed loads must not make a burst of proofs). A drop event
+    /// 30 proofs a minute from one caller: a burst of failed loads must not make a burst of proofs). A drop event
     /// (a foreground, a path change, "Try again") ends the wait.
     public static let retryAfter: Duration = .seconds(5)
     /// A 429 (`too_many_tries`): the next attempt waits this long, whatever happens meanwhile.

@@ -208,6 +208,10 @@ import DispatchKit
 
     /// The body of the whoami right after a sign-in stops at 64 KB (security check 3, T7b).
     static let signInWhoamiLimit = 64 * 1024
+    /// The most bytes of a short answer of the Mac: the list of devices, a terminal (security check 4, F7a).
+    nonisolated static let shortAnswerLimit = 64 * 1024
+    /// The most bytes of the answer of a DELETE (`{ok:true}`).
+    nonisolated static let deleteAnswerLimit = 4096
 
     /// The client of the last sign-in and its plan, for the first connect after it (`connectNow`).
     @ObservationIgnored private var signedIn: PlannedClient?
@@ -219,8 +223,8 @@ import DispatchKit
     private func refuseADaemonWithNoDeviceId(_ candidate: DaemonClient) async throws {
         guard let who: WhoAmI = try? await candidate.get("/api/whoami", limit: Self.signInWhoamiLimit), who.kind == "owner", (who.deviceId ?? "").isEmpty else { return }
         struct Devices: Decodable, Sendable { var currentDeviceId: String? }
-        if let devices: Devices = try? await candidate.get("/api/access/devices"), let id = devices.currentDeviceId, !id.isEmpty {
-            _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)")
+        if let devices: Devices = try? await candidate.get("/api/access/devices", limit: Self.shortAnswerLimit), let id = devices.currentDeviceId, !id.isEmpty {
+            _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit)
         }
         environment.credentials.clear()
         throw PairingProblem.daemonTooOld
@@ -287,7 +291,7 @@ import DispatchKit
         // MARK: Notifications
         var removed = await push.disconnecting(client: reached)   // the daemon deletes this iPhone's APNs token while the cookie still works
         if let reached, let id = deviceId ?? facts?.deviceId ?? cache.value(Self.pairKey) {
-            do { _ = try await reached.call("DELETE", "/api/access/devices/\(id)") } catch { removed = false }
+            do { _ = try await reached.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit) } catch { removed = false }
         } else {
             removed = false
         }

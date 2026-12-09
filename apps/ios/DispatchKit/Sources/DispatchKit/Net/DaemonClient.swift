@@ -104,14 +104,14 @@ public actor DaemonClient {
         return try decode(data, path)
     }
 
-    /// Throws `.http` for a status of 400 or more.
-    public func call(_ method: String, _ path: String, body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
+    /// Throws `.http` for a status of 400 or more. `limit`: the most bytes of the body; nil: no limit.
+    public func call(_ method: String, _ path: String, body: Data? = nil, limit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
         var r = try await request(method, path)
         if let body {
             r.httpBody = body
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        return try await perform(r)
+        return try await perform(r, limit: limit)
     }
 
     /// `POST /api/access/login {code}` (no cookie: the phone has no secret yet), then keeps `dispatch_access` from
