@@ -63,6 +63,38 @@ import Testing
         j.upsert(rows(1...3));  #expect(j.tail(limit: 10).count == 3)
     }
 
+    /// Review C12: a write does not wait for the disk (the caller is the main thread); a read waits for the writes
+    /// before it, so it sees them.
+    @Test func aWriteReturnsBeforeTheDiskAndAReadSeesIt() throws {
+        let c = try ChatCache(url: tmp())
+        let big = (1...ChatCache.keep).map { row($0, .echo, String(repeating: "x", count: 4000)) }
+        let clock = ContinuousClock()
+        let start = clock.now
+        c.upsert(big)
+        let returned = clock.now
+        let seen = c.tail(limit: 1)
+        let written = clock.now
+        #expect(seen.map(\.i) == [ChatCache.keep])
+        #expect(returned - start < written - returned, "the write took \(returned - start) on the caller, then \(written - returned)")
+    }
+
+    /// Review C12: a wipe waits for the writes before it and then removes the files: no row and no text stays.
+    @Test func aWipeRightAfter500WritesLeavesNothing() throws {
+        let url = tmp()
+        let c = try ChatCache(url: url)
+        let marker = "ZEBRA-MARKER-7731"
+        for i in 1...500 { c.upsert([row(i, .unii, "\(marker) row \(i) " + String(repeating: "lorem ipsum ", count: 20))]) }
+        c.set("draft", "\(marker) draft")
+        c.wipe()
+        #expect(c.tail(limit: 10).isEmpty);  #expect(c.value("draft") == nil)
+        for suffix in ["", "-wal", "-shm"] {
+            guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: url.path + suffix)) else { continue }
+            #expect(bytes.range(of: Data(marker.utf8)) == nil, "the marker is in chat-cache\(suffix)")
+        }
+        // The cache works after the wipe.
+        c.upsert(rows(1...2));  #expect(c.tail(limit: 10).map(\.i) == [1, 2])
+    }
+
     @Test func theRowsAndTheValuesOutliveTheCacheObject() throws {
         let url = tmp()
         do { let c = try ChatCache(url: url);  c.upsert(rows(1...3));  c.set("draft", "hello") }
