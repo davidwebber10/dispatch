@@ -15,7 +15,7 @@
 - Core imports need explicit `.js` extensions (ESM). The build and the tests pass without them, but the daemon does not start. Task 12 smoke-starts the built daemon.
 - Run core tests with `env -u DISPATCH_API -u DISPATCH_AUTH` in front. Without it, about 93 MCP tests fail for an unrelated reason inside a Dispatch thread.
 - Test runs: run the affected test files while you work, then the full suite one time in Task 12. Do not pipe a test run through `head` or `tail`. Write the output to a file, then read the file. Never kill a process that you did not start.
-- Never build in the main checkout `/Users/davidwebber/Sites/dispatch` (the live daemon serves from it). All work is in the worktree `/Users/davidwebber/Sites/dispatch-worktrees/release-4.22.0`.
+- Never build in the main checkout `~/Sites/dispatch` (the live daemon serves from it). All work is in the worktree `~/Sites/dispatch-worktrees/release-4.22.0`.
 - Never start a second daemon against the real `~/.dispatch`. An isolated daemon is `HOME=<fake> PORT=<free port> node dist/server.js` after a build in the worktree. Port 3999 is often busy; use another port.
 - Git: commit after each task. Never use `git stash`, `git reset --hard`, `git checkout -- .` or `git clean`. Never push. Never tag. Never run `dispatch release`.
 - UI: no emoji as icons. Controls use Phosphor icons. A fixed-width icon button needs `padding: 0`.
@@ -90,7 +90,7 @@ Neither the design nor the contract made these. Each one names the code that for
 Paste these lines at the start of each shell call. A step that says "Run `core <files>`" means: call the function, then read the output file.
 
 ```bash
-W=/Users/davidwebber/Sites/dispatch-worktrees/release-4.22.0
+W=~/Sites/dispatch-worktrees/release-4.22.0
 OUT=${TMPDIR:-/tmp}/dispatch-apns-plan; mkdir -p "$OUT"
 core()  { (cd $W/packages/core && env -u DISPATCH_API -u DISPATCH_AUTH npx vitest run "$@" > "$OUT/core.txt" 2>&1; echo "exit $?"); }
 web()   { (cd $W/packages/web && npx vitest run "$@" > "$OUT/web.txt" 2>&1; echo "exit $?"); }
