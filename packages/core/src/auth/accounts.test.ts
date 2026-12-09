@@ -401,7 +401,7 @@ describe('Antigravity accounts (plan Task 13)', () => {
     fs.mkdirSync(path.join(g.dir, 'Library', 'Keychains'));
     fs.writeFileSync(path.join(g.dir, 'Library', 'Keychains', 'second.keychain-db'), 'second');
     expect(fs.lstatSync(path.join(g.dir, 'Projects')).isSymbolicLink()).toBe(true);
-    expect(fs.lstatSync(path.join(g.dir, 'Library', 'Preferences')).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(path.join(g.dir, 'Library', 'Preferences', 'p')).isSymbolicLink()).toBe(true);
     const before = realFiles();
     expect(a.remove('agy', g.id)).toBeTruthy();
     expect(fs.existsSync(g.dir)).toBe(false);

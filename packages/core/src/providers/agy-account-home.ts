@@ -7,8 +7,9 @@ import { AGY_LINK_KEYCHAINS } from './account-providers.js';
  * The home folder of an added Antigravity account (spec 2026-12-08, section 5.3; plan Task 12). A
  * thread of the account starts with `HOME=<folder>`, and this folder stands in for the real home:
  *   - each entry of the real home is a link, except `.gemini` and `Library`;
- *   - `Library` is a real folder whose entries are links, except `Keychains` (outcome K), so the
- *     account does not find the first account's keychain item. Outcome N links `Library` whole;
+ *   - `Library` is a real folder whose entries are links, except `Keychains` and
+ *     `Preferences/com.apple.security.plist` (outcome K; `Preferences` is then a real folder of links),
+ *     so the account does not find the first account's keychain item. Outcome N links `Library` whole;
  *   - `.gemini` is a real folder. With a known list of login files it mirrors the real `.gemini`
  *     with those files left out. With NO known login file (the state of this release: Task 11, the
  *     owner test that finds them, has not run) it is EMPTY and holds no link at all, because any of
@@ -32,6 +33,9 @@ export const AGY_LOGIN_FILES: readonly string[] = [];
  * lives in the provider table (shared with the web, which states the cost on the account's page).
  */
 export { AGY_LINK_KEYCHAINS };
+
+/** The files of `Library/Preferences` that name keychains (review A11a): not linked under outcome K. */
+export const AGY_KEYCHAIN_PREFERENCE_HOLES: readonly string[] = ['Library/Preferences/com.apple.security.plist'];
 
 export interface AgyAccountHomeSpec {
   /** The account folder (`<dataDir>/agy-accounts/<id>`). Made when absent. */
@@ -62,7 +66,9 @@ export function refreshAgyAccountHome(spec: AgyAccountHomeSpec): void {
     const mirrorGemini = loginFiles.length > 0;
     const holes = [
       ...(mirrorGemini ? loginFiles.map((f) => `.gemini/${f}`) : ['.gemini']),
-      ...(linkKeychains ? [] : ['Library/Keychains']),
+      // Outcome K: no keychain of the first login. `com.apple.security.plist` can list keychains by full
+      // path (the search list), which would reach the first login's keychain too (review A11a).
+      ...(linkKeychains ? [] : ['Library/Keychains', ...AGY_KEYCHAIN_PREFERENCE_HOLES]),
     ];
     const realFolders = [...(mirrorGemini ? ['.gemini'] : []), ...(linkKeychains ? [] : ['Library'])];
     linkEntries(realHome, dir, holes, realFolders);

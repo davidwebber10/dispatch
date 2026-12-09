@@ -41,9 +41,21 @@ describe('the shipped values (outcome K, no login file known)', () => {
     expect(fs.readdirSync(path.join(dir, '.gemini'))).toEqual([]);
     expect(isLink(path.join(dir, '.zshrc'))).toBe(true);
     expect(isRealDir(path.join(dir, 'Library'))).toBe(true);
-    expect(isLink(path.join(dir, 'Library', 'Preferences'))).toBe(true);
+    // Preferences is a real folder of links (its com.apple.security.plist is a hole, review A11a).
+    expect(isRealDir(path.join(dir, 'Library', 'Preferences'))).toBe(true);
+    expect(isLink(path.join(dir, 'Library', 'Preferences', 'p'))).toBe(true);
     expect(gone(path.join(dir, 'Library', 'Keychains'))).toBe(true);
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  // Review A11a (4.22.0): com.apple.security.plist can list keychains by full path, which would give
+  // the account the first login's keychain. It is a hole too; the rest of Preferences stays linked.
+  it('Library/Preferences/com.apple.security.plist is not linked; the other preferences are', () => {
+    fs.writeFileSync(path.join(realHome, 'Library', 'Preferences', 'com.apple.security.plist'), 'keychain list');
+    refreshAgyAccountHome({ dir, realHome });
+    expect(isRealDir(path.join(dir, 'Library', 'Preferences'))).toBe(true);
+    expect(gone(path.join(dir, 'Library', 'Preferences', 'com.apple.security.plist'))).toBe(true);
+    expect(fs.readlinkSync(path.join(dir, 'Library', 'Preferences', 'p'))).toBe(path.join(realHome, 'Library', 'Preferences', 'p'));
   });
 
   it('a real home with no .gemini still gives the account a real, empty .gemini', () => {
@@ -116,7 +128,9 @@ describe('refreshAgyAccountHome with a list of login files (a later result of Ta
     expect(fs.readlinkSync(path.join(dir, '.gemini', 'GEMINI.md'))).toBe(path.join(realHome, '.gemini', 'GEMINI.md'));
     expect(gone(path.join(dir, '.gemini', 'login.json'))).toBe(true);
     expect(isRealDir(path.join(dir, 'Library'))).toBe(true);
-    expect(isLink(path.join(dir, 'Library', 'Preferences'))).toBe(true);
+    // Preferences is a real folder of links (its com.apple.security.plist is a hole, review A11a).
+    expect(isRealDir(path.join(dir, 'Library', 'Preferences'))).toBe(true);
+    expect(isLink(path.join(dir, 'Library', 'Preferences', 'p'))).toBe(true);
     expect(gone(path.join(dir, 'Library', 'Keychains'))).toBe(true);
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
   });

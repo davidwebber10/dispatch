@@ -370,7 +370,8 @@ Docs: <https://antigravity.google/docs/cli/headless/>
   - Each entry of your home folder is a link, except `.gemini` and `Library`.
   - `Library` is a real folder. Each entry of your `Library` is a link, except `Keychains`. So the
     account does not find the keychain item of the first Google login (service `gemini`, account
-    `antigravity`).
+    `antigravity`). `Library/Preferences` is a real folder of links too, without
+    `com.apple.security.plist`: that file can list keychains by their full path.
   - `.gemini` is a real folder, and it is EMPTY. The files of `.gemini` that hold or mark a login are
     not known yet, so no file of your `.gemini` is linked. A list of login files
     (`AGY_LOGIN_FILES` in `packages/core/src/providers/agy-account-home.ts`) is the one change that
