@@ -7,7 +7,8 @@ import Foundation
 public enum RailPart: Sendable { case none, below, both, above }
 
 public enum RowNode: Sendable, Equatable, Identifiable {
-    case day(String)
+    /// A day's label, and the `i` of the first row under it (the id).
+    case day(String, first: Int)
     case item(ConvItem)
     case fold(Fold, open: Bool)
     case step(ToolCall, foldID: String, rail: RailPart)
@@ -20,10 +21,10 @@ public enum RowNode: Sendable, Equatable, Identifiable {
     /// The line after the last row of a turn that failed, with Retry (Task 26). Id "turn-error".
     case turnError(String)
 
-    /// "day:<label>", "e<i>", "fold:<call id>", "step:<call id>", "shelf:<call id>", "live".
+    /// "day:<i of its first row>", "e<i>", "fold:<call id>", "step:<call id>", "shelf:<call id>", "live".
     public var id: String {
         switch self {
-        case .day(let label): "day:\(label)"
+        case .day(_, let first): "day:\(first)"
         case .item(let item): item.id
         case .fold(let f, _): f.id
         case .step(let c, _, _): "step:\(c.id)"
@@ -41,7 +42,7 @@ public func rowNodes(_ nodes: [TimelineNode], open: OpenState, focus: Int?) -> [
     rows.reserveCapacity(nodes.count)
     for node in nodes {
         switch node {
-        case .day(let label): rows.append(.day(label))
+        case .day(let label, let first): rows.append(.day(label, first: first))
         case .item(let item): rows.append(.item(item))
         case .live: rows.append(.live)
         case .fold(let f):
@@ -56,5 +57,9 @@ public func rowNodes(_ nodes: [TimelineNode], open: OpenState, focus: Int?) -> [
             }
         }
     }
+    #if DEBUG
+    // Each id comes from one row's `i` (review D7): two rows with one id would make the diffable data source throw.
+    assert(Set(rows.map(\.id)).count == rows.count, "two transcript rows have one id")
+    #endif
     return rows
 }

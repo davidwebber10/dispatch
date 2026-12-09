@@ -57,9 +57,9 @@ final class ChatMenuTests: XCTestCase {
     func testAFocusFindsItsStepOrItsFold() throws {
         let call = ToolCall(id: "chat:t5", i: 5, name: "Read", input: "{}", result: ToolResult(text: "x", isError: false, i: 6), project: nil)
         let fold = Fold(id: "fold:chat:t5", calls: [call], isTail: false)
-        let closed: [RowNode] = [.day("Today"), .fold(fold, open: false)]
+        let closed: [RowNode] = [.day("Today", first: 5), .fold(fold, open: false)]
         XCTAssertEqual(TranscriptController.rowIndex(holding: 6, in: closed), 1)
-        let open: [RowNode] = [.day("Today"), .fold(fold, open: true), .step(call, foldID: fold.id, rail: .none)]
+        let open: [RowNode] = [.day("Today", first: 5), .fold(fold, open: true), .step(call, foldID: fold.id, rail: .none)]
         XCTAssertEqual(TranscriptController.rowIndex(holding: 5, in: open), 2)
         XCTAssertEqual(TranscriptController.rowIndex(holding: 6, in: open), 2)
         XCTAssertNil(TranscriptController.rowIndex(holding: 99, in: open))

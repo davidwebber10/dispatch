@@ -13,14 +13,16 @@ public struct Fold: Sendable, Equatable, Identifiable {
 }
 
 public enum TimelineNode: Sendable, Equatable, Identifiable {
-    case day(String)
+    /// A day's label ("TODAY", "Sun 6 Dec"); `first` is the `i` of the first row under it (its id: two days can have one
+    /// label, and a clock that went back gives one day two times).
+    case day(String, first: Int)
     case item(ConvItem)
     case fold(Fold)
     case live(text: String, thinking: String)
 
     public var id: String {
         switch self {
-        case .day(let label): "day:\(label)"
+        case .day(_, let first): "day:\(first)"
         case .item(let item): item.id
         case .fold(let f): f.id
         case .live: "live"
@@ -48,7 +50,7 @@ public enum Timeline {
             guard let ms = createdAt(i) else { return }
             let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
             let start = calendar.startOfDay(for: date)
-            if start != lastDay { nodes.append(.day(label.text(for: date))); lastDay = start }
+            if start != lastDay { nodes.append(.day(label.text(for: date), first: i)); lastDay = start }
         }
         func flush() {
             guard let first = run.first else { return }

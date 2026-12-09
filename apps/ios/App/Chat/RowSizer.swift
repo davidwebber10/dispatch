@@ -11,7 +11,7 @@ enum RowSizer {
     static func layout(for node: RowNode, width: CGFloat, shelf: ShelfInput? = nil) -> RowLayout {
         let content = max(1, width - Theme.Metric.sidePadding * 2)
         switch node {
-        case .day(let label):
+        case .day(let label, _):
             return RowLayout(height: ceil(Theme.Font.dayLabel().lineHeight), body: .day(label))
         case .item(let item):
             return itemLayout(item, content: content)

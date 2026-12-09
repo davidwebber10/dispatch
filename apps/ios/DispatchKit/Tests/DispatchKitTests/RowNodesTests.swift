@@ -29,9 +29,9 @@ fileprivate func fold(calls n: Int) -> Fold { ToolTestKit.fold(calls: n) }
         let f = fold(calls: 2)
         let item = ConvItem.reply(i: 9, text: "done", media: [])
         var o = OpenState();  o.toggleFold(f);  o.toggleStep(f.calls[0].id)
-        let rows = rowNodes([.day("TODAY"), .fold(f), .item(item), .live(text: "Hel", thinking: "")], open: o, focus: nil)
-        #expect(rows.first == .day("TODAY"));  #expect(rows.last == .live);  #expect(rows.contains(.item(item)))
-        #expect(rows.map(\.id) == ["day:TODAY", "fold:chat:t1", "step:chat:t1", "shelf:chat:t1", "step:chat:t2", "e9", "live"])
+        let rows = rowNodes([.day("TODAY", first: 1), .fold(f), .item(item), .live(text: "Hel", thinking: "")], open: o, focus: nil)
+        #expect(rows.first == .day("TODAY", first: 1));  #expect(rows.last == .live);  #expect(rows.contains(.item(item)))
+        #expect(rows.map(\.id) == ["day:1", "fold:chat:t1", "step:chat:t1", "shelf:chat:t1", "step:chat:t2", "e9", "live"])
         #expect(Set(rows.map(\.id)).count == rows.count)
     }
 

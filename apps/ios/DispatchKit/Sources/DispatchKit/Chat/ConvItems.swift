@@ -214,7 +214,11 @@ public enum ConvItems {
         let lastTurn = rows.lastIndex { isKind($0, .user) || isKind($0, .unii) } ?? -1
         var out: [ConvItem] = []
         out.reserveCapacity(rows.count)
+        // A row that came two times (the same `i`) is drawn one time: the ids of the transcript come from `i`.
+        var seen = Set<Int>()
+        seen.reserveCapacity(rows.count)
         for (k, m) in rows.enumerated() {
+            guard seen.insert(m.i).inserted else { continue }
             switch m.kind {
             case .user:
                 let isVoice = m.ref == "voice"

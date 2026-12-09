@@ -216,6 +216,18 @@ import DispatchKit
             next = buildRows()
         }
         next = withSends(next)                  // MARK: Send
+        // Each id is unique by construction (review D7: `rowNodes` asserts it; a send's id is its client id). A list that
+        // still held one id two times would make the data source throw: it keeps the first, and the snapshot and the
+        // index are made from the same list.
+        var ids = Set<String>()
+        ids.reserveCapacity(next.count)
+        if !next.allSatisfy({ ids.insert($0.id).inserted }) {
+            #if DEBUG
+            consistencyProblems.append("two rows had one id")
+            #endif
+            var kept = Set<String>()
+            next = next.filter { kept.insert($0.id).inserted }
+        }
         let t1 = CACurrentMediaTime()
         // Measure the rows that are new or changed, many at once off the main thread. The live bubble is
         // measured here from the store's text (its node holds no text).
@@ -249,7 +261,7 @@ import DispatchKit
             measured[node.id] = Measured(node: node, width: width, category: category, layout: layout)
         }
         rows = next
-        index = Dictionary(next.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        index = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($1.id, $0) })
         let live = Set(index.keys)
         if measured.count > next.count * 2 + 64 { measured = measured.filter { live.contains($0.key) } }
 
