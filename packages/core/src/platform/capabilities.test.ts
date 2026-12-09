@@ -124,6 +124,17 @@ describe('the advertised capabilities are true of this tree', () => {
   test('apns-v1: the key routes and the device routes exist', () => {
     for (const r of ['GET /api/push/apns', 'PUT /api/push/apns', 'DELETE /api/push/apns', 'POST /api/push/apns/test', 'POST /api/push/apns/devices', 'DELETE /api/push/apns/devices']) expect(BUSINESS_ROUTES[r], r).toBeDefined();
   });
+  test('apns-v1 is not reported while the profile is business: that profile refuses the six APNs routes (review B8)', async () => {
+    const { boxCapabilities } = await import('./capabilities.js');
+    const { setProfileSource, fallbackProfile } = await import('../os/profile.js');
+    try {
+      setProfileSource(() => 'business');
+      expect(boxCapabilities()).not.toContain('apns-v1');
+      expect(boxCapabilities()).toContain('notify-v1');
+      setProfileSource(() => 'developer');
+      expect(boxCapabilities()).toContain('apns-v1');
+    } finally { setProfileSource(() => fallbackProfile(process.env)); }
+  });
   test('notify-v1: the tool and its route exist', () => {
     expect(TOOLS.some((t) => t.name === 'notify')).toBe(true);
     expect(BUSINESS_ROUTES['POST /api/terminals/:terminalId/notify']).toBeDefined();
