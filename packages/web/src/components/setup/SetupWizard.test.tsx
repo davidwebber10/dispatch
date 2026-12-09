@@ -28,7 +28,9 @@ test('shows the Agents step on first run with provider badges', async () => {
   getSetupState.mockResolvedValue({ firstRun: true, providers: [{ name: 'claude', installed: true, signedIn: true }, { name: 'codex', installed: false, signedIn: false }], tailscale: { installed: false, running: false }, secrets: { connected: false } });
   render(<SetupWizard />);
   // Codex is signed out, so its install command (unique) renders once loaded.
-  await waitFor(() => expect(screen.getByText(/npm install -g --prefix .*@openai\/codex/)).toBeInTheDocument());
+  // The install card is a lazy chunk (LazyCliSetup), and so is the secrets step: in a full, busy run a
+  // cold lazy import can take more than the default 1 s.
+  await waitFor(() => expect(screen.getByText(/npm install -g --prefix .*@openai\/codex/)).toBeInTheDocument(), { timeout: 5000 });
   expect(screen.getByText('Set up Dispatch')).toBeInTheDocument();
 });
 
