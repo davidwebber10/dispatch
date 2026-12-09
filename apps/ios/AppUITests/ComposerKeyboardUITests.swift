@@ -53,14 +53,21 @@ final class ComposerKeyboardUITests: XCTestCase {
     }
 
     @MainActor
-    func testADragDownTakesTheKeyboardWithTheFinger() {
+    func testADragDownTakesTheKeyboardWithTheFinger() throws {
         let app = launch()
         let box = app.textViews["composer-text"]
         XCTAssertTrue(box.waitForExistence(timeout: 5))
+        let bottom = box.frame.minY
         box.tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         sleep(1)
+        // A simulator with a hardware keyboard connected (Simulator › I/O › Keyboard › Connect Hardware Keyboard; on when
+        // Simulator.app has shown that device) shows no software keyboard: the keyboard element exists, the composer
+        // stays at the bottom, and there is nothing to drag down (final review R8e: seen on "iPhone 17 Pro", with the
+        // code of this branch and of its base alike). The test needs the software keyboard.
+        try XCTSkipIf(box.frame.minY > bottom - 100,
+                      "No software keyboard shows on this simulator (a hardware keyboard is connected): turn off Simulator › I/O › Keyboard › Connect Hardware Keyboard for it.")
         let list = app.collectionViews["transcript"]
         let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
