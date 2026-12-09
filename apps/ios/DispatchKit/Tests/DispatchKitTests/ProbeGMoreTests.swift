@@ -45,4 +45,33 @@ import Foundation
         #expect(InboxItem.cut([1, 2], max: 50).more == 0)
         #expect(InboxItem.commandsMax == 50 && InboxItem.stepsMax == 30 && InboxItem.filesMax == 20)
     }
+
+    // MARK: G9a the host line
+
+    private func host(_ s: String) -> String? { InboxItem.httpURL(s).map(InboxItem.host(of:)) }
+
+    @Test func aNonASCIIHostShowsAsPunycode() {
+        #expect(host("https://bücher.example/x") == "xn--bcher-kva.example")
+        #expect(host("https://аpple.com") == "xn--pple-43d.com", "a Cyrillic a looks like a Latin a")
+        #expect(host("https://例え.テスト") == "xn--r8jz45g.xn--zckzah")
+        #expect(host("https://Example.COM") == "example.com")
+    }
+
+    @Test func anIPv6HostHasBrackets() {
+        #expect(host("http://[::1]:8080/") == "[::1]:8080")
+        #expect(host("https://[2001:db8::1]/") == "[2001:db8::1]")
+    }
+
+    @Test func theDefaultPortIsNotShown() {
+        #expect(host("https://example.com:443/") == "example.com")
+        #expect(host("http://example.com:80/") == "example.com")
+        #expect(host("https://example.com:8443/") == "example.com:8443")
+        #expect(host("http://example.com:443/") == "example.com:443")
+    }
+
+    @Test func punycodeMatchesRFC3492() {
+        #expect(Punycode.encode("bücher") == "bcher-kva")
+        #expect(Punycode.encode("ü") == "tda")
+        #expect(Punycode.encode("例え") == "r8jz45g")
+    }
 }

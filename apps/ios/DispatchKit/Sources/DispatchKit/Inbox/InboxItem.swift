@@ -62,10 +62,12 @@ public enum InboxItem {
         return u
     }
 
-    /// The host in full, with the port (`URL.host` of the web): the owner sees where a link goes. No user part.
+    /// The host in full (the owner sees where a link goes), as the browser will reach it (review G9a): Punycode for
+    /// a host that is not ASCII, brackets for IPv6, and the port only when it is not the scheme's default. No user part.
     public static func host(of u: URL) -> String {
-        let h = u.host(percentEncoded: true) ?? ""
-        return u.port.map { "\(h):\($0)" } ?? h
+        var h = asciiHost(u.host(percentEncoded: false) ?? "")
+        if let p = u.port, p != defaultPort(u.scheme) { h += ":\(p)" }
+        return h
     }
 
     // MARK: Commands, steps, diff
