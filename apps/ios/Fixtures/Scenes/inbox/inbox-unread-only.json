@@ -1,0 +1,89 @@
+{
+ "drops": [
+  {
+   "id": "d-install",
+   "threadId": "t-d-install",
+   "threadTitle": "iOS build",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Dispatch",
+   "title": "Install the app on your iPhone",
+   "note": "Two commands, in order",
+   "kind": "command",
+   "createdAt": "2026-12-09T14:38:00.000Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": null,
+   "cwd": "~/Sites/dispatch/apps/ios",
+   "commands": [
+    "./scripts/setup.sh",
+    "./scripts/install.sh"
+   ]
+  },
+  {
+   "id": "d-screens",
+   "threadId": "t-d-screens",
+   "threadTitle": "Menu usage",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Dispatch",
+   "title": "Screens of the account menu",
+   "note": "4 images, phone and desktop",
+   "kind": "images",
+   "createdAt": "2026-12-09T14:12:00.000Z",
+   "read": false,
+   "readAt": null,
+   "files": [
+    {
+     "id": "f1",
+     "name": "menu-1.png",
+     "size": 48213,
+     "type": "image/png",
+     "url": "/api/inbox/drops/d-screens/files/f1"
+    },
+    {
+     "id": "f2",
+     "name": "menu-2.png",
+     "size": 48213,
+     "type": "image/png",
+     "url": "/api/inbox/drops/d-screens/files/f2"
+    },
+    {
+     "id": "f3",
+     "name": "menu-3.png",
+     "size": 48213,
+     "type": "image/png",
+     "url": "/api/inbox/drops/d-screens/files/f3"
+    },
+    {
+     "id": "f4",
+     "name": "menu-4.png",
+     "size": 48213,
+     "type": "image/png",
+     "url": "/api/inbox/drops/d-screens/files/f4"
+    }
+   ],
+   "text": null
+  },
+  {
+   "id": "d-apns",
+   "threadId": "t-d-apns",
+   "threadTitle": "Notifications",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Dispatch",
+   "title": "APNs key ID",
+   "note": "The key ID of the APNs key",
+   "kind": "secret",
+   "createdAt": "2026-12-09T13:50:00.000Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": null,
+   "secret": {
+    "present": true,
+    "expired": false
+   }
+  }
+ ],
+ "hasMore": false,
+ "unread": 3
+}

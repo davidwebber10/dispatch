@@ -20,6 +20,9 @@ import DispatchKit
     /// True after the first open of the socket: a later `.connecting` is a reconnect.
     private(set) var hasOpened = false
     let chat: ChatStore
+    // MARK: Inbox
+    /// The Inbox and the Threads sheet (Tasks 27, 30; `Inbox/SideStores.swift`). The socket's events reach them after Chat.
+    let side = SideStores()
     private(set) var client: DaemonClient?
     /// Whether the owner allows notifications (the "Notifications" row).
     private(set) var notificationsOn = false
@@ -186,7 +189,7 @@ import DispatchKit
         self.socket = socket
         hasOpened = false
         socketTasks = [
-            Task { [weak self] in for await event in socket.events { self?.chat.apply(event) } },
+            Task { [weak self] in for await event in socket.events { self?.chat.apply(event); self?.side.apply(event) } },
             Task { [weak self] in for await state in socket.states { await self?.linkChanged(state) } },
         ]
         await socket.start()

@@ -16,6 +16,8 @@ struct ChatScreen: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Chat")
                 .accessibilityIdentifier("chat-root")
+            // MARK: Inbox
+            ChatSideButtons(model: model)       // the tray and Threads buttons, the Inbox and the Threads sheet (Tasks 27, 30)
             BottomSheet(isPresented: $showConnection) { ConnectionSheet(model: model) }
         }
     }

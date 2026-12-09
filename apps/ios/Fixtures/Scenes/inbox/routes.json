@@ -1,0 +1,367 @@
+{
+  "GET /api/whoami": "whoami.json",
+  "GET /api/host-context": "host-context.json",
+  "GET /api/state/update": "update.json",
+  "GET /api/state/tailscale": "tailscale.json",
+  "GET /api/endless/messages": "messages-tail.json",
+  "GET /api/endless/state": "state.json",
+  "GET /api/endless/settings": "settings.json",
+  "GET /api/endless/projects": "projects.json",
+  "DELETE /api/access/devices/dev-scene": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "GET /api/inbox": "inbox.json",
+  "GET /api/inbox/unread": "inbox-unread.json",
+  "POST /api/inbox/read": {
+    "status": 200,
+    "body": {
+      "marked": 3
+    }
+  },
+  "GET /api/inbox/drops/d-install": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-install",
+        "threadId": "t-d-install",
+        "threadTitle": "iOS build",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "Install the app on your iPhone",
+        "note": "Two commands, in order",
+        "kind": "command",
+        "createdAt": "2026-12-09T14:38:00.000Z",
+        "read": false,
+        "readAt": null,
+        "files": [],
+        "text": null,
+        "cwd": "~/Sites/dispatch/apps/ios",
+        "commands": [
+          "./scripts/setup.sh",
+          "./scripts/install.sh"
+        ]
+      }
+    }
+  },
+  "POST /api/inbox/drops/d-install/read": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-install",
+        "threadId": "t-d-install",
+        "threadTitle": "iOS build",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "Install the app on your iPhone",
+        "note": "Two commands, in order",
+        "kind": "command",
+        "createdAt": "2026-12-09T14:38:00.000Z",
+        "read": true,
+        "readAt": "2026-12-09T14:41:00.000Z",
+        "files": [],
+        "text": null,
+        "cwd": "~/Sites/dispatch/apps/ios",
+        "commands": [
+          "./scripts/setup.sh",
+          "./scripts/install.sh"
+        ]
+      }
+    }
+  },
+  "DELETE /api/inbox/drops/d-install": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/inbox/drops/d-screens": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-screens",
+        "threadId": "t-d-screens",
+        "threadTitle": "Menu usage",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "Screens of the account menu",
+        "note": "4 images, phone and desktop",
+        "kind": "images",
+        "createdAt": "2026-12-09T14:12:00.000Z",
+        "read": false,
+        "readAt": null,
+        "files": [
+          {
+            "id": "f1",
+            "name": "menu-1.png",
+            "size": 48213,
+            "type": "image/png",
+            "url": "/api/inbox/drops/d-screens/files/f1"
+          },
+          {
+            "id": "f2",
+            "name": "menu-2.png",
+            "size": 48213,
+            "type": "image/png",
+            "url": "/api/inbox/drops/d-screens/files/f2"
+          },
+          {
+            "id": "f3",
+            "name": "menu-3.png",
+            "size": 48213,
+            "type": "image/png",
+            "url": "/api/inbox/drops/d-screens/files/f3"
+          },
+          {
+            "id": "f4",
+            "name": "menu-4.png",
+            "size": 48213,
+            "type": "image/png",
+            "url": "/api/inbox/drops/d-screens/files/f4"
+          }
+        ],
+        "text": null
+      }
+    }
+  },
+  "POST /api/inbox/drops/d-screens/read": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-screens",
+        "threadId": "t-d-screens",
+        "threadTitle": "Menu usage",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "Screens of the account menu",
+        "note": "4 images, phone and desktop",
+        "kind": "images",
+        "createdAt": "2026-12-09T14:12:00.000Z",
+        "read": true,
+        "readAt": "2026-12-09T14:41:00.000Z",
+        "files": [
+          {
+            "id": "f1",
+            "name": "menu-1.png",
+            "size": 48213,
+            "type": "image/png",
+            "url": "/api/inbox/drops/d-screens/files/f1"
+          },
+          {
+            "id": "f2",
+            "name": "menu-2.png",
+            "size": 48213,
+            "type": "image/png",
+            "url": "/api/inbox/drops/d-screens/files/f2"
+          },
+          {
+            "id": "f3",
+            "name": "menu-3.png",
+            "size": 48213,
+            "type": "image/png",
+            "url": "/api/inbox/drops/d-screens/files/f3"
+          },
+          {
+            "id": "f4",
+            "name": "menu-4.png",
+            "size": 48213,
+            "type": "image/png",
+            "url": "/api/inbox/drops/d-screens/files/f4"
+          }
+        ],
+        "text": null
+      }
+    }
+  },
+  "DELETE /api/inbox/drops/d-screens": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/inbox/drops/d-apns": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-apns",
+        "threadId": "t-d-apns",
+        "threadTitle": "Notifications",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "APNs key ID",
+        "note": "The key ID of the APNs key",
+        "kind": "secret",
+        "createdAt": "2026-12-09T13:50:00.000Z",
+        "read": false,
+        "readAt": null,
+        "files": [],
+        "text": null,
+        "secret": {
+          "present": true,
+          "expired": false
+        }
+      }
+    }
+  },
+  "POST /api/inbox/drops/d-apns/read": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-apns",
+        "threadId": "t-d-apns",
+        "threadTitle": "Notifications",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "APNs key ID",
+        "note": "The key ID of the APNs key",
+        "kind": "secret",
+        "createdAt": "2026-12-09T13:50:00.000Z",
+        "read": true,
+        "readAt": "2026-12-09T14:41:00.000Z",
+        "files": [],
+        "text": null,
+        "secret": {
+          "present": true,
+          "expired": false
+        }
+      }
+    }
+  },
+  "DELETE /api/inbox/drops/d-apns": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/inbox/drops/d-release": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-release",
+        "threadId": "t-d-release",
+        "threadTitle": "Release",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "Release 4.21.0",
+        "note": null,
+        "kind": "link",
+        "createdAt": "2026-12-07T15:20:00.000Z",
+        "read": true,
+        "readAt": "2026-12-07T15:20:00.000Z",
+        "files": [],
+        "text": null,
+        "url": "https://github.com/releases/v4.21.0"
+      }
+    }
+  },
+  "POST /api/inbox/drops/d-release/read": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-release",
+        "threadId": "t-d-release",
+        "threadTitle": "Release",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "Release 4.21.0",
+        "note": null,
+        "kind": "link",
+        "createdAt": "2026-12-07T15:20:00.000Z",
+        "read": true,
+        "readAt": "2026-12-09T14:41:00.000Z",
+        "files": [],
+        "text": null,
+        "url": "https://github.com/releases/v4.21.0"
+      }
+    }
+  },
+  "DELETE /api/inbox/drops/d-release": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/inbox/drops/d-fix": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-fix",
+        "threadId": "t-d-fix",
+        "threadTitle": "Diagnose",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "Fix for the stuck status",
+        "note": "3 files changed",
+        "kind": "diff",
+        "createdAt": "2026-12-06T18:05:00.000Z",
+        "read": true,
+        "readAt": "2026-12-06T18:05:00.000Z",
+        "files": [],
+        "text": "--- a/packages/core/src/status.ts\n+++ b/packages/core/src/status.ts\n-  if (busy) return;\n+  if (busy && !stale) return;\n"
+      }
+    }
+  },
+  "POST /api/inbox/drops/d-fix/read": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-fix",
+        "threadId": "t-d-fix",
+        "threadTitle": "Diagnose",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Dispatch",
+        "title": "Fix for the stuck status",
+        "note": "3 files changed",
+        "kind": "diff",
+        "createdAt": "2026-12-06T18:05:00.000Z",
+        "read": true,
+        "readAt": "2026-12-09T14:41:00.000Z",
+        "files": [],
+        "text": "--- a/packages/core/src/status.ts\n+++ b/packages/core/src/status.ts\n-  if (busy) return;\n+  if (busy && !stale) return;\n"
+      }
+    }
+  },
+  "DELETE /api/inbox/drops/d-fix": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/inbox/drops/d-usage": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-usage",
+        "threadId": "t-d-usage",
+        "threadTitle": "Deep dive",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Analytics",
+        "title": "Usage by account, November",
+        "note": "42 rows",
+        "kind": "table",
+        "createdAt": "2026-12-05T16:30:00.000Z",
+        "read": true,
+        "readAt": "2026-12-05T16:30:00.000Z",
+        "files": [],
+        "text": "| Account | Turns |\n|---|---|\n| Work | 812 |\n| Home | 94 |\n"
+      }
+    }
+  },
+  "POST /api/inbox/drops/d-usage/read": {
+    "status": 200,
+    "body": {
+      "drop": {
+        "id": "d-usage",
+        "threadId": "t-d-usage",
+        "threadTitle": "Deep dive",
+        "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+        "projectName": "Analytics",
+        "title": "Usage by account, November",
+        "note": "42 rows",
+        "kind": "table",
+        "createdAt": "2026-12-05T16:30:00.000Z",
+        "read": true,
+        "readAt": "2026-12-09T14:41:00.000Z",
+        "files": [],
+        "text": "| Account | Turns |\n|---|---|\n| Work | 812 |\n| Home | 94 |\n"
+      }
+    }
+  },
+  "DELETE /api/inbox/drops/d-usage": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/inbox?limit=60&unread=1": "inbox-unread-only.json"
+}
