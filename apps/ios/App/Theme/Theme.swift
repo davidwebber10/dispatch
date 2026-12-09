@@ -276,6 +276,8 @@ enum Theme {
         /// The round button that goes back to the newest row sits this far over the composer.
         static let latestButtonGap: CGFloat = 12
         static let latestPillHeight: CGFloat = 36
+        /// "Try again" of the thread page that did not load: a touch of 44 pt.
+        static let tryAgainHeight: CGFloat = 44
         static let latestPillPaddingH: CGFloat = 16
         /// A fold row reaches 4 pt into the gap above and below it (`.fold` margin -4px).
         static let foldOutset: CGFloat = 4

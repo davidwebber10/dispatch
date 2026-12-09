@@ -14,6 +14,8 @@ struct ThreadWebScreen: View {
     let thread: PaneThread
     let onClose: () -> Void
     @State private var showConnection = false
+    /// The page did not load (final review R8c): the app's own error state shows, with "Try again".
+    @State private var load = ThreadPageLoad()
 
     var body: some View {
         ZStack {
@@ -32,9 +34,10 @@ struct ThreadWebScreen: View {
                 .frame(height: Theme.Metric.topBarHeight)
                 if let address = model.reachedAddress {          // MARK: Settings (the fallback address when it is in use)
                     ThreadWebView(address: address, credential: try? model.environment.credentials.read(), route: model.route,
-                                  url: ThreadGroups.pageURL(address: address, sessionId: thread.project, terminalId: thread.id))
+                                  url: ThreadGroups.pageURL(address: address, sessionId: thread.project, terminalId: thread.id), load: load)
                         .accessibilityLabel(thread.label)
                         .accessibilityIdentifier("thread-web")
+                        .overlay { if load.failed { ThreadPageError { load.tryAgain() } } }
                 } else {
                     Spacer()
                 }
@@ -116,8 +119,9 @@ private struct ThreadWebView: UIViewRepresentable {
     let credential: String?
     let route: DaemonRoute
     let url: URL
+    let load: ThreadPageLoad
 
-    func makeCoordinator() -> Coordinator { Coordinator(address: address) }
+    func makeCoordinator() -> Coordinator { Coordinator(address: address, load: load) }
 
     func makeUIView(context: Context) -> UIView {
         let holder = UIView()
@@ -131,6 +135,7 @@ private struct ThreadWebView: UIViewRepresentable {
             web.frame = holder.bounds
             web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             holder.addSubview(web)
+            load.retry = { [weak web] in web?.load(URLRequest(url: url)) }
             web.load(URLRequest(url: url))
         }
         return holder
@@ -140,7 +145,17 @@ private struct ThreadWebView: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let address: DaemonAddress
-        init(address: DaemonAddress) { self.address = address }
+        let load: ThreadPageLoad
+        init(address: DaemonAddress, load: ThreadPageLoad) { self.address = address; self.load = load }
+
+        // The page did not load: the app's error state (a navigation that the policy cancelled is not a failure).
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if ThreadPageLoad.isFailure(error) { load.failed = true }
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if ThreadPageLoad.isFailure(error) { load.failed = true }
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { load.failed = false }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = action.request.url else { return .cancel }
@@ -168,6 +183,55 @@ private struct ThreadWebView: UIViewRepresentable {
                 }
             }
             return nil
+        }
+    }
+}
+
+/// Whether the thread page loaded, and its "Try again" (final review R8c).
+@MainActor @Observable final class ThreadPageLoad {
+    var failed = false
+    @ObservationIgnored var retry: (() -> Void)?
+
+    func tryAgain() {
+        failed = false
+        retry?()
+    }
+
+    /// A cancel (a navigation that the policy refused, or a new load over an old one) is not a failure of the page.
+    nonisolated static func isFailure(_ error: Error) -> Bool {
+        let e = error as NSError
+        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return false }
+        if e.domain == WKError.errorDomain && e.code == 102 { return false }      // frame load interrupted by a policy change
+        return true
+    }
+}
+
+/// The app's empty-state style over the thread page: an icon, the line, and "Try again".
+private struct ThreadPageError: View {
+    let onTryAgain: () -> Void
+
+    var body: some View {
+        ZStack {
+            Theme.Color.bg.swiftUI
+            VStack(spacing: Theme.Metric.rowGap) {
+                IconView(.warningCircle, size: Theme.Metric.stateTileIcon).foregroundStyle(Theme.Color.sec.swiftUI)
+                    .accessibilityHidden(true)
+                Text("Cannot reach your Mac")
+                    .themeText(Theme.Text.preview)
+                    .foregroundStyle(Theme.Color.sec.swiftUI)
+                Button(action: onTryAgain) {
+                    Text("Try again")
+                        .themeText(Theme.Text.status)
+                        .foregroundStyle(Theme.Color.text.swiftUI)
+                        .padding(.horizontal, Theme.Metric.latestPillPaddingH)
+                        .frame(minHeight: Theme.Metric.tryAgainHeight)
+                        .background(Capsule().fill(Theme.Color.raised2.swiftUI))
+                        .overlay(Capsule().strokeBorder(Theme.Color.hair2.swiftUI, lineWidth: Theme.Metric.hairline))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("thread-try-again")
+            }
         }
     }
 }

@@ -69,4 +69,22 @@ final class ThreadsUITests: XCTestCase {
         close.tap()
         XCTAssertTrue(app.buttons["threads-button"].waitForExistence(timeout: 3))
     }
+
+    /// Final review R8c: the scene's Mac (mini.tail1a2b.ts.net) does not answer the web view: the page shows the app's
+    /// own error state, not an empty page, and "Try again" loads the page again (it fails again here).
+    @MainActor
+    func testAThreadPageThatTheMacDoesNotAnswerSaysSo() {
+        let app = launch()
+        app.buttons["threads-button"].tap()
+        let row = app.staticTexts["Release note 4.22.0"]
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Cannot reach your Mac"].waitForExistence(timeout: 30))
+        let again = app.buttons["thread-try-again"]
+        XCTAssertTrue(again.exists)
+        XCTAssertEqual(again.label, "Try again")
+        again.tap()
+        XCTAssertTrue(app.staticTexts["Cannot reach your Mac"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["thread-close"].exists)
+    }
 }
