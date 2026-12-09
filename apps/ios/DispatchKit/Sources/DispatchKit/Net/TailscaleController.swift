@@ -21,8 +21,9 @@ public protocol TailscaleNodeDriver: Sendable {
     func start() async throws -> AsyncStream<TailscaleNodeEvent>
     /// Stops the node. The sign-in stays (in the node's state folder).
     func stop() async
-    /// Signs the node out, stops it, and deletes its state folder.
-    func signOut() async
+    /// Signs the node out at the control server (a stopped node is started for it, 10 s at most), stops it, and
+    /// deletes its state folder. False when the control server did not take the logout.
+    func signOut() async -> Bool
 }
 
 /// The state of the built-in Tailscale node, as the Connection sheet says it.
@@ -93,6 +94,7 @@ public enum TailscaleNodeState: Sendable, Equatable {
     }
 
     public func setWanted(_ on: Bool) async {
+        if on { signOutNotice = nil }
         wanted = on
         defaults.set(on, forKey: Self.wantedKey)
         changed()
@@ -149,8 +151,12 @@ public enum TailscaleNodeState: Sendable, Equatable {
         defaults.set(false, forKey: Self.wantedKey)
         defaults.set(false, forKey: Self.signedInKey)
         set(.notSignedIn)
-        await node.signOut()
+        signOutNotice = await node.signOut() ? nil : Self.removeInAdminText
     }
+
+    /// The control server did not take the logout: the device stays in the tailnet until the owner removes it.
+    public private(set) var signOutNotice: String?
+    nonisolated public static let removeInAdminText = "Remove dispatch-iphone in the Tailscale admin console."
 
     /// The hosts of a Tailscale sign-in page: login.tailscale.com, and controlplane.tailscale.com (the control
     /// server that the library uses, `kDefaultControlURL`).

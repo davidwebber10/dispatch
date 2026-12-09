@@ -22,7 +22,7 @@ public actor ScriptedTailscaleNode: TailscaleNodeDriver {
     }
 
     public func stop() async { out?.finish(); out = nil }
-    public func signOut() async { out?.finish(); out = nil }
+    public func signOut() async -> Bool { out?.finish(); out = nil; return true }
 
     struct ScriptedStartError: Error, LocalizedError {
         let text: String

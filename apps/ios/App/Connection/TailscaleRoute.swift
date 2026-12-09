@@ -98,23 +98,61 @@ actor TailscaleRoute: DaemonRoute, TailscaleNodeDriver {
         if logFD >= 0 { close(logFD); logFD = -1 }
     }
 
-    /// Signs the node out at the control server (best effort, 5 s), stops it, and deletes its state folder.
-    func signOut() async {
-        if let node, let loop = try? await node.loopback() { await Self.logout(loop) }
+    /// Signs the node out at the control server, stops it, and deletes its state folder. The logout needs a running
+    /// node: a stopped node (the switch off) is started for it, only when it has a state file to sign out. The start
+    /// and the logout have 10 s together (`tailscaleLogout`). False when the control server did not take it.
+    func signOut() async -> Bool {
+        let hasState = FileManager.default.fileExists(atPath: stateFolder.appendingPathComponent("tailscaled.state").path)
+        var ok = !hasState && node == nil                   // never signed in: nothing to sign out
+        if !ok {
+            logoutOpen = true
+            defer { logoutOpen = false }
+            ok = await tailscaleLogout(nodeRunning: node != nil,
+                                       startForLogout: { [self] in try await self.startForLogout() },
+                                       logout: { [self] in await self.logoutNow() })
+        }
         await stop()
         try? FileManager.default.removeItem(at: stateFolder)
+        return ok
     }
 
-    /// `POST /localapi/v0/logout` on the loopback (LocalAPIClient's `logout` is not public).
-    private static func logout(_ loop: TailscaleNode.LoopbackConfig) async {
-        guard let ip = loop.ip, let port = loop.port, let url = URL(string: "http://\(ip):\(port)/localapi/v0/logout") else { return }
-        var r = URLRequest(url: url, timeoutInterval: 5)
+    /// The sign-out waits for its logout (a node started for it after the limit is closed at once).
+    private var logoutOpen = false
+
+    /// A node with no watch and no `up()`: only its LocalAPI, for the logout.
+    private func startForLogout() async throws {
+        guard logoutOpen else { throw CancellationError() }
+        try prepareFolder()
+        Self.noSharedDiskCache()
+        let config = Configuration(hostName: Self.hostName, path: stateFolder.path, authKey: nil,
+                                   controlURL: kDefaultControlURL, ephemeral: false)
+        let node = try TailscaleNode(config: config, logger: QuietLog(logFileHandle: openLog()))
+        self.node = node
+        _ = try await node.loopback()
+        if !logoutOpen {                                    // the limit came first: the sign-out went on without it
+            if self.node === node { self.node = nil }
+            try? await node.close()
+            throw CancellationError()
+        }
+    }
+
+    private func logoutNow() async -> Bool {
+        guard let node, let loop = try? await node.loopback() else { return false }
+        return await Self.logout(loop)
+    }
+
+    /// `POST /localapi/v0/logout` on the loopback (LocalAPIClient's `logout` is not public). True on a 2xx answer.
+    private static func logout(_ loop: TailscaleNode.LoopbackConfig) async -> Bool {
+        guard let ip = loop.ip, let port = loop.port, let url = URL(string: "http://\(ip):\(port)/localapi/v0/logout") else { return false }
+        var r = URLRequest(url: url, timeoutInterval: 10)
         r.httpMethod = "POST"
         r.setValue("localapi", forHTTPHeaderField: "Sec-Tailscale")
         r.setValue("Basic " + Data("tsnet:\(loop.localAPIKey)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
         let c = URLSessionConfiguration.ephemeral
         c.connectionProxyDictionary = [:]
-        _ = try? await URLSession(configuration: c).data(for: r)
+        guard let (_, response) = try? await URLSession(configuration: c).data(for: r),
+              let status = (response as? HTTPURLResponse)?.statusCode else { return false }
+        return (200..<300).contains(status)
     }
 
     /// TailscaleKit's `LocalAPIClient` uses `URLSessionConfiguration.default`, whose cache is `URLCache.shared`: it

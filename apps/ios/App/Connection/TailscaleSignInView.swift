@@ -42,6 +42,14 @@ struct TailscaleSignInView: View {
             default: signIn?.cancel(); signIn = nil          // signed in (or stopped): close the page
             }
         }
+        if let notice = tailscale.signOutNotice {
+            Text(notice)
+                .themeText(Theme.Text.statSub)
+                .foregroundStyle(Theme.Color.amber.swiftUI)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Theme.Metric.listRowH)
+                .accessibilityIdentifier("tailscale-sign-out-notice")
+        }
         if case .waitingForSignIn(let url?) = state {
             action("Sign in to Tailscale", color: Theme.Color.accent, id: "tailscale-sign-in") { open(url) }
         }

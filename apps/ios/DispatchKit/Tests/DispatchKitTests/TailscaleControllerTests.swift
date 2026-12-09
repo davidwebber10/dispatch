@@ -25,7 +25,9 @@ actor StubNode: TailscaleNodeDriver {
     }
 
     func stop() async { stops += 1; out?.finish(); out = nil }
-    func signOut() async { signOuts += 1; out?.finish(); out = nil }
+    private var logoutTaken = true
+    func failNextLogout() { logoutTaken = false }
+    func signOut() async -> Bool { signOuts += 1; out?.finish(); out = nil; defer { logoutTaken = true }; return logoutTaken }
     func send(_ e: TailscaleNodeEvent) { out?.yield(e) }
     func end() { out?.finish(); out = nil }
 }
@@ -139,6 +141,20 @@ struct StubError: Error, LocalizedError { let text: String; var errorDescription
         await node.send(.running(tailnet: "t", address: "100.64.0.1"))
         try? await Task.sleep(for: .milliseconds(50))
         #expect(c.state == .notSignedIn)
+    }
+
+    /// Review F10e: a logout that the control server did not take says what the owner must do.
+    @Test func aSignOutThatTheControlServerDidNotTake() async {
+        let (c, node, _) = make()
+        await c.setWanted(true)
+        await node.send(.running(tailnet: "t", address: "100.64.0.1"))
+        await until { c.isConnected }
+        await node.failNextLogout()
+        await c.signOut()
+        #expect(c.state == .notSignedIn)
+        #expect(c.signOutNotice == "Remove dispatch-iphone in the Tailscale admin console.")
+        await c.setWanted(true)
+        #expect(c.signOutNotice == nil)
     }
 
     @Test func signOutAfterASignIn() async {
@@ -266,7 +282,7 @@ actor WatchedStubNode: TailscaleNodeDriver {
         keepWatching(watcher, sleep: { _ in await Task.yield() })
     }
     func stop() async {}
-    func signOut() async {}
+    func signOut() async -> Bool { true }
 }
 
 @MainActor
