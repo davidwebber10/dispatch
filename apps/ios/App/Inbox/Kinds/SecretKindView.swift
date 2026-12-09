@@ -50,7 +50,8 @@ struct SecretKindView: View {
                     }
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(reveal.showsValue ? (reveal.value ?? "") : reveal.accessibilityText)
+                .accessibilityLabel(reveal.accessibilityText)
+                .accessibilityValue(reveal.accessibilityValue ?? "")       // review G9g: the value only while shown
                 .accessibilityIdentifier(reveal.showsValue ? "item-secret-value" : "item-secret-hidden")
                 HStack(spacing: Theme.Metric.itemCardGap) {
                     if reveal.value == nil {

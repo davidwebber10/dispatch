@@ -97,6 +97,9 @@ struct SystemSecretPasteboard: SecretPasteboard {
     }
 
     /// What VoiceOver reads for the value's card. Never the value while it is hidden.
+    /// The VoiceOver value (review G9g): the secret only while it is on the screen; the label says "Secret, shown".
+    var accessibilityValue: String? { showsValue ? value : nil }
+
     var accessibilityText: String {
         switch state {
         case .shown: "Secret, shown"

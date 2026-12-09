@@ -101,10 +101,12 @@ final class InboxDetailUITests: XCTestCase {
         el(app, "item-secret-show").tap()                      // a scene skips Face ID
         let value = el(app, "item-secret-value")
         XCTAssertTrue(value.waitForExistence(timeout: 3))
-        XCTAssertEqual(value.label, "sk-test-EXAMPLE-not-a-key")
+        XCTAssertEqual(value.label, "Secret, shown")                    // review G9g
+        XCTAssertEqual(value.value as? String, "sk-test-EXAMPLE-not-a-key")
         el(app, "item-secret-hide").tap()
         XCTAssertTrue(el(app, "item-secret-hidden").waitForExistence(timeout: 2))
         XCTAssertEqual(el(app, "item-secret-hidden").label, "Secret, hidden")
+        XCTAssertEqual((el(app, "item-secret-hidden").value as? String) ?? "", "", "no value while it is hidden")
         app.buttons["Copy secret"].tap()
         XCTAssertTrue(el(app, "Copied").waitForExistence(timeout: 3))
         XCTAssertFalse(el(app, "item-secret-value").exists, "a copy does not show the value")

@@ -140,6 +140,20 @@ final class InboxSecretTests: XCTestCase {
         XCTAssertEqual(r.state, .hidden)
     }
 
+    /// Review G9g: the label says what it is; the value is the accessibility value only while it is shown.
+    func testTheValueIsTheAccessibilityValueOnlyWhileShown() async {
+        let r = reveal(Auth(.success))
+        XCTAssertNil(r.accessibilityValue)
+        await r.show()
+        XCTAssertEqual(r.accessibilityText, "Secret, shown")
+        XCTAssertEqual(r.accessibilityValue, fake)
+        r.captureChanged(true)
+        XCTAssertNil(r.accessibilityValue, "no value while the screen is recorded")
+        r.captureChanged(false)
+        r.hide()
+        XCTAssertNil(r.accessibilityValue)
+    }
+
     func testTheHiddenLabelNeverHasTheValue() async {
         let r = reveal(Auth(.success))
         XCTAssertEqual(r.accessibilityText, "Secret, hidden")
