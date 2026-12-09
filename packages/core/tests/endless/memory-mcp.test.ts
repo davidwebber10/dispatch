@@ -41,13 +41,45 @@ describe('memory MCP server', () => {
     expect((r.content[0] as any).text).toMatch(/power of 2/);
   });
 
-  it('read_thread joins the assistant output and lists the tools', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => json(200, { items: [
-      { kind: 'assistant', text: 'one' }, { kind: 'tool', toolName: 'Bash' }, { kind: 'assistant', text: 'two' },
-    ] })));
-    const r = await callTool('read_thread', { id: 't1' });
-    expect(JSON.parse((r.content[0] as any).text)).toMatchObject({ id: 't1', output: expect.stringMatching(/^\[\[\[UNTRUSTED ([0-9a-f]{16}) from thread t1[^\n]*\n+one\n\ntwo\n\[\[\[END UNTRUSTED \1\]\]\]$/), tools: ['Bash'] });
+  it('read_thread reads the daemon thread route: the messages, oldest first, as one untrusted block', async () => {
+    const fetchMock = vi.fn(async (url: any) => String(url).includes('/api/endless/thread?')
+      ? json(200, { id: 't1-full', label: 'L', projectName: 'P', status: 'waiting', messages: [{ role: 'user', text: 'go' }, { role: 'assistant', text: 'one' }, { role: 'assistant', text: 'two' }], tools: ['Bash'] })
+      : json(200, ROW));
+    vi.stubGlobal('fetch', fetchMock);
+    const r = await callTool('read_thread', { id: 't1', tail: 6 });
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/endless\/thread\?id=t1&tail=6$/);
+    const out = JSON.parse((r.content[0] as any).text);
+    expect(out).toMatchObject({ id: 't1-full', label: 'L', project: 'P', status: 'waiting', tools: ['Bash'] });
+    expect(out.output).toMatch(/^\[\[\[UNTRUSTED ([0-9a-f]{16}) from thread t1-full[^\n]*\n+\[user\] go\n\n\[assistant\] one\n\n\[assistant\] two\n\[\[\[END UNTRUSTED \1\]\]\]$/);
   });
+
+  it('read_thread fails with the daemon error for an unknown id, never "no output"', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json(404, { error: 'No thread has the id "e1082123". Use a full id or a unique prefix of one from list_threads.' })));
+    const r = await callTool('read_thread', { id: 'e1082123' });
+    expect(r.isError).toBe(true);
+    expect((r.content[0] as any).text).toMatch(/No thread has the id "e1082123"/);
+  });
+
+  it('read_agent reads the same route under agentId', async () => {
+    const fetchMock = vi.fn(async (url: any) => String(url).includes('/api/endless/thread?')
+      ? json(200, { id: 'a-full', status: 'working', messages: [], tools: ['Bash'] })
+      : json(200, ROW));
+    vi.stubGlobal('fetch', fetchMock);
+    const out = JSON.parse(((await callTool('read_agent', { agentId: 'a1' })).content[0] as any).text);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/endless\/thread\?id=a1&tail=10$/);
+    expect(out).toMatchObject({ agentId: 'a-full', status: 'working', tools: ['Bash'] });
+    expect(out.output).toMatch(/no message yet.*Bash/);
+  });
+
+  it('list_threads sends its filters, and by default asks for the small list', async () => {
+    const fetchMock = vi.fn(async () => json(200, { threads: [], total: 0, matched: 0 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await callTool('list_threads', {});
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/endless\/threads\?view=list$/);
+    await callTool('list_threads', { project: 'Mossad', status: ['working', 'waiting'], since: '7d', query: 'gen', limit: 5, all: true });
+    expect(String(fetchMock.mock.calls[1][0])).toMatch(/\/api\/endless\/threads\?view=list&project=Mossad&status=working%2Cwaiting&since=7d&query=gen&limit=5&all=1$/);
+  });
+
   const calls = (m: ReturnType<typeof vi.fn>) =>
     m.mock.calls.map((c) => [String(c[0]).replace(/^http:\/\/localhost:\d+/, ''), (c[1] as RequestInit | undefined)?.method ?? 'GET']);
   /** A fetch that answers by URL: the first key that the URL ends with (or, for /conversation, includes). */
@@ -110,11 +142,24 @@ describe('memory MCP server', () => {
     expect(JSON.parse((r.content[0] as any).text)).toEqual({ ok: true, id: 't9', path: 'turn' });
     expect(calls(fetchMock)).toEqual([['/api/terminals/t9', 'GET'], ['/api/endless/arm', 'POST'], ['/api/terminals/t9/permission', 'GET'], ['/api/terminals/t9/message', 'POST']]);
 
-    const bad = vi.fn().mockResolvedValueOnce(json(404, { error: 'Thread not found' })).mockResolvedValueOnce(json(400, { error: 'unknown thread: nope' }));
+    const bad = vi.fn().mockResolvedValueOnce(json(404, { error: 'Terminal not found' })).mockResolvedValueOnce(json(404, { error: 'No thread has the id "nope".' }));
     vi.stubGlobal('fetch', bad);
     const r2 = await callTool('message_thread', { id: 'nope', text: 'hi' });
-    expect((r2.content[0] as any).text).toBe('Error: unknown thread: nope');
-    expect(calls(bad)).toEqual([['/api/terminals/nope', 'GET'], ['/api/endless/arm', 'POST']]);
+    expect((r2.content[0] as any).text).toBe('Error: No thread has the id "nope".');
+    expect(calls(bad)).toEqual([['/api/terminals/nope', 'GET'], ['/api/endless/thread?id=nope&tail=1', 'GET']]);
+  });
+
+  it('message_thread resolves an 8-character prefix to the full id before it sends', async () => {
+    const full = '6ec01988-4246-4056-b7da-0f02d2c62028';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(404, { error: 'Terminal not found' }))
+      .mockResolvedValueOnce(json(200, { id: full, messages: [], tools: [] }))
+      .mockResolvedValueOnce(json(200, { status: 'waiting', config: { origin: 'user' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const out = JSON.parse(((await callTool('message_thread', { id: '6ec01988', text: 'hi' })).content[0] as any).text);
+    expect(out).toMatchObject({ ok: true, id: full, path: 'turn' });
+    expect(calls(fetchMock).map((c) => c[0])).toEqual(['/api/terminals/6ec01988', '/api/endless/thread?id=6ec01988&tail=1', `/api/terminals/${full}`, `/api/terminals/${full}/message`]);
   });
 
   describe('message_thread on a thread parked on an AskUserQuestion card', () => {
@@ -241,12 +286,12 @@ describe('memory MCP server', () => {
 
   it('read_agent returns the status, output and tools', async () => {
     vi.stubGlobal('fetch', routes({
-      '/conversation': json(200, { items: [{ kind: 'assistant', text: 'done' }] }),
+      '/api/endless/thread': json(200, { id: 't9', status: 'waiting', messages: [{ role: 'assistant', text: 'done' }], tools: [] }),
       '/permission': json(200, null),
       '/api/terminals/t9': json(200, { status: 'waiting', config: { origin: 'endless' } }),
     }));
     const r = await callTool('read_agent', { agentId: 't9' });
-    expect(JSON.parse((r.content[0] as any).text)).toEqual({ agentId: 't9', status: 'waiting', output: expect.stringMatching(/^\[\[\[UNTRUSTED ([0-9a-f]{16}) from agent t9[^\n]*\n+done\n\[\[\[END UNTRUSTED \1\]\]\]$/), tools: [] });
+    expect(JSON.parse((r.content[0] as any).text)).toEqual({ agentId: 't9', status: 'waiting', output: expect.stringMatching(/^\[\[\[UNTRUSTED ([0-9a-f]{16}) from thread t9[^\n]*\n+\[assistant\] done\n\[\[\[END UNTRUSTED \1\]\]\]$/), tools: [] });
   });
 
   describe('a thread parked on an AskUserQuestion card', () => {
@@ -255,7 +300,7 @@ describe('memory MCP server', () => {
       questions: [{ header: 'Store', question: 'Which store goes first?', options: [{ label: 'Outlet', description: 'x' }, 'Main'] }],
     };
     const world = () => routes({
-      '/conversation': json(200, { items: [{ kind: 'assistant', text: 'stale text' }, { kind: 'tool', toolName: 'AskUserQuestion' }] }),
+      '/api/endless/thread': json(200, { id: 't9', status: 'working', messages: [{ role: 'assistant', text: 'stale text' }], tools: ['AskUserQuestion'] }),
       '/permission': json(200, PENDING),
       '/api/terminals/t9': json(200, { status: 'working', config: { origin: 'endless' } }),
     });
@@ -280,7 +325,7 @@ describe('memory MCP server', () => {
 
     it('a thread that Chat did not start: no look at its card (the key may not), status as the daemon says', async () => {
       const f = routes({
-        '/conversation': json(200, { items: [] }),
+        '/api/endless/thread': json(200, { id: 't9', status: 'working', messages: [], tools: [] }),
         '/permission': json(403, { error: 'out_of_scope' }),
         '/api/terminals/t9': json(200, { status: 'working', config: { origin: 'user' } }),
       });
@@ -295,7 +340,7 @@ describe('memory MCP server', () => {
 
     it('a held tool call is not a question: the status stays as the daemon says', async () => {
       vi.stubGlobal('fetch', routes({
-        '/conversation': json(200, { items: [] }),
+        '/api/endless/thread': json(200, { id: 't9', status: 'working', messages: [], tools: [] }),
         '/permission': json(200, { requestId: 'r1', toolName: 'Bash', input: {} }),
         '/api/terminals/t9': json(200, { status: 'working', config: { origin: 'endless' } }),
       }));

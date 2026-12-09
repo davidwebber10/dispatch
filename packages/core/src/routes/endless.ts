@@ -7,6 +7,7 @@ import { EndlessService, UserError } from '../endless/service.js';
 import { DocTimeoutError } from '../docs/service.js';
 import { setFileHeaders } from '../http/active-content.js';
 import { isSignedOutProvider } from '../endless/signed-out.js';
+import { ThreadRefError } from '../endless/thread-read.js';
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 const int = (v: unknown, fallback: number, min: number, max: number): number => {
@@ -118,7 +119,30 @@ export function createEndlessRouter(svc: EndlessService): Router {
       res.json({ counts: await svc.docs.counts(ids) });
     } catch (err) { fail(res, err); }
   });
-  router.get('/threads', readKey, (_req, res) => { res.json(svc.threads()); });
+  // With no query: every thread (the old answer). With any query (memory-mcp sends view=list): a filtered,
+  // newest-first list with totals (Chat list_threads, 2026-12-08: the full list was about 101k characters).
+  router.get('/threads', readKey, (req, res) => {
+    if (!Object.keys(req.query).length) { res.json(svc.threads()); return; }
+    const q = (k: string) => (typeof req.query[k] === 'string' ? String(req.query[k]) : undefined);
+    try {
+      res.json(svc.threadList({
+        project: q('project'), status: q('status'), since: q('since'), query: q('query'),
+        limit: q('limit') ? Number(q('limit')) : undefined, all: q('all') === '1' || q('all') === 'true',
+      }));
+    } catch (err) {
+      if (err instanceof ThreadRefError) res.status(400).json({ error: err.message });
+      else fail(res, err);
+    }
+  });
+  // One thread's newest messages for Chat's read_thread and read_agent. The id may be a unique prefix.
+  router.get('/thread', readKey, async (req, res) => {
+    try {
+      res.json(await svc.readThread(String(req.query.id ?? ''), req.query.tail != null ? Number(req.query.tail) : undefined));
+    } catch (err) {
+      if (err instanceof ThreadRefError) res.status(/^No thread/.test(err.message) ? 404 : 400).json({ error: err.message });
+      else fail(res, err);
+    }
+  });
   router.get('/project', readKey, (req, res) => {
     try { res.json(svc.project(String(req.query.ref ?? ''))); } catch (err) { fail(res, err); }
   });

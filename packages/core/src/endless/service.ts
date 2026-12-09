@@ -42,6 +42,8 @@ import type { McpServerSpec } from '../mcp/injection.js';
 import { DocsService } from '../docs/service.js';
 import { privsep } from '../privsep/config.js';
 import { publishToAgent, runDirFor } from '../privsep/paths.js';
+import type { ConvPage, ConvPageOptions } from '../conversation/reader.js';
+import { resolveThreadRef, readThreadMessages, filterThreads, ThreadRefError, type ThreadFilter } from './thread-read.js';
 import { agentMkdir, agentWriteFile } from '../privsep/agent-fs.js';
 import { detectAuthFailure } from '../auth/auth-failure.js';
 import { SignedOutRecord, type SignedOutEntry } from './signed-out.js';
@@ -149,6 +151,8 @@ export interface EndlessServiceOptions {
   lookup?: { command?: string; commandArgs?: string[]; timeoutMs?: number; model?: string };
   /** A thread's final output for its report (SessionService.finalOutput). */
   finalOutput?: (terminalId: string) => string;
+  /** A window of a thread's transcript (SessionService.getConversation), for Chat's read_thread. */
+  conversation?: (terminalId: string, opts: ConvPageOptions) => Promise<ConvPage>;
   /** The question or gated tool a thread waits on (SessionService.getPendingPermission). */
   pendingPermission?: (terminalId: string) => PendingPrompt | null;
   /** The daemon's ledger service: Chat acts as a project's overseer through it. */
@@ -980,6 +984,26 @@ export class EndlessService {
     return sessionsDb.list(this.o.db).flatMap((s) => terminalsDb.listBySession(this.o.db, s.id).map((t) => ({
       id: t.id, project: s.id, projectName: s.name, label: t.label, type: t.type, status: t.status, lastActivityAt: t.last_activity_at,
     })));
+  }
+
+  /**
+   * One thread for Chat's read_thread and read_agent: a full id or a unique prefix, its row, and its newest
+   * `tail` messages (thread-read.ts). Throws ThreadRefError for an unknown or ambiguous id.
+   */
+  async readThread(ref: string, tail?: number): Promise<Record<string, unknown>> {
+    const id = resolveThreadRef(this.o.db, ref);
+    const row = terminalsDb.getById(this.o.db, id)!;
+    const project = sessionsDb.getById(this.o.db, row.session_id);
+    const read = await readThreadMessages({ conversation: this.o.conversation, finalOutput: this.o.finalOutput }, id, tail);
+    return redactKeysDeep({
+      id, label: row.label, project: row.session_id, projectName: project?.name ?? null, type: row.type, status: row.status,
+      lastActivityAt: row.last_activity_at, ...(row.archived_at ? { archived: true } : {}), ...read,
+    });
+  }
+
+  /** Chat's list_threads: the threads that fit the filter, newest first (thread-read.ts filterThreads). */
+  threadList(filter: ThreadFilter): ReturnType<typeof filterThreads> {
+    return filterThreads(this.threads(), filter, this.o.now?.() ?? Date.now());
   }
 
   /** The absolute path of a saved image, or null (names only; no folders). */

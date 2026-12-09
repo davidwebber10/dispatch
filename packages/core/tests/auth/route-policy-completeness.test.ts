@@ -115,6 +115,7 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/agents/schedules',
   // Task 10: Chat routes
   'GET /api/endless/threads',
+  'GET /api/endless/thread',
   'GET /api/endless/project',
   'POST /api/endless/arm',
   'POST /api/endless/disarm',

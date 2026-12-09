@@ -486,6 +486,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/endless/docs': chat,
   'GET /api/endless/docs/counts': chat,
   'GET /api/endless/threads': chat,
+  'GET /api/endless/thread': chat,
   'GET /api/endless/project': chat,
   'POST /api/endless/arm': chat,
   'POST /api/endless/disarm': chat,

@@ -41,7 +41,7 @@ describe('Chat key rules', () => {
     mgr = new KeysManager();
     stub = {
       available: true,
-      zoom: vi.fn(() => ({ zoomed: true })), date: vi.fn(() => 'text'), threads: vi.fn(() => []), project: vi.fn(() => ({})),
+      zoom: vi.fn(() => ({ zoomed: true })), date: vi.fn(() => 'text'), threads: vi.fn(() => []), threadList: vi.fn(() => ({ threads: [], total: 0, matched: 0 })), readThread: vi.fn(async () => ({ id: 'pA', messages: [], tools: [] })), project: vi.fn(() => ({})),
       arm: vi.fn(() => ({ armed: true })), disarm: vi.fn(() => ({ armed: false })), ledger: vi.fn(() => ({ ok: true })),
       send: vi.fn(), instructions: vi.fn(() => 'x'), setInstructions: vi.fn(),
     };
@@ -107,7 +107,7 @@ describe('Chat key rules', () => {
       const res = await (request(app) as any)[method](url).set(s).send({ text: 'x', terminalId: 'eA' });
       expect(res.body.error, url).toBe('owner_only');
     }
-    for (const url of ['/api/endless/zoom?id=1&n=1', '/api/endless/date?id=1', '/api/endless/threads', '/api/endless/project?ref=a', '/api/terminals/wB', '/api/terminals/pA/conversation']) {
+    for (const url of ['/api/endless/zoom?id=1&n=1', '/api/endless/date?id=1', '/api/endless/threads', '/api/endless/threads?view=list', '/api/endless/thread?id=pA', '/api/endless/project?ref=a', '/api/terminals/wB', '/api/terminals/pA/conversation']) {
       await request(app).get(url).set(s).expect(200);
     }
     const wd = await request(app).get('/api/sessions/B/overseer/worker-defaults?agentType=researcher').set(s);
@@ -133,7 +133,7 @@ describe('Chat key rules', () => {
 
   it('Chat reads the endless routes it uses and nothing else on the endless surface', async () => {
     const key = chatKey();
-    for (const url of ['/api/endless/zoom?id=1&n=1', '/api/endless/date?id=1', '/api/endless/threads', '/api/endless/project?ref=a']) {
+    for (const url of ['/api/endless/zoom?id=1&n=1', '/api/endless/date?id=1', '/api/endless/threads', '/api/endless/threads?view=list', '/api/endless/thread?id=pA', '/api/endless/project?ref=a']) {
       await request(app).get(url).set(key).expect(200);
     }
     for (const [method, url] of [['post', '/api/endless/send'], ['put', '/api/endless/instructions'], ['get', '/api/endless/instructions'], ['post', '/api/endless/retry'], ['get', '/api/endless/messages']] as const) {

@@ -583,6 +583,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     limits: limitsFromEnv(env.DISPATCH_ENDLESS_LIMITS),
     openRouterKey: resolveOpenRouterKey,
     finalOutput: (id) => sessionService.finalOutput(id),
+    conversation: (id, o) => sessionService.getConversation(id, o),
     pendingPermission: (id) => sessionService.getPendingPermission(id),
   });
   // Stage 2: a thread Chat started reports when it settles (finished or asking) or fails.

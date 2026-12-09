@@ -19,6 +19,7 @@ import { EndlessStore } from '../../src/endless/store.js';
 import { claudeMemoryProjectDir, sharedProjectMemoryDir } from '../../src/overseer/memory-scope.js';
 import { callTool } from '../../src/endless/memory-mcp.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
+import { parseClaudeTranscript } from '../../src/conversation/transcript.js';
 import type { AddressInfo } from 'node:net';
 
 let root: string;
@@ -26,6 +27,8 @@ let svc: EndlessService;
 let fake: FakeManager;
 let app: express.Express;
 let events: Record<string, unknown>[];
+/** Transcript lines per thread, for the conversation dep (ConversationReader.page windows). */
+let transcripts: Record<string, string[]>;
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'endless-routes-'));
@@ -34,7 +37,14 @@ beforeEach(() => {
   sessionsDb.create(db, { id: 's1', provider: 'claude-code', name: 'salsify', workingDir: path.join(root, 'salsify') });
   fake = new FakeManager();
   events = [];
+  transcripts = {};
   svc = new EndlessService({
+    conversation: async (id, o) => {
+      const lines = transcripts[id] ?? [];
+      const end = o.before ?? lines.length;
+      const start = Math.max(0, end - (o.limit ?? 200));
+      return { items: lines.slice(start, end).flatMap((l) => parseClaudeTranscript(l)), cursor: lines.length, startLine: start, hasMore: start > 0 };
+    },
     db, broadcaster: { broadcast: (e) => events.push(e) }, manager: fake.asManager(),
     chatDir: path.join(root, 'chat'), home: path.join(root, 'home'), summarizer: new FakeSummarizer(),
     timeZone: 'UTC', turn: { waitMs: 50, graceMs: 10 }, ledger: new LedgerService(db),
@@ -224,6 +234,43 @@ describe('endless routes', () => {
     expect((await request(app).get('/api/endless/threads')).body).toEqual([]);
   });
 
+  describe('GET /thread (Chat read_thread, 2026-12-08)', () => {
+    const db = () => (svc as any).o.db;
+    const say = (text: string) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, uuid: 'a1', timestamp: '2026-12-08T01:06:53.644Z' });
+    const ask = (text: string) => JSON.stringify({ type: 'user', message: { role: 'user', content: text }, uuid: 'u1', timestamp: '2026-12-08T01:00:00.000Z' });
+    const noise = JSON.stringify({ type: 'system', subtype: 'turn_duration', durationMs: 1, isMeta: true });
+    beforeEach(() => {
+      terminalsDb.create(db(), { id: '7c3b9287-e839-48d2-9104-472400efedc0', sessionId: 's1', type: 'claude-code', label: 'Mossad General' });
+      transcripts['7c3b9287-e839-48d2-9104-472400efedc0'] = [ask('Ship it.'), say('I released 2.29.6.'), ...Array(7).fill(noise)];
+    });
+
+    it('resolves an 8-character prefix and reads past the closing lines that hold no message', async () => {
+      const res = await request(app).get('/api/endless/thread').query({ id: '7c3b9287', tail: 6 });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        id: '7c3b9287-e839-48d2-9104-472400efedc0', label: 'Mossad General', project: 's1', projectName: 'salsify', type: 'claude-code',
+        messages: [{ role: 'user', text: 'Ship it.' }, { role: 'assistant', text: 'I released 2.29.6.' }],
+      });
+    });
+
+    it('answers 404 with a clear error for an unknown id, 400 for an ambiguous one', async () => {
+      const res = await request(app).get('/api/endless/thread').query({ id: 'e1082123' });
+      expect(res.status).toBe(404);
+      expect(res.body.error).toMatch(/No thread has the id "e1082123"/);
+      terminalsDb.create(db(), { id: '7c3b0000-0000-4000-8000-000000000000', sessionId: 's1', type: 'codex', label: 'Twin' });
+      const amb = await request(app).get('/api/endless/thread').query({ id: '7c3b' });
+      expect(amb.status).toBe(400);
+      expect(amb.body.error).toMatch(/fits 2 threads/);
+    });
+
+    it('GET /threads with a filter answers a small filtered list, newest first', async () => {
+      const res = await request(app).get('/api/endless/threads').query({ project: 'salsify', limit: 5 });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ total: 1, matched: 1, threads: [{ id: '7c3b9287-e839-48d2-9104-472400efedc0', label: 'Mossad General' }] });
+      expect((await request(app).get('/api/endless/threads').query({ since: 'soon' })).status).toBe(400);
+    });
+  });
+
   it('GET /doc returns a doc, 403 for a refused path, 404 when missing', async () => {
     const folder = svc.docs.project('s1')!.folder;
     fs.mkdirSync(path.join(folder, 'docs'), { recursive: true });
@@ -329,7 +376,8 @@ describe('a failed send owes no report (final review I-2)', () => {
       expect(r.isError).toBe(true);
       expect((r.content[0] as any).text).toMatch(/the thread did not start/);
       expect(svc.store.owedReports('t1')).toBe(0);
-      expect(s.seen).toEqual(['GET /api/terminals/t1', 'POST /api/endless/arm', 'GET /api/terminals/t1/permission', 'POST /api/terminals/t1/message', 'POST /api/endless/disarm']);
+      // The stand-in server has no row route: the row read fails, so the id goes through the resolve route once.
+      expect(s.seen).toEqual(['GET /api/terminals/t1', 'GET /api/endless/thread', 'GET /api/terminals/t1', 'POST /api/endless/arm', 'GET /api/terminals/t1/permission', 'POST /api/terminals/t1/message', 'POST /api/endless/disarm']);
     } finally { await s.close(); }
   });
 

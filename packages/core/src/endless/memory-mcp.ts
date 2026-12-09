@@ -9,7 +9,7 @@
 import { untrustedBlock } from '../security/untrusted-text.js';
 import * as readline from 'readline';
 import {
-  createWorker, sendTask, readAgentOutput, pendingQuestionOf, questionOfPermission, authHeaders, keyErrorFrom, AGENT_TYPES, HARNESSES, HARNESS_ARG_DESCRIPTION, TITLE_RULES, CARD_FIELDS_SCHEMA, type AgentType,
+  createWorker, sendTask, pendingQuestionOf, questionOfPermission, authHeaders, keyErrorFrom, AGENT_TYPES, HARNESSES, HARNESS_ARG_DESCRIPTION, TITLE_RULES, CARD_FIELDS_SCHEMA, type AgentType,
 } from '../overseer/agency-shared.js';
 
 const PROTOCOL_VERSION = '2024-11-05';
@@ -62,17 +62,31 @@ export const TOOLS = [
   },
   {
     name: 'list_threads',
-    description: 'List the Dispatch threads of every project: id, project, label, type, status and last activity.',
-    inputSchema: { type: 'object', properties: {} },
-  },
-  {
-    name: 'read_thread',
-    description: "Read a thread's transcript: its assistant output and the tools it ran. Pass tail to cap how many recent items are read (default 200).",
+    description:
+      'List Dispatch threads, newest activity first: id, project, label, type, status and last activity. With no filter it lists only the ' +
+      'live threads (working, needs_input) and the ones active in the last 24 hours. Filter with project, status, since or query; all: true lists every thread.',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'The thread id (from list_threads).' },
-        tail: { type: 'integer', description: 'How many recent conversation items to read (default 200).' },
+        project: { type: 'string', description: 'A project name (or part of it) or a project id.' },
+        status: { type: 'array', items: { type: 'string', enum: ['working', 'needs_input', 'waiting', 'error'] }, description: 'Only threads with these statuses.' },
+        since: { type: 'string', description: 'Only threads active since then: "30m", "24h", "7d" or an ISO date.' },
+        query: { type: 'string', description: 'Only threads whose label holds this text.' },
+        limit: { type: 'integer', description: 'The most threads to list (default 50, at most 500).' },
+        all: { type: 'boolean', description: 'Without other filters: every thread, not only the live and recent ones.' },
+      },
+    },
+  },
+  {
+    name: 'read_thread',
+    description:
+      "Read a thread's newest messages (the user's and the assistant's texts, oldest first) and the tools it ran since. A working thread shows " +
+      'its text so far. The id may be a full id or a unique prefix of one (the 8 characters list_threads links show).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The thread id, or a unique prefix of it (from list_threads).' },
+        tail: { type: 'integer', description: 'How many recent messages to read (default 10, at most 60).' },
       },
       required: ['id'],
     },
@@ -112,8 +126,8 @@ export const TOOLS = [
   },
   {
     name: 'read_agent',
-    description: "Read a thread's status and output: its assistant text and the tools it ran.",
-    inputSchema: { type: 'object', properties: { agentId: { type: 'string', description: 'The thread id.' } }, required: ['agentId'] },
+    description: "Read a thread's status and its newest messages and tools (as read_thread). The id may be a unique prefix.",
+    inputSchema: { type: 'object', properties: { agentId: { type: 'string', description: 'The thread id, or a unique prefix of it.' } }, required: ['agentId'] },
   },
   {
     name: 'ledger_list',
@@ -264,6 +278,28 @@ async function deliverMessage(id: string, text: string): Promise<Record<string, 
   return { ok: true, id, path: 'turn', ...(fellBack ? { note: fellBack } : {}) };
 }
 
+/**
+ * A thread's newest messages from the daemon (GET /api/endless/thread, endless/thread-read.ts): the
+ * route resolves a prefix and fails loudly for an unknown id. The texts are data, in one untrusted block.
+ */
+async function readThreadOut(ref: string, tail?: number): Promise<Record<string, unknown> & { id: string }> {
+  const q = new URLSearchParams({ id: ref, tail: String(tail ?? 10) });
+  const r = await getJson(`${apiBase()}/api/endless/thread?${q}`);
+  const id = String(r?.id ?? ref);
+  const messages: { role: string; text: string }[] = Array.isArray(r?.messages) ? r.messages : [];
+  const tools: string[] = Array.isArray(r?.tools) ? r.tools.map(String) : [];
+  const body = messages.map((m) => `[${m.role}] ${m.text}`).join('\n\n').trim();
+  const output = body
+    ? untrustedBlock(`thread ${id}`, body)
+    : tools.length ? `(no message yet; it ran: ${tools.slice(-10).join(', ')})` : '(no message yet)';
+  const out = {
+    id, ...(r?.label ? { label: r.label } : {}), ...(r?.projectName ? { project: r.projectName } : {}),
+    ...(typeof r?.status === 'string' ? { status: r.status } : {}), ...(r?.lastActivityAt ? { lastActivityAt: r.lastActivityAt } : {}),
+    ...(r?.archived ? { archived: true } : {}), output, tools,
+  };
+  return withPendingQuestion(out, await pendingQuestionOfChatThread(await rowOf(id), id)) as typeof out;
+}
+
 export async function callTool(name: string, args: any): Promise<{ content: McpContent[]; isError?: boolean }> {
   try {
     const a = args ?? {};
@@ -278,19 +314,20 @@ export async function callTool(name: string, args: any): Promise<{ content: McpC
         return { content: [{ type: 'text', text: String(r?.text ?? '') }] };
       }
       case 'list_threads': {
-        const r = await getJson(`${apiBase()}/api/endless/threads`);
+        const q = new URLSearchParams({ view: 'list' });
+        if (str(a.project)) q.set('project', str(a.project));
+        const status = Array.isArray(a.status) ? a.status.map(String).filter(Boolean) : str(a.status) ? [str(a.status)] : [];
+        if (status.length) q.set('status', status.join(','));
+        if (str(a.since)) q.set('since', str(a.since));
+        if (str(a.query)) q.set('query', str(a.query));
+        if (Number.isInteger(a.limit) && a.limit > 0) q.set('limit', String(a.limit));
+        if (a.all === true) q.set('all', '1');
+        const r = await getJson(`${apiBase()}/api/endless/threads?${q}`);
         return { content: [{ type: 'text', text: JSON.stringify(r) }] };
       }
       case 'read_thread': {
-        if (!a.id) throw new Error('id is required');
-        const tail = Number.isInteger(a.tail) && a.tail > 0 ? a.tail : 200;
-        const conv = await getJson(`${apiBase()}/api/terminals/${encodeURIComponent(String(a.id))}/conversation?limit=${tail}`);
-        const items: any[] = Array.isArray(conv?.items) ? conv.items : [];
-        const output = items.filter((it) => it?.kind === 'assistant' && it.text).map((it) => it.text).join('\n\n').trim();
-        const tools = items.filter((it) => it?.kind === 'tool' && it.toolName).map((it) => String(it.toolName)).slice(-30);
-        const row = await rowOf(String(a.id));
-        const status = typeof row?.status === 'string' ? row.status : null;
-        return asText(withPendingQuestion({ id: String(a.id), ...(status ? { status } : {}), output: output ? untrustedBlock(`thread ${String(a.id)}`, output) : '(no assistant output yet)', tools }, await pendingQuestionOfChatThread(row, String(a.id))));
+        if (!str(a.id)) throw new Error('id is required');
+        return asText(await readThreadOut(str(a.id), Number.isInteger(a.tail) && a.tail > 0 ? a.tail : undefined));
       }
       case 'spawn_agent': {
         if (!AGENT_TYPES.includes(a.agentType)) throw new Error(`agentType must be one of: ${AGENT_TYPES.join(', ')}`);
@@ -316,10 +353,15 @@ export async function callTool(name: string, args: any): Promise<{ content: McpC
       case 'message_thread': {
         if (!str(a.id)) throw new Error('id is required');
         if (!str(a.text)) throw new Error('text is required');
-        const id = str(a.id);
+        let id = str(a.id);
+        let row = await rowOf(id);
+        if (!row) {
+          // A prefix (the 8 characters links show) or an unknown id: the daemon resolves it or says why it cannot.
+          id = String((await getJson(`${apiBase()}/api/endless/thread?${new URLSearchParams({ id, tail: '1' })}`))?.id ?? id);
+          row = await rowOf(id);
+        }
         // A thread Chat did not start (the owner's own, another project's): a plain turn under the daemon's
         // "From Dispatch Chat" line. No arm (it owes Chat no report) and no card answer (only Chat's threads).
-        const row = await rowOf(id);
         if (row && row.config?.origin !== 'endless') {
           await sendTask(apiBase(), id, String(a.text));
           return asText({ ok: true, id, path: 'turn', note: OTHER_THREAD_NOTE });
@@ -334,8 +376,8 @@ export async function callTool(name: string, args: any): Promise<{ content: McpC
       }
       case 'read_agent': {
         if (!str(a.agentId)) throw new Error('agentId is required');
-        const out = await readAgentOutput(apiBase(), str(a.agentId));
-        return asText(withPendingQuestion(out, await pendingQuestionOfChatThread(await rowOf(str(a.agentId)), str(a.agentId))));
+        const { id, ...rest } = await readThreadOut(str(a.agentId));
+        return asText({ agentId: id, ...rest });
       }
       case 'ledger_list': {
         const r = await requestJson('POST', `${apiBase()}/api/endless/ledger/list`, { project: a.project });
