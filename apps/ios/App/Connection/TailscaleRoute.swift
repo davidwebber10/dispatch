@@ -163,15 +163,9 @@ actor TailscaleRoute: DaemonRoute, TailscaleNodeDriver {
         URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0, directory: nil)
     }
 
+    /// The folder and `tailscaled.state` (when it is there): protection and no backup (`secureTailscaleStateFolder`).
     private func prepareFolder() throws {
-        let fm = FileManager.default
-        let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
-        try fm.createDirectory(at: stateFolder, withIntermediateDirectories: true, attributes: protection)
-        try fm.setAttributes(protection, ofItemAtPath: stateFolder.path)
-        var folder = stateFolder
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try folder.setResourceValues(values)
+        try secureTailscaleStateFolder(stateFolder)
     }
 
     private func openLog() -> Int32 {
@@ -224,7 +218,11 @@ actor TailscaleRoute: DaemonRoute, TailscaleNodeDriver {
         }
     }
 
-    private func forward(_ e: TailscaleNodeEvent) { out?.yield(e) }
+    private func forward(_ e: TailscaleNodeEvent) {
+        // On the tailnet: the node has written its state file now; the file gets the attributes itself too.
+        if case .running = e { try? secureTailscaleStateFolder(stateFolder) }
+        out?.yield(e)
+    }
 
     private func upFailed(_ error: any Error, of node: TailscaleNode) {
         guard self.node === node else { return }             // a stop, not a failure
