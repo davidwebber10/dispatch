@@ -89,6 +89,33 @@ import Testing
         #expect(s.rows.map(\.i) == Array(1...61));  #expect(s.turn.status == .idle)
     }
 
+    /// Review C4: after a reconnect in a running turn, a tool call and its result arrive over the socket. The reply
+    /// that follows starts after them: its deltas are whole and must show.
+    @Test func aReplyThatStartsAfterAToolRowStreams() async {
+        let api = FakeAPI(tail: rows(1...60), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        s.apply(.turn(.init(status: .running, error: nil)));  s.apply(.delta(.text, "Let me ch"))
+        await s.resyncAfterReconnect()
+        s.apply(.message(row(61, .tool, #"Read {"file_path":"/etc/hosts"}"#, ref: "t1")))
+        s.apply(.message(row(62, .echo, "127.0.0.1 localhost", ref: "t1")))
+        s.apply(.delta(.thinking, "The file is short."))
+        s.apply(.delta(.text, "The file has "));  s.apply(.delta(.text, "three names."))
+        #expect(s.liveText == "The file has three names.", "liveText is \"\(s.liveText)\"")
+        #expect(s.liveThinking == "The file is short.")
+    }
+
+    /// Review C4: a user row from the socket (a message from another device) also starts a new reply.
+    @Test func aReplyAfterAUserRowStreams() async {
+        let api = FakeAPI(tail: rows(1...60), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        s.apply(.turn(.init(status: .running, error: nil)))
+        await s.resyncAfterReconnect()
+        s.apply(.delta(.text, "end of an old reply"));  #expect(s.liveText == "")
+        s.apply(.message(row(61, .user, "And the other file?")))
+        s.apply(.delta(.text, "The other file"))
+        #expect(s.liveText == "The other file")
+    }
+
     @Test func aReplyThatEndedDuringTheSleepComesFromTheTail() async {
         let api = FakeAPI(tail: rows(1...60) + [row(61, .unii, "The whole reply.")], turn: .init(status: .idle, error: nil))
         let s = store(api: api, rows: rows(1...60))

@@ -8,8 +8,8 @@ import Observation
 /// daemon never changes, so a row with a known `i` is the same row and is never added two times.
 ///
 /// Deltas are not replayed after a reconnect. So after a reconnect the live text is dropped, and while a turn
-/// still runs the deltas wait for the next reply or tool row: the owner never sees a half reply that misses
-/// its start, and the row brings the whole reply one time.
+/// still runs the deltas wait for the next row (a reply, a tool call, its result or a message): the owner never
+/// sees a half reply that misses its start, and the row brings the whole reply one time.
 @MainActor @Observable public final class ChatStore {
     public static let page = 60
     public static let unavailableText = "Chat is unavailable"
@@ -134,6 +134,8 @@ import Observation
         case .message(let row):
             if row.kind == .unii { liveText = ""; textGap = false }
             if row.kind == .unii || row.kind == .tool { liveThinking = ""; thinkingGap = false }
+            // A reply that starts after a tool call, its result or a message is whole from its first delta.
+            if row.kind == .tool || row.kind == .echo || row.kind == .user { textGap = false; thinkingGap = false }
             if atTail { place(row) }
             announce([row])
         case .delta(.text, let text):
