@@ -218,10 +218,11 @@ import DispatchKit
         web.load(URLRequest(url: page))
     }
 
-    /// False after a close or a suspension (the page and `web` are discarded): `open` stops at once.
+    /// False after a close or a suspension, and when `web` is not the page's web view any more (a suspend and a resume
+    /// during a wait discarded it; security check 4, F5): `open` stops at once and goes on only with its own web view.
     private func stillOpen(_ web: WKWebView) async -> Bool {
-        guard stopped else { return true }
-        await discard()
+        if !stopped, self.web === web { return true }
+        if self.web === web { await discard() }
         await scrub(web)                // a cookie write that ended after the close's own discard goes too
         return false
     }
