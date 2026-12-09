@@ -108,8 +108,16 @@ final class TranscriptLayout: UICollectionViewLayout {
     }
 
     override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
-        indexPath.item < tops.count ? attributes(indexPath.item) : nil
+        #if DEBUG
+        if indexPath.item >= tops.count, problems.count < 20 { problems.append("the layout was asked for item \(indexPath.item) and holds \(tops.count)") }
+        #endif
+        return indexPath.item < tops.count ? attributes(indexPath.item) : nil
     }
+
+    #if DEBUG
+    /// The queries that the layout could not answer (UIKit throws for a visible cell with no attributes). Tests read it.
+    var problems: [String] = []
+    #endif
 
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
         newBounds.size != builtFor
