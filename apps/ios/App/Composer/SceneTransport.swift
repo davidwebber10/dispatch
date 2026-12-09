@@ -26,11 +26,20 @@ final class SceneTransport: HTTPTransport {
         sendFails = arguments.firstIndex(of: "-sendFails").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
     }
 
+    /// The line of a request in the log (review D11i): `<METHOD> <path> <body>`. A request to a path with `/secrets`
+    /// or `/login` gives no body (a secret's value, a sign-in code), and no header (a Cookie) is ever in the line.
+    static func logLine(_ request: URLRequest) -> String {
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
+        let private_ = path.contains("/secrets") || path.contains("/login")
+        guard !private_, let data = request.httpBody else { return "\(method) \(path)" }
+        return "\(method) \(path) \(String(decoding: data, as: UTF8.self))"
+    }
+
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let method = request.httpMethod ?? "GET"
         let path = request.url?.path ?? ""
-        let body = request.httpBody.map { String(decoding: $0, as: UTF8.self) }
-        log(body.map { "\(method) \(path) \($0)" } ?? "\(method) \(path)")
+        log(Self.logLine(request))
         // MARK: Send
         if method == "POST", path == "/api/endless/send", let fails = sendFails, let url = request.url {
             if fails == "offline" { throw URLError(.notConnectedToInternet) }
