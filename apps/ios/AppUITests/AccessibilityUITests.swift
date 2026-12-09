@@ -22,11 +22,11 @@ final class AccessibilityUITests: XCTestCase {
     @MainActor private func audit(_ app: XCUIApplication, _ screen: String, file: StaticString = #filePath, line: UInt = #line) {
         do {
             try app.performAccessibilityAudit(for: Self.types) { issue in
-                if let why = AuditFilter.reason(issue) {
+                if let why = AuditFilter.reason(issue, screen: screen) {
                     print("audit \(screen): filtered \(issue.auditType.rawValue) \(issue.element?.identifier ?? "") \"\(issue.element?.label ?? "")\": \(why)")
                     return true
                 }
-                print("audit \(screen): ISSUE \(issue.auditType.rawValue) \(issue.compactDescription) | \(issue.element?.elementType.rawValue ?? 0) \(issue.element.map { "\($0.frame)" } ?? "") \(issue.element?.identifier ?? "") \"\(issue.element?.label ?? "")\"")
+                print("audit \(screen): ISSUE \(issue.auditType.rawValue) \(issue.compactDescription) \(issue.detailedDescription) | \(issue.element?.elementType.rawValue ?? 0) \(issue.element.map { "\($0.frame)" } ?? "") \(issue.element?.identifier ?? "") \"\(issue.element?.label ?? "")\"")
                 return false
             }
         } catch {
@@ -325,13 +325,6 @@ final class AccessibilityUITests: XCTestCase {
 /// Audit issues that are wrong for this app, one element at a time, each with the reason. No audit type is filtered
 /// for a whole screen.
 enum AuditFilter {
-    /// Texts in `Theme.Color.dim`: the quiet tier of the mockups (section labels, notes, sizes, placeholders). With
-    /// Increase Contrast `dim` becomes `sec` (5.6:1 on the sheet, 6.1:1 on the page), so the owner who needs it gets it.
-    static let dimTexts: Set<String> = ["MAC", "CONNECTION", "NOTIFICATIONS", "THIS IPHONE", "MODEL", "EFFORT", "SWIFT",
-                                        "43 B · text/plain", "22 B · application/zip", "1.2 MB", "Choose a project",
-                                        "Direct address", "FAIL SearchSelect.test.tsx", "RUNNING", "src/components/common", "Response", "••••••••", "Screens of the account menu",
-                                        "Disconnect this iPhone ends the pairing with the Mac. It does not sign out of Tailscale.",
-                                        "The app tries the fallback address (an https address or another Tailscale address of the Mac) when the first address gives no answer two times in a row."]
     /// The items of the glass menus: the text is on a material, and the audit samples the blurred Chat behind it.
     static let onGlass: Set<String> = ["Photos", "Camera", "Project"]
     /// Texts in `sec` or `text` on the sheet (5.6:1 or more by the tokens), where the audit samples a neighbour.
@@ -341,19 +334,36 @@ enum AuditFilter {
     /// Texts that keep one line by design; the element's label is the whole text, so VoiceOver reads it all.
     static let oneLine: Set<String> = ["q4-plan.pdf", "Memories imported for Reports (/fixture/home/work):"]
 
-    static func reason(_ issue: XCUIAccessibilityAuditIssue) -> String? {
+    /// Named texts whose element is larger than the text, so the audit samples other pixels; the tokens give the ratio
+    /// (final review R8d: `dim` is 4.5:1 or more on each background, see ContrastTests).
+    static let wideElements: [String: String] = [
+        "1.2 MB": "sec on a file chip over the composer's glass (4.7:1 over its solid fallback); the audit samples the blurred Chat",
+        "Ultra 1": "text on the list (13:1 by the tokens); the element is the whole row with its usage and separator",
+        "Screens of the account menu": "the label of the pictures of an Images item: the audit samples the pictures",
+        "The app tries the fallback address (an https address or another Tailscale address of the Mac) when the first address gives no answer two times in a row.":
+            "dim on the sheet (4.98:1 by the tokens); the element reaches over the rows under the note",
+    ]
+    /// The screens where the audit gives issues with no element (a sheet whose rows are SwiftUI nodes off the
+    /// screen). Each screen is named; no other screen may have an issue with no element.
+    static let elementless: [String: String] = [
+        "threads": "the rows of the Threads sheet under its edge: the sheet scrolls",
+        "connection": "the rows of the Connection sheet under its edge: the sheet scrolls",
+        "model sheet": "the rows of the model sheet under its edge: the sheet scrolls",
+    ]
+
+    static func reason(_ issue: XCUIAccessibilityAuditIssue, screen: String) -> String? {
         let label = issue.element?.label ?? "", id = issue.element?.identifier ?? ""
         switch issue.auditType {
-        case .contrast where dimTexts.contains(label): return "dim text: Increase Contrast makes it sec"
         case .contrast where onGlass.contains(label): return "text on a material: the audit samples the blur behind it"
         case .contrast where tokenChecked.contains(label): return "sec or text on the sheet: 5.6:1 or more by the tokens"
+        case .contrast where wideElements[label] != nil: return wideElements[label]
+        case .contrast where issue.element == nil, .textClipped where issue.element == nil:
+            return elementless.first { screen.hasPrefix($0.key) }?.value
         case .sufficientElementDescription where addresses.contains(id): return "an address is read as it is"
         case .textClipped where oneLine.contains(label): return "one line by design; the label is the whole text"
         case .sufficientElementDescription where issue.element?.elementType == .other && issue.element!.frame.height == 44
                 && issue.element!.frame.width < 140: return "a cell of the system keyboard's suggestion bar"
-        case .contrast where issue.element == nil: return "no element: a text off the screen in a sheet that scrolls (its tokens are checked above)"
         case .dynamicType where label == "MAC": return "the same SettingsSection as CONNECTION and NOTIFICATIONS, which pass; three letters with wide tracking"
-        case .textClipped where issue.element == nil: return "a text under the edge of a sheet that scrolls: it scrolls into view"
         case .contrast where addresses.contains(id): return "the address is sec on the list: 5.6:1 by the tokens"
         default: return nil
         }

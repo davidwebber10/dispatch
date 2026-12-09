@@ -14,8 +14,9 @@ enum Theme {
         static let text = UIColor(hex: 0xEFEFF2)
         static let body = UIColor(hex: 0xD6D6DB)
         static let sec = UIColor(hex: 0x8E8E96)
-        /// With Increase Contrast, the next stronger token (`sec`): the quiet meta text stays readable.
-        static let dim = UIColor { $0.accessibilityContrast == .high ? UIColor(hex: 0x8E8E96) : UIColor(hex: 0x5F5F67) }
+        /// The quiet meta text: 4.5:1 or more on the page, the sheets, a raised field, the composer and a list on a
+        /// sheet (final review R8d: it was #5F5F67, 2.6:1 to 3.1:1). With Increase Contrast, `body`.
+        static let dim = UIColor { $0.accessibilityContrast == .high ? UIColor(hex: 0xD6D6DB) : UIColor(hex: 0x85858D) }
         static let faint = UIColor(hex: 0x3C3C43)
         static let accent = UIColor(hex: 0x6FB4C0)
         static let accentInk = UIColor(hex: 0x06262B)

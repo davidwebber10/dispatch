@@ -62,7 +62,7 @@ private struct FileChip: View {
             IconView(.fileText, size: Theme.Metric.composerFileChipIcon).foregroundStyle(Theme.Color.accent.swiftUI)
             VStack(alignment: .leading, spacing: Theme.Metric.fileSizeTop) {
                 Text(attachment.name).themeText(Theme.Text.fileName).foregroundStyle(Theme.Color.body.swiftUI).lineLimit(1).truncationMode(.middle)
-                Text(AttachmentRules.sizeText(attachment.data.count)).themeText(Theme.Text.meta).foregroundStyle(Theme.Color.dim.swiftUI)
+                Text(AttachmentRules.sizeText(attachment.data.count)).themeText(Theme.Text.meta).foregroundStyle(Theme.Color.sec.swiftUI)   // on the chip over the glass: sec (final review R8d)
             }
         }
         .padding(.leading, Theme.Metric.fileChipLeading)

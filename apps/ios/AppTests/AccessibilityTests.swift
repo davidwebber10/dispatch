@@ -130,9 +130,9 @@ final class AccessibilityTests: XCTestCase {
 
     // MARK: - The theme
 
-    func testIncreaseContrastMakesDimTheNextStrongerToken() {
-        XCTAssertEqual(Theme.Color.dim.resolvedColor(with: UITraitCollection(accessibilityContrast: .normal)).hex, "#5F5F67")
-        XCTAssertEqual(Theme.Color.dim.resolvedColor(with: UITraitCollection(accessibilityContrast: .high)).hex, Theme.Color.sec.hex)
+    func testIncreaseContrastMakesDimTheBodyToken() {
+        XCTAssertEqual(Theme.Color.dim.resolvedColor(with: UITraitCollection(accessibilityContrast: .normal)).hex, "#85858D")
+        XCTAssertEqual(Theme.Color.dim.resolvedColor(with: UITraitCollection(accessibilityContrast: .high)).hex, Theme.Color.body.hex)
     }
 
     func testBoldTextTakesTheNextHeavierWeight() {

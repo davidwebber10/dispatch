@@ -16,7 +16,7 @@ final class ThemeTests: XCTestCase {
         let solid: [(UIColor, String)] = [
             (Theme.Color.surface, "#131315"), (Theme.Color.raised, "#1A1A1D"), (Theme.Color.raised2, "#222226"),
             (Theme.Color.text, "#EFEFF2"), (Theme.Color.body, "#D6D6DB"), (Theme.Color.sec, "#8E8E96"),
-            (Theme.Color.dim, "#5F5F67"), (Theme.Color.faint, "#3C3C43"), (Theme.Color.accentInk, "#06262B"),
+            (Theme.Color.dim, "#85858D"), (Theme.Color.faint, "#3C3C43"), (Theme.Color.accentInk, "#06262B"),
             (Theme.Color.red, "#F0616D"), (Theme.Color.green, "#3ECF6A"), (Theme.Color.addText, "#9FD8AE"),
             (Theme.Color.diffAddText, "#BDE6C8"), (Theme.Color.diffDelText, "#F0AEB3"), (Theme.Color.sheet, "#151517"),
             (Theme.Color.segOn, "#2C2C31"), (Theme.Color.syntaxKeyword, "#C678DD"), (Theme.Color.syntaxString, "#98C379"),
