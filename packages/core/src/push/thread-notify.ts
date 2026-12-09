@@ -47,7 +47,8 @@ export function cleanNoticeLine(raw: unknown, max: number): string {
 }
 
 export type NotifyOutcome =
-  | { ok: true }
+  /** `noDevice`: no APNs device and no Web Push subscription was stored when the notice was sent (final review D2). */
+  | { ok: true; noDevice?: true }
   | { ok: false; status: 400 | 404 | 429; error: 'bad_text' | 'not_found' | 'rate_limited'; message: string };
 
 export interface ThreadNotifier { notify(terminalId: string, text: unknown): NotifyOutcome }
@@ -58,7 +59,8 @@ const DAEMON_LIMITED = `Dispatch sent ${DAEMON_NOTICE_LIMIT} notifications in th
 
 export function createThreadNotifier(deps: {
   db: Database.Database;
-  push: Pick<PushService, 'notifyNotice'>;
+  /** `hasNotificationDevice` absent: the notifier takes it that a device exists. */
+  push: Pick<PushService, 'notifyNotice'> & Partial<Pick<PushService, 'hasNotificationDevice'>>;
   /** Logs the Chat row: its `i`, or null when Chat is not ready (the notice is still sent). */
   logNotice: (terminalId: string, text: string) => number | null;
   now?: () => number;
@@ -84,9 +86,11 @@ export function createThreadNotifier(deps: {
       try { i = deps.logNotice(terminalId, text); } catch (err) {
         console.warn('[notify] the Chat row of a notice failed:', err instanceof Error ? err.message : String(err));
       }
+      let device = true;
+      try { device = deps.push.hasNotificationDevice?.() !== false; } catch { device = true; }
       deps.push.notifyNotice({ terminalId, sessionId: t.sessionId, title: t.title, text, ...(i === null ? {} : { i }) })
         .catch((err) => console.warn('[notify] the notice push failed:', err instanceof Error ? err.message : String(err)));
-      return { ok: true };
+      return device ? { ok: true } : { ok: true, noDevice: true };
     },
   };
 }

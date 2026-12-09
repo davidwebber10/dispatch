@@ -187,6 +187,11 @@ export class PushService {
     try { return this.showText() !== false; } catch { return true; }
   }
 
+  /** True when some device can get a notification: a stored Web Push subscription or an APNs device (final review D2). */
+  hasNotificationDevice(): boolean {
+    return pushDb.count(this.db) > 0 || apnsDb.list(this.db).length > 0;
+  }
+
   /** True when a Web Push subscription with this device id is stored. */
   hasWebPushDevice(deviceId: string): boolean { return pushDb.has(this.db, deviceId); }
 

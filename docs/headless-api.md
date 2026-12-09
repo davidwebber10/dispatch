@@ -791,6 +791,8 @@ A thread tells the owner one short thing: the tool `notify`, input `{"text":"…
 - `200 {"ok":true}`: one notification, title `<project> · <thread label>` (the daemon sets it; a thread
   cannot), body the text, kind `notify`, group `thread:<terminalId>`; and one line in Chat's log, which
   starts no Chat turn. The tool's result text is `Sent.` or the refusal's message.
+- No APNs device and no Web Push subscription: `200 {"ok":true,"noDevice":true,"message":"No device is set up for notifications. The notice is in Chat's log."}`.
+  The notice is still in Chat's log and counts in the limit. The tool's result text is that message.
 
 ### The text switch
 

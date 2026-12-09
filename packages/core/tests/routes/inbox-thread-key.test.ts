@@ -82,6 +82,15 @@ describe('an Inbox item that a thread key writes (security review S3)', () => {
     expect((await request(k.daemon.app).get('/api/inbox/drops/b9')).status).toBe(200);
   });
 
+  it('notify with no device: 200 and an honest sentence (final review D2)', async () => {
+    apnsDb.remove(k.db, 'a1');
+    const r = await request(k.daemon.app).post('/api/terminals/t1/notify').set(t1).send({ text: 'Build is done' });
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ ok: true, noDevice: true, message: "No device is set up for notifications. The notice is in Chat's log." });
+    apnsDb.upsert(k.db, { deviceId: 'a1', token: TOKEN, environment: 'sandbox', label: null });
+    expect((await request(k.daemon.app).post('/api/terminals/t1/notify').set(t1).send({ text: 'again' })).body).toEqual({ ok: true });
+  });
+
   it('the thread key still cannot reach the owner routes of the probe', async () => {
     await put('p3', item('p3', { kind: 'secret', text: 'x' }));
     expect((await request(k.daemon.app).get('/api/inbox/drops/p3/secret').set(t1)).status).toBe(403);

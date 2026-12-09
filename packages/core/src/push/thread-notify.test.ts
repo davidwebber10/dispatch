@@ -131,6 +131,17 @@ describe('the notify rules', () => {
     expect(m.notify('t1', 'seven').ok).toBe(false);
   });
 
+  // Final review D2: with no device, the answer says so; the notice is still logged and counted.
+  it('with no device the outcome says so, and the notice is still logged and counted in the limit', () => {
+    const m = createThreadNotifier({
+      db, push: { notifyNotice: async (t) => { pushed.push(t); }, hasNotificationDevice: () => false },
+      logNotice: (id, text) => { logged.push([id, text]); return 1; }, now: () => now,
+    });
+    for (let k = 0; k < 6; k++) expect(m.notify('t1', `n${k}`)).toEqual({ ok: true, noDevice: true });
+    expect(logged).toHaveLength(6);
+    expect(m.notify('t1', 'seven').ok).toBe(false);
+  });
+
   it('a refused text does not count toward the limit', () => {
     for (let k = 0; k < 10; k++) expect(n.notify('t1', '')).toEqual({ ok: false, status: 400, error: 'bad_text', message: 'text must be 1 to 500 characters.' });
     for (let k = 0; k < 6; k++) expect(n.notify('t1', `n${k}`)).toEqual({ ok: true });
