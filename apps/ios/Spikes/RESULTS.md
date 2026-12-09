@@ -120,4 +120,55 @@ Decision: webrtc stasel
 
 ## Spike C: scroll budget (Task 3)
 
-(pending)
+Decision: layout measured
+Open: scroll budget not met on the simulator (not a clear pass: run 1 failed both layouts; run 2 passed `measured` exactly at the limit)
+
+Command: `xcodebuild -project Spikes.xcodeproj -scheme SpikeScroll -configuration Release -destination "$SIM" test`
+(the scheme's test action also uses Release). Simulator "iPhone 17 Pro", iOS 26.3. Limit: `long <= 2`, `total > 600`.
+
+| Run | `list` | `measured` |
+|---|---|---|
+| 1 | `long=4 total=9144 worst=41.2` — FAIL | `long=4 total=9049 worst=42.4` — FAIL |
+| 2 | `long=3 total=9132 worst=44.4` — FAIL | `long=2 total=9145 worst=46.5` — pass |
+
+- Each test takes about 165 s (60 fast swipes). Both runs exit 65 (`** TEST FAILED **`).
+- The two layouts give nearly the same figures: 2 to 4 long frames in about 9,100 counted frames,
+  worst gap about 41 to 47 ms. The difference between them is inside the run-to-run noise, so
+  the simulator does not show that one layout is better. By the rule of Step 5,
+  `testListLayout` did not pass in either run and `testMeasuredLayout` passed in one run, so the
+  decision is `measured`. Task 4 Step 3 on the iPhone (limit `long=0`) gives the true figure and
+  may replace the line.
+- Not found out (no time inside the limit): where the few long frames come from. Because both
+  layouts show the same count, they may come from the test harness (XCUITest reads the app's
+  accessibility tree between swipes, on the app's main thread, possibly while a scroll still
+  decelerates) or from the open folds (one cell of 7,600 pt with 200 labels). A later check:
+  count long frames with a manual scroll in Instruments, or log the row index at each long frame.
+- Device build: `-configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`
+  exit 0.
+
+### What the spike measures (Task 17 reuses `FrameMeter` and `RowMeasurer`)
+
+- `FrameMeter` (`@MainActor`, a `CADisplayLink` on the main run loop in `.common` mode) counts
+  frames only while the list moves: `start()` on `scrollViewWillBeginDragging`, `stop()` on
+  `scrollViewDidEndDecelerating` (or `didEndDragging` with no deceleration). `start()` does not
+  reset and forgets the previous timestamp, so a pause between swipes is not a long frame.
+  `worst` is the largest gap in ms. The label `frame-meter` updates on `stop()` and every 60 frames.
+- Swift 6 fact: the display-link target must be a `@MainActor` `NSObject` proxy (it keeps the
+  meter weakly). A nonisolated proxy that calls `MainActor.assumeIsolated { meter?.tick(link) }`
+  fails to compile ("sending 'link' risks causing data races").
+- `RowMeasurer` (`final class …: Sendable`) builds its own `NSTextStorage`/`NSLayoutManager`/
+  `NSTextContainer` (line fragment padding 0) per call, so it is safe on any thread. The measured
+  layout measures all 2,000 rows in one `Task.detached`, keeps heights in a dictionary by
+  `(row id, width, UIContentSizeCategory)`, then applies the snapshot on the main actor.
+  `SpikeRow` holds an immutable `NSAttributedString` and is `@unchecked Sendable` for that.
+- `MeasuredLayout` (`UICollectionViewLayout`) builds all frames once per height set or width,
+  answers `layoutAttributesForElements(in:)` with a binary search, and invalidates only when the
+  width changes. The cell skips `preferredLayoutAttributesFitting` in this mode.
+- The `list` layout: self-sizing Auto Layout cells with an estimated height of 80.
+  **Difference from the plan:** `UICollectionViewCompositionalLayout.list(using:)` does not let
+  the estimate be set, so the spike builds the same one-column list from
+  `NSCollectionLayoutSection` with `.estimated(80)`.
+- Rows (`SpikeRows`, SplitMix64, seed 42): every row with `id % 10 == 5` is an open fold with
+  200 step rows of 38 pt (one cell, labels laid out by hand on a rail). The other rows follow
+  the mix 40% reply (1 to 12 lines), 20% user, 25% closed fold (two lines), 10% code (3 to 30
+  lines), 5% card, so the true share of each kind is 90% of those figures.

@@ -75,6 +75,28 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/SpikeWebRTC.app/SpikeWebRTC
         BUNDLE_LOADER: $(TEST_HOST)
         GENERATE_INFOPLIST_FILE: YES
+  SpikeScroll:
+    type: application
+    platform: iOS
+    sources: [Scroll]
+    info:
+      path: Scroll/Info.plist
+      properties:
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).spikescroll
+  SpikeScrollUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ScrollUITests]
+    dependencies:
+      - target: SpikeScroll
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).spikescroll.uitests
+        TEST_TARGET_NAME: SpikeScroll
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   SpikeTailscale:
     build:
@@ -88,3 +110,10 @@ schemes:
         SpikeWebRTC: all
     test:
       targets: [SpikeWebRTCTests]
+  SpikeScroll:
+    build:
+      targets:
+        SpikeScroll: all
+    test:
+      config: Release
+      targets: [SpikeScrollUITests]
