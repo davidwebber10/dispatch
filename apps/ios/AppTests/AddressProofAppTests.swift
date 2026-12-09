@@ -18,6 +18,14 @@ final class CookieLogTransport: HTTPTransport {
     }
 }
 
+/// A path monitor that the test fires.
+@MainActor final class FakePathWatcher: PathWatching {
+    private var onChange: (@MainActor @Sendable (Bool, PathSignature) -> Void)?
+    private(set) var starts = 0
+    func start(_ onChange: @escaping @MainActor @Sendable (Bool, PathSignature) -> Void) { starts += 1; self.onChange = onChange }
+    func fire(up: Bool, signature: PathSignature) { onChange?(up, signature) }
+}
+
 /// Security A1 in the app: the scenes run on plain http over the direct route, so each client proves the address
 /// before the cookie goes.
 @MainActor
@@ -79,6 +87,32 @@ final class AddressProofAppTests: XCTestCase {
         await m.pathChanged(up: true, signature: PathSignature(status: "satisfied", interfaces: ["en0:wifi"], gateways: ["10.0.0.1:0"]))
         await m.check()
         XCTAssertEqual(t.count(AddressProof.path), after + 1, "another gateway")
+    }
+
+    /// Security review 2, B2: the path monitor starts after a first pairing too (no cold start between), and there is
+    /// one monitor only: a path change after `pair` drops the proof.
+    func testAfterAFirstPairingAPathChangeDropsTheProof() async throws {
+        let t = CookieLogTransport(scene: "pairing")
+        let m = try model(scene: "pairing", transport: t)
+        let watcher = FakePathWatcher()
+        var made = 0
+        m.makePathWatcher = { made += 1; return watcher }
+        await m.start()                                            // no credential: the pairing screen, no connect
+        try await m.pair(address: DaemonAddress("mini.tail1a2b.ts.net:3456")!, code: "ABCD2345")
+        await waitFor { m.facts != nil }
+        XCTAssertEqual(made, 1, "no path monitor after the pairing")
+        let client = try XCTUnwrap(m.client)
+        let good = await client.proofIsGood
+        XCTAssertTrue(good)
+        watcher.fire(up: true, signature: PathSignature(status: "satisfied", interfaces: ["en0:wifi"], gateways: ["192.168.1.1:0"]))
+        watcher.fire(up: true, signature: PathSignature(status: "satisfied", interfaces: ["en0:wifi"], gateways: ["10.0.0.1:0"]))
+        for _ in 0..<100 { if await !client.proofIsGood { break }; try await Task.sleep(for: .milliseconds(10)) }
+        let after = await client.proofIsGood
+        XCTAssertFalse(after, "a path change after the pairing did not drop the proof")
+        // Later connects (a foreground) do not make a second monitor.
+        await m.sceneBecameActive()
+        await m.check()
+        XCTAssertEqual(made, 1)
     }
 
     /// The client that signed in counts as proven: the first connect after a pairing makes no proof.

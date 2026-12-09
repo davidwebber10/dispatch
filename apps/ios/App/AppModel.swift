@@ -67,7 +67,10 @@ import DispatchKit
     @ObservationIgnored private let cache: ChatCache
     @ObservationIgnored private var socket: EventsSocket?
     @ObservationIgnored private var socketTasks: [Task<Void, Never>] = []
-    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    /// The one path monitor of the app (made at the first connect; security A1).
+    @ObservationIgnored private var pathWatcher: PathWatching?
+    /// Makes the path monitor; nil in a scene (a test gives a stand-in that it fires).
+    @ObservationIgnored lazy var makePathWatcher: @MainActor () -> PathWatching? = { [environment] in environment.isScene ? nil : SystemPathWatcher() }
     /// The check that runs, and the client that it is for. A request for the same client joins it; a request for a
     /// new client waits for it and then runs its own check (a new client always gets its own facts).
     @ObservationIgnored private var checkTask: (client: DaemonClient, task: Task<Void, Never>)?
@@ -145,7 +148,6 @@ import DispatchKit
         // A locked Keychain: keep everything and read again at the unlock or the next foreground.
         guard (try? environment.credentials.read()) != nil else { credentialLocked = true; return }
         credentialLocked = false
-        watchPath()
         await connect(to: address)
     }
 
@@ -425,6 +427,9 @@ import DispatchKit
         // A facts fetch of the old client drops its answer once the client changes, and blocks a new one: let it end.
         await factsTask?.value
         guard phase == .ready else { return }
+        // Every path that ends connected (a start, a first pairing, a route or address change) has the one path
+        // monitor (security review 2, B2): a network change drops the proof from the first connect on.
+        watchPath()
         let kind = route.kind
         let transport: HTTPTransport
         do { transport = try await makeTransport() } catch { lastUnreachable = .cannotConnectToHost; return }
@@ -551,18 +556,14 @@ import DispatchKit
     }
 
     /// A change of the network path (Wi-Fi to cellular, a VPN that comes up): is the socket still alive? One monitor
-    /// for the life of the app. A path that comes back asks the Mac at once (a check that had no network waits).
+    /// for the life of the app, made at the first connect (idempotent). A path that comes back asks the Mac at once (a check that had no network waits).
     private func watchPath() {
-        guard !environment.isScene, pathMonitor == nil else { return }
-        let monitor = NWPathMonitor()
+        guard pathWatcher == nil, let watcher = makePathWatcher() else { return }
         pathSeen = false
-        monitor.pathUpdateHandler = { [weak self] path in
-            let up = path.status == .satisfied
-            let signature = PathSignature(path)
+        pathWatcher = watcher
+        watcher.start { [weak self] up, signature in
             Task { @MainActor in await self?.pathChanged(up: up, signature: signature) }
         }
-        monitor.start(queue: .main)
-        pathMonitor = monitor
     }
 
     /// The first answer of the monitor is the path as it is, not a change. Security A1: each path whose status,
@@ -859,6 +860,24 @@ import DispatchKit
 
     static func plainHTTPWarning(_ address: DaemonAddress) -> String? {
         address.needsPlainHTTPWarning ? "This address uses plain HTTP on a public network. Other people can read the traffic." : nil
+    }
+}
+
+/// The network path monitor: each answer gives whether the path is up and its signature (security A1).
+@MainActor protocol PathWatching: AnyObject {
+    func start(_ onChange: @escaping @MainActor @Sendable (Bool, PathSignature) -> Void)
+}
+
+/// `NWPathMonitor` on the main queue.
+@MainActor final class SystemPathWatcher: PathWatching {
+    private let monitor = NWPathMonitor()
+    func start(_ onChange: @escaping @MainActor @Sendable (Bool, PathSignature) -> Void) {
+        monitor.pathUpdateHandler = { path in
+            let up = path.status == .satisfied
+            let signature = PathSignature(path)
+            Task { @MainActor in onChange(up, signature) }
+        }
+        monitor.start(queue: .main)
     }
 }
 
