@@ -142,10 +142,13 @@ extension ClientBox: SecretsAPI {
 /// check, no prediction, no smart punctuation and no content type (`oneTimeCode` would offer SMS codes; a password
 /// type would offer to save it). The web's field takes any character, so the keyboard is the default one. A paste
 /// with line breaks keeps what the web's `<input>` keeps (`SecretRequest.fieldValue`).
+///
+/// The text is a `Binding`: with a plain value and a closure in its place, iOS put up "Save Password?" after a send
+/// (seen on the simulator, iOS 26; the binding gives no prompt), which would offer to keep the secret in the Keychain.
+/// `InboxDetailUITests.testSendASecretShowsTheID` fails when the prompt comes back.
 struct SecretValueField: UIViewRepresentable {
-    let text: String
+    @Binding var text: String
     var shown: Bool
-    let onChange: (String) -> Void
 
     static func makeTextField() -> UITextField {
         let f = UITextField()
@@ -188,20 +191,19 @@ struct SecretValueField: UIViewRepresentable {
     }
 
     func updateUIView(_ f: UITextField, context: Context) {
-        context.coordinator.onChange = onChange
         Self.apply(f, shown: shown)
         if f.text != text { f.text = text }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
-        var onChange: (String) -> Void
-        init(onChange: @escaping (String) -> Void) { self.onChange = onChange }
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
         @MainActor @objc func changed(_ f: UITextField) {
             let clean = SecretRequest.fieldValue(f.text ?? "")
             if f.text != clean { f.text = clean }
-            onChange(clean)
+            text.wrappedValue = clean
         }
         func textFieldShouldReturn(_ f: UITextField) -> Bool { f.resignFirstResponder(); return true }
     }
@@ -274,7 +276,7 @@ struct SendSecretSheet: View {
             }
             field("Value") {
                 HStack(spacing: Theme.Metric.itemCardGap) {
-                    SecretValueField(text: model.value, shown: model.revealed) { model.typed($0) }
+                    SecretValueField(text: Binding(get: { model.value }, set: { model.typed($0) }), shown: model.revealed)
                     Button { model.toggleShown() } label: {
                         IconView(model.revealed ? .eyeSlash : .eye, size: Theme.Metric.itemCopyIcon + 2).foregroundStyle(Theme.Color.sec.swiftUI)
                             .frame(width: Theme.Metric.copyPillHeight, height: Theme.Metric.copyPillHeight).contentShape(Rectangle())
