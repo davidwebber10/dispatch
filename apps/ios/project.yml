@@ -1,0 +1,94 @@
+# Dispatch for iPhone. Generate the project with `scripts/setup.sh` (or `xcodegen generate`).
+# The .xcodeproj is generated and is not in git. A person's team id and bundle id are only in
+# Config/Local.xcconfig (ignored by git; see Config/Local.xcconfig.example).
+name: Dispatch
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+settings:
+  base:
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: "1.0"
+# The built-in Tailscale route (Task 32). DISPATCH_TAILSCALE is true only when
+# Frameworks/TailscaleKit.xcframework and Tailscale.yml exist.
+include:
+  - path: Tailscale.yml
+    enable: ${DISPATCH_TAILSCALE}
+packages:
+  DispatchKit:
+    path: DispatchKit
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 158.0.0
+  Markdown:
+    url: https://github.com/swiftlang/swift-markdown.git
+    exactVersion: 0.9.0
+targets:
+  Dispatch:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: DispatchKit
+      - package: WebRTC
+      - package: Markdown
+    settings:
+      base:
+        # "Dispatch" is also the name of the system module (libdispatch), and a module of that
+        # name gives a module cycle. The app is still named Dispatch; its Swift module is DispatchApp.
+        PRODUCT_MODULE_NAME: DispatchApp
+    entitlements:
+      path: App/Dispatch.entitlements
+      properties:
+        aps-environment: development
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Dispatch
+        CFBundleShortVersionString: "1.0"
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSCameraUsageDescription: Scan the pairing code, and attach a photo.
+        NSMicrophoneUsageDescription: Talk to Chat.
+        NSFaceIDUsageDescription: Show a secret from the Inbox.
+        NSLocalNetworkUsageDescription: Reach Dispatch on your Mac.
+  DispatchTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AppTests]
+    dependencies:
+      - target: Dispatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Dispatch.app/Dispatch
+        BUNDLE_LOADER: $(TEST_HOST)
+        GENERATE_INFOPLIST_FILE: YES
+  DispatchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [AppUITests]
+    dependencies:
+      - target: Dispatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).uitests
+        TEST_TARGET_NAME: Dispatch
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Dispatch:
+    build:
+      targets:
+        Dispatch: all
+    test:
+      config: Debug
+      targets: [DispatchTests, DispatchUITests]
