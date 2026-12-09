@@ -44,6 +44,8 @@ import DispatchKit
     let chatBridge = ChatBridge()
     /// The open thread pages (security check 3, T2: the background discards them; `AppModel+Suspension.swift`).
     let threadPages = ThreadPageList()
+    /// "Try again" of the Connection sheet (security check 3, T7a).
+    let proofRetry = RetryPacer()
     /// Whether the Mac takes a `clientId` (nil until the first facts: the app sends it; a daemon before 4.22.0 ignores it).
     @ObservationIgnored private let clientIdSupport = ClientIdSupport()
     /// Whether the owner allows notifications (the "Notifications" row).
@@ -196,6 +198,9 @@ import DispatchKit
         await connect(to: address)
     }
 
+    /// The body of the whoami right after a sign-in stops at 64 KB (security check 3, T7b).
+    static let signInWhoamiLimit = 64 * 1024
+
     /// The client of the last sign-in and its plan, for the first connect after it (`connectNow`).
     @ObservationIgnored private var signedIn: PlannedClient?
 
@@ -204,7 +209,7 @@ import DispatchKit
     /// the Mac to remove the device that the sign-in just made (`GET /api/access/devices` names it as
     /// `currentDeviceId`, 4.21 has it), forgets the credential, and throws the update text (G1).
     private func refuseADaemonWithNoDeviceId(_ candidate: DaemonClient) async throws {
-        guard let who: WhoAmI = try? await candidate.get("/api/whoami"), who.kind == "owner", (who.deviceId ?? "").isEmpty else { return }
+        guard let who: WhoAmI = try? await candidate.get("/api/whoami", limit: Self.signInWhoamiLimit), who.kind == "owner", (who.deviceId ?? "").isEmpty else { return }
         struct Devices: Decodable, Sendable { var currentDeviceId: String? }
         if let devices: Devices = try? await candidate.get("/api/access/devices"), let id = devices.currentDeviceId, !id.isEmpty {
             _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)")
@@ -379,6 +384,9 @@ import DispatchKit
             }
         }
     }
+
+    /// The Connection sheet's "Try again": one proof at a time, with the spacing of `RetryPacer` (security check 3, T7a).
+    func tryProofAgain() async { await proofRetry.press { [weak self] in await self?.retryProof() } }
 
     /// "Try again" of the Connection sheet (a failed proof): a new proof and a new check now.
     func retryProof() async {

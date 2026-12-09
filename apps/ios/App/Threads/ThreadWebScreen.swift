@@ -49,7 +49,7 @@ struct ThreadWebScreen: View {
                         .accessibilityIdentifier("thread-web")
                         .overlay {
                             if let problem = page.load.problem {
-                                ThreadPageError(text: Self.text(problem, mac: model.macName)) { page.load.tryAgain() }
+                                ThreadPageError(text: Self.text(problem, mac: model.macName), waiting: page.load.pacer.running) { page.load.tryAgain() }
                             }
                         }
                         // A route or an address change makes a new client: a fresh page with it.
@@ -160,11 +160,20 @@ enum ThreadPageProblem: Equatable {
     /// Nil: the page shows (or waits for its proof).
     var problem: ThreadPageProblem?
     var failed: Bool { problem != nil }
-    @ObservationIgnored var retry: (() -> Void)?
+    @ObservationIgnored var retry: (@MainActor () async -> Void)?
+    @ObservationIgnored let pacer: RetryPacer
+    init(pacer: RetryPacer = RetryPacer()) { self.pacer = pacer }
 
+    /// One attempt at a time, with the spacing of `RetryPacer` (security check 3, T7a). The error state stays until
+    /// the attempt starts.
     func tryAgain() {
-        problem = nil
-        retry?()
+        Task {
+            await pacer.press { [weak self] in
+                guard let self else { return }
+                problem = nil
+                await retry?()
+            }
+        }
     }
 
     /// A cancel (a navigation that the policy refused, or a new load over an old one) is not a failure of the page.
@@ -179,6 +188,8 @@ enum ThreadPageProblem: Equatable {
 /// The app's empty-state style over the thread page: an icon, the line, and "Try again".
 private struct ThreadPageError: View {
     let text: String
+    /// An attempt runs or waits for its spacing: the button is off (its label keeps its look).
+    let waiting: Bool
     let onTryAgain: () -> Void
 
     var body: some View {
@@ -202,6 +213,7 @@ private struct ThreadPageError: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .disabled(waiting)
                 .accessibilityIdentifier("thread-try-again")
             }
         }

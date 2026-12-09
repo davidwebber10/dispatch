@@ -8,9 +8,9 @@ import Testing
         #expect(ConnectionStatus.connecting(mac: "Mac mini").line == "Connecting to Mac mini")
         #expect(ConnectionStatus.reconnecting(mac: "Mac mini").line == "Reconnecting to Mac mini")
         #expect(ConnectionStatus.unreachable(mac: "Mac mini", .noNetwork).line == "No network")
-        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .vpnOff).line == "Tailscale is off")
+        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .vpnOff).line == "Tailscale off")
         #expect(ConnectionStatus.unreachable(mac: "Mac mini", .noAnswer).line == "Mac mini does not answer")
-        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .notRunning).line == "Dispatch is not running on Mac mini")
+        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .notRunning).line == "Dispatch is not running")
         #expect(ConnectionStatus.unreachable(mac: "Mac mini", .vpnOff).showsOpenTailscale)
         #expect(!ConnectionStatus.unreachable(mac: "Mac mini", .noAnswer).showsOpenTailscale)
         #expect(!ConnectionStatus.connected(mac: "Mac mini").showsOpenTailscale)
@@ -18,9 +18,9 @@ import Testing
 
     /// Security A1: an address that did not prove that it is the Mac.
     @Test func aFailedProofHasItsOwnLine() {
-        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .notMyMac).line == "Another machine answers at this address")
-        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .oldDaemon).line == "Update Dispatch on Mac mini")
-        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .oldPairing).line == "Pair this iPhone again")
+        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .notMyMac).line == "Not your Mac")
+        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .oldDaemon).line == "Update Dispatch")
+        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .oldPairing).line == "Pair again")
         #expect(UnreachableReason(proof: .notMyMac) == .notMyMac)
         #expect(UnreachableReason(proof: .oldDaemon) == .oldDaemon)
         #expect(UnreachableReason(proof: .oldPairing) == .oldPairing)
@@ -34,6 +34,13 @@ import Testing
         for s in all { #expect(!s.line.trimmingCharacters(in: .whitespaces).isEmpty, "\(s)") }
         #expect(ConnectionStatus.unreachable(mac: "m", .other("")).line == "m does not answer")
         #expect(ConnectionStatus.unreachable(mac: "m", .other("Odd")).line == "Odd")
+    }
+
+    /// Security check 3, T7c: the status line is one short line (the whole text and the Connection sheet say more).
+    @Test func theReasonsOfTheMacAreShort() {
+        let A = DaemonAddress("http://192.168.1.20:3456")!
+        #expect(classify(.badServerResponse, address: A, route: .direct, vpnUp: false) == .other("Unreadable answer"))
+        #expect(classify(.serverCertificateUntrusted, address: A, route: .direct, vpnUp: false) == .other("Certificate not trusted"))
     }
 
     @Test func classifyRules() {

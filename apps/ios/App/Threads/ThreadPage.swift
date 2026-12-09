@@ -71,7 +71,7 @@ import DispatchKit
         self.load = load
         super.init()
         holder.backgroundColor = Theme.Color.bg
-        load.retry = { [weak self] in Task { await self?.tryAgain() } }
+        load.retry = { [weak self] in await self?.tryAgain() }
     }
 
     /// The first load (after a proof, when one is needed).

@@ -90,8 +90,9 @@ public actor DaemonClient {
     /// One item at each drop of the proof.
     public func proofDrops() async -> AsyncStream<Void> { await proof.drops() }
 
-    public func get<T: Decodable & Sendable>(_ path: String, query: [String: String] = [:]) async throws -> T {
-        let (data, _) = try await perform(request("GET", path, query: query))
+    /// `limit`: the most bytes of the body (security check 3, T7b); nil: no limit but the transport's timeout.
+    public func get<T: Decodable & Sendable>(_ path: String, query: [String: String] = [:], limit: Int? = nil) async throws -> T {
+        let (data, _) = try await perform(request("GET", path, query: query), limit: limit)
         return try decode(data, path)
     }
 
