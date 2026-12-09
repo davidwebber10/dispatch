@@ -58,4 +58,16 @@ final class ComposerAttachmentTests: XCTestCase {
         XCTAssertEqual(api.sent.first?.text, "")
         XCTAssertEqual(api.sent.first?.images.count, 1)
     }
+
+    // MARK: - Review E4: the Files picker checks the type and the size before any read
+
+    func testAFileOfTheFilesPickerIsCheckedBeforeTheRead() {
+        // A file of a file provider that is not on the iPhone has no known size: refused, with no read.
+        XCTAssertEqual(Pickers.fileVerdict(name: "q4.pdf", type: .pdf, size: nil), .refuse(Pickers.unknownSizeText))
+        XCTAssertEqual(Pickers.fileVerdict(name: "q4.pdf", type: .pdf, size: 21 * 1024 * 1024), .refuse(AttachmentRules.fileTooBigText))
+        XCTAssertEqual(Pickers.fileVerdict(name: "big.png", type: .png, size: 11 * 1024 * 1024), .refuse(AttachmentRules.imageTooBigText))
+        XCTAssertEqual(Pickers.fileVerdict(name: "q4.pdf", type: .pdf, size: 2 * 1024 * 1024), .read(mediaType: "application/pdf"))
+        XCTAssertEqual(Pickers.fileVerdict(name: "a.zip", type: .zip, size: 10), .refuse(AttachmentRules.wrongTypeText))
+        XCTAssertEqual(Pickers.fileVerdict(name: "e.txt", type: .plainText, size: 0), .refuse(AttachmentRules.emptyText))
+    }
 }
