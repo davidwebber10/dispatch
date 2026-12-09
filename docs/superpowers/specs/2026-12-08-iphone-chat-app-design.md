@@ -171,9 +171,9 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
   it. Deltas are applied at most one time for each screen frame.
 - **Older rows**: `before=<i>` when the scroll nears the top. The scroll position does not move.
 - **Search**: `GET /api/endless/search`, a tap jumps with `around=<i>`, and "Back to latest".
-- **Rows**: Markdown with tables and code blocks (copy, sideways scroll); a tool call and its
-  result as one compact row that opens; a thread report with the thread's name; images and files
-  that open in Quick Look. Text is selectable. A long press gives Copy and Share.
+- **Rows**: Markdown with tables and code blocks (copy, sideways scroll); tool calls in the
+  Pretty design (section 5.4.1); a thread report with the thread's name; images and files that
+  open in Quick Look. Text is selectable. A long press gives Copy and Share.
 - **The transcript is a UIKit collection view inside SwiftUI.** That is the builder's to refine,
   but the budget is fixed (section 8).
 - **Threads**: a sheet lists the threads that Chat started, and any other thread with the bell
@@ -184,6 +184,52 @@ The owner picked "my iPhone" (2026-12-08), which makes A enough.
   uses the app's own connection and credential, so it works with the Tailscale app off. This is
   the one web view in the app, it is a secondary screen, and it is a stopgap until threads are
   native. The owner can also ask Chat to answer a thread; Chat has the tools for that.
+
+### 5.4.1 Tool calls: the Pretty design, kept
+
+The owner said on 2026-12-08: "i like the tool call work we've done in pretty. please retain
+that." The app draws tool calls as the web client's Pretty views draw them today (look `G`,
+the phone layout). It does not invent a new design. The mockups are screens 12 to 17 in
+`mockups/ios-chat/`. The source of truth is the web code, and the builder ports its rules:
+`packages/web/src/components/tabs/chat/timeline/activityFold.tsx`, `toolLook.ts`,
+`toolLookViews.tsx`, `components/common/Marquee.tsx`, `components/tabs/ToolCall.tsx`,
+`components/tabs/toolViews/registry.tsx` and `lib/toolCallsMode.ts`.
+
+- **The fold row.** A run of tool calls between two pieces of text folds under one row. Text,
+  images, questions and cards never fold.
+  - While it runs: a spinner, the live step in words ("Reading SearchSelect.tsx", or the command
+    of a shell call), and a small second line with the time and the count ("34s · 6 steps").
+    The time is the time that the app saw. A run that the app did not see start shows no time.
+  - When it is done: one quiet line, "Worked 48s · 7 steps · 2 read · 2 edited", and a second
+    line with the "1 failed" badge (amber; red only when the turn ended in error), the edit
+    figure (+16 −4, only when each edit gives one) and up to 5 small icons for the kinds of
+    work.
+- **The line moves left and right, and a finger drags it.** A line that does not fit is not cut
+  with an ellipsis. It fades at its cut edge (22 pt). After 3 s it moves slowly (30 pt each
+  second) to its end, waits 2 s, and moves back. A finger holds the line and drags it sideways;
+  1 s after the finger lifts, the line continues from that position. A move of less than 8 pt is
+  a tap. A vertical move stays the scroll of the transcript. Reduce Motion: the fade stays, the
+  line never moves by itself, and the drag still works.
+- **A tap on the fold row opens the steps** under it: one compact row for each call, on a rail.
+  A row has the icon of its kind (read, edit, run, search, web, helper agent, tool server), its
+  title in words, its arguments in small mono text, and a figure at the right: lines, matches,
+  `+12 −3`, `exit 1`, or the time while it runs. A thin line joins each icon to the next icon.
+  An MCP call shows its server and its action in words ("Google Analytics · Run report"). The
+  words come from the same rules as the web client (`stepKind`, `stepPhrase`, `describeCall`,
+  `quietExit`): a search with no match is "no match", not a failure.
+- **A tap on a step opens its details** in a shelf under the row: tabs Input and Output with
+  mono text (the shelf scrolls inside itself above 360 pt, and code scrolls sideways), and
+  "View file" when the call names a file. The four views that the web client has are kept: an
+  edit shows its diff, the plan tool shows its list, a web call shows its page facts, and a
+  query shows its rows. A long press on the shelf gives Copy.
+- **State.** The open state of a fold and of a step is kept by the id of the call, so a row
+  stays open while new calls arrive and after the list draws again. A step that the owner opened
+  keeps its fold open. A second tap closes. An open or a close must not move the row under the
+  finger.
+- **Hidden and Shown.** The Chat menu keeps the web client's choice: Hidden (the default, the
+  fold) or Shown (each fold open, each call as its row). The choice is stored in the app.
+- **Budget.** The rail and the rows are drawn by the cell itself (no web view). An open fold of
+  200 steps must scroll inside the budget of section 8.
 
 ### 5.5 The composer
 
@@ -345,6 +391,12 @@ turn, and the reply notifies through rule 1.
 - `DispatchKit`: `swift test`. Decoders against fixtures recorded from a real daemon (each row
   kind, each event, each Inbox kind); the socket's reconnect; the cache reconcile; the send
   with a client id and its Retry.
+- Tool calls (5.4.1): the words of a call and of a fold are tested against the web client's own
+  cases. Port the tables of `activityFold.test.tsx`, `toolLook.test.tsx` and
+  `foldRowPhone.test.tsx` (kind, phrase, figure, "no match", the failed count) to `swift test`,
+  so the two clients give the same line for the same call. The drag has unit tests for its
+  three rules (8 pt before a drag, a vertical move is a scroll, the line continues from where
+  the finger left it).
 - Daemon: vitest for the APNs sender (a fake HTTP/2 server), the routes, each rule of 6.2, the
   `notify` limit and title, and that no route returns the key.
 - End to end on the simulator against an isolated daemon (a fake `HOME`, its own port; never the

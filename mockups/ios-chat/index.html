@@ -83,6 +83,47 @@ svg{display:block}
 .think{display:flex;align-items:center;gap:9px;font:500 13.5px var(--sans);color:var(--sec)}
 .think span{width:16px;height:16px;border-radius:50%;border:2px solid var(--accent-line);border-top-color:var(--accent)}
 
+
+/* tool calls: the Pretty look (G) kept for the phone. Fold row, rail rows, shelf. */
+.fold{display:grid;grid-template-columns:20px 1fr 12px;gap:11px;align-items:start;margin:-4px -20px;padding:7px 20px}
+.fold .fi{font-size:19px;color:var(--dim);padding-top:1px}
+.fold .fc{font-size:12px;color:var(--dim);padding-top:5px}
+.fold .fc.open{transform:rotate(90deg);transform-origin:50% 62%}
+.spin{width:17px;height:17px;border-radius:50%;border:2px solid var(--accent-line);border-top-color:var(--accent);margin-top:2.5px}
+.fold>div{position:relative;min-width:0}
+.mq{overflow:hidden;white-space:nowrap;font:400 15.5px/22px var(--sans);height:22px;color:var(--sec);letter-spacing:-.01em}
+.mq.live{font-weight:500;color:var(--text)}
+.mq.fr{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent)}
+.mq.fb{-webkit-mask-image:linear-gradient(to right,transparent,#000 26px,#000 calc(100% - 26px),transparent)}
+.mq span{display:inline-block;vertical-align:top}
+.fmeta{display:flex;align-items:center;gap:10px;margin-top:5px;font:400 12px var(--mono);color:var(--dim);letter-spacing:-.01em}
+.fmeta .add{color:#9FD8AE}
+.fmeta .kinds{display:flex;gap:6px}.fmeta .kinds .i{font-size:13px}
+.fmeta .warn{color:var(--amber);background:rgba(232,176,75,.13);padding:1px 8px;border-radius:9px;font-weight:500}
+.touch{position:absolute;left:118px;top:-15px;width:52px;height:52px;border-radius:50%;background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.34),0 0 0 9px rgba(255,255,255,.045);z-index:9}
+.trail{position:absolute;left:172px;top:10px;width:112px;height:3px;border-radius:2px;background:linear-gradient(to left,rgba(255,255,255,.3),rgba(255,255,255,0));z-index:9}
+.strip{position:relative;margin:-12px -20px 0;padding:2px 0}
+.strip::before{content:"";position:absolute;left:29.25px;top:22px;bottom:22px;width:1.5px;border-radius:1px;background:rgba(104,104,111,.6)}
+.trow{display:flex;align-items:center;gap:10px;height:38px;padding:0 20px}
+.trow .ri{width:20px;height:24px;flex:none;display:grid;place-items:center;background:var(--bg);position:relative;z-index:1;color:var(--sec);font-size:16px}
+.trow .tt{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 14.5px var(--sans);color:var(--body);letter-spacing:-.01em}
+.trow .tt small{font:400 14.5px var(--sans);color:var(--dim)}
+.trow .ts{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 12.5px var(--mono);color:var(--dim)}
+.trow .ch{flex:none;display:flex;gap:8px;font:500 12px var(--mono);color:var(--dim)}
+.ch .add{color:#9FD8AE}.ch .del{color:var(--red)}.ch .warn{color:var(--amber)}
+.trow.on{background:rgba(255,255,255,.035)}.trow.on .tt{color:var(--text)}
+.shelf{margin:2px 20px 8px 49px;border-radius:12px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--hair2);overflow:hidden;position:relative;z-index:1}
+.shelf .tabs{display:flex;align-items:center;gap:2px;padding:6px 8px 0;background:var(--surface)}
+.shelf .tabs span{padding:6px 13px;font:400 13px var(--sans);color:var(--sec);border-radius:8px 8px 0 0}
+.shelf .tabs span.on{background:var(--raised);color:var(--text);font-weight:600}
+.shelf .tabs a{margin-left:auto;display:flex;align-items:center;gap:5px;color:var(--accent);font:500 13px var(--sans);padding:4px 6px}
+.shelf .tabs a .i{font-size:14px}
+.shelf pre{font:400 12.5px/1.6 var(--mono);padding:11px 13px;color:var(--body);white-space:pre-wrap;word-break:break-word}
+.shelf pre .k{color:#C678DD}.shelf pre .g{color:#98C379}.shelf pre .y{color:var(--amber)}.shelf pre .m{color:var(--dim)}.shelf pre .x{color:var(--red)}
+.shelf .dl{display:block;font:400 12.5px/1.6 var(--mono);padding:0 13px;white-space:pre;overflow:hidden;color:var(--sec)}
+.shelf .dl.a{background:rgba(62,207,106,.1);color:#BDE6C8}.shelf .dl.d{background:rgba(240,97,109,.1);color:#F0AEB3}
+.shelf .dh{font:400 12px var(--mono);color:var(--dim);padding:9px 13px 7px}
+
 /* composer */
 .fade{position:absolute;left:0;right:0;bottom:0;height:170px;background:linear-gradient(to bottom,rgba(9,9,11,0),var(--bg) 46%);z-index:6;pointer-events:none}
 .comp{position:absolute;left:12px;right:12px;bottom:30px;z-index:10;background:rgba(30,30,34,.82);backdrop-filter:blur(30px) saturate(1.6);border-radius:28px;box-shadow:inset 0 0 0 1px var(--hair2),inset 0 1px 0 rgba(255,255,255,.07),0 18px 40px rgba(0,0,0,.55);padding:14px 10px 10px 18px}
@@ -254,7 +295,7 @@ svg{display:block}
   <div class="tfade"></div>
   <div class="tx end">
     <div class="ai"><p>Yes. The usage figure now shows beside each account, and it turns red at 95%.</p></div>
-    <div class="tool"><span class="i" data-i="Wrench"></span>Ran 62 tests<span class="c i" data-i="CaretRight"></span></div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc" data-i="CaretRight"></span></div>
     <div class="day">Today</div>
     <div class="me">Can the account menu ship today? What is left?</div>
     <div class="ai">
@@ -262,7 +303,7 @@ svg{display:block}
       <ol><li>A test of Grok usage with a second account.</li><li>The release note for 4.22.0.</li></ol>
       <p>I started a thread to write the note.</p>
     </div>
-    <div class="tool"><span class="i" data-i="Wrench"></span>Read 4 files, started 1 thread<span class="c i" data-i="CaretRight"></span></div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 21s · 5 steps · 4 read</div><div class="fmeta"><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="ChartBar"></span></span></div></div><span class="i fc" data-i="CaretRight"></span></div>
     <div class="card"><div class="glyph"><span class="i" data-i="TreeStructure"></span></div><div><h4>Release note 4.22.0</h4><p><span class="pulse"></span>Running · 2 min</p></div><span class="i go" data-i="CaretRight"></span></div>
     <div class="me">Notify me when it is done.</div>
     <div class="ai"><p>I will. Your phone gets a notification when the thread reports.</p></div>
@@ -288,7 +329,7 @@ svg{display:block}
     <div class="me">Notify me when it is done.</div>
     <div class="ai"><p>I will. Your phone gets a notification when the thread reports.</p></div>
     <div class="me">How do I pair a second phone?</div>
-    <div class="tool"><span class="i" data-i="Wrench"></span>Read network-access.md<span class="c i" data-i="CaretRight"></span></div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 6s · 1 step · 1 read</div><div class="fmeta"><span class="kinds"><span class="i" data-i="FileText"></span></span></div></div><span class="i fc" data-i="CaretRight"></span></div>
     <div class="ai">
       <p>Make a pairing code on the Mac. The code works one time and lasts 5 minutes.</p>
       <div class="pre"><header>bash<span><span class="i" data-i="Copy"></span>Copy</span></header><pre><em>./bin/dispatch</em> access --link mini.tail1a2b.ts.net</pre></div>
@@ -483,6 +524,159 @@ svg{display:block}
   <div class="lq"><span><span class="i" data-i="f:Flashlight"></span></span><span><span class="i" data-i="f:Camera"></span></span></div>
   <div class="home"></div>
 </div><figcaption>11 · Notifications</figcaption></figure>
+
+<figure><div class="phone" data-s="12">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx end" style="padding-bottom:150px">
+    <div class="ai"><p>I will. Your phone gets a notification when the thread reports.</p></div>
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="spin"></span><div><div class="mq live fr"><span>Running pnpm vitest run src/components/common/SearchSelect.test.tsx src/components/sidebar/NewThreadModal.test.tsx</span></div><div class="fmeta"><span>34s · 6 steps</span></div></div><span class="i fc" data-i="CaretRight"></span></div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="send stop"><span class="i" data-i="f:Stop"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>12 · Work in progress</figcaption></figure>
+
+<figure><div class="phone" data-s="13">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx end" style="padding-bottom:150px">
+    <div class="ai"><p>I will. Your phone gets a notification when the thread reports.</p></div>
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="spin"></span><div><div class="mq live fb"><span style="transform:translateX(-330px)">Running pnpm vitest run src/components/common/SearchSelect.test.tsx src/components/sidebar/NewThreadModal.test.tsx</span></div><div class="trail"></div><div class="touch"></div><div class="fmeta"><span>34s · 6 steps</span></div></div><span class="i fc" data-i="CaretRight"></span></div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="send stop"><span class="i" data-i="f:Stop"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>13 · Drag the line</figcaption></figure>
+
+<figure><div class="phone" data-s="14">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx end">
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="warn">1 failed</span><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc" data-i="CaretRight"></span></div>
+    <div class="ai"><p>Done. Each account now shows its usage at the right of its row, and the figure is red at 95% or more.</p><p>The first test run failed on one old assertion. I fixed it, and <b>62 tests pass</b>.</p></div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="voice"><span class="i" data-i="f:Waveform"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>14 · Work done</figcaption></figure>
+
+<figure><div class="phone" data-s="15">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx">
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="warn">1 failed</span><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc open" data-i="CaretRight"></span></div>
+    <div class="strip">
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span>229 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span>809 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="MagnifyingGlass"></span><span class="tt">Searched for useUsageLimits</span><span class="ts">packages/web/src</span><span class="ch"><span>14 matches</span></span></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span class="add">+12</span><span class="del">−3</span></span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span class="warn">exit 1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span class="add">+4</span><span class="del">−1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span>62 lines out</span></span></div>
+    </div>
+    <div class="ai"><p>Done. Each account now shows its usage at the right of its row, and the figure is red at 95% or more.</p><p>The first test run failed on one old assertion. I fixed it, and <b>62 tests pass</b>.</p></div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="voice"><span class="i" data-i="f:Waveform"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>15 · Tap to open the steps</figcaption></figure>
+
+<figure><div class="phone" data-s="16">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx">
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="warn">1 failed</span><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc open" data-i="CaretRight"></span></div>
+    <div class="strip">
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span>229 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span>809 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="MagnifyingGlass"></span><span class="tt">Searched for useUsageLimits</span><span class="ts">packages/web/src</span><span class="ch"><span>14 matches</span></span></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span class="add">+12</span><span class="del">−3</span></span></div>
+      <div class="trow on"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span class="warn">exit 1</span></span></div>
+      <div class="shelf"><div class="tabs"><span>Input</span><span class="on">Output</span></div><pre><span class="m">Exit code 1</span>
+ <span class="x">FAIL</span> SearchSelect.test.tsx
+  <span class="x">×</span> draws a row with a label and a hint
+    <span class="m">expected</span> <span class="g">2</span> <span class="m">children, received</span> <span class="x">3</span>
+
+ <span class="m">Tests</span>  <span class="x">1 failed</span> | <span class="g">61 passed</span> (62)
+ <span class="m">Time</span>   4.31s</pre></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span class="add">+4</span><span class="del">−1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span>62 lines out</span></span></div>
+    </div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="voice"><span class="i" data-i="f:Waveform"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>16 · Tap a step for its details</figcaption></figure>
+
+<figure><div class="phone" data-s="17">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx">
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="warn">1 failed</span><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc open" data-i="CaretRight"></span></div>
+    <div class="strip">
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span>229 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span>809 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="MagnifyingGlass"></span><span class="tt">Searched for useUsageLimits</span><span class="ts">packages/web/src</span><span class="ch"><span>14 matches</span></span></div>
+      <div class="trow on"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span class="add">+12</span><span class="del">−3</span></span></div>
+      <div class="shelf"><div class="tabs"><span class="on">Changes</span><a><span class="i" data-i="FileText"></span>View file</a></div><div class="dh">SearchSelect.tsx · line 208</div><span class="dl"> &lt;li key={o.value} role="option"&gt;</span><span class="dl d">−  &lt;span&gt;{o.label}&lt;/span&gt;</span><span class="dl a">+  &lt;span className="row"&gt;</span><span class="dl a">+    &lt;span&gt;{o.label}&lt;/span&gt;</span><span class="dl a">+    {o.meta &amp;&amp; &lt;Meta text={o.meta} /&gt;}</span><span class="dl a">+  &lt;/span&gt;</span><span class="dl">   {o.hint &amp;&amp; &lt;Hint text={o.hint} /&gt;}</span><span class="dl" style="padding-bottom:9px"> &lt;/li&gt;</span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span class="warn">exit 1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span class="add">+4</span><span class="del">−1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span>62 lines out</span></span></div>
+    </div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="voice"><span class="i" data-i="f:Waveform"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>17 · An edit, as a diff</figcaption></figure>
 
 <script>
 document.querySelectorAll('[data-i]').forEach(function (el) { el.innerHTML = window.ICONS[el.dataset.i] || ''; });
