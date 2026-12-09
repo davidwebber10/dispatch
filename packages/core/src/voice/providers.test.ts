@@ -43,6 +43,7 @@ describe('the Realtime control connection', () => {
       { type: 'user_speech', speaking: true },
       { type: 'user_speech', speaking: false },
       { type: 'user_transcript', text: 'Fix the login test.' },
+      { type: 'assistant_text', delta: 'Ok' },
       { type: 'assistant_speech', speaking: true },
       { type: 'tool_call', id: 'call_1', name: 'start_work', args: { brief: 'Fix the login test' } },
     ]);
@@ -204,6 +205,7 @@ describe('the GPT-Live control connection', () => {
       { type: 'user_speech', speaking: true },
       { type: 'user_speech', speaking: false },
       { type: 'user_transcript', text: 'Fix the login test' },
+      { type: 'assistant_text', delta: ' Sure' },
       { type: 'assistant_speech', speaking: true },
       { type: 'assistant_transcript', text: 'Sure' },
       { type: 'assistant_speech', speaking: false },

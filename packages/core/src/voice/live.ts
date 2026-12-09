@@ -128,6 +128,7 @@ export class LiveControl implements VoiceControl {
         // The voice answers: what the owner said before it is one utterance.
         if (this.heard) this.endUtterance();
         this.said += String(ev.delta ?? '');
+        if (ev.delta) this.emit({ type: 'assistant_text', delta: String(ev.delta) });
         this.setSpeaking(true);
         break;
       case 'response.event': {

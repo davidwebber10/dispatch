@@ -24,6 +24,7 @@
 import type { VoiceControl, VoiceEndReason, VoiceEvent, VoiceState, VoiceUsage } from './types.js';
 import { emptyUsage } from './types.js';
 import { EchoHold, KickoffGate, saidStop, type Utterance } from './gate.js';
+import { EchoGuard } from './echo.js';
 import { composeKickoff, type TalkLine } from './brief.js';
 import { speakable } from './speakable.js';
 import { lookupFailedMessage, lookupMessage, stillCheckingMessage } from './prompt/base.js';
@@ -95,6 +96,8 @@ export class VoiceSession {
   private talk: TalkLine[] = [];
   private readonly gate: KickoffGate;
   private readonly echo = new EchoHold<{ run: () => void; text: string }>();
+  /** The voice's own speech heard back through the microphone is never the owner's words (echo.ts). */
+  private readonly echoGuard = new EchoGuard();
   private waiting: WaitingYes | null = null;
   private narrator = new Narrator();
   private target: VoiceTarget;
@@ -226,6 +229,7 @@ export class VoiceSession {
         this.narrate();
         break;
       case 'user_speech':
+        this.echoGuard.owner(e.speaking, this.now());
         this.touch();
         this.userSpeaking = e.speaking;
         this.echo.owner(e.speaking, this.now());
@@ -233,14 +237,21 @@ export class VoiceSession {
         if (e.speaking) this.setState('hearing'); else { this.ownerStoppedAt = this.now(); if (this.current === 'hearing') this.setState('thinking'); this.scheduleNarrate(); }
         break;
       case 'user_transcript':
+        // An echo of the voice is dropped here, before it can be a yes, an instruction or a pick.
+        if (this.echoGuard.isEcho(e.text, this.now())) { console.info(`[voice] ${this.o.id}: dropped the voice's own echo`); break; }
         this.onWords(e.text);
         break;
+      case 'assistant_text':
+        this.echoGuard.heardVoice(e.delta, this.now());
+        break;
       case 'assistant_transcript':
+        this.echoGuard.heardVoice(e.text, this.now(), true);
         this.say('voice', e.text);
         break;
       case 'assistant_speech':
         this.touch();
         this.assistantSpeaking = e.speaking;
+        this.echoGuard.voice(e.speaking, this.now());
         // While an action waits, the voice's speech is the question. Either edge marks it: GPT-Live can
         // already speak (its "one moment") when the request starts to wait, so the start edge never comes.
         this.gate.asked();

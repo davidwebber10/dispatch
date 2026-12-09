@@ -151,6 +151,45 @@ describe("the owner's own words: echo, then go (DV-1)", () => {
     expect(thread.sent[0].text).toMatch(/Owner: The upload is flaky\./);
   });
 
+  describe("the voice's own echo through the microphone", () => {
+    // As the Realtime provider does it: the echo's speech start cuts the voice off (its server VAD).
+    const echoWhileSpeaking = (voiceText: string, heardText: string) => {
+      control.emit({ type: 'assistant_speech', speaking: true });
+      control.emit({ type: 'assistant_text', delta: voiceText });
+      clock += 400;
+      control.emit({ type: 'assistant_speech', speaking: false });
+      control.emit({ type: 'user_speech', speaking: true });
+      clock += 600;
+      control.emit({ type: 'user_speech', speaking: false });
+      clock += 500;
+      control.emit({ type: 'user_transcript', text: heardText });
+    };
+
+    it("the voice's own \"yes\" is not the owner's yes: the risky message waits", async () => {
+      hear('Push the branch when the tests pass.');
+      expect((await call('send_to_thread', { text: 'push the branch when the tests pass' })).status).toBe('confirm_first');
+      echoWhileSpeaking('Push the branch now? Say yes to go.', 'yes');
+      wait(10_000);
+      expect(thread.sent).toEqual([]);
+      hear('Yes.');
+      expect(thread.sent).toHaveLength(1);
+    });
+
+    it('an echo is not an utterance of the owner: no owner line in the record', () => {
+      echoWhileSpeaking('Adding the retry to the upload step.', 'adding the retry to the upload step');
+      const owner = (thread.records as { type?: string; text?: string }[]).filter((r) => r.type === 'owner');
+      expect(owner).toEqual([]);
+    });
+
+    it("the owner's real \"no\" over the voice still drops a held message", async () => {
+      hear('Rename the helper to upload with retry.');
+      await call('send_to_thread', { text: 'rename the helper to upload with retry' });
+      echoWhileSpeaking('Renaming the helper. Say no to stop it.', 'No.');
+      wait(10_000);
+      expect(thread.sent).toEqual([]);
+    });
+  });
+
   it('a CLI thread in a turn: the words are typed only after a yes', async () => {
     open(new FakeThread('t1', 'CLI', { ...FULL, send: 'typed', interrupt: false, questions: 'none', approvals: false }));
     hear('Add a test for the retry.');

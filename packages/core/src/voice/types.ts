@@ -55,6 +55,8 @@ export type VoiceEvent =
   | { type: 'assistant_speech'; speaking: boolean }
   /** What the voice said, from the provider's transcript. For the record of the talk, never for a decision. */
   | { type: 'assistant_transcript'; text: string }
+  /** 4.18.0: words of the voice as it speaks them (a delta or a sentence). Only the echo guard reads them (echo.ts). */
+  | { type: 'assistant_text'; delta: string }
   | { type: 'tool_call'; id: string; name: string; args: Record<string, unknown> }
   | { type: 'usage'; usage: VoiceUsage }
   | { type: 'error'; message: string }

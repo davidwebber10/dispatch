@@ -121,6 +121,9 @@ export class RealtimeControl implements VoiceControl {
         this.responding = true;
         break;
       case 'response.output_audio_transcript.delta':
+        if (typeof ev.delta === 'string' && ev.delta) this.emit({ type: 'assistant_text', delta: ev.delta });
+        this.setSpeaking(true);
+        break;
       case 'output_audio_buffer.started':
         this.setSpeaking(true);
         break;
