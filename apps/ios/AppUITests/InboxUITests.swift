@@ -8,6 +8,17 @@ final class InboxUITests: XCTestCase {
         return app
     }
 
+    /// Waits (up to 3 s) until the element's frame is the same in two looks 0.2 s apart.
+    @MainActor private func settle(_ e: XCUIElement) {
+        var last = e.frame
+        for _ in 0..<15 {
+            Thread.sleep(forTimeInterval: 0.2)
+            let now = e.frame
+            if now == last { return }
+            last = now
+        }
+    }
+
     @MainActor
     func testTheListOfScreen5() {
         let app = launch()
@@ -29,7 +40,14 @@ final class InboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["inbox-badge"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.staticTexts["inbox-badge"].label, "3")
         button.tap()
-        app.buttons["Unread 3"].tap()
+        // Review D13: the Inbox slides in (0.3 s); a tap on a frame read during the slide lands beside the chip (the
+        // video of a full run shows "All" still picked). Tap when the chip is still, then wait until it is picked.
+        let unread = app.buttons["Unread 3"]
+        XCTAssertTrue(unread.waitForExistence(timeout: 3))
+        settle(unread)
+        unread.tap()
+        let picked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: unread)
+        XCTAssertEqual(XCTWaiter().wait(for: [picked], timeout: 3), .completed, "the Unread chip is not picked")
         XCTAssertTrue(app.staticTexts["Install the app on your iPhone"].waitForExistence(timeout: 3))
         // The read row goes (review D13): wait up to 3 s for it to go, as `waitForExistence` is true at once while
         // the row's removal still animates.
