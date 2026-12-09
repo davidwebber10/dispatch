@@ -1,6 +1,6 @@
 import type { HarnessSettingsResponse, ProviderName, TerminalType } from '../api/types';
 import { HARNESSES, type Harness } from '../../../core/src/providers/catalog';
-export { HARNESSES, defaultModeFor } from '../../../core/src/providers/catalog';
+export { HARNESSES, defaultModeFor, harnessLabel } from '../../../core/src/providers/catalog';
 export type { Harness } from '../../../core/src/providers/catalog';
 
 type DaemonLists = Pick<HarnessSettingsResponse, 'opencodeModels' | 'codexModels' | 'codexDefaultModel'>;

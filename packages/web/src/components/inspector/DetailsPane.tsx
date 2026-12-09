@@ -9,6 +9,7 @@ import { useAccounts, threadAccount } from '../../stores/accounts';
 import { useActiveModel, activeModelOf } from '../../stores/activeModel';
 import { can } from '../../lib/profile';
 import { friendlyModelName } from '../../lib/modelName';
+import { harnessLabel } from '../../lib/harnesses';
 import { fontVar } from '../../lib/fontSize';
 import { ThreadMenu, type ThreadMenuAt } from '../sidebar/ThreadMenu';
 
@@ -69,6 +70,9 @@ export function DetailsPane({ projectId, terminalId }: { projectId: string | nul
   const lim = limitsRows;
   const showDetails = hasActivity || !!lim;
   const status = tab?.status ?? term?.status;
+  // The thread's own harness (its type), read through the shared catalog: the project's provider is only
+  // its default, and a project holds threads of every harness.
+  const harness = tab?.type ?? term?.type;
   return (
     <div style={{ padding: 12, fontSize: fontVar(13) }}>
       {showDetails && (
@@ -88,6 +92,7 @@ export function DetailsPane({ projectId, terminalId }: { projectId: string | nul
           {/* Pretty has no CLI status line for activity.model: show the active model instead. */}
           {!activity?.model && prettyModel && <Row label="Model" value={friendlyModelName(prettyModel) ?? prettyModel} />}
           {/* Machine facts (ID, folder, branch, PID, tool servers, provider) are developer detail (lib/profile.ts 'details.machine'). */}
+          {machine && harness && <Row label="Harness" value={harnessLabel(harness)} />}
           {machine && <Row label="ID" value={terminalId} mono />}
           {machine && term?.workingDir && <Row label="Directory" value={homePath(term.workingDir)} mono />}
           {machine && branch && <Row label="Branch" value={`⎇ ${branch}`} mono />}
@@ -103,7 +108,8 @@ export function DetailsPane({ projectId, terminalId }: { projectId: string | nul
       <div style={{ ...label, margin: '14px 0 8px' }}>PROJECT</div>
       <Row label="Name" value={project.name} />
       {machine && <Row label="Directory" value={homePath(project.workingDir)} mono />}
-      {machine && <Row label="Provider" value={project.provider} />}
+      {/* With a thread open, THREAD names its harness; the project's default would only mislead beside it. */}
+      {machine && !terminalId && project.provider && <Row label="Harness" value={harnessLabel(project.provider)} />}
       <Row label="Status" value={project.status} />
       {terminalId && tab && (
         <div style={{ marginTop: 14, marginInline: -4 }}>

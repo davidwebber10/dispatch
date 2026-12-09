@@ -91,6 +91,15 @@ export const HARNESSES: Harness[] = [
 ];
 
 /**
+ * The plain name of a harness for a person to read ("Codex", "Claude Code"), from a thread's type or a
+ * project's provider (both are the catalog `type`). An unknown type reads as itself. One table, so no
+ * view spells a harness name on its own.
+ */
+export function harnessLabel(type: string): string {
+  return HARNESSES.find((h) => h.type === type)?.label ?? type;
+}
+
+/**
  * The plain name of a model id, for a message a person reads: the catalog label when the id is listed
  * ("GPT-6.1 Terra"), else a GPT id spelled the same way (gpt-6.2-sol → "GPT-6.2 Sol"), else the id.
  */
