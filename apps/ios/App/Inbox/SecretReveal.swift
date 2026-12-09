@@ -78,6 +78,7 @@ struct SystemSecretPasteboard: SecretPasteboard {
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private weak var followed: InboxNavigation?
 
     init(dropId: String, expired: Bool, api: InboxAPI, auth: OwnerAuthenticator, pasteboard: SecretPasteboard,
          sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }, now: @escaping () -> Date = Date.init) {
@@ -110,6 +111,26 @@ struct SystemSecretPasteboard: SecretPasteboard {
     }
 
     func hide() { clear() }
+
+    /// A notification tap that replaces the open page (`InboxNavigation.open(itemId:)`) clears the value (review D12),
+    /// also when it opens the same item: SwiftUI keeps that page, and its state, for the same id.
+    /// A second call (the page appears again) adds no second observer.
+    func follow(_ nav: InboxNavigation) {
+        guard followed !== nav else { return }
+        followed = nav
+        track(nav)
+    }
+
+    private func track(_ nav: InboxNavigation) {
+        withObservationTracking { _ = nav.opens } onChange: { [weak self, weak nav] in
+            // `opens` changes only in `open(itemId:)`, on the main actor.
+            MainActor.assumeIsolated { self?.clear() }
+            Task { @MainActor in
+                guard let self, let nav, self.followed === nav else { return }
+                self.track(nav)
+            }
+        }
+    }
 
     /// Copy: the shown value, or (after the check) a fetched one that is not kept. True when the pasteboard has it.
     func copy() async -> Bool {

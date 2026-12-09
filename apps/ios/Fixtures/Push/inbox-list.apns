@@ -1,0 +1,15 @@
+{
+  "Simulator Target Bundle": "com.example.dispatch",
+  "aps": {
+    "alert": {
+      "title": "Inbox",
+      "body": "3 new items"
+    },
+    "sound": "default",
+    "thread-id": "inbox",
+    "badge": 3
+  },
+  "dispatch": {
+    "kind": "inbox"
+  }
+}

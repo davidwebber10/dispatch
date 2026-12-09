@@ -71,6 +71,40 @@ final class InboxSecretTests: XCTestCase {
         XCTAssertEqual(r.state, .shown)
     }
 
+    /// Review D12: a notification tap replaces the open page (`InboxNavigation.open(itemId:)`); a shown value clears,
+    /// also when the tap opens the same item (SwiftUI keeps that page and its state), another item, or the list.
+    @MainActor func testANotificationTapThatReplacesThePageClearsTheValue() async {
+        for next in ["d-apns", "d-other", ""] {
+            let nav = InboxNavigation()
+            nav.open(itemId: "d-apns")
+            let r = reveal(Auth(.success))
+            r.follow(nav)
+            r.follow(nav)   // the page appears again: still one observer, and it still works
+            await r.show()
+            XCTAssertEqual(r.value, fake, next)
+            nav.open(itemId: next)
+            XCTAssertNil(r.value, "a tap that opens \(next.isEmpty ? "the list" : next)")
+            XCTAssertEqual(r.state, .hidden, next)
+            // It still follows: a second tap after a second Show clears again.
+            await Task.yield()
+            await r.show()
+            nav.open(itemId: next)
+            XCTAssertNil(r.value, "a second tap, \(next)")
+        }
+    }
+
+    /// Review D12: a notification opens the Inbox for an item and for the list, so `push.inboxShown` (which follows
+    /// `isOpen` in ChatSideButtons) is true for both.
+    @MainActor func testANotificationOpensTheInboxForAnItemAndForTheList() {
+        for id in ["d-install", ""] {
+            let nav = InboxNavigation()
+            nav.open(itemId: id)
+            XCTAssertTrue(nav.isOpen, id)
+            XCTAssertEqual(nav.path, id.isEmpty ? [] : [id])
+            XCTAssertEqual(nav.opens, 1)
+        }
+    }
+
     func testAFailedAuthenticationShowsNothingAndFetchesNothing() async {
         let auth = Auth(.failure), api = API()
         let r = reveal(auth, api)

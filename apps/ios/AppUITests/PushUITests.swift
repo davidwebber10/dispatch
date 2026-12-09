@@ -30,9 +30,26 @@ final class PushUITests: XCTestCase {
             XCTAssertFalse(app.staticTexts["Send a secret"].exists, kind)
             app.terminate()
         }
+        // An Inbox notification with an item id opens the item's page (review D12); Back goes to the list, where
+        // Send a secret is.
         let app = launch("inbox")
-        XCTAssertTrue(app.staticTexts["Install the app on your iPhone"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["Send a secret"].exists || app.staticTexts["Send a secret"].exists)
+        let title = any(app, "item-title")
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        XCTAssertEqual(title.label, "Install the app on your iPhone")
+        XCTAssertFalse(sendASecret(app).exists, "the item's page covers the list")
+        app.buttons["item-back"].tap()
+        XCTAssertTrue(sendASecret(app).waitForExistence(timeout: 3))
+        XCTAssertFalse(any(app, "item-title").exists)
+        app.terminate()
+        // With no item id, it opens the list.
+        let list = launch("inbox-list")
+        XCTAssertTrue(sendASecret(list).waitForExistence(timeout: 8))
+        XCTAssertTrue(list.staticTexts["Install the app on your iPhone"].exists)
+        XCTAssertFalse(any(list, "item-title").exists)
+    }
+
+    @MainActor private func sendASecret(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Send a secret")).firstMatch
     }
 
     /// Not paired: a tap opens nothing (the pairing screen stays).

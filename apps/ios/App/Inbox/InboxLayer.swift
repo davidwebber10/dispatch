@@ -15,6 +15,7 @@ struct InboxLayer: View {
                     InboxDetailScreen(app: model, nav: nav, id: id)
                 }
         }
+        .environment(nav)
         .overlay(alignment: .top) { if let notice = nav.notice { noticeLine(notice) } }
         .animation(.snappy(duration: 0.25), value: nav.notice)
         .sheet(isPresented: $nav.sendingSecret) {

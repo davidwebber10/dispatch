@@ -14,6 +14,8 @@ import DispatchKit
     /// The last `plugin:data` event of a drop (its id, deleted or changed), and a count so the same event twice is two.
     private(set) var dropEvent: (id: String, deleted: Bool)?
     private(set) var dropEvents = 0
+    /// A count of `open(itemId:)` (a notification tap): an open secret clears its value at each (review D12).
+    private(set) var opens = 0
 
     /// Each event of the socket (SideStores): an open item page reads its own.
     func apply(_ event: ServerEvent) {
@@ -27,6 +29,7 @@ import DispatchKit
         isOpen = true
         sendingSecret = false
         path = itemId.isEmpty ? [] : [itemId]
+        opens += 1
     }
 
     /// A tap on a row: its page goes on the stack (a second tap does not push it again).

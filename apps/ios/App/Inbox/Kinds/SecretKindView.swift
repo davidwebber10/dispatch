@@ -7,6 +7,7 @@ import DispatchKit
 struct SecretKindView: View {
     @State private var reveal: SecretReveal
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(InboxNavigation.self) private var nav: InboxNavigation?
 
     init(drop: InboxDrop, api: InboxAPI, auth: OwnerAuthenticator) {
         let expired = drop.secret.map { $0.expired || !$0.present } ?? false
@@ -65,6 +66,7 @@ struct SecretKindView: View {
             }
         }
         .onChange(of: scenePhase) { _, p in reveal.scenePhaseChanged(p) }
+        .onAppear { if let nav { reveal.follow(nav) } }
         .onDisappear { reveal.clear() }
     }
 }
