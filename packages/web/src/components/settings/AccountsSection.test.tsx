@@ -488,3 +488,30 @@ describe('<AccountsSection> keeps the shared account list fresh', () => {
     await waitFor(() => expect(useAccounts.getState().view?.agy?.[1]?.signedIn).toBe(true));
   });
 });
+
+// Review A4 (4.22.0): Remove of an Antigravity account moves the files that threads wrote in its home
+// folder out first. The confirm says so, and the result says where they went.
+describe('<AccountsSection> removing an Antigravity account', () => {
+  const agyView = (): AccountsView => ({ ...view(), agy: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'a2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: true }], defaults: { claude: 'w1', codex: 'cli', agy: 'cli' } });
+
+  it('the confirm says the files are kept, and the result names the folder and the count', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue(agyView());
+    vi.spyOn(api, 'accountsThreads').mockResolvedValue([]);
+    vi.spyOn(api, 'accountsRemove').mockResolvedValue({ unpinned: 0, kept: { dir: '/d/removed-accounts/agy-a2-20261209-101500', count: 3 } });
+    render(<AccountsSection />);
+    const page = await openAccount('Antigravity: Second', 'agy', 'a2');
+    fireEvent.click(within(page).getByRole('button', { name: 'Remove account' }));
+    expect(await screen.findByText(/Files that threads wrote in this account's home folder are moved to the folder removed-accounts in the Dispatch data folder\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByText("3 files that threads wrote in this account's home folder are moved to /d/removed-accounts/agy-a2-20261209-101500.")).toBeInTheDocument();
+  });
+
+  it('a Claude account: the confirm does not speak of kept files', async () => {
+    vi.spyOn(api, 'accountsThreads').mockResolvedValue([]);
+    render(<AccountsSection />);
+    const page = await openAccount('Claude: Work', 'claude', 'w1');
+    fireEvent.click(within(page).getByRole('button', { name: 'Remove account' }));
+    await screen.findByText(/No thread is set to "Work"/);
+    expect(screen.queryByText(/removed-accounts/)).toBeNull();
+  });
+});

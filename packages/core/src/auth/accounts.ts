@@ -36,6 +36,10 @@ export interface ClaudeAccount { id: string; label: string; email?: string; acco
 /** An added account that is a folder of its own under the data dir (Codex, Grok, Antigravity). */
 export interface FolderAccount { id: string; label: string; email?: string; dir: string; addedAt: string }
 export type CodexAccount = FolderAccount;
+/** What `AccountsStore.remove` did besides the removal: files of threads it kept (review A4). */
+export interface RemoveResult { kept?: { dir: string; count: number } }
+/** The folder under the data dir that holds what threads wrote in a removed account's home (review A4). */
+export const REMOVED_ACCOUNTS_DIR = 'removed-accounts';
 /**
  * The wire shape: never the token. `usageAccess` (W1-H, Claude only): what the sign-in can do for the
  * usage figures, from the gauge's last read; absent until a read has said.
@@ -308,18 +312,22 @@ export class AccountsStore {
     try { return parseCodexAuth(fs.readFileSync(path.join(dir, 'auth.json'), 'utf8')); } catch { return null; }
   }
 
-  remove(provider: AccountProvider, id: string): boolean {
+  /**
+   * Remove an added account. False: no such account. `kept` (review A4): an Antigravity account's home
+   * held files that threads wrote; they were moved to `kept.dir` before the folder was deleted.
+   */
+  remove(provider: AccountProvider, id: string): false | RemoveResult {
     if (id === CLI_ACCOUNT_ID) throw new Error('the CLI login cannot be removed here');
     const list = this.listOf(provider);
     const i = list.findIndex((a) => a.id === id);
     if (i < 0) return false;
     const [gone] = list.splice(i, 1);
-    if (provider !== 'claude') this.removeAccountFolder(provider, gone as FolderAccount);
+    const kept = provider !== 'claude' ? this.removeAccountFolder(provider, gone as FolderAccount) : undefined;
     // A hosted Claude account's own config dir: its shared parts are symlinks, so only the links go.
     if (provider === 'claude' && (gone as ClaudeAccount).configDir) { try { fs.rmSync((gone as ClaudeAccount).configDir!, { recursive: true, force: true }); } catch { /* best effort */ } }
     if (this.data.defaults[provider] === id) delete this.data.defaults[provider];
     this.save();
-    return true;
+    return kept ? { kept } : {};
   }
 
   /**
@@ -338,16 +346,83 @@ export class AccountsStore {
    * `fs.rmSync` does not follow a link at any depth (it removes the link itself), and a folder that
    * is itself a link loses the link only. A row whose folder is not an account folder keeps it.
    */
-  private removeAccountFolder(provider: FolderAccountProvider, a: FolderAccount): void {
+  private removeAccountFolder(provider: FolderAccountProvider, a: FolderAccount): RemoveResult['kept'] {
     if (!this.isAccountFolder(provider, a)) {
       console.warn(`[accounts] the ${provider} account "${a.id}" was removed; its folder was left, because it is not an account folder`);
-      return;
+      return undefined;
     }
+    let kept: RemoveResult['kept'];
     try {
       const st = fs.lstatSync(a.dir);
       if (st.isSymbolicLink()) fs.unlinkSync(a.dir);
-      else if (st.isDirectory()) fs.rmSync(a.dir, { recursive: true, force: true });
+      else if (st.isDirectory()) {
+        if (provider === 'agy') {
+          const r = this.keepThreadFiles(provider, a);
+          // A file that could not be moved is never deleted: the folder stays, and the log says so.
+          if (!r.ok) { console.warn(`[accounts] the ${provider} account "${a.id}" was removed; its folder was left, because a file that a thread wrote could not be moved out of it`); return r.kept; }
+          kept = r.kept;
+        }
+        fs.rmSync(a.dir, { recursive: true, force: true });
+      }
     } catch { /* absent, or best effort */ }
+    return kept;
+  }
+
+  /**
+   * Move what threads wrote in an Antigravity account's home folder (review A4) to
+   * `<dataDir>/removed-accounts/<provider>-<id>-<YYYYMMDD-HHMMSS>/`, keeping relative paths:
+   *   - each REAL entry (not a symlink) at the top of the folder, except `.gemini` (the account's own
+   *     login) and `Library` (the mirror's folder). The mirror makes only links there, so a real entry is
+   *     a thread's: a new file, or a file a tool put over a link with a temp file and a rename;
+   *   - each real FILE below `Library`, except under `Library/Keychains` (the account's keychain). The
+   *     mirror makes only folders and links below `Library`.
+   * Each move is a rename (same file system), never a copy and a delete, and nothing behind a link is
+   * read or moved. `ok` is false when a move failed: the caller then deletes nothing.
+   */
+  private keepThreadFiles(provider: FolderAccountProvider, a: FolderAccount): { ok: boolean; kept?: { dir: string; count: number } } {
+    const found: string[] = [];
+    const lst = (p: string): fs.Stats | null => { try { return fs.lstatSync(p); } catch { return null; } };
+    let top: string[] = [];
+    try { top = fs.readdirSync(a.dir); } catch { return { ok: true }; }
+    for (const name of top) {
+      if (name === '.gemini' || name === 'Library') continue;
+      const st = lst(path.join(a.dir, name));
+      if (st && !st.isSymbolicLink()) found.push(name);
+    }
+    const walk = (rel: string): void => {
+      let names: string[] = [];
+      try { names = fs.readdirSync(path.join(a.dir, rel)); } catch { return; }
+      for (const name of names) {
+        const r = path.join(rel, name);
+        if (r === path.join('Library', 'Keychains')) continue;
+        const st = lst(path.join(a.dir, r));
+        if (!st || st.isSymbolicLink()) continue;
+        if (st.isDirectory()) walk(r);
+        else found.push(r);
+      }
+    };
+    const lib = lst(path.join(a.dir, 'Library'));
+    if (lib?.isDirectory() && !lib.isSymbolicLink()) walk('Library');
+    if (found.length === 0) return { ok: true };
+    const stamp = (() => {
+      const d = new Date(); const p2 = (n: number) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+    })();
+    const root = path.join(this.dataDir, REMOVED_ACCOUNTS_DIR);
+    let dir = path.join(root, `${provider}-${a.id}-${stamp}`);
+    if (fs.existsSync(dir)) dir = `${dir}-${randomUUID().slice(0, 4)}`;
+    let moved = 0;
+    let ok = true;
+    for (const rel of found) {
+      try {
+        const dest = path.join(dir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+        fs.renameSync(path.join(a.dir, rel), dest);
+        moved += 1;
+      } catch { ok = false; }
+    }
+    try { fs.chmodSync(root, 0o700); } catch { /* best effort */ }
+    return { ok, ...(moved > 0 ? { kept: { dir, count: moved } } : {}) };
   }
 
   claudeToken(id: string): string | null {

@@ -600,7 +600,7 @@ export const api = {
   accountsCodexLoginStatus: (id: string) => req<CodexLoginSession>(`/api/accounts/codex/${encodeURIComponent(id)}/login`),
   accountsCodexLoginCancel: (id: string) => req<void>(`/api/accounts/codex/${encodeURIComponent(id)}/login`, { method: 'DELETE' }),
   accountsSetDefault: (provider: AccountProvider, id: string) => req<AccountsView['defaults']>(`/api/accounts/${provider}/default`, { method: 'PUT', body: body({ id }) }),
-  accountsRemove: (provider: AccountProvider, id: string) => req<{ unpinned: number } | void>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  accountsRemove: (provider: AccountProvider, id: string) => req<{ unpinned: number; kept?: { dir: string; count: number } } | void>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   accountsRename: (provider: AccountProvider, id: string, label: string) => req<AccountsView>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ label }) }),
   accountsThreads: (provider: AccountProvider, id: string) => req<AccountThread[]>(`/api/accounts/${provider}/${encodeURIComponent(id)}/threads`),
   // Previews: what threads handed the user to look at or copy.

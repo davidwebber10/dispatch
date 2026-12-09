@@ -32,6 +32,7 @@ describe('isSecretPath', () => {
       inData('codex-accounts', 'acc1', 'auth.json'),
       inData('grok-accounts', 'g2', 'auth.json'),
       inData('agy-accounts', 'a2', '.gemini'),
+      inData('removed-accounts', 'agy-a2-20261209-101500', '.zshrc'),
     ]) expect(isSecretPath(p, roots), p).toBe(true);
   });
 

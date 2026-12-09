@@ -386,6 +386,16 @@ Docs: <https://antigravity.google/docs/cli/headless/>
 - **A change of account starts a new conversation.** It is not known that a conversation of one
   Google account continues under another (test C1 below), so **Switch account…** on an Antigravity
   thread drops the conversation id, as a change of Codex account does.
+- **Files that threads write in the account's home folder.** A thread on the account has `HOME` set
+  to the account folder. A file that it writes at `~/report.md` is in the account folder only. A tool
+  that rewrites `~/.zshrc` with a temp file and a rename puts a real file in place of the link: your
+  own `~/.zshrc` does not change. **Remove account** does not delete these files. Before it deletes
+  the account folder, it moves each real file or folder at the top of the account folder (not
+  `.gemini`, not `Library`) and each real file below `Library` (not below `Library/Keychains`) to
+  `~/.dispatch/removed-accounts/agy-<id>-<YYYYMMDD-HHMMSS>/`, with the same relative paths. The
+  confirm and the result in **Settings › Accounts** tell you this. The file browser does not show
+  this folder (it can hold a copy of a dotfile). If a file cannot be moved, Dispatch removes the
+  account and leaves its folder on the disk.
 - **Privilege separation.** On a box with privilege separation, no Antigravity account can be added:
   the daemon does not write links below a folder that the agent user controls.
 - **Usage.** Dispatch reads `agy usage --json` for each account: see

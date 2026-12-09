@@ -111,6 +111,19 @@ describe('accounts routes', () => {
     } finally { setPrivsepForTest(undefined); }
   });
 
+  // Review A4: the answer of a removal names the folder that holds what threads wrote in the account's home.
+  it('removing an Antigravity account answers where the files that threads wrote went', async () => {
+    const add = await request(app).post('/api/accounts/agy').send({ label: 'Second' }).expect(201);
+    const folder = store.accountDir('agy', add.body.id)!;
+    fs.writeFileSync(path.join(folder, 'report.md'), 'important');
+    const del = await request(app).delete(`/api/accounts/agy/${add.body.id}`).expect(200);
+    expect(del.body).toEqual({ unpinned: 0, kept: { dir: expect.stringContaining(path.join(dir, 'removed-accounts', `agy-${add.body.id}-`)), count: 1 } });
+    expect(fs.readFileSync(path.join(del.body.kept.dir, 'report.md'), 'utf8')).toBe('important');
+    // An account with nothing to keep: no `kept`.
+    const g = await request(app).post('/api/accounts/grok').send({ label: 'G' }).expect(201);
+    expect((await request(app).delete(`/api/accounts/grok/${g.body.id}`).expect(200)).body).toEqual({ unpinned: 0 });
+  });
+
   it('a Codex account is still added at POST /codex', async () => {
     const add = await request(app).post('/api/accounts/codex').send({ label: 'Work' }).expect(201);
     expect(store.view().codex[1]).toMatchObject({ id: add.body.id, label: 'Work' });

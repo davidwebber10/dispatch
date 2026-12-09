@@ -48,7 +48,7 @@ describe('AccountsStore', () => {
     const b = new AccountsStore(dir);
     expect(b.view()[p][1].label).toBe('Team');
     expect(b.defaultId(p)).toBe(acc.id);
-    expect(b.remove(p, acc.id)).toBe(true);
+    expect(b.remove(p, acc.id)).toEqual({});
     expect(fs.existsSync(acc.dir)).toBe(false);
     expect(b.defaultId(p)).toBe('cli');
   });
@@ -144,7 +144,7 @@ describe('AccountsStore', () => {
     expect(a.spawnEnv('claude-code', { accountId: x.id })).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'tok-a2' });
     a.setDefault('claude', x.id);
     expect(a.defaultId('claude')).toBe(x.id);
-    expect(a.remove('claude', x.id)).toBe(true);
+    expect(a.remove('claude', x.id)).toEqual({});
     expect(a.defaultId('claude')).toBe('cli');
     expect(() => a.remove('claude', 'cli')).toThrow(/cannot be removed/);
     // The store survives a reload.
@@ -403,12 +403,63 @@ describe('Antigravity accounts (plan Task 13)', () => {
     expect(fs.lstatSync(path.join(g.dir, 'Projects')).isSymbolicLink()).toBe(true);
     expect(fs.lstatSync(path.join(g.dir, 'Library', 'Preferences')).isSymbolicLink()).toBe(true);
     const before = realFiles();
-    expect(a.remove('agy', g.id)).toBe(true);
+    expect(a.remove('agy', g.id)).toBeTruthy();
     expect(fs.existsSync(g.dir)).toBe(false);
     expect(realFiles()).toEqual(before);
     expect(fs.readFileSync(path.join(realHome, '.zshrc'), 'utf8')).toBe('z');
     expect(fs.existsSync(path.join(realHome, 'Library', 'Keychains', 'k'))).toBe(true);
     expect(fs.readFileSync(path.join(realHome, 'Projects', 'app', 'main.ts'), 'utf8')).toBe('code');
+  });
+
+  // Review A4 (4.22.0): a thread on the account has HOME=<account folder>. What it wrote there is the
+  // owner's work, not the account's: Remove moves it to <dataDir>/removed-accounts/, then deletes the rest.
+  it('Remove keeps the files that threads wrote in the account home, and only those (review A4)', () => {
+    const a = new AccountsStore(data, realHome);
+    const g = a.addFolderAccount('agy', 'Second');
+    a.prepare('antigravity', { accountId: g.id });
+    // What threads did: a new file (exists only in the account), a temp file + rename over the ~/.zshrc
+    // link (the link becomes a real file), a new real folder, a new app folder below Library, and a
+    // write THROUGH a link (that lands in the real home, which is the thread's own business).
+    fs.writeFileSync(path.join(g.dir, 'report.md'), 'important');
+    fs.writeFileSync(path.join(g.dir, '.zshrc.tmp'), 'z\nexport PATH=/new');
+    fs.renameSync(path.join(g.dir, '.zshrc.tmp'), path.join(g.dir, '.zshrc'));
+    fs.mkdirSync(path.join(g.dir, 'notes'));
+    fs.writeFileSync(path.join(g.dir, 'notes', 'n.txt'), 'note');
+    fs.mkdirSync(path.join(g.dir, 'Library', 'NewApp'));
+    fs.writeFileSync(path.join(g.dir, 'Library', 'NewApp', 'state.json'), '{}');
+    fs.writeFileSync(path.join(g.dir, 'Projects', 'app', 'new.ts'), 'through the link');
+    // The account's own login: never kept.
+    fs.writeFileSync(path.join(g.dir, '.gemini', 'login.json'), 'second login');
+    fs.mkdirSync(path.join(g.dir, 'Library', 'Keychains'));
+    fs.writeFileSync(path.join(g.dir, 'Library', 'Keychains', 'second.keychain-db'), 'second');
+    const before = realFiles();
+    const r = a.remove('agy', g.id);
+    expect(r).toBeTruthy();
+    const kept = (r as { kept?: { dir: string; count: number } }).kept!;
+    expect(path.dirname(kept.dir)).toBe(path.join(data, 'removed-accounts'));
+    expect(path.basename(kept.dir)).toMatch(new RegExp(`^agy-${g.id}-\\d{8}-\\d{6}$`));
+    expect(kept.count).toBe(4);
+    const keptFiles: Record<string, string> = {};
+    const walk = (d: string) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n); const st = fs.lstatSync(p); if (st.isDirectory()) walk(p); else keptFiles[path.relative(kept.dir, p)] = st.isSymbolicLink() ? 'link' : fs.readFileSync(p, 'utf8'); } };
+    walk(kept.dir);
+    expect(keptFiles).toEqual({
+      'report.md': 'important',
+      '.zshrc': 'z\nexport PATH=/new',
+      [path.join('notes', 'n.txt')]: 'note',
+      [path.join('Library', 'NewApp', 'state.json')]: '{}',
+    });
+    expect(fs.existsSync(g.dir)).toBe(false);
+    // The real home: byte for byte as it was before the removal.
+    expect(realFiles()).toEqual(before);
+  });
+
+  it('Remove with nothing that threads wrote keeps nothing and makes no folder', () => {
+    const a = new AccountsStore(data, realHome);
+    const g = a.addFolderAccount('agy', 'Second');
+    a.prepare('antigravity', { accountId: g.id });
+    fs.writeFileSync(path.join(g.dir, '.gemini', 'login.json'), 'second login');
+    expect(a.remove('agy', g.id)).toEqual({});
+    expect(fs.existsSync(path.join(data, 'removed-accounts'))).toBe(false);
   });
 
   it('an account folder that is a link: removing the account removes the link only', () => {
@@ -417,7 +468,7 @@ describe('Antigravity accounts (plan Task 13)', () => {
     fs.rmSync(g.dir, { recursive: true });
     fs.symlinkSync(realHome, g.dir); // planted, or left by a broken tool
     const before = realFiles();
-    expect(a.remove('agy', g.id)).toBe(true);
+    expect(a.remove('agy', g.id)).toBeTruthy();
     expect(() => fs.lstatSync(g.dir)).toThrow();
     expect(realFiles()).toEqual(before);
   });
@@ -432,8 +483,8 @@ describe('Antigravity accounts (plan Task 13)', () => {
     fs.writeFileSync(file, JSON.stringify(j));
     const b = new AccountsStore(data, realHome);
     const before = realFiles();
-    expect(b.remove('agy', 'evil')).toBe(true); // the row goes; the folder stays
-    expect(b.remove('codex', 'evil2')).toBe(true);
+    expect(b.remove('agy', 'evil')).toEqual({}); // the row goes; the folder stays
+    expect(b.remove('codex', 'evil2')).toEqual({});
     expect(realFiles()).toEqual(before);
     expect(b.has('agy', 'evil')).toBe(false);
   });

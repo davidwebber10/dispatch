@@ -76,7 +76,8 @@ const addableNow = (p: AccountProvider): boolean => ACCOUNT_PROVIDER_SPECS[p].ad
  *   GET    /api/accounts/codex/:id/login      that attempt (poll); idle/complete when none runs
  *   DELETE /api/accounts/codex/:id/login      abandon the attempt
  *   PUT    /api/accounts/:provider/default { id }
- *   DELETE /api/accounts/:provider/:id
+ *   DELETE /api/accounts/:provider/:id       { unpinned, kept? }: `kept` { dir, count } names the folder
+ *                                             that holds what threads wrote in an Antigravity account's home
  *   DELETE /api/accounts/codex/cli             on a hosted box: sign the CLI's own Codex login out
  *                                             (codex-signout-v1). 409 while a Codex thread works.
  *   POST   /api/accounts/agy/:id/login         sign an added Antigravity account in (plan 2026-12-08):
@@ -326,10 +327,12 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
       }
       // An Antigravity account's sign-in that still waits ends with it: its folder goes now.
       if (provider === 'agy' && accounts.has('agy', id)) { try { extras.agyLogin?.cancel(id); } catch { /* best effort */ } agySignedIn.delete(id); }
-      if (!accounts.remove(provider, id)) return void res.status(404).json({ error: 'unknown account' });
+      const removed = accounts.remove(provider, id);
+      if (!removed) return void res.status(404).json({ error: 'unknown account' });
       // Its threads lose the pin and run on the default from their next start (what the notice said).
       const unpinned = extras.threads?.unpin(provider, id) ?? 0;
-      res.json({ unpinned });
+      // `kept` (review A4): the files that threads wrote in an Antigravity account's home, moved out first.
+      res.json({ unpinned, ...(removed.kept ? { kept: removed.kept } : {}) });
     } catch (err) { res.status(400).json({ error: clientMessage(err) }); }
   });
 

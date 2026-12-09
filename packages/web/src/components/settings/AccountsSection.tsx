@@ -103,11 +103,19 @@ export function AccountsSection() {
     try { threads = await api.accountsThreads(provider, a.id); } catch { /* an older daemon: no list, the notice stays general */ }
     setRemoving({ provider, account: a, threads });
   };
+  // What a removal kept (review A4): the files that threads wrote in an Antigravity account's home folder.
+  const [keptNote, setKeptNote] = useState<string | null>(null);
   const remove = async () => {
     const r = removing;
     setRemoving(null);
     if (!r) return;
-    try { await api.accountsRemove(r.provider, r.account.id); nav.close(); await changed(); } catch { setError('Could not remove the account.'); }
+    try {
+      const out = await api.accountsRemove(r.provider, r.account.id);
+      const kept = out && out.kept;
+      setKeptNote(kept ? `${kept.count === 1 ? '1 file' : `${kept.count} files`} that threads wrote in this account's home folder ${kept.count === 1 ? 'is' : 'are'} moved to ${kept.dir}.` : null);
+      nav.close();
+      await changed();
+    } catch { setError('Could not remove the account.'); }
   };
   const rename = async (provider: AccountProvider, id: string, name: string) => {
     try { await api.accountsRename(provider, id, name); nav.retitle(name); await changed(); return true; } catch { setError('Could not rename the account.'); return false; }
@@ -116,9 +124,11 @@ export function AccountsSection() {
   const removeMessage = (r: { provider: AccountProvider; account: Account; threads: AccountThread[] }) => {
     const def = view?.[r.provider]?.find((a) => a.id === view.defaults[r.provider] && a.id !== r.account.id) ?? view?.[r.provider]?.find((a) => a.isCli);
     const fallback = def ? `"${def.label}"` : 'the default account';
-    if (r.threads.length === 0) return `No thread is set to "${r.account.label}". New threads can no longer pick it.`;
+    // An Antigravity account's home folder (review A4): what threads wrote there is kept, not deleted.
+    const keeps = r.provider === 'agy' ? " Files that threads wrote in this account's home folder are moved to the folder removed-accounts in the Dispatch data folder." : '';
+    if (r.threads.length === 0) return `No thread is set to "${r.account.label}". New threads can no longer pick it.${keeps}`;
     const names = r.threads.slice(0, 6).map((t) => `"${t.label}"`).join(', ') + (r.threads.length > 6 ? ` and ${r.threads.length - 6} more` : '');
-    return `${r.threads.length === 1 ? '1 thread runs' : `${r.threads.length} threads run`} on "${r.account.label}": ${names}. ${r.threads.length === 1 ? 'It' : 'They'} will use ${fallback} the next time ${r.threads.length === 1 ? 'it starts' : 'they start'}.`;
+    return `${r.threads.length === 1 ? '1 thread runs' : `${r.threads.length} threads run`} on "${r.account.label}": ${names}. ${r.threads.length === 1 ? 'It' : 'They'} will use ${fallback} the next time ${r.threads.length === 1 ? 'it starts' : 'they start'}.${keeps}`;
   };
 
   /** A new Codex account: make its folder, then sign it in here. A failed or left sign-in leaves it listed with "Sign in again". */
@@ -358,6 +368,7 @@ export function AccountsSection() {
     <div ref={nav.top}>
       <SettingsPage intro="New threads, scheduled jobs, Chat and thread titles use the default account. You can pick another account for a thread or for Chat. Usage limits show every account.">
         {error && <div role="alert" style={errText}>{error}</div>}
+        {keptNote && <div role="status" style={noteText}>{keptNote}</div>}
         {/* Hosted box only (renders nothing on a local daemon). */}
         <CompanyConnections />
         {list('claude')}
