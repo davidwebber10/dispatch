@@ -87,7 +87,7 @@ import DispatchKit
         let support = clientIdSupport
         outbox = Outbox(api: api, folder: environment.outboxURL, hasClientId: { support.has })
         outbox.onFailure = { _ in Haptics.shared.play(.error) }
-        chat.onUserRows = { [weak outbox] rows in outbox?.confirm(rows) }
+        outbox.watch(chat)                                  // R1: user rows confirm sends; older pages are searched for them
         let address = environment.defaults.string(forKey: Self.addressKey)
         // A credential that cannot be read now (a locked Keychain) is kept: no pairing screen for it.
         phase = Self.mayHaveCredential(environment.credentials) && address != nil ? .ready : .pairing(address: address)

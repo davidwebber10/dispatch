@@ -21,6 +21,8 @@ final class FakeAPI: ChatAPI {
         var messageCalls: [(limit: Int, before: Int?, around: Int?)] = []
         var puts: [SettingsPatch] = []; var putGate = false; var putWaiting: [CheckedContinuation<Void, Never>] = []
         var afterCalls: [Int] = []; var ignoresAfter = false      // a daemon before `after`: it answers the tail
+        var gateOlder = false                                       // holds only the pages with `before` until `release()`
+        var olderInFlight = 0; var mostOlderInFlight = 0
     }
     let box: Mutex<State>
     init(tail: [ChatRow] = [], turn: TurnState = .init(status: .idle, error: nil), settings: ChatSettings = FakeAPI.settings(model: nil)) {
@@ -36,8 +38,13 @@ final class FakeAPI: ChatAPI {
     private func check() throws { if let e = box.withLock({ $0.fail }) { throw e } }
 
     func messages(limit: Int, before: Int?, around: Int?) async throws -> MessagesPage {
-        let gated = box.withLock { s in s.messageCalls.append((limit, before, around)); return s.gated }
+        let gated = box.withLock { s in
+            s.messageCalls.append((limit, before, around))
+            if before != nil { s.olderInFlight += 1; s.mostOlderInFlight = max(s.mostOlderInFlight, s.olderInFlight) }
+            return s.gated || (before != nil && s.gateOlder)
+        }
         if gated { await withCheckedContinuation { c in box.withLock { $0.waiting.append(c) } } }
+        defer { if before != nil { box.withLock { $0.olderInFlight -= 1 } } }
         try check()
         return box.withLock { s in
             if let b = before { let page = s.tail.filter { $0.i < b }.suffix(limit); return MessagesPage(messages: Array(page), hasMore: (page.first?.i ?? 0) > (s.tail.first?.i ?? 0), hasMoreAfter: false) }

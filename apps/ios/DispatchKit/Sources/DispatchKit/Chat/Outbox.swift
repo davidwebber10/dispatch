@@ -80,6 +80,8 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     @ObservationIgnored private var born: [String: TimeInterval] = [:]
     /// The last delivery: the next one waits for it.
     @ObservationIgnored private var chain: Task<Void, Never>?
+    /// The store searches older pages for the rows of the waiting sends: no send becomes "Not confirmed" meanwhile.
+    @ObservationIgnored private var expiryHeld = false
 
     public init(api: ChatAPI, folder: URL, hasClientId: @escaping () -> Bool, newId: @escaping () -> String = { UUID().uuidString },
                 now: @escaping () -> Date = Date.init, uptime: @escaping () -> TimeInterval = Outbox.continuousSeconds) {
@@ -169,9 +171,31 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         }
     }
 
+    /// Connects the store's rows to the sends: each user row confirms its send, and after a tail page the store searches
+    /// older pages for the rows of the sends that wait (R1).
+    public func watch(_ chat: ChatStore) {
+        chat.onUserRows = { [weak self] rows in self?.confirm(rows) }
+        chat.waitingSince = { [weak self] in self?.oldestWaiting() }
+        chat.onSendSearch = { [weak self] on in self?.holdExpiry(on) }
+    }
+
+    /// The `createdAt` of the oldest send whose row may still come (sending, or not confirmed). Nil when no send waits,
+    /// or when the daemon writes no `clientId` (no row can confirm a send).
+    public func oldestWaiting() -> Date? {
+        guard hasClientId() else { return nil }
+        return pending.filter { if case .failed = $0.state { false } else { true } }.map(\.createdAt).min()
+    }
+
+    /// While `hold` is true no send becomes "Not confirmed"; at the end of the hold the sends that waited too long do.
+    public func holdExpiry(_ hold: Bool) {
+        expiryHeld = hold
+        if !hold { expireUnconfirmed() }
+    }
+
     /// The sends that the daemon took 45 s ago or more and whose row has not come show as `.unknownResult`. Runs at
-    /// each `confirm` and 45 s after each answer.
+    /// each `confirm`, 45 s after each answer and at the end of a search of older pages (not during it).
     public func expireUnconfirmed() {
+        guard !expiryHeld else { return }
         let t = uptime()
         for (id, at) in taken where t - at >= Self.rowWaitSeconds {
             taken[id] = nil

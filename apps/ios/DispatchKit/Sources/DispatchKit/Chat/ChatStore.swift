@@ -54,6 +54,16 @@ import Observation
 
     /// Each user row of an event or of a loaded page (Task 26 confirms its sends with them).
     @ObservationIgnored public var onUserRows: (@MainActor ([ChatRow]) -> Void)?
+    /// The `createdAt` of the oldest send that waits for its row (`Outbox.oldestWaiting`): nil when no send waits, or when
+    /// the daemon writes no `clientId`. After a tail page the store loads older pages until it has passed that time (R1).
+    @ObservationIgnored public var waitingSince: (@MainActor () -> Date?)?
+    /// True when the search for the rows of waiting sends starts, false when it ends (the Outbox shows no "Not confirmed"
+    /// in between).
+    @ObservationIgnored public var onSendSearch: (@MainActor (Bool) -> Void)?
+    /// The search for the rows of waiting sends loads at most this many older pages (of `olderPage` rows).
+    public static let sendSearchPages = 5
+    /// A row older than a send by this margin cannot be its row: the search stops there.
+    public static let sendSearchMargin: TimeInterval = 60
 
     @ObservationIgnored private let api: ChatAPI
     @ObservationIgnored private let cache: ChatCache
@@ -78,6 +88,8 @@ import Observation
     /// The resync that a row after a gap or a reopen of the socket started.
     @ObservationIgnored private var autoResync: Task<Void, Never>?
     @ObservationIgnored private var autoResyncs = 0
+    /// The search for the rows of waiting sends that runs (one at a time: a second caller waits for it).
+    @ObservationIgnored private var sendSearch: Task<Void, Never>?
     /// The socket was open once: a later `.open` is a reconnect.
     @ObservationIgnored private var sawOpen = false
     // The settings arrive three ways (a GET, a save, the `endless:settings` broadcast); see stores/endless.ts.
@@ -136,6 +148,7 @@ import Observation
         }
         if let s = await state { take(s, turnsBefore: turnsBefore) }
         await settings
+        await findWaitingSends()
     }
 
     /// The page before the first row that is shown.
@@ -286,6 +299,9 @@ import Observation
         if unavailable != nil || !loaded || atTail || rows.isEmpty {
             gen += 1
             let g = gen
+            // A page of the older generation is dropped when it comes: it no longer holds the flags.
+            loadingOlder = false
+            loadingNewer = false
             tailLoads += 1
             let page = await guarded { try await self.api.messages(limit: Self.page, before: nil, around: nil) }
             tailLoads -= 1
@@ -313,12 +329,44 @@ import Observation
         }
         if let s = await state { take(s, turnsBefore: turnsBefore) } else if turn.status != .running && turn.status != .waiting { textGap = false; thinkingGap = false }
         await settings
+        await findWaitingSends()
+    }
+
+    /// A send that the daemon took can have its row behind a full tail page (the phone slept while the turn wrote more
+    /// rows than a page): the store loads older pages, joined as `loadOlder` joins them, until a row is older than the
+    /// oldest waiting send by `sendSearchMargin`, no send waits, or `sendSearchPages` pages came. The rows confirm their
+    /// sends through `onUserRows`. One search runs at a time; a second call waits for it. Only at the tail.
+    func findWaitingSends() async {
+        if let running = sendSearch { await running.value; return }
+        guard atTail, hasMore, waitingSince?() != nil else { return }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.searchOlderPages()
+        }
+        sendSearch = task
+        onSendSearch?(true)
+        await task.value
+        sendSearch = nil
+        onSendSearch?(false)
+    }
+
+    private func searchOlderPages() async {
+        var pages = 0, tries = 0
+        while pages < Self.sendSearchPages, tries < 2 * Self.sendSearchPages {
+            guard atTail, hasMore, let since = waitingSince?(), let first = rows.first else { return }
+            if TimeInterval(first.createdAt) / 1000 < since.timeIntervalSince1970 - Self.sendSearchMargin { return }
+            tries += 1
+            let g = gen
+            await loadOlder()
+            if rows.first?.i != first.i { pages += 1 } else if g == gen { return }   // no page (an error): stop
+        }
     }
 
     /// Empties the store (a revoke). The caller wipes the cache.
     public func clear() {
         gen += 1
         autoResync?.cancel(); autoResync = nil; pending = []; sawOpen = false
+        sendSearch?.cancel()
         rows = []; hasMore = false; hasMoreAfter = false; atTail = true; focus = nil; loaded = false; loadingOlder = false
         loadingNewer = false; newerRefused = false; laterRows = []
         turn = TurnState(status: .idle, error: nil); liveText = ""; liveThinking = ""; textGap = false; thinkingGap = false
