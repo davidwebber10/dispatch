@@ -287,6 +287,21 @@ export function voiceCostUsd(s: { model: string; usage: VoiceUsageFigures; trans
 }
 
 /**
+ * 4.18.0 pipeline voice providers: speech-to-text by the minute and speech by the character, list
+ * prices of 2026-11-30 (vendor pages; ESTIMATES, plans differ). The Haiku mind runs on the owner's
+ * Claude plan, so it adds no dollars here (its tokens are in the usage ledger).
+ */
+export const VOICE_STT_PER_MINUTE: Record<string, number> = { openai: 0.006, deepgram: 0.0077 };
+export const VOICE_TTS_PER_1K_CHARS: Record<string, number> = { cartesia: 0.03, elevenlabs: 0.05, deepgram: 0.03 };
+
+export function voicePipelineCostUsd(s: { provider: string; stt: string; usage: { sttSeconds?: number; ttsChars?: number } }): number | null {
+  const tts = VOICE_TTS_PER_1K_CHARS[s.provider];
+  const stt = VOICE_STT_PER_MINUTE[s.stt];
+  if (tts == null || stt == null) return null;
+  return ((s.usage.sttSeconds ?? 0) / 60) * stt + ((s.usage.ttsChars ?? 0) / 1000) * tts;
+}
+
+/**
  * The price that WEIGHS A PLUGIN BUDGET (plugins/assist-share.ts, and the meter of a plugin call
  * in routes/plugins.ts). It is the Analytics price, with one exception: claude-haiku-5-5 keeps the
  * weight it had before its Analytics price was corrected (the claude-haiku-4-5 rates). A budget

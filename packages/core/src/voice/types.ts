@@ -7,7 +7,11 @@
  * the session logic (session.ts) is written once.
  */
 
-export type VoiceProviderId = 'realtime' | 'live';
+import type { VoiceCard } from './prompt/cards.js';
+
+export type VoiceProviderId = 'realtime' | 'live' | 'cartesia' | 'elevenlabs' | 'deepgram';
+/** The keys a provider can need. `openai` is the secret of Settings > Voice since 4.16 (`secretName`). */
+export type VoiceKeyName = 'openai' | 'cartesia' | 'elevenlabs' | 'deepgram';
 
 /** What the bar in the web client shows. */
 export type VoiceState = 'connecting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'confirming' | 'ended';
@@ -32,6 +36,8 @@ export interface VoiceUsage {
   /** GPT-Live: tokens of the backend model that runs the tools. */
   backendIn: number; backendCachedIn: number; backendOut: number;
   responses: number;
+  /** 4.18.0 pipeline providers: seconds of the owner's audio sent to speech-to-text, characters sent to speech, the mind's tokens. */
+  sttSeconds?: number; ttsChars?: number; mindIn?: number; mindCachedIn?: number; mindOut?: number;
 }
 
 export const emptyUsage = (): VoiceUsage => ({
@@ -68,23 +74,40 @@ export interface VoiceControl {
   interrupt(): void;
   /** End the call at the provider and close the control connection. Resolves with the final usage. */
   close(): Promise<VoiceUsage>;
+  /**
+   * 4.18.0: a new target on the SAME call (retarget). New instructions and a new tool list replace
+   * the old ones (Realtime `session.update`, measured at 52 ms). `backend`: GPT-Live's backend prompt.
+   */
+  update(input: { instructions: string; tools: VoiceTool[]; backend?: string }): void;
 }
 
 export interface CreateCallInput {
   key: string;
   model: string;
-  /** The browser's SDP offer. */
+  /** The browser's SDP offer ('' for a pipeline provider). */
   offerSdp: string;
   instructions: string;
   tools: VoiceTool[];
+  /** GPT-Live: the prompt of its backend model (from the card of the target). */
+  backend?: string;
+  /** The picked voice. Absent: the provider's default. */
+  voice?: string;
+  /** Pipeline providers: the speech key and the speech-to-text key. */
+  keys?: { tts: string; stt: string };
+  /** Pipeline providers: which speech-to-text. */
+  stt?: 'openai' | 'deepgram';
 }
 
 export interface VoiceProvider {
   id: VoiceProviderId;
   label: string;
   models: string[];
-  /** The prompt of the voice model for this provider. `context` is the scrubbed context block (voice/context.ts). */
-  instructions(opts: { context: string }): string;
+  /** 4.18.0: 'webrtc' (the browser talks to the provider; an SDP offer) or 'pipeline' (the audio goes through the daemon). Absent: webrtc. */
+  kind?: 'webrtc' | 'pipeline';
+  /** The key this provider needs (a pipeline provider also needs a speech-to-text key). Absent: openai. */
+  keyName?: VoiceKeyName;
+  /** The prompt of the voice model for this provider. `context` is the scrubbed context block; `card` the target's card (default: Chat). */
+  instructions(opts: { context: string; card?: VoiceCard }): string;
   /** Make the call with the browser's offer and attach the control connection. The key never leaves the daemon. */
   createCall(input: CreateCallInput): Promise<{ answerSdp: string; callId: string; control: VoiceControl }>;
 }

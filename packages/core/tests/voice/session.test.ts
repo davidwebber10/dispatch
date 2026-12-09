@@ -18,8 +18,8 @@ import { initSchema } from '../../src/db/schema.js';
 import * as sessionsDb from '../../src/db/sessions.js';
 import * as terminalsDb from '../../src/db/terminals.js';
 import { EndlessService } from '../../src/endless/service.js';
-import { VoiceSession, MAX_LOOKUPS, type ChatPort } from '../../src/voice/session.js';
-import { chatPort } from '../../src/voice/service.js';
+import { VoiceSession, MAX_LOOKUPS } from '../../src/voice/session.js';
+import { chatPort, createChatTarget, type ChatPort } from '../../src/voice/targets/chat.js';
 import { BRIEF_MARK, TALK_MARK } from '../../src/voice/brief.js';
 import { emptyUsage, type VoiceControl, type VoiceEvent, type VoiceUsage } from '../../src/voice/types.js';
 import { FakeSummarizer, settle } from '../endless/fake-summarizer.js';
@@ -39,6 +39,7 @@ class FakeControl implements VoiceControl {
   say(text: string): void { this.said.push(text); }
   interrupt(): void { this.interrupts += 1; }
   close(): Promise<VoiceUsage> { this.closed += 1; return Promise.resolve({ ...emptyUsage(), seconds: 7 }); }
+  update(): void {}
   /** Everything the voice model was ever given by the daemon, as one string. */
   given(): string { return JSON.stringify(this.results) + this.said.join('\n'); }
   last(): any { return this.results[this.results.length - 1]?.output; }
@@ -88,7 +89,7 @@ function open(opts: { idleMs?: number; awaitingIdleMs?: number; pingLostMs?: num
   lookups = [];
   const port: ChatPort = { ...chatPort(svc), lookup: (question) => new Promise<string>((resolve, reject) => { lookups.push({ question, resolve, reject }); }) };
   session = new VoiceSession({
-    id: 'v1', control, chat: port, project: null, now: () => clock,
+    id: 'v1', control, target: createChatTarget(port, null), directory: { thread: (n) => { const t = svc.voiceThread(n); return t ? { id: '', ...t } : null; } }, now: () => clock,
     onState: (s) => states.push(s), onEnd: (e) => ends.push(e), ...opts,
   });
   control.emit({ type: 'ready' });

@@ -119,11 +119,11 @@ describe('<Composer>', () => {
     expect((await box()).value).toBe('for thread one');
   });
 
-  it('has the mic and no Talk key: voice mode is in the Chat composer only', async () => {
+  it('has the mic and, since 4.18, the Talk key: voice mode is on every thread (ComposerTalk.test.tsx)', async () => {
     mount();
     await box();
     expect(screen.getByRole('button', { name: 'Dictate' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Talk' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Talk' })).toBeInTheDocument();
   });
 
   it('a turn in flight over an empty composer offers Stop, and typing brings Send back', async () => {

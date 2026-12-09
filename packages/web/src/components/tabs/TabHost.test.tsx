@@ -117,3 +117,16 @@ it('a CLI thread on desktop reserves the floating controls\' width on the right 
     HTMLElement.prototype.getBoundingClientRect = rect;
   }
 });
+
+// 4.18: Talk on a CLI thread. On a desktop the key sits in the thread's floating controls; a Pretty
+// thread has it in its composer (ChatView), so the floating controls have none.
+it('a CLI agent thread on a desktop has the Talk key in its floating controls; a Pretty thread has none there', () => {
+  const cli = { ...fileTab('x'), type: 'claude-code', config: {} } as unknown as Terminal;
+  useTabs.setState({ byProject: { p1: [cli] } });
+  const view = render(<TabHost terminalId="t1" />);
+  expect(screen.getByTestId('thread-floating-controls').querySelector('button[aria-label="Talk"]')).not.toBeNull();
+  view.unmount();
+  useTabs.setState({ byProject: { p1: [{ ...cli, config: { transport: 'structured' } } as Terminal] } });
+  render(<TabHost terminalId="t1" />);
+  expect(screen.getByTestId('thread-floating-controls').querySelector('button[aria-label="Talk"]')).toBeNull();
+});

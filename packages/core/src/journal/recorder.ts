@@ -551,7 +551,9 @@ export class ThreadRecorder {
       || e.subtype === 'mcp_failed'
       // The daemon's own answer to a question, or refusal of a gated tool, in an automation run
       // (sessions/thread-origin.ts): kept for the record, and the host reads the refusals from here.
-      || e.subtype === 'automation_answer' || e.subtype === 'automation_refused') {
+      || e.subtype === 'automation_answer' || e.subtype === 'automation_refused'
+      // 4.18.0: a line of a voice talk with this thread (voice/targets/thread.ts record()).
+      || e.subtype === 'voice') {
       this.write('notice', undefined, e, e);
     }
   }

@@ -50,7 +50,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const puts = () => calls.filter((c) => c.method === 'PUT');
 const statusReads = () => calls.filter((c) => c.url === '/api/voice/status');
-const keyGroup = () => screen.findByRole('group', { name: 'Key' });
+const keyGroup = () => screen.findByRole('group', { name: 'Keys' });
 const stateLine = (scope: HTMLElement) => within(scope).getByTestId('voice-key-state');
 /** The names in the open picker. */
 function pickerNames(): string[] {
@@ -69,12 +69,13 @@ describe('Settings > Voice', () => {
   it('shows the model, the key picker, the key state, the usage and the idle note', async () => {
     render(<VoiceSection />);
     const voice = await screen.findByRole('group', { name: 'Voice' });
-    expect(selectedText('Voice model', voice)).toBe('OpenAI Realtime · gpt-realtime-2.1');
+    expect(selectedText('Voice model', voice)).toBe('gpt-realtime-2.1');
+    expect(within(voice).getByRole('radio', { name: 'OpenAI Realtime' })).toHaveAttribute('aria-checked', 'true');
     expect(within(voice).getByText('A silent session ends after 3 minutes.')).toBeInTheDocument();
     const key = await keyGroup();
     expect(selectedText('OpenAI key', key)).toBe('OPENAI_API_KEY');
     expect(within(key).getByText('The secret that holds the OpenAI API key. Dispatch saves its name, not its value.')).toBeInTheDocument();
-    expect(stateLine(key)).toHaveTextContent('Voice key is set');
+    expect(stateLine(key)).toHaveTextContent('OpenAI key is set');
     const usage = screen.getByRole('group', { name: 'Usage' });
     expect(usage).toHaveTextContent('$1.24');
     expect(usage).toHaveTextContent('12 min in 3 sessions');
@@ -127,7 +128,7 @@ describe('Settings > Voice', () => {
       pickOption('OpenAI key', 'OPENAI_TEAM_KEY');
       await waitFor(() => expect(puts()).toHaveLength(1));
       expect(puts()[0]).toEqual({ url: '/api/voice/settings', method: 'PUT', body: { secretName: 'OPENAI_TEAM_KEY' } });
-      await waitFor(() => expect(stateLine(key)).toHaveTextContent('Voice key is set'));
+      await waitFor(() => expect(stateLine(key)).toHaveTextContent('OpenAI key is set'));
       expect(selectedText('OpenAI key', key)).toBe('OPENAI_TEAM_KEY');
       expect(statusReads()).toHaveLength(2);
       // The status was read after the save.
@@ -153,7 +154,7 @@ describe('Settings > Voice', () => {
       const real = fetchMock.getMockImplementation()!;
       render(<VoiceSection />);
       const key = await keyGroup();
-      expect(stateLine(key)).toHaveTextContent('Voice key is set');
+      expect(stateLine(key)).toHaveTextContent('OpenAI key is set');
       await waitFor(() => expect(pickerNames()).toContain('GROQ_API_KEY'));
       // The next status answer waits.
       fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -169,7 +170,7 @@ describe('Settings > Voice', () => {
       await waitFor(() => expect(answerStatus).not.toBeNull());
       expect(puts()).toHaveLength(1);
       expect(stateLine(key)).toHaveTextContent('Checking the key.');
-      expect(key).not.toHaveTextContent('Voice key is set');
+      expect(key).not.toHaveTextContent('OpenAI key is set');
       expect(key).not.toHaveTextContent('has no value');
       answerStatus!();
       await waitFor(() => expect(stateLine(key)).toHaveTextContent('The secret GROQ_API_KEY has no value.'));
@@ -200,7 +201,7 @@ describe('Settings > Voice', () => {
       pickOption('OpenAI key', 'GROQ_API_KEY');
       expect(await screen.findByRole('alert')).toHaveTextContent('The change was not saved. That secret name is not valid.');
       expect(selectedText('OpenAI key', key)).toBe('OPENAI_API_KEY');
-      expect(stateLine(key)).toHaveTextContent('Voice key is set');
+      expect(stateLine(key)).toHaveTextContent('OpenAI key is set');
     });
 
     it('no secret in Doppler yet: the hint says where to add one', async () => {
@@ -229,7 +230,7 @@ describe('Settings > Voice', () => {
       render(<VoiceSection />);
       const line = stateLine(await keyGroup());
       expect(line).toHaveAttribute('data-state', 'ok');
-      expect(line.textContent).toBe('Voice key is set');
+      expect(line.textContent).toBe('OpenAI key is set');
     });
 
     it('none: no key picked', async () => {
@@ -287,20 +288,33 @@ describe('Settings > Voice', () => {
   it('saving a model writes the provider and the model, and not the key', async () => {
     render(<VoiceSection />);
     await screen.findByRole('group', { name: 'Voice' });
-    pickOption('Voice model', 'GPT-Live · gpt-live-1.1');
+    pickOption('Voice model', 'gpt-realtime-2.1-mini');
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]).toEqual({ url: '/api/voice/settings', method: 'PUT', body: { provider: 'realtime', model: 'gpt-realtime-2.1-mini' } });
+    await waitFor(() => expect(selectedText('Voice model')).toBe('gpt-realtime-2.1-mini'));
+    expect(statusReads()).toHaveLength(1);
+  });
+
+  it('a daemon before 4.18 (no key states): both providers can be picked; a pick saves the provider and its model', async () => {
+    render(<VoiceSection />);
+    await screen.findByRole('group', { name: 'Voice' });
+    fireEvent.click(screen.getByRole('radio', { name: 'GPT-Live' }));
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(puts()[0]).toEqual({ url: '/api/voice/settings', method: 'PUT', body: { provider: 'live', model: 'gpt-live-1.1' } });
-    await waitFor(() => expect(selectedText('Voice model')).toBe('GPT-Live · gpt-live-1.1'));
-    expect(statusReads()).toHaveLength(1);
+    await waitFor(() => expect(selectedText('Voice model')).toBe('gpt-live-1.1'));
+    // Only the OpenAI key, no speech to text, no voice picker.
+    expect(screen.queryByRole('combobox', { name: 'Cartesia key' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Speech to text' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Speaking voice' })).toBeNull();
   });
 
   it('a refused change goes back, with the reason of the daemon', async () => {
     putAnswer = () => ({ status: 400, body: { error: 'That voice model is not known for this voice API.' } });
     render(<VoiceSection />);
     await screen.findByRole('group', { name: 'Voice' });
-    pickOption('Voice model', 'OpenAI Realtime · gpt-realtime-2.1-mini');
+    pickOption('Voice model', 'gpt-realtime-2.1-mini');
     expect(await screen.findByRole('alert')).toHaveTextContent('The change was not saved. That voice model is not known for this voice API.');
-    expect(selectedText('Voice model')).toBe('OpenAI Realtime · gpt-realtime-2.1');
+    expect(selectedText('Voice model')).toBe('gpt-realtime-2.1');
   });
 
   it('no session yet: the last session row says so', async () => {

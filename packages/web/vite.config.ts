@@ -90,6 +90,21 @@ function vendorChunk(id: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The voice session's modules that load on demand (4.18): one "voice" chunk, behind
+ * components/voice/voiceChunk.ts. The Talk key and the store (store.ts, TalkKey.tsx, voiceText.ts)
+ * are not here: the first paint has them.
+ */
+function voiceChunkName(id: string, firstPass: boolean): string | undefined {
+  const m = /\/src\/components\/voice\/(\w+)\.tsx?$/.exec(slashes(id))?.[1];
+  if (!m) return undefined;
+  // The voice chunk imports the store. Without a name the store stays in the chunk of the first
+  // view that imports it (Chat), and the chunk would load that view's code with it.
+  if (m === 'store' || m === 'TalkKey' || m === 'voiceText') return 'views';
+  // Named in the real pass only: a manual chunk in the first pass moves the shared code of the views into the entry.
+  return !firstPass && /^(voiceChunk|useVoiceSession|VoicePanel|VoiceBar|VoiceSends|tick|pcm|pipeline)$/.test(m) ? 'voice' : undefined;
+}
+
 /** Set by sharedChunks() before the real build: module id -> "index" | "common" | "views". */
 let sharedNames: Map<string, string> | null = null;
 const FIRST_PASS = 'DISPATCH_WEB_CHUNK_PASS';
@@ -151,7 +166,7 @@ export default defineConfig({
         // The app's own shared code goes to the entry chunk (what a shell's first screen needs) or
         // to "views" (what the lazy views share); see sharedChunks above.
         manualChunks(id) {
-          return vendorChunk(id) ?? sharedNames?.get(id);
+          return vendorChunk(id) ?? voiceChunkName(id, !sharedNames) ?? sharedNames?.get(id);
         },
       },
     },

@@ -108,6 +108,13 @@ describe('JournalRecorder: a harness that streams and sends no whole message (Co
     expect(rows()[4].payload).toMatchObject({ subtype: 'mcp_failed', server: 'monarch', reason: 'timeout', durationMs: 30100 });
   });
 
+  it('a voice line in a thread (4.18.0 Talk) is kept, so it comes back after a reload', () => {
+    const { ring, rows } = setup(false);
+    ring.push({ type: 'system', subtype: 'voice', who: 'owner', text: 'add a retry' });
+    expect(rows().map((r) => r.kind)).toEqual(['notice']);
+    expect((rows()[0].payload as any).text).toBe('add a retry');
+  });
+
   it('an empty or blank streamed block makes no row', () => {
     const { ring, rows } = setup(false);
     ring.push(se({ type: 'message_start' }));

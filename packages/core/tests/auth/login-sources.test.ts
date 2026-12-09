@@ -163,6 +163,7 @@ describe('every place that starts claude takes its login from the account', () =
     'endless/turn-runner.ts': { sites: 1, login: 'a Chat turn: the `loginEnv` of Chat\'s account (its own, else the default)' },
     'endless/summarizer-claude.ts': { sites: 1, login: 'a Chat compaction: the `loginEnv` of Chat\'s account (its own, else the default)' },
     'endless/lookup.ts': { sites: 1, login: 'a voice lookup (read only): the `loginEnv` of Chat\'s account (its own, else the default)' },
+    'voice/pipeline/mind.ts': { sites: 1, login: 'the voice mind of a pipeline provider (4.18.0): `claude` on the default Claude account (claudeLogins.processEnv), Haiku 5.5, no built-in tool, only the in-process voice tools' },
     'voice/runner.ts': { sites: 1, login: 'the voice tool runner (4.17.0): NO login. A dummy API key and a loopback stub as the model address; it never runs a model, only `mcp_call`' },
     'sessions/cli-namer.ts': { sites: 1, login: 'a thread title: `env(accountId)` of the thread that is named' },
     'assist/run.ts': { sites: 2, login: 'a plugin assist call: `accountEnv` of the request, else of the default (the second place only asks "usable?")' },

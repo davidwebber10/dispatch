@@ -9,7 +9,9 @@ import { VoiceError, type VoiceService } from '../voice/service.js';
  *
  *   GET  /api/voice/status                  key set or not, settings, the open session, usage
  *   PUT  /api/voice/settings                { provider?, model?, secretName? }   (the NAME of a secret, never a value)
- *   POST /api/voice/session                 { sdp, project } -> 201 { id, sdp (the answer), provider, model }
+ *   POST /api/voice/session                 { sdp, target } -> 201 { id, sdp (the answer), provider, model, target }
+ *                                           target: { kind: 'chat', project } | { kind: 'thread', id }; `project` alone means Chat (4.17.0)
+ *   POST /api/voice/session/:id/target      { target } -> { ok, target }: the same call moves to another target (4.18.0)
  *   POST /api/voice/session/:id/ping        the browser's heartbeat
  *   POST /api/voice/session/:id/interrupt   stop the voice mid-sentence
  *   POST /api/voice/session/:id/end         end the session (also sent as a beacon when the page closes)
@@ -19,7 +21,7 @@ import { VoiceError, type VoiceService } from '../voice/service.js';
 export function createVoiceRouter(svc: VoiceService): Router {
   const router = policyRouter();
   const fail = (res: any, err: unknown) => {
-    if (err instanceof VoiceError) { res.status(err.status).json({ error: err.message, code: err.code }); return; }
+    if (err instanceof VoiceError) { res.status(err.status).json({ error: err.message, code: err.code, ...(err.extra ?? {}) }); return; }
     console.error('[voice] request failed:', err);
     res.status(500).json({ error: 'Internal server error' });
   };
@@ -28,12 +30,28 @@ export function createVoiceRouter(svc: VoiceService): Router {
     try { res.json(await svc.status()); } catch (err) { fail(res, err); }
   });
 
-  router.put('/settings', ownerOnlyStrict, (req, res) => {
-    try { res.json({ settings: svc.setSettings(req.body ?? {}) }); } catch (err) { fail(res, err); }
+  router.put('/settings', ownerOnlyStrict, async (req, res) => {
+    try { res.json({ settings: await svc.updateSettings(req.body ?? {}) }); } catch (err) { fail(res, err); }
+  });
+
+  // 4.18.0: the voices of a provider (its API, or a curated list), and a short WAV preview of one.
+  router.get('/voices', async (req, res) => {
+    try { res.json(await svc.voices(req.query.provider)); } catch (err) { fail(res, err); }
+  });
+
+  router.post('/preview', ownerOnlyStrict, async (req, res) => {
+    try {
+      const wav = await svc.preview(req.body?.provider, req.body?.voice);
+      res.status(200).type('audio/wav').set('Cache-Control', 'no-store').send(wav);
+    } catch (err) { fail(res, err); }
   });
 
   router.post('/session', ownerOnlyStrict, async (req, res) => {
-    try { res.status(201).json(await svc.start({ sdp: req.body?.sdp, project: req.body?.project ?? null })); } catch (err) { fail(res, err); }
+    try { res.status(201).json(await svc.start({ sdp: req.body?.sdp, project: req.body?.project ?? null, target: req.body?.target, transport: req.body?.transport })); } catch (err) { fail(res, err); }
+  });
+
+  router.post('/session/:id/target', ownerOnlyStrict, (req, res) => {
+    try { res.json(svc.retarget(req.params.id, req.body?.target)); } catch (err) { fail(res, err); }
   });
 
   router.post('/session/:id/ping', ownerOnlyStrict, (req, res) => {

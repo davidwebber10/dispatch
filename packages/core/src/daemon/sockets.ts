@@ -28,6 +28,8 @@ export interface DaemonSockets {
   structured: WebSocketServer;
   /** Share a thread live: the owner's presence and drafts (share/service.ts ownerSocket). */
   share: WebSocketServer;
+  /** 4.18.0: the audio of a pipeline voice session (PCM16 frames both ways). */
+  voice: WebSocketServer;
   all: WebSocketServer[];
 }
 
@@ -37,7 +39,8 @@ export function createDaemonSockets(): DaemonSockets {
   const terminal = createClientWss(wsTerminalMaxPayload()); // typed and pasted input comes through this one
   const structured = createClientWss(wsMaxPayload(), { deflate: true });
   const share = createClientWss(wsMaxPayload());
-  return { events, terminal, structured, share, all: [events, terminal, structured, share] };
+  const voice = createClientWss(256 * 1024); // audio frames of about 40 ms: no deflate
+  return { events, terminal, structured, share, voice, all: [events, terminal, structured, share, voice] };
 }
 
 export interface UpgradeInputs {
@@ -60,6 +63,8 @@ export interface UpgradeInputs {
   claudeManager: IStructuredManager;
   /** Share a thread live: the owner's presence socket. Absent: the socket opens and closes at once. */
   share?: { ownerSocket(ws: import('ws').WebSocket, terminalId: string, allowInput?: boolean): void };
+  /** 4.18.0: hand a voice audio socket to the voice service (voice/service.ts attachAudio). */
+  voiceAudio?: (sessionId: string, ws: import('ws').WebSocket) => void;
 }
 
 /**
@@ -188,6 +193,12 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
       sockets.share.handleUpgrade(request, socket, head, (ws) => {
         if (i.share && id) i.share.ownerSocket(ws, id, allowInput);
         else ws.close(1011, 'sharing is not available');
+      });
+    } else if (target.route.id === 'voice-audio') {
+      sockets.voice.handleUpgrade(request, socket, head, (ws) => {
+        // The owner's microphone: a credential-free program may not send it (it may only watch a terminal).
+        if (!allowInput || !id || !i.voiceAudio) { ws.close(4403, 'not allowed'); return; }
+        i.voiceAudio(id, ws);
       });
     } else if (target.route.id === 'terminal' || target.route.id === 'terminal-legacy') {
       sockets.terminal.handleUpgrade(request, socket, head, (ws) => {

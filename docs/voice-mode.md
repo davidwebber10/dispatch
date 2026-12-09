@@ -40,7 +40,136 @@ time of the first build.
 | Routes | `packages/core/src/routes/voice.ts` | `/api/voice/*`, owner only |
 | Chat side | `packages/core/src/endless/service.ts`, `endless/lookup.ts` | What the voice may hear and read of Chat, and the read-only lookup process |
 | Prices | `packages/core/src/analytics/pricing.ts` (`voiceCostUsd`) | The cost estimate |
-| Browser | `packages/web/src/hooks/useVoiceSession.ts`, `components/endless/VoiceBar.tsx` | WebRTC, the bar, the Talk button |
+| Browser | `packages/web/src/components/voice/` (4.18.0; was `hooks/useVoiceSession.ts`, `components/endless/VoiceBar.tsx`) | WebRTC, the bar, the Talk button, one session store above the views |
+
+## Talk to a thread: one engine, three targets (4.18.0)
+
+Plan: `docs/plans/develop-by-voice.md` (branch `plan/develop-by-voice`, approved 2026-11-30). Owner
+rule: "one single implementation in dispatch please no fragmentation". The engine is the same for
+Chat, a Pretty thread and a CLI thread. Only the target changes.
+
+| Part | File | What it does |
+|---|---|---|
+| The target interface | `voice/target.ts` | `VoiceTarget`, `TargetCaps`, `TargetEvent`, `TargetCard`. The engine reads `caps`, never a transport |
+| Chat | `voice/targets/chat.ts` | `ChatPort`, `statusForVoice`, the kickoff counter. Chat's feed becomes one turn-end event |
+| A thread | `voice/targets/thread.ts` | Pretty: the manager's events. CLI: the status edges and the transcript (read 3 s late). Caps per harness |
+| The confirm table | `voice/policy.ts` | free, echo then go, a spoken yes, the owner's own stop words. One table |
+| The gate | `voice/gate.ts` | `KickoffGate` (a yes) and `EchoHold` (the 1.5 s window after the echo) |
+| The Narrator | `voice/narrator.ts` | What is said of the target's events. The budget is code |
+| Spoken results | `voice/speak-results.ts` | The `Spoken:` line, then the summary, then the scrubbed reply. The voice suffix |
+| The prompt | `voice/prompt/base.ts`, `voice/prompt/cards.ts` | One base. The Chat card (4.17.0 text, word for word) and the thread card |
+| Thread names | `voice/directory.ts` | `read_thread` from every target |
+
+The rules (all code):
+
+- **The owner's own words go to a thread after an echo** (DV-1). The voice says the instruction back
+  in eight words or fewer. The engine holds the message 1.5 s from the end of the voice's speech (4 s
+  when the voice says nothing). "No", "wait", "stop", "scratch that" drop it. Other new words drop it
+  too, and they join the next instruction. The text that goes is the daemon's transcript, never the
+  model's text. When 80% of the tool text's words are not in the newest utterances, the text is a
+  brief: it needs a yes.
+- **A read-back and a spoken yes** for a risky word (push, merge, release, delete, send, ...), a brief,
+  allowing a tool call, stopping a thread, and words typed into a CLI thread that is in a turn.
+- **Question cards**: `question.ts` matches the words to an option ("the second one", a label word; a
+  word that two options share names neither). Echo, then go. A yes when the option has a risky word.
+- **"Stop" alone stops the voice.** "Stop the thread" and a yes interrupt the turn. Chat keeps 4.17.0:
+  `stop_chat_turn` runs when the owner's last words asked to stop.
+- **At the end of a turn** the voice says the agent's own `Spoken:` line. Each voice message to a
+  thread ends with a suffix that asks for that line; the web hides the suffix and shows a Voice mark.
+- **Progress**: a card, a turn end, an error are always said. Milestones (test counts, the first file
+  change) at most one each 30 s, at most 12 words, never while the owner speaks or in the 1.5 s after.
+- **Retarget** (DV-8): `POST /api/voice/session/:id/target` sends new instructions and tools on the
+  same call (`session.update`). What waited for the old target is dropped. The first echo after a
+  move names the thread.
+- **Limits**: 55 minutes (DV-7). The silence limit does not run while the session's thread works.
+  The server ends the owner's turn after 300 ms of silence (DV-4).
+- **Records**: each line of the talk goes into the thread's own stream as `system`/`voice` (the
+  journal keeps it). A CLI thread has no such log.
+
+What a thread can do by voice (`capsFor`):
+
+| | Send | Questions | Approvals | Stop | Progress |
+|---|---|---|---|---|---|
+| Pretty Claude Code | a turn | full | yes | yes | tools, tests, turn edges |
+| Pretty Codex | steered | options only | yes | yes | the same |
+| Pretty Grok, OpenCode | queued | none (the voice says so) | yes | yes | the same |
+| Pretty Antigravity | queued | none | none | none | turn edges, text |
+| CLI Claude Code, Codex | typed in | none | none | none (press Escape) | turn edges; Codex: turn end only |
+
+### Measurements of thread Talk (2026-11-30)
+
+One live call: headless Chrome, WebRTC, `gpt-realtime-2.1`, speech made with `say`, an isolated
+daemon with a real Pretty Claude Code thread. 72 s, $0.12.
+
+| Step | Result |
+|---|---|
+| "What are you doing right now?" | First sound 1.23 s after the end of speech. Nothing was sent to the thread |
+| "Add a line at the end of the readme that says hello from voice." | First sound (the echo) 1.92 s. The transcript words were in the thread 5.9 s after the end of speech, about 2.0 to 2.2 s after the echo ended. The thread did it and ended with its `Spoken:` line, which the voice said |
+| "Ask me with a question card whether the next line should say hello or goodbye." | First sound 0.95 s. The thread opened a card (Hello, Goodbye). The voice read it |
+| "The second one." | First sound 1.81 s. The card was answered with Goodbye 4.3 s after the end of speech |
+| "Stop." while the voice spoke | The voice stopped. The thread was not interrupted |
+
+Median first sound: 1.5 s (0.95 to 1.92 s). The window after the echo is 0.5 to 0.7 s longer than
+the plan's 1.5 s: the daemon learns that the voice stopped from the provider's events or from the
+length of the audio.
+
+## Voice providers and voices (4.18.0)
+
+Owner: "lets add all those as providers please. and then you can pick which provider you want to
+use" and "and voice selection as well in settings". The providers are more `VoiceProvider`s of the
+one engine. The session, the policy table, echo then go, the spoken yes and the lookups do not change.
+
+| Provider | Kind | Audio path | Mind | Keys (secret NAMES in Settings > Voice) |
+|---|---|---|---|---|
+| OpenAI Realtime (default) | webrtc | browser to OpenAI | `gpt-realtime-2.1` | OpenAI |
+| GPT-Live | webrtc | browser to OpenAI | GPT-Live and its backend | OpenAI |
+| Cartesia Sonic | pipeline | browser to daemon socket | Haiku 5.5 | Cartesia, plus OpenAI or Deepgram for speech-to-text |
+| ElevenLabs Flash | pipeline | browser to daemon socket | Haiku 5.5 | ElevenLabs, plus OpenAI or Deepgram |
+| Deepgram Aura | pipeline | browser to daemon socket | Haiku 5.5 | Deepgram, plus OpenAI or Deepgram |
+
+A pipeline call (`voice/pipeline/`):
+
+- **Speech-to-text** (`stt.ts`): OpenAI Realtime transcription (`gpt-4o-transcribe`) or Deepgram
+  `nova-3` streaming. Both end a turn after 300 ms of silence.
+- **The mind** (`mind.ts`): a warm `claude` process on the default Claude account, model
+  `claude-haiku-5-5`, stream-json. The voice tools are an in-process ("sdk") MCP server: each
+  tools/list and tools/call comes to the daemon on the control channel, so the mind calls the
+  session's own tools through the one policy table. No built-in tool, no user settings, and only
+  `mcp__voice__*` may run.
+- **Speech** (`speech.ts`): Cartesia `sonic-2`, ElevenLabs `eleven_flash_v2_5`, Deepgram Aura-2, each
+  streamed as PCM16 24 kHz, one sentence at a time (`splitter.ts`; the first chunk may end at a comma).
+- **The control** (`control.ts`): one `VoiceControl`. Owner speech stops the voice (barge-in): the
+  speech is aborted, the browser drops its queue (`{type:'clear'}`), the mind stops its turn. The
+  end of the voice's speech is the browser's `{type:'played'}` note, or the length of the audio.
+- **The socket**: `/api/voice/session/<id>/audio`. Up: the microphone as PCM16 24 kHz. Down: the
+  voice as PCM16 24 kHz, and `clear`.
+
+Keys: each key is the NAME of a secret, read at the start of a call. A key goes in a request header
+of the vendor only: never into a URL, an answer, an event or a log line. A pipeline provider whose
+speech key or speech-to-text key has no value shows "Needs key" and cannot be picked (409 `no_key`).
+
+Voices: `GET /api/voice/voices?provider=` (Cartesia and ElevenLabs from their APIs, kept an hour;
+Deepgram Aura-2 and the OpenAI voices from curated lists), `POST /api/voice/preview` (a short WAV,
+made with the provider's key; OpenAI voices with `gpt-4o-mini-tts`).
+
+Cost (estimates, `analytics/pricing.ts voicePipelineCostUsd`): speech-to-text by the minute (OpenAI
+$0.006, Deepgram $0.0077) and speech by 1,000 characters (Cartesia $0.03, ElevenLabs $0.05, Deepgram
+$0.03). The Haiku mind runs on the owner's Claude plan.
+
+### Measurements of the pipeline parts (2026-11-30)
+
+No Cartesia, ElevenLabs or Deepgram key is in Doppler, so no pipeline provider ran end to end. The
+parts with keys were measured with the built modules (speech clips made with `say`, streamed in real time):
+
+| Clip | OpenAI speech-to-text: final words after the end of the audio | Haiku 5.5 (warm): first text | First sentence |
+|---|---|---|---|
+| "What are you doing right now?" | 0.90 s | 0.30 s | 0.39 s |
+| "Add a line at the end of the readme..." | 1.06 s | 0.39 s | 0.56 s |
+| "Ask me with a question card..." | 0.83 s | 0.44 s | 0.50 s |
+
+So with OpenAI speech-to-text the first sentence is ready 1.3 to 1.5 s after the owner stops, before
+the speech vendor starts. The vendors state 0.1 to 0.3 s to the first audio. Deepgram's own
+speech-to-text should end the turn sooner; that is not measured.
 
 ## The hybrid voice (4.17.0)
 

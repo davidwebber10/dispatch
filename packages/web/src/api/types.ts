@@ -260,7 +260,10 @@ export interface ConvItem {
   isError?: boolean;
   // kind 'system' only: which daemon line it is. 'model' — the Pretty model switcher changed the
   // model; `text` holds the new model id (rendered with its friendly name).
-  systemKind?: 'model';
+  // 'voice' (4.18) — one line of a voice talk with this thread (the daemon's system/voice event):
+  // `voiceWho` says who, `text` holds the words (for 'tool', the tool's name), `isError` a tool that failed.
+  systemKind?: 'model' | 'voice';
+  voiceWho?: 'owner' | 'voice' | 'tool';
   ts?: string;
   uuid?: string;
   // The sequence of the item in the daemon's message journal (W3-D): the item's identity in the thread.

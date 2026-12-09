@@ -26,6 +26,7 @@ class FakeControl implements VoiceControl {
   toolResult(): void {}
   say(): void {}
   interrupt(): void {}
+  update(): void {}
   close(): Promise<VoiceUsage> { this.closed += 1; return Promise.resolve(this.usage); }
 }
 
@@ -152,7 +153,7 @@ describe('the key: the owner picks the secret that holds it', () => {
     const everything = JSON.stringify([started, await svc.status(), events, db.prepare('SELECT * FROM app_state').all(), db.prepare('SELECT * FROM voice_sessions').all(), logged]);
     expect(calls[0].key).toBe(KEY);
     expect(everything).not.toContain(KEY);
-    expect(Object.keys(started).sort()).toEqual(['id', 'model', 'provider', 'sdp']);
+    expect(Object.keys(started).sort()).toEqual(['id', 'model', 'provider', 'sdp', 'target']);
     expect(await svc.status()).not.toHaveProperty('keySecret');
   });
 });
@@ -319,7 +320,8 @@ describe('the voice routes', () => {
   it('the settings route takes the name of a secret, answers with the name, and never with a value', async () => {
     const a = app(false);
     const put = await request(a).put('/api/voice/settings').send({ secretName: 'MY_OPENAI_KEY' });
-    expect(put.body).toEqual({ settings: { provider: 'realtime', model: 'gpt-realtime-2.1', secretName: 'MY_OPENAI_KEY' } });
+    // 4.18.0: the answer also has the vendor keys (names), the voices and the speech-to-text.
+    expect(put.body).toEqual({ settings: { provider: 'realtime', model: 'gpt-realtime-2.1', secretName: 'MY_OPENAI_KEY', keys: { openai: 'MY_OPENAI_KEY', cartesia: '', elevenlabs: '', deepgram: '' }, voices: {}, stt: 'openai' } });
     expect((await request(a).put('/api/voice/settings').send({ secretName: 'sk-proj-pasted-value' })).status).toBe(400);
     const status = await request(a).get('/api/voice/status');
     expect(status.body.keyState).toBe('ok');
@@ -328,7 +330,8 @@ describe('the voice routes', () => {
   it('no secret picked: 409 with the code and the words the page shows', async () => {
     const r = await request(app(false)).post('/api/voice/session').send({ sdp: OFFER });
     expect(r.status).toBe(409);
-    expect(r.body).toEqual({ error: 'Pick a voice key in Settings.', code: 'no_key' });
+    // 4.18.0: the answer names the provider, so the page can name the key.
+    expect(r.body).toEqual({ error: 'Pick a voice key in Settings.', code: 'no_key', provider: 'realtime' });
   });
 });
 

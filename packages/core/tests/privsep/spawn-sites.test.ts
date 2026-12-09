@@ -89,6 +89,7 @@ const SPAWN_SITES = [
   'tools/auth-probe.ts',
   'tools/installer.ts',
   'update/apply.ts',
+  'voice/pipeline/mind.ts', // the pipeline voice's Haiku mind: `claude` (child_process.spawn), 4.18.0
 ];
 
 /** Ways to run code or start a process that the guard does not see. None may appear in the daemon. */
