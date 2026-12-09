@@ -236,7 +236,17 @@ import DispatchKit
         connection = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
+        leaveTheBuiltInRoute()
         await signOutTailscaleNode()
+    }
+
+    /// The next pairing goes on the direct route (security check 4, F4): the built-in node starts again only after a
+    /// pairing. A connect that read the old route stops.
+    private func leaveTheBuiltInRoute() {
+        route = DirectRoute()
+        routeGeneration += 1
+        tailscaleFailures = 0
+        tailscaleRetry?.cancel(); tailscaleRetry = nil
     }
 
     // MARK: Tailscale (security A4)
@@ -546,6 +556,7 @@ import DispatchKit
         connection = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
+        leaveTheBuiltInRoute()
         await stopSocket()
         await signOutTailscaleNode()                // MARK: Tailscale (security A4)
     }

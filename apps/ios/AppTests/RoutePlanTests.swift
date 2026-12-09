@@ -1,5 +1,6 @@
 import XCTest
 import Network
+import Synchronization
 import DispatchKit
 @testable import DispatchApp
 
@@ -26,8 +27,43 @@ struct DeadNodeRoute: DaemonRoute {
 /// The machine at the Mac's address is `HostileServer` on a 100.64/10 address of this Mac (the Tailscale app): it
 /// never proves. HTTP answers from the scene (as the Mac through the node), and it answers each proof with junk, so a
 /// client on the direct route never sends the cookie. The socket is real: it takes the configuration of its plan.
+/// A route as `TailscaleRoute`: its configuration throws while the node is not signed in.
+struct SwitchedNodeRoute: DaemonRoute {
+    final class Flag: Sendable { let up = Mutex(true) }
+    let flag: Flag
+    var kind: RouteKind { .tailscale }
+    func configuration() async throws -> URLSessionConfiguration {
+        guard flag.up.withLock({ $0 }) else { throw URLError(.notConnectedToInternet) }
+        return try await DeadNodeRoute().configuration()
+    }
+    func proxy() async -> ProxyConfiguration? { nil }
+}
+
 @MainActor
 final class RoutePlanTests: XCTestCase {
+    /// Security check 4, F4: "Pair again" or a revoke on the built-in route sets the direct route, so the next
+    /// pairing (a Wi-Fi address) works with no new launch.
+    func testPairAgainOnTheBuiltInRouteThenANewPairingOnTheDirectRoute() async throws {
+        var env = try XCTUnwrap(AppEnvironment.scene(named: "chat"))
+        env.cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("f4-\(UUID().uuidString).sqlite")
+        env.transport = AppEnvironment.scene(named: "pairing")?.transport      // the Mac's routes and its sign-in
+        env.defaults.set(true, forKey: TailscaleController.wantedKey)
+        env.defaults.set(true, forKey: TailscaleController.signedInKey)
+        let m = AppModel(environment: env)
+        let node = TestTailscaleNode(runs: true), defaults = env.defaults
+        let flag = SwitchedNodeRoute.Flag()
+        m.makeTailscale = { (TailscaleController(node: node, defaults: defaults), SwitchedNodeRoute(flag: flag)) }
+        await m.start()
+        await waitFor(.seconds(5)) { m.clientRouteKind == .tailscale }
+        XCTAssertEqual(m.clientRouteKind, .tailscale)
+        await m.pairAgain()                                          // the node signs out
+        flag.up.withLock { $0 = false }                              // as TailscaleRoute after a sign-out: no node
+        XCTAssertEqual(m.route.kind, .direct, "the route stays built-in after Pair again")
+        try await m.pair(address: DaemonAddress("192.168.1.20:3456")!, code: "ABCD2345", plainHTTPConfirmed: true)
+        XCTAssertEqual(m.phase, .ready)
+        XCTAssertEqual(m.route.kind, .direct)
+    }
+
     static let junkProof = #"{"proof":"\#(String(repeating: "00", count: 32))"}"#
 
     static func tailnetAddress() -> String? {
