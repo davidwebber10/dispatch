@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import Photos
+import ImageIO
 import DispatchKit
 
 /// `images`: a grid of the pictures (loaded with the cookie from the Mac only, never from another address); a tap
@@ -84,7 +86,7 @@ struct ImagePager: View {
             Theme.Color.itemPagerBg.swiftUI.ignoresSafeArea()
             TabView(selection: $index) {
                 ForEach(Array(pictures.enumerated()), id: \.element.id) { k, f in
-                    ZoomPage(dropId: dropId, file: f, files: files).tag(k)
+                    ZoomPage(dropId: dropId, file: f, files: files, kept: InboxItem.pagerKeeps(k, current: index)).tag(k)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: pictures.count > 1 ? .automatic : .never))
@@ -106,9 +108,12 @@ struct ImagePager: View {
 
     private var current: InboxFile? { pictures.indices.contains(index) ? pictures[index] : nil }
 
+    /// Save: the original file goes to Photos (no decode in the app).
     private func save() async {
-        guard let f = current, let url = try? await files.file(dropId: dropId, f), let image = UIImage(contentsOfFile: url.path) else { return }
-        UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+        guard let f = current, let url = try? await files.file(dropId: dropId, f) else { return }
+        try? await PHPhotoLibrary.shared().performChanges {
+            _ = PHAssetCreationRequest.creationRequestForAssetFromImage(atFileURL: url)
+        }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         saved = true
     }
@@ -119,20 +124,40 @@ struct ImagePager: View {
     }
 }
 
-/// One picture in a scroll view that zooms (1 to 4 times).
+/// One picture in a scroll view that zooms (1 to 4 times). It is decoded only while it is the current page or a
+/// neighbour (`InboxItem.pagerKeeps`): at most 3 decoded pictures, each at 4,096 pixels on its long side at most.
 private struct ZoomPage: View {
     let dropId: String
     let file: InboxFile
     let files: InboxFileLoader
+    let kept: Bool
     @State private var image: UIImage?
 
     var body: some View {
-        ZoomView(image: image)
+        ZoomView(image: kept ? image : nil)
             .accessibilityLabel(file.name)
-            .task(id: file.id) {
+            .task(id: kept) {
+                guard kept else { image = nil; return }
                 guard let url = try? await files.file(dropId: dropId, file) else { return }
-                image = await Built.make { UIImage(contentsOfFile: url.path)?.preparingForDisplay() }.value
+                image = await Built.make { InboxPicture.display(url) }.value
             }
+    }
+}
+
+/// A picture for the screen: the pixel size is read from the image source first, then the picture is decoded through
+/// `CGImageSourceCreateThumbnailAtIndex` at `InboxItem.imageDecodeSide` (never the whole of a 20,000 by 20,000 file).
+enum InboxPicture {
+    nonisolated static func display(_ url: URL) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
+        let w = (props[kCGImagePropertyPixelWidth] as? Int) ?? 0, h = (props[kCGImagePropertyPixelHeight] as? Int) ?? 0
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: InboxItem.imageDecodeSide(width: w, height: h),
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
     }
 }
 

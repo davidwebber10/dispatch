@@ -16,7 +16,7 @@ struct InboxDetailScreen: View {
         self.app = app
         self.nav = nav
         _model = State(initialValue: InboxDetailModel(id: id, store: app.side.inbox, api: app.side.api))
-        _files = State(initialValue: InboxFileLoader(pageId: id, box: app.side.api))
+        _files = State(initialValue: InboxFileLoader(pageId: id, box: app.side.api, downloader: app.inboxDownloader))
     }
 
     var body: some View {
@@ -40,6 +40,11 @@ struct InboxDetailScreen: View {
         .onChange(of: nav.dropEvents) {
             guard let e = nav.dropEvent, e.id == model.id else { return }
             Task { await model.dropChanged(deleted: e.deleted) }
+        }
+        // The page left the stack (Back, another item in its place, the Inbox closed): its downloads stop and its
+        // files go. Not `onDisappear`: the picture pager's full-screen cover makes the page disappear too.
+        .onChange(of: nav.path) { _, path in
+            if !path.contains(model.id) { let f = files; Task { await f.close() } }
         }
         .onChange(of: model.phase) { _, p in
             if p == .gone { nav.itemGone(model.id) }

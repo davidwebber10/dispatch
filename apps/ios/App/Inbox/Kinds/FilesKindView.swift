@@ -8,6 +8,8 @@ struct FilesKindView: View {
     let drop: InboxDrop
     let files: InboxFileLoader
     @State private var busy: String?
+    /// The line of the file that loads: "Loading… 3.1 MB of 20.0 MB".
+    @State private var progress: String?
     @State private var problem: String?
 
     var body: some View {
@@ -28,7 +30,7 @@ struct FilesKindView: View {
                             .foregroundStyle(Theme.Color.accent.swiftUI)
                         VStack(alignment: .leading, spacing: Theme.Metric.previewTop) {
                             Text(f.name).themeText(Theme.Text.inboxTitle).foregroundStyle(Theme.Color.text.swiftUI).lineLimit(2)
-                            Text(busy == f.id ? "Loading…" : "\(InboxItem.size(f.size)) · \(f.type)")
+                            Text(busy == f.id ? (progress ?? "Loading…") : "\(InboxItem.size(f.size)) · \(f.type)")
                                 .themeText(Theme.Text.meta).foregroundStyle(Theme.Color.dim.swiftUI).lineLimit(1)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -51,11 +53,22 @@ struct FilesKindView: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// The file on disk, or nil with the reason. A file above 200 MB gives only the line (no Share of nothing).
     private func load(_ f: InboxFile) async -> URL? {
-        busy = f.id; problem = nil
-        defer { busy = nil }
-        do { return try await files.file(dropId: drop.id, f) }
-        catch { problem = "Could not load \(f.name)."; return nil }
+        busy = f.id; problem = nil; progress = nil
+        defer { busy = nil; progress = nil }
+        do {
+            return try await files.file(dropId: drop.id, f) { received, expected in
+                let line = InboxItem.progressText(received: received, expected: expected)
+                Task { @MainActor in progress = line }
+            }
+        } catch InboxFileLoader.Problem.tooLarge {
+            problem = InboxItem.fileTooLargeText; return nil
+        } catch InboxFileLoader.Problem.closed {
+            return nil
+        } catch {
+            problem = "Could not load \(f.name)."; return nil
+        }
     }
 
     private func open(_ f: InboxFile) async {

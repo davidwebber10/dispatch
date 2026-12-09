@@ -265,4 +265,34 @@ import Testing
         #expect(InboxItem.tableCopyText("a,b") == "a,b")
         #expect(InboxItem.tableCopyText(String(repeating: "a", count: 1024 * 1024 + 1)) == nil)
     }
+
+    // MARK: Files and pictures (review G7)
+
+    @Test func aFileAbove200MBIsNotLoaded() {
+        let mb = 1024 * 1024
+        #expect(InboxItem.fileLimit == 200 * mb)
+        #expect(!InboxItem.fileTooLarge(declared: 200 * mb, expected: nil, received: 0))
+        #expect(InboxItem.fileTooLarge(declared: 200 * mb + 1, expected: nil, received: 0), "the size of the list")
+        #expect(InboxItem.fileTooLarge(declared: 10, expected: Int64(200 * mb + 1), received: 0), "Content-Length")
+        #expect(InboxItem.fileTooLarge(declared: 10, expected: 10, received: Int64(200 * mb + 1)), "the bytes that came")
+        #expect(!InboxItem.fileTooLarge(declared: 10, expected: -1, received: 5), "no Content-Length")
+        #expect(InboxItem.fileTooLargeText == "This file is too large to open on the iPhone.")
+    }
+
+    @Test func theProgressLine() {
+        #expect(InboxItem.progressText(received: 1_258_291, expected: 20_971_520) == "Loading… 1.2 MB of 20.0 MB")
+        #expect(InboxItem.progressText(received: 2_048, expected: nil) == "Loading… 2 KB")
+        #expect(InboxItem.progressText(received: 0, expected: -1) == "Loading…")
+    }
+
+    @Test func aPictureDecodesAt4096PixelsAtMost() {
+        #expect(InboxItem.imageDecodeSide(width: 20_000, height: 20_000) == 4_096)
+        #expect(InboxItem.imageDecodeSide(width: 1_200, height: 800) == 1_200)
+        #expect(InboxItem.imageDecodeSide(width: 0, height: 0) == 1)
+    }
+
+    @Test func thePagerKeepsThreePictures() {
+        #expect((0..<10).filter { InboxItem.pagerKeeps($0, current: 4) } == [3, 4, 5])
+        #expect((0..<10).filter { InboxItem.pagerKeeps($0, current: 0) } == [0, 1])
+    }
 }
