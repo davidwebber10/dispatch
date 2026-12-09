@@ -33,14 +33,14 @@ struct AppEnvironment {
     static let sceneAddress = "http://mini.tail1a2b.ts.net:3456"
 
     /// A scene of the app bundle. Each launch starts it fresh: its own defaults and an empty cache.
-    /// Each scene starts paired, but `pairing` (no credential and no address).
+    /// Each scene starts paired, but `pairing` and the scenes whose name starts with `pairing-` (no credential and no address).
     static func scene(named name: String) -> AppEnvironment? {
         guard let dir = Bundle.main.url(forResource: "Scenes", withExtension: nil)?.appendingPathComponent(name, isDirectory: true),
               FileManager.default.fileExists(atPath: dir.path) else { return nil }
         let suite = "dispatch.scene.\(name)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
-        let paired = name != "pairing"
+        let paired = !name.hasPrefix("pairing")
         if paired { defaults.set(sceneAddress, forKey: AppModel.addressKey) }
         let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("scene-\(name).sqlite")
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: cacheURL.path + suffix) }

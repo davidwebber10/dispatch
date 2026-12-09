@@ -151,6 +151,25 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(m.environment.credentials.read())
     }
 
+    /// Review C8: a 4.21 daemon signs the phone in, but its whoami names no device. The pairing throws the update
+    /// text, the phone removes the device that the sign-in made, and keeps no credential.
+    func testA4_21DaemonSaysUpdateAndRemovesTheNewDevice() async throws {
+        let gate = GateTransport(scene: "pairing-421")
+        let m = try model(scene: "pairing-421", transport: gate)
+        await m.start()
+        XCTAssertEqual(m.phase, .pairing(address: nil))
+        let address = DaemonAddress("mini.tail1a2b.ts.net:3456")!
+        do {
+            try await m.pair(address: address, code: "ABCD2345")
+            XCTFail("no error")
+        } catch {
+            XCTAssertEqual(AppModel.pairingMessage(for: error, address: address), "Update Dispatch on the Mac to 4.22.0 or later")
+        }
+        XCTAssertEqual(m.phase, .pairing(address: nil))
+        XCTAssertNil(m.environment.credentials.read())
+        XCTAssertEqual(gate.count("/api/access/devices/dev-old"), 1)
+    }
+
     func testThePairingMessages() {
         let a = DaemonAddress("mini.tail1a2b.ts.net:3456")!
         XCTAssertEqual(AppModel.pairingMessage(for: DaemonError.http(status: 429, error: "too_many_tries"), address: a), "Too many tries. Wait one minute.")

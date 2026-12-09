@@ -87,11 +87,26 @@ import DispatchKit
         guard let normalized = PairingLink.normalize(code: code) else { throw PairingInput.Problem.badCode }
         let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: try await makeTransport(), appVersion: environment.appVersion)
         try await candidate.login(code: normalized)
+        try await refuseADaemonWithNoDeviceId(candidate)
         // A new pairing (maybe with another Mac): the old rows go.
         if environment.defaults.string(forKey: Self.addressKey) != address.url.absoluteString { wipeLocal() }
         environment.defaults.set(address.url.absoluteString, forKey: Self.addressKey)
         phase = .ready
         await connect(to: address)
+    }
+
+    /// Right after a sign-in: a whoami with no device id is a daemon older than 4.22.0 (G2). Each later check would
+    /// send the phone back to pairing with no word, and each try would add a device on the Mac. So the phone asks
+    /// the Mac to remove the device that the sign-in just made (`GET /api/access/devices` names it as
+    /// `currentDeviceId`, 4.21 has it), forgets the credential, and throws the update text (G1).
+    private func refuseADaemonWithNoDeviceId(_ candidate: DaemonClient) async throws {
+        guard let who: WhoAmI = try? await candidate.get("/api/whoami"), who.kind == "owner", (who.deviceId ?? "").isEmpty else { return }
+        struct Devices: Decodable, Sendable { var currentDeviceId: String? }
+        if let devices: Devices = try? await candidate.get("/api/access/devices"), let id = devices.currentDeviceId, !id.isEmpty {
+            _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)")
+        }
+        environment.credentials.clear()
+        throw PairingProblem.daemonTooOld
     }
 
     /// Forgets the pairing on this phone: the credential and the cache go, the address stays.
@@ -298,6 +313,11 @@ import DispatchKit
 
     static let wrongCodeText = "That code is not correct, or it is too old. Make a new code on the Mac."
 
+    enum PairingProblem: Error, Equatable {
+        /// The Mac signed the phone in, but its whoami names no device: Dispatch on the Mac is older than 4.22.0.
+        case daemonTooOld
+    }
+
     static func pairingMessage(for error: Error, address: DaemonAddress) -> String {
         switch error {
         case PairingInput.Problem.badCode, DaemonError.http(status: 401, _), DaemonError.http(status: 400, _):
@@ -308,6 +328,8 @@ import DispatchKit
             return "Too many tries. Wait one minute."
         case DaemonError.redirected:
             return DaemonError.redirectedText
+        case PairingProblem.daemonTooOld:
+            return updateText
         case DaemonError.http(status: 404, _), DaemonError.badAnswer:
             return "\(address.url.host(percentEncoded: false) ?? address.firstLabel) does not answer like Dispatch. Check the address."
         default:
