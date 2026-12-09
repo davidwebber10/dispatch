@@ -6,6 +6,7 @@ import { api } from '../../api/client';
 import { useProjects } from '../../stores/projects';
 import { useTabs } from '../../stores/tabs';
 import { useAccounts } from '../../stores/accounts';
+import { signInKey, useSignInRecovered } from '../../stores/signInRecovered';
 import type { AccountsView } from '../../api/types';
 
 const view = (): AccountsView => ({
@@ -513,5 +514,26 @@ describe('<AccountsSection> removing an Antigravity account', () => {
     fireEvent.click(within(page).getByRole('button', { name: 'Remove account' }));
     await screen.findByText(/No thread is set to "Work"/);
     expect(screen.queryByText(/removed-accounts/)).toBeNull();
+  });
+});
+
+// Review A8 (4.22.0): a sign-in in Settings reaches the signed-out card of that account. The card's
+// frame names the thread type (`antigravity`); Settings names the account provider (`agy`).
+describe('<AccountsSection> a finished Antigravity sign-in reaches the signed-out cards', () => {
+  it('the card of an antigravity thread on that account hears it', async () => {
+    useSignInRecovered.setState({ at: {} });
+    const agy: AccountsView = { ...view(), agy: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'a2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }], defaults: { claude: 'w1', codex: 'cli', agy: 'cli' } };
+    vi.spyOn(api, 'getAccounts').mockResolvedValue(agy);
+    const waiting = { id: 'as1', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/auth?x=1', error: null } as any;
+    vi.spyOn(api, 'accountsAgyLogin').mockResolvedValue(waiting);
+    vi.spyOn(api, 'accountsAgyLoginStatus').mockResolvedValue({ session: waiting });
+    vi.spyOn(api, 'accountsAgyLoginCode').mockResolvedValue({ ...waiting, status: 'complete', url: null });
+    render(<AccountsSection />);
+    const page = await openAccount('Antigravity: Second', 'agy', 'a2');
+    fireEvent.click(await within(page).findByRole('button', { name: 'Sign in to Second' }));
+    fireEvent.change(await screen.findByLabelText('Sign-in code'), { target: { value: 'CODE' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish sign-in' }));
+    // The key that SignedOutCard reads for a frame { provider: 'antigravity', accountId: 'a2' }.
+    await waitFor(() => expect(useSignInRecovered.getState().at[signInKey('antigravity', 'a2')]).toBeGreaterThan(0));
   });
 });
