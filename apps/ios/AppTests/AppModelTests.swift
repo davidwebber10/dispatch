@@ -454,6 +454,24 @@ final class AppModelTailscaleTests: XCTestCase {
         XCTAssertEqual(m.facts?.deviceId, "dev-scene")
     }
 
+    /// Review F9: after the first pairing the built-in node is there (Settings does not say "This build has no
+    /// built-in Tailscale"), and the route is picked.
+    func testTheFirstPairingSetsUpTheNode() async throws {
+        var env = try XCTUnwrap(AppEnvironment.scene(named: "pairing"))
+        env.cacheURL = cacheURL
+        env.defaults.set(true, forKey: TailscaleController.wantedKey)
+        env.defaults.set(true, forKey: TailscaleController.signedInKey)
+        let m = AppModel(environment: env)
+        let node = TestTailscaleNode(), defaults = env.defaults
+        m.makeTailscale = { (TailscaleController(node: node, defaults: defaults), StandInTailscaleRoute()) }
+        await m.start()
+        XCTAssertNil(m.tailscale)
+        try await m.pair(address: DaemonAddress("mini.tail1a2b.ts.net:3456")!, code: "ABCD2345")
+        XCTAssertNotNil(m.tailscale)
+        await waitFor(.seconds(3)) { m.route.kind == .tailscale }
+        XCTAssertEqual(m.route.kind, .tailscale)
+    }
+
     /// Review question 2: iOS can take the loopback listener back while the app is suspended. At the foreground a
     /// whoami with a limit of 3 s finds it, and the node starts again.
     func testADeadLoopbackAtTheForegroundRestartsTheNode() async throws {

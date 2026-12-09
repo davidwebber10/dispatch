@@ -140,6 +140,9 @@ import DispatchKit
         clearFallback()                             // MARK: Settings (a fallback of an older pairing is not kept)
         environment.defaults.set(address.url.absoluteString, forKey: Self.addressKey)
         phase = .ready
+        // MARK: Tailscale (a first pairing has had no start: the node and the route of the new address)
+        setUpTailscale()
+        applyRoute()
         await connect(to: address)
     }
 
