@@ -135,6 +135,7 @@ import DispatchKit
         try await refuseADaemonWithNoDeviceId(candidate)
         // A new pairing (maybe with another Mac): the old rows go.
         if environment.defaults.string(forKey: Self.addressKey) != address.url.absoluteString { wipeLocal() }
+        clearFallback()                             // MARK: Settings (a fallback of an older pairing is not kept)
         environment.defaults.set(address.url.absoluteString, forKey: Self.addressKey)
         phase = .ready
         await connect(to: address)
@@ -186,6 +187,8 @@ import DispatchKit
         if credentialLocked, phase == .ready { await start(); return }
         // MARK: Tailscale
         guard phase == .ready else { return }
+        // MARK: Settings (the fallback is for a moment: each foreground tries the first address again)
+        if usingFallback, let address { await connect(to: address); return }
         retryTailscale(force: true)
         if await tailscaleLoopbackIsDead() { await tailscale?.restart(); return }
         guard let socket else { return }
@@ -225,6 +228,8 @@ import DispatchKit
 
     /// `kind`: the route of the client that asked (a failure counts for the built-in route only on it).
     private func runCheck(_ client: DaemonClient, kind: RouteKind) async {
+        // MARK: Settings (an answer of the fallback address never clears the credential or the cache)
+        if let first = address, client.address != first { await runFallbackCheck(client, first: first); return }
         let answer = await client.checkWhoami()
         // The answer of a client that is gone: only a revoke counts (the new client has its own check).
         guard self.client === client else {
@@ -334,6 +339,7 @@ import DispatchKit
         facts = nil
         lastUnreachable = nil
         environment.defaults.removeObject(forKey: Self.macNameKey)
+        clearFallback()                             // MARK: Settings
         // MARK: Notifications
         push.forget()
     }
@@ -400,8 +406,12 @@ import DispatchKit
         guard !environment.isScene, pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
         pathSeen = false
-        monitor.pathUpdateHandler = { [weak self] _ in
-            Task { @MainActor in await self?.pathChanged() }
+        monitor.pathUpdateHandler = { [weak self] path in
+            let up = path.status == .satisfied
+            Task { @MainActor in
+                self?.networkAvailable = up
+                await self?.pathChanged()
+            }
         }
         monitor.start(queue: .main)
         pathMonitor = monitor
@@ -561,11 +571,21 @@ import DispatchKit
     /// The address of the client of now (the fallback or the first), else the first.
     var reachedAddress: DaemonAddress? { client?.address ?? address }
     @ObservationIgnored private var fallbackMisses = 0
+    /// The phone has a network path (the path monitor; true until it says otherwise). No fallback without one.
+    @ObservationIgnored var networkAvailable = true
+    /// The fallback address answered as another machine: it is not used again in this launch.
+    @ObservationIgnored private var fallbackRefused = false
+    /// The line of Settings after the fallback address answered as another machine.
+    private(set) var fallbackNotice: String?
+    static let fallbackNotMyMacText = "The fallback address did not answer as your Mac."
 
     private func loadSettings() {
         let d = environment.defaults
         macNameOverride = d.string(forKey: Self.macNameOverrideKey).flatMap { $0.isEmpty ? nil : $0 }
-        fallbackAddress = d.string(forKey: Self.fallbackKey).flatMap(DaemonAddress.init)
+        // Only https or a Tailscale address (an older build kept a Wi-Fi address: it is dropped).
+        if let kept = d.string(forKey: Self.fallbackKey) {
+            if case .success(let a) = DaemonAddress.parseFallback(kept) { fallbackAddress = a } else { d.removeObject(forKey: Self.fallbackKey) }
+        }
         toolCalls = d.string(forKey: Self.toolCallsKey).flatMap(ToolCallsMode.init(rawValue:)) ?? .hidden
     }
 
@@ -575,24 +595,60 @@ import DispatchKit
         environment.defaults.set(macNameOverride, forKey: Self.macNameOverrideKey)
     }
 
-    /// Keeps the fallback address (nil: none). The caller checked it: `DaemonAddress` rules, and the plain-HTTP
-    /// question for an address that is not private. With no fallback the client goes back to the first address.
+    /// Keeps the fallback address (nil: none). The caller checked it with `DaemonAddress.parseFallback` (https or a
+    /// Tailscale address). With no fallback the client goes back to the first address.
     func setFallbackAddress(_ a: DaemonAddress?) {
         fallbackAddress = a
         fallbackMisses = 0
+        fallbackRefused = false
+        fallbackNotice = nil
         environment.defaults.set(a?.url.absoluteString, forKey: Self.fallbackKey)
         if a == nil, usingFallback, let address { Task { await connect(to: address) } }
     }
 
-    /// Two checks in a row with no answer on the direct route: the other address (the fallback, or back to the
-    /// first). The built-in Tailscale route goes to the direct route first (`tailscaleCheck`).
+    /// A check of the first address: after two in a row with no answer on the direct route, and with a network, the
+    /// fallback address. The built-in Tailscale route goes to the direct route first (`tailscaleCheck`).
     private func fallbackCheck(answered: Bool) {
-        guard let fallbackAddress, let address, route.kind == .direct, phase == .ready else { fallbackMisses = 0; return }
-        fallbackMisses = answered ? 0 : fallbackMisses + 1
+        guard let fallbackAddress, route.kind == .direct, phase == .ready, !fallbackRefused else { fallbackMisses = 0; return }
+        if answered { fallbackMisses = 0; return }
+        guard networkAvailable else { return }
+        fallbackMisses += 1
         guard fallbackMisses >= 2 else { return }
         fallbackMisses = 0
-        let other = usingFallback ? address : fallbackAddress
-        Task { [weak self] in await self?.connect(to: other) }
+        Task { [weak self] in await self?.connect(to: fallbackAddress) }
+    }
+
+    /// The check of a client on the fallback address. Its answer never clears the credential or the cache and never
+    /// shows the pairing screen. A 401, or a whoami that does not name this iPhone's device: another machine has the
+    /// address; the app goes back to the first address and does not use the fallback again in this launch. No
+    /// answer: back to the first address.
+    private func runFallbackCheck(_ client: DaemonClient, first: DaemonAddress) async {
+        let known = deviceId ?? cache.value(Self.pairKey)
+        let answer: FallbackCheck = if let known { await client.checkFallback(knownDeviceId: known) } else { .notMyMac }
+        guard self.client === client, phase == .ready else { return }
+        switch answer {
+        case .sameMac(let took):
+            lastUnreachable = nil
+            if let known { fetchFacts(client, deviceId: known, responseTime: took) }
+        case .notMyMac:
+            fallbackRefused = true
+            fallbackNotice = Self.fallbackNotMyMacText
+            Task { [weak self] in await self?.connect(to: first) }
+        case .unreachable(let code):
+            lastUnreachable = code
+            Task { [weak self] in await self?.connect(to: first) }
+        case .credentialLocked:
+            break
+        }
+    }
+
+    /// No fallback (a disconnect, a revoke, a new pairing).
+    private func clearFallback() {
+        fallbackAddress = nil
+        fallbackMisses = 0
+        fallbackRefused = false
+        fallbackNotice = nil
+        environment.defaults.removeObject(forKey: Self.fallbackKey)
     }
 
     // MARK: - Texts of the pairing screen

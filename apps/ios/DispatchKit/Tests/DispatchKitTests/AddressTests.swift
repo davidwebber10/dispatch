@@ -114,4 +114,22 @@ import Testing
         #expect(PairingLink(scanned: "http://mini:3456/#code=ZZZZ-2O22") == nil)   // O is not in the alphabet
         #expect(PairingLink(scanned: "not a link") == nil)
     }
+
+    /// Review F3: a fallback address is https or a Tailscale address; any other is refused with one text.
+    @Test func theFallbackAddressRule() {
+        let ok = ["https://mac.example.com", "https://mac.example.com:8443", "https://192.168.1.20:3456", "mini.tail1a2b.ts.net:3456",
+                  "http://mini.tail1a2b.ts.net:3456", "100.64.0.9:3456", "http://100.127.255.254:3456", "http://[fd7a:115c:a1e0::1]:3456",
+                  "fd7a:115c:a1e0:ab12::9"]
+        for t in ok {
+            guard case .success = DaemonAddress.parseFallback(t) else { Issue.record("refused \(t)"); continue }
+        }
+        let refused = ["192.168.1.20:3456", "http://10.0.0.5:3456", "mini.local:3456", "mini:3456", "http://203.0.113.9:3456",
+                       "http://mac.example.com", "http://100.128.0.1:3456", "http://[fd7a:115c:a1e1::1]:3456", "http://[fe80::1]:3456",
+                       "localhost:3456", "http://ts.net.example.com:3456"]
+        for t in refused { #expect(DaemonAddress.parseFallback(t) == .failure(.fallbackNotSafe), "\(t)") }
+        // The same parser as the first address: its own reasons first.
+        #expect(DaemonAddress.parseFallback("https://mac.example.com/dispatch") == .failure(.hasPath))
+        #expect(DaemonAddress.parseFallback("   ") == .failure(.noAddress))
+        #expect(AddressProblem.fallbackNotSafe.text == "A fallback address must use https or be a Tailscale address. A Wi-Fi address can belong to another machine on another network, and the app would send your sign-in there.")
+    }
 }

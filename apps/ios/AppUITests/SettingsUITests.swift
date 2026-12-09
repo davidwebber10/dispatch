@@ -52,4 +52,25 @@ final class SettingsUITests: XCTestCase {
         root.descendants(matching: .any)["settings-licences"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["licences-text"].waitForExistence(timeout: 3))
     }
+
+    /// Review F3: a typed fallback address is saved only with the keyboard's Done; a page that closes saves nothing.
+    @MainActor
+    func testAFallbackThatWasNotSubmittedIsNotSaved() {
+        let app = XCUIApplication.launch(scene: "settings")
+        var root = openSettings(app)
+        let field = root.textFields["settings-fallback"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.tap()
+        field.typeText("https://mac.example.com")
+        root.descendants(matching: .any)["settings-back"].firstMatch.tap()
+        // The Connection sheet is still open under Settings.
+        let row = app.descendants(matching: .any)["connection-settings"]
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.tap()
+        root = app.descendants(matching: .any)["settings-root"]
+        XCTAssertTrue(root.waitForExistence(timeout: 3))
+        let again = root.textFields["settings-fallback"].firstMatch
+        XCTAssertTrue(again.waitForExistence(timeout: 3))
+        XCTAssertNotEqual(again.value as? String, "https://mac.example.com")
+    }
 }

@@ -121,6 +121,29 @@ func client(_ store: CredentialStore, answers: [String: String] = [:]) -> Daemon
         #expect(store.read() == nil)
     }
 
+    /// Review F3: an answer from the fallback address never clears the credential. A 401 or another device id:
+    /// not this owner's Mac.
+    @Test func theFallbackCheckNeverClearsTheCredential() async {
+        let fallback = DaemonAddress("https://mac.example.com")!
+        func check(_ answer: RecordingTransport.Answer, known: String = "dev-1") async -> (FallbackCheck, String?) {
+            let store = MemoryCredentialStore("v2.dev-1.sig")
+            let c = DaemonClient(address: fallback, credentials: store, transport: RecordingTransport(byPath: ["/api/whoami": answer]), appVersion: "1.0")
+            let r = await c.checkFallback(knownDeviceId: known)
+            return (r, store.read())
+        }
+        let same = await check(.json(200, #"{"kind":"owner","deviceId":"dev-1"}"#))
+        guard case .sameMac = same.0 else { Issue.record("\(same.0)"); return }
+        #expect(same.1 == "v2.dev-1.sig")
+        for a in [RecordingTransport.Answer.json(401, #"{"error":"auth_required"}"#), .json(200, #"{"kind":"owner","deviceId":"dev-9"}"#),
+                  .json(200, #"{"kind":"owner"}"#), .json(200, #"{"kind":"guest"}"#)] {
+            let (r, kept) = await check(a)
+            #expect(r == .notMyMac)
+            #expect(kept == "v2.dev-1.sig")
+        }
+        let (r, kept) = await check(.fail(.timedOut))
+        #expect(r == .unreachable(.timedOut));  #expect(kept == "v2.dev-1.sig")
+    }
+
     @Test func aDaemonOf4_21IsPairedWithItsMissingCapabilitiesNamed() async {
         let c = client(MemoryCredentialStore("v2.dev-1.sig"), answers: ["/api/host-context": #"{"capabilities":["inbox-v1"]}"#])
         guard case .paired(let f) = await c.check() else { Issue.record("not paired"); return }

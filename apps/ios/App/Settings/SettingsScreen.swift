@@ -92,13 +92,6 @@ struct SettingsScreen: View {
             await settings.load()
         }
         .onChange(of: model.client.map(ObjectIdentifier.init)) { Task { await settings.load() } }
-        .onDisappear { commitFallback() }                 // a typed address that was not submitted
-        .confirmationDialog(SettingsModel.fallbackPlainHTTPQuestion,
-                            isPresented: Binding(get: { settings.plainHTTPPending != nil }, set: { if !$0 { settings.cancelPlainHTTP() } }),
-                            titleVisibility: .visible) {
-            Button("Use It") { settings.confirmPlainHTTP(); fallbackDraft = settings.fallbackAddress }
-            Button("Cancel", role: .cancel) { settings.cancelPlainHTTP() }
-        }
         .confirmationDialog("Disconnect this iPhone from \(model.macName)?", isPresented: $askDisconnect, titleVisibility: .visible) {
             Button("Disconnect", role: .destructive) { Task { model.showSettings = false; await model.disconnectThisIPhone() } }
             Button("Cancel", role: .cancel) {}
@@ -119,10 +112,12 @@ struct SettingsScreen: View {
             }
             if let e = settings.fallbackError {
                 SettingsNote(e, color: Theme.Color.red, id: "settings-fallback-error")
+            } else if let notice = settings.app.fallbackNotice {
+                SettingsNote(notice, color: Theme.Color.red, id: "settings-fallback-notice")
             } else if settings.app.usingFallback {
                 SettingsNote("The app uses the fallback address now: the first address gave no answer.", color: Theme.Color.amber)
             } else {
-                SettingsNote("The app tries the fallback address, for example the Mac's Wi-Fi address, when the first address gives no answer two times in a row.")
+                SettingsNote("The app tries the fallback address (an https address or another Tailscale address of the Mac) when the first address gives no answer two times in a row.")
             }
         }
     }
@@ -213,11 +208,12 @@ struct SettingsScreen: View {
         }
     }
 
+    /// The keyboard's Done. A page that closes saves nothing that was not submitted.
     private func commitFallback() {
         let text = fallbackDraft
         guard text != settings.fallbackAddress else { return }
-        settings.fallbackAddress = text
-        if settings.fallbackError == nil, settings.plainHTTPPending == nil { fallbackDraft = settings.fallbackAddress }
+        settings.submitFallback(text)
+        if settings.fallbackError == nil { fallbackDraft = settings.fallbackAddress }
     }
 }
 

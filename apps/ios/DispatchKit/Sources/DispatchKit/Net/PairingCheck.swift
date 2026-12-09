@@ -40,7 +40,32 @@ public enum WhoamiCheck: Sendable, Equatable {
     case credentialLocked
 }
 
+/// The answer of `GET /api/whoami` on the fallback address.
+public enum FallbackCheck: Sendable, Equatable {
+    case sameMac(responseTime: Duration)
+    /// A 401, or a whoami that does not name this iPhone's device: another machine has the address.
+    case notMyMac
+    case unreachable(URLError.Code)
+    case credentialLocked
+}
+
 extension DaemonClient {
+    /// The check on the fallback address. It never clears the credential: only the address that the owner paired
+    /// with can say "pair again". `knownDeviceId`: this iPhone's device id (of the last whoami of the first address).
+    public func checkFallback(knownDeviceId: String) async -> FallbackCheck {
+        do { guard try credentials.read() != nil else { return .notMyMac } } catch { return .credentialLocked }
+        let clock = ContinuousClock(), start = clock.now
+        let w: Result<WhoAmI, DaemonError> = await attempt { try await self.get("/api/whoami") }
+        switch w {
+        case .failure(.unreachable(let code)): return .unreachable(code)
+        case .failure(.http(status: 401, _)): return .notMyMac
+        case .failure: return .unreachable(.badServerResponse)
+        case .success(let answer):
+            guard answer.kind == "owner", answer.deviceId == knownDeviceId else { return .notMyMac }
+            return .sameMac(responseTime: clock.now - start)
+        }
+    }
+
     /// Asks `whoami` alone: the pairing decision waits for no other answer.
     /// `.mustPair` (and the credential is cleared): no credential, a 401, or an owner answer with no `deviceId`
     /// (the Mac revoked this iPhone; over a tailnet the gate still admits reads, so only this tells).

@@ -3,12 +3,15 @@ import Foundation
 /// Why a typed address is refused. `text` is the line that the pairing screen shows.
 public enum AddressProblem: Error, Sendable, Equatable {
     case noAddress, badPort, hasPath
+    /// A fallback address that is not https and not a Tailscale address (`DaemonAddress.parseFallback`).
+    case fallbackNotSafe
 
     public var text: String {
         switch self {
         case .noAddress: "Type the address of the Mac, for example mini.tail1a2b.ts.net:3456."
         case .badPort: "The port must be a number from 1 to 65535."
         case .hasPath: "Use the address only, with no path."
+        case .fallbackNotSafe: "A fallback address must use https or be a Tailscale address. A Wi-Fi address can belong to another machine on another network, and the app would send your sign-in there."
         }
     }
 }
@@ -46,6 +49,23 @@ public struct DaemonAddress: Sendable, Equatable, Codable {
         let port = c.port.map { ":\($0)" } ?? ""
         guard let url = URL(string: "\(scheme)://\(shownHost)\(port)") else { return .failure(.noAddress) }
         return .success(DaemonAddress(checked: url))
+    }
+
+    /// The fallback address (Settings): `parse`, and then https or a Tailscale address only (a `*.ts.net` name,
+    /// 100.64/10, fd7a:115c:a1e0::/48). The app tries it on whatever network the phone is on: a LAN address or a
+    /// `.local` name there can be another machine, which would get the credential, in clear text.
+    public static func parseFallback(_ text: String) -> Result<DaemonAddress, AddressProblem> {
+        switch parse(text) {
+        case .failure(let p): return .failure(p)
+        case .success(let a): return a.url.scheme == "https" || a.isTailscaleAddress ? .success(a) : .failure(.fallbackNotSafe)
+        }
+    }
+
+    /// `isTailnet`, or an address in Tailscale's IPv6 range fd7a:115c:a1e0::/48.
+    var isTailscaleAddress: Bool {
+        if isTailnet { return true }
+        guard let v6 = IPv6(host) else { return false }
+        return Array(v6.bytes.prefix(6)) == [0xFD, 0x7A, 0x11, 0x5C, 0xA1, 0xE0]
     }
 
     public init(from decoder: Decoder) throws {

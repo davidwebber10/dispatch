@@ -12,7 +12,6 @@ import DispatchKit
     static let noKeyText = "The Mac has no APNs key. Add it in Settings > Notifications on the Mac."
     static let testNoKeyText = "The Mac has no APNs key yet. Add one in Dispatch on the Mac: Settings › iPhone app."
     static let noAnswerText = "the Mac does not answer."
-    static let fallbackPlainHTTPQuestion = "This address is not encrypted and is not on your tailnet or your Wi-Fi network. Your messages could be read on the way. Use it anyway?"
     static let twoNotificationsText = "If the web page of Dispatch is also installed on this iPhone with notifications on, each notification comes two times. Remove the row of the web page in Settings > Notifications on the Mac."
 
     let app: AppModel
@@ -28,8 +27,6 @@ import DispatchKit
     private(set) var testing = false
     /// Why the last fallback address was refused.
     private(set) var fallbackError: String?
-    /// A plain HTTP fallback that is not private: it is kept only after the owner says yes.
-    private(set) var plainHTTPPending: DaemonAddress?
 
     init(app: AppModel) { self.app = app }
 
@@ -46,40 +43,28 @@ import DispatchKit
 
     var address: String { app.address?.url.absoluteString ?? "" }
 
-    /// Settings › Fallback address. "" removes it. Another text must pass `DaemonAddress` (no path, a good port);
-    /// it is not the first address; plain HTTP to an address that is not private waits for `confirmPlainHTTP()`.
-    /// A refused text keeps the old value and sets `fallbackError`.
-    var fallbackAddress: String {
-        get { app.fallbackAddress?.url.absoluteString ?? "" }
-        set {
-            plainHTTPPending = nil
-            if newValue.isEmpty {
-                fallbackError = nil
-                app.setFallbackAddress(nil)
-                return
-            }
-            switch DaemonAddress.parse(newValue) {
-            case .failure(let problem):
-                fallbackError = problem.text
-            case .success(let a) where a == app.address:
-                fallbackError = Self.sameAddressText
-            case .success(let a) where a.needsPlainHTTPWarning:
-                fallbackError = nil
-                plainHTTPPending = a
-            case .success(let a):
-                fallbackError = nil
-                app.setFallbackAddress(a)
-            }
+    /// Settings › Fallback address, as saved.
+    var fallbackAddress: String { app.fallbackAddress?.url.absoluteString ?? "" }
+
+    /// Saves the typed fallback address (the keyboard's Done; never when the page closes). "" removes it. Another
+    /// text must pass `DaemonAddress.parseFallback` (https or a Tailscale address; no path, a good port) and not be
+    /// the first address. A refused text saves nothing and sets `fallbackError`.
+    func submitFallback(_ text: String) {
+        if text.isEmpty {
+            fallbackError = nil
+            app.setFallbackAddress(nil)
+            return
+        }
+        switch DaemonAddress.parseFallback(text) {
+        case .failure(let problem):
+            fallbackError = problem.text
+        case .success(let a) where a == app.address:
+            fallbackError = Self.sameAddressText
+        case .success(let a):
+            fallbackError = nil
+            app.setFallbackAddress(a)
         }
     }
-
-    func confirmPlainHTTP() {
-        guard let a = plainHTTPPending else { return }
-        plainHTTPPending = nil
-        app.setFallbackAddress(a)
-    }
-
-    func cancelPlainHTTP() { plainHTTPPending = nil }
 
     // MARK: - NOTIFICATIONS
 
