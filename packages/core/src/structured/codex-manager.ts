@@ -42,7 +42,7 @@ import { codexServiceTier, CODEX_FAST_TIER, CODEX_STANDARD_TIER } from './codex-
 import { isHostedBox } from '../os/hosted-mode.js';
 import { SENT_MARK, isHarnessContext, CONTEXT_NOTICE } from '../conversation/task-notification.js';
 import { boxLog } from '../os/box-log.js';
-import { SubagentTracker, titleFromAgentPath, subagentResultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
+import { SubagentTracker, titleFromAgentPath, subagentResultText, RUNNING_STATES, relayToSubagentText, type SubagentInfo, type SubagentState, type StopAgentResult, type SubagentSupport } from './shared/subagents.js';
 
 /**
  * The default sandbox for Codex threads on a hosted box (owner decision, 2026-11-13).
@@ -1467,6 +1467,19 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     void this.conn.request('turn/interrupt', { threadId: session.threadId, turnId: session.currentTurnId }).catch(() => {});
     return true;
   }
+
+  /**
+   * Codex's adapter behind the subagent interface. A stop is `turn/interrupt` of the sub-thread. A
+   * message: the main agent passes it on with its `followup_task` tool (target: the agent's task path,
+   * `nativeId`), which also starts a turn of an idle agent. Direct input into a sub-thread is not used: the
+   * main agent owns it (its `wait` and the result hand-over), and a turn it did not start would surprise it.
+   */
+  readonly subagentSupport: SubagentSupport = {
+    subagents: true,
+    stop: true,
+    message: 'via-parent',
+    relayMessage: (a, text) => (a.nativeId ? relayToSubagentText(a, `followup_task (target: "${a.nativeId}")`, text) : null),
+  };
 
   /** The subagents of a live thread, oldest first (subagents-v1). null: no live session. */
   listSubagents(terminalId: string): SubagentInfo[] | null {

@@ -84,6 +84,25 @@ it('lists the servers the thread was launched with under Tools, and nothing when
   expect(screen.queryByText('Tools')).toBeNull();
 });
 
+// v4.21.1 gap: a Codex thread in a project whose default is claude-code showed "Provider claude-code". The
+// row names the THREAD's harness, by its catalog label (the shared harness table), never the project default.
+it('names the thread\'s own harness by its catalog label, not the project default', async () => {
+  vi.spyOn(api, 'getUsageLimits').mockResolvedValue({ provider: 'codex', supported: false, paused: null, snapshot: null } as any);
+  vi.spyOn(api, 'getTerminal').mockResolvedValue({ id: 't1', workingDir: '/tmp/x', pid: 1, status: 'idle', type: 'codex', config: {} } as any);
+  render(<DetailsPane projectId="p1" terminalId="t1" />);
+  expect(await screen.findByText('Harness')).toBeTruthy();
+  expect(screen.getByText('Codex')).toBeTruthy();
+  expect(screen.queryByText('claude-code')).toBeNull();
+  expect(screen.queryByText('Provider')).toBeNull();
+});
+
+it('with no thread open, names the project\'s default harness by its catalog label', async () => {
+  render(<DetailsPane projectId="p1" terminalId={null} />);
+  expect(await screen.findByText('Harness')).toBeTruthy();
+  expect(screen.getByText('Claude Code')).toBeTruthy();
+  expect(screen.queryByText('claude-code')).toBeNull();
+});
+
 // Owner, 2026-11-13: "on desktop, the right column options can mirror the right click flyout layout".
 it('shows the thread menu\'s tiles and rows in place of the old buttons', async () => {
   const { useTabs } = await import('../../stores/tabs');

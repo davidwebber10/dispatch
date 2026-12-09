@@ -8,7 +8,7 @@ import { usePluginRegistry, usePluginViews } from '../../plugins/registry';
 import { pluginIcon } from '../../plugins/sdk';
 import { PluginView } from '../../plugins/PluginView';
 import { can } from '../../lib/profile';
-import { chatModelName, harnessOf } from './chatHarness';
+import { chatHarnessTag, chatModelName } from './chatHarness';
 import { Modal } from '../common/Modal';
 import { SIZES, FlyOut, MenuRow, MenuTiles, moveFocus, rule, captionBase, type MenuTile } from '../sidebar/menuParts';
 import { useAccountRing, useChatAccount } from './ChatAccount';
@@ -43,7 +43,7 @@ export function ChatMenu({ at, onClose, onAccount, onMemory, onProjects }: { at:
   };
 
   const tiles: MenuTile[] = [
-    { key: 'model', Glyph: Cpu, label: 'Model', name: 'Model and effort', value: [harnessOf(settings) === 'codex' ? 'Codex' : null, chatModelName(settings)].filter(Boolean).join(' · ') || undefined, disabled: !settings, onClick: run(() => usePickerRequest.getState().request('chat')) },
+    { key: 'model', Glyph: Cpu, label: 'Model', name: 'Model and effort', value: [chatHarnessTag(settings), chatModelName(settings)].filter(Boolean).join(' · ') || undefined, disabled: !settings, onClick: run(() => usePickerRequest.getState().request('chat')) },
     { key: 'account', Glyph: UserSwitch, label: 'Account', name: 'Switch the Chat account', value: [account.label, ring.used === null ? null : `${ring.used}%`].filter(Boolean).join(' · '), onClick: run(onAccount) },
     { key: 'memory', Glyph: Brain, label: 'Memory', name: 'Memory', onClick: run(onMemory) },
   ];

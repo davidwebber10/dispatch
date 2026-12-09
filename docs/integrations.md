@@ -290,7 +290,9 @@ thread CLI --HTTP (or the stdio bridge), thread key--> POST /api/os/mcp/<system>
   system prompt.
 - **OS down is not "no tools".** `initialize` is answered locally, `tools/list` answers from the
   last list the box saw, and a call returns a plain `os_unreachable` error. The thread gets one
-  notice line; the daemon retries the connections fetch in the background.
+  notice line; the daemon retries the connections fetch in the background. One call that OS does
+  not answer in 110 s is not an outage: it returns `tool_timeout` and nothing else changes
+  (docs/hosted.md "How long one company tool call may take").
 - OS's `systemPrompt` is appended to every thread's system prompt, with one line that names the
   company-system servers. `needsConsent`, `profile` and reachability are at
   `GET /api/os/connections` (owner); `POST /api/os/connections/refresh` asks OS again;

@@ -4,7 +4,7 @@ import { THREADS_ICON as ThreadsIcon } from '../common/viewIcons';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { useEndless } from '../../stores/endless';
 import { usePickerRequest } from '../../stores/pickerRequest';
-import { chatModelName, harnessOf } from './chatHarness';
+import { chatHarnessTag, chatModelName } from './chatHarness';
 import { fastOn } from './fastMode';
 import { HEADER_BOX, HEADER_H } from '../layout/headerButton';
 import { ProviderRing } from '../layout/UsageChip';
@@ -69,7 +69,7 @@ export function ChatHeader({ threadsOpen, onThreads, onMemory, onProjects }: { t
     );
   }
   // On Codex the line names the harness too: the account ring and the connectors are Claude's.
-  const name = [harnessOf(settings) === 'codex' ? 'Codex' : null, chatModelName(settings)].filter(Boolean).join(' · ');
+  const name = [chatHarnessTag(settings), chatModelName(settings)].filter(Boolean).join(' · ');
   // While a turn runs the line says so; the effort comes back when it ends (the row has no room for both).
   const status = (busy ? ['Working', name] : [name, settings?.effort]).filter(Boolean).join(' · ');
   const threadsName = needs ? `Threads, ${needs} need${needs === 1 ? 's' : ''} you` : 'Threads';

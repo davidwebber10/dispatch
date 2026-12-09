@@ -22,14 +22,14 @@ import { fontVar } from '../../../lib/fontSize';
 const STATS_POLL_MS = 15_000;
 
 /** "1.2M" / "345k" / "820" — compact cumulative token count. */
-function fmtTokens(n: number): string {
+export function fmtTokens(n: number): string {
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
   if (n >= 1e3) return `${Math.round(n / 1e3)}k`;
   return String(n);
 }
 
 /** Strip the vendor prefix so "claude-opus-4-8" reads as "opus-4-8". */
-function fmtModel(m: string): string {
+export function fmtModel(m: string): string {
   return m.replace(/^claude-/, '').trim() || m;
 }
 
@@ -150,6 +150,14 @@ export function AgentDetailHeader({ terminalId, nameSize = 13 }: { terminalId: s
     );
   }
 
+  return <AgentDetailBlock name={name} summary={summary} meta={meta} nameSize={nameSize} />;
+}
+
+/**
+ * The title block itself: name, one summary line, the meta strip. AgentDetailHeader fills it from a
+ * thread; the subagent window fills it from one subagent (the same look, another source).
+ */
+export function AgentDetailBlock({ name, summary, meta, nameSize = 13 }: { name: string; summary?: string; meta: ReactNode[]; nameSize?: number }) {
   return (
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2, lineHeight: 1.2 }}>
       <span

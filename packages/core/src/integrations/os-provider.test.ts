@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { OsConnectionsProvider } from './os-provider.js';
+import { BOOT_RETRY_DELAYS_MS, OsConnectionsProvider } from './os-provider.js';
 
 const OK = {
   servers: [{ name: 'databricks', command: 'mcp-remote', args: ['https://mcp.example.com/databricks'] }],
@@ -135,5 +135,63 @@ describe('OsConnectionsProvider — the box <-> OS contract fields', () => {
     await new Promise((r) => setTimeout(r, 5));
     expect(p.snapshot().reachable).toBe(true);
     p.stop();
+  });
+});
+
+describe('OsConnectionsProvider — the first answers after start (startBootRefresh)', () => {
+  test('the quick schedule is 1, 2, 4, 8, 16 and 32 seconds: about a minute in all', () => {
+    expect([...BOOT_RETRY_DELAYS_MS]).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000]);
+  });
+
+  test('a first answer that does not settle is asked again at 1 s, then 2 s, not at the 60 s poll', async () => {
+    vi.useFakeTimers();
+    try {
+      let models: string[] = [];
+      const f = vi.fn(async () => ({ ok: true, json: async () => ({ servers: [], modelAccess: { models } }) }));
+      const p = provider(f);
+      const settled = vi.fn();
+      p.onBootSettled(settled);
+      const done = p.startBootRefresh((s) => (s.modelAccess?.models.length ?? 0) > 0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f).toHaveBeenCalledTimes(1);
+      expect(p.bootSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(f).toHaveBeenCalledTimes(2);
+      models = ['claude-company'];
+      await vi.advanceTimersByTimeAsync(2_000);
+      await done;
+      expect(f).toHaveBeenCalledTimes(3);
+      expect(p.bootSettled).toBe(true);
+      expect(settled).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f).toHaveBeenCalledTimes(3);
+      p.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('when the delays run out, the boot is settled anyway and the regular poll goes on', async () => {
+    const f = vi.fn(async () => ({ ok: true, json: async () => ({ servers: [] }) }));
+    const p = provider(f);
+    await p.startBootRefresh(() => false, [1, 1]);
+    expect(f).toHaveBeenCalledTimes(3);
+    expect(p.bootSettled).toBe(true);
+    p.stop();
+  });
+
+  test('an answer that settles at once asks one time only', async () => {
+    const f = vi.fn(async () => ({ ok: true, json: async () => ({ servers: [] }) }));
+    const p = provider(f);
+    await p.startBootRefresh();
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(p.bootSettled).toBe(true);
+    p.stop();
+  });
+
+  test('not hosted: settled at once, nothing asked', async () => {
+    const f = vi.fn();
+    const p = new OsConnectionsProvider({ baseUrl: undefined, boxToken: undefined, fetchImpl: f as any });
+    expect(p.bootSettled).toBe(true);
+    await p.startBootRefresh();
+    expect(f).not.toHaveBeenCalled();
   });
 });

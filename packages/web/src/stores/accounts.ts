@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '../api/client';
 import { hostCopy } from '../lib/hostCopy';
-import { accountProviderOfType } from '../lib/accountProviders';
+import { HARNESSES } from '../lib/harnesses';
 import type { Account, AccountsView, AccountProvider, Terminal, UsageAccessState } from '../api/types';
 
 /**
@@ -28,7 +28,11 @@ export const useAccounts = create<AccountsState>((set, get) => ({
 }));
 
 /** The harness a thread type's accounts belong to, or null for a thread type with no accounts. */
-export const accountProviderOf = accountProviderOfType;
+export function accountProviderOf(type: string): AccountProvider | null {
+  // A harness with saved sign-ins (core's `features.accounts`) keys its accounts by its CLI's name.
+  const h = HARNESSES.find((x) => x.type === type);
+  return h && h.features.accounts && h.provider ? (h.provider as AccountProvider) : null;
+}
 
 /**
  * Whether "Add account…" is offered for a provider: the daemon's `addable` list, or, from an older

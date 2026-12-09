@@ -25,10 +25,10 @@ import { can } from '../../lib/profile';
 import { hostCopy } from '../../lib/hostCopy';
 import { useNavigation } from '../../stores/navigation';
 import { useUsageLimits } from '../../stores/usageLimits';
-import { usageAccessOf, canAddAccount, useAccounts } from '../../stores/accounts';
-import { accountProviderOfType } from '../../lib/accountProviders';
+import { usageAccessOf, canAddAccount, useAccounts, accountProviderOf } from '../../stores/accounts';
 import { useNow } from '../../hooks/useNow';
 import { accountUsageMeta, accountUsageShort } from './accountUsageMeta';
+import { recentSessions } from '../../api/recentSessions';
 
 /** The harness (agent/shell) a new thread runs. Maps to the wire `type`. */
 type Harness = Harnesses['id'];
@@ -183,12 +183,14 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   }, [sessionId]);
 
   const spec = harnesses.find((h) => h.id === harness)!;
-  // The provider table says which harness has accounts; the row shows only when the daemon sent that
+  // The features table says which harness has accounts; the row shows only when the daemon sent that
   // provider's list (an older daemon sends no `grok` or `agy`).
-  const typeProvider = accountProviderOfType(spec.type);
+  const typeProvider = accountProviderOf(spec.type);
   const accountProvider: AccountProvider | null = typeProvider && Array.isArray(accounts?.[typeProvider]) ? typeProvider : null;
-  // A handoff runs Pretty, and a Codex Pretty thread runs only on the CLI login (see prettyDisabled below).
-  const accountList = (accountProvider ? accounts?.[accountProvider] ?? [] : []).filter((a) => !(handoff && accountProvider === 'codex' && !a.isCli));
+  // A Pretty thread of a harness whose Pretty threads share one process (`features.sharedPrettyProcess`:
+  // Codex) runs only on the CLI login. A handoff runs Pretty, so it offers only that login there.
+  const prettyCliLoginOnly = spec.features.sharedPrettyProcess;
+  const accountList = (accountProvider ? accounts?.[accountProvider] ?? [] : []).filter((a) => !(handoff && prettyCliLoginOnly && !a.isCli));
   const effectiveAccountId = accountProvider ? (accountId && accountList.some((a) => a.id === accountId) ? accountId : accounts?.defaults[accountProvider] ?? 'cli') : null;
   // Usage in the Account menu (spec 2026-12-08, 5.5): the figures of each account, read fresh for the
   // picked harness at most one time a minute, and updated in place by the `usage-limits` event.
@@ -309,30 +311,30 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const currentStatus = statusFor(spec.provider);
   const inAppSignIn = cli && spec.provider !== null && IN_APP_SIGN_IN.includes(spec.provider);
   // Installed but not signed in: still startable. The CLI prompts inside the terminal,
-  // which is exactly what a CLI-mode thread is for. OpenCode is exempt: its "sign-in" is
-  // an OpenRouter API key resolved from Doppler at spawn (needsKey below), not a login
-  // command — its own auth-store state is irrelevant when the daemon injects the key.
-  // The machine's own Claude login gates a thread only when the thread will run on it. A thread on a
+  // which is exactly what a CLI-mode thread is for. A harness that signs in with an API key
+  // (`features.signIn === 'api-key'`: OpenCode's OpenRouter key, resolved from Doppler at spawn,
+  // needsKey below) is exempt: its own auth-store state is irrelevant when the daemon injects the key.
+  // The machine's own login gates a thread only when the thread will run on it. A thread on a
   // saved sign-in (picked here, or the default) starts whatever the machine login says (one source
   // for the Claude login, spec 2026-11-23): an install can have a working account and no machine login.
   // The same for an added Grok or Antigravity account (plan 2026-12-08): it has its own login, and
   // its own sign-in panel below the Account row when it is not signed in.
-  const onOtherClaudeAccount = (harness === 'claude' || accountProvider === 'grok' || accountProvider === 'agy') && effectiveAccountId !== null && effectiveAccountId !== 'cli';
-  // For Claude the daemon gives two answers: `signedIn` is the default account's, `machineSignedIn`
+  const onSavedAccount = effectiveAccountId !== null && effectiveAccountId !== 'cli';
+  // A daemon may give two answers (Claude's today): `signedIn` is the default account's, `machineSignedIn`
   // the machine login's. A thread on the CLI login asks the machine's, so it never borrows the
-  // answer of a saved default. An older daemon sends one answer: the machine's.
-  const loginStatus = harness === 'claude' && currentStatus?.machineSignedIn !== undefined ? currentStatus.machineSignedIn : currentStatus?.signedIn;
-  const needsLogin = currentStatus?.installed === true && loginStatus === false && harness !== 'opencode' && !onOtherClaudeAccount;
-  // OpenCode's gate: installed, but the configured Doppler secret doesn't resolve. Until
-  // settings load, assume the key is fine — a slow probe never blocks the modal.
-  const needsKey = harness === 'opencode' && selectedAvailable && harnessSettings !== null && !harnessSettings.opencodeKey.present;
+  // answer of a saved default. An older daemon, and a harness with one login, send one answer.
+  const loginStatus = currentStatus?.machineSignedIn !== undefined ? currentStatus.machineSignedIn : currentStatus?.signedIn;
+  const needsLogin = currentStatus?.installed === true && loginStatus === false && spec.features.signIn === 'login' && !onSavedAccount;
+  // The API-key gate: installed, but the configured Doppler secret doesn't resolve. Until
+  // settings load, assume the key is fine — a slow probe never blocks the modal. (`opencodeKey`
+  // is the one API-key harness's setting today.)
+  const needsKey = spec.features.signIn === 'api-key' && selectedAvailable && harnessSettings !== null && !harnessSettings.opencodeKey.present;
   /** A gate card (install / sign-in / API key) replaces the options, the Start button and the resume list. */
   const gated = !selectedAvailable || needsLogin || needsKey;
 
-  // Resuming an on-disk session only makes sense for the harnesses that take an
-  // externalId today: Claude Code and Codex. Grok captures no session id yet, and the
-  // plain shell has no sessions.
-  const canResume = !handoff && (spec.capabilities?.resume ?? (harness === 'claude' || harness === 'codex'));
+  // Resuming an on-disk session only makes sense for a harness that takes an externalId
+  // (the daemon's capability probe, else the catalog's `features.resume`). The shell has none.
+  const canResume = !handoff && (spec.capabilities?.resume ?? spec.features.resume);
   // Without the CLI the mode is always Pretty: `showMode` still sends the transport, the row is hidden.
   const showMode = harness !== 'terminal';
   /** The models a harness offers. OpenCode's list (a daemon setting) and Codex's (what the
@@ -341,10 +343,11 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     (h: Harnesses, hs: HarnessSettingsResponse | null) => harnessModels(h, hs),
     [],
   );
-  // An added Codex account has its own folder and no config of the CLI login: its "Default" is not that login's model.
-  const models = modelsFor(spec, accountProvider === 'codex' && effectiveAccountId !== 'cli' && harnessSettings ? { ...harnessSettings, codexDefaultModel: null } : harnessSettings);
-  // A Codex Pretty thread runs on the shared app-server, which cannot take a per-thread login: an added Codex account is CLI-mode only.
-  const prettyDisabled = !spec.modes.includes('pretty') || (accountProvider === 'codex' && effectiveAccountId !== 'cli');
+  // A CLI-listed harness (`features.models === 'cli'`: Codex) reads its "Default" from the CLI login's config. An added
+  // account has its own folder and none of that config, so there its "Default" names no model.
+  const models = modelsFor(spec, spec.features.models === 'cli' && onSavedAccount && harnessSettings ? { ...harnessSettings, codexDefaultModel: null } : harnessSettings);
+  // A shared Pretty process (Codex's app-server) cannot take a per-thread login: an added account is CLI-mode only there.
+  const prettyDisabled = !spec.modes.includes('pretty') || (prettyCliLoginOnly && effectiveAccountId !== null && effectiveAccountId !== 'cli');
   const cliDisabled = !spec.modes.includes('cli');
   // A stale pick from a previously-selected harness must never survive onto one that
   // doesn't offer it (Grok is pretty-only; the shell is cli-only).
@@ -358,12 +361,12 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   useEffect(() => { api.getHarnessSettings().then(setHarnessSettings).catch(() => {}); }, []);
 
   /** The settings-configured default model for a harness, when it's still a valid option;
-   *  OpenCode falls back to its first curated model (it has no "let the CLI choose"). */
+   *  a curated list (`features.models`: OpenCode) falls back to its first model (it has no "let the CLI choose"). */
   const defaultModelFor = useCallback((h: Harnesses, hs: HarnessSettingsResponse | null): string | null => {
     const list = modelsFor(h, hs);
     const pref = hs?.settings?.[h.type]?.defaultModel;
     if (pref && list.some((m) => m.model === pref)) return pref;
-    return h.id === 'opencode' ? list[0]?.model ?? null : null;
+    return h.features.models === 'curated' ? list[0]?.model ?? null : null;
   }, [modelsFor]);
 
   // Apply the saved defaults to the INITIAL harness once settings arrive. Only while the
@@ -423,10 +426,9 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     setRecent(null);
     if (!canResume) return;
     let on = true;
-    const fetcher = harness === 'codex' ? api.recentCodexSessions : api.recentCcSessions;
-    fetcher(sessionId).then((r) => { if (on) setRecent(r); }).catch(() => { if (on) setRecent([]); });
+    recentSessions(spec.type, sessionId).then((r) => { if (on) setRecent(r); }).catch(() => { if (on) setRecent([]); });
     return () => { on = false; };
-  }, [sessionId, harness, canResume]);
+  }, [sessionId, harness, spec.type, canResume]);
 
   // Esc closes the modal: the shared Modal does it (W3-E), and keeps Tab inside the picker.
 
@@ -720,9 +722,9 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                       const short = u ? accountUsageShort(usageIn) : null;
                       return { value: a.id, label: a.label, hint: a.email ?? (a.isCli ? hostCopy('accounts.cli.hint', 'this computer') : undefined), ...(u ? { meta: u.text, metaTone: u.tone, ...(short ? { triggerMeta: short.text } : {}) } : {}) };
                     }),
-                    // A new Codex account is CLI-mode only, and a handoff runs Pretty.
+                    // A new account is CLI-mode only on a shared Pretty process, and a handoff runs Pretty.
                     // A provider the daemon does not take new accounts for (the provider table) has no add.
-                    ...((handoff && accountProvider === 'codex') || !canAddAccount(accounts, accountProvider) ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
+                    ...((handoff && prettyCliLoginOnly) || !canAddAccount(accounts, accountProvider) ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
                   ]} />
               </div>
             </Row>
@@ -800,7 +802,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                 style={{ alignSelf: 'flex-start', background: 'none', border: 'none', padding: 0, font: `500 ${fontVar(m ? 14 : 12.5)} var(--font-sans)`, color: 'var(--color-text-tertiary)', cursor: 'pointer' }}>Cancel</button>
             </div>
           )}
-          {(models.length > 0 || harness === 'opencode') && can('model-picker') && (
+          {(models.length > 0 || spec.features.models === 'curated') && can('model-picker') && (
             <Row mobile={m}>
               <span style={rowLabel}>Model</span>
               {/* A searchable select: it holds any number of models on one line, and the

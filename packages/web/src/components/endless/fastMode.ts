@@ -9,6 +9,13 @@ import type { ChatSettings } from '../../api/types';
 export const FAST_CLAUDE_WARNING =
   'Claude: about 2x the cost per reply. Fast replies bill to extra usage credits, which cost real money even on a subscription plan.';
 export const FAST_CODEX_WARNING = 'Codex: uses your plan usage faster (about 2.5x). No extra charge.';
+/** Each harness's fast-mode warning, keyed like Chat's harness (endless/chatHarness.ts). */
+export const FAST_WARNING = { claude: FAST_CLAUDE_WARNING, codex: FAST_CODEX_WARNING } as const;
+
+/** The warnings in reading order: the harness in use first, then the rest. */
+export const fastWarnings = (harness: keyof typeof FAST_WARNING): string[] =>
+  [FAST_WARNING[harness], ...Object.entries(FAST_WARNING).filter(([h]) => h !== harness).map(([, w]) => w)];
+
 export const FAST_SCOPE = 'Only Chat replies are affected. Threads, workers and memory compactions keep normal speed.';
 export const FAST_OLD_DAEMON = 'Update Dispatch to use fast mode.';
 

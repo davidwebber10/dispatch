@@ -8,6 +8,7 @@ import { useThreadModelControls, type EffortInfo } from './modelControls';
 import { Spinner } from '../../common/Spinner';
 import { Modal } from '../../common/Modal';
 import { fontVar } from '../../../lib/fontSize';
+import { featuresOf, harnessLabel } from '../../../lib/harnessFeatures';
 
 /**
  * The model chip of a Pretty composer, and the one place a model or an effort is chosen: the model the thread runs NOW
@@ -186,7 +187,7 @@ export function ModelSwitcher({ tab, busy }: { tab: Terminal; busy: boolean }) {
       active={c.active}
       options={c.options}
       busy={busy}
-      emptyText={tab.type === 'opencode' ? 'Add models in Settings → Agents → OpenCode.' : 'This harness has no models to pick.'}
+      emptyText={featuresOf(tab.type).models === 'curated' ? `Add models in Settings → Agents → ${harnessLabel(tab.type)}.` : 'This harness has no models to pick.'}
       pickModel={c.pickModel}
       effort={c.effort ? { ...c.effort, pick: c.pickEffort } : undefined}
     />

@@ -8,8 +8,8 @@ import type { LimitSnapshots } from '../limits/snapshot.js';
 import { createCodexRefresh, type CodexRefresh, type CodexRefreshOpts } from '../limits/codex-refresh.js';
 import { accountIdOf, type UsageSummary } from '../limits/gauge.js';
 import { isAgentType } from '../providers/agent-types.js';
+import { harnessFeatures } from '../providers/catalog.js';
 
-const REPORTING = new Set(['claude-code', 'codex', 'antigravity']);
 
 /**
  * GET /api/usage-limits?terminalId=… : the account's limit figures for the thread's provider, plus
@@ -81,7 +81,7 @@ export function createUsageLimitsRouter(db: Database.Database, snapshots: LimitS
     const term = id ? terminalsDb.getById(db, id) : null;
     if (!term) { res.status(404).json({ error: 'thread not found' }); return; }
     const provider = term.type;
-    const supported = REPORTING.has(provider);
+    const supported = harnessFeatures(provider).usageLimits;
     const accountId = accountIdOf(term.config);
     if (provider === 'codex') refreshCodex(term.id, term.external_id, accountId);
     const park = parksDb.get(db, term.id);

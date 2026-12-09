@@ -19,10 +19,11 @@ import { blockedEvent, blockedResolvedEvent, approvalTitle, allowedOnceMessage, 
 import { boxLog } from '../os/box-log.js';
 import { logThreadModel } from './model-log.js';
 import { SENT_MARK } from '../conversation/task-notification.js';
+import { readSidechainEvents } from '../sessions/cc-sessions.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { mcpStartupTimeoutMs } from '../providers/claude-code.js';
 import { failedInitServers, mcpFailures, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
-import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
+import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, relayToSubagentText, type SubagentInfo, type SubagentState, type StopAgentResult, type SubagentSupport } from './shared/subagents.js';
 import { approvalAnswer, approvalForm, elicitationTool, formStructure, googleApprovalForm, googleServer, mcpServerPrefix, stableJson, type ApprovalForm } from './elicitation.js';
 import { StructuredEmitter, type AnyStructuredListener, type StructuredListener, type StructuredManagerEventName, type StructuredManagerEvents } from './shared/events.js';
 
@@ -61,6 +62,9 @@ export type ContentBlock =
 
 /** Who actually sent a turn: the human directly, the coordinator via its agency tools, or a shared viewer (share/pipeline.ts). */
 export type MessageSource = 'user' | 'coordinator' | 'viewer';
+
+/** What the agent journal route knows of a thread and one subagent, for a harness that reads its history from disk. */
+export interface SubagentHistoryContext { externalId: string | null; workingDir: string | null; nativeId?: string }
 
 /** What an agent declared about how its turn ended, via the report_status tool. */
 export interface StatusDeclaration {
@@ -465,14 +469,22 @@ export interface IStructuredManager extends EventEmitter {
   /** Codex: ask the app-server for them now (cached for a while). null when no app-server is running. */
   loadModelEfforts?(): Promise<Record<string, string[]> | null>;
   isAlive(terminalId: string): boolean;
+  /**
+   * subagents-v1: what this harness can do with its subagents (its adapter behind the one subagent
+   * interface). Absent: the harness reports no subagents.
+   */
+  readonly subagentSupport?: SubagentSupport;
   /** subagents-v1: the subagents of a live thread, oldest first; null when it has no live session. */
   listSubagents?(terminalId: string): SubagentInfo[] | null;
   /** subagents-v1: stop one subagent (Claude `stop_task`, Codex `turn/interrupt` of its sub-thread). */
   stopSubagent?(terminalId: string, agentId: string): Promise<StopAgentResult>;
   /** subagents-v1: stop every running subagent, and the main turn when it runs. */
   stopAllSubagents?(terminalId: string): Promise<{ stopped: string[]; unsupported: string[]; mainInterrupted: boolean }>;
-  /** subagents-v1: a subagent's history from the harness (Codex `thread/read` of its sub-thread), tagged with its id. */
-  readSubagentHistory?(terminalId: string, agentId: string): Promise<unknown[] | null>;
+  /**
+   * subagents-v1: a subagent's history from the harness, tagged with its id (Claude: its sidechain transcript,
+   * read from the thread's row, so also with no live session; Codex: `thread/read` of its sub-thread).
+   */
+  readSubagentHistory?(terminalId: string, agentId: string, ctx?: SubagentHistoryContext): Promise<unknown[] | null>;
   /** subagents-v1: a request waits behind the one in front of the person (an answer must name its request id). */
   hasWaitingPermission?(terminalId: string): boolean;
   /**
@@ -1437,16 +1449,23 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
   /** `system/task_*` frames of a subagent (a `local_agent` task, or one whose tool_use_id is a known Agent call). */
   private observeTask(s: Session, e: any): void {
     const t = s.subagents!;
-    const callId = typeof e.tool_use_id === 'string' ? e.tool_use_id : (typeof e.task_id === 'string' ? s.taskToAgent?.get(e.task_id) : undefined);
+    const byCall = typeof e.tool_use_id === 'string' ? e.tool_use_id : undefined;
+    const byTask = typeof e.task_id === 'string' ? s.taskToAgent?.get(e.task_id) : undefined;
+    // SendMessage continues an agent (Claude Code 2.1.340, tests/fixtures/subagents/claude-subagent-sendmessage-resume.jsonl):
+    // its task_* frames keep the agent's task_id under the SendMessage call's tool_use_id. It is the agent it was,
+    // never a new one.
+    const callId = byCall && t.has(byCall) ? byCall : byTask && t.has(byTask) ? byTask : byCall ?? byTask;
     if (callId && t.has(callId)) t.touch(callId);
     switch (e.subtype) {
       case 'task_started': {
         if (!callId || (e.task_type && e.task_type !== 'local_agent' && !t.has(callId))) return;
         if (typeof e.task_id === 'string') s.taskToAgent?.set(e.task_id, callId);
+        const resumed = t.has(callId) && !t.isRunning(callId);
         t.ensure(callId, { title: str(e.description), kind: str(e.subagent_type), prompt: str(e.prompt), nativeId: str(e.task_id) });
         const a = t.get(callId)!;
         if (!a.nativeId && typeof e.task_id === 'string') a.nativeId = e.task_id;
         if (e.is_backgrounded === true) a.background = true;
+        if (resumed) t.update(callId, { state: 'working' }, { revive: true });
         return;
       }
       case 'task_progress': {
@@ -1513,8 +1532,27 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     return typeof r?.tool_use_id === 'string' ? s.toolOwner?.get(r.tool_use_id) : undefined;
   }
 
+  /**
+   * Claude Code's adapter behind the subagent interface. A stop is the CLI's `stop_task`. A message: the
+   * CLI takes no text of the person's into a subagent over stream-json, so the main agent passes it on
+   * with `SendMessage` to the agent's own id (the one its Agent result names), which also continues a
+   * finished agent. With no CLI id known yet, the agent cannot be named.
+   */
+  readonly subagentSupport: SubagentSupport = {
+    subagents: true,
+    stop: true,
+    message: 'via-parent',
+    relayMessage: (a, text) => (a.nativeId ? relayToSubagentText(a, `SendMessage (to: "${a.nativeId}")`, text) : null),
+  };
+
   listSubagents(terminalId: string): SubagentInfo[] | null {
     return this.sessions.get(terminalId)?.subagents?.list() ?? null;
+  }
+
+  /** A subagent's steps from its sidechain transcript (`<session>/subagents/agent-<id>.jsonl`), from the thread's row. */
+  async readSubagentHistory(_terminalId: string, agentId: string, ctx?: SubagentHistoryContext): Promise<unknown[] | null> {
+    if (!ctx?.externalId || !ctx.workingDir) return null;
+    return readSidechainEvents(ctx.workingDir, ctx.externalId, agentId, ctx.nativeId);
   }
 
   /** True while a request waits behind the one in front of the person (an answer must then name its request). */

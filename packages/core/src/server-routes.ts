@@ -242,6 +242,10 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
     journal: d.journal,
     thread: (id) => d.sessionService.getTerminal(id),
     manager: (id) => d.sessionService.structuredManagerForTerminal(id),
+    send: (id, text, turnSource) => {
+      d.sessionService.sendThreadMessage(id, text, 'user', undefined, undefined, turnSource);
+      d.sessionService.noteUserPrompt(id, text, 'user');
+    },
   }));
   mount('/api', createThreadSecretsRouter(d.db, { broadcast: (e) => d.terminalsBroadcaster?.broadcast(e) }));
   mount('/api', createLedgerRouter(d.ledgerService));

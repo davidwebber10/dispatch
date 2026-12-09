@@ -69,6 +69,7 @@ describe('harness configs (snapshots)', () => {
             "headers": {
               "Authorization": "Bearer \${DISPATCH_AUTH}",
             },
+            "timeout": 120000,
             "type": "http",
             "url": "http://127.0.0.1:3999/dispatch/api/os/mcp/acumatica",
           },
@@ -76,6 +77,7 @@ describe('harness configs (snapshots)', () => {
             "headers": {
               "Authorization": "Bearer \${DISPATCH_AUTH}",
             },
+            "timeout": 120000,
             "type": "http",
             "url": "http://127.0.0.1:3999/dispatch/api/os/mcp/os",
           },
@@ -83,6 +85,7 @@ describe('harness configs (snapshots)', () => {
             "headers": {
               "Authorization": "Bearer \${DISPATCH_AUTH}",
             },
+            "timeout": 120000,
             "type": "http",
             "url": "http://127.0.0.1:3999/dispatch/api/os/mcp/google_drive",
           },

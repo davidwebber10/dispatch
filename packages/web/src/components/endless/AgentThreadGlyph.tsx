@@ -1,6 +1,7 @@
 import { ChatCircle, TerminalWindow, TreeStructure } from '@phosphor-icons/react';
 import { providerColor } from '../common/typeIcons';
 import type { TerminalType } from '../../api/types';
+import { defaultsToPretty } from '../../lib/harnessFeatures';
 
 /**
  * The glyph of a thread that an agent started (owner, 2026-11-27: "Option D"): the thread's own type
@@ -8,8 +9,9 @@ import type { TerminalType } from '../../api/types';
  * offsets are the sidebar's (sidebar/ProjectCard.tsx ThreadRow): keep the two the same.
  */
 export function AgentThreadGlyph({ harness, structured, mobile }: { harness: string; structured?: boolean; mobile: boolean }) {
-  // The sidebar's rule: only a Claude chat thread is a bubble. An older daemon sends no `structured`.
-  const bubble = harness === 'claude-code' && structured !== false;
+  // The sidebar's rule: a chat (Pretty) thread is a bubble, whatever its harness. An older daemon sends
+  // no `structured`: then the harness's default mode decides.
+  const bubble = structured ?? defaultsToPretty(harness);
   const Glyph = bubble ? ChatCircle : TerminalWindow;
   const slot = mobile ? 18 : 15;
   return (

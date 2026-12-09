@@ -7,6 +7,7 @@ import { transcriptTailStatus } from './cc-sessions.js';
 import type { ThreadConfigStore } from './thread-config.js';
 import * as pendingQuestionsDb from '../db/pending-questions.js';
 import { resumeChatsAfterRestart } from '../os/hosted-mode.js';
+import { harnessFeatures } from '../providers/catalog.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -34,7 +35,6 @@ function isKickstartCandidate(config: Record<string, any>): boolean {
 }
 
 /** The harnesses with a resumable record of a turn (Claude transcript, Codex rollout). */
-const RESUMABLE = new Set(['claude-code', 'codex']);
 
 /** What BootRecovery needs. Every field is required. */
 export interface BootRecoveryDeps {
@@ -183,7 +183,7 @@ export class BootRecovery {
         let cfg: Record<string, any> = {};
         try { cfg = JSON.parse(row.config || '{}'); } catch { continue; }
         if (!isKickstartCandidate(cfg)) continue;
-        if (!RESUMABLE.has(row.type)) { acp.push(row.id); continue; }
+        if (!harnessFeatures(row.type).resumesTurn) { acp.push(row.id); continue; }
         if (row.status === 'needs_input' && !pendingQuestionsDb.get(this.db, row.id) && !interrupted.includes(row.id)) interrupted.push(row.id);
       }
     }

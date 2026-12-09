@@ -283,6 +283,7 @@ export function UsageRings({ summary, now, current, dense }: { summary: UsageSum
   };
   const emailOf = (m: RingModel): string | null => accountOf(m)?.email || null;
   const accessOf = (m: RingModel): CardAccess | null => {
+    // Claude's own usage access (its OAuth usage figures per saved account); no other harness has such a card.
     if (m.provider !== 'claude-code') return null;
     const a = accountOf(m);
     const u = usageAccessOf(a);

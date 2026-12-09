@@ -573,10 +573,11 @@ sub-threads of a stopped thread are interrupted, let go and never bound again.
 
 | Route | Answer |
 | --- | --- |
-| `GET /api/terminals/:id/agents` | `{agents, live, running}`: every subagent of the thread, oldest first (from the journal, then the live session). One the journal shows running that the live session does not know (its session ended) reads `stopped`. |
+| `GET /api/terminals/:id/agents` | `{agents, live, running, support}`: every subagent of the thread, oldest first (from the journal, then the live session). One the journal shows running that the live session does not know (its session ended) reads `stopped`. `support` = `{subagents, stop, message}` is what the thread's harness can do (its adapter, `SubagentSupport`; a harness with none: all false). Each agent carries `can: {stop, message}`, what a view may offer for it now. A view reads these flags, never `harness`. |
 | `GET /api/terminals/:id/agents/:agentId/journal` | One subagent's items, paged like `GET …/journal` (`before=`, `after=`, `limit=`): `{agent, items, firstSeq, lastSeq, hasMore}`. With no journal frame of it and no cursor, `history` holds its steps from the harness (Claude: its sidechain transcript `<session>/subagents/agent-<id>.jsonl`, read as the agent user, no link, at most 8 MB; Codex: `thread/read` of the sub-thread). |
 | `POST /api/terminals/:id/agents/:agentId/stop` | `{result:"stopped"}`; `404` unknown, `409` not running (or no live session), `501` it cannot be stopped on its own. Claude: the CLI's `stop_task` control request; Codex: `turn/interrupt` on the sub-thread. |
 | `POST /api/terminals/:id/agents/stop-all` | `{stopped, unsupported, mainInterrupted}`: every running subagent, and the main turn when it runs. |
+| `POST /api/terminals/:id/agents/:agentId/message` | `{text}` → `{delivered:"via-parent"}`. No harness takes a person's text into a subagent directly, so the message goes to the thread's main agent under one line that names the subagent and the harness's own tool (Claude Code `SendMessage` to the agent id, Codex `followup_task` to its task path). `409` when `can.message` is false (no harness id for it yet, or a harness with no adapter). Owner only. |
 
 The reads have the key rules of the journal route; the stops are owner only. Under the business
 profile all four are allowed (a stop only takes power away).

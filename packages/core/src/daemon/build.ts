@@ -54,7 +54,7 @@ import { BUSINESS_ROUTES, businessProjectsRoot } from '../profile/business-route
 import { principalOf } from '../auth/request-principal.js';
 import { createJsonBody } from '../http/json-body.js';
 import { jsonCompression } from '../http/compress.js';
-import { OsConnectionsProvider } from '../integrations/os-provider.js';
+import { OsConnectionsProvider, type OsConnectionsState } from '../integrations/os-provider.js';
 import { OsSkillsSync, osSkillsTarget } from '../os/os-skills.js';
 import { notePersonMessage } from '../os/idle-info.js';
 import { createOsToolsRouter, OsToolCatalog, osSystemServerSpecs, systemsForSpawn } from '../os/tools-proxy.js';
@@ -69,7 +69,8 @@ import { createContinuityRouter } from '../os/continuity.js';
 import { setProfileSource, resolveProfile } from '../os/profile.js';
 import { setCompanyModelSource } from '../os/company-model.js';
 import { createModelRelayRouter } from '../os/model-relay.js';
-import { syncLoginPolicy } from '../os/login-policy.js';
+import { companyClaudePermitted, mayLiftForcedLogin, syncLoginPolicy } from '../os/login-policy.js';
+import { COMPANY_STARTING_ACTIVITY, companyRefusalReason, setCompanyLoginGate } from '../os/company-login-gate.js';
 import { agySignedInWith, detectProvider } from '../setup/detect.js';
 import { AgyLogin } from '../auth/agy-login.js';
 import { IntegrationsService, type IntegrationLauncher } from '../integrations/service.js';
@@ -268,6 +269,11 @@ export interface DaemonServices {
   secretsService: SecretsService;
   integrationsService: IntegrationsService;
   osConnections: OsConnectionsProvider;
+  /**
+   * When the first answers after start are settled (os-provider.ts startBootRefresh). On a hosted box: the
+   * platform answered and the company login decision is final for now (os/company-login-gate.ts).
+   */
+  osBootSettled?: (s: OsConnectionsState) => boolean;
   /** The platform's connection skills, written as Claude Code skills (os/os-skills.ts). Hosted only. */
   osSkills: OsSkillsSync;
   toolsAuth: ToolAuthProber;
@@ -820,18 +826,38 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // Claude Code's forced login (os/login-policy.ts): a root-owned drop-in, present unless the platform's
   // CURRENT answer grants a company Claude model and turns the person's own login off. Fail closed: it is
   // written at start, before the platform answers. Hosted boxes only; a daemon that is not root changes nothing.
+  let osBootSettled: ((s: OsConnectionsState) => boolean) | undefined;
   if (isHostedBox(env)) {
     const gateway = env.DISPATCH_ALLOW_MODEL_GATEWAY?.trim() === '1';
     let lastForced: boolean | null = null;
     let lastProblem: string | null = null;
+    const loginListeners = new Set<() => void>();
     const followLogin = () => {
       const r = syncLoginPolicy(osConnections.modelAccess(), { gateway });
       if (r.forced !== lastForced || r.problem !== lastProblem) boxLog('claude.login-policy', { forced: r.forced, ...(r.problem ? { problem: r.problem } : {}) }, r.problem ? 'warn' : 'info');
       lastForced = r.forced;
       lastProblem = r.problem;
+      for (const fn of loginListeners) { try { fn(); } catch { /* a listener never breaks the policy */ } }
     };
     followLogin();
     osConnections.onChange(followLogin);
+    // The quick re-asks after start (boot-recover.ts) go on until the forced login could be lifted, or
+    // until they run out: an answer that grants the company model a few seconds late is not left to
+    // the next minute's poll. No answer keeps the login forced (fail closed).
+    osBootSettled = (s) => s.reachable && (gateway || mayLiftForcedLogin(s.modelAccess));
+    osConnections.onBootSettled(() => { for (const fn of loginListeners) { try { fn(); } catch { /* as above */ } } });
+    // A company-model thread waits for the decision instead of starting into a forced login.
+    setCompanyLoginGate({
+      decision: () => {
+        if (companyClaudePermitted(env)) return { state: 'ready' };
+        if (!osConnections.bootSettled) return { state: 'waiting' };
+        const st = osConnections.snapshot();
+        return { state: 'refused', reason: companyRefusalReason(st.modelAccess, st.fetchedAt !== null, lastProblem) };
+      },
+      onChange: (fn) => { loginListeners.add(fn); return () => { loginListeners.delete(fn); }; },
+      markStarting: (id) => statusService.markWorking(id, COMPANY_STARTING_ACTIVITY),
+      markFailed: (id) => statusService.setTerminalState(id, 'error'),
+    });
   }
   // ONE profile for this daemon: OS's live answer (kept while OS is unreachable), else DISPATCH_PROFILE,
   // else business on a hosted box / developer locally. The gate, the sockets, the page and every spawn read it.
@@ -1105,7 +1131,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     authRequestService, claudeLogin, codexLogin, accounts, sockets, broadcaster, ptyManager, sessionService, statusService,
     harnessManagers: harnesses.managers, structuredManager: harnesses.claude, terminalMonitor, threadAutoNamer, stallWatchdog, processReaper,
     agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, apnsKeys, endless, endlessManager,
-    usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, osSkills, toolsAuth,
+    usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, osBootSettled, osSkills, toolsAuth,
     refreshSpawnEnv: spawnEnv.refresh, plugins, marketplaces, installer, skills, threadEvents, pluginHooks, pluginWorkers, assistRunner, share,
   };
 

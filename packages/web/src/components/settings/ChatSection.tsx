@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { useChatSettings } from '../endless/useChatSettings';
 import { harnessOf } from '../endless/chatHarness';
-import { FAST_CLAUDE_WARNING, FAST_CODEX_WARNING, FAST_OLD_DAEMON, FAST_SCOPE, fastKnown, fastOn } from '../endless/fastMode';
+import { FAST_OLD_DAEMON, FAST_SCOPE, fastKnown, fastOn, fastWarnings } from '../endless/fastMode';
 import { SettingsGroup, SettingsRow, Toggle, noteText } from './ui';
 import { fontVar } from '../../lib/fontSize';
 
@@ -18,7 +18,8 @@ export function ChatSection() {
   const known = fastKnown(settings);
   const on = fastOn(settings);
   const available = settings?.fastAvailable === true;
-  const codex = harnessOf(settings) === 'codex';
+  // The harness in use's warning first (endless/fastMode.ts).
+  const [ownWarning, otherWarning] = fastWarnings(harnessOf(settings));
 
   const save = (fast: boolean) => {
     setError(null);
@@ -27,7 +28,7 @@ export function ChatSection() {
   const flip = () => { if (on) save(false); else setConfirm(true); };
 
   const hint = !settings ? 'Loading.' : !known ? FAST_OLD_DAEMON : !available ? settings.fastReason ?? 'This model has no fast mode.' : 'Faster Chat replies that use more.';
-  const warnings = codex ? [FAST_CODEX_WARNING, FAST_CLAUDE_WARNING] : [FAST_CLAUDE_WARNING, FAST_CODEX_WARNING];
+  const warnings = [ownWarning, otherWarning];
   return (
     <>
       <SettingsGroup title="Speed" footer={FAST_SCOPE}>
@@ -40,10 +41,10 @@ export function ChatSection() {
         </SettingsRow>
       </SettingsGroup>
       <ConfirmModal open={confirm} title="Turn on fast mode?" confirmLabel="Turn on"
-        message={codex ? FAST_CODEX_WARNING : FAST_CLAUDE_WARNING}
+        message={ownWarning}
         onCancel={() => setConfirm(false)}
         onConfirm={() => { setConfirm(false); save(true); }}>
-        <span style={{ display: 'block', marginTop: 8 }}>{codex ? FAST_CLAUDE_WARNING : FAST_CODEX_WARNING}</span>
+        <span style={{ display: 'block', marginTop: 8 }}>{otherWarning}</span>
         <span style={{ display: 'block', marginTop: 8 }}>{FAST_SCOPE}</span>
       </ConfirmModal>
     </>

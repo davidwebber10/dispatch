@@ -38,6 +38,7 @@ import { LIVE_LIMITS, type StateFrame } from './protocol.js';
 import type { ThreadViewState } from '../journal/recorder.js';
 import * as sessionsDb from '../db/sessions.js';
 import { composeThreadTitle } from '../push/notify.js';
+import { harnessFeatures } from '../providers/catalog.js';
 
 /** The fewest milliseconds between two snapshots the room asked for (`resync`; the room asks at most every 10 s). */
 const RESYNC_MIN_MS = 5_000;
@@ -568,7 +569,7 @@ export class ShareService {
 
   // ── reads ───────────────────────────────────────────────────────────────────
 
-  private interactAllowed(tid: string): boolean { return this.d.threads.get(tid)?.type === 'claude-code' && (this.d.gateReady?.(tid) ?? true); }
+  private interactAllowed(tid: string): boolean { return harnessFeatures(this.d.threads.get(tid)?.type).shareInteract && (this.d.gateReady?.(tid) ?? true); }
 
   private info(row: ShareRow): ShareInfo {
     const l = this.live.get(row.id);

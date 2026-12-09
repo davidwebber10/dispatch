@@ -73,7 +73,9 @@ export interface ModelOption { value: string; label: string; hint?: string }
 export function modelOptionsFor(type: string | undefined, opencodeModels: NamedModel[] = [], running?: string): ModelOption[] {
   const harness = HARNESSES.find((h) => h.type === type);
   // `opencodeModels` is the daemon's list for the harness: OpenCode's always, Codex's when it sent one.
-  const fromDaemon = type === 'opencode' || (type === 'codex' && opencodeModels.length > 0);
+  // A curated list always comes from the daemon; a CLI's list when the daemon sent one (else the catalog's).
+  const source = harness?.features.models;
+  const fromDaemon = source === 'curated' || (source === 'cli' && opencodeModels.length > 0);
   const list: NamedModel[] = fromDaemon ? opencodeModels : (harness?.models ?? []).filter((m): m is NamedModel => !!m.model);
   const opts: ModelOption[] = list.map((m) => ({
     value: m.model,

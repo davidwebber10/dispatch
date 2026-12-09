@@ -4,6 +4,7 @@ import { api } from '../../../api/client';
 import { useTabs, findTerminal } from '../../../stores/tabs';
 import { can } from '../../../lib/profile';
 import { fontVar } from '../../../lib/fontSize';
+import { isChatThread } from '../../../lib/harnessFeatures';
 
 type Mode = 'auto' | 'ask' | 'smart';
 const LABEL: Record<Mode, string> = { auto: 'Auto', ask: 'Ask', smart: 'Smart' };
@@ -24,8 +25,7 @@ export function ApprovalsControl({ terminalId, floating = false }: { terminalId:
   const [mode, setMode] = useState<Mode | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const role = (tab?.config as { role?: string } | undefined)?.role;
-  const chat = !!tab && (tab.type === 'claude-code' || tab.type === 'codex' || tab.type === 'grok' || tab.type === 'opencode' || tab.type === 'antigravity')
-    && (tab.config as { transport?: string } | undefined)?.transport === 'structured' && role !== 'coordinator';
+  const chat = !!tab && isChatThread(tab.type, tab.config) && role !== 'coordinator';
   useEffect(() => {
     if (!chat) return;
     let live = true;

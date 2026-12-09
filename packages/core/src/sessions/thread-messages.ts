@@ -18,7 +18,7 @@ export interface ThreadMessagesDeps {
   /** The service's clock (the time of a log row). */
   clock: () => number;
   /** Why the last start of a structured thread failed. */
-  spawner: Pick<ThreadSpawner, 'lastSpawnError'>;
+  spawner: Pick<ThreadSpawner, 'lastSpawnError'> & Partial<Pick<ThreadSpawner, 'afterCompanyStart'>>;
   /** The thread operations that a send uses. SessionService gives its own methods, so a caller that replaces one is reached. */
   threads: {
     structuredManagerForTerminal(terminalId: string): IStructuredManager | undefined;
@@ -54,7 +54,7 @@ export class ThreadMessages {
   // The inputs under the names the moved code uses.
   private get db(): Database.Database { return this.deps.db; }
   private get ptyManager(): Pick<PTYManager, 'isAlive' | 'write'> { return this.deps.pty; }
-  private get spawner(): Pick<ThreadSpawner, 'lastSpawnError'> { return this.deps.spawner; }
+  private get spawner(): Pick<ThreadSpawner, 'lastSpawnError'> & Partial<Pick<ThreadSpawner, 'afterCompanyStart'>> { return this.deps.spawner; }
   private clock(): number { return this.deps.clock(); }
   private structuredManagerForTerminal(terminalId: string): IStructuredManager | undefined { return this.deps.threads.structuredManagerForTerminal(terminalId); }
   private ensureStructuredAlive(terminalId: string): boolean { return this.deps.threads.ensureStructuredAlive(terminalId); }
@@ -77,6 +77,9 @@ export class ThreadMessages {
     // and reads the login as it is now (os/auth-stop.ts).
     if (manager?.isAlive(terminalId) && takeAuthRestart(terminalId)) stopQuietly(terminalId, () => this.deps.threads.stopTerminal(terminalId));
     if (!manager?.isAlive(terminalId)) this.ensureStructuredAlive(terminalId);
+    // A company-model thread that waits for the login decision (os/company-login-gate.ts): the message
+    // goes to it once it has started; a failed start tells the person why.
+    if (!manager?.isAlive(terminalId) && this.spawner.afterCompanyStart?.(terminalId, () => this.sendStructuredMessage(terminalId, content, source, logAs, turnSource))) return;
     if (!manager?.isAlive(terminalId)) {
       const cause = this.spawner.lastSpawnError.get(terminalId);
       throw new Error(cause ? `could not start the thread: ${cause}` : 'no structured session for terminal');

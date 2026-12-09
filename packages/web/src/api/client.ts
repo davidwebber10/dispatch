@@ -815,6 +815,15 @@ export const api = {
     const query = q.toString();
     return req<import('./types').JournalPage>(`/api/terminals/${encodeURIComponent(id)}/journal${query ? `?${query}` : ''}`);
   },
+  // A thread's subagents (subagents-v1), one harness-neutral interface: the list (with the harness's flags),
+  // one subagent's steps, a person's message for one (the main agent passes it on), and a stop.
+  listSubagents: (id: string) => req<import('./types').ThreadSubagentList>(`/api/terminals/${encodeURIComponent(id)}/agents`),
+  getSubagentJournal: (id: string, agentId: string) =>
+    req<import('./types').ThreadSubagentJournal>(`/api/terminals/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}/journal?limit=500`),
+  messageSubagent: (id: string, agentId: string, text: string) =>
+    req<{ delivered: 'via-parent' }>(`/api/terminals/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}/message`, { method: 'POST', body: JSON.stringify({ text }) }),
+  stopSubagent: (id: string, agentId: string) =>
+    req<{ result: string }>(`/api/terminals/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}/stop`, { method: 'POST' }),
   // Diff review and thread worktrees (W3-G). `terminalId` null reviews the project directory.
   getThreadDiff: (sessionId: string, terminalId: string | null, path?: string) =>
     req<ThreadDiff>(`/api/sessions/${sessionId}/git/diff?${new URLSearchParams({ ...(terminalId ? { terminalId } : {}), ...(path ? { path } : {}) }).toString()}`),

@@ -14,6 +14,7 @@ import { useNow } from '../../hooks/useNow';
 import { chipRings } from '../layout/usageGauge';
 import { ProviderRing } from '../layout/UsageChip';
 import { ACCOUNT_PROVIDER_SPECS } from '../../lib/accountProviders';
+import { featuresOf, harnessLabel } from '../../lib/harnessFeatures';
 
 
 /**
@@ -42,8 +43,8 @@ export function AccountSwitchModal({ tab, onClose }: { tab: Terminal; onClose: (
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isPretty = (tab.config as { transport?: string })?.transport === 'structured';
-  // The shared Codex app-server has one login: a Codex Pretty thread may only run as cli.
-  const blocked = (id: string) => tab.type === 'codex' && isPretty && id !== 'cli';
+  // A harness whose Pretty threads share one process (Codex's app-server) has one login there: only cli.
+  const blocked = (id: string) => featuresOf(tab.type).sharedPrettyProcess && isPretty && id !== 'cli';
   const target = picked && picked !== current?.id ? accounts.find((a) => a.id === picked) ?? null : null;
 
   const confirm = async () => {
@@ -62,10 +63,9 @@ export function AccountSwitchModal({ tab, onClose }: { tab: Terminal; onClose: (
 
   const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left', padding: isMobile ? '12px 12px' : '9px 10px', background: 'transparent', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', cursor: 'pointer', font: 'inherit' };
   // Never lead with the thread's name: a long one made the note read as one run-on sentence.
-  // A harness whose session does not survive a change of login (the provider table: Codex) starts fresh.
-  const note = target && spec
-    ? !spec.resumeSurvivesSwitch
-      ? `This thread restarts under “${target.label}” with a fresh ${spec.title} session. Its Dispatch history stays.`
+  const note = target
+    ? !featuresOf(tab.type).accountSwitchResumes
+      ? `This thread restarts under “${target.label}” with a fresh ${harnessLabel(tab.type)} session. Its Dispatch history stays.`
       : `This thread restarts under “${target.label}” and resumes its session.`
     : null;
 

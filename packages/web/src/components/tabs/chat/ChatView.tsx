@@ -12,6 +12,7 @@ import { InterruptedCard } from './InterruptedCard';
 import { ModelSwitcher } from './ModelSwitcher';
 import { loginItemFor, authProseToHide } from './authItems';
 import { MessageScroller } from '@shadcn/react/message-scroller';
+import { ThreadSubagentsPill, useThreadSubagents, listedAgents } from './ThreadSubagents';
 import { ChatBody, type ChatBodySource } from './ChatBody';
 import type { ConvItem } from '../../../api/types';
 import { api, type ContentBlock } from '../../../api/client';
@@ -30,6 +31,7 @@ import { openFileTab } from '../../../lib/openFileTab';
 import { Composer } from './Composer';
 import { can } from '../../../lib/profile';
 import { fontVar } from '../../../lib/fontSize';
+import { featuresOf } from '../../../lib/harnessFeatures';
 
 /**
  * ChatView — the structured (stream-json) thread surface, built on shadcn's
@@ -49,7 +51,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
   // nothing earlier to load. An unresolved tab keeps the pageable default (claude-code is
   // the common case).
   const { items, stale, busy, model, authRequired, send, retrySend, pending, answer, replyFromCard, denyFromCard, contextTokens, contextWindow, compacting, compactResult, apiRetry, compact, hasMore, loadingOlder, loadOlder } =
-    useStructuredChat(terminalId, sessionId, { pageableHistory: tab?.type !== 'grok' && tab?.type !== 'opencode' && tab?.type !== 'antigravity' });
+    useStructuredChat(terminalId, sessionId, { pageableHistory: !tab || featuresOf(tab.type).pageableHistory });
   const loginItem = useMemo(() => loginItemFor(tab?.type, items, !!authRequired), [tab?.type, items, authRequired]);
   // Retry after a sign-in: the last message the owner sent, again (SignedOutCard says why it is a button).
   const retryLast = useCallback(() => {
@@ -153,6 +155,9 @@ export function ChatView({ terminalId }: { terminalId: string }) {
 
   const hasPendingQuestion = !!pending?.questions?.length;
   const sharePrompts = useHasSharePrompts(terminalId);
+  // The thread's subagents (subagents-v1, any harness that reports them). None: no float dock, the body is as before.
+  const subagents = useThreadSubagents(terminalId);
+  const hasSubagents = listedAgents(subagents).length > 0;
   // Doc chips and link clicks in this thread's messages, whichever harness wrote them.
   const threadDocs = useThreadDocChips(sessionId, terminalId);
 
@@ -179,6 +184,8 @@ export function ChatView({ terminalId }: { terminalId: string }) {
         hidden={authHidden}
         relayName={relayName}
         noticeFilter={noticeFilter}
+        /* The thread's subagents (any harness that reports them): Chat's running pill, in Chat's float dock. */
+        floatDock={hasSubagents ? <ThreadSubagentsPill terminalId={terminalId} list={subagents} /> : undefined}
         rowsWrap={nameRows}
         question={hasPendingQuestion && pending?.questions ? (
           /* Interactive AskUserQuestion — answering unblocks the CLI (which is
