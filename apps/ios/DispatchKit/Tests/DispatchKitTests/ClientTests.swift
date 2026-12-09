@@ -263,3 +263,28 @@ final class LockedCredentialStore: CredentialStore {
     func write(_ value: String) throws { state.withLock { $0.value = value } }
     func clear() { state.withLock { $0.value = nil } }
 }
+
+/// A URL protocol that never answers, and counts the loads that URLSession stopped.
+final class NeverAnswers: URLProtocol {
+    static let started = Mutex(0), stopped = Mutex(0)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { Self.started.withLock { $0 += 1 } }
+    override func stopLoading() { Self.stopped.withLock { $0 += 1 } }
+}
+
+@Suite struct TransportCancelTests {
+    /// Review F5: a cancelled send (the Reply's limit) reaches the URL session task: it cannot complete later.
+    @Test func aCancelReachesTheURLSessionTask() async throws {
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [NeverAnswers.self]
+        let t = URLSessionTransport(configuration: c)
+        let send = Task { try await t.send(URLRequest(url: URL(string: "http://mini.tail1a2b.ts.net:3456/api/endless/send")!)) }
+        #expect(await eventually { NeverAnswers.started.withLock { $0 } == 1 })
+        send.cancel()
+        let result = await send.result
+        #expect(await eventually { NeverAnswers.stopped.withLock { $0 } == 1 })
+        guard case .failure(let e) = result else { Issue.record("it answered"); return }
+        #expect((e as? URLError)?.code == .cancelled)
+    }
+}

@@ -263,13 +263,18 @@ import DispatchKit
     func present(_ target: PushTarget) { open = PushOpen(target: target) }
 
     /// The Reply of a Chat notification, inside a background task.
+    /// The Reply's limit is 20 s; the expiry of the background task ends it at once (`ReplyHandler.expire`).
     func reply(_ text: String, tasks: BackgroundTasks) async {
-        await BackgroundWork.run(tasks, name: "dispatch.reply") {
+        @MainActor final class Current { var handler: ReplyHandler?; var expired = false }
+        let current = Current()
+        await BackgroundWork.run(tasks, name: "dispatch.reply", onExpire: { current.expired = true; current.handler?.expire() }) {
             guard let handler = await navigator.places?.replyHandler() else {
                 Self.log.error("a Reply arrived while the app is not paired")
                 await system.show(ReplyHandler.notSent)
                 return
             }
+            current.handler = handler
+            if current.expired { handler.expire() }
             await handler.reply(text)
         }
     }

@@ -40,6 +40,28 @@ final class ReplyFakeAPI: ChatAPI {
 
 struct LockedKeychain: Error {}
 
+/// A Chat API whose sends wait until the test releases them (the app was suspended in the middle of the request);
+/// a released send fails as URLSession does when the app runs again. It ignores a cancel (the worst case).
+final class HangingReplyAPI: ChatAPI {
+    private let state = Mutex<(sent: [SendBody], waiting: [CheckedContinuation<Void, Never>])>(([], []))
+    var sent: [SendBody] { state.withLock { $0.sent } }
+    var waiting: Int { state.withLock { $0.waiting.count } }
+    func release() { let w = state.withLock { s in defer { s.waiting = [] }; return s.waiting }; w.forEach { $0.resume() } }
+    func send(_ body: SendBody) async throws -> SendAnswer {
+        state.withLock { $0.sent.append(body) }
+        await withCheckedContinuation { c in state.withLock { $0.waiting.append(c) } }
+        throw DaemonError.unreachable(.timedOut)
+    }
+    func messages(limit: Int, before: Int?, around: Int?) async throws -> MessagesPage { MessagesPage(messages: [], hasMore: false, hasMoreAfter: false) }
+    func state() async throws -> ChatState { ChatState(turn: TurnState(status: .idle, error: nil), total: 0) }
+    func settings() async throws -> ChatSettings { throw URLError(.timedOut) }
+    func putSettings(_ patch: SettingsPatch) async throws {}
+    func retry() async throws {}
+    func stop() async throws {}
+    func search(_ q: String, limit: Int) async throws -> [SearchHit] { [] }
+    func projects() async throws -> ProjectsPage { ProjectsPage(projects: [], threads: [], truncated: false) }
+}
+
 @MainActor
 final class ReplyHandlerTests: XCTestCase {
     private func tmp() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("reply-\(UUID().uuidString).sqlite") }
@@ -151,6 +173,58 @@ final class ReplyHandlerTests: XCTestCase {
         XCTAssertEqual(cache.value("draft"), "new words")
     }
 
+    /// Review F5 (the reviewer's scenario, with the right result): the background time ends while the first try
+    /// waits. The request is cancelled, the text is in the draft, "Not sent" shows, THEN the task ends, one time.
+    /// When the app runs again (hours later), nothing is sent.
+    func testAReplyIsSentLaterByItselfAfterTheBackgroundTimeEnded() async {
+        let cache = try! ChatCache(url: tmp())
+        let api = HangingReplyAPI(), notes = NoteRecorder(), tasks = FakeBackgroundTasks()
+        let handler = ReplyHandler(api: api, cache: cache, notify: notes)
+        var endedBeforeTheNote = false
+        tasks.onEnd = { endedBeforeTheNote = notes.shown.isEmpty }
+        let run = Task { @MainActor in
+            await BackgroundWork.run(tasks, name: "reply", onExpire: { handler.expire() }) { _ = await handler.reply("Ship it") }
+        }
+        await waitFor { api.waiting == 1 }
+        tasks.expire()                                            // the system's time is up
+        await run.value
+        XCTAssertEqual(notes.shown, [ReplyHandler.notSent])
+        XCTAssertEqual(cache.value("draft"), "Ship it")
+        XCTAssertEqual(tasks.ended, [1])
+        XCTAssertFalse(endedBeforeTheNote)
+        api.release()                                             // hours later the app runs again
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(api.sent.count, 1)                         // no second try after the end
+        XCTAssertEqual(notes.shown, [ReplyHandler.notSent])
+        XCTAssertEqual(cache.value("draft"), "Ship it")
+    }
+
+    /// Review F5: one limit of 20 s for the whole Reply: a first try of 10 s, one retry inside what is left.
+    func testTheReplyHasOneLimitOfTwentySeconds() async {
+        let cache = try! ChatCache(url: tmp())
+        let api = HangingReplyAPI(), notes = NoteRecorder()
+        let limit = AppTicker()
+        let slept = Mutex<[Duration]>([])
+        // The first try's 10 s end at once; the 20 s of the whole Reply end when the test says so.
+        let sleep: @Sendable (Duration) async -> Void = { d in
+            slept.withLock { $0.append(d) }
+            if d == .seconds(20) { await limit.sleep(d) }
+        }
+        let handler = ReplyHandler(api: api, cache: cache, notify: notes, sleep: sleep)
+        let run = Task { @MainActor in await handler.reply("Ship it") }
+        await waitFor { api.sent.count == 2 }                     // the first try timed out; the retry waits
+        XCTAssertEqual(api.sent.count, 2)
+        XCTAssertEqual(api.sent[0].clientId, api.sent[1].clientId)
+        limit.tick()
+        let sent = await run.value
+        XCTAssertFalse(sent)
+        XCTAssertEqual(notes.shown, [ReplyHandler.notSent])
+        api.release()
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(api.sent.count, 2)
+        XCTAssertEqual(Set(slept.withLock { $0 }), [.seconds(10), .seconds(20)])
+    }
+
     /// The Reply runs in a background task with an end handler; the task ends one time, also when the system ends it first.
     func testTheBackgroundTaskEndsOneTime() async {
         let tasks = FakeBackgroundTasks()
@@ -167,8 +241,9 @@ final class ReplyHandlerTests: XCTestCase {
 @MainActor final class FakeBackgroundTasks: BackgroundTasks {
     var begun = 0
     var ended: [Int] = []
+    var onEnd: (() -> Void)?
     private var handler: (@MainActor @Sendable () -> Void)?
     func begin(_ name: String, expired: @escaping @MainActor @Sendable () -> Void) -> Int { begun += 1; handler = expired; return begun }
-    func end(_ id: Int) { ended.append(id) }
+    func end(_ id: Int) { onEnd?(); ended.append(id) }
     func expire() { handler?() }
 }

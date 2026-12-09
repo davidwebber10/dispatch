@@ -95,10 +95,12 @@ final class PushClientBox: PushAPI {
 }
 
 /// Work that must finish when the app goes to the background (the Reply of a notification). It runs inside a
-/// background task; the task ends one time, when the work ends or when the system's time is up (then the
-/// work's text is already safe in the draft, see `ReplyHandler`).
+/// background task. When the system's time is up, `onExpire` ends the work (the Reply cancels its send, keeps its
+/// text in the draft and says "Not sent"); the task ends after the work, one time. A work that does not end in 2 s
+/// after the expiry has its task ended all the same (the system would end the app).
 enum BackgroundWork {
-    @MainActor static func run(_ tasks: BackgroundTasks, name: String, _ work: @MainActor () async -> Void) async {
+    @MainActor static func run(_ tasks: BackgroundTasks, name: String, onExpire: @escaping @MainActor () -> Void = {},
+                               _ work: @MainActor () async -> Void) async {
         @MainActor final class Once {
             var id: Int?
             var ended = false
@@ -109,7 +111,13 @@ enum BackgroundWork {
             once.ended = true
             tasks.end(id)
         }
-        once.id = tasks.begin(name) { end() }
+        once.id = tasks.begin(name) {
+            onExpire()
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                end()
+            }
+        }
         await work()
         end()
     }
