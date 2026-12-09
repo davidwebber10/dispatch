@@ -4,18 +4,20 @@ import { Bell } from '@phosphor-icons/react';
 import { useTabs, findTerminal } from '../../stores/tabs';
 import { canReceiveAlerts, ensurePushEnrolled } from '../../lib/push';
 import { useHint } from '../../stores/hint';
+import { isAgentType } from '../../lib/harnessFeatures';
 
 /**
  * Per-thread alert (bell) toggle for an AI thread's header. Two looks, mirroring
  * ModeToggle: compact inline pill (mobile header) and floating glassy (desktop,
- * over the terminal's top-right). Renders nothing for non-agent threads or in a
+ * over the terminal's top-right). Alerts fire on any harness's settle (core push/notify.ts).
+ * Renders nothing for non-agent threads or in a
  * context that can't receive web push — per design, incapable contexts show no
  * alert UI at all. Enabling from an un-enrolled device runs enrollment inline.
  */
 export function AlertBell({ terminalId, floating = false, bar = false }: { terminalId: string | null | undefined; floating?: boolean; /** The OS top bar's 32px icon button (hosted look). */ bar?: boolean }) {
   const tab = useTabs((s) => (terminalId ? findTerminal(s.byProject, terminalId) : undefined));
   const [busy, setBusy] = useState(false);
-  if (!terminalId || !tab || (tab.type !== 'claude-code' && tab.type !== 'codex')) return null;
+  if (!terminalId || !tab || !isAgentType(tab.type)) return null;
   if (!canReceiveAlerts()) return null;
   const on = !!(tab.config as { alertsEnabled?: boolean })?.alertsEnabled;
   const toggle = async () => {

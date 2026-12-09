@@ -7,6 +7,7 @@ import type { Terminal } from '../../api/types';
 import { can } from '../../lib/profile';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { fontVar } from '../../lib/fontSize';
+import { hasModeSwitch } from '../../lib/harnessFeatures';
 
 /**
  * CLI ⇄ Pretty transport switch for a running claude-code/codex thread. This is the ONLY
@@ -35,7 +36,7 @@ export function useTransportSwitch(terminalId: string | null | undefined, given?
   const [asking, setAsking] = useState<'cli' | 'pretty' | null>(null);
   // Why the last switch did not go through (the daemon's own words), until the next try. Never swallowed.
   const [error, setError] = useState<string | null>(null);
-  const applies = !!terminalId && !!tab && (tab.type === 'claude-code' || tab.type === 'codex');
+  const applies = !!terminalId && !!tab && hasModeSwitch(tab.type);
   const current: 'cli' | 'pretty' = (tab?.config as { transport?: string } | undefined)?.transport === 'structured' ? 'pretty' : 'cli';
   // A turn is in flight when the CLI is starting or actively working (this also covers a native
   // compaction, which the StatusService reports as working).

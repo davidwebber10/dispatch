@@ -11,7 +11,8 @@ import { getProvider } from './registry.js';
 // Claude Code (stream-json can_use_tool) and Codex (app-server handleApproval). Grok/OpenCode (ACP)
 // do NOT consume toolPolicy, so a coordinator on them would run ungoverned — spawnTerminal fails
 // closed for any coordinator whose harness is not in this set (see service.ts).
-export const COORDINATOR_CAPABLE_HARNESSES = new Set(['claude-code', 'codex']);
+// The set is the catalog's `features.coordinator` column (one table, read by the web's seed too).
+export const COORDINATOR_CAPABLE_HARNESSES: ReadonlySet<string> = new Set(HARNESSES.filter(h => h.features.coordinator).map(h => h.type));
 
 /** True when a structured transport is enabled (not turned off by its env switch). */
 export function structuredEnabled(provider: { structured: { disabledBy?: string } }, env: NodeJS.ProcessEnv = process.env): boolean {
@@ -38,7 +39,7 @@ export function harnessCapabilities() {
     const modes = h.modes.filter(mode => mode !== 'pretty' || structured);
     return { ...h, modes, defaultMode: h.defaultMode && modes.includes(h.defaultMode) ? h.defaultMode : modes[0],
       capabilities: {
-        resume: h.type === 'claude-code' || h.type === 'codex',
+        resume: h.features.resume,
         branch: !!provider.buildBranchCommand,
         permissions: structured,
         telemetry: { structured, pty: provider.telemetry.ptyCapture !== null },

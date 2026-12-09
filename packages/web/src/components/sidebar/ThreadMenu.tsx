@@ -30,21 +30,16 @@ import { can } from '../../lib/profile';
 import type { Icon } from '@phosphor-icons/react';
 import { fontVar } from '../../lib/fontSize';
 import { ToolCallsRender, usePreloadToolCallsToggle } from '../tabs/chat/ToolCallsToggleLazy';
+import { featuresOf, isAgentType } from '../../lib/harnessFeatures';
 
-/** Harnesses whose CLI can fork a session (core providers' buildBranchCommand). OpenCode
- *  runs only over ACP, which has no fork, so it is left out. */
-const BRANCHABLE: string[] = ['claude-code', 'codex', 'grok'];
 
 export type ThreadMenuAt = { tab: Terminal; x: number; y: number };
 /** A plugin row the caller adds (the phone's thread header: plugins' right-column tabs). */
 export type ThreadMenuPluginRow = { key: string; label: string; icon: Icon; onPick: (tab: Terminal) => void; badge?: MenuBadge<InspectorTabCtx> };
 
-/** The thread types with a conversation to download (a shell has none). */
-const EXPORTABLE = ['claude-code', 'codex', 'grok', 'opencode', 'antigravity'];
-/** The thread types whose history can go to a new thread on another harness ("Hand off to", 2026-11-28). */
-const HANDOFFABLE = EXPORTABLE;
-/** The thread types that can be shared live (Pretty and CLI). Interact needs a Claude thread; the dialog says so. */
-const SHAREABLE = EXPORTABLE;
+// Every agent thread has a conversation to download, to hand off ("Hand off to", 2026-11-28) and to
+// share live (Pretty and CLI); a shell has none. What else a row needs is its harness's features
+// (lib/harnessFeatures.ts), never its name: Branch, Account, the Doppler token.
 
 /**
  * A thread row's options menu (the ⋯ button, right-click, long-press) and the dialogs it
@@ -146,10 +141,9 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
   const pick = (fn: (tab: Terminal) => void) => () => { if (!at) return; const t = at.tab; onClose(); fn(t); };
 
   const isThread = (t: Terminal) => THREAD_TYPES.includes(t.type);
-  const hasAccount = (t: Terminal) => t.type === 'claude-code' || t.type === 'codex';
   const secretsEnvOn = (t: Terminal) => (t.config as { secretsEnv?: boolean })?.secretsEnv === true;
-  // Every Codex Pretty thread shares one app-server process, so no per-thread environment reaches it.
-  const canTakeToken = (t: Terminal) => !(t.type === 'codex' && (t.config as { transport?: string })?.transport === 'structured');
+  // A harness whose Pretty threads share one process (Codex's app-server) has no per-thread environment there.
+  const canTakeToken = (t: Terminal) => !(featuresOf(t.type).sharedPrettyProcess && (t.config as { transport?: string })?.transport === 'structured');
   const alertsOn = (t: Terminal) => !!(t.config as { alertsEnabled?: boolean })?.alertsEnabled;
 
   const density: Density = isMobile ? 'sheet' : 'popover';
@@ -167,10 +161,10 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     // limit), Alerts (on/off at a glance, also from the Threads list, where no bell shows).
     const tiles: { key: string; Glyph: Icon; label: string; name: string; onClick: () => void; pressed?: boolean }[] = [
       { key: 'rename', Glyph: PencilSimple, label: 'Rename', name: t.type === 'file' ? 'Rename file' : 'Rename thread', onClick: pick(setRenameTarget) },
-      ...(BRANCHABLE.includes(t.type) && can('threads.git') ? [{ key: 'branch', Glyph: GitBranch, label: 'Branch', name: 'Branch thread', onClick: pick((x) => void branch(x)) }] : []),
-      ...(HANDOFFABLE.includes(t.type) && can('threads.git') ? [{ key: 'handoff', Glyph: ArrowsLeftRight, label: 'Hand off', name: 'Hand off to…', onClick: pick(setHandoffTarget) }] : []),
-      ...(hasAccount(t) ? [{ key: 'account', Glyph: UserSwitch, label: 'Account', name: 'Switch account…', onClick: pick(setAccountTarget) }] : []),
-      ...(hasAccount(t) && canReceiveAlerts()
+      ...(featuresOf(t.type).branch && can('threads.git') ? [{ key: 'branch', Glyph: GitBranch, label: 'Branch', name: 'Branch thread', onClick: pick((x) => void branch(x)) }] : []),
+      ...(isAgentType(t.type) && can('threads.git') ? [{ key: 'handoff', Glyph: ArrowsLeftRight, label: 'Hand off', name: 'Hand off to…', onClick: pick(setHandoffTarget) }] : []),
+      ...(featuresOf(t.type).accounts ? [{ key: 'account', Glyph: UserSwitch, label: 'Account', name: 'Switch account…', onClick: pick(setAccountTarget) }] : []),
+      ...(isAgentType(t.type) && canReceiveAlerts()
         ? [{ key: 'alerts', Glyph: alertsOn(t) ? Bell : BellSlash, label: 'Alerts', name: alertsOn(t) ? 'Disable alerts' : 'Enable alerts', pressed: alertsOn(t), onClick: pick((x) => void toggleAlerts(x)) }]
         : []),
     ];
@@ -219,8 +213,8 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
             {/* No More fold (owner, 2026-11-13: "it should just show the options"). */}
             {rule}
               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                {SHAREABLE.includes(t.type) && can('share') && row('share', ShareNetwork, 'Share…', pick(setShareTarget), 'A live link someone else can watch')}
-                {EXPORTABLE.includes(t.type) && row('download', DownloadSimple, 'Download thread', pick((x) => void downloadThread(x)), 'The whole conversation as a Markdown file')}
+                {isAgentType(t.type) && can('share') && row('share', ShareNetwork, 'Share…', pick(setShareTarget), 'A live link someone else can watch')}
+                {isAgentType(t.type) && row('download', DownloadSimple, 'Download thread', pick((x) => void downloadThread(x)), 'The whole conversation as a Markdown file')}
                 {row('copy', Copy, 'Copy thread ID', pick((x) => void copyId(x)), 'Lets another thread read or message this one')}
                 {row('reload', ArrowClockwise, 'Reload thread', pick(reload), 'Reconnect to the thread')}
                 {row('reset', ArrowCounterClockwise, 'Reset status', pick((x) => void resetStatus(x)), 'Clear a stuck Working or Needs-you state')}

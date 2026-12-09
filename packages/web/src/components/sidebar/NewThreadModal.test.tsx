@@ -653,6 +653,24 @@ describe('NewThreadModal accounts', () => {
     } finally { (api.recheckProviders as any).mockResolvedValue(allSignedIn); }
   });
 
+  // The same rule for every harness with saved sign-ins (core `features.accounts`), not only Claude:
+  // an added Codex account has its own login, so the machine's Codex login does not gate it.
+  it('a Codex thread on a saved account is not gated by a signed-out machine Codex login', async () => {
+    const work = { id: 'cx-2', label: 'Work', isCli: false, addedAt: '2026-11-07', signedIn: true };
+    (api.recheckProviders as any).mockResolvedValue([{ name: 'claude', installed: true, signedIn: true }, { name: 'codex', installed: true, signedIn: false }]);
+    try {
+      (api.getAccounts as any).mockResolvedValue({ ...cliOnly, codex: [...cliOnly.codex, work], defaults: { claude: 'cli', codex: 'cx-2' } });
+      render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+      expect(await screen.findByRole('combobox', { name: 'Account' })).toHaveTextContent('Work');
+      expect(screen.queryByText(/isn't signed in/)).toBeNull();
+      pickAccount(/CLI login/);
+      expect(await screen.findByText(/isn't signed in/)).toBeInTheDocument();
+    } finally {
+      (api.recheckProviders as any).mockResolvedValue([{ name: 'claude', installed: true, signedIn: true }, { name: 'codex', installed: true, signedIn: true }, { name: 'grok', installed: true, signedIn: true }, { name: 'opencode', installed: true, signedIn: true }]);
+    }
+  });
+
   it('shows the Account row with only the CLI login, and offers Add account…', async () => {
     (api.getAccounts as any).mockResolvedValueOnce(cliOnly);
     render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);

@@ -18,6 +18,7 @@ import os from 'node:os';
 import { PATH_REFUSALS, type PathPolicy } from '../files/path-policy.js';
 import { pathPolicyFor } from '../files/path-policy-default.js';
 import { expandHome } from '../sessions/project-dir.js';
+import { harnessFeatures } from '../providers/catalog.js';
 
 export function createSessionsRouter(sessionService: SessionService, broadcaster: EventBroadcaster | undefined, db: Database.Database, opts: { policy?: PathPolicy } = {}): Router {
   const router = policyRouter();
@@ -177,7 +178,7 @@ export function createSessionsRouter(sessionService: SessionService, broadcaster
     // For Claude the question is the account a worker will run on (the default Claude account), not
     // whichever login happens to work (spec 2026-11-23, "One source for the Claude login").
     const signedIn = resolved.harness === 'claude-code' ? await claudeSignedIn().catch(() => 'unknown' as const) : status.signedIn;
-    const signedInOk = resolved.harness === 'opencode' || signedIn !== false;
+    const signedInOk = harnessFeatures(resolved.harness).signIn === 'api-key' || signedIn !== false;
     const available = status.installed && signedInOk;
     let reason: string | undefined;
     if (!status.installed) reason = `${resolved.harness} CLI is not installed on this server`;

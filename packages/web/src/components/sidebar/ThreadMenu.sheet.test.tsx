@@ -49,6 +49,19 @@ describe('the phone thread sheet', () => {
     expect(setAlertsEnabled).toHaveBeenCalledWith('t1', false);
   });
 
+  // The tiles come from the harness's features, not its name: alerts fire for any harness, so every
+  // agent thread has the Alerts tile; Branch and Account only where the harness supports them.
+  it.each([
+    ['grok', ['Rename thread', 'Branch thread', 'Hand off to…', 'Enable alerts']],
+    ['opencode', ['Rename thread', 'Hand off to…', 'Enable alerts']],
+    ['antigravity', ['Rename thread', 'Hand off to…', 'Enable alerts']],
+    ['codex', ['Rename thread', 'Branch thread', 'Hand off to…', 'Switch account…', 'Enable alerts']],
+  ])('a %s thread gets the tiles its harness supports', (type, want) => {
+    open(tab({ type: type as Terminal['type'] }));
+    const tiles = within(screen.getByRole('group', { name: 'Quick actions' })).getAllByRole('button');
+    expect(tiles.map((b) => b.getAttribute('aria-label'))).toEqual(want);
+  });
+
   it('a shell thread gets only the tiles that apply', () => {
     open(tab({ type: 'shell' }));
     const tiles = within(screen.getByRole('group', { name: 'Quick actions' })).getAllByRole('button');

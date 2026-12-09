@@ -21,13 +21,14 @@ import { Segmented } from '../common/Segmented';
 import { Button, IconButton, Menu, type MenuItem } from '../ui';
 import { ShareToolChecks } from './ShareToolChecks';
 import { APPROVAL_OPTIONS, AllowWarning, DEFAULT_APPROVAL } from './ApprovalPolicy';
+import { featuresOf } from '../../lib/harnessFeatures';
 
 /** How often the open dialog reads the share again, besides the `share:changed` events. */
 export const SHARE_POLL_MS = 5000;
 
-/** A new share can be Interact only on a Claude Code thread (the only harness with a tool gate). */
-export const interactAllowedFor = (tab: Pick<Terminal, 'type'>): boolean => tab.type === 'claude-code';
-/** Allow images (spec 2026-12-01-share-viewer-images-design.md): a Claude thread on the Pretty transport only. */
+/** A new share can be Interact only on a harness with the share tool gate (core's `features.shareInteract`). */
+export const interactAllowedFor = (tab: Pick<Terminal, 'type'>): boolean => featuresOf(tab.type).shareInteract;
+/** Allow images (spec 2026-12-01-share-viewer-images-design.md): an Interact-capable thread on the Pretty transport only. */
 export const imagesAllowedFor = (tab: Pick<Terminal, 'type' | 'config'>): boolean =>
   interactAllowedFor(tab) && (tab.config as { transport?: string } | undefined)?.transport === 'structured';
 

@@ -4,7 +4,7 @@ import type { Terminal } from '../../../api/types';
 import { useAccounts, accountProviderOf, threadAccount } from '../../../stores/accounts';
 import { useIsMobile } from '../../../hooks/useIsMobile';
 import { AccountSwitchModal } from '../../common/AccountSwitchModal';
-import { HARNESSES } from '../../../lib/harnesses';
+import { HARNESSES, IN_APP_SIGN_IN } from '../../../lib/harnesses';
 import { signInFlowOf, SignInFlowBody, noteSignedIn, openCliSignInThread } from './signInFlow';
 import type { AuthRequired } from './useStructuredChat';
 import { fontVar } from '../../../lib/fontSize';
@@ -63,6 +63,8 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   // sign-in shell: a login that needs one goes to Settings > Accounts instead.
   const plain = usesPlainWording();
   const cli = can('threads.cli');
+  const cliName = HARNESSES.find((h) => h.type === tab.type)?.provider;
+  const inAppSignIn = !!cliName && IN_APP_SIGN_IN.includes(cliName);
   const signIn = async () => {
     setError(null);
     if (flow !== 'cli-thread') { setPhase('signing-in'); return; }
@@ -94,11 +96,11 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
         <div>{retryBtn}</div>
       </>
     );
-  } else if (tab.type === 'antigravity' && cli) {
-    // Antigravity signs in here, with a link and a code: no sign-in thread.
+  } else if (inAppSignIn && cli) {
+    // A CLI that signs in inside the app (lib/harnesses.ts IN_APP_SIGN_IN: Antigravity), with a link and a code: no sign-in thread.
     body = (
       <>
-        <CliAppSignIn provider="agy" label={harnessLabel} onDone={() => { useSignInRecovered.getState().mark(auth.provider, auth.accountId); setPhase('signed-in'); }} />
+        <CliAppSignIn provider={cliName!} label={harnessLabel} onDone={() => { useSignInRecovered.getState().mark(auth.provider, auth.accountId); setPhase('signed-in'); }} />
         <div>{retryBtn}</div>
       </>
     );

@@ -31,6 +31,7 @@ import { openFileTab } from '../../../lib/openFileTab';
 import { Composer } from './Composer';
 import { can } from '../../../lib/profile';
 import { fontVar } from '../../../lib/fontSize';
+import { featuresOf } from '../../../lib/harnessFeatures';
 
 /**
  * ChatView — the structured (stream-json) thread surface, built on shadcn's
@@ -50,7 +51,7 @@ export function ChatView({ terminalId }: { terminalId: string }) {
   // nothing earlier to load. An unresolved tab keeps the pageable default (claude-code is
   // the common case).
   const { items, stale, busy, model, authRequired, send, retrySend, pending, answer, replyFromCard, denyFromCard, contextTokens, contextWindow, compacting, compactResult, apiRetry, compact, hasMore, loadingOlder, loadOlder } =
-    useStructuredChat(terminalId, sessionId, { pageableHistory: tab?.type !== 'grok' && tab?.type !== 'opencode' && tab?.type !== 'antigravity' });
+    useStructuredChat(terminalId, sessionId, { pageableHistory: !tab || featuresOf(tab.type).pageableHistory });
   const loginItem = useMemo(() => loginItemFor(tab?.type, items, !!authRequired), [tab?.type, items, authRequired]);
   // Retry after a sign-in: the last message the owner sent, again (SignedOutCard says why it is a button).
   const retryLast = useCallback(() => {
