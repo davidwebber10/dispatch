@@ -170,7 +170,7 @@ describe('AccountsStore', () => {
   it('a Grok account runs a thread, and its sign-in thread, on its own login file', () => {
     const a = new AccountsStore(dir);
     const g = a.addFolderAccount('grok', 'Second');
-    const env = { GROK_AUTH_PATH: path.join(g.dir, 'auth.json') };
+    const env = { GROK_AUTH_PATH: path.join(g.dir, 'auth.json'), GROK_HOME: path.join(g.dir, 'grok-home') };
     expect(a.spawnEnv('grok', { accountId: g.id })).toEqual(env);
     expect(a.spawnEnv('shell', { signIn: 'grok', accountId: g.id })).toEqual(env);
     expect(a.spawnEnv('grok', {})).toEqual({});
@@ -183,7 +183,7 @@ describe('AccountsStore', () => {
   it('a Grok account whose folder was deleted by hand still names its path', () => {
     const a = new AccountsStore(dir);
     const g = a.addFolderAccount('grok', 'Second');
-    const env = { GROK_AUTH_PATH: path.join(g.dir, 'auth.json') };
+    const env = { GROK_AUTH_PATH: path.join(g.dir, 'auth.json'), GROK_HOME: path.join(g.dir, 'grok-home') };
     fs.rmSync(g.dir, { recursive: true });
     // The CLI then says "not authenticated"; the thread never runs on the first login.
     expect(a.spawnEnv('grok', { accountId: g.id })).toEqual(env);
@@ -194,7 +194,7 @@ describe('AccountsStore', () => {
     const a = new AccountsStore(dir);
     const g = a.addFolderAccount('grok', 'Second');
     a.setDefault('grok', g.id);
-    expect(a.spawnEnv('grok', {})).toEqual({ GROK_AUTH_PATH: path.join(g.dir, 'auth.json') });
+    expect(a.spawnEnv('grok', {})).toEqual({ GROK_AUTH_PATH: path.join(g.dir, 'auth.json'), GROK_HOME: path.join(g.dir, 'grok-home') });
     expect(a.spawnEnv('grok', { accountId: 'cli' })).toEqual({});
   });
 
@@ -377,14 +377,16 @@ describe('Antigravity accounts (plan Task 13)', () => {
     expect(fs.lstatSync(path.join(k.dir, '.zshrc')).isSymbolicLink()).toBe(true);
   });
 
-  it('prepare does nothing for a Codex, Grok or Claude account, nor for the CLI login', () => {
+  it('prepare does nothing for a Codex or Claude account, nor for the CLI login; a Grok account gets only its Grok home', () => {
     const a = new AccountsStore(data, realHome);
     const g = a.addFolderAccount('grok', 'G');
     const c = a.addFolderAccount('codex', 'C');
     a.prepare('grok', { accountId: g.id });
     a.prepare('codex', { accountId: c.id });
     a.prepare('antigravity', { accountId: 'cli' });
-    expect(fs.readdirSync(g.dir)).toEqual([]);
+    a.prepare('grok', { accountId: 'cli' });
+    // Review A2: the Grok account's GROK_HOME, a mirror of ~/.grok with no auth.json.
+    expect(fs.readdirSync(g.dir)).toEqual(['grok-home']);
     expect(fs.readdirSync(c.dir)).toEqual([]);
   });
 

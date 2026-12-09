@@ -39,6 +39,9 @@ export interface AccountProviderSpec {
  */
 export const AGY_LINK_KEYCHAINS: boolean = false;
 
+/** The folder, inside a Grok account's folder, that is GROK_HOME for its threads (review A2). */
+export const GROK_ACCOUNT_HOME = 'grok-home';
+
 export const ACCOUNT_PROVIDER_SPECS: Record<AccountProvider, AccountProviderSpec> = {
   claude: { type: 'claude-code', title: 'Claude', harnessTitle: 'Claude Code', folder: null, env: () => ({}), resumeSurvivesSwitch: true, addable: true },
   // A Codex session lives in its CODEX_HOME, so it cannot resume under another account.
@@ -46,7 +49,11 @@ export const ACCOUNT_PROVIDER_SPECS: Record<AccountProvider, AccountProviderSpec
   // A Grok account (plan 2026-12-08 Task 9, outcome A of the Grok login test): its folder holds its
   // own `auth.json`, and GROK_AUTH_PATH points the CLI at it. Config, plugins, memory and sessions
   // stay in the one Grok home, so a thread can change account and continue its conversation.
-  grok: { type: 'grok', title: 'Grok', harnessTitle: 'Grok', folder: 'grok-accounts', env: (dir) => ({ GROK_AUTH_PATH: `${dir}/auth.json` }), resumeSurvivesSwitch: true, addable: true },
+  // GROK_HOME (review A2): the account's own Grok home (`<dir>/grok-home`, providers/grok-home.ts
+  // writeGrokAccountHome), a mirror of ~/.grok with no auth.json, so a Grok that ignores GROK_AUTH_PATH
+  // fails safe (no login) and never runs on, or signs in over, the first login. A CLI (PTY) thread
+  // replaces it with its per-thread home, which also has no auth.json.
+  grok: { type: 'grok', title: 'Grok', harnessTitle: 'Grok', folder: 'grok-accounts', env: (dir) => ({ GROK_AUTH_PATH: `${dir}/auth.json`, GROK_HOME: `${dir}/${GROK_ACCOUNT_HOME}` }), resumeSurvivesSwitch: true, addable: true },
   // An Antigravity account (plan 2026-12-08 Task 13): its folder stands in for the home folder
   // (providers/agy-account-home.ts), and HOME points `agy` at it.
   // resumeSurvivesSwitch is the SAFE value until Task 11's C1 (does a conversation continue under

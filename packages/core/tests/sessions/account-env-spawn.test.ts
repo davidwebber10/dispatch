@@ -122,6 +122,65 @@ describe('Grok accounts (plan Task 9)', () => {
   });
 });
 
+// Review A2 (4.22.0): a wrong assumption about GROK_AUTH_PATH must fail safe. Each start of a thread on
+// an added Grok account gets a GROK_HOME with NO auth.json (not a file, not a link), so a Grok that
+// ignores GROK_AUTH_PATH finds no login (says "not signed in") and a `grok login` that ignores it
+// writes into that scratch home, never over ~/.grok/auth.json. Other entries of ~/.grok stay linked.
+describe('Grok accounts fail safe (review A2)', () => {
+  const realAuth = () => path.join(fakeHome, '.grok', 'auth.json');
+  beforeEach(() => { fs.writeFileSync(realAuth(), 'FIRST-LOGIN'); });
+  const noAuthIn = (home: string | undefined) => {
+    expect(home).toBeTruthy();
+    expect(() => fs.lstatSync(path.join(home!, 'auth.json'))).toThrow();
+    expect(fs.readlinkSync(path.join(home!, 'config.toml'))).toBe(path.join(fakeHome, '.grok', 'config.toml'));
+  };
+
+  it('CLI (PTY) thread on an added account: its GROK_HOME has no auth.json, and config is linked', () => {
+    const g = accounts.addFolderAccount('grok', 'Second');
+    svc.createTerminal('s1', 'grok', 'G', false, undefined, undefined, { accountId: g.id });
+    const env = pty.calls[0].env!;
+    expect(env.GROK_AUTH_PATH).toBe(path.join(g.dir, 'auth.json'));
+    noAuthIn(env.GROK_HOME);
+  });
+
+  it('the sign-in thread of an added account: GROK_AUTH_PATH and a scratch GROK_HOME with no auth.json', () => {
+    const g = accounts.addFolderAccount('grok', 'Second');
+    svc.createTerminal('s1', 'shell', 'Sign in — Grok (Second)', false, undefined, undefined, { signIn: 'grok', accountId: g.id });
+    const env = pty.calls[0].env!;
+    expect(env.GROK_AUTH_PATH).toBe(path.join(g.dir, 'auth.json'));
+    noAuthIn(env.GROK_HOME);
+    expect(path.resolve(env.GROK_HOME!).startsWith(path.resolve(path.join(fakeHome, '.grok')))).toBe(false);
+  });
+
+  it('Pretty thread on an added account: a GROK_HOME with no auth.json', () => {
+    const m = new CapturingManager();
+    svc.registerStructuredManager('grok', m as unknown as IStructuredManager);
+    svc.setStructuredCommandOverride({ command: 'true', args: [] });
+    const g = accounts.addFolderAccount('grok', 'Second');
+    svc.createTerminal('s1', 'grok', 'G', false, undefined, undefined, { ...structuredCfg, accountId: g.id });
+    const env = m.calls[0].env!;
+    expect(env.GROK_AUTH_PATH).toBe(path.join(g.dir, 'auth.json'));
+    noAuthIn(env.GROK_HOME);
+  });
+
+  it('with no account: exactly as before (PTY home links auth.json; Pretty and sign-in get no GROK_HOME)', () => {
+    const m = new CapturingManager();
+    svc.registerStructuredManager('grok', m as unknown as IStructuredManager);
+    svc.setStructuredCommandOverride({ command: 'true', args: [] });
+    accounts.addFolderAccount('grok', 'Second'); // exists, not the default
+    svc.createTerminal('s1', 'grok', 'P', false, undefined, undefined, structuredCfg);
+    svc.createTerminal('s1', 'grok', 'C', false, undefined, undefined, { transport: 'pty' });
+    svc.createTerminal('s1', 'shell', 'Sign in — Grok', false, undefined, undefined, { signIn: 'grok' });
+    expect(m.calls[0].env!.GROK_HOME).toBeUndefined();
+    expect(m.calls[0].env!.GROK_AUTH_PATH).toBeUndefined();
+    const [ptyThread, signIn] = pty.calls.map((c) => c.env!);
+    expect(fs.readlinkSync(path.join(ptyThread.GROK_HOME!, 'auth.json'))).toBe(realAuth());
+    expect(ptyThread.GROK_AUTH_PATH).toBeUndefined();
+    expect(signIn.GROK_HOME).toBeUndefined();
+    expect(signIn.GROK_AUTH_PATH).toBeUndefined();
+  });
+});
+
 describe('Antigravity accounts (plan Task 13)', () => {
   it('Antigravity: the agy process gets HOME of the account, and the account home is built before the start', () => {
     const m = new CapturingManager();

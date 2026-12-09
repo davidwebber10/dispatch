@@ -157,3 +157,28 @@ describe('the per-thread home shares everything except plugins', () => {
     expect(fs.statSync(path.join(dir, 'plugins', 'dispatch', '.mcp.json')).mode & 0o777).toBe(0o600);
   });
 });
+
+// Review A2 (4.22.0): a thread on an added Grok account gets a home with NO auth.json, so a Grok that
+// ignores GROK_AUTH_PATH finds no login rather than the first account's.
+describe('writeGrokHome with omitAuth', () => {
+  const spec = () => ({ dir, realHome, eventsUrl: 'http://x/e', hookHelperPath: '/opt/h.mjs' });
+
+  it('leaves auth.json out and still links the rest', () => {
+    writeGrokHome({ ...spec(), omitAuth: true });
+    expect(() => fs.lstatSync(path.join(dir, 'auth.json'))).toThrow();
+    expect(fs.readlinkSync(path.join(dir, 'config.toml'))).toBe(path.join(realHome, 'config.toml'));
+  });
+
+  it('removes the auth.json link that an earlier start (on the CLI login) made', () => {
+    writeGrokHome(spec());
+    expect(fs.readlinkSync(path.join(dir, 'auth.json'))).toBe(path.join(realHome, 'auth.json'));
+    writeGrokHome({ ...spec(), omitAuth: true });
+    expect(() => fs.lstatSync(path.join(dir, 'auth.json'))).toThrow();
+    expect(fs.readFileSync(path.join(realHome, 'auth.json'), 'utf8')).toBe('{"token":"x"}');
+  });
+
+  it('without omitAuth: auth.json is linked, as before', () => {
+    writeGrokHome(spec());
+    expect(fs.readlinkSync(path.join(dir, 'auth.json'))).toBe(path.join(realHome, 'auth.json'));
+  });
+});

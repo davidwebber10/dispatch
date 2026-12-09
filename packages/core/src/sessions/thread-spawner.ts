@@ -286,6 +286,8 @@ export class ThreadSpawner {
     let assignedSessionId: string | undefined;
     /** Set for Grok: the per-thread config home carrying its hooks and MCP servers. */
     let grokHomeDir: string | undefined;
+    /** The account overlay, when it was read before the start (a CLI Grok thread needs it for its home). */
+    let ptyAccountEnv: Record<string, string> | undefined;
     /** The model the CLI is started with (`--model`); undefined: the CLI's own default. For the box log. */
     let launchModel: string | undefined;
 
@@ -339,7 +341,9 @@ export class ThreadSpawner {
         // Runner launches emit their own structured stream-json; no hooks needed.
         cmd = provider.buildRunnerCommand({ workDir, prompt: runnerPrompt, secretsMcp });
       } else {
-        const statusHooks = this.buildStatusHooks(terminalId, terminal.type, specs, !!sk);
+        // A thread on an added Grok account (review A2): its per-thread GROK_HOME holds no auth.json.
+        ptyAccountEnv = this.wiring.accountEnv?.(terminal.type, config) ?? {};
+        const statusHooks = this.buildStatusHooks(terminalId, terminal.type, specs, !!sk, { omitGrokAuth: !!ptyAccountEnv.GROK_AUTH_PATH });
         grokHomeDir = statusHooks?.grokHomeDir;
         const branchFrom: string | undefined = typeof config.branchFrom === 'string' ? config.branchFrom : undefined;
         // Honor a per-thread model pick (config.model) for CLI (PTY) threads too, not
@@ -375,9 +379,11 @@ export class ThreadSpawner {
     // them for the top-level command. Everything but `plugins` links back to the real home.
     // The account overlay first, so a thread's own Claude token or Codex home rides every launch
     // (new, resume, relaunch), and the per-process keys below can never be shadowed by it.
-    const loginEnv = terminal.type === 'shell' ? (this.wiring.accountEnv?.(terminal.type, config) ?? {})
-      : claudeLoginEnv(terminal.type, config, this.wiring.accountEnv?.(terminal.type, config) ?? {}, { daemonApi: this.wiring.daemonApi, key: sk && !sk.keyFile ? sk.key : null });
+    const accountEnv = ptyAccountEnv ?? this.wiring.accountEnv?.(terminal.type, config) ?? {};
+    const loginEnv = terminal.type === 'shell' ? accountEnv
+      : claudeLoginEnv(terminal.type, config, accountEnv, { daemonApi: this.wiring.daemonApi, key: sk && !sk.keyFile ? sk.key : null });
     const spawnEnv: Record<string, string> = { ...loginEnv, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), ...(terminal.type === 'claude-code' ? { MCP_TIMEOUT: dispatchClaudeSettings().env.MCP_TIMEOUT } : {}), [TERMINAL_ID_ENV_VAR]: terminalId };
+    // On an added Grok account the account's own home (no auth.json) stays when no per-thread home was made.
     if (grokHomeDir) spawnEnv.GROK_HOME = grokHomeDir;
     // The key travels in the environment of this one process, never in argv and never in the shared
     // default env. The Codex CLI view writes its environment to a snapshot file, so it gets the path

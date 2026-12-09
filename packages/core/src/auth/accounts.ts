@@ -18,10 +18,11 @@ import { privsep } from '../privsep/config.js';
 import { agentDirFor } from '../privsep/paths.js';
 import { agentMkdir } from '../privsep/agent-fs.js';
 import {
-  ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, accountProviderOfType, isAccountProvider,
+  ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, GROK_ACCOUNT_HOME, accountProviderOfType, isAccountProvider,
   type AccountProvider, type FolderAccountProvider,
 } from '../providers/account-providers.js';
 import { refreshAgyAccountHome } from '../providers/agy-account-home.js';
+import { writeGrokAccountHome } from '../providers/grok-home.js';
 
 export { ACCOUNT_PROVIDERS, type AccountProvider, type FolderAccountProvider };
 export const CLI_ACCOUNT_ID = 'cli';
@@ -423,7 +424,8 @@ export class AccountsStore {
   /**
    * Make what an account's thread needs on disk before it starts (spec 5.3, "made again at each
    * start"). An added Antigravity account: its home folder, with links to the real home refreshed
-   * (providers/agy-account-home.ts). Every other account: nothing. Never throws.
+   * (providers/agy-account-home.ts). An added Grok account: its Grok home with no auth.json (review A2).
+   * Every other account: nothing. Never throws.
    *
    * Privilege separation: nothing is made. The account folder belongs to the agent there, and the
    * daemon must not write or link below a folder a workload controls (as `writeGrokHome`); no new
@@ -431,12 +433,15 @@ export class AccountsStore {
    */
   prepare(type: string, config: Record<string, unknown> | null | undefined): void {
     try {
-      if (this.providerFor(type, config) !== 'agy' || privsep()) return;
-      const id = this.accountIdFor('agy', config);
+      const provider = this.providerFor(type, config);
+      if ((provider !== 'agy' && provider !== 'grok') || privsep()) return;
+      const id = this.accountIdFor(provider, config);
       if (id === CLI_ACCOUNT_ID) return;
-      const a = this.data.agy.find((x) => x.id === id);
-      if (!a || !this.isAccountFolder('agy', a)) return;
-      refreshAgyAccountHome({ dir: a.dir, realHome: this.realHome });
+      const a = this.data[provider].find((x) => x.id === id);
+      if (!a || !this.isAccountFolder(provider, a)) return;
+      if (provider === 'agy') refreshAgyAccountHome({ dir: a.dir, realHome: this.realHome });
+      // A Grok account (review A2): its own GROK_HOME, a mirror of ~/.grok with no auth.json.
+      else writeGrokAccountHome(path.join(a.dir, GROK_ACCOUNT_HOME), path.join(this.realHome, '.grok'));
     } catch { /* a thread still starts; the CLI says what it misses */ }
   }
 

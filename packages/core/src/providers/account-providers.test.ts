@@ -20,7 +20,8 @@ describe('the account provider table', () => {
   });
 
   it('gives a Grok account its own login file (outcome A of the Grok test), and offers "Add account…"', () => {
-    expect(ACCOUNT_PROVIDER_SPECS.grok.env('/d/g')).toEqual({ GROK_AUTH_PATH: '/d/g/auth.json' });
+    // GROK_HOME (review A2): the account's own Grok home with no auth.json, so a wrong assumption fails safe.
+    expect(ACCOUNT_PROVIDER_SPECS.grok.env('/d/g')).toEqual({ GROK_AUTH_PATH: '/d/g/auth.json', GROK_HOME: '/d/g/grok-home' });
     expect(ACCOUNT_PROVIDER_SPECS.grok.addable).toBe(true);
     // Config, plugins and sessions stay in the one Grok home: a switch of account keeps the conversation.
     expect(ACCOUNT_PROVIDER_SPECS.grok.resumeSurvivesSwitch).toBe(true);
