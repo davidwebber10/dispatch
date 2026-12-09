@@ -1,0 +1,8 @@
+Dispatch.xcodeproj/
+Spikes/*.xcodeproj/
+Config/Local.xcconfig
+Frameworks/
+.build/
+build/
+DerivedData/
+*.xcuserstate
