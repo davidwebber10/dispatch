@@ -37,7 +37,7 @@ public actor DaemonClient {
         r.httpMethod = method
         r.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         r.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let value = credentials.read() { r.setValue("dispatch_access=\(value)", forHTTPHeaderField: "Cookie") }
+        if let value = try? credentials.read() { r.setValue("dispatch_access=\(value)", forHTTPHeaderField: "Cookie") }
         return r
     }
 

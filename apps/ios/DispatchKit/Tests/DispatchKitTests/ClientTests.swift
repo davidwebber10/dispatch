@@ -208,8 +208,35 @@ func client(_ store: CredentialStore, answers: [String: String] = [:]) -> Daemon
         await #expect(throws: DaemonError.http(status: 404, error: "not_found")) { _ = try await c.call("GET", "/api/nope") }
     }
 
+    /// Review C18: a Keychain that cannot be read (locked) is not "no credential": nothing is sent, nothing is cleared.
+    @Test func aLockedCredentialIsNotPairAgain() async throws {
+        let store = LockedCredentialStore("v2.dev-1.sig")
+        let t = RecordingTransport(byPath: [:])
+        let c = DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0")
+        #expect(await c.checkWhoami() == .credentialLocked)
+        #expect(await c.check() == .credentialLocked)
+        #expect(t.requests.isEmpty)
+        store.unlock()
+        #expect(try store.read() == "v2.dev-1.sig")
+    }
+
     @Test func theMemoryStoreKeepsAndClears() throws {
         let s = MemoryCredentialStore()
         #expect(s.read() == nil);  try s.write("x");  #expect(s.read() == "x");  s.clear();  #expect(s.read() == nil)
     }
+}
+
+/// A credential store whose read throws (a locked Keychain) until `unlock()`.
+final class LockedCredentialStore: CredentialStore {
+    private let state: Mutex<(value: String?, locked: Bool)>
+    init(_ value: String?) { state = Mutex((value, true)) }
+    func unlock() { state.withLock { $0.locked = false } }
+    func read() throws -> String? {
+        try state.withLock { s in
+            if s.locked { throw KeychainError(status: -25308) }            // errSecInteractionNotAllowed
+            return s.value
+        }
+    }
+    func write(_ value: String) throws { state.withLock { $0.value = value } }
+    func clear() { state.withLock { $0.value = nil } }
 }

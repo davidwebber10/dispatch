@@ -69,14 +69,32 @@ final class SilentConnector: SocketConnector {
     while !condition() && ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
 }
 
+/// A credential store whose read throws (a locked Keychain) while it is locked. It starts locked.
+final class AppLockedCredentialStore: CredentialStore {
+    private let state: Mutex<(value: String?, locked: Bool)>
+    init(_ value: String?) { state = Mutex((value, true)) }
+    func lock() { state.withLock { $0.locked = true } }
+    func unlock() { state.withLock { $0.locked = false } }
+    func read() throws -> String? {
+        try state.withLock { s in
+            if s.locked { throw KeychainError(status: -25308) }            // errSecInteractionNotAllowed
+            return s.value
+        }
+    }
+    func write(_ value: String) throws { state.withLock { $0.value = value } }
+    func clear() { state.withLock { $0.value = nil } }
+}
+
 @MainActor
 final class AppModelTests: XCTestCase {
     private let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("app-model-\(UUID().uuidString).sqlite")
 
     /// A model on a scene of the app bundle, with its own cache (seeded with `cached`).
-    private func model(scene: String, cached: [ChatRow] = [], transport: HTTPTransport? = nil, connector: SocketConnector? = nil) throws -> AppModel {
+    private func model(scene: String, cached: [ChatRow] = [], transport: HTTPTransport? = nil, connector: SocketConnector? = nil,
+                       credentials: CredentialStore? = nil) throws -> AppModel {
         var env = try XCTUnwrap(AppEnvironment.scene(named: scene))
         env.cacheURL = cacheURL
+        if let credentials { env.credentials = credentials }
         if let transport { env.transport = transport }
         if let connector { env.connector = connector }
         try ChatCache(url: cacheURL).upsert(cached)
@@ -91,7 +109,7 @@ final class AppModelTests: XCTestCase {
         await m.start()
         XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"));  XCTAssertTrue(m.chat.rows.isEmpty)
         XCTAssertTrue(cache.tail(limit: 60).isEmpty)
-        XCTAssertNil(m.environment.credentials.read())
+        XCTAssertNil(try m.environment.credentials.read())
         XCTAssertNil(m.facts)
     }
 
@@ -100,7 +118,7 @@ final class AppModelTests: XCTestCase {
         await m.start()
         XCTAssertEqual(m.phase, .ready);  XCTAssertEqual(m.chat.rows.count, 60)
         XCTAssertEqual(m.lastUnreachable, .timedOut)
-        XCTAssertNotNil(m.environment.credentials.read())
+        XCTAssertNotNil(try m.environment.credentials.read())
     }
 
     func testStartDrawsTheCacheBeforeAnyAnswer() async throws {
@@ -130,7 +148,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .pairing(address: nil))
         try await m.pair(address: DaemonAddress("mini.tail1a2b.ts.net:3456")!, code: "ABCD2345")
         XCTAssertEqual(m.phase, .ready)
-        XCTAssertEqual(m.environment.credentials.read(), "v2.dev-scene.sig")
+        XCTAssertEqual(try m.environment.credentials.read(), "v2.dev-scene.sig")
         XCTAssertEqual(m.environment.defaults.string(forKey: AppModel.addressKey), "http://mini.tail1a2b.ts.net:3456")
         // The credential is never in the defaults or the cache.
         for (_, value) in m.environment.defaults.dictionaryRepresentation() { XCTAssertFalse("\(value)".contains("v2.dev-scene.sig")) }
@@ -148,7 +166,7 @@ final class AppModelTests: XCTestCase {
                            "That code is not correct, or it is too old. Make a new code on the Mac.")
         }
         XCTAssertEqual(m.phase, .pairing(address: nil))
-        XCTAssertNil(m.environment.credentials.read())
+        XCTAssertNil(try m.environment.credentials.read())
     }
 
     /// Review C8: a 4.21 daemon signs the phone in, but its whoami names no device. The pairing throws the update
@@ -166,7 +184,7 @@ final class AppModelTests: XCTestCase {
             XCTAssertEqual(AppModel.pairingMessage(for: error, address: address), "Update Dispatch on the Mac to 4.22.0 or later")
         }
         XCTAssertEqual(m.phase, .pairing(address: nil))
-        XCTAssertNil(m.environment.credentials.read())
+        XCTAssertNil(try m.environment.credentials.read())
         XCTAssertEqual(gate.count("/api/access/devices/dev-old"), 1)
     }
 
@@ -226,7 +244,7 @@ final class AppModelTests: XCTestCase {
         let started = Task { await m.start() }
         await waitFor { m.phase != .ready }
         XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
-        XCTAssertTrue(m.chat.rows.isEmpty);  XCTAssertTrue(cache.tail(limit: 60).isEmpty);  XCTAssertNil(m.environment.credentials.read())
+        XCTAssertTrue(m.chat.rows.isEmpty);  XCTAssertTrue(cache.tail(limit: 60).isEmpty);  XCTAssertNil(try m.environment.credentials.read())
         started.cancel()
     }
 
@@ -264,6 +282,34 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(cache.value("draft"), "mine")
     }
 
+    /// Review C18: a locked Keychain at start keeps everything (no pairing screen, the cached rows) and reads again
+    /// when the protected data becomes available.
+    func testALockedKeychainKeepsEverythingAndReadsAgainAtTheUnlock() async throws {
+        let locked = AppLockedCredentialStore("v2.dev-scene.sig")
+        let m = try model(scene: "chat", cached: appRows(1...12), credentials: locked)
+        await m.start()
+        XCTAssertEqual(m.phase, .ready);  XCTAssertEqual(m.chat.rows.map(\.i), Array(1...12));  XCTAssertNil(m.client)
+        locked.unlock()
+        await m.protectedDataBecameAvailable()
+        XCTAssertEqual(m.phase, .ready);  XCTAssertNotNil(m.client)
+        await waitFor { m.facts != nil }
+        XCTAssertEqual(try locked.read(), "v2.dev-scene.sig")
+    }
+
+    /// Review C18: a locked Keychain at a foreground check is not a revoke.
+    func testALockedKeychainAtTheForegroundIsNotARevoke() async throws {
+        let locked = AppLockedCredentialStore("v2.dev-scene.sig")
+        locked.unlock()
+        let m = try model(scene: "chat", credentials: locked)
+        await m.start()
+        let shown = m.chat.rows
+        locked.lock()
+        await m.sceneBecameActive()
+        XCTAssertEqual(m.phase, .ready);  XCTAssertEqual(m.chat.rows, shown)
+        locked.unlock()
+        XCTAssertEqual(try locked.read(), "v2.dev-scene.sig")
+    }
+
     /// Review C7: a whoami that cannot be reached keeps the rows on screen.
     func testAWhoamiThatCannotBeReachedKeepsTheRows() async throws {
         let gate = GateTransport(scene: "chat")
@@ -282,6 +328,6 @@ final class AppModelTests: XCTestCase {
         await m.disconnect()
         XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
         XCTAssertTrue(m.chat.rows.isEmpty);  XCTAssertTrue(cache.tail(limit: 60).isEmpty)
-        XCTAssertNil(m.environment.credentials.read());  XCTAssertNil(m.client)
+        XCTAssertNil(try m.environment.credentials.read());  XCTAssertNil(m.client)
     }
 }

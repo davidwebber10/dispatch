@@ -29,11 +29,15 @@ public struct DaemonFacts: Sendable, Equatable {
 
 public enum PairingCheck: Sendable, Equatable {
     case paired(DaemonFacts), mustPair, unreachable(URLError.Code)
+    /// The credential cannot be read now (a locked Keychain): nothing was asked and nothing changes.
+    case credentialLocked
 }
 
 /// The answer of `GET /api/whoami` alone: the pairing decision.
 public enum WhoamiCheck: Sendable, Equatable {
     case paired(deviceId: String, responseTime: Duration), mustPair, unreachable(URLError.Code)
+    /// The credential cannot be read now (a locked Keychain): nothing was asked, the credential stays.
+    case credentialLocked
 }
 
 extension DaemonClient {
@@ -42,7 +46,9 @@ extension DaemonClient {
     /// (the Mac revoked this iPhone; over a tailnet the gate still admits reads, so only this tells).
     /// `.unreachable`: no answer; the credential stays.
     public func checkWhoami() async -> WhoamiCheck {
-        guard credentials.read() != nil else { credentials.clear(); return .mustPair }
+        let credential: String?
+        do { credential = try credentials.read() } catch { return .credentialLocked }
+        guard credential != nil else { credentials.clear(); return .mustPair }
         let clock = ContinuousClock(), start = clock.now
         let w: Result<WhoAmI, DaemonError> = await attempt { try await self.get("/api/whoami") }
         switch w {
@@ -73,6 +79,7 @@ extension DaemonClient {
         switch await checkWhoami() {
         case .mustPair: return .mustPair
         case .unreachable(let code): return .unreachable(code)
+        case .credentialLocked: return .credentialLocked
         case .paired(let id, let took): return .paired(await facts(deviceId: id, responseTime: took))
         }
     }

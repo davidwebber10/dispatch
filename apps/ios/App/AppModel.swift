@@ -53,6 +53,8 @@ import DispatchKit
     /// The fetch of the three facts (one at a time); it never holds up a check.
     @ObservationIgnored private var factsTask: Task<Void, Never>?
     @ObservationIgnored private var pathSeen = false
+    /// The last start found the Keychain locked: it did not connect, and it waits for the unlock.
+    @ObservationIgnored private var credentialLocked = false
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -61,7 +63,8 @@ import DispatchKit
         chatAPI = api
         chat = ChatStore(api: api, cache: cache)
         let address = environment.defaults.string(forKey: Self.addressKey)
-        phase = environment.credentials.read() != nil && address != nil ? .ready : .pairing(address: address)
+        // A credential that cannot be read now (a locked Keychain) is kept: no pairing screen for it.
+        phase = Self.mayHaveCredential(environment.credentials) && address != nil ? .ready : .pairing(address: address)
     }
 
     /// The Chat routes go to the client of the moment (the store is made before there is one).
@@ -78,10 +81,25 @@ import DispatchKit
 
     /// Draws the cache first (no network), then checks the pairing, then opens the socket and loads the tail.
     func start() async {
-        guard environment.credentials.read() != nil, let address else { phase = .pairing(address: address?.url.absoluteString); return }
+        guard Self.mayHaveCredential(environment.credentials), let address else { phase = .pairing(address: address?.url.absoluteString); return }
         chat.openFromCache()
         phase = .ready
+        // A locked Keychain: keep everything and read again at the unlock or the next foreground.
+        guard (try? environment.credentials.read()) != nil else { credentialLocked = true; return }
+        credentialLocked = false
         await connect(to: address)
+    }
+
+    /// True for a credential, and for a store that cannot be read now (a throw is not "no credential").
+    nonisolated private static func mayHaveCredential(_ store: CredentialStore) -> Bool {
+        do { return try store.read() != nil } catch { return true }
+    }
+
+    /// The device was unlocked (`protectedDataDidBecomeAvailableNotification`): a start that waited on a locked
+    /// Keychain goes on.
+    func protectedDataBecameAvailable() async {
+        guard credentialLocked, phase == .ready else { return }
+        await start()
     }
 
     /// Signs in with a pairing code, keeps the address, and starts. Plain HTTP to an address that is not private
@@ -140,6 +158,7 @@ import DispatchKit
     /// The app came back to the foreground: is this iPhone still paired (whoami, at once), and is the socket alive
     /// (a new one if not)? The ping runs at the same time as whoami, not before it.
     func sceneBecameActive() async {
+        if credentialLocked, phase == .ready { await start(); return }
         guard phase == .ready, let socket else { return }
         async let alive: Bool = socket.checkAlive()
         await check()
@@ -180,6 +199,8 @@ import DispatchKit
             await revoked()
         case .unreachable(let code):
             lastUnreachable = code
+        case .credentialLocked:
+            break                                   // not a revoke: the next foreground asks again
         }
     }
 
