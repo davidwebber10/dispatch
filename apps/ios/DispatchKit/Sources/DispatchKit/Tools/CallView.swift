@@ -91,7 +91,9 @@ private func webURL(_ text: String) -> (host: String, path: String)? {
     guard let c = URLComponents(string: text), let scheme = c.scheme?.lowercased(), !scheme.isEmpty else { return nil }
     let defaults: [String: Int] = ["http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21]
     let special = defaults[scheme] != nil || scheme == "file"
-    let host = (c.percentEncodedHost ?? "").lowercased()
+    // A host that is not ASCII shows as punycode, as `new URL(url).host` does (review D11h).
+    let encoded = c.percentEncodedHost ?? ""
+    let host = Punycode.host(encoded.contains("%") ? c.host ?? encoded : encoded)
     if special && scheme != "file" && host.isEmpty { return nil }
     let port = c.port.flatMap { $0 == defaults[scheme] ? nil : ":\($0)" } ?? ""
     var path = c.percentEncodedPath

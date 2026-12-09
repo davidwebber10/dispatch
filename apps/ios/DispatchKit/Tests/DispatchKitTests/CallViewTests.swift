@@ -170,6 +170,17 @@ fileprivate func bash(_ cmd: String, _ desc: String? = nil) -> ToolCall {
 
     /// The same words and figures as the web client, case by case: Fixtures/tool-words.json holds what the
     /// web code itself gave for 1,904 calls (scripts/record-tool-words.py runs the functions of packages/web).
+    /// Review D11h: a host that is not ASCII shows as punycode, as the web client's `new URL(url).host`.
+    @Test func aHostThatIsNotASCIIShowsAsPunycode() {
+        for (url, host) in [("https://Bücher.example/x", "xn--bcher-kva.example"), ("https://münchen.de/", "xn--mnchen-3ya.de"),
+                            ("https://例え.jp/a", "xn--r8jz45g.jp"), ("https://xn--bcher-kva.example/", "xn--bcher-kva.example"),
+                            ("https://example.com/ü", "example.com"), ("https://[::1]:8080/a", "[::1]:8080")] {
+            #expect(describeCall(call("WebFetch", ["url": url])).title == "Fetching \(host)", "\(url)")
+        }
+        #expect(Punycode.encode("bücher") == "bcher-kva")
+        #expect(Punycode.encode("例え") == "r8jz45g")
+    }
+
     @Test func webClientAgrees() throws {
         struct Pair: Decodable, Equatable { let key: String; let value: String }
         struct WebChip: Decodable { let text: String; let tone: String }
