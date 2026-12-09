@@ -31,13 +31,14 @@ struct ComposerView: View {
                         let composer = composer
                         Task { await Pickers.load(providers, into: composer) }
                     }, caret: composer.caret)
+                    .padding(.trailing, Theme.Metric.composerPaddingLeading - Theme.Metric.composerPaddingTrailing)
                 } else {
+                    // The row's round buttons line up with the plus button and the right button under them.
                     DictationRow(dictation: composer.dictation)
                 }
             }
                 .padding(.top, Theme.Metric.composerTextTop)
                 .padding(.bottom, Theme.Metric.composerTextBottom)
-                .padding(.trailing, Theme.Metric.composerPaddingLeading - Theme.Metric.composerPaddingTrailing)
             HStack(spacing: Theme.Metric.composerRowGap) {
                 plusButton.padding(.leading, Theme.Metric.plusLead)
                 ModelPill(settings: composer.chat.settings, action: onModel)

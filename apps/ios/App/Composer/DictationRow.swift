@@ -27,6 +27,7 @@ struct DictationRow: View {
     private var recording: some View {
         HStack(spacing: Theme.Metric.dictationGap) {
             round(icon: .x, ink: Theme.Color.body, fill: Theme.Color.composerButton, label: "Cancel the recording", id: "dictation-cancel") { dictation.cancel() }
+                .padding(.leading, Theme.Metric.plusLead)
             Circle().fill(Theme.Color.red.swiftUI)
                 .frame(width: Theme.Metric.dictationDot, height: Theme.Metric.dictationDot)
                 .accessibilityHidden(true)
@@ -74,6 +75,7 @@ struct DictationRow: View {
                 }
             }
         }
+        .padding(.trailing, Theme.Metric.composerPaddingLeading - Theme.Metric.composerPaddingTrailing)
     }
 
     private func round(icon: IconName, ink: UIColor, fill: UIColor, label: String, id: String, action: @escaping () -> Void) -> some View {
