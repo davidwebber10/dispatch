@@ -20,25 +20,53 @@ final class StuckTransport: HTTPTransport {
     }
 }
 
-/// A scene's transport that counts each path and can hold the requests of chosen paths (until `release()`)
-/// or never answer them (`never`).
+/// A scene's transport that counts each path and can hold the requests of chosen paths (until `release()`),
+/// never answer them (`never`), fail them, or answer them with another body.
 final class GateTransport: HTTPTransport {
     private let inner: HTTPTransport
-    private let state = Mutex<(counts: [String: Int], held: Set<String>, never: Set<String>, waiting: [CheckedContinuation<Void, Never>])>(([:], [], [], []))
+    private struct State {
+        var counts: [String: Int] = [:]; var held: Set<String> = []; var never: Set<String> = []; var waiting: [CheckedContinuation<Void, Never>] = []
+        var failing: [String: URLError.Code] = [:]; var bodies: [String: String] = [:]
+    }
+    private let state = Mutex(State())
     init(scene: String, never: Set<String> = []) {
         inner = FixtureTransport(directory: Bundle.main.url(forResource: "Scenes", withExtension: nil)!.appendingPathComponent(scene, isDirectory: true))
         state.withLock { $0.never = never }
     }
     func count(_ path: String) -> Int { state.withLock { $0.counts[path] ?? 0 } }
     func hold(_ path: String) { state.withLock { _ = $0.held.insert(path) } }
+    func never(_ path: String) { state.withLock { _ = $0.never.insert(path) } }
+    func fail(_ path: String, _ code: URLError.Code) { state.withLock { $0.failing[path] = code } }
+    func answer(_ path: String, _ body: String) { state.withLock { $0.bodies[path] = body } }
     func release() { let w = state.withLock { s in defer { s.waiting = []; s.held = [] }; return s.waiting }; w.forEach { $0.resume() } }
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let path = request.url?.path ?? ""
-        let (held, never) = state.withLock { s in s.counts[path, default: 0] += 1; return (s.held.contains(path), s.never.contains(path)) }
+        let (held, never, code, body) = state.withLock { s in
+            s.counts[path, default: 0] += 1
+            return (s.held.contains(path), s.never.contains(path), s.failing[path], s.bodies[path])
+        }
         if never { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
         if held { await withCheckedContinuation { c in state.withLock { $0.waiting.append(c) } } }
+        if let code { throw URLError(code) }
+        if let body { return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!) }
         return try await inner.send(request)
     }
+}
+
+/// A socket that opens and then never sends a frame: a ping gets no pong (a dead link after a sleep).
+final class SilentConnector: SocketConnector {
+    final class Silent: SocketConnection {
+        func send(text: String) async throws {}
+        func receive() async throws -> Data { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
+        func cancel() {}
+    }
+    func connect(_ request: URLRequest) async throws -> SocketConnection { Silent() }
+}
+
+/// Waits (at most `limit`) until the condition is true.
+@MainActor func waitFor(_ limit: Duration = .seconds(1), _ condition: () -> Bool) async {
+    let end = ContinuousClock.now + limit
+    while !condition() && ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
 }
 
 @MainActor
@@ -46,10 +74,11 @@ final class AppModelTests: XCTestCase {
     private let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("app-model-\(UUID().uuidString).sqlite")
 
     /// A model on a scene of the app bundle, with its own cache (seeded with `cached`).
-    private func model(scene: String, cached: [ChatRow] = [], transport: HTTPTransport? = nil) throws -> AppModel {
+    private func model(scene: String, cached: [ChatRow] = [], transport: HTTPTransport? = nil, connector: SocketConnector? = nil) throws -> AppModel {
         var env = try XCTUnwrap(AppEnvironment.scene(named: scene))
         env.cacheURL = cacheURL
         if let transport { env.transport = transport }
+        if let connector { env.connector = connector }
         try ChatCache(url: cacheURL).upsert(cached)
         return AppModel(environment: env)
     }
@@ -89,6 +118,7 @@ final class AppModelTests: XCTestCase {
         let m = try model(scene: "chat")
         await m.start()
         XCTAssertEqual(m.phase, .ready)
+        await waitFor { m.facts != nil }                                          // the facts come after whoami
         XCTAssertEqual(m.facts?.deviceId, "dev-scene")
         XCTAssertFalse(m.chat.rows.isEmpty)
         XCTAssertNotNil(m.client)
@@ -146,6 +176,44 @@ final class AppModelTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(gate.count("/api/whoami"), before + 1)
         XCTAssertEqual(m.phase, .ready)
+    }
+
+    /// Review C7: at start, whoami alone decides. A Mac whose tailscale route never answers still sends a revoked
+    /// phone to the pairing screen at once, with an empty screen and an empty cache.
+    func testARevokeAtStartWaitsForNoOtherAnswer() async throws {
+        let gate = GateTransport(scene: "revoked", never: ["/api/state/tailscale"])
+        let m = try model(scene: "revoked", cached: appRows(1...60), transport: gate)
+        let started = Task { await m.start() }
+        await waitFor { m.phase != .ready }
+        XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
+        XCTAssertTrue(m.chat.rows.isEmpty);  XCTAssertTrue(cache.tail(limit: 60).isEmpty);  XCTAssertNil(m.environment.credentials.read())
+        started.cancel()
+    }
+
+    /// Review C7: at a return to the foreground, whoami is asked at once (with the socket ping, not after it).
+    func testARevokeAtTheForegroundWaitsForNoOtherAnswer() async throws {
+        let gate = GateTransport(scene: "chat")
+        let m = try model(scene: "chat", transport: gate, connector: SilentConnector())     // the ping waits 4 s
+        await m.start()
+        XCTAssertFalse(m.chat.rows.isEmpty)
+        gate.never("/api/state/tailscale");  gate.never("/api/host-context");  gate.never("/api/state/update")
+        gate.answer("/api/whoami", #"{"kind":"owner"}"#)
+        let active = Task { await m.sceneBecameActive() }
+        await waitFor { m.phase != .ready }
+        XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
+        XCTAssertTrue(m.chat.rows.isEmpty);  XCTAssertTrue(cache.tail(limit: 60).isEmpty)
+        active.cancel()
+    }
+
+    /// Review C7: a whoami that cannot be reached keeps the rows on screen.
+    func testAWhoamiThatCannotBeReachedKeepsTheRows() async throws {
+        let gate = GateTransport(scene: "chat")
+        let m = try model(scene: "chat", transport: gate)
+        await m.start()
+        let shown = m.chat.rows
+        gate.fail("/api/whoami", .timedOut);  gate.never("/api/state/tailscale")
+        await m.sceneBecameActive()
+        XCTAssertEqual(m.phase, .ready);  XCTAssertEqual(m.chat.rows, shown);  XCTAssertEqual(m.lastUnreachable, .timedOut)
     }
 
     func testDisconnectWipesTheCacheAndKeepsTheAddress() async throws {

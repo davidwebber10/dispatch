@@ -14,6 +14,8 @@ import DispatchKit
 
     private(set) var phase: Phase
     private(set) var facts: DaemonFacts?
+    /// This iPhone's device on the Mac, from the last whoami (the facts can come later).
+    private(set) var deviceId: String?
     private(set) var link: LinkState = .closed
     /// The URL error of the last check that got no answer; nil after an answer.
     private(set) var lastUnreachable: URLError.Code?
@@ -46,6 +48,8 @@ import DispatchKit
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     /// The check that runs (one at a time: a request while one runs joins it).
     @ObservationIgnored private var checkTask: Task<Void, Never>?
+    /// The fetch of the three facts (one at a time); it never holds up a check.
+    @ObservationIgnored private var factsTask: Task<Void, Never>?
     @ObservationIgnored private var pathSeen = false
 
     init(environment: AppEnvironment) {
@@ -103,7 +107,7 @@ import DispatchKit
     /// "Disconnect this iPhone": the Mac forgets this device (`DELETE /api/access/devices/<id>`), then the phone
     /// forgets the pairing. With no answer from the Mac the phone forgets it all the same; the Mac's Settings › Devices can remove it later.
     func disconnectThisIPhone() async {
-        if let client, let id = facts?.deviceId {
+        if let client, let id = deviceId ?? facts?.deviceId {
             _ = try? await client.call("DELETE", "/api/access/devices/\(id)")
         }
         await disconnect()
@@ -114,15 +118,17 @@ import DispatchKit
         notificationsOn = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
     }
 
-    /// The app came back to the foreground: is the socket alive (a new one if not), and is this iPhone still paired?
+    /// The app came back to the foreground: is this iPhone still paired (whoami, at once), and is the socket alive
+    /// (a new one if not)? The ping runs at the same time as whoami, not before it.
     func sceneBecameActive() async {
         guard phase == .ready, let socket else { return }
-        await socket.checkAlive()
+        async let alive: Bool = socket.checkAlive()
         await check()
+        _ = await alive
     }
 
-    /// Asks the Mac whether this iPhone is still paired, and for its facts. It runs in its own task, one at a time:
-    /// a call while a check runs waits for that check and starts no other.
+    /// Asks the Mac whether this iPhone is still paired (`whoami` alone), then gets its facts in another task. It runs
+    /// in its own task, one at a time: a call while a check runs waits for that check and starts no other.
     func check() async {
         await (checkTask ?? startCheck()).value
     }
@@ -144,15 +150,29 @@ import DispatchKit
 
     private func runCheck() async {
         guard let client else { return }
-        switch await client.check() {
-        case .paired(let f):
-            facts = f
+        switch await client.checkWhoami() {
+        case .paired(let deviceId, let took):
             lastUnreachable = nil
-            environment.defaults.set(f.macName, forKey: Self.macNameKey)
+            self.deviceId = deviceId
+            if var f = facts, f.deviceId == deviceId { f.responseTime = took; facts = f }
+            fetchFacts(client, deviceId: deviceId, responseTime: took)
         case .mustPair:
             await revoked()
         case .unreachable(let code):
             lastUnreachable = code
+        }
+    }
+
+    /// The capabilities, the version and the name of the Mac. A slow or failed answer changes no pairing decision.
+    private func fetchFacts(_ client: DaemonClient, deviceId: String, responseTime: Duration) {
+        guard factsTask == nil else { return }
+        factsTask = Task { [weak self] in
+            let f = await client.facts(deviceId: deviceId, responseTime: responseTime)
+            guard let self else { return }
+            factsTask = nil
+            guard self.client === client, phase == .ready else { return }
+            facts = f
+            environment.defaults.set(f.macName, forKey: Self.macNameKey)
         }
     }
 
@@ -170,17 +190,22 @@ import DispatchKit
         await chat.loadTail()
     }
 
-    /// The Mac does not know this iPhone any more: no old content stays on screen or on the disk.
+    /// The Mac does not know this iPhone any more: no old content stays on screen or on the disk. The screen,
+    /// the cache and the credential go at once; then the socket stops.
     private func revoked() async {
-        await stopSocket()
+        socketTasks.forEach { $0.cancel() }
+        socketTasks = []
         environment.credentials.clear()
         wipeLocal()
         client = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
+        await stopSocket()
     }
 
     private func wipeLocal() {
+        factsTask?.cancel(); factsTask = nil
+        deviceId = nil
         chat.clear()
         cache.wipe()
         facts = nil

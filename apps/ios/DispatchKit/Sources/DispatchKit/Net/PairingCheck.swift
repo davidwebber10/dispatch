@@ -31,39 +31,50 @@ public enum PairingCheck: Sendable, Equatable {
     case paired(DaemonFacts), mustPair, unreachable(URLError.Code)
 }
 
+/// The answer of `GET /api/whoami` alone: the pairing decision.
+public enum WhoamiCheck: Sendable, Equatable {
+    case paired(deviceId: String, responseTime: Duration), mustPair, unreachable(URLError.Code)
+}
+
 extension DaemonClient {
-    /// Asks `whoami`, `host-context`, `state/update` and `state/tailscale` together.
+    /// Asks `whoami` alone: the pairing decision waits for no other answer.
     /// `.mustPair` (and the credential is cleared): no credential, a 401, or an owner answer with no `deviceId`
     /// (the Mac revoked this iPhone; over a tailnet the gate still admits reads, so only this tells).
-    /// `.unreachable`: no answer from `whoami`; the credential stays.
-    public func check() async -> PairingCheck {
+    /// `.unreachable`: no answer; the credential stays.
+    public func checkWhoami() async -> WhoamiCheck {
         guard credentials.read() != nil else { credentials.clear(); return .mustPair }
-        async let timedWho: (Result<WhoAmI, DaemonError>, Duration) = {
-            let clock = ContinuousClock(), start = clock.now
-            let r: Result<WhoAmI, DaemonError> = await attempt { try await self.get("/api/whoami") }
-            return (r, clock.now - start)
-        }()
-        async let host: Result<HostContext, DaemonError> = attempt { try await self.get("/api/host-context") }
-        async let update: Result<UpdateState, DaemonError> = attempt { try await self.get("/api/state/update") }
-        async let tailscale: Result<TailscaleState, DaemonError> = attempt { try await self.get("/api/state/tailscale") }
-        let ((w, took), h, u, t) = await (timedWho, host, update, tailscale)
-
-        let deviceId: String
+        let clock = ContinuousClock(), start = clock.now
+        let w: Result<WhoAmI, DaemonError> = await attempt { try await self.get("/api/whoami") }
         switch w {
         case .failure(.unreachable(let code)): return .unreachable(code)
         case .failure(.http(status: 401, _)): credentials.clear(); return .mustPair
         case .failure: return .unreachable(.badServerResponse)
         case .success(let answer):
             guard answer.kind == "owner", let id = answer.deviceId, !id.isEmpty else { credentials.clear(); return .mustPair }
-            deviceId = id
+            return .paired(deviceId: id, responseTime: clock.now - start)
         }
-        // A 401 on the other routes also means the credential is not good any more.
-        for r in [h.map { _ in () }, u.map { _ in () }] { if case .failure(.http(status: 401, _)) = r { credentials.clear(); return .mustPair } }
+    }
 
+    /// Asks `host-context`, `state/update` and `state/tailscale` together, after `whoami` said paired. A failure of
+    /// one leaves its field empty; it never changes the pairing.
+    public func facts(deviceId: String, responseTime: Duration?) async -> DaemonFacts {
+        async let host: Result<HostContext, DaemonError> = attempt { try await self.get("/api/host-context") }
+        async let update: Result<UpdateState, DaemonError> = attempt { try await self.get("/api/state/update") }
+        async let tailscale: Result<TailscaleState, DaemonError> = attempt { try await self.get("/api/state/tailscale") }
+        let (h, u, t) = await (host, update, tailscale)
         let capabilities = (try? h.get().capabilities).map(Set.init) ?? []
         let version = (try? u.get().currentVersion) ?? ""
         let name = (try? t.get().hostname)?.flatMap { $0.isEmpty ? nil : $0 } ?? address.firstLabel
-        return .paired(DaemonFacts(version: version, capabilities: capabilities, deviceId: deviceId, macName: name, responseTime: took))
+        return DaemonFacts(version: version, capabilities: capabilities, deviceId: deviceId, macName: name, responseTime: responseTime)
+    }
+
+    /// `checkWhoami()`, then (when paired) `facts`.
+    public func check() async -> PairingCheck {
+        switch await checkWhoami() {
+        case .mustPair: return .mustPair
+        case .unreachable(let code): return .unreachable(code)
+        case .paired(let id, let took): return .paired(await facts(deviceId: id, responseTime: took))
+        }
     }
 }
 
