@@ -140,6 +140,25 @@ final class InboxSecretLifeTests: XCTestCase {
         XCTAssertEqual(r.state, .shown)
     }
 
+    // MARK: G2
+
+    /// Show, then Copy before the check ends (the Copy pill is not disabled while the state is `working`): one check
+    /// and one request, not two.
+    func testASecondTapWhileTheCheckRunsAsksOnce() async {
+        let api = SlowAPI(), gate = Gate(), auth = Auth(gate: gate)
+        let r = make(api, auth: auth)
+        let show = Task { await r.show() }
+        await until { auth.calls == 1 }
+        let copy = Task { await r.copy() }
+        let again = Task { await r.show() }
+        await until { auth.calls == 2 }
+        XCTAssertEqual(auth.calls, 1, "a second Face ID check started while the first was up")
+        gate.open(); api.gate.open()
+        _ = await (show.value, copy.value, again.value)
+        XCTAssertEqual(api.gate.count, 1, "the Mac was asked for the value \(api.gate.count) times")
+        XCTAssertEqual(r.state, .shown)
+    }
+
     /// A notification opens another item in place of this page (`InboxNavigation.open(itemId:)` replaces the path):
     /// the page that goes away clears its shown value.
     func testAPageThatLeavesThePathClearsItsValue() async {

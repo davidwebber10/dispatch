@@ -100,8 +100,9 @@ struct SystemSecretPasteboard: SecretPasteboard {
 
     /// Show: ask the owner, then fetch. A failed check shows nothing and fetches nothing. A value that arrives after a
     /// clear (the background, the page's close, another item) is dropped: it is never assigned.
+    /// A tap while a check or a request runs does nothing: one check, one request.
     func show() async {
-        guard state != .expired, value == nil else { return }
+        guard state != .expired, state != .working, value == nil else { return }
         let gen = generation
         guard let v = await fetch(), gen == generation else { return }
         value = v
@@ -124,7 +125,7 @@ struct SystemSecretPasteboard: SecretPasteboard {
             pasteboard.put(v, expiresAt: now().addingTimeInterval(Theme.Metric.itemSecretPasteSeconds))
             return true
         }
-        guard state != .expired else { return false }
+        guard state != .expired, state != .working else { return false }
         let gen = generation
         guard let v = await fetch(), gen == generation else { return false }
         pasteboard.put(v, expiresAt: now().addingTimeInterval(Theme.Metric.itemSecretPasteSeconds))
