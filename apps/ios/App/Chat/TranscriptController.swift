@@ -880,7 +880,7 @@ import DispatchKit
             switch node {
             case .item(let item) where item.i == i: return k
             case .step(let c, _, _) where c.i == i || c.result?.i == i: return k
-            case .fold(let f, _) where f.calls.contains(where: { $0.i == i || $0.result?.i == i }): fold = k
+            case .fold(let f, _) where f.calls.contains(where: { $0.i == i || $0.result?.i == i }) || f.loose.contains(where: { $0.i == i }): fold = k
             default: break
             }
         }

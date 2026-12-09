@@ -32,6 +32,26 @@ fileprivate func folds(_ n: [TimelineNode]) -> [Fold] { n.compactMap { if case .
         #expect(f.calls.map(\.i) == [2, 3, 4]);  #expect(!f.isTail);  #expect(f.id == "fold:chat:t2")
         #expect(f.calls.map { $0.result?.text } == ["a", "b", "c"])
     }
+    /// Review D11f: a result whose call is not in the rows stays in the run (the web client's machinery strip): the
+    /// fold is not cut. It does not count in the fold's figures; an open fold shows it between its steps, in order.
+    @Test func aLoneResultDoesNotCutAFold() {
+        let rows = [m(1, .user, "go"), m(2, .tool, "Read {}", ref: "a"), m(3, .echo, "a", ref: "a"),
+                    m(4, .echo, "orphan", ref: "gone"), m(5, .tool, "Grep {}", ref: "b"), m(6, .echo, "b", ref: "b"), m(7, .unii, "done")]
+        let n = nodes(rows)
+        #expect(n.map(\.id) == ["day:1", "e1", "fold:chat:t2", "e7"])
+        let f = folds(n)
+        #expect(f.count == 1)
+        #expect(f.first?.calls.map(\.i) == [2, 5])
+        #expect(f.first?.loose.map(\.i) == [4])
+        #expect(foldStats(f.first?.calls ?? []).steps == 2)
+        // Open: the steps and the lone result in the order of the rows; closed: the fold row only.
+        var o = OpenState();  o.toggleFold(f[0])
+        #expect(rowNodes(n, open: o, focus: nil).map(\.id) == ["day:1", "e1", "fold:chat:t2", "step:chat:t2", "e4", "step:chat:t5", "e7"])
+        #expect(rowNodes(n, open: OpenState(), focus: nil).map(\.id) == ["day:1", "e1", "fold:chat:t2", "e7"])
+        // A lone result with no run before it is a row of its own, as before.
+        #expect(nodes([m(1, .echo, "orphan", ref: "gone"), m(2, .unii, "done")]).map(\.id) == ["day:1", "e1", "e2"])
+    }
+
     @Test func aCardClosesTheRun() {
         let n = nodes([m(2, .tool, "Read {}"), m(3, .work, "[T] report: x"), m(4, .tool, "Read {}")])
         #expect(folds(n).map { $0.calls.count } == [1, 1])

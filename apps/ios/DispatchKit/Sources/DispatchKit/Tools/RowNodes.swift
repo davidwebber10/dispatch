@@ -50,11 +50,15 @@ public func rowNodes(_ nodes: [TimelineNode], open: OpenState, focus: Int?) -> [
             rows.append(.fold(f, open: isOpen))
             guard isOpen else { continue }
             let last = f.calls.count - 1
+            var loose = f.loose[...]
             for (k, c) in f.calls.enumerated() {
+                // A lone result shows between the steps, in the order of the rows (D11f).
+                while let r = loose.first, (r.i ?? .min) < c.i { rows.append(.item(.loneResult(i: r.i ?? 0, r))); loose = loose.dropFirst() }
                 let rail: RailPart = last == 0 ? .none : k == 0 ? .below : k == last ? .above : .both
                 rows.append(.step(c, foldID: f.id, rail: rail))
                 if open.isStepOpen(c.id) { rows.append(.shelf(callID: c.id, foldID: f.id, railThrough: k != last)) }
             }
+            for r in loose { rows.append(.item(.loneResult(i: r.i ?? 0, r))) }
         }
     }
     #if DEBUG

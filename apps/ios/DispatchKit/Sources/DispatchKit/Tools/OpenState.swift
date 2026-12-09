@@ -62,6 +62,6 @@ public struct OpenState: Sendable, Equatable {
     /// (endless/timeline.tsx `foldOpen`).
     static func holds(_ fold: Fold, focus: Int?) -> Bool {
         guard let focus else { return false }
-        return fold.calls.contains { $0.i == focus || $0.result?.i == focus }
+        return fold.calls.contains { $0.i == focus || $0.result?.i == focus } || fold.loose.contains { $0.i == focus }
     }
 }

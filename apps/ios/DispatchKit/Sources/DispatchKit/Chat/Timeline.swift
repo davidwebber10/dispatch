@@ -9,7 +9,12 @@ public struct Fold: Sendable, Equatable, Identifiable {
     /// The fold ends the rows (a live text or thinking can follow it). It counts as running while
     /// the turn runs, also between two calls.
     public var isTail: Bool
-    public init(id: String, calls: [ToolCall], isTail: Bool) { self.id = id; self.calls = calls; self.isTail = isTail }
+    /// The results whose call is not in the rows, inside the run (the web client keeps them in its machinery strip):
+    /// they do not cut the fold and do not count in its figures; an open fold shows them between its steps (D11f).
+    public var loose: [ToolResult]
+    public init(id: String, calls: [ToolCall], isTail: Bool, loose: [ToolResult] = []) {
+        self.id = id; self.calls = calls; self.isTail = isTail; self.loose = loose
+    }
 }
 
 public enum TimelineNode: Sendable, Equatable, Identifiable {
@@ -33,7 +38,8 @@ public enum TimelineNode: Sendable, Equatable, Identifiable {
 public enum Timeline {
     /// The nodes of the transcript, in order (renderTimeline.tsx):
     /// - a run of `.tool` items with nothing between them is one `.fold`; each other item closes the run
-    ///   (text, images, cards, the recalled line, the Started card and a lone result never fold);
+    ///   (text, images, cards, the recalled line and the Started card never fold); a lone result inside a run stays in
+    ///   it (`Fold.loose`), and one with no run before it is a row of its own;
     /// - a reply whose text is blank draws nothing and does not close a run;
     /// - a `.day` node comes before the first item of each day ("TODAY", "YESTERDAY", else `EEE d MMM`);
     ///   an item with no time gets none;
@@ -43,6 +49,7 @@ public enum Timeline {
         var nodes: [TimelineNode] = []
         nodes.reserveCapacity(items.count + 4)
         var run: [ToolCall] = []
+        var loose: [ToolResult] = []
         var lastDay: Date?
         let label = DayLabel(calendar: calendar, now: now)
 
@@ -54,8 +61,9 @@ public enum Timeline {
         }
         func flush() {
             guard let first = run.first else { return }
-            nodes.append(.fold(Fold(id: "fold:\(first.id)", calls: run, isTail: false)))
+            nodes.append(.fold(Fold(id: "fold:\(first.id)", calls: run, isTail: false, loose: loose)))
             run = []
+            loose = []
         }
 
         for item in items {
@@ -65,6 +73,8 @@ public enum Timeline {
                 run.append(call)
             case .reply(_, let text, _) where JS.isBlank(text):
                 continue
+            case .loneResult(_, let result) where !run.isEmpty:
+                loose.append(result)
             default:
                 flush()
                 dayNode(item.i)
