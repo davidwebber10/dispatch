@@ -16,6 +16,7 @@ import { initSchema } from '../../src/db/schema.js';
 import { MessageJournal } from '../../src/journal/journal.js';
 import { JournalRecorder } from '../../src/journal/recorder.js';
 import { ClaudeStructuredSessionManager } from '../../src/structured/manager.js';
+import { CodexStructuredSessionManager } from '../../src/structured/codex-manager.js';
 import { createSubagentsRouter } from '../../src/routes/subagents.js';
 import { readSidechainEvents, readSessionBackfill } from '../../src/sessions/cc-sessions.js';
 import { encodeClaudeProjectDir } from '../../src/platform/encode.js';
@@ -209,6 +210,43 @@ describe('the subagent routes', () => {
     expect(all.body).toEqual({ stopped: ['A'], unsupported: ['D'], mainInterrupted: true });
     const none = app({ thread: () => ({ type: 'claude-code', externalId: null, workingDir: null }), manager: () => undefined });
     expect((await request(none).post('/api/terminals/t1/agents/A/stop')).status).toBe(409);
+  });
+
+  it('harness-neutral flags: the list carries the adapter support and per-agent can; no support means no subagents', async () => {
+    const thread = () => ({ type: 'any-harness', externalId: null, workingDir: null });
+    const relayed: string[] = [];
+    const support = { subagents: true, stop: true, message: 'via-parent' as const, relayMessage: (a: SubagentInfo, t: string) => (a.nativeId ? `to ${a.nativeId}: ${t}` : null) };
+    const manager = { subagentSupport: support, isAlive: () => true, listSubagents: () => [{ ...info('A', 'working'), nativeId: 'n-a' }, info('B', 'done')] } as unknown as IStructuredManager;
+    const a = app({ thread, manager: () => manager, send: (_id, text) => relayed.push(text) });
+    const list = await request(a).get('/api/terminals/t1/agents');
+    expect(list.body.support).toEqual({ subagents: true, stop: true, message: 'via-parent' });
+    expect(list.body.agents.map((x: any) => [x.id, x.can])).toEqual([['A', { stop: true, message: true }], ['B', { stop: false, message: false }]]);
+    // A message goes to the main agent, framed by the adapter; one it cannot name is refused.
+    const sent = await request(a).post('/api/terminals/t1/agents/A/message').send({ text: 'check the tests too' });
+    expect(sent.status).toBe(200);
+    expect(sent.body).toEqual({ delivered: 'via-parent' });
+    expect(relayed).toEqual(['to n-a: check the tests too']);
+    expect((await request(a).post('/api/terminals/t1/agents/B/message').send({ text: 'x' })).status).toBe(409);
+    expect((await request(a).post('/api/terminals/t1/agents/A/message').send({ text: ' ' })).status).toBe(400);
+    expect((await request(a).post('/api/terminals/t1/agents/Z/message').send({ text: 'x' })).status).toBe(404);
+    // A harness with no adapter: no subagents, nothing offered.
+    const none = await request(app({ thread, manager: () => ({ isAlive: () => true }) as unknown as IStructuredManager })).get('/api/terminals/t1/agents');
+    expect(none.body.support).toEqual({ subagents: false, stop: false, message: false });
+    expect(none.body.agents).toEqual([]);
+  });
+
+  it('the Claude Code and Codex adapters relay through their own tool, by the agent\'s native id', () => {
+    const agent = { ...info('toolu_1', 'done'), title: 'Count "files"', nativeId: 'abc123' };
+    const claude = new ClaudeStructuredSessionManager().subagentSupport;
+    expect(claude).toMatchObject({ subagents: true, stop: true, message: 'via-parent' });
+    const c = claude.relayMessage!(agent, 'also count dirs')!;
+    expect(c).toContain('SendMessage (to: "abc123")');
+    expect(c).toContain('subagent "Count  files"');
+    expect(c.endsWith('\n\nalso count dirs')).toBe(true);
+    expect(claude.relayMessage!({ ...agent, nativeId: undefined }, 'x')).toBeNull();
+    const codex = new CodexStructuredSessionManager().subagentSupport;
+    expect(codex).toMatchObject({ subagents: true, stop: true, message: 'via-parent' });
+    expect(codex.relayMessage!({ ...agent, nativeId: '/root/count_files' }, 'x')).toContain('followup_task (target: "/root/count_files")');
   });
 
   it('end to end on recorded Claude frames: the agent journal pages one subagent; its history falls back to the sidechain transcript', async () => {

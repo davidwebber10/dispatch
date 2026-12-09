@@ -22,7 +22,7 @@ import { SENT_MARK } from '../conversation/task-notification.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { mcpStartupTimeoutMs } from '../providers/claude-code.js';
 import { failedInitServers, mcpFailures, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
-import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
+import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, relayToSubagentText, type SubagentInfo, type SubagentState, type StopAgentResult, type SubagentSupport } from './shared/subagents.js';
 import { approvalAnswer, approvalForm, elicitationTool, formStructure, googleApprovalForm, googleServer, mcpServerPrefix, stableJson, type ApprovalForm } from './elicitation.js';
 import { StructuredEmitter, type AnyStructuredListener, type StructuredListener, type StructuredManagerEventName, type StructuredManagerEvents } from './shared/events.js';
 
@@ -465,6 +465,11 @@ export interface IStructuredManager extends EventEmitter {
   /** Codex: ask the app-server for them now (cached for a while). null when no app-server is running. */
   loadModelEfforts?(): Promise<Record<string, string[]> | null>;
   isAlive(terminalId: string): boolean;
+  /**
+   * subagents-v1: what this harness can do with its subagents (its adapter behind the one subagent
+   * interface). Absent: the harness reports no subagents.
+   */
+  readonly subagentSupport?: SubagentSupport;
   /** subagents-v1: the subagents of a live thread, oldest first; null when it has no live session. */
   listSubagents?(terminalId: string): SubagentInfo[] | null;
   /** subagents-v1: stop one subagent (Claude `stop_task`, Codex `turn/interrupt` of its sub-thread). */
@@ -1512,6 +1517,19 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     if (byAgent) return byAgent;
     return typeof r?.tool_use_id === 'string' ? s.toolOwner?.get(r.tool_use_id) : undefined;
   }
+
+  /**
+   * Claude Code's adapter behind the subagent interface. A stop is the CLI's `stop_task`. A message: the
+   * CLI takes no text of the person's into a subagent over stream-json, so the main agent passes it on
+   * with `SendMessage` to the agent's own id (the one its Agent result names), which also continues a
+   * finished agent. With no CLI id known yet, the agent cannot be named.
+   */
+  readonly subagentSupport: SubagentSupport = {
+    subagents: true,
+    stop: true,
+    message: 'via-parent',
+    relayMessage: (a, text) => (a.nativeId ? relayToSubagentText(a, `SendMessage (to: "${a.nativeId}")`, text) : null),
+  };
 
   listSubagents(terminalId: string): SubagentInfo[] | null {
     return this.sessions.get(terminalId)?.subagents?.list() ?? null;
