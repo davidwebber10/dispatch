@@ -57,8 +57,11 @@ fi
 mkdir -p "$DEST"
 rm -rf "$DEST/TailscaleKit.xcframework"
 cp -R "$BUILT" "$DEST/"
-if strings -a "$DEST/TailscaleKit.xcframework/ios-arm64/TailscaleKit.framework/TailscaleKit" | grep -q 'log\.tailscale'; then
-  echo "The library still names Tailscale's log server: the no-log-upload tag did not take effect."
+# Count, not `grep -q`: under pipefail `grep -q` ends first, `strings` gets SIGPIPE, and the `if` was false even
+# when the text was there.
+count=$(strings -a "$DEST/TailscaleKit.xcframework/ios-arm64/TailscaleKit.framework/TailscaleKit" | grep -c 'log\.tailscale' || true)
+if [ "$count" != "0" ]; then
+  echo "The library still names Tailscale's log server ($count times): the no-log-upload tag did not take effect."
   exit 1
 fi
 echo "Built $DEST/TailscaleKit.xcframework"
