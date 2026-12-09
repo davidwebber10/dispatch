@@ -90,7 +90,7 @@ struct ConnectionSheet: View {
             }
             // MARK: Tailscale
             if model.tailscale != nil {
-                Text("Disconnect this iPhone ends the pairing with the Mac. It does not sign out of Tailscale.")
+                Text("Disconnect this iPhone ends the pairing with the Mac and signs this iPhone out of Tailscale.")
                     .themeText(Theme.Text.meta)
                     .foregroundStyle(Theme.Color.dim.swiftUI)
                     .fixedSize(horizontal: false, vertical: true)

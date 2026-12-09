@@ -330,7 +330,7 @@ enum AuditFilter {
     static let dimTexts: Set<String> = ["MAC", "CONNECTION", "NOTIFICATIONS", "THIS IPHONE", "MODEL", "EFFORT", "SWIFT",
                                         "43 B · text/plain", "22 B · application/zip", "1.2 MB", "Choose a project",
                                         "Direct address", "FAIL SearchSelect.test.tsx", "RUNNING", "src/components/common", "Response", "••••••••", "Screens of the account menu",
-                                        "Disconnect this iPhone ends the pairing with the Mac. It does not sign out of Tailscale.",
+                                        "Disconnect this iPhone ends the pairing with the Mac and signs this iPhone out of Tailscale.",
                                         "The app tries the fallback address (an https address or another Tailscale address of the Mac) when the first address gives no answer two times in a row."]
     /// The items of the glass menus: the text is on a material, and the audit samples the blurred Chat behind it.
     static let onGlass: Set<String> = ["Photos", "Camera", "Project"]

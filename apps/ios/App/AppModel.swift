@@ -167,6 +167,7 @@ import DispatchKit
         guard let normalized = PairingLink.normalize(code: code) else { throw PairingInput.Problem.badCode }
         guard !address.needsPlainHTTPWarning || plainHTTPConfirmed else { throw PairingProblem.plainHTTPNotConfirmed }
         disconnectNotice = nil
+        tailscaleRemoveNotice = nil
         let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: try await makeTransport(),
                                      appVersion: environment.appVersion, route: route.kind)
         try await candidate.login(code: normalized)
@@ -201,7 +202,8 @@ import DispatchKit
         throw PairingProblem.daemonTooOld
     }
 
-    /// Forgets the pairing on this phone: the credential and the cache go, the address stays.
+    /// Forgets the pairing on this phone: the credential and the cache go, the address stays, and the built-in
+    /// Tailscale node leaves the tailnet (security A4).
     func disconnect() async {
         voice.hangUp()                              // MARK: Voice (first: no microphone stays on)
         await stopSocket()
@@ -210,6 +212,31 @@ import DispatchKit
         client = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
+        await signOutTailscaleNode()
+    }
+
+    // MARK: Tailscale (security A4)
+
+    /// The limit of the node's logout at a Disconnect or a revoke.
+    nonisolated static let tailscaleWipeLimit: Duration = .seconds(5)
+    /// The wait of that limit (a test gives a stand-in).
+    @ObservationIgnored var wipeSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// The line of the pairing screen when the node's logout did not reach Tailscale's control server.
+    private(set) var tailscaleRemoveNotice: String?
+    @ObservationIgnored private var tailscaleSigningOut = false
+
+    /// Every path that ends on the pairing screen: the built-in node signs out at the control server (at most
+    /// `tailscaleWipeLimit`), then its state folder goes, whatever the answer (`TailscaleNodeDriver.signOut`). With
+    /// no answer in time, the pairing screen asks the owner to remove the node in the admin console.
+    private func signOutTailscaleNode() async {
+        // Once: a late check of the old client can end here too (a revoke after a Disconnect).
+        guard let tailscale, tailscale.signedIn || tailscale.wanted, !tailscaleSigningOut else { return }
+        tailscaleSigningOut = true
+        defer { tailscaleSigningOut = false }
+        let ok = await tailscaleLogout(nodeRunning: true, startForLogout: {},
+                                       logout: { await tailscale.signOut(); return await tailscale.signOutNotice == nil },
+                                       limit: Self.tailscaleWipeLimit, sleep: wipeSleep)
+        tailscaleRemoveNotice = ok ? nil : TailscaleController.removeInAdminText
     }
 
     /// "Disconnect this iPhone": the Mac forgets this device (`DELETE /api/access/devices/<id>`, with the device id
@@ -431,6 +458,7 @@ import DispatchKit
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
         await stopSocket()
+        await signOutTailscaleNode()                // MARK: Tailscale (security A4)
     }
 
     private func wipeLocal() {
@@ -549,7 +577,7 @@ import DispatchKit
     // MARK: Tailscale
 
     /// The built-in Tailscale node: its switch, sign-in and state (nil when the build has no TailscaleKit).
-    /// "Disconnect this iPhone" and a revoke do not touch it; only "Sign out of Tailscale" signs it out.
+    /// "Sign out of Tailscale", "Disconnect this iPhone", a revoke and "Pair again" sign it out (security A4).
     private(set) var tailscale: TailscaleController?
     @ObservationIgnored private var tailscaleRoute: DaemonRoute?
     /// Checks in a row of a client on the built-in route that got no answer: at 2 the app uses the direct route, and
