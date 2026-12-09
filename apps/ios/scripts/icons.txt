@@ -63,3 +63,7 @@ phone-disconnect fill
 bell fill
 tray fill
 warning-circle fill
+eye regular
+eye-slash regular
+arrow-square-out regular
+download-simple regular

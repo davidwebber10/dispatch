@@ -159,6 +159,9 @@ public enum InboxItem {
         return clean.isEmpty || clean == "." || clean == ".." ? "file" : clean
     }
 
+    /// One path segment (or folder name): a "/" or ".." cannot leave its place.
+    public static func segment(_ s: String) -> String { DaemonClient.segment(s) }
+
     /// The route of one file of one drop, made from the two ids: never the `url` of the answer, so a file can
     /// only come from this Mac's Inbox route, with its checks.
     public static func filePath(dropId: String, file: InboxFile) -> String {

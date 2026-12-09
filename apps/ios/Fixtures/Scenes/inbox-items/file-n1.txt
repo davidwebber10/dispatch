@@ -1,0 +1,4 @@
+Build notes
+
+1. Run setup.
+2. Run install.
