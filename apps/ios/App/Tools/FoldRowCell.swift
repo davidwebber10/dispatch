@@ -1,0 +1,196 @@
+import UIKit
+import DispatchKit
+
+/// What the fold row shows now: it depends on the turn and the clock, so the controller makes it.
+struct FoldRowState: Equatable {
+    var running: Bool
+    /// The live step while it runs, else the settled line.
+    var line: String
+    /// The meta line while it runs ("34s · 6 steps").
+    var meta: String
+    var badge: String?
+    /// This is the tail fold of a turn that failed: the icon and the badge are red.
+    var failedTurn: Bool
+    var diff: (add: String, del: String)?
+    var kinds: [IconName]
+    var open: Bool
+    var label: String
+
+    static func == (a: FoldRowState, b: FoldRowState) -> Bool {
+        a.running == b.running && a.line == b.line && a.meta == b.meta && a.badge == b.badge && a.failedTurn == b.failedTurn
+            && a.diff?.add == b.diff?.add && a.diff?.del == b.diff?.del && a.kinds == b.kinds && a.open == b.open && a.label == b.label
+    }
+
+    static func make(fold: Fold, open: Bool, turn: TurnStatus, seconds: Int?) -> FoldRowState {
+        let stats = foldStats(fold.calls)
+        let running = foldIsRunning(stats, isTail: fold.isTail, turnRunning: turn == .running)
+        let live = foldLiveStep(fold.calls)
+        let badge = failedBadge(stats)
+        let diff = stats.diff.map(diffText)
+        var label = foldAccessibilityLabel(stats, seconds: seconds, liveStep: live, running: running)
+        if !running {
+            if let badge { label += ", \(badge)" }
+            if let diff { label += ", \(diff.add) \(diff.del)" }
+        }
+        return FoldRowState(running: running, line: running ? live : settledLine(stats, seconds: seconds), meta: liveMeta(stats, seconds: seconds),
+                            badge: badge, failedTurn: fold.isTail && turn == .failed, diff: diff, kinds: kindStack(fold.calls),
+                            open: open, label: label)
+    }
+}
+
+/// The row of a run of tool calls (screens 12, 13 and 14). The first line is the live step with a spinner
+/// while the run goes on, else the settled line with a check; the second line is the meta text while it
+/// runs, else the failed badge, the edit figure and the icons of the kinds of work. A tap opens or closes
+/// the fold. For VoiceOver it is one button.
+final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
+    var onToggle: (() -> Void)?
+
+    private let spinner = SpinnerView()
+    private let icon = UIImageView()
+    private let line = MarqueeView()
+    private let caret = UIImageView()
+    private let meta = UILabel()
+    private let badge = UILabel()
+    private let badgeBack = UIView()
+    private let add = UILabel()
+    private let del = UILabel()
+    private var kindViews: [UIImageView] = []
+    private(set) var state: FoldRowState?
+    private let element = FoldRowElement()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        icon.contentMode = .scaleAspectFit
+        caret.image = IconName.caretRight.image.withRenderingMode(.alwaysTemplate)
+        caret.tintColor = Theme.Color.dim
+        caret.contentMode = .scaleAspectFit
+        meta.font = Theme.Font.foldMeta()
+        meta.textColor = Theme.Color.dim
+        badgeBack.layer.cornerRadius = Theme.Metric.warnBadgeRadius
+        for l in [badge, add, del] { l.font = Theme.Font.chip() }
+        add.textColor = Theme.Color.addText
+        del.textColor = Theme.Color.red
+        line.onTap = { [weak self] in self?.onToggle?() }
+        for v in [spinner, icon, line, caret, meta, badgeBack, badge, add, del] as [UIView] { contentView.addSubview(v) }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.delegate = self
+        contentView.addGestureRecognizer(tap)
+
+        // A cell reports itself as a cell; the button for VoiceOver (and the UI tests) is a leaf view over
+        // the row that takes no touches.
+        element.isUserInteractionEnabled = false
+        element.isAccessibilityElement = true
+        element.accessibilityIdentifier = "fold-row"
+        element.accessibilityTraits = .button
+        element.onActivate = { [weak self] in self?.onToggle?(); return self?.onToggle != nil }
+        contentView.addSubview(element)
+        isAccessibilityElement = false
+    }
+
+    /// A tap on the line goes through the line (it knows a drag from a tap).
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        !line.frame.contains(touch.location(in: contentView))
+    }
+
+    @objc private func tapped() { onToggle?() }
+
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        onToggle = nil
+        state = nil
+    }
+
+    /// The text and the state of the row; the same state again does nothing.
+    func show(_ s: FoldRowState) {
+        guard s != state else { return }
+        let old = state
+        state = s
+        spinner.isHidden = !s.running
+        icon.isHidden = s.running
+        let (glyph, tint) = s.failedTurn ? (IconName.warningCircleFill, Theme.Color.red) : (IconName.checkCircleFill, Theme.Color.dim)
+        icon.image = glyph.image.withRenderingMode(.alwaysTemplate)
+        icon.tintColor = tint
+        line.font = s.running ? Theme.Font.foldLineLive() : Theme.Font.foldLine()
+        line.textColor = s.running ? Theme.Color.text : Theme.Color.sec
+        line.text = s.line
+        meta.isHidden = !s.running
+        meta.text = s.meta
+        let showBadge = !s.running && s.badge != nil
+        badge.isHidden = !showBadge
+        badgeBack.isHidden = !showBadge
+        badge.text = s.badge
+        badge.textColor = s.failedTurn ? Theme.Color.red : Theme.Color.amber
+        badgeBack.backgroundColor = s.failedTurn ? Theme.Color.redSoft : Theme.Color.warnBg
+        add.isHidden = s.running || s.diff == nil
+        del.isHidden = add.isHidden
+        add.text = s.diff?.add
+        del.text = s.diff?.del
+        if old?.kinds != s.kinds {
+            kindViews.forEach { $0.removeFromSuperview() }
+            kindViews = s.kinds.map { k in
+                let v = UIImageView(image: k.image.withRenderingMode(.alwaysTemplate))
+                v.tintColor = Theme.Color.dim
+                v.contentMode = .scaleAspectFit
+                contentView.addSubview(v)
+                return v
+            }
+        }
+        kindViews.forEach { $0.isHidden = s.running }
+        element.accessibilityLabel = s.label
+        element.accessibilityValue = s.open ? "expanded" : "collapsed"
+        let turned = s.open ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
+        if old != nil && old?.open != s.open && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.2) { self.caret.transform = turned }
+        } else {
+            caret.transform = turned
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let m = Theme.Metric.self
+        element.frame = contentView.bounds
+        let y0 = m.foldPaddingV
+        let lineH = FoldLayout.lineHeight
+        let x0 = inset
+        // The icon column (20), the text, the caret column (12).
+        spinner.frame = CGRect(x: x0 + (m.foldIconColumn - m.spinner) / 2, y: y0 + (lineH - m.spinner) / 2, width: m.spinner, height: m.spinner)
+        icon.frame = CGRect(x: x0 + (m.foldIconColumn - m.foldIcon) / 2, y: y0 + (lineH - m.foldIcon) / 2, width: m.foldIcon, height: m.foldIcon)
+        let textX = x0 + m.foldIconColumn + m.foldGap
+        let caretX = bounds.width - inset - m.foldCaretColumn
+        caret.bounds = CGRect(x: 0, y: 0, width: m.foldCaret, height: m.foldCaret)
+        caret.center = CGPoint(x: caretX + m.foldCaretColumn / 2, y: y0 + lineH / 2)
+        line.frame = CGRect(x: textX, y: y0, width: max(0, caretX - m.foldGap - textX), height: lineH)
+
+        let y1 = y0 + lineH + m.foldMetaTop
+        let h1 = FoldLayout.secondLine
+        meta.frame = CGRect(x: textX, y: y1, width: max(0, caretX - textX), height: h1)
+        var x = textX
+        if !badge.isHidden {
+            let w = ceil(badge.sizeThatFits(CGSize(width: 400, height: h1)).width)
+            badgeBack.frame = CGRect(x: x, y: y1, width: w + m.warnBadgePaddingH * 2, height: h1)
+            badge.frame = badgeBack.frame.insetBy(dx: m.warnBadgePaddingH, dy: 0)
+            x = badgeBack.frame.maxX + m.foldMetaGap
+        }
+        if !add.isHidden {
+            for l in [add, del] {
+                let w = ceil(l.sizeThatFits(CGSize(width: 200, height: h1)).width)
+                l.frame = CGRect(x: x, y: y1, width: w, height: h1)
+                x += w + m.kindIconGap
+            }
+            x += m.foldMetaGap - m.kindIconGap
+        }
+        for v in kindViews {
+            v.frame = CGRect(x: x, y: y1 + (h1 - m.kindIcon) / 2, width: m.kindIcon, height: m.kindIcon)
+            x += m.kindIcon + m.kindIconGap
+        }
+    }
+}
+
+/// The one VoiceOver element of the fold row: a button that opens or closes the fold.
+final class FoldRowElement: UIView {
+    var onActivate: (() -> Bool)?
+    override func accessibilityActivate() -> Bool { onActivate?() ?? false }
+}

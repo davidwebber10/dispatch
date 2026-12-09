@@ -31,7 +31,7 @@ struct ThreadWebScreen: View {
                 .padding(.trailing, Theme.Metric.topBarTrailing)
                 .frame(height: Theme.Metric.topBarHeight)
                 if let address = model.address {
-                    ThreadWebView(address: address, credential: model.environment.credentials.read(), route: model.route,
+                    ThreadWebView(address: address, credential: try? model.environment.credentials.read(), route: model.route,
                                   url: ThreadGroups.pageURL(address: address, sessionId: thread.project, terminalId: thread.id))
                         .accessibilityLabel(thread.label)
                         .accessibilityIdentifier("thread-web")

@@ -16,6 +16,9 @@ public protocol SocketConnector: Sendable {
 
 public enum LinkState: Sendable, Equatable { case connecting, open, closed }
 
+/// One item of the socket's ordered stream: a change of the link, or a frame.
+public enum SocketSignal: Sendable, Equatable { case link(LinkState), event(ServerEvent) }
+
 extension DaemonClient {
     /// The upgrade request of `WS /api/events`: the app's headers (the cookie, the User-Agent, no Origin) on the ws:// or wss:// URL.
     public nonisolated func eventsRequest() -> URLRequest {
@@ -26,11 +29,16 @@ extension DaemonClient {
 }
 
 /// The events socket (`WS /api/events`) with the web client's reconnect rules (`ReconnectPolicy`).
-/// `events` gives each frame but the pong; `states` gives each change of the link. A `.closed` that is
-/// followed by an `.open` means frames were lost: the app then resyncs (deltas are not replayed).
+/// `signals` gives each change of the link and each frame but the pong, in one stream, in the order in which they
+/// happened: the app reads this one. A `.closed` that is followed by an `.open` means frames were lost: the app then
+/// resyncs (deltas are not replayed). `events` and `states` give the same items in two streams (their order against
+/// each other is not sure); each keeps only its newest `unreadLimit` items when nobody reads it.
 public actor EventsSocket {
+    public nonisolated let signals: AsyncStream<SocketSignal>
     public nonisolated let events: AsyncStream<ServerEvent>
     public nonisolated let states: AsyncStream<LinkState>
+    public static let unreadLimit = 1024
+    private let signalsOut: AsyncStream<SocketSignal>.Continuation
     private let eventsOut: AsyncStream<ServerEvent>.Continuation
     private let statesOut: AsyncStream<LinkState>.Continuation
 
@@ -45,7 +53,7 @@ public actor EventsSocket {
     private var loop: Task<Void, Never>?
     private var connection: SocketConnection?
     private var state: LinkState = .closed
-    /// The checks that wait for a frame (`checkAlive`).
+    /// The checks that wait for the pong (`checkAlive`).
     private var aliveWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var aliveTimers: [UUID: Task<Void, Never>] = [:]
 
@@ -54,13 +62,15 @@ public actor EventsSocket {
         self.makeRequest = request
         self.connector = connector
         self.sleep = sleep
-        (events, eventsOut) = AsyncStream.makeStream(of: ServerEvent.self, bufferingPolicy: .unbounded)
-        (states, statesOut) = AsyncStream.makeStream(of: LinkState.self, bufferingPolicy: .unbounded)
+        (signals, signalsOut) = AsyncStream.makeStream(of: SocketSignal.self, bufferingPolicy: .unbounded)
+        (events, eventsOut) = AsyncStream.makeStream(of: ServerEvent.self, bufferingPolicy: .bufferingNewest(Self.unreadLimit))
+        (states, statesOut) = AsyncStream.makeStream(of: LinkState.self, bufferingPolicy: .bufferingNewest(Self.unreadLimit))
     }
 
     deinit {
         loop?.cancel()
         connection?.cancel()
+        signalsOut.finish()
         eventsOut.finish()
         statesOut.finish()
     }
@@ -95,8 +105,9 @@ public actor EventsSocket {
         begin()
     }
 
-    /// Sends the text `ping`. Any frame in 4 s (the daemon answers `{"type":"pong"}`) means alive. No frame,
-    /// or a socket that is not open, gives `reconnect()`. Returns whether the connection was alive.
+    /// Sends the text `ping`. The pong (`{"type":"pong"}`) in 4 s means alive; another frame does not (it can be an
+    /// old one from the buffer). No pong, or a socket that is not open, gives `reconnect()`. Returns whether the
+    /// connection was alive.
     @discardableResult
     public func checkAlive() async -> Bool {
         guard running else { return false }
@@ -125,6 +136,7 @@ public actor EventsSocket {
 
     private func report(_ s: LinkState) {
         state = s
+        signalsOut.yield(.link(s))
         statesOut.yield(s)
     }
 
@@ -184,9 +196,10 @@ public actor EventsSocket {
         while current(gen) {
             guard let frame = try? await conn.receive() else { return }
             guard current(gen) else { return }
-            finishAliveWaiters(true)
             let event = ServerEvent.decode(frame)
-            if event != .pong { eventsOut.yield(event) }
+            // Only the pong ends a wait of `checkAlive`: a frame that waited in the buffer says nothing of the link now.
+            if event == .pong { finishAliveWaiters(true) }
+            if event != .pong { signalsOut.yield(.event(event)); eventsOut.yield(event) }
         }
     }
 
@@ -277,6 +290,11 @@ public struct URLSessionConnector: SocketConnector {
         }
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             finish(.failure(error ?? URLError(.networkConnectionLost)))
+        }
+        /// No redirect: the upgrade (with the cookie) never goes to another address.
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
         }
     }
 

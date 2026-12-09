@@ -590,4 +590,11 @@ private let answerV1 = VoiceAnswer(id: "v1", sdp: "v=0 answer", provider: "realt
         let c = DaemonClient(address: DaemonAddress("http://mini:3456")!, credentials: MemoryCredentialStore("v2.d.s"), transport: t, appVersion: "1.0")
         #expect(try await c.pingVoice("v1") == nil)
     }
+
+    /// A merge of the tolerant wire decoder (review C13) and the voice session: a state that this app does not
+    /// know keeps the state that shows.
+    @Test func aStateEventThisAppDoesNotKnowDecodesToUnknown() throws {
+        let state = try JSONDecoder().decode(VoiceState.self, from: Data(#""pondering""#.utf8))
+        #expect(state == .unknown)
+    }
 }

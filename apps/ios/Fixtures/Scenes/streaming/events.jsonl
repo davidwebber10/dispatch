@@ -1,0 +1,72 @@
+{"type":"endless:settings","harness":"claude","harnesses":["claude","codex"],"model":null,"effort":"high","defaultModel":"opus","fast":false,"fastAvailable":true,"accountId":null}
+{"type": "endless:turn", "status": "running", "error": null, "_afterMs": 300}
+{"type": "endless:delta", "kind": "thinking", "text": "The owner asks how to pair a phone.", "_afterMs": 200}
+{"type": "endless:delta", "kind": "text", "text": "Make", "_afterMs": 1500}
+{"type": "endless:delta", "kind": "text", "text": " a p", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "airi", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ng c", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ode ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "on t", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "he M", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ac. ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "The ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "code", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": " wor", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ks o", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ne t", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ime ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "and ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "last", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "s 5 ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "minu", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "tes.", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "\n\n``", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "`bas", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "h\n./", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "bin/", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "disp", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "atch", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": " acc", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ess ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "--li", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "nk m", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ini.", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "tail", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "1a2b", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": ".ts.", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "net\n", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "```\n", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "\nThe", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "n op", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "en t", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "he a", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "pp o", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "n th", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "e ne", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "w ph", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "one ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "and ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "scan", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": " the", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": " cod", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "e. T", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "he p", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "hone", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": " sho", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ws i", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "n **", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "Sett", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ings", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": " › D", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "evic", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "es**", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": ", an", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "d yo", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "u ca", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "n re", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "move", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": " it ", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "ther", "_afterMs": 40}
+{"type": "endless:delta", "kind": "text", "text": "e.", "_afterMs": 40}
+{"type": "endless:message", "message": {"i": 48, "kind": "unii", "text": "Make a pairing code on the Mac. The code works one time and lasts 5 minutes.\n\n```bash\n./bin/dispatch access --link mini.tail1a2b.ts.net\n```\n\nThen open the app on the new phone and scan the code. The phone shows in **Settings › Devices**, and you can remove it there.", "size": 268, "project": null, "ref": null, "media": [], "createdAt": 1796810540000, "projectName": null}, "_afterMs": 400}
+{"type": "endless:turn", "status": "idle", "error": null, "_afterMs": 50}

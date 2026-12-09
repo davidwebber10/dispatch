@@ -62,3 +62,4 @@ lightning fill
 phone-disconnect fill
 bell fill
 tray fill
+warning-circle fill

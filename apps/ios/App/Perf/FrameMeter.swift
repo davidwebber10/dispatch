@@ -3,7 +3,8 @@ import UIKit
 
 /// Counts display frames while it runs, and the long ones.
 /// A frame is long when (timestamp - previous timestamp) > 2 * (targetTimestamp - timestamp).
-/// `start()` resumes counting (it does not reset); a gap while stopped is not a frame.
+/// `start()` resumes counting (it does not reset); a gap while stopped is not a frame. The first frame after
+/// `start()` counts in `total` (Task 18: the live bubble may draw in it) but cannot be long.
 @MainActor
 final class FrameMeter {
     private(set) var total = 0, long = 0
@@ -38,14 +39,15 @@ final class FrameMeter {
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
+        // Each frame counts, the first one after `start()` too; only a frame with one before it can be long.
+        total += 1
         if let previous {
             let gap = link.timestamp - previous
             let interval = link.targetTimestamp - link.timestamp
-            total += 1
             if gap > 2 * interval { long += 1 }
             worstMs = max(worstMs, gap * 1000)
-            if total % 60 == 0 { onChange?() }
         }
+        if total % 60 == 0 { onChange?() }
         previous = link.timestamp
     }
 }

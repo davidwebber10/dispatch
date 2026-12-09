@@ -3,7 +3,13 @@ import Foundation
 // Voice: GET /api/voice/status, POST /api/voice/session, the voice:* frames
 // (packages/core/src/voice/types.ts, service.ts, routes/voice.ts).
 
-public enum VoiceState: String, Codable, Sendable, Equatable { case connecting, listening, hearing, thinking, speaking, confirming, ended }
+/// A state that a newer daemon sends decodes to `.unknown` (the frame is kept).
+public enum VoiceState: String, Codable, Sendable, Equatable {
+    case connecting, listening, hearing, thinking, speaking, confirming, ended, unknown
+    public init(from decoder: Decoder) throws {
+        self = VoiceState(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
 
 /// An item that the voice put on the owner's screen (the `voice:send` frame).
 public struct VoiceCard: Decodable, Sendable, Equatable {
@@ -16,6 +22,17 @@ public struct VoiceCard: Decodable, Sendable, Equatable {
     public var at: Int64
     public init(id: String, kind: String, title: String, url: String?, body: String?, at: Int64) {
         self.id = id; self.kind = kind; self.title = title; self.url = url; self.body = body; self.at = at
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, title, url, body, at }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        body = try c.decodeIfPresent(String.self, forKey: .body)
+        at = try c.decodeMillis(forKey: .at)
     }
 }
 

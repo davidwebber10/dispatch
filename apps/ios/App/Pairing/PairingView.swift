@@ -8,12 +8,14 @@ struct PairingView: View {
     @State private var showForm = false
     @State private var message: String?
     @State private var busy = false
+    /// A scanned link to a plain HTTP address that is not private: it waits for the owner's answer.
+    @State private var unconfirmed: PairingLink?
 
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 PairingMark()
-                    .padding(.top, Theme.Metric.statusBarHeight + Theme.Metric.pairTop)
+                    .padding(.top, Theme.Metric.pairTop)
                 Text("Connect to your Mac")
                     .themeText(Theme.Text.pairTitle)
                     .foregroundStyle(Theme.Color.text.swiftUI)
@@ -49,10 +51,11 @@ struct PairingView: View {
             .buttonStyle(.plain)
             .padding(.bottom, Theme.Metric.pairLinkBottom)
         }
-        .ignoresSafeArea(edges: [.top, .bottom])
+        .ignoresSafeArea(edges: .bottom)
         .sheet(isPresented: $showForm) {
             TypedAddressForm(model: model, initialAddress: keptAddress ?? "")
         }
+        .plainHTTPQuestion($unconfirmed) { pair($0, confirmed: true) }
     }
 
     private var hint: some View {
@@ -63,13 +66,36 @@ struct PairingView: View {
     }
 
     private func scanned(_ text: String) {
-        guard !busy, let link = PairingInput.scanned(text) else { return }
+        guard !busy, unconfirmed == nil else { return }
+        guard let link = PairingInput.scanned(text) else {
+            // A pairing link whose address is refused (a path, a port) says why; another code says nothing.
+            if text.contains("#code="), case .failure(.address(let problem)) = PairingInput.resolve(address: text, code: "") { message = problem.text }
+            return
+        }
+        if link.address.needsPlainHTTPWarning { unconfirmed = link; return }
+        pair(link, confirmed: false)
+    }
+
+    private func pair(_ link: PairingLink, confirmed: Bool) {
         busy = true
         message = nil
         Task {
-            do { try await model.pair(address: link.address, code: link.code) }
+            do { try await model.pair(address: link.address, code: link.code, plainHTTPConfirmed: confirmed) }
             catch { message = AppModel.pairingMessage(for: error, address: link.address) }
             busy = false
+        }
+    }
+}
+
+extension View {
+    /// Asks `AppModel.plainHTTPQuestion` while `link` is set. Cancel (the default) forgets the link; "Pair anyway" gives it to `pair`.
+    func plainHTTPQuestion(_ link: Binding<PairingLink?>, pair: @escaping (PairingLink) -> Void) -> some View {
+        alert(AppModel.plainHTTPQuestion, isPresented: Binding(get: { link.wrappedValue != nil }, set: { if !$0 { link.wrappedValue = nil } })) {
+            Button("Cancel", role: .cancel) { link.wrappedValue = nil }
+            Button("Pair anyway") {
+                if let l = link.wrappedValue { pair(l) }
+                link.wrappedValue = nil
+            }
         }
     }
 }

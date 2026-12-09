@@ -8,6 +8,13 @@ public struct UsageWindow: Decodable, Sendable, Equatable {
     /// Milliseconds since 1970, or null.
     public var resetsAt: Int64?
     public init(usedPercent: Double?, resetsAt: Int64?) { self.usedPercent = usedPercent; self.resetsAt = resetsAt }
+
+    private enum CodingKeys: String, CodingKey { case usedPercent, resetsAt }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        usedPercent = try c.decodeIfPresent(Double.self, forKey: .usedPercent)
+        resetsAt = try c.decodeMillisIfPresent(forKey: .resetsAt)
+    }
 }
 
 public struct UsageProvider: Decodable, Sendable, Equatable {
@@ -19,6 +26,16 @@ public struct UsageProvider: Decodable, Sendable, Equatable {
     public var windows: [String: UsageWindow]
     public init(provider: String, accountId: String, label: String, asOf: Int64?, windows: [String: UsageWindow]) {
         self.provider = provider; self.accountId = accountId; self.label = label; self.asOf = asOf; self.windows = windows
+    }
+
+    private enum CodingKeys: String, CodingKey { case provider, accountId, label, asOf, windows }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        accountId = try c.decode(String.self, forKey: .accountId)
+        label = try c.decode(String.self, forKey: .label)
+        asOf = try c.decodeMillisIfPresent(forKey: .asOf)
+        windows = try c.decode([String: UsageWindow].self, forKey: .windows)
     }
 }
 

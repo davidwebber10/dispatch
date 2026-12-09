@@ -1,0 +1,8 @@
+{
+  "POST /api/access/login": {"status": 200, "body": {"ok": true}, "headers": {"Set-Cookie": "dispatch_access=v2.dev-old.sig; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax"}},
+  "GET /api/whoami": {"status": 200, "body": {"kind": "owner"}},
+  "GET /api/host-context": {"status": 200, "body": {"capabilities": ["inbox-v1"]}},
+  "GET /api/state/update": {"status": 200, "body": {"currentVersion": "4.21.2"}},
+  "GET /api/access/devices": {"status": 200, "body": {"devices": [{"id": "dev-old", "name": "iPhone app", "current": true}], "currentDeviceId": "dev-old", "legacyOpen": false}},
+  "DELETE /api/access/devices/dev-old": {"status": 200, "body": {"ok": true}}
+}

@@ -138,6 +138,13 @@ enum Theme {
         static let statTitle = TextStyle(size: 21, weight: .bold, tracking: -0.03)
         static let fab = TextStyle(size: 16.5, weight: .semibold)
         static let menuRow = TextStyle(size: 17, weight: .regular)
+        /// A Markdown table: the header row and the cells.
+        static let tableHeader = TextStyle(size: 14.5, weight: .semibold)
+        static let tableCell = TextStyle(size: 14.5, weight: .regular)
+        /// The name on a file chip of a message.
+        static let fileChip = TextStyle(size: 14, weight: .medium)
+        /// "Copy" in the header of a code block (`.pre header span`: 500 13px sans).
+        static let codeCopy = TextStyle(size: 13, weight: .medium)
     }
 
     enum Font {
@@ -194,6 +201,10 @@ enum Theme {
         static func statTitle() -> UIFont { Text.statTitle.font() }
         static func fab() -> UIFont { Text.fab.font() }
         static func menuRow() -> UIFont { Text.menuRow.font() }
+        static func tableHeader() -> UIFont { Text.tableHeader.font() }
+        static func tableCell() -> UIFont { Text.tableCell.font() }
+        static func fileChip() -> UIFont { Text.fileChip.font() }
+        static func codeCopy() -> UIFont { Text.codeCopy.font() }
     }
 
     enum Metric {
@@ -231,6 +242,52 @@ enum Theme {
         static let caretHeight: CGFloat = 19
         static let caretRadius: CGFloat = 2
         static let listNumberWidth: CGFloat = 24
+        /// The gap between two list items (`.ai ol` gap 7).
+        static let listItemGap: CGFloat = 7
+        /// The top of the transcript under the top bar (`.tx` padding-top), and the fade there (`.tfade`).
+        static let transcriptTop: CGFloat = 6
+        static let transcriptFade: CGFloat = 54
+        /// The space under the last row.
+        static let transcriptBottom: CGFloat = 16
+        /// The round button that goes back to the newest row sits this far over the composer.
+        static let latestButtonGap: CGFloat = 12
+        /// A fold row reaches 4 pt into the gap above and below it (`.fold` margin -4px).
+        static let foldOutset: CGFloat = 4
+        /// An image of a message: a tile of this size, and the gap between tiles and chips.
+        static let mediaTile: CGFloat = 120
+        static let mediaTileRadius: CGFloat = 14
+        static let mediaGap: CGFloat = 8
+        static let fileChipHeight: CGFloat = 40
+        static let fileChipRadius: CGFloat = 12
+        static let fileChipPaddingH: CGFloat = 12
+        static let fileChipIcon: CGFloat = 17
+        static let fileChipMaxWidth: CGFloat = 240
+        /// The project name over a bubble, and its gap.
+        static let bubbleMetaGap: CGFloat = 5
+        /// The voice icon in a bubble, and its gap to the text.
+        static let bubbleVoiceIcon: CGFloat = 16
+        static let bubbleVoiceGap: CGFloat = 6
+        // Code block (`.pre`): header padding 9 12 9 14, the copy icon 15, gap 6
+        static let codeHeaderPaddingV: CGFloat = 9
+        static let codeHeaderTrailing: CGFloat = 12
+        static let codeCopyIcon: CGFloat = 15
+        static let codeCopyGap: CGFloat = 6
+        // Table
+        static let tableCellPaddingV: CGFloat = 8
+        static let tableCellPaddingH: CGFloat = 12
+        static let tableColumnMax: CGFloat = 260
+        static let tableRadius: CGFloat = 14
+        // Card (`.card`): columns 38, flexible, auto; gap 13; pulse 7 (halo 3); go icon 16
+        static let cardGap: CGFloat = 13
+        static let cardGlyphIcon: CGFloat = 20
+        static let cardSubTop: CGFloat = 2
+        static let pulse: CGFloat = 7
+        static let pulseHalo: CGFloat = 3
+        static let pulseGap: CGFloat = 7
+        static let cardGo: CGFloat = 16
+        static let cardBodyTop: CGFloat = 10
+        /// The hair line of a rule and the border of a box.
+        static let hairline: CGFloat = 1
 
         // Fold row: columns 20, flexible, 12
         static let foldIconColumn: CGFloat = 20

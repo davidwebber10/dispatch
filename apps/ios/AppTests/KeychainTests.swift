@@ -11,13 +11,13 @@ final class KeychainTests: XCTestCase {
     func testWriteReadReplaceAndClear() throws {
         let store = KeychainCredentialStore(service: service)
         store.clear()
-        XCTAssertNil(store.read())
+        XCTAssertNil(try store.read())
         try store.write("v2.dev-1.sig")
-        XCTAssertEqual(store.read(), "v2.dev-1.sig")
+        XCTAssertEqual(try store.read(), "v2.dev-1.sig")
         try store.write("v2.dev-2.sig")
-        XCTAssertEqual(store.read(), "v2.dev-2.sig")
+        XCTAssertEqual(try store.read(), "v2.dev-2.sig")
         store.clear()
-        XCTAssertNil(store.read())
+        XCTAssertNil(try store.read())
     }
 
     func testTheItemIsThisDeviceOnlyAfterFirstUnlock() throws {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct DispatchApp: App {
@@ -20,6 +21,11 @@ struct DispatchApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     guard phase == .active, started else { return }
                     Task { await model.sceneBecameActive() }
+                }
+                // A start that found the Keychain locked goes on at the unlock.
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                    guard started else { return }
+                    Task { await model.protectedDataBecameAvailable() }
                 }
         }
     }

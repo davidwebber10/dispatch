@@ -59,7 +59,7 @@ private struct FileChip: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Metric.attachmentRadius, style: .continuous)
         HStack(spacing: Theme.Metric.fileChipGap) {
-            IconView(.fileText, size: Theme.Metric.fileChipIcon).foregroundStyle(Theme.Color.accent.swiftUI)
+            IconView(.fileText, size: Theme.Metric.composerFileChipIcon).foregroundStyle(Theme.Color.accent.swiftUI)
             VStack(alignment: .leading, spacing: Theme.Metric.fileSizeTop) {
                 Text(attachment.name).themeText(Theme.Text.fileName).foregroundStyle(Theme.Color.body.swiftUI).lineLimit(1).truncationMode(.middle)
                 Text(AttachmentRules.sizeText(attachment.data.count)).themeText(Theme.Text.meta).foregroundStyle(Theme.Color.dim.swiftUI)
@@ -68,7 +68,7 @@ private struct FileChip: View {
         .padding(.leading, Theme.Metric.fileChipLeading)
         .padding(.trailing, Theme.Metric.fileChipTrailing)
         .frame(height: Theme.Metric.attachmentHeight)
-        .frame(maxWidth: Theme.Metric.fileChipMaxWidth)
+        .frame(maxWidth: Theme.Metric.composerFileChipMaxWidth)
         .background(shape.fill(Theme.Color.fileChip.swiftUI))
         .overlay(shape.strokeBorder(Theme.Color.hair2.swiftUI, lineWidth: 1))
         .accessibilityElement(children: .ignore)
