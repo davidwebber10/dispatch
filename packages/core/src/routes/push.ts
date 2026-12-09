@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import { policyRouter } from '../auth/route-policy.js';
+import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
 import { PushLimitError, type PushService } from '../push/service.js';
 import { deviceLabelFromUserAgent } from '../push/label.js';
 import { isAllowedPushEndpoint } from '../push/endpoints.js';
@@ -35,7 +35,10 @@ export function createPushRouter(push: PushService): Router {
     push.unsubscribe(req.body.deviceId);
     res.json({ ok: true });
   });
-  router.post('/presence', (req, res) => {
+  // Owner-strict (review B5): a report of Chat in the foreground silences the Chat notification on every device,
+  // so a local process with no credential may not send one. The web page (same-origin) and a signed-in device
+  // (the app's cookie) pass.
+  router.post('/presence', ownerOnlyStrict, (req, res) => {
     const { deviceId, foreground, activeTerminalId, view } = req.body ?? {};
     if (typeof deviceId !== 'string' || typeof foreground !== 'boolean') return res.status(400).json({ error: 'deviceId + foreground required' });
     if (activeTerminalId !== undefined && activeTerminalId !== null && typeof activeTerminalId !== 'string') {
