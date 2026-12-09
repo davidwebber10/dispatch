@@ -4,7 +4,7 @@ import type { AccountProvider, Terminal } from '../../api/types';
 import { api } from '../../api/client';
 import { useProjects } from '../../stores/projects';
 import { useTabs, findTerminal } from '../../stores/tabs';
-import { useAccounts, threadAccount, shortAccountLabel } from '../../stores/accounts';
+import { useAccounts, threadAccount, shortAccountLabel, accountProviderOf } from '../../stores/accounts';
 import { HARNESSES } from '../../lib/harnesses';
 import { FilterBar, type FilterFacet } from '../common/FilterBar';
 import { PHONE_HEADER_BTN_SIZE, PhoneHeaderPlus } from './PhoneHeaderButtons';
@@ -200,7 +200,7 @@ export function AllThreadsView({ onOpenThread, query = '', onQueryChange, header
   const nameOf = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const accountKeyOf = (t: Terminal) => {
     const a = threadAccount(accountsView, t);
-    return a ? `${t.type === 'codex' ? 'codex' : 'claude'}@${a.id}` : null;
+    return a ? `${accountProviderOf(t.type)}@${a.id}` : null;
   };
   const accountLabelOf = (key: string) => {
     const [provider, id] = key.split('@') as [AccountProvider, string];

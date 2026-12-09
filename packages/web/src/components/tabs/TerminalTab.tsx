@@ -257,6 +257,7 @@ function KeysPager({ pages, onKey, onClose }: { pages: { title: string; keys: So
   );
 }
 
+// Adapter data, not a feature gate: each CLI's own TUI keys and slash commands, sent to its terminal as typed.
 function keysFor(type?: string): { actions: SoftKey[]; slash: SlashCmd[] } {
   if (type === 'codex') return { actions: CODEX_ACTIONS, slash: CODEX_SLASH };
   if (type === 'grok') return { actions: GROK_ACTIONS, slash: [] };
@@ -342,6 +343,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   const [keysOpen, setKeysOpen] = useState(false);
   const [slashQuery, setSlashQuery] = useState('');
   const isMobile = useIsMobile();
+  // Adapter quirk of the Grok TUI (a legacy Grok CLI thread; new Grok threads are Pretty-only): flush on a phone (fc2646d9).
   const grokFlush = isMobile && termType === 'grok';
   const termFontSize = useSettings((s) => s.fontSize);
   const termTextScale = useSettings((s) => s.textScale);

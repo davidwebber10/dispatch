@@ -393,7 +393,8 @@ export function MobileApp() {
 
           {/* Level 2 — the thread terminal or the agent dashboard */}
           <div style={{ ...slot, overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative', ['--composer-safe-bottom' as string]: '0px' }}>
-            {/* Only a real drop: a healthy connection needs no label (useShownStatus waits 1.5 s). */}
+            {/* Only a real drop: a healthy connection needs no label (useShownStatus waits 1.5 s). Not over a Grok
+                thread: an adapter quirk of its TUI on a phone, which sits flush to the top (fc2646d9). */}
             {leaf === 'tab' && leafTabId && connection !== 'open' && findTerminal(byProject, leafTabId)?.type !== 'grok' && (
               <div style={{ position: 'absolute', top: 8, right: 10, zIndex: 5, pointerEvents: 'none', display: 'flex', alignItems: 'center', lineHeight: 1, background: 'color-mix(in srgb, var(--color-base) 60%, transparent)', borderRadius: 'var(--radius-md)', padding: '5px 9px', backdropFilter: 'blur(4px)' }}>
                 <ConnectionStatus shown={connection} />
