@@ -1,10 +1,12 @@
-import type { Router } from 'express';
+import type { Request, Router } from 'express';
 import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
 import { PushLimitError, type PushService } from '../push/service.js';
 import { deviceLabelFromUserAgent } from '../push/label.js';
 import { isAllowedPushEndpoint } from '../push/endpoints.js';
+import { cookieDeviceOf } from './push-apns.js';
 
-export function createPushRouter(push: PushService): Router {
+export function createPushRouter(push: PushService, deps: { deviceOf?: (req: Request) => string | null } = {}): Router {
+  const deviceOf = deps.deviceOf ?? cookieDeviceOf;
   const router = policyRouter();
   router.get('/key', (_req, res) => res.json({ publicKey: push.getPublicKey() }));
   router.post('/subscribe', (req, res) => {
@@ -46,7 +48,13 @@ export function createPushRouter(push: PushService): Router {
     }
     // 4.22.0: `view: 'chat'` while Chat is on the screen (design 6.3). No view, or null: not Chat.
     if (view !== undefined && view !== null && view !== 'chat') return res.status(400).json({ error: "view must be 'chat'" });
-    push.setPresence(deviceId, foreground, activeTerminalId ?? null, view === 'chat' ? 'chat' : null);
+    // Security review S8: a signed-in device (a device cookie) reports for itself. A body id that differs is
+    // ignored, except as the Web Push subscription of that browser (its own id in localStorage), so its thread
+    // bells stay quiet while it views the thread. A caller with no device cookie keeps the id of its body.
+    const own = deviceOf(req);
+    const id = own ?? deviceId;
+    const webPushId = own && deviceId !== own && push.hasWebPushDevice(deviceId) ? deviceId : null;
+    push.setPresence(id, foreground, activeTerminalId ?? null, view === 'chat' ? 'chat' : null, webPushId);
     res.json({ ok: true });
   });
   return router;

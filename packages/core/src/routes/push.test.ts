@@ -224,3 +224,74 @@ describe('POST /api/push/presence through the gate (auth: gate)', () => {
     expect(k.daemon.services.pushService.chatInForeground()).toBe(false);
   });
 });
+
+// ── Security review S8: GET /api/push/apns is owner-strict; presence names the calling device ─────────
+describe('security review S8 (auth: gate)', () => {
+  configureRefusalLog({ log: () => {} });
+  afterEach(() => { closeKits(); });
+  const LAN_HOST = '192.168.1.5:3456';
+  const LOCAL = { Host: 'localhost:3456' };
+
+  it('(a) GET /api/push/apns: a thread, Chat or plugin key gets 403; a local call with no credential must look like the web page', async () => {
+    const k = kit({ auth: 'gate' });
+    const server = await k.server();
+    for (const key of [
+      k.daemon.services.keys.mint({ kind: 'thread', terminalId: 't1' }).key,
+      k.daemon.services.keys.mint({ kind: 'chat', startedBy: 'user' }).key,
+      k.daemon.services.keys.mint({ kind: 'plugin', pluginId: 'previews' }).key,
+    ]) {
+      const r = await request(server).get('/api/push/apns').set(LOCAL).set('Origin', 'http://localhost:3456').set('Authorization', `Bearer ${key}`);
+      expect(r.status).toBe(403);
+      expect(r.body.error).toBe('owner_only');
+    }
+    // The same rule as PUT and DELETE: no credential and no sign of the web page is refused.
+    const bare = await request(server).get('/api/push/apns').set(LOCAL);
+    expect(bare.status).toBe(401);
+    expect(bare.body.error).toBe('auth_required');
+    expect((await request(server).get('/api/push/apns').set(LOCAL).set('Sec-Fetch-Site', 'same-origin')).status).toBe(200);
+    expect((await request(server).get('/api/push/apns').set(LOCAL).set('Origin', 'http://localhost:3456')).body).toEqual({ configured: false });
+  });
+
+  it('(b) presence from a signed-in device names that device: a body id that differs is ignored', async () => {
+    const k = kit({ auth: 'gate' });
+    k.peer.address = '192.168.1.9';
+    const server = await k.server();
+    const login = await request(server).post('/api/access/login').set('Host', LAN_HOST).send({ token: createTokenSource(k.dir)() });
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+    const own = /^dispatch_access=v2\.([A-Za-z0-9_-]+)\./.exec(cookie)![1];
+    const push = k.daemon.services.pushService;
+    // A report "for" another device (the phone of P1's 'ghost'), viewing thread t1.
+    const r = await request(server).post('/api/push/presence').set('Host', LAN_HOST).set('Cookie', cookie).send({ deviceId: 'ghost', foreground: true, activeTerminalId: 't1' });
+    expect(r.status).toBe(200);
+    const viewing = (id: string) => (push as unknown as { isViewing(d: string, t: string): boolean }).isViewing(id, 't1');
+    expect(viewing('ghost')).toBe(false);
+    expect(viewing(own)).toBe(true);
+  });
+
+  it('(b) a signed-in browser still silences its own Web Push subscription for the thread it views', async () => {
+    const k = kit({ auth: 'gate' });
+    k.peer.address = '192.168.1.9';
+    const server = await k.server();
+    const login = await request(server).post('/api/access/login').set('Host', LAN_HOST).send({ token: createTokenSource(k.dir)() });
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+    const push = k.daemon.services.pushService;
+    // The browser's own push id (localStorage), not the cookie's id.
+    push.subscribe('browser-1', { endpoint: 'https://web.push.apple.com/abc', keys: { p256dh: 'k', auth: 'a' } });
+    expect((await request(server).post('/api/push/presence').set('Host', LAN_HOST).set('Cookie', cookie).send({ deviceId: 'browser-1', foreground: true, activeTerminalId: 't1' })).status).toBe(200);
+    const viewing = (id: string) => (push as unknown as { isViewing(d: string, t: string): boolean }).isViewing(id, 't1');
+    expect(viewing('browser-1')).toBe(true);
+    // One entry for the device: a second report under another subscription replaces the first.
+    push.subscribe('browser-2', { endpoint: 'https://web.push.apple.com/def', keys: { p256dh: 'k', auth: 'a' } });
+    await request(server).post('/api/push/presence').set('Host', LAN_HOST).set('Cookie', cookie).send({ deviceId: 'browser-2', foreground: true, activeTerminalId: 't1' });
+    expect(viewing('browser-2')).toBe(true);
+    expect(viewing('browser-1')).toBe(false);
+  });
+
+  it('(b) a caller with no device cookie (the web page on this computer) keeps the id of its body', async () => {
+    const k = kit({ auth: 'gate' });
+    const server = await k.server();
+    const r = await request(server).post('/api/push/presence').set(LOCAL).set('Origin', 'http://localhost:3456').send({ deviceId: 'tab-1', foreground: true, activeTerminalId: 't1' });
+    expect(r.status).toBe(200);
+    expect((k.daemon.services.pushService as unknown as { isViewing(d: string, t: string): boolean }).isViewing('tab-1', 't1')).toBe(true);
+  });
+});

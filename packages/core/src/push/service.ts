@@ -66,7 +66,8 @@ export class PushService {
   private showText: () => boolean;
   /** The limits of Inbox notifications and the daemon-wide limit that `notify` shares (review B2). */
   readonly noticeLimits: NoticeLimits;
-  private presence = new Map<string, { foreground: boolean; activeTerminalId: string | null; view: 'chat' | null; ts: number }>();
+  /** `webPushId`: the Web Push subscription of a signed-in browser whose entry is keyed by its device cookie (security review S8). */
+  private presence = new Map<string, { foreground: boolean; activeTerminalId: string | null; view: 'chat' | null; ts: number; webPushId: string | null }>();
 
   /**
    * `showText`: the owner's switch "Show message text in notifications" (`notificationText`, D7 and D15). False:
@@ -145,14 +146,15 @@ export class PushService {
   /**
    * A device's report: in the foreground or not, the thread it views, and `view: 'chat'` while Chat is on its
    * screen. Each report drops the entries older than the TTL, and the map keeps at most PRESENCE_MAX entries
-   * (the oldest report goes first), so a caller that invents device ids cannot grow it.
+   * (the oldest report goes first), so a caller that invents device ids cannot grow it. `webPushId`: the entry
+   * also stands for that Web Push subscription (a signed-in browser reports under its device cookie's id).
    */
-  setPresence(deviceId: string, foreground: boolean, activeTerminalId: string | null = null, view: 'chat' | null = null): void {
+  setPresence(deviceId: string, foreground: boolean, activeTerminalId: string | null = null, view: 'chat' | null = null, webPushId: string | null = null): void {
     const now = Date.now();
     for (const [id, p] of this.presence) if (now - p.ts > PRESENCE_TTL_MS) this.presence.delete(id);
     // Delete first, so the Map's insertion order is the order of the last report.
     this.presence.delete(deviceId);
-    this.presence.set(deviceId, { foreground, activeTerminalId, view: view === 'chat' ? 'chat' : null, ts: now });
+    this.presence.set(deviceId, { foreground, activeTerminalId, view: view === 'chat' ? 'chat' : null, ts: now, webPushId });
     while (this.presence.size > PRESENCE_MAX) {
       const oldest = this.presence.keys().next().value;
       if (oldest === undefined) break;
@@ -174,12 +176,20 @@ export class PushService {
     try { return this.showText() !== false; } catch { return true; }
   }
 
-  /** "Notify unless viewing it": suppress only a fresh, foregrounded report of THIS thread. */
+  /** True when a Web Push subscription with this device id is stored. */
+  hasWebPushDevice(deviceId: string): boolean { return pushDb.has(this.db, deviceId); }
+
+  /**
+   * "Notify unless viewing it": suppress only a fresh, foregrounded report of THIS thread, by the device itself
+   * or by the signed-in browser whose entry stands for this Web Push subscription.
+   */
   private isViewing(deviceId: string, terminalId: string): boolean {
-    const p = this.presence.get(deviceId);
-    if (!p) return false;
-    if (Date.now() - p.ts > PRESENCE_TTL_MS) return false;
-    return p.foreground && p.activeTerminalId === terminalId;
+    const now = Date.now();
+    const viewing = (p: { foreground: boolean; activeTerminalId: string | null; ts: number } | undefined) =>
+      !!p && now - p.ts <= PRESENCE_TTL_MS && p.foreground && p.activeTerminalId === terminalId;
+    if (viewing(this.presence.get(deviceId))) return true;
+    for (const p of this.presence.values()) if (p.webPushId === deviceId && viewing(p)) return true;
+    return false;
   }
 
   /**

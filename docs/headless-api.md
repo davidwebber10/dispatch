@@ -684,7 +684,7 @@ route answers it, and the file routes do not serve it.
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `GET /api/push/apns` | | `{"configured":false}`, or `{"configured":true,"keyId":"…","teamId":"…","bundleId":"…"}`. Never the key. |
+| `GET /api/push/apns` (owner-strict) | | `{"configured":false}`, or `{"configured":true,"keyId":"…","teamId":"…","bundleId":"…"}`. Never the key. |
 | `PUT /api/push/apns` (owner-strict) | `{"keyId":"ABC1234DEF","teamId":"TEAM123456","bundleId":"com.example.dispatch","key":"-----BEGIN PRIVATE KEY-----…"}` (`key`: the text of the `.p8` file) | `200 {"configured":true,"keyId","teamId","bundleId"}`. A refused key: `400 {"error":"bad_apns_key","message":"…"}`, with one of the messages `keyId must be 10 capital letters or digits.`, `teamId must be 10 capital letters or digits.`, `bundleId is not a valid bundle identifier.`, `key is not an APNs .p8 key (an EC P-256 private key in PEM text).` The message never repeats the input. |
 | `DELETE /api/push/apns` (owner-strict) | | `204`. |
 | `POST /api/push/apns/test` (owner-strict) | | One test notification ("Dispatch", "Test notification") to every registered iPhone, presence ignored, not to Web Push: `200 {"sent":1,"failed":[{"deviceId":"…","reason":"BadDeviceToken"}]}`. `reason` is Apple's reason, or `error` when the send did not reach Apple. No key saved: `409 {"error":"apns_not_configured"}`. |
@@ -748,6 +748,12 @@ refuses the six APNs routes (a hosted box has no signed-in devices).
 `POST /api/push/presence` `{"deviceId":"…","foreground":true,"activeTerminalId":null,"view":"chat"}`.
 `view` is `"chat"` while Chat is on the screen; leave it out (or `null`) for any other view. Any other
 value answers `400`. The app sends the `deviceId` of its register answer.
+
+- Owner-strict. A caller with a device cookie reports for its own device: the daemon takes the id from
+  the cookie, and a body `deviceId` that differs is ignored (a signed-in browser's body id still counts
+  as the id of that browser's Web Push subscription, for the thread rule below). A caller with no
+  device cookie (the web page on the Mac, a browser that `tailscale serve` admits, a bearer token)
+  reports under the `deviceId` of its body.
 
 - An entry is good for 90 seconds, so a client sends it again inside that time.
 - While some device reported Chat in the foreground in the last 90 seconds, a Chat reply rings no
