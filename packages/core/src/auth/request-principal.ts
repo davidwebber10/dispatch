@@ -190,6 +190,8 @@ export const whoamiHandler: RequestHandler = (req, res) => {
   if (p.kind === 'chat') return void res.json({ kind: 'chat', startedBy: p.startedBy });
   if (p.kind === 'shell') return void res.json({ kind: 'shell', terminalId: p.terminalId });
   if (p.kind === 'plugin') return void res.json({ kind: 'plugin', pluginId: p.pluginId, permissions: pluginFactsOf(p.pluginId)?.permissions ?? [] });
+  // The owner's signed-in device (design 5.2): the iPhone app checks that the answer names its own device.
+  if (p.kind === 'owner' && p.deviceId) return void res.json({ kind: 'owner', deviceId: p.deviceId });
   res.json({ kind: p.kind });
 };
 

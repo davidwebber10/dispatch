@@ -797,4 +797,17 @@ function initializeSchema(db: Database.Database): void {
       PRIMARY KEY (plugin_id, tab, terminal_id)
     );
   `));
+  // The APNs token of each signed-in device that runs the iPhone app (db/apns-devices.ts). One row for one
+  // device, and one token for one device. Times as push_subscriptions (ISO text).
+  migrate(db, 'apns-devices', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS apns_devices (
+      device_id    TEXT PRIMARY KEY,
+      token        TEXT NOT NULL UNIQUE,
+      environment  TEXT NOT NULL,
+      label        TEXT,
+      created_at   TEXT NOT NULL,
+      updated_at   TEXT NOT NULL,
+      last_sent_at TEXT
+    );
+  `));
 }

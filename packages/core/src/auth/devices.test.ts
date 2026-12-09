@@ -131,6 +131,16 @@ describe('listeners hear about every row that goes away (so open sockets close)'
     store.list();
     expect(seen).toEqual([a.id]);
   });
+  test('has() is false for a device of the token before a rotate, and the revoke listeners run for it', () => {
+    const seen: string[] = [];
+    store.onRevoke((id) => seen.push(id));
+    const a = store.create({ userAgent: 'x', via: 'code', peer: LAN });
+    expect(store.has(a.id)).toBe(true);
+    expect(store.has('not-a-device')).toBe(false);
+    token = 'a-brand-new-token-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    expect(store.has(a.id)).toBe(false);
+    expect(seen).toEqual([a.id]);
+  });
   test('ending older sign-ins fires its own listener', () => {
     let n = 0;
     store.onEndLegacy(() => { n++; });

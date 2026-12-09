@@ -10,7 +10,8 @@ import os from 'node:os';
 import * as sessionsDb from '../db/sessions.js';
 import * as terminalsDb from '../db/terminals.js';
 import * as appState from '../db/app-state.js';
-import { createTokenSource } from '../auth/access-token.js';
+import { createTokenSource, rotateAccessToken } from '../auth/access-token.js';
+import * as apnsDb from '../db/apns-devices.js';
 import { createAccessConfig } from '../auth/known-hosts.js';
 import { createCfAccessVerifier, type Jwk } from '../auth/cf-access.js';
 import { configureRefusalLog } from '../auth/route-policy.js';
@@ -440,5 +441,47 @@ describe('a thread through the build', () => {
     k.daemon.stop();
     expect(k.manager.isAlive('t1')).toBe(false);
     expect(k.daemon.services.keys.resolve(key)).toBeFalsy();
+  });
+});
+
+describe('APNs devices through the build (4.22.0 plan, task 3)', () => {
+  const TOKEN = 'a1'.repeat(32), TOKEN2 = 'b2'.repeat(32);
+  async function signIn(k: Kit) {
+    lan(k);
+    const server = await k.server();
+    const token = createTokenSource(k.dir)();
+    const login = await request(server).post('/api/access/login').set('Host', LAN_HOST).set('User-Agent', 'Dispatch-iOS/1.0 (iPhone)').send({ token });
+    expect(login.status).toBe(200);
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+    return { server, token, cookie };
+  }
+
+  test('APNs device: only the device cookie registers; a revoke of the device removes the row', async () => {
+    const k = kit({ auth: 'gate' });
+    const { server, token, cookie } = await signIn(k);
+    const who = await request(server).get('/api/whoami').set('Host', LAN_HOST).set('Cookie', cookie);
+    expect(who.body).toEqual({ kind: 'owner', deviceId: expect.any(String) });
+    const reg = await request(server).post('/api/push/apns/devices').set('Host', LAN_HOST).set('Cookie', cookie).send({ token: TOKEN, environment: 'production' });
+    expect(reg.body).toEqual({ ok: true, deviceId: who.body.deviceId });
+    const bearer = await request(server).post('/api/push/apns/devices').set('Host', LAN_HOST).set('Authorization', `Bearer ${token}`).send({ token: TOKEN2, environment: 'production' });
+    expect(bearer.status).toBe(403);
+    expect(bearer.body).toEqual({ error: 'device_required' });
+    k.peer.address = '127.0.0.1';   // a local caller that the gate admits with no credential
+    expect((await request(server).post('/api/push/apns/devices').set('Host', 'localhost:3456').send({ token: TOKEN2, environment: 'production' })).body).toEqual({ error: 'device_required' });
+    expect(apnsDb.list(k.db).map((d) => [d.deviceId, d.token])).toEqual([[who.body.deviceId, TOKEN]]);
+    await request(server).delete(`/api/access/devices/${who.body.deviceId}`).set('Host', 'localhost:3456').set('Authorization', `Bearer ${token}`);
+    expect(apnsDb.list(k.db)).toEqual([]);
+  });
+
+  test('after a token rotate the APNs row goes at the next check, with no timer', async () => {
+    const k = kit({ auth: 'gate' });
+    const { server, cookie } = await signIn(k);
+    const reg = await request(server).post('/api/push/apns/devices').set('Host', LAN_HOST).set('Cookie', cookie).send({ token: TOKEN, environment: 'sandbox' });
+    const deviceId = reg.body.deviceId as string;
+    expect(apnsDb.list(k.db)).toHaveLength(1);
+    rotateAccessToken(k.dir);
+    expect(apnsDb.list(k.db)).toHaveLength(1);   // nothing runs on its own
+    expect(k.daemon.services.devices!.has(deviceId)).toBe(false);
+    expect(apnsDb.list(k.db)).toEqual([]);
   });
 });

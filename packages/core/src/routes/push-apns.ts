@@ -6,11 +6,36 @@
  */
 import type { Request, Router } from 'express';
 import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
+import { principalOf } from '../auth/request-principal.js';
 import { ApnsKeyError, type ApnsKeyStore } from '../push/apns-key.js';
+import type { ApnsEnvironment } from '../push/apns.js';
+import { deviceLabelFromUserAgent } from '../push/label.js';
 import type { PushService } from '../push/service.js';
 
+const TOKEN_RE = /^[0-9a-f]{64,200}$/i;
+
+/** An APNs device token: hex, 64 to 200 characters, an even length. Lower case, or null. Never echoed. */
+export function normalizeApnsToken(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !TOKEN_RE.test(raw) || raw.length % 2 !== 0) return null;
+  return raw.toLowerCase();
+}
+
+/**
+ * The signed-in device of the request: only an owner that the device cookie admitted. A bearer token, the
+ * old shared cookie, a tailnet or local admission with no credential, and a key give null.
+ */
+function cookieDeviceOf(req: Request): string | null {
+  try {
+    const p = principalOf(req);
+    return p.kind === 'owner' && p.via === 'cookie' && p.deviceId ? p.deviceId : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createApnsRouter(deps: { keys: ApnsKeyStore; push: PushService; deviceOf?: (req: Request) => string | null }): Router {
-  const { keys } = deps;
+  const { keys, push } = deps;
+  const deviceOf = deps.deviceOf ?? cookieDeviceOf;
   const router = policyRouter();
   router.get('/', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -27,6 +52,26 @@ export function createApnsRouter(deps: { keys: ApnsKeyStore; push: PushService; 
   });
   router.delete('/', ownerOnlyStrict, (_req, res) => {
     keys.clear();
+    res.status(204).end();
+  });
+
+  // The device routes. The device id is the cookie's, never a value in the body: one signed-in device holds
+  // at most one token, and a revoke of that device removes it (daemon/build.ts, the onRevoke wire).
+  router.post('/devices', (req, res) => {
+    const deviceId = deviceOf(req);
+    if (!deviceId) return void res.status(403).json({ error: 'device_required' });
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const token = normalizeApnsToken(body.token);
+    if (!token) return void res.status(400).json({ error: 'bad_token' });
+    const environment = body.environment;
+    if (environment !== 'sandbox' && environment !== 'production') return void res.status(400).json({ error: 'bad_environment' });
+    push.registerApnsDevice(deviceId, token, environment as ApnsEnvironment, deviceLabelFromUserAgent(req.headers['user-agent']));
+    res.json({ ok: true, deviceId });
+  });
+  router.delete('/devices', (req, res) => {
+    const deviceId = deviceOf(req);
+    if (!deviceId) return void res.status(403).json({ error: 'device_required' });
+    push.removeApnsDevice(deviceId);
     res.status(204).end();
   });
   return router;

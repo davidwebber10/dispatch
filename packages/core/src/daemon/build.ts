@@ -511,6 +511,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // 2-consecutive-failed-nights auto-disable Needs-you (Task 7).
   const apnsKeys = createApnsKeyStore(dataDir);
   const pushService = new PushService(db, { vapidDir: dataDir });
+  // A revoke of a signed-in device, a cap eviction and a stale-token prune remove its APNs token too (D1, D2).
+  auth.devices?.onRevoke((id) => { pushService.removeApnsDevice(id); });
   const rolesService = new RolesService({ db, agentService, sessionService, pushService });
   agentService.setRoleRunner(rolesService);
   // Wakes watchers on peer status edges (see sessions/watch-dispatcher.ts).

@@ -4,6 +4,8 @@ import path from 'path';
 import webpush from 'web-push';
 import type Database from 'better-sqlite3';
 import * as pushDb from '../db/push.js';
+import * as apnsDb from '../db/apns-devices.js';
+import { APNS_HOSTS, type ApnsEnvironment } from './apns.js';
 import { isAllowedPushEndpoint } from './endpoints.js';
 import { maxPushSubscriptions } from '../caps.js';
 
@@ -67,19 +69,42 @@ export class PushService {
   }
   unsubscribe(deviceId: string): void { pushDb.remove(this.db, deviceId); this.presence.delete(deviceId); }
 
-  /** The subscriptions for Settings: label, push-service host, created, last sent. */
+  /**
+   * Store or refresh the APNs token of a signed-in device (the iPhone app). The caller has checked the token
+   * (routes/push-apns.ts `normalizeApnsToken`) and took `deviceId` from the device cookie, never from a body.
+   */
+  registerApnsDevice(deviceId: string, token: string, environment: ApnsEnvironment, label: string | null = null): void {
+    apnsDb.upsert(this.db, { deviceId, token, environment, label });
+  }
+
+  /** Remove the APNs row of a device (its own DELETE, a revoke of the device, Apple's 410). Also its presence. */
+  removeApnsDevice(deviceId: string): boolean {
+    this.presence.delete(deviceId);
+    return apnsDb.remove(this.db, deviceId);
+  }
+
+  /**
+   * The subscriptions for Settings: label, push-service host, created, last sent. Web Push rows first, then one
+   * row for each APNs device with Apple's host for its environment. Never an address, a key or a token.
+   */
   listSubscriptions(): PushSubscriptionView[] {
-    return pushDb.listInfo(this.db).map((r) => {
+    const web = pushDb.listInfo(this.db).map((r) => {
       let host = 'unknown';
       try { host = new URL(r.endpoint).hostname; } catch { /* keep unknown */ }
       return { deviceId: r.deviceId, label: r.label || 'Unknown device', host, createdAt: r.createdAt, lastSentAt: r.lastSentAt };
     });
+    const apns = apnsDb.list(this.db).map((r) => ({
+      deviceId: r.deviceId, label: r.label || 'Unknown device', host: APNS_HOSTS[r.environment] ?? 'unknown', createdAt: r.createdAt, lastSentAt: r.lastSentAt,
+    }));
+    return [...web, ...apns];
   }
 
-  /** Owner revoke. Returns false when there is no such subscription. */
+  /** Owner revoke. True when a Web Push row or an APNs row went; false when there is no such subscription. */
   revoke(deviceId: string): boolean {
     this.presence.delete(deviceId);
-    return pushDb.remove(this.db, deviceId);
+    const web = pushDb.remove(this.db, deviceId);
+    const apns = apnsDb.remove(this.db, deviceId);
+    return web || apns;
   }
 
   setPresence(deviceId: string, foreground: boolean, activeTerminalId: string | null = null): void {

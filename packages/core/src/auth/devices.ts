@@ -41,6 +41,11 @@ export interface DeviceStore {
   list(): DeviceInfo[];
   rename(id: string, name: string): boolean;
   revoke(id: string): boolean;
+  /**
+   * True when the device row exists for the current token. It drops the rows of an older token first (and
+   * tells the revoke listeners), so a rotate is seen here with no timer (4.22.0 plan, D2).
+   */
+  has(id: string): boolean;
   /** Called for every row that goes away (revoke, cap eviction, stale-token prune), so the server can close that device's open sockets. */
   onRevoke(fn: (id: string) => void): void;
   /** Called each time a browser holding the shared cookie is adopted into a device; `key` is `legacyKey(...)`. */
@@ -220,6 +225,11 @@ export function createDeviceStore(
       const n = cleanName(name);
       if (!n) return false;
       return db.prepare('UPDATE devices SET name = ? WHERE id = ?').run(n, id).changes > 0;
+    },
+
+    has(id) {
+      dropStale();
+      return db.prepare('SELECT 1 FROM devices WHERE id = ?').get(id) !== undefined;
     },
 
     revoke(id) {
