@@ -67,3 +67,4 @@ eye regular
 eye-slash regular
 arrow-square-out regular
 download-simple regular
+microphone regular

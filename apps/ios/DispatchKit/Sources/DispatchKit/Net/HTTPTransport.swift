@@ -5,6 +5,8 @@ public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
     /// The same, but the body stops at `limit` bytes: a longer body throws `AnswerTooLarge` (security review 2, B4).
     func send(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse)
+    /// The same, and `sent` gets the part of the body that has left the phone (0 to 1) as it goes (an upload).
+    func send(_ request: URLRequest, sent: @escaping @Sendable (Double) -> Void) async throws -> (Data, HTTPURLResponse)
 }
 
 /// A body over the limit of the read. `taken`: the bytes that the phone read before it stopped.
@@ -19,6 +21,11 @@ extension HTTPTransport {
         let (data, response) = try await send(request)
         guard data.count <= limit else { throw AnswerTooLarge(limit: limit, taken: data.count) }
         return (data, response)
+    }
+
+    /// A transport with no upload events (a test double, the scene transport) tells nothing while it sends.
+    public func send(_ request: URLRequest, sent: @escaping @Sendable (Double) -> Void) async throws -> (Data, HTTPURLResponse) {
+        try await send(request)
     }
 }
 
@@ -44,6 +51,16 @@ public struct URLSessionTransport: HTTPTransport {
         return (data, http)
     }
 
+    /// An upload: the body of the request goes as an upload task, and its delegate tells each part that is sent.
+    public func send(_ request: URLRequest, sent: @escaping @Sendable (Double) -> Void) async throws -> (Data, HTTPURLResponse) {
+        var r = request
+        let body = r.httpBody ?? Data()
+        r.httpBody = nil
+        let (data, response) = try await session.upload(for: r, from: body, delegate: UploadEvents(sent: sent))
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return (data, http)
+    }
+
     /// Streams the body and cancels the task at the first byte past `limit` (or at once for a Content-Length over it).
     public func send(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) {
         let (bytes, response) = try await session.bytes(for: request)
@@ -58,6 +75,16 @@ public struct URLSessionTransport: HTTPTransport {
             }
             return (data, http)
         } onCancel: { task.cancel() }
+    }
+}
+
+/// The upload events of one task. The session's own delegate (`NoRedirects`) still refuses each redirect.
+final class UploadEvents: NSObject, URLSessionTaskDelegate, Sendable {
+    let sent: @Sendable (Double) -> Void
+    init(sent: @escaping @Sendable (Double) -> Void) { self.sent = sent }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        sent(min(1, max(0, Double(totalBytesSent) / Double(totalBytesExpectedToSend))))
     }
 }
 
