@@ -43,8 +43,11 @@ final class BudgetUITests: XCTestCase {
         p.longAt.filter { f in !queries.contains { q in f.start < q.1 + 0.05 && f.start + f.ms / 1000 > q.0 - 0.05 } }
     }
 
-    override func setUp() {
+    override func setUpWithError() throws {
         continueAfterFailure = false
+        // The budgets hold for optimized code: a Debug build of the suite (`-Onone`) skips them. The Release command of the
+        // header builds this bundle optimized too.
+        try XCTSkipIf(_isDebugAssertConfiguration(), "the budgets run in the Release configuration (see the header of this file)")
     }
 
     /// A fast swipe at the middle of the screen, at coordinates (no query of an element).
