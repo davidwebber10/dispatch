@@ -229,6 +229,28 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
       setAccountBusy(false);
     }
   }
+  /**
+   * A new Grok account (plan 2026-12-08 Task 10): make its folder, pick it, then open the "Sign in —
+   * Grok (<name>)" thread, which runs `grok login` with that account's GROK_AUTH_PATH. The window
+   * closes on the sign-in thread, as the CLI sign-in does. A left sign-in keeps the account, which
+   * then offers its sign-in thread again when it is picked.
+   */
+  async function addGrokAccount() {
+    if (accountBusy || !spec.provider) return;
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      const a = await api.accountsAdd('grok', accountLabel.trim());
+      try { setAccounts(await api.getAccounts()); } catch { /* the list stays; Settings → Accounts has it */ }
+      setAccountId(a.id);
+      setAddingAccount(false);
+      await signIn(spec.provider, a);
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Could not add the Grok account.');
+    } finally {
+      setAccountBusy(false);
+    }
+  }
   /** A Codex sign-in ended (done or cancelled): reload the list and keep that account picked. */
   async function codexSignInEnded(id: string) {
     setCodexSignIn(null);
@@ -256,7 +278,9 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   // The machine's own Claude login gates a thread only when the thread will run on it. A thread on a
   // saved sign-in (picked here, or the default) starts whatever the machine login says (one source
   // for the Claude login, spec 2026-11-23): an install can have a working account and no machine login.
-  const onOtherClaudeAccount = harness === 'claude' && effectiveAccountId !== null && effectiveAccountId !== 'cli';
+  // The same for an added Grok or Antigravity account (plan 2026-12-08): it has its own login, and
+  // its own sign-in panel below the Account row when it is not signed in.
+  const onOtherClaudeAccount = (harness === 'claude' || accountProvider === 'grok' || accountProvider === 'agy') && effectiveAccountId !== null && effectiveAccountId !== 'cli';
   // For Claude the daemon gives two answers: `signedIn` is the default account's, `machineSignedIn`
   // the machine login's. A thread on the CLI login asks the machine's, so it never borrows the
   // answer of a saved default. An older daemon sends one answer: the machine's.
@@ -346,11 +370,11 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
    * which is both what makes the daemon spawn the login command directly (rather than a
    * shell) and the only place Dispatch reads output for a sign-in URL.
    */
-  async function signIn(name: ProviderName) {
+  async function signIn(name: ProviderName, account?: { id: string; label: string }) {
     if (signingIn) return;
     setSigningIn(true);
     try {
-      const id = await startCliSignIn(sessionId, name, spec.label);
+      const id = await startCliSignIn(sessionId, name, spec.label, account);
       onCreated(id, sessionId);
       onClose();
     } catch { setSigningIn(false); }
@@ -682,6 +706,20 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
               </div>
             );
           })()}
+          {accountProvider === 'grok' && accounts && !addingAccount && (() => {
+            // A Grok account with no login (plan 2026-12-08 Task 10): its own "Sign in — Grok" thread.
+            const picked = accountList.find((a) => a.id === effectiveAccountId);
+            if (!picked || picked.isCli || picked.signedIn !== false || !spec.provider) return null;
+            return (
+              <div data-testid="account-signin" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: m ? '8px 0 12px' : '10px 2px', borderBottom: `1px solid ${DIVIDER}` }}>
+                <span style={rowHint}>"{picked.label}" is not signed in. Dispatch opens a “Sign in — {spec.label}” thread for it.</span>
+                <button type="button" disabled={signingIn} onClick={() => void signIn(spec.provider!, { id: picked.id, label: picked.label })}
+                  style={{ ...control, alignSelf: 'flex-start', height: m ? 36 : 30, padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 6, font: `500 ${fontVar(m ? 14 : 12.5)} var(--font-sans)`, cursor: signingIn ? 'default' : 'pointer' }}>
+                  <SignIn size={14} />Sign in to {picked.label}
+                </button>
+              </div>
+            );
+          })()}
           {accountProvider && accounts && addingAccount && (
             <div data-testid="add-account" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: m ? '8px 0 12px' : '10px 2px', borderBottom: `1px solid ${DIVIDER}` }}>
               <input aria-label="Account name" value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)}
@@ -693,8 +731,10 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                 <CodexLogin accountId={codexSignIn} onDone={() => void codexSignInEnded(codexSignIn)} onCancel={() => void codexSignInEnded(codexSignIn)} />
               ) : (
                 <>
-                  <span style={rowHint}>Dispatch shows a link and a code. Open the link on any device, sign in to ChatGPT, and enter the code.</span>
-                  <button type="button" disabled={accountBusy} onClick={() => void addCodexAccount()}
+                  <span style={rowHint}>{accountProvider === 'grok'
+                    ? `Dispatch opens a “Sign in — ${spec.label}” thread for the new account. Finish the sign-in there.`
+                    : 'Dispatch shows a link and a code. Open the link on any device, sign in to ChatGPT, and enter the code.'}</span>
+                  <button type="button" disabled={accountBusy} onClick={() => void (accountProvider === 'grok' ? addGrokAccount() : addCodexAccount())}
                     style={{ ...control, alignSelf: 'flex-start', height: m ? 36 : 30, padding: '0 12px', font: `500 ${fontVar(m ? 14 : 12.5)} var(--font-sans)`, cursor: accountBusy ? 'default' : 'pointer', opacity: accountBusy ? 0.7 : 1 }}>
                     {accountBusy ? 'Adding…' : 'Add and sign in'}
                   </button>

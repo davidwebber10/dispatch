@@ -16,6 +16,12 @@ import { fontVar } from '../../lib/fontSize';
 import { CompanyConnections } from '../connections/CompanyConnections';
 import { useSignInRecovered } from '../../stores/signInRecovered';
 import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS } from '../../lib/accountProviders';
+import { startCliSignIn } from '../../lib/cliSignIn';
+import { useProjects } from '../../stores/projects';
+import { useNavigation } from '../../stores/navigation';
+
+/** A Grok sign-in thread needs a project to run in (plan 2026-12-08 Task 10). */
+export const NO_PROJECT_FOR_SIGN_IN = 'Open a project, then use Sign in on this account.';
 
 /**
  * Settings → Accounts (multi-account spec 2026-11-06): the signed-in accounts under each harness,
@@ -110,8 +116,37 @@ export function AccountsSection() {
     } catch { setError('Could not add the Codex account.'); }
     finally { setBusy(false); }
   };
+  /**
+   * A Grok account signs in with its own "Sign in — Grok (<name>)" thread (plan 2026-12-08 Task 10):
+   * `grok login` with that account's GROK_AUTH_PATH. The thread runs in the active project (else the
+   * first one) and opens. False when there is no project: then nothing is made.
+   */
+  const openGrokSignIn = async (account: { id: string; label: string }): Promise<boolean> => {
+    const { sessions, activeId } = useProjects.getState();
+    const projectId = (activeId && sessions.some((p) => p.id === activeId) ? activeId : sessions[0]?.id) ?? null;
+    if (!projectId) return false;
+    const threadId = await startCliSignIn(projectId, 'grok', ACCOUNT_PROVIDER_SPECS.grok.harnessTitle, account);
+    useNavigation.getState().navigate({ view: 'workspace', projectId, threadId });
+    return true;
+  };
+  const [grokNote, setGrokNote] = useState<string | null>(null);
+  /** A new Grok account: make its folder, then open its sign-in thread. With no project the account stays, and the sheet says what to do. */
+  const addGrok = async () => {
+    setBusy(true);
+    setGrokNote(null);
+    try {
+      const a = await api.accountsAdd('grok', label);
+      await load();
+      if (await openGrokSignIn(a)) { setAdding(null); setLabel(''); }
+      else setGrokNote(NO_PROJECT_FOR_SIGN_IN);
+    } catch { setError('Could not add the Grok account.'); }
+    finally { setBusy(false); }
+  };
+  const signInGrok = async (a: Account) => {
+    try { if (!(await openGrokSignIn(a))) setError(NO_PROJECT_FOR_SIGN_IN); } catch { setError('Could not start the sign-in.'); }
+  };
   const codexSignInEnded = () => { setCodexSignIn(null); setAdding(null); setLabel(''); void load(); };
-  const closeAdd = () => { if (adding === 'codex' && codexSignIn) { codexSignInEnded(); return; } setAdding(null); setLabel(''); };
+  const closeAdd = () => { if (adding === 'codex' && codexSignIn) { codexSignInEnded(); return; } setAdding(null); setLabel(''); setGrokNote(null); };
 
   const confirm = (
     <ConfirmModal
@@ -167,7 +202,7 @@ export function AccountsSection() {
             {provider === 'claude' && a.kind === 'folder' && a.signedIn !== undefined && (
               <SettingsRow label="Sign-in" control={a.signedIn ? <StatusMark tone="accent">Signed in</StatusMark> : <StatusMark tone="yellow">Not signed in</StatusMark>} />
             )}
-            {provider === 'codex' && !a.isCli && a.signedIn !== undefined && (
+            {(provider === 'codex' || provider === 'grok') && !a.isCli && a.signedIn !== undefined && (
               <SettingsRow label="Sign-in" control={a.signedIn ? <StatusMark tone="accent">Signed in</StatusMark> : <StatusMark tone="yellow">Not signed in</StatusMark>} />
             )}
             <SettingsRow label="Threads on it" value={a.threadCount ? threadsLabel(a.threadCount) : 'None'} />
@@ -194,6 +229,13 @@ export function AccountsSection() {
                   : undefined}>
                 {codexSignIn === a.id && adding === null && <CodexLogin accountId={a.id} onDone={codexSignInEnded} onCancel={codexSignInEnded} />}
               </SettingsRow>
+            </SettingsGroup>
+          )}
+
+          {provider === 'grok' && !a.isCli && a.signedIn === false && (
+            <SettingsGroup title="Sign in">
+              <SettingsRow label="Sign in to Grok" hint="This account has no login yet. Dispatch opens a “Sign in — Grok” thread for it in your project."
+                control={<Button aria-label={`Sign in again to ${a.label}`} onClick={() => void signInGrok(a)} variant="primary" size="sm" icon={<SignIn size={14} weight="bold" />}>Sign in</Button>} />
             </SettingsGroup>
           )}
 
@@ -243,7 +285,7 @@ export function AccountsSection() {
     return (
       <SettingsGroup title={PROVIDER_TITLE[provider]}
         action={(!view || canAddAccount(view, provider)) &&
-          <Button variant="ghost" size="sm" icon={<Plus size={12} weight="bold" />} aria-label={`Add ${PROVIDER_TITLE[provider]} account`} onClick={() => { setAdding(provider); setLabel(''); setCodexSignIn(null); }}
+          <Button variant="ghost" size="sm" icon={<Plus size={12} weight="bold" />} aria-label={`Add ${PROVIDER_TITLE[provider]} account`} onClick={() => { setAdding(provider); setLabel(''); setCodexSignIn(null); setGrokNote(null); }}
             style={{ height: 26, padding: '0 10px', gap: 5 }}>
             Add account
           </Button>
@@ -312,6 +354,15 @@ export function AccountsSection() {
                 onDone={() => { setAdding(null); setLabel(''); void load(); }} />
             ) : codexSignIn ? (
               <CodexLogin accountId={codexSignIn} onDone={codexSignInEnded} onCancel={codexSignInEnded} />
+            ) : adding === 'grok' ? (
+              <>
+                <div style={noteText}>Dispatch opens a “Sign in — Grok” thread for the new account in your project. Finish the sign-in there.</div>
+                {grokNote && <div role="status" style={noteText}>{grokNote}</div>}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <Button disabled={busy || !!grokNote} onClick={() => void addGrok()} variant="primary" size="sm" style={{ height: isMobile ? 36 : 30 }}>Add and sign in</Button>
+                  <Button onClick={closeAdd} variant="ghost" size="sm" style={{ height: isMobile ? 36 : 30 }}>{grokNote ? 'Close' : 'Cancel'}</Button>
+                </div>
+              </>
             ) : (
               <>
                 <div style={noteText}>Dispatch shows a link and a code. Open the link on any device, sign in to ChatGPT, and enter the code.</div>

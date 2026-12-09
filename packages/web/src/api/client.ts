@@ -587,7 +587,9 @@ export const api = {
   accountsClaudeLogin: (label: string, accountId?: string, kind?: 'folder') => req<ClaudeLoginSessionT>('/api/accounts/claude/login', { method: 'POST', body: body({ label, ...(accountId ? { accountId } : {}), ...(kind ? { kind } : {}) }) }),
   /** "Check again": the daemon reads that Claude account's usage and profile now, whatever its wait. */
   accountsCheckUsage: (id: string) => req<{ ok: boolean }>(`/api/accounts/claude/${encodeURIComponent(id)}/check`, { method: 'POST' }),
-  accountsAddCodex: (label: string) => req<{ id: string; label: string }>('/api/accounts/codex', { method: 'POST', body: body({ label }) }),
+  /** A new account folder (not signed in yet) for a provider that the daemon calls addable (plan 2026-12-08 Task 9). */
+  accountsAdd: (provider: 'codex' | 'grok' | 'agy', label: string) => req<{ id: string; label: string }>(`/api/accounts/${provider}`, { method: 'POST', body: body({ label }) }),
+  accountsAddCodex: (label: string) => api.accountsAdd('codex', label),
   accountsCodexLogin: (id: string) => req<CodexLoginSession>(`/api/accounts/codex/${encodeURIComponent(id)}/login`, { method: 'POST' }),
   accountsCodexLoginStatus: (id: string) => req<CodexLoginSession>(`/api/accounts/codex/${encodeURIComponent(id)}/login`),
   accountsCodexLoginCancel: (id: string) => req<void>(`/api/accounts/codex/${encodeURIComponent(id)}/login`, { method: 'DELETE' }),

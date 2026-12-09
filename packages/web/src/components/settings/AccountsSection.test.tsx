@@ -88,6 +88,59 @@ describe('<AccountsSection>', () => {
     expect(screen.getByRole('button', { name: 'Add Codex account' })).toBeInTheDocument();
   });
 
+  // Plan 2026-12-08 Task 10: a Grok account is a folder; its sign-in is the "Sign in — Grok" thread of that account.
+  const withGrok = (extra: object[] = []): AccountsView => ({
+    ...view(),
+    grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, ...extra] as any,
+    defaults: { claude: 'w1', codex: 'cli', grok: 'cli' },
+    addable: ['claude', 'codex', 'grok'],
+  });
+
+  it('adding a Grok account makes its row, then opens its sign-in thread in the project', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue(withGrok());
+    const add = vi.spyOn(api, 'accountsAdd').mockResolvedValue({ id: 'g2', label: 'Second' });
+    const create = vi.spyOn(api, 'createTerminal').mockResolvedValue({ id: 'signin-g2' } as any);
+    render(<AccountsSection />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Grok account' }));
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add and sign in' }));
+    await waitFor(() => expect(add).toHaveBeenCalledWith('grok', 'Second'));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('P', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
+    await waitFor(() => expect(screen.queryByLabelText('Account name')).toBeNull());
+  });
+
+  it('adding a Grok account with no project makes no thread and says what to do', async () => {
+    useProjects.setState({ sessions: [], activeId: null } as any);
+    vi.spyOn(api, 'getAccounts').mockResolvedValue(withGrok());
+    const add = vi.spyOn(api, 'accountsAdd').mockResolvedValue({ id: 'g2', label: 'Second' });
+    const create = vi.spyOn(api, 'createTerminal');
+    render(<AccountsSection />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Grok account' }));
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add and sign in' }));
+    await waitFor(() => expect(add).toHaveBeenCalledWith('grok', 'Second'));
+    expect(await screen.findByText('Open a project, then use Sign in on this account.')).toBeInTheDocument();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('the page of a Grok account with no login has the row Sign in to Grok, which opens its sign-in thread', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue(withGrok([{ id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }]));
+    const create = vi.spyOn(api, 'createTerminal').mockResolvedValue({ id: 'signin-g2' } as any);
+    render(<AccountsSection />);
+    expect(await screen.findByTestId('account-grok-g2')).toHaveTextContent('Not signed in');
+    const page = await openAccount('Grok: Second', 'grok', 'g2');
+    expect(within(page).getByText('Sign in to Grok')).toBeInTheDocument();
+    fireEvent.click(within(page).getByRole('button', { name: 'Sign in again to Second' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('P', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
+  });
+
+  it('the Grok CLI login has no Sign in row', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue(withGrok());
+    render(<AccountsSection />);
+    const page = await openAccount('Grok: CLI login (this computer)', 'grok', 'cli');
+    expect(within(page).queryByText('Sign in to Grok')).toBeNull();
+  });
+
   it('an older daemon with no grok list shows no Grok group', async () => {
     render(<AccountsSection />);
     await screen.findByText('Work');

@@ -16,6 +16,7 @@ import { useSignInRecovered } from '../../../stores/signInRecovered';
  *   Claude, the CLI login    → the daemon's own headless login (POST /api/claude-auth/login)
  *   Codex, an added account  → the device code (CodexLogin, POST /api/accounts/codex/:id/login)
  *   Codex CLI login, Grok, OpenCode → the CLI's own sign-in thread ("Sign in — <Harness>", lib/cliSignIn)
+ *   Grok, an added account → that account's sign-in thread ("Sign in — Grok (<name>)", its GROK_AUTH_PATH)
  */
 export type SignInFlow = 'claude-cli' | 'claude-account' | 'codex-account' | 'cli-thread';
 
@@ -48,9 +49,9 @@ export function noteSignedIn(provider: string, accountId: string | undefined): v
   useSignInRecovered.getState().mark(provider, accountId);
 }
 
-/** The CLI's own sign-in thread in a project, opened. Resolves when the thread exists. */
-export async function openCliSignInThread(sessionId: string, type: string): Promise<void> {
+/** The CLI's own sign-in thread in a project, opened. Resolves when the thread exists. With `account`, the thread signs in that added account. */
+export async function openCliSignInThread(sessionId: string, type: string, account?: { id: string; label: string }): Promise<void> {
   const harness = HARNESSES.find((h) => h.type === type);
-  const id = await startCliSignIn(sessionId, (harness?.provider ?? 'claude') as ProviderName, harness?.label ?? type);
+  const id = await startCliSignIn(sessionId, (harness?.provider ?? 'claude') as ProviderName, harness?.label ?? type, account);
   useUI.getState().requestOpenTab(id);
 }

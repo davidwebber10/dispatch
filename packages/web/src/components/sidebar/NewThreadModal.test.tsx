@@ -42,6 +42,7 @@ vi.mock('../../api/client', () => ({
     refreshUsage: vi.fn().mockRejectedValue(new Error('none')),
     accountsClaudeLogin: vi.fn().mockResolvedValue({ url: 'https://claude.ai/login?x', error: null }),
     accountsAddCodex: vi.fn().mockResolvedValue({ id: 'cx-2', label: 'Work' }),
+    accountsAdd: vi.fn().mockResolvedValue({ id: 'g2', label: 'Second' }),
     accountsCodexLogin: vi.fn().mockImplementation(async (id: string) => ({ accountId: id, status: 'awaiting_user', url: 'https://auth.openai.com/codex/device', code: 'ABCD-12345', error: null, createdAt: 'x' })),
     accountsCodexLoginStatus: vi.fn().mockImplementation(async (id: string) => ({ accountId: id, status: id === 'cx-2' ? 'complete' : 'awaiting_user', url: 'https://auth.openai.com/codex/device', code: 'ABCD-12345', error: null, createdAt: 'x' })),
     accountsCodexLoginCancel: vi.fn().mockResolvedValue(undefined),
@@ -723,6 +724,54 @@ describe('NewThreadModal accounts', () => {
     fireEvent.click(await screen.findByRole('combobox', { name: 'Account' }));
     expect(screen.getByRole('option', { name: /CLI login/ })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /Add account/ })).toBeNull();
+  });
+
+  // Plan 2026-12-08 Task 10: a Grok account signs in with the "Sign in — Grok" thread of that account.
+  const grokCli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };
+  const withGrok = (extra: object[] = []) => ({ ...cliOnly, grok: [grokCli, ...extra], defaults: { ...cliOnly.defaults, grok: 'cli' }, addable: ['claude', 'codex', 'grok'] });
+
+  it('adds a Grok account: the row is made, then the sign-in thread of that account opens', async () => {
+    (api.getAccounts as any).mockResolvedValueOnce(withGrok()).mockResolvedValue(withGrok([{ id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }]));
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    render(<NewThreadModal sessionId="s1" onClose={onClose} onCreated={onCreated} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    pickAccount(/Add account/);
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add and sign in' }));
+    await waitFor(() => expect(api.accountsAdd).toHaveBeenCalledWith('grok', 'Second'));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-new', 's1'));
+    expect(api.accountsAddCodex).not.toHaveBeenCalled();
+  });
+
+  it('a picked Grok account that is not signed in offers its sign-in thread', async () => {
+    (api.getAccounts as any).mockResolvedValue(withGrok([{ id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }]));
+    const onCreated = vi.fn();
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={onCreated} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    pickAccount(/^Second/);
+    const panel = await screen.findByTestId('account-signin');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Sign in to Second' }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-new', 's1'));
+  });
+
+  it('a picked Grok account that is signed in shows no sign-in panel', async () => {
+    (api.getAccounts as any).mockResolvedValue(withGrok([{ id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: true }]));
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    pickAccount(/^Second/);
+    expect(screen.queryByTestId('account-signin')).toBeNull();
+    start();
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect(lastInput()).toMatchObject({ type: 'grok', config: { accountId: 'g2' } });
   });
 
   it('a picked Codex account with no login offers Sign in again in place', async () => {

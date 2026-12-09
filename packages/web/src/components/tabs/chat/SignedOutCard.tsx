@@ -25,6 +25,7 @@ import { CliAppSignIn } from '../../setup/LazyCliSetup';
  *   Claude, the CLI login    → the daemon's own headless login (POST /api/claude-auth/login)
  *   Codex, an added account  → the device code (CodexLogin, POST /api/accounts/codex/:id/login)
  *   Codex CLI login, Grok, OpenCode → the CLI's own sign-in thread ("Sign in — <Harness>", lib/cliSignIn)
+ *   Grok, an added account → that account's sign-in thread ("Sign in — Grok (<name>)", its GROK_AUTH_PATH)
  * Switch account opens the existing AccountSwitchModal (each harness whose account list the daemon sends).
  *
  * Retry is a button, not automatic: the failed message may have half-run, an added account's new
@@ -70,7 +71,10 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
     if (flow !== 'cli-thread') { setPhase('signing-in'); return; }
     if (!cli) { useNavigation.getState().navigate({ view: 'settings', section: 'accounts' }); return; }
     try {
-      await openCliSignInThread(tab.sessionId, tab.type);
+      // An added account (a Grok account, plan 2026-12-08 Task 10): its own sign-in thread, which runs the
+      // login with that account's environment. The CLI login keeps the plain sign-in thread.
+      const account = signedOut ?? (current && !auth.accountId ? accounts.find((a) => a.id === current.id) : undefined);
+      await openCliSignInThread(tab.sessionId, tab.type, account && !account.isCli ? { id: account.id, label: account.label } : undefined);
       setPhase('cli-thread');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not start the sign-in.');

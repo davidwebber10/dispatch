@@ -143,6 +143,27 @@ describe('SignedOutCard', () => {
     expect(screen.getByRole('button', { name: 'Switch account' })).toBeInTheDocument();
   });
 
+  // Plan 2026-12-08 Task 10: the sign-in thread of a Grok account runs `grok login` on that account.
+  const grokView = { ...view, grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'g2', label: 'Second', isCli: false, addedAt: '2026-12-08' }], defaults: { ...view.defaults, grok: 'cli' } };
+
+  it('Grok on an added account: Sign in opens the sign-in thread of that account', async () => {
+    useAccounts.setState({ view: grokView, loading: false } as any);
+    (api.createTerminal as any).mockResolvedValue({ id: 'signin-3' });
+    const openTab = vi.spyOn(useUI.getState(), 'requestOpenTab').mockImplementation(() => {});
+    render(<SignedOutCard tab={tab({ type: 'grok', config: { transport: 'structured', accountId: 'g2' } })} auth={{ provider: 'grok', accountId: 'g2', reason: 'Not signed in' }} onRetry={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
+    await waitFor(() => expect(openTab).toHaveBeenCalledWith('signin-3'));
+  });
+
+  it('Grok on the CLI login: Sign in opens the plain sign-in thread, as before', async () => {
+    useAccounts.setState({ view: grokView, loading: false } as any);
+    (api.createTerminal as any).mockResolvedValue({ id: 'signin-4' });
+    render(<SignedOutCard tab={tab({ type: 'grok', config: { transport: 'structured', accountId: 'cli' } })} auth={{ provider: 'grok', accountId: 'cli', reason: 'Not signed in' }} onRetry={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok', config: { signIn: 'grok' } }));
+  });
+
   it('Switch account opens the existing AccountSwitchModal', async () => {
     render(<SignedOutCard tab={tab()} auth={{ provider: 'claude', accountId: 'work', reason: 'The login expired' }} onRetry={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Switch account' }));

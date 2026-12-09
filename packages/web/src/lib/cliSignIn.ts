@@ -8,11 +8,13 @@ import type { ProviderName } from '../api/types';
  * (config.signIn). Shared by the New Thread modal's sign-in gate and the Pretty "signed out"
  * card, so there is one implementation. Resolves with the new thread's id for the caller to open.
  */
-export async function startCliSignIn(sessionId: string, provider: ProviderName, harnessLabel: string): Promise<string> {
+export async function startCliSignIn(sessionId: string, provider: ProviderName, harnessLabel: string, account?: { id: string; label: string }): Promise<string> {
+  // With an added account (a Grok account, plan 2026-12-08 Task 10), the daemon starts the login
+  // with that account's environment (`config.accountId`), so the login lands in its folder.
   const t = await api.createTerminal(sessionId, {
     type: 'shell',
-    label: `Sign in — ${harnessLabel}`,
-    config: { signIn: provider },
+    label: account ? `Sign in — ${harnessLabel} (${account.label})` : `Sign in — ${harnessLabel}`,
+    config: account ? { signIn: provider, accountId: account.id } : { signIn: provider },
   });
   await useTabs.getState().loadTabs(sessionId);
   useTabs.getState().markLoading(t.id);
