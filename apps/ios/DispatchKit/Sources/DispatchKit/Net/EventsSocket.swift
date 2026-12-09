@@ -53,7 +53,7 @@ public actor EventsSocket {
     private var loop: Task<Void, Never>?
     private var connection: SocketConnection?
     private var state: LinkState = .closed
-    /// The checks that wait for a frame (`checkAlive`).
+    /// The checks that wait for the pong (`checkAlive`).
     private var aliveWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var aliveTimers: [UUID: Task<Void, Never>] = [:]
 
@@ -105,8 +105,9 @@ public actor EventsSocket {
         begin()
     }
 
-    /// Sends the text `ping`. Any frame in 4 s (the daemon answers `{"type":"pong"}`) means alive. No frame,
-    /// or a socket that is not open, gives `reconnect()`. Returns whether the connection was alive.
+    /// Sends the text `ping`. The pong (`{"type":"pong"}`) in 4 s means alive; another frame does not (it can be an
+    /// old one from the buffer). No pong, or a socket that is not open, gives `reconnect()`. Returns whether the
+    /// connection was alive.
     @discardableResult
     public func checkAlive() async -> Bool {
         guard running else { return false }
@@ -195,8 +196,9 @@ public actor EventsSocket {
         while current(gen) {
             guard let frame = try? await conn.receive() else { return }
             guard current(gen) else { return }
-            finishAliveWaiters(true)
             let event = ServerEvent.decode(frame)
+            // Only the pong ends a wait of `checkAlive`: a frame that waited in the buffer says nothing of the link now.
+            if event == .pong { finishAliveWaiters(true) }
             if event != .pong { signalsOut.yield(.event(event)); eventsOut.yield(event) }
         }
     }

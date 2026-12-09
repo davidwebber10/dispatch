@@ -179,6 +179,29 @@ func socketRequest() -> URLRequest {
         await s.stop()
     }
 
+    /// Review C6: the phone wakes; one old frame waits in the buffer; the socket is dead and never answers the ping.
+    /// Only the pong ends the wait (as in the web client): the old frame does not, and the 4 s wait ends it.
+    @Test func anOldFrameIsNotAPong() async {
+        let conn = FakeConnection(answersPing: false)
+        let aliveWait = Mutex<[CheckedContinuation<Void, Never>]>([])
+        let sleep: @Sendable (Duration) async -> Void = { d in
+            if d == ReconnectPolicy.aliveTimeout { await withCheckedContinuation { c in aliveWait.withLock { $0.append(c) } } }
+            else if d == ReconnectPolicy.connectTimeout { try? await Task.sleep(for: .seconds(3600)) }
+        }
+        let socket = EventsSocket(request: socketRequest, connector: FakeConnector([.open(conn), .hang]), sleep: sleep)
+        let states = Collector(socket.states)
+        await socket.start()
+        await states.wait { $0.contains(.open) }
+        async let alive = socket.checkAlive()
+        await waitUntil { conn.sent == ["ping"] }
+        await conn.push(#"{"type":"endless:delta","kind":"text","text":"old"}"#)   // a frame from before the sleep
+        try? await Task.sleep(for: .milliseconds(50))
+        aliveWait.withLock { w in w.forEach { $0.resume() }; w = [] }                 // the 4 s are over
+        let result = await alive
+        #expect(result == false, "checkAlive said alive with no pong")
+        await socket.stop()
+    }
+
     @Test func checkAliveOnASocketThatIsNotOpenReconnectsAtOnce() async {
         let sleeper = Sleeper(hang: [ReconnectPolicy.connectTimeout, .milliseconds(500)])
         let connector = FakeConnector([.fail, .hang])
