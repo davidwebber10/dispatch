@@ -22,7 +22,7 @@ const ToolCallsButton = lazy(() => import('./ToolCallsToggle').then((m) => ({ de
 
 /**
  * A thread's subagents in its Pretty view (owner, 2026-12-08: "displayed exactly the same as chat"): Chat's
- * running pill in the float dock, "N subagents"; a tap opens Chat's list of threads with the subagents as
+ * running pill in the float dock, "N subagents" for the N that run now (none run: no pill); a tap opens Chat's list of threads with the subagents as
  * its rows; a row opens Chat's thread window with the subagent's steps and answer.
  *
  * Harness-neutral: everything here reads the one subagent interface of the daemon (GET …/agents: the agents,
@@ -56,6 +56,11 @@ export function useThreadSubagents(terminalId: string): ThreadSubagentList | nul
 /** The agents a view shows: none when the harness reports no subagents. */
 export function listedAgents(list: ThreadSubagentList | null): ThreadSubagent[] {
   return list?.support?.subagents === false ? [] : list?.agents ?? [];
+}
+
+/** The pill's count: the subagents that run now (finished, failed, stopped and lost ones do not count). */
+export function runningSubagents(agents: ThreadSubagent[]): number {
+  return agents.filter((a) => RUNNING.has(a.state)).length;
 }
 
 /** A subagent as a row of Chat's list (the same row, another source). */
@@ -223,8 +228,8 @@ export function subagentWindow(terminalId: string, agent: ThreadSubagent, onClos
 }
 
 /**
- * The float dock's pill, the list it opens and the window a row opens, for one thread. Draws nothing
- * when the thread has no subagents (or its harness reports none).
+ * The float dock's pill, the list it opens and the window a row opens, for one thread. The pill shows
+ * only while a subagent runs; nothing at all when the thread has no subagents (or its harness reports none).
  */
 export function ThreadSubagentsPill({ terminalId, list }: { terminalId: string; list: ThreadSubagentList | null }) {
   const [listOpen, setListOpen] = useState(false);
@@ -240,10 +245,12 @@ export function ThreadSubagentsPill({ terminalId, list }: { terminalId: string; 
   }), [agents, byId]);
   const open = openId ? byId.get(openId) : undefined;
   if (agents.length === 0) return null;
-  const running = agents.filter((a) => RUNNING.has(a.state)).length;
+  // Like Chat's "N threads": only the subagents that run now. RunningPill draws nothing at 0; an open list
+  // or window stays (the last one can end while the person reads it).
+  const running = runningSubagents(agents);
   return (
     <>
-      <RunningPill testId="subagents-pill" count={agents.length} spinning={running > 0} label={subagentCount} onOpen={() => setListOpen(true)} />
+      <RunningPill testId="subagents-pill" count={running} label={subagentCount} onOpen={() => setListOpen(true)} />
       <Modal open={listOpen} onClose={() => setListOpen(false)} title="Subagents" sheet>
         <ChatThreadsList source={source} onNavigate={() => setListOpen(false)} />
       </Modal>

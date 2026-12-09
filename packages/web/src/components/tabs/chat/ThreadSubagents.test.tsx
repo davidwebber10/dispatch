@@ -1,4 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ThreadSubagent, ThreadSubagentList } from '../../../api/types';
 
@@ -92,16 +95,39 @@ describe('the pill, the list and the window', () => {
     expect(second.container.innerHTML).toBe('');
   });
 
-  it("Chat's pill with the count; its spinner only while one runs", async () => {
-    api.listSubagents.mockResolvedValue(list([agent({ id: 'a1' }), agent({ id: 'a2', state: 'working' })]));
+  it("Chat's pill counts only the subagents that run now, with its spinner", async () => {
+    api.listSubagents.mockResolvedValue(list([agent({ id: 'a1' }), agent({ id: 'a2', state: 'working' }), agent({ id: 'a3', state: 'needs_input' })]));
     render(<ThreadSubagentsPill terminalId="t1" />);
     const pill = await screen.findByTestId('subagents-pill');
     expect(pill.textContent).toBe('2 subagents');
     expect(pill.querySelector('[role="status"], svg, span')).not.toBeNull();
   });
 
-  it('tap the pill: the list; tap a row: the window with its steps; no message box or Stop when the flags say no', async () => {
-    api.listSubagents.mockResolvedValue(list([agent({ prompt: 'Look at the diff', can: { stop: false, message: false } })]));
+  it('a busy recorded thread (61 subagents, 1 running): "1 subagent", like Chat\'s "N threads"', async () => {
+    // The lifecycle frames of a real Pretty thread (owner, 2026-12-09: "61 subagents is wrong on a thread"),
+    // folded per id like the daemon's list (the newest frame wins).
+    const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../../../core/tests/fixtures/subagents/claude-subagent-busy-thread.jsonl');
+    const byId = new Map<string, ThreadSubagent>();
+    for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
+      const { type: _t, subtype: _s, ...f } = JSON.parse(line);
+      byId.set(f.id, { ...f, can: { stop: false, message: false } });
+    }
+    expect(byId.size).toBe(61);
+    api.listSubagents.mockResolvedValue(list([...byId.values()]));
+    render(<ThreadSubagentsPill terminalId="t1" />);
+    expect((await screen.findByTestId('subagents-pill')).textContent).toBe('1 subagent');
+  });
+
+  it('no pill once none runs, however many finished', async () => {
+    api.listSubagents.mockResolvedValue(list([agent({ id: 'a1' }), agent({ id: 'a2', state: 'stopped' }), agent({ id: 'a3', state: 'failed' }), agent({ id: 'a4', state: 'lost' })]));
+    const { container } = render(<ThreadSubagentsPill terminalId="t1" />);
+    await waitFor(() => expect(api.listSubagents).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('tap the pill: the list (the finished ones too); tap a row: the window with its steps; no message box or Stop when the flags say no', async () => {
+    api.listSubagents.mockResolvedValue(list([agent({ prompt: 'Look at the diff', can: { stop: false, message: false } }), agent({ id: 'r1', title: 'Still going', state: 'working' })]));
     api.getSubagentJournal.mockResolvedValue({ agent: agent({}), items: [], firstSeq: 0, lastSeq: 0, hasMore: false, history: [
       { type: 'assistant', parent_tool_use_id: 'a1', message: { content: [{ type: 'text', text: 'The diff is fine.' }] } },
     ] });
