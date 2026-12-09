@@ -15,6 +15,8 @@ import DispatchKit
 ///   or an address change) discards the document: the store's data goes, the web view loads `about:blank`, and it is
 ///   released. A fresh web view, with a fresh store, loads the page after a good proof (else the error state).
 /// - The cookie goes into a store only for that first load of a new web view, never at a navigation.
+/// - A close at any time (security check 3, T3): `open` and `restart` check `closed` after each wait, so a closed page
+///   ends with no web view, no cookie in a store and no hold of the proof.
 @MainActor final class ThreadPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Where the page comes from: the client and the route of the moment, and the page's URL at an address.
     struct Source {
@@ -41,6 +43,10 @@ import DispatchKit
     private var busy = false
     private var again = false
     private var closed = false
+    #if DEBUG
+    /// Each web view that the page makes (a test looks into each store).
+    var onWebView: ((WKWebView) -> Void)?
+    #endif
 
     init(source: Source, load: ThreadPageLoad = ThreadPageLoad()) {
         self.source = source
@@ -56,6 +62,7 @@ import DispatchKit
     /// "Try again": a new proof now (the gate's wait after a failure ends), then a fresh page.
     func tryAgain() async {
         await source.client()?.forgetProof()
+        guard !closed else { return }
         await restart()
     }
 
@@ -81,15 +88,18 @@ import DispatchKit
             await discard()
             if closed { return }
             await open()
-        } while again && !closed
+            if closed { await discard(); return }
+        } while again
     }
 
     private func open() async {
+        guard !closed else { return }
         guard let client = source.client() else { load.problem = .unreachable; return }
         let value: String?
         do { value = try await client.cookieValue() }
-        catch DaemonError.notProven(let f) { load.problem = Self.problem(f); return }
-        catch { load.problem = .unreachable; return }
+        catch DaemonError.notProven(let f) { if !closed { load.problem = Self.problem(f) }; return }
+        catch { if !closed { load.problem = .unreachable }; return }
+        guard !closed else { return }
         guard let value, let cookie = ThreadWebScreen.accessCookie(address: client.address, value: value) else {
             load.problem = .unreachable; return
         }
@@ -98,18 +108,26 @@ import DispatchKit
         var proxy: ProxyConfiguration?
         if client.route == .tailscale {
             let route = source.route()
-            guard route.kind == .tailscale, let p = await route.proxy() else { load.problem = .unreachable; return }
+            guard route.kind == .tailscale, let p = await route.proxy() else { if !closed { load.problem = .unreachable }; return }
             proxy = p
         }
         guard !closed, !again else { return }
         let web = ThreadWebScreen.makeWebView(address: client.address, proxy: proxy)
-        await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
-        cookieWrites.append(ObjectIdentifier(web))
-        let stream = await client.proofDrops()
-        hold = (client, await client.holdProof())
+        #if DEBUG
+        onWebView?(web)
+        #endif
+        // The page owns the web view from now (security check 3, T3): a close at any later wait discards it, its store
+        // and its hold, whatever the timing.
+        self.web = web
         self.client = client
         address = client.address
-        self.web = web
+        await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+        cookieWrites.append(ObjectIdentifier(web))
+        guard await stillOpen(web) else { return }
+        let stream = await client.proofDrops()
+        guard await stillOpen(web) else { return }
+        hold = (client, await client.holdProof())
+        guard await stillOpen(web) else { return }
         web.navigationDelegate = self
         web.uiDelegate = self
         web.frame = holder.bounds
@@ -119,9 +137,19 @@ import DispatchKit
             for await _ in stream { await self?.dropped() }
         }
         // A drop since the gate allowed the cookie: no load; the next round proves again.
-        if client.proofNeeded, await !client.proofIsGood { again = true; return }
+        let good = await client.proofIsGood
+        guard await stillOpen(web) else { return }
+        if client.proofNeeded, !good { again = true; return }
         load.problem = nil
         web.load(URLRequest(url: source.url(client.address)))
+    }
+
+    /// False after a close (the page and `web` are discarded): `open` stops at once.
+    private func stillOpen(_ web: WKWebView) async -> Bool {
+        guard closed else { return true }
+        await discard()
+        await Self.scrub(web)           // a cookie write that ended after the close's own discard goes too
+        return false
     }
 
     /// A drop of the proof of the page's client. Over https or the built-in route a drop changes nothing here.
@@ -137,6 +165,11 @@ import DispatchKit
         guard let web else { return }
         self.web = nil
         client = nil
+        await Self.scrub(web)
+    }
+
+    /// The store of `web` keeps nothing, it shows `about:blank`, and it leaves the screen.
+    private static func scrub(_ web: WKWebView) async {
         let store = web.configuration.websiteDataStore
         await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         web.stopLoading()

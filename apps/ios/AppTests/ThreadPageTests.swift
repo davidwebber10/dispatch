@@ -59,9 +59,9 @@ final class ThreadPageTests: XCTestCase {
         return p
     }
 
-    private func wait(_ limit: Duration = .seconds(5), _ condition: () async -> Bool) async {
+    private func wait(_ limit: Duration = .seconds(5), step: Duration = .milliseconds(20), _ condition: () async -> Bool) async {
         let end = ContinuousClock.now + limit
-        while ContinuousClock.now < end { if await condition() { return }; try? await Task.sleep(for: .milliseconds(20)) }
+        while ContinuousClock.now < end { if await condition() { return }; try? await Task.sleep(for: step) }
     }
 
     private func title(_ web: WKWebView?) async -> String? {
@@ -275,6 +275,40 @@ final class ThreadPageTests: XCTestCase {
         let proofs = s.requests.filter { $0.path == AddressProof.path }.count
         await run(clock, to: 25)
         XCTAssertEqual(s.requests.filter { $0.path == AddressProof.path }.count, proofs, "a renewal with no page open")
+    }
+
+    // MARK: - Security check 3, T3: a close while the page opens
+
+    /// The screen closes at 12 timings after the proof left (the reviewer's probe T1): each ends with no web view,
+    /// no cookie in any store that the page made, no document, and no hold of the proof (no renewal in 20 minutes).
+    func testACloseWhileThePageOpensEndsClean() async throws {
+        for delay in [0, 0, 1, 2, 3, 5, 8, 12, 20, 40, 80, 150] {
+            let s = try await server(.good)
+            let clock = ManualClock()
+            let c = try await client(s, manual: clock)
+            let p = page({ c })
+            var made: [WKWebView] = []
+            p.onWebView = { made.append($0) }
+            let t = Task { await p.start() }
+            await wait(step: .milliseconds(1)) { !s.requests.isEmpty }          // the proof left
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            await p.close()
+            await t.value
+            try? await Task.sleep(for: .milliseconds(1000))
+            XCTAssertNil(p.web, "close \(delay) ms after the proof left: a web view stays")
+            for w in made {
+                let left = await accessCookies(w)
+                XCTAssertTrue(left.isEmpty, "close \(delay) ms after the proof left: a store keeps the cookie")
+                let url = w.url?.absoluteString
+                XCTAssertTrue(url == nil || url == "about:blank", "close \(delay) ms after the proof left: a web view holds \(url ?? "")")
+            }
+            let proofs = s.requests.filter { $0.path == AddressProof.path }.count
+            await run(clock, to: 20)
+            try? await Task.sleep(for: .milliseconds(100))
+            let renewals = s.requests.filter { $0.path == AddressProof.path }.count - proofs
+            XCTAssertEqual(renewals, 0, "close \(delay) ms after the proof left: \(renewals) renewals in the 20 minutes after the close")
+            XCTAssertNil(p.web, "close \(delay) ms after the proof left: a web view after 20 minutes")
+        }
     }
 
     // MARK: - Point 5
