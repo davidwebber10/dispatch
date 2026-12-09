@@ -30,7 +30,6 @@ struct ModelPill: View {
     static func label(_ s: ChatSettings?) -> String {
         guard let s else { return "Model" }
         if s.model == nil, s.harness == "codex" { return "Codex default" }
-        let id = s.model ?? s.defaultModel
-        return id.prefix(1).uppercased() + id.dropFirst()
+        return ChatModelCatalog.label(for: s.model ?? s.defaultModel)
     }
 }

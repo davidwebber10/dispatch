@@ -156,10 +156,18 @@ import DispatchKit
                 showModelSheet = true
                 return
             case .model(let m?)?:
-                await change(SettingsPatch(model: .some(m)), typed: raw)
+                let s = chat.settings
+                switch ChatModelCatalog.resolveModel(m, in: ChatModelCatalog.models(harness: s?.harness ?? "claude", defaultModel: s?.defaultModel ?? "")) {
+                case .success(let id): await change(SettingsPatch(model: .some(id)), typed: raw)
+                case .failure(let r): say("Model change refused: \(r.text)", error: true)
+                }
                 return
             case .effort(let e?)?:
-                await change(SettingsPatch(effort: .some(e)), typed: raw)
+                let s = chat.settings
+                switch ChatModelCatalog.resolveEffort(e, levels: ChatModelCatalog.efforts(harness: s?.harness ?? "claude", model: s?.model)) {
+                case .success(let level): await change(SettingsPatch(effort: .some(level)), typed: raw)
+                case .failure(let r): say("Model change refused: \(r.text)", error: true)
+                }
                 return
             default:
                 break

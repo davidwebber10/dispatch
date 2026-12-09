@@ -5,9 +5,9 @@
   "codex"
  ],
  "model": null,
- "effort": null,
+ "effort": "high",
  "defaultModel": "opus",
- "fast": false,
+ "fast": true,
  "fastAvailable": true,
  "accountId": null
 }

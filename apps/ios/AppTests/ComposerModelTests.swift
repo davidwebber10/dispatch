@@ -76,6 +76,21 @@ final class ComposerModelTests: XCTestCase {
         XCTAssertEqual(m.notice, "Model change refused: Chat is unavailable");  XCTAssertTrue(m.noticeIsError);  XCTAssertEqual(m.text, "/model haiku")
     }
 
+    func testATypedModelIsCheckedAgainstTheCatalog() async {
+        let m = composer()
+        await m.chat.loadSettings()
+        m.text = "/model Sonnet"
+        await m.submit()
+        XCTAssertEqual(api.puts, [SettingsPatch(model: .some("sonnet"))])
+        m.text = "/model gpt"
+        await m.submit()
+        XCTAssertEqual(m.notice, "Model change refused: Unknown model \"gpt\". Choose one of: fable, opus, sonnet, haiku.")
+        XCTAssertEqual(m.text, "/model gpt");  XCTAssertEqual(api.puts.count, 1)
+        m.text = "/effort turbo"
+        await m.submit()
+        XCTAssertEqual(m.notice, "Model change refused: Unknown effort \"turbo\". Choose one of: low, medium, high, xhigh, max.")
+    }
+
     func testAThreadCommandIsRefusedNotSent() async {
         let m = composer();  m.text = "/compact"
         await m.submit()

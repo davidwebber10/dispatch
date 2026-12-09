@@ -5,6 +5,9 @@ starts paired at http://mini.tail1a2b.ts.net:3456, but `pairing` (no credential,
 - pairing: screen 9. Any code signs in; the code ZZZZ-2222 answers 401 bad_code.
 - revoked: whoami answers {"kind":"owner"} with no deviceId: the Mac revoked this iPhone.
 - chat: a paired Mac ("Mac mini", Dispatch 4.22.0) with the recorded rows (screen 10 with the sheet open).
+  Screens 1, 3 and 4 too: `-attachDemo 1` (two attachments, the plus menu open), `-sheet model` (the model sheet;
+  add `-now 2026-12-09T14:41:00Z` for fresh usage). The accounts and the usage are by hand. A PUT of the settings is kept
+  for the next GET, and `-requestLog <path>` writes each request line to that file (SceneTransport).
 - inbox: screen 5, the six rows of the mockup (3 unread). Add `-now 2026-12-09T14:41:00Z` for the mockup's times, `-open inbox` to open it.
 - threads: screen 8, five threads of Chat (bells on for two) and one thread of the owner with no bell (not listed). `-open threads` opens the sheet.
 

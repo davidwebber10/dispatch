@@ -26,6 +26,10 @@ struct ComposerLayer: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showCamera = false
     @State private var showFiles = false
+    /// The model sheet: a clear full-screen cover (so that it is over the top bar's buttons too) that holds the sheet.
+    @State private var sheetCover = false
+    @State private var sheetUp = false
+    @State private var sheetData = ModelSheetData()
 
     init(model: AppModel) {
         self.model = model
@@ -87,8 +91,32 @@ struct ComposerLayer: View {
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker(onImage: { composer.addPhoto($0) }, onClose: { showCamera = false }).ignoresSafeArea()
         }
+        .fullScreenCover(isPresented: $sheetCover) {
+            BottomSheet(isPresented: $sheetUp) {
+                ModelSheet(chat: composer.chat, data: sheetData) { sheetUp = false }
+            }
+            .presentationBackground(.clear)
+            .preferredColorScheme(.dark)
+            .onAppear { sheetUp = true }
+            .task { await sheetData.load(model.client) }
+        }
+        .onChange(of: composer.showModelSheet) { _, show in if show { presentSheet() } }
+        .onChange(of: sheetUp) { _, up in
+            guard !up else { return }
+            // The sheet slides down first; then the cover goes, with no animation of its own.
+            Task {
+                try? await Task.sleep(for: .milliseconds(300))
+                withoutAnimation { sheetCover = false }
+                composer.showModelSheet = false
+            }
+        }
         #if DEBUG
-        .onAppear { AttachDemo.run(composer) { menu = .attach } }
+        .onAppear {
+            AttachDemo.run(composer) { menu = .attach }
+            // A screen check opens the sheet at launch: `-sheet model`.
+            let args = ProcessInfo.processInfo.arguments
+            if let i = args.firstIndex(of: "-sheet"), args.dropFirst(i + 1).first == "model" { composer.showModelSheet = true }
+        }
         #endif
     }
 
@@ -130,6 +158,20 @@ struct ComposerLayer: View {
     private func openModel() {
         dismissKeyboard()
         composer.showModelSheet = true
+    }
+
+    private func presentSheet() {
+        guard !sheetCover else { return }
+        // The settings again, in case a broadcast was missed (the web asks when its card opens).
+        let chat = composer.chat
+        Task { await chat.loadSettings() }
+        withoutAnimation { sheetCover = true }
+    }
+
+    private func withoutAnimation(_ body: () -> Void) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t, body)
     }
 
     private func dismissKeyboard() {
