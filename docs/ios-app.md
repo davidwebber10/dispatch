@@ -135,6 +135,15 @@ If you lose the iPhone:
 conversation cache, the Outbox, the pictures and files of Chat, the Inbox files, and the keys of the
 built-in Tailscale node. A revoke takes effect the next time that the app reaches the Mac.
 
+### Dictate a message
+
+The Chat composer has a microphone button ("Dictate") at the left of the right button. Tap it to
+record. The row shows the time, Cancel and Done. Tap Done: the app sends the audio to your Mac, and
+the Mac's dictation provider writes the text. The text goes into the box at the caret, and the app
+does not send the message. Dictation uses the setup of **Settings › Dictation** on the Mac. A
+recording stops after 30 minutes. If the transcription fails, the row keeps the recording and shows
+**Try again** and **Discard**. A voice call and a dictation cannot use the microphone at the same time.
+
 ## 6. Notifications (paid programme only)
 
 1. Open <https://developer.apple.com/account> › **Certificates, Identifiers & Profiles** › **Keys**.
@@ -226,6 +235,8 @@ The simulator cannot do these. Do each list one time on the iPhone.
 6. Make a new Inbox item (ask a thread to put something in your Inbox). The notification has the
    title "Inbox". A tap opens the item.
 7. Open Chat on the Mac and send a message. The iPhone does not ring for that reply.
+
+**Dictation (1 step).** Dictate a message with the microphone button.
 
 **One voice call (10 steps).** The Mac needs a voice key (**Settings › Voice** on the Mac).
 
