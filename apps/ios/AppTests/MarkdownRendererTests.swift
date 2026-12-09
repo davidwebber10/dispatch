@@ -132,6 +132,40 @@ final class MarkdownRendererTests: XCTestCase {
         XCTAssertEqual(colour(plain, "true"), Theme.Color.text.hex)
     }
 
+    /// Review D6: a reply (or an Inbox doc) can hold a link to any scheme. Only http, https and mailto become links; any
+    /// other target shows as the link's text with the target in parentheses, and opens nothing.
+    func testOnlyWebLinksAreLinks() {
+        let cases: [(String, Bool)] = [
+            ("[a](https://example.com)", true), ("[a](HTTP://example.com/x)", true), ("[a](mailto:owner@example.com)", true),
+            ("[a](javascript:alert(1))", false), ("[a](file:///etc/passwd)", false), ("[a](shortcuts://run-shortcut?name=x)", false),
+            ("[a](tel:+15551234)", false), ("[a](dispatch://pair?code=1)", false), ("[a](docs/page.md)", false), ("[a](//example.com)", false),
+            ("<https://example.com>", true), ("<sms:+15551234>", false),
+        ]
+        for (md, want) in cases {
+            var found = false
+            for case .text(let s) in MarkdownRenderer.blocks(md) {
+                s.enumerateAttribute(.link, in: NSRange(location: 0, length: s.length)) { v, _, _ in if v != nil { found = true } }
+            }
+            XCTAssertEqual(found, want, md)
+        }
+        guard case .text(let s)? = MarkdownRenderer.blocks("Run [Docs](shortcuts://run-shortcut?name=x) now.").first else { return XCTFail() }
+        XCTAssertEqual(s.string, "Run Docs (shortcuts://run-shortcut?name=x) now.")
+    }
+
+    /// The text view opens a link only through the one function that checks the scheme again.
+    func testTheTextViewOpensOnlyWebLinks() {
+        XCTAssertTrue(LinkPolicy.allows(URL(string: "https://example.com")!))
+        XCTAssertTrue(LinkPolicy.allows(URL(string: "MAILTO:a@b.c")!))
+        for bad in ["javascript:alert(1)", "file:///etc/passwd", "shortcuts://x", "tel:1", "docs/a.md", "//example.com"] {
+            XCTAssertFalse(LinkPolicy.allows(URL(string: bad)!), bad)
+        }
+        let v = TranscriptTextView()
+        XCTAssertTrue(v.delegate === v, "the text view is its own delegate")
+        // The delegate's action for a link (a tap): none for a scheme that is not on the list.
+        XCTAssertNil(v.linkAction(URL(string: "tel:1")!))
+        XCTAssertNotNil(v.linkAction(URL(string: "https://example.com")!))
+    }
+
     /// The Copy of a code block puts the whole code (also the part that is scrolled away) on the pasteboard.
     @MainActor func testCopyPutsTheCodeOnThePasteboard() throws {
         let code = CodeLayout.make(language: "bash", raw: "./bin/dispatch access --link mini.tail1a2b.ts.net", measurer: RowMeasurer())

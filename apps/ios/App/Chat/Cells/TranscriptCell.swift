@@ -48,7 +48,7 @@ final class EmptyCell: TranscriptCell {}
 
 /// Selectable text that does not scroll and is not editable, with TextKit 1 so that `RowMeasurer` gives its
 /// height. Inline code gets a rounded background (radius 6). VoiceOver reads it as static text.
-final class TranscriptTextView: UITextView {
+final class TranscriptTextView: UITextView, UITextViewDelegate {
     init() {
         let storage = NSTextStorage()
         let manager = RoundedBackgroundLayoutManager()
@@ -69,9 +69,28 @@ final class TranscriptTextView: UITextView {
         showsVerticalScrollIndicator = false
         showsHorizontalScrollIndicator = false
         isAccessibilityElement = true
+        delegate = self
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: Links (review D6): a tap opens a link only through `LinkPolicy.open`, which checks its scheme again.
+
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+        guard case .link(let url) = textItem.content else { return defaultAction }
+        return linkAction(url)
+    }
+
+    func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+        if case .link(let url) = textItem.content, !LinkPolicy.allows(url) { return nil }
+        return UITextItem.MenuConfiguration(menu: defaultMenu)
+    }
+
+    /// The action of a tap on a link: nil for a scheme that may not open.
+    func linkAction(_ url: URL) -> UIAction? {
+        guard LinkPolicy.allows(url) else { return nil }
+        return UIAction { _ in LinkPolicy.open(url) }
+    }
 
     override var accessibilityTraits: UIAccessibilityTraits { get { .staticText } set {} }
     override var accessibilityLabel: String? { get { attributedText.string } set {} }

@@ -1,6 +1,29 @@
 import UIKit
 import Markdown
 
+/// The schemes that a link of a reply or an Inbox doc opens: http, https and mailto (any case). A relative target, a
+/// target with no scheme and each other scheme (`javascript:`, `file:`, `tel:`, `shortcuts:`, an app's own) is no link.
+enum LinkPolicy {
+    static let schemes: Set<String> = ["http", "https", "mailto"]
+
+    static func allows(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), schemes.contains(scheme) else { return false }
+        return scheme == "mailto" ? !url.absoluteString.dropFirst("mailto:".count).isEmpty : !(url.host ?? "").isEmpty
+    }
+
+    /// The URL of a Markdown link's target, when it may open.
+    static func url(_ destination: String?) -> URL? {
+        guard let d = destination?.trimmingCharacters(in: .whitespaces), let url = URL(string: d), allows(url) else { return nil }
+        return url
+    }
+
+    /// The one way a link of the text opens: its scheme is checked again.
+    @MainActor static func open(_ url: URL) {
+        guard allows(url) else { return }
+        UIApplication.shared.open(url)
+    }
+}
+
 /// One block of a reply. Paragraphs, lists, headings and quotes that follow each other are one `.text`
 /// (one text view, so a selection can cross them); code, a table and a rule are their own views.
 enum MarkdownBlock: Equatable {
@@ -411,9 +434,18 @@ enum MarkdownRenderer {
                 // A thin space each side stands for the 6 pt padding of the mockup's code.
                 text.append(NSAttributedString(string: "\u{2009}" + c.code + "\u{2009}", attributes: st.attributes))
             case let l as Markdown.Link:
-                var st = style
-                st.link = l.destination.flatMap { URL(string: $0) }
-                inlines(l, st)
+                // Only a web or mail link is a link (review D6). Any other target is the link's text with the target after it.
+                if let url = LinkPolicy.url(l.destination) {
+                    var st = style
+                    st.link = url
+                    inlines(l, st)
+                } else {
+                    inlines(l, style)
+                    let target = (l.destination ?? "").trimmingCharacters(in: .whitespaces)
+                    if !target.isEmpty && target != l.plainText {
+                        text.append(NSAttributedString(string: " (\(target))", attributes: style.attributes))
+                    }
+                }
             case let i as Markdown.Image:
                 let alt = i.plainText
                 text.append(NSAttributedString(string: alt.isEmpty ? (i.source ?? "") : alt, attributes: style.attributes))
