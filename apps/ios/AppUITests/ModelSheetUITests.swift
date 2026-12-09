@@ -7,7 +7,7 @@ final class ModelSheetUITests: XCTestCase {
     private func launch() -> XCUIApplication {
         log = FileManager.default.temporaryDirectory.appendingPathComponent("requests-\(UUID().uuidString).log")
         let app = XCUIApplication()
-        app.launchArguments = ["-scene", "chat", "-requestLog", log.path]
+        app.launchArguments = ["-scene", "chat", "-now", "2026-12-09T14:41:00Z", "-requestLog", log.path]   // the scene clock: the usage figures of the scene are of 14:40
         app.launch()
         return app
     }
