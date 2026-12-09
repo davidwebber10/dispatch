@@ -1,0 +1,98 @@
+import SwiftUI
+import DispatchKit
+
+/// The space at the bottom of Chat that the composer covers, in points from the bottom of the screen: the
+/// composer, its gap to the edge (or to the keyboard), and the keyboard. The transcript reads it for its
+/// bottom inset: `.onPreferenceChange(ComposerInsetKey.self) { … }` on ChatScreen.
+struct ComposerInsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// The composer layer of Chat: it sits at the bottom of ChatScreen over the transcript, follows the
+/// keyboard, and holds the plus menu. Empty space lets touches through to the transcript.
+struct ComposerLayer: View {
+    let model: AppModel
+    @State private var composer: ComposerModel
+    @State private var menu: Menu = .closed
+    @State private var height: CGFloat = 0
+    /// The part of the screen under the top of the keyboard; 0 when the keyboard is down.
+    @State private var keyboard: CGFloat = 0
+    @Environment(\.scenePhase) private var scenePhase
+
+    enum Menu: Equatable { case closed, projects }
+
+    init(model: AppModel) {
+        self.model = model
+        _composer = State(initialValue: ComposerModel(model: model))
+    }
+
+    var body: some View {
+        // The layer reaches the bottom of the screen and does not take the keyboard's safe area: it follows the
+        // keyboard's frame, in the keyboard's own spring, so the composer moves with the keyboard (no jump).
+        let gap = keyboard > 0 ? keyboard + Theme.Metric.composerKeyboardGap : Theme.Metric.composerBottom
+        Group {
+            ZStack(alignment: .bottomLeading) {
+                if menu != .closed {
+                    Theme.Color.scrim.swiftUI
+                        .ignoresSafeArea()
+                        .onTapGesture { closeMenu() }
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+                VStack(alignment: .leading, spacing: Theme.Metric.attachMenuGap) {
+                    if menu == .projects {
+                        ProjectMenu(composer: composer) { closeMenu() }
+                            .padding(.leading, Theme.Metric.attachMenuLeading)
+                            .transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity))
+                    }
+                    ComposerView(composer: composer, menuOpen: menu != .closed, onPlus: togglePlus, onModel: openModel)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                }
+                .padding(.horizontal, Theme.Metric.composerInset)
+                .padding(.bottom, gap)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .preference(key: ComposerInsetKey.self, value: height + gap)
+        }
+        .ignoresSafeArea(edges: .bottom)
+        .ignoresSafeArea(.keyboard)
+        .animation(.snappy(duration: 0.25), value: menu)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardMoved($0) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { keyboardMoved($0, hide: true) }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { composer.saveDraft() } }
+    }
+
+    /// The keyboard's curve (7) is a spring; this spring has the same shape and length.
+    static let keyboardSpring = Animation.interpolatingSpring(mass: 3, stiffness: 1000, damping: 500)
+
+    private func keyboardMoved(_ note: Notification, hide: Bool = false) {
+        var next: CGFloat = 0
+        if !hide, let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+           let screen = (note.object as? UIScreen) ?? UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.screen }).first {
+            next = max(0, screen.bounds.maxY - end.minY)
+        }
+        guard next != keyboard else { return }
+        withAnimation(Self.keyboardSpring) { keyboard = next }
+    }
+
+    private func togglePlus() {
+        if menu == .closed {
+            dismissKeyboard()
+            menu = .projects
+        } else {
+            closeMenu()
+        }
+    }
+
+    private func closeMenu() { menu = .closed }
+
+    private func openModel() {
+        dismissKeyboard()
+        composer.showModelSheet = true
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}

@@ -70,6 +70,11 @@ import DispatchKit
         facts?.macName ?? environment.defaults.string(forKey: Self.macNameKey) ?? address?.firstLabel ?? "the Mac"
     }
 
+    // MARK: Composer
+    /// The composer's way to the draft (the cache) and to the Chat routes (Tasks 23 to 25; `Composer/`).
+    var composerCache: ChatCache { cache }
+    var composerAPI: ChatAPI { chatAPI }
+
     // MARK: - Start
 
     /// Draws the cache first (no network), then checks the pairing, then opens the socket and loads the tail.
