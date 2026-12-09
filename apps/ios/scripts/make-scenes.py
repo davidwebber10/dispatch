@@ -233,7 +233,16 @@ def main():
     # The composer's sheet (Task 25): accounts.json and usage-summary.json are kept by hand in the chat scene.
     sheet = {"GET /api/accounts": "accounts.json", "GET /api/usage-limits/summary": "usage-summary.json",
              "GET /api/codex/model-efforts": {"status": 200, "body": {"live": None, "defaults": None}}}
-    write("chat", chat_rows(), routes_extra={**media, **sheet}, files_extra=files)
+    # Search (Task 22): "pair" has one hit at i 3; a jump there answers a window of the first 11 rows, with rows after it.
+    chat = chat_rows()
+    search = {"GET /api/endless/search": {"status": 200, "body": {"results": []}},
+              "GET /api/endless/search?limit=30&q=pair": "search-pair.json",
+              "GET /api/endless/messages?around=3&limit=60": "messages-around-3.json"}
+    hit = {"i": 3, "kind": "unii", "project": None, "createdAt": chat[3]["createdAt"], "projectName": None,
+           "snippet": "Make a \u0002pair\u0003ing code on the Mac."}
+    files["search-pair.json"] = json.dumps({"results": [hit]}, indent=1).encode()
+    files["messages-around-3.json"] = json.dumps({"messages": chat[:11], "hasMore": False, "hasMoreAfter": True}, indent=1).encode()
+    write("chat", chat, routes_extra={**media, **sheet, **search}, files_extra=files)
     rows, events = streaming()
     write("streaming", rows, turn="running", events=events)
     write("fold-done", fold_rows(True))

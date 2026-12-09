@@ -1,0 +1,133 @@
+{
+ "messages": [
+  {
+   "i": 0,
+   "kind": "user",
+   "text": "What is in /etc/hosts?",
+   "size": 22,
+   "project": null,
+   "ref": null,
+   "media": [],
+   "createdAt": 1796794787329,
+   "clientId": "fixture-1",
+   "projectName": null
+  },
+  {
+   "i": 1,
+   "kind": "tool",
+   "text": "Read {\"file_path\":\"/etc/hosts\"}",
+   "size": 31,
+   "project": null,
+   "ref": "toolu_fixture_bb600c4cf8a0",
+   "media": [],
+   "createdAt": 1796794787489,
+   "projectName": null
+  },
+  {
+   "i": 2,
+   "kind": "echo",
+   "text": "127.0.0.1\tlocalhost\n255.255.255.255\tbroadcasthost\n::1\tlocalhost",
+   "size": 63,
+   "project": null,
+   "ref": "toolu_fixture_bb600c4cf8a0",
+   "media": [],
+   "createdAt": 1796794787541,
+   "projectName": null
+  },
+  {
+   "i": 3,
+   "kind": "unii",
+   "text": "## What I found\n\nThe file `/etc/hosts` maps three names:\n\n1. `localhost` to the loopback address\n2. `broadcasthost` to the broadcast address\n3. the IPv6 loopback\n\n| Name | Address |\n|---|---|\n| localhost | 127.0.0.1 |\n| broadcasthost | 255.255.255.255 |\n\n```bash\ngrep -v \"^#\" /etc/hosts\n```",
+   "size": 290,
+   "project": null,
+   "ref": null,
+   "media": [],
+   "createdAt": 1796794787655,
+   "projectName": null
+  },
+  {
+   "i": 4,
+   "kind": "user",
+   "text": "Look at this chart and the notes, then read /etc/hosts again.",
+   "size": 61,
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "ref": null,
+   "media": [
+    "1796794789259-0-d99807b1.png",
+    "1796794789259-1-be722dd4-q4-notes.txt"
+   ],
+   "createdAt": 1796794789260,
+   "clientId": "fixture-2",
+   "projectName": "Reports"
+  },
+  {
+   "i": 5,
+   "kind": "tool",
+   "text": "Read {\"file_path\":\"/etc/hosts\"}",
+   "size": 31,
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "ref": "toolu_fixture_13e94870476d",
+   "media": [],
+   "createdAt": 1796794789434,
+   "projectName": "Reports"
+  },
+  {
+   "i": 6,
+   "kind": "echo",
+   "text": "127.0.0.1\tlocalhost\n255.255.255.255\tbroadcasthost\n::1\tlocalhost",
+   "size": 63,
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "ref": "toolu_fixture_13e94870476d",
+   "media": [],
+   "createdAt": 1796794789486,
+   "projectName": "Reports"
+  },
+  {
+   "i": 7,
+   "kind": "tool",
+   "text": "Bash {\"command\":\"cat /etc/hosts.bak\",\"description\":\"Read the old hosts file\"}",
+   "size": 77,
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "ref": "toolu_fixture_c7285f731758",
+   "media": [],
+   "createdAt": 1796794789538,
+   "projectName": "Reports"
+  },
+  {
+   "i": 8,
+   "kind": "echo",
+   "text": "cat: /etc/hosts.bak: No such file or directory",
+   "size": 46,
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "ref": "toolu_fixture_c7285f731758",
+   "media": [],
+   "createdAt": 1796794789589,
+   "isError": true,
+   "projectName": "Reports"
+  },
+  {
+   "i": 9,
+   "kind": "unii",
+   "text": "## What I found\n\nThe file `/etc/hosts` maps three names:\n\n1. `localhost` to the loopback address\n2. `broadcasthost` to the broadcast address\n3. the IPv6 loopback\n\n| Name | Address |\n|---|---|\n| localhost | 127.0.0.1 |\n| broadcasthost | 255.255.255.255 |\n\n```bash\ngrep -v \"^#\" /etc/hosts\n```",
+   "size": 290,
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "ref": null,
+   "media": [],
+   "createdAt": 1796794789707,
+   "projectName": "Reports"
+  },
+  {
+   "i": 10,
+   "kind": "work",
+   "text": "[Fix login] notice: The build is done.",
+   "size": 38,
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "ref": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "media": [],
+   "createdAt": 1796794791298,
+   "projectName": "Reports"
+  }
+ ],
+ "hasMore": false,
+ "hasMoreAfter": true
+}

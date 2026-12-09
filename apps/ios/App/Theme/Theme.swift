@@ -112,6 +112,11 @@ enum Theme {
         static let shelfPrompt = TextStyle(size: 12, weight: .regular)
         /// "View file" in the tabs of a shelf (`.shelf .tabs a`: 500 13px).
         static let shelfViewFile = TextStyle(size: 13, weight: .medium)
+        /// A hit of Chat search: the snippet and the line under it (the kind and the date).
+        static let searchSnippet = TextStyle(size: 15, weight: .regular)
+        static let searchMeta = TextStyle(size: 12, weight: .regular)
+        /// "Back to latest" over the composer while Chat shows a window of a search jump.
+        static let latestPill = TextStyle(size: 14, weight: .medium)
         static let placeholder = TextStyle(size: 17, weight: .regular)
         static let modelPill = TextStyle(size: 14, weight: .medium)
         static let sheetTitle = TextStyle(size: 24, weight: .bold)
@@ -185,6 +190,7 @@ enum Theme {
         static func shelfQuery() -> UIFont { Text.shelfQuery.font() }
         static func shelfPrompt() -> UIFont { Text.shelfPrompt.font() }
         static func shelfViewFile() -> UIFont { Text.shelfViewFile.font() }
+        static func latestPill() -> UIFont { Text.latestPill.font() }
         static func placeholder() -> UIFont { Text.placeholder.font() }
         static func modelPill() -> UIFont { Text.modelPill.font() }
         static func sheetTitle() -> UIFont { Text.sheetTitle.font() }
@@ -268,6 +274,8 @@ enum Theme {
         static let transcriptBottom: CGFloat = 16
         /// The round button that goes back to the newest row sits this far over the composer.
         static let latestButtonGap: CGFloat = 12
+        static let latestPillHeight: CGFloat = 36
+        static let latestPillPaddingH: CGFloat = 16
         /// A fold row reaches 4 pt into the gap above and below it (`.fold` margin -4px).
         static let foldOutset: CGFloat = 4
         /// An image of a message: a tile of this size, and the gap between tiles and chips.

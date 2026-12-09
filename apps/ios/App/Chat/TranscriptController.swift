@@ -85,6 +85,7 @@ import DispatchKit
             }
         }
         setUpLatestButton()
+        setUpSearch()                                   // the Chat menu's mode and the jump of a search (Task 22)
         ticker.onFrame = { [weak self] in self?.frameTick() }
         updateInsets()
         observeStore()
@@ -145,8 +146,10 @@ import DispatchKit
             if self.prepending { self.renderWanted = true; return }
             let pinned = !self.renderedOnce || self.isPinnedToBottom
             if pinned { self.layout.floorFill = 0 }      // at the bottom: a short list sits at the bottom again
+            self.open.setFocus(self.store.focus)         // a new search jump opens its fold again (Task 22)
             self.render()
             if pinned { self.scrollToBottom() }
+            self.showFocus()                             // Task 22
         }
     }
 
@@ -307,7 +310,7 @@ import DispatchKit
 
     private func updateLatestButton() {
         guard renderedOnce else { latestButton.isHidden = true; return }
-        latestButton.isHidden = isPinnedToBottom
+        latestButton.isHidden = isPinnedToBottom || !store.atTail      // in a window, "Back to latest" shows instead
     }
 
     func scrollToLatest(animated: Bool) {
@@ -593,6 +596,111 @@ import DispatchKit
         let through = k + 1 < rows.count && { if case .step = rows[k + 1] { true } else { false } }()
         showShelf(call: call, tab: shelfTabs[callID], railThrough: through) { [weak self] in self?.open.toggleStep(callID) }
     }
+
+    // MARK: - The Chat menu and search (Task 22)
+
+    private let backPill = UIButton(type: .custom)
+    private let focusMark = UIView()
+    /// The search focus that the list has scrolled to.
+    private var shownFocus: Int?
+    private var defaultsObserver: NSObjectProtocol?
+
+    private func setUpSearch() {
+        let defaults = model.environment.defaults
+        open.setMode(ChatMenu.mode(in: defaults))
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.toolCallsModeChanged() }
+        }
+        var c = UIButton.Configuration.filled()
+        c.cornerStyle = .capsule
+        c.baseBackgroundColor = Theme.Color.raised2
+        c.baseForegroundColor = Theme.Color.text
+        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: Theme.Metric.latestPillPaddingH, bottom: 0, trailing: Theme.Metric.latestPillPaddingH)
+        c.attributedTitle = AttributedString("Back to latest", attributes: AttributeContainer([.font: Theme.Font.latestPill()]))
+        backPill.configuration = c
+        backPill.layer.borderWidth = Theme.Metric.hairline
+        backPill.layer.borderColor = Theme.Color.hair2.cgColor
+        backPill.layer.cornerRadius = Theme.Metric.latestPillHeight / 2
+        backPill.accessibilityLabel = "Back to latest"
+        backPill.isHidden = true
+        backPill.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.backPill.isHidden = true
+            Task { await self.store.backToLatest() }
+        }, for: .primaryActionTriggered)
+        view.addSubview(backPill)
+        focusMark.backgroundColor = Theme.Color.accentSoft
+        focusMark.isUserInteractionEnabled = false
+        focusMark.alpha = 0
+        collectionView.addSubview(focusMark)
+    }
+
+    /// Settings → Tool calls changed in the Chat menu: a new epoch of the open state.
+    private func toolCallsModeChanged() {
+        let mode = ChatMenu.mode(in: model.environment.defaults)
+        guard mode != open.mode else { return }
+        // The first row on screen stays where it is; at the bottom the list stays at the bottom.
+        guard let cv = collectionView, !isPinnedToBottom,
+              let top = rows.indices.first(where: { layout.frame(at: $0).maxY > cv.contentOffset.y + cv.adjustedContentInset.top }) else {
+            open.setMode(mode)
+            render()
+            scrollToBottom()
+            return
+        }
+        keepingRowInPlace(rows[top].id) {
+            open.setMode(mode)
+            render()
+        }
+    }
+
+    /// The row that holds the row `i` of the store: its own row, the step of a call or its result, else the fold.
+    nonisolated static func rowIndex(holding i: Int, in rows: [RowNode]) -> Int? {
+        var fold: Int?
+        for (k, node) in rows.enumerated() {
+            switch node {
+            case .item(let item) where item.i == i: return k
+            case .step(let c, _, _) where c.i == i || c.result?.i == i: return k
+            case .fold(let f, _) where f.calls.contains(where: { $0.i == i || $0.result?.i == i }): fold = k
+            default: break
+            }
+        }
+        return fold
+    }
+
+    /// After a render: the pill shows while the list is a window; a new focus scrolls to its row and marks it for 2 s.
+    func showFocus() {
+        let window = !store.atTail
+        backPill.isHidden = !window
+        if window { latestButton.isHidden = true }
+        let size = backPill.systemLayoutSizeFitting(CGSize(width: view.bounds.width, height: Theme.Metric.latestPillHeight))
+        backPill.frame = CGRect(x: (view.bounds.width - size.width) / 2, y: latestButton.frame.maxY - Theme.Metric.latestPillHeight,
+                                width: size.width, height: Theme.Metric.latestPillHeight)
+        guard let focus = store.focus else { shownFocus = nil; return }
+        guard focus != shownFocus, let k = Self.rowIndex(holding: focus, in: rows), let cv = collectionView else { return }
+        shownFocus = focus
+        cv.layoutIfNeeded()
+        let frame = layout.frame(at: k)
+        let visible = cv.bounds.height - cv.adjustedContentInset.top - cv.adjustedContentInset.bottom
+        let y = frame.midY - cv.adjustedContentInset.top - visible / 2
+        let maxY = max(-cv.adjustedContentInset.top, cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
+        cv.setContentOffset(CGPoint(x: 0, y: min(max(-cv.adjustedContentInset.top, y), maxY)), animated: false)
+        focusMark.layer.removeAllAnimations()
+        focusMark.frame = frame
+        cv.bringSubviewToFront(focusMark)
+        focusMark.alpha = 1
+        // The mark stays 2 s, then fades (a later jump starts its own 2 s).
+        let mark = focusMark
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard self?.shownFocus == focus else { return }
+            UIView.animate(withDuration: 0.4) { mark.alpha = 0 }
+        }
+        UIAccessibility.post(notification: .layoutChanged, argument: cv.cellForItem(at: IndexPath(item: k, section: 0)))
+    }
+
+    // For the tests.
+    var showsBackPill: Bool { !backPill.isHidden }
+    var markedRowFrame: CGRect? { focusMark.alpha > 0 ? focusMark.frame : nil }
+    func tapBackPill() { backPill.sendActions(for: .primaryActionTriggered) }
 
     // MARK: - Shelves (Task 21)
 
