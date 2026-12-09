@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import Synchronization
 import DispatchKit
 @testable import DispatchApp
 
@@ -50,6 +51,31 @@ final class MarkdownRendererTests: XCTestCase {
         view.attributedText = s
         let fitted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         XCTAssertEqual(measured, ceil(fitted), accuracy: 1)
+    }
+
+    /// Review D1: `Document(parsing:)` uses the stack for each level of nesting (75 quote levels end a 512 KB stack).
+    /// A deep text gives blocks (plain text is good) and no crash, on a thread with the stack of a worker.
+    func testDeepNestingDoesNotEndTheApp() {
+        let texts = [
+            String(repeating: "> ", count: 75) + "x",
+            String(repeating: "> ", count: 500) + "x",
+            (0..<75).map { String(repeating: "  ", count: $0) + "- a" }.joined(separator: "\n"),
+            String(repeating: "- ", count: 75) + "x",
+            (0..<80).map { k in String(repeating: k % 2 == 0 ? "> " : "- ", count: 1) }.joined() + "x",
+            "Fine text\n\n" + (0..<60).map { k in String(repeating: "  ", count: k) + (k % 3 == 0 ? "> " : "1. ") + "a" }.joined(separator: "\n"),
+        ]
+        for text in texts {
+            let done = expectation(description: "parsed")
+            let count = Mutex(0)
+            let t = Thread { let n = MarkdownRenderer.blocks(text).count; count.withLock { $0 = n }; done.fulfill() }
+            t.stackSize = 512 * 1024
+            t.start()
+            wait(for: [done], timeout: 5)
+            XCTAssertGreaterThan(count.withLock { $0 }, 0, String(text.prefix(40)))
+        }
+        // A text of normal depth keeps its Markdown.
+        guard case .text(let s)? = MarkdownRenderer.blocks("> > quoted **bold**").first else { return XCTFail() }
+        XCTAssertEqual(s.string, "quoted bold")
     }
 
     /// The Copy of a code block puts the whole code (also the part that is scrolled away) on the pasteboard.

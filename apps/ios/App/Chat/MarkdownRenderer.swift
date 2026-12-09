@@ -15,11 +15,60 @@ enum MarkdownBlock: Equatable {
 enum MarkdownRenderer {
     static func blocks(_ markdown: String) -> [MarkdownBlock] {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        // The parser uses the stack for each level of nesting (75 quote levels end a 512 KB stack): a text that
+        // nests deeper than `maxDepth` shows as one plain block.
+        if nestingDepth(markdown) > maxDepth { return [.text(NSAttributedString(string: markdown, attributes: Style.base().attributes))] }
         var builder = Builder()
         for child in Document(parsing: markdown).children { builder.block(child, depth: 0) }
         builder.flush()
         if builder.out.isEmpty { return [.text(NSAttributedString(string: markdown, attributes: Style.base().attributes))] }
         return builder.out
+    }
+
+    /// The most levels of quotes and lists that are parsed.
+    static let maxDepth = 32
+
+    /// The most container levels at the start of a line, outside code fences: each `>`, each list marker
+    /// (`-`, `*`, `+`, `1.`, `1)` before a space) and each 2 spaces of indent (a tab is 4) is one level.
+    static func nestingDepth(_ markdown: String) -> Int {
+        var deepest = 0
+        var inFence = false
+        for line in markdown.utf8.split(separator: 0x0A, omittingEmptySubsequences: false) {
+            var k = line.startIndex
+            var depth = 0, spaces = 0
+            // The fence marks (``` or ~~~) after the indent open or close a code block, whose lines are not counted.
+            var p = k
+            while p < line.endIndex, line[p] == 0x20 || line[p] == 0x09 { p = line.index(after: p) }
+            let rest = line[p...]
+            if rest.starts(with: [0x60, 0x60, 0x60]) || rest.starts(with: [0x7E, 0x7E, 0x7E]) { inFence.toggle(); continue }
+            if inFence { continue }
+            scan: while k < line.endIndex {
+                let c = line[k]
+                switch c {
+                case 0x20: spaces += 1; k = line.index(after: k)
+                case 0x09: spaces += 4; k = line.index(after: k)
+                case 0x3E:                                                   // >
+                    depth += 1 + spaces / 2; spaces = 0; k = line.index(after: k)
+                case 0x2D, 0x2A, 0x2B:                                       // - * +
+                    let n = line.index(after: k)
+                    guard n == line.endIndex || line[n] == 0x20 || line[n] == 0x09 else { break scan }
+                    depth += 1 + spaces / 2; spaces = 0; k = n
+                case 0x30...0x39:                                            // 1. 1)
+                    var n = k
+                    while n < line.endIndex, (0x30...0x39).contains(line[n]) { n = line.index(after: n) }
+                    guard n < line.endIndex, line[n] == 0x2E || line[n] == 0x29 else { break scan }
+                    n = line.index(after: n)
+                    guard n == line.endIndex || line[n] == 0x20 || line[n] == 0x09 else { break scan }
+                    depth += 1 + spaces / 2; spaces = 0; k = n
+                default: break scan
+                }
+                if depth > maxDepth { return depth }
+            }
+            depth += spaces / 2
+            deepest = max(deepest, depth)
+            if deepest > maxDepth { return deepest }
+        }
+        return deepest
     }
 
     /// The text of a code block, with colour for keywords and strings in the languages that the plan names.
@@ -132,6 +181,14 @@ enum MarkdownRenderer {
         }
 
         mutating func block(_ m: Markup, depth: Int, style: Style = .base(), listGap: CGFloat = Theme.Metric.paragraphGap) {
+            // A second guard for the walk itself: past `maxDepth` levels the rest is its plain text.
+            if depth > MarkdownRenderer.maxDepth {
+                let plain = (m as? PlainTextConvertibleMarkup)?.plainText ?? ""
+                guard !plain.isEmpty else { return }
+                newParagraph()
+                text.append(NSAttributedString(string: plain, attributes: style.attributes))
+                return
+            }
             switch m {
             case let p as Paragraph:
                 newParagraph()
@@ -169,7 +226,7 @@ enum MarkdownRenderer {
                 s.color = Theme.Color.sec
                 let indent = style.para.headIndent + Theme.Metric.listNumberWidth
                 s.para = Style.paragraph(font: style.font, lineMultiple: Theme.Text.reply.line ?? 1.5, indent: indent, spacing: Theme.Metric.paragraphGap)
-                for child in q.children { block(child, depth: depth, style: s) }
+                for child in q.children { block(child, depth: depth + 1, style: s) }
             case let html as HTMLBlock:
                 newParagraph()
                 text.append(NSAttributedString(string: html.rawHTML.trimmingCharacters(in: .newlines), attributes: style.attributes))
