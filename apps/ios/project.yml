@@ -57,7 +57,8 @@ targets:
       configs:
         # The scenes are for DEBUG builds only: a Release bundle has no Scenes folder.
         Release:
-          EXCLUDED_SOURCE_FILE_NAMES: Scenes
+          # Notifications: the payload files (Fixtures/Push) are for DEBUG builds only too (-openPush, tests).
+          EXCLUDED_SOURCE_FILE_NAMES: Scenes Push
     # Notifications: no `entitlements:` key here (XcodeGen would fix CODE_SIGN_ENTITLEMENTS to one file). The setting
     # below picks the file by DISPATCH_PUSH (Config/Base.xcconfig, Local.xcconfig): App/Dispatch.entitlements has
     # aps-environment = $(APS_ENVIRONMENT); App/Dispatch-NoPush.entitlements (a free Apple team) has none.

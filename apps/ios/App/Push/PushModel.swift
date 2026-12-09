@@ -42,6 +42,8 @@ import DispatchKit
     @ObservationIgnored private var token: Data?
     @ObservationIgnored private var hasAPNS = false
     @ObservationIgnored private var active = false
+    /// `connected` ran for this pairing (late facts may then register the token).
+    @ObservationIgnored private var isConnected = false
     @ObservationIgnored private var resetting: Task<Void, Never>?
     /// A scene with `-askPush`: the sheet shows one time whatever iOS answered before (UI tests).
     @ObservationIgnored var askInScene = false
@@ -98,19 +100,38 @@ import DispatchKit
     // MARK: - The life of the app
 
     /// The app checked the pairing (each launch, each new pairing) and loaded the tail.
+    /// It runs again at each route change (a second call asks nothing again and sends no second token: the
+    /// registrar sends a token one time for each launch). The facts can be nil: they come in their own task after
+    /// whoami, and `factsArrived` gives them later.
     func connected(client: DaemonClient? = nil, facts: DaemonFacts?) async {
         if let client { box.set(client) }
         await resetting?.value
-        if let facts {
-            hasAPNS = facts.has(.apns)
-            missingAPNS = !hasAPNS
-        }
+        if let facts { take(facts) }
+        isConnected = true
+        await offerAndRegister()
+        await navigator.becameReady()
+    }
+
+    /// The facts of the Mac came (each check fetches them again). Only a change of the capability does anything.
+    func factsArrived(_ facts: DaemonFacts) async {
+        let had = (hasAPNS, missingAPNS)
+        take(facts)
+        guard isConnected, had != (hasAPNS, missingAPNS) else { return }
+        await offerAndRegister()
+    }
+
+    private func take(_ facts: DaemonFacts) {
+        hasAPNS = facts.has(.apns)
+        missingAPNS = !hasAPNS
+    }
+
+    /// The permission sheet (one time), the remote registration and the token, as the facts allow.
+    private func offerAndRegister() async {
         await refreshPermission()
         if buildHasPush, hasAPNS, askInScene || (permission == .notDetermined && store.string(Self.askedKey) == nil) { showPermission = true }
-        askInScene = false
+        if hasAPNS { askInScene = false }
         if buildHasPush, permission == .on, !offInApp, registersForRemote { system.registerForRemote() }
         await registerIfReady()
-        await navigator.becameReady()
     }
 
     func refreshPermission() async {
@@ -174,6 +195,7 @@ import DispatchKit
     func forget() {
         navigator.forget()
         open = nil
+        isConnected = false
         hasAPNS = false
         missingAPNS = false
         registration = .idle

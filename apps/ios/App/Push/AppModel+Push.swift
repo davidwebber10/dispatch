@@ -3,9 +3,11 @@ import DispatchKit
 
 /// The places that a tap on a notification reaches, and the client of a Reply.
 extension AppModel: PushPlaces {
+    /// A credential that cannot be read now (a locked Keychain) counts as paired: a tap waits for the app and a
+    /// Reply keeps its text in the draft. Only "no credential" or no address is "not paired".
     var pushPaired: Bool {
-        let read: () throws -> String? = environment.credentials.read
-        return (try? read()).flatMap { $0 } != nil && address != nil
+        guard address != nil else { return false }
+        do { return try environment.credentials.read() != nil } catch { return true }
     }
 
     func showChat(at i: Int?) async {

@@ -250,6 +250,7 @@ import DispatchKit
             guard self.client === client, phase == .ready else { return }
             facts = f
             environment.defaults.set(f.macName, forKey: Self.macNameKey)
+            await push.factsArrived(f)              // MARK: Notifications (the facts come after the connect)
         }
     }
 
