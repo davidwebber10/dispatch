@@ -42,6 +42,8 @@ targets:
         # "Dispatch" is also the name of the system module (libdispatch), and a module of that
         # name gives a module cycle. The app is still named Dispatch; its Swift module is DispatchApp.
         PRODUCT_MODULE_NAME: DispatchApp
+        # No app icon yet; without this line the asset catalog asks for an "AppIcon" set.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
     entitlements:
       path: App/Dispatch.entitlements
       properties:

@@ -1,0 +1,374 @@
+import SwiftUI
+import UIKit
+
+/// All colours, type and sizes of the app, copied from `mockups/ios-chat/index.html`.
+/// A view takes each value from here and has no literal colour. Version 1.0 is dark only.
+enum Theme {
+    enum Color {
+        static let bg = UIColor(hex: 0x09090B)
+        static let surface = UIColor(hex: 0x131315)
+        static let raised = UIColor(hex: 0x1A1A1D)
+        static let raised2 = UIColor(hex: 0x222226)
+        static let hair = UIColor(white: 1, alpha: 0.07)
+        static let hair2 = UIColor(white: 1, alpha: 0.11)
+        static let text = UIColor(hex: 0xEFEFF2)
+        static let body = UIColor(hex: 0xD6D6DB)
+        static let sec = UIColor(hex: 0x8E8E96)
+        static let dim = UIColor(hex: 0x5F5F67)
+        static let faint = UIColor(hex: 0x3C3C43)
+        static let accent = UIColor(hex: 0x6FB4C0)
+        static let accentInk = UIColor(hex: 0x06262B)
+        static let accentSoft = UIColor(hex: 0x6FB4C0, alpha: 0.13)
+        static let accentLine = UIColor(hex: 0x6FB4C0, alpha: 0.32)
+        static let red = UIColor(hex: 0xF0616D)
+        static let amber = UIColor(hex: 0xE8B04B)
+        static let green = UIColor(hex: 0x3ECF6A)
+        static let addText = UIColor(hex: 0x9FD8AE)
+        static let warnBg = UIColor(hex: 0xE8B04B, alpha: 0.13)
+        static let diffAddBg = UIColor(hex: 0x3ECF6A, alpha: 0.10)
+        static let diffAddText = UIColor(hex: 0xBDE6C8)
+        static let diffDelBg = UIColor(hex: 0xF0616D, alpha: 0.10)
+        static let diffDelText = UIColor(hex: 0xF0AEB3)
+        static let sheet = UIColor(hex: 0x151517)
+        /// The composer's glass; draw it over a blur of `Metric.composerBlur`.
+        static let composer = UIColor(hex: 0x1E1E22, alpha: 0.82)
+        static let menu = UIColor(hex: 0x26262B, alpha: 0.90)
+        static let scrim = UIColor(white: 0, alpha: 0.42)
+        static let segOn = UIColor(hex: 0x2C2C31)
+        static let rail = UIColor(hex: 0x68686F, alpha: 0.60)
+        static let openRow = UIColor(white: 1, alpha: 0.035)
+        static let listBg = UIColor(white: 1, alpha: 0.04)
+        static let syntaxKeyword = UIColor(hex: 0xC678DD)
+        static let syntaxString = UIColor(hex: 0x98C379)
+        static let markTop = UIColor(hex: 0x8FD0DB)
+        static let markBottom = UIColor(hex: 0x4A8E9A)
+    }
+
+    /// One text style of the mockup. `line` is a multiple of the size; `tracking` is in em.
+    struct TextStyle: Sendable, Equatable {
+        var size: CGFloat
+        var weight: UIFont.Weight
+        var mono: Bool = false
+        var line: CGFloat? = nil
+        var upperCase: Bool = false
+        var tracking: CGFloat = 0
+
+        /// The font at this size, scaled with Dynamic Type.
+        func font(compatibleWith traits: UITraitCollection? = nil) -> UIFont {
+            let base = mono ? UIFont.monospacedSystemFont(ofSize: size, weight: weight) : UIFont.systemFont(ofSize: size, weight: weight)
+            return UIFontMetrics.default.scaledFont(for: base, compatibleWith: traits)
+        }
+        /// The line height in points at the scaled size, or nil for the font's own.
+        func lineHeight(for font: UIFont) -> CGFloat? { line.map { $0 * font.pointSize } }
+        /// The tracking in points at the scaled size.
+        func kern(for font: UIFont) -> CGFloat { tracking * font.pointSize }
+        var swiftUI: SwiftUI.Font { SwiftUI.Font(font()) }
+    }
+
+    enum Text {
+        static let reply = TextStyle(size: 17, weight: .regular, line: 1.5)
+        static let bubble = TextStyle(size: 17, weight: .regular, line: 1.38)
+        static let replyBold = TextStyle(size: 17, weight: .semibold)
+        static let inlineCode = TextStyle(size: 14.5, weight: .regular, mono: true)
+        static let code = TextStyle(size: 14, weight: .regular, mono: true, line: 1.55)
+        static let codeHeader = TextStyle(size: 11.5, weight: .medium, mono: true, upperCase: true)
+        static let dayLabel = TextStyle(size: 11, weight: .medium, mono: true, upperCase: true, tracking: 0.09)
+        static let status = TextStyle(size: 15, weight: .medium)
+        static let badge = TextStyle(size: 11.5, weight: .bold)
+        static let listNumber = TextStyle(size: 13, weight: .medium, mono: true)
+        static let foldLine = TextStyle(size: 15.5, weight: .regular, line: 22/15.5)
+        static let foldLineLive = TextStyle(size: 15.5, weight: .medium, line: 22/15.5)
+        static let foldMeta = TextStyle(size: 12, weight: .regular, mono: true)
+        static let stepTitle = TextStyle(size: 14.5, weight: .medium)
+        static let stepArgs = TextStyle(size: 12.5, weight: .regular, mono: true)
+        static let chip = TextStyle(size: 12, weight: .medium, mono: true)
+        static let shelfTab = TextStyle(size: 13, weight: .regular)
+        static let shelfTabOn = TextStyle(size: 13, weight: .semibold)
+        static let shelfText = TextStyle(size: 12.5, weight: .regular, mono: true, line: 1.6)
+        static let diffHeader = TextStyle(size: 12, weight: .regular, mono: true)
+        static let placeholder = TextStyle(size: 17, weight: .regular)
+        static let modelPill = TextStyle(size: 14, weight: .medium)
+        static let sheetTitle = TextStyle(size: 24, weight: .bold)
+        static let sectionLabel = TextStyle(size: 11, weight: .medium, mono: true, upperCase: true, tracking: 0.1)
+        static let segment = TextStyle(size: 15, weight: .medium)
+        static let listName = TextStyle(size: 16.5, weight: .medium)
+        static let usage = TextStyle(size: 13, weight: .medium, mono: true)
+        static let bigTitle = TextStyle(size: 34, weight: .bold)
+        static let filterChip = TextStyle(size: 14.5, weight: .medium)
+        static let inboxTitle = TextStyle(size: 16.5, weight: .semibold)
+        static let inboxTitleRead = TextStyle(size: 16.5, weight: .medium)
+        static let preview = TextStyle(size: 14.5, weight: .regular)
+        static let meta = TextStyle(size: 12, weight: .regular, mono: true)
+        static let detailTitle = TextStyle(size: 27, weight: .bold, line: 1.15)
+        static let fromLine = TextStyle(size: 13, weight: .regular, mono: true)
+        static let note = TextStyle(size: 16.5, weight: .regular, line: 1.45)
+        static let command = TextStyle(size: 14.5, weight: .regular, mono: true)
+        static let cwd = TextStyle(size: 12.5, weight: .regular, mono: true)
+        static let voiceState = TextStyle(size: 28, weight: .semibold)
+        static let voiceSub = TextStyle(size: 16, weight: .regular, line: 1.45)
+        static let voiceMeta = TextStyle(size: 11, weight: .medium, mono: true, upperCase: true)
+        static let threadTitle = TextStyle(size: 16, weight: .semibold)
+        static let threadSub = TextStyle(size: 13.5, weight: .regular)
+        static let cardTitle = TextStyle(size: 15.5, weight: .semibold)
+        static let cardSub = TextStyle(size: 13.5, weight: .regular)
+        static let pairTitle = TextStyle(size: 30, weight: .bold, line: 1.12)
+        static let pairHint = TextStyle(size: 12, weight: .medium, mono: true)
+        static let link = TextStyle(size: 16.5, weight: .medium)
+        static let kvLabel = TextStyle(size: 16, weight: .regular)
+        static let kvValue = TextStyle(size: 14, weight: .regular, mono: true)
+        static let statTitle = TextStyle(size: 21, weight: .bold)
+        static let fab = TextStyle(size: 16.5, weight: .semibold)
+        static let menuRow = TextStyle(size: 17, weight: .regular)
+    }
+
+    enum Font {
+        static func reply() -> UIFont { Text.reply.font() }
+        static func bubble() -> UIFont { Text.bubble.font() }
+        static func replyBold() -> UIFont { Text.replyBold.font() }
+        static func inlineCode() -> UIFont { Text.inlineCode.font() }
+        static func code() -> UIFont { Text.code.font() }
+        static func codeHeader() -> UIFont { Text.codeHeader.font() }
+        static func dayLabel() -> UIFont { Text.dayLabel.font() }
+        static func status() -> UIFont { Text.status.font() }
+        static func badge() -> UIFont { Text.badge.font() }
+        static func listNumber() -> UIFont { Text.listNumber.font() }
+        static func foldLine() -> UIFont { Text.foldLine.font() }
+        static func foldLineLive() -> UIFont { Text.foldLineLive.font() }
+        static func foldMeta() -> UIFont { Text.foldMeta.font() }
+        static func stepTitle() -> UIFont { Text.stepTitle.font() }
+        static func stepArgs() -> UIFont { Text.stepArgs.font() }
+        static func chip() -> UIFont { Text.chip.font() }
+        static func shelfTab() -> UIFont { Text.shelfTab.font() }
+        static func shelfTabOn() -> UIFont { Text.shelfTabOn.font() }
+        static func shelfText() -> UIFont { Text.shelfText.font() }
+        static func diffHeader() -> UIFont { Text.diffHeader.font() }
+        static func placeholder() -> UIFont { Text.placeholder.font() }
+        static func modelPill() -> UIFont { Text.modelPill.font() }
+        static func sheetTitle() -> UIFont { Text.sheetTitle.font() }
+        static func sectionLabel() -> UIFont { Text.sectionLabel.font() }
+        static func segment() -> UIFont { Text.segment.font() }
+        static func listName() -> UIFont { Text.listName.font() }
+        static func usage() -> UIFont { Text.usage.font() }
+        static func bigTitle() -> UIFont { Text.bigTitle.font() }
+        static func filterChip() -> UIFont { Text.filterChip.font() }
+        static func inboxTitle() -> UIFont { Text.inboxTitle.font() }
+        static func inboxTitleRead() -> UIFont { Text.inboxTitleRead.font() }
+        static func preview() -> UIFont { Text.preview.font() }
+        static func meta() -> UIFont { Text.meta.font() }
+        static func detailTitle() -> UIFont { Text.detailTitle.font() }
+        static func fromLine() -> UIFont { Text.fromLine.font() }
+        static func note() -> UIFont { Text.note.font() }
+        static func command() -> UIFont { Text.command.font() }
+        static func cwd() -> UIFont { Text.cwd.font() }
+        static func voiceState() -> UIFont { Text.voiceState.font() }
+        static func voiceSub() -> UIFont { Text.voiceSub.font() }
+        static func voiceMeta() -> UIFont { Text.voiceMeta.font() }
+        static func threadTitle() -> UIFont { Text.threadTitle.font() }
+        static func threadSub() -> UIFont { Text.threadSub.font() }
+        static func cardTitle() -> UIFont { Text.cardTitle.font() }
+        static func cardSub() -> UIFont { Text.cardSub.font() }
+        static func pairTitle() -> UIFont { Text.pairTitle.font() }
+        static func pairHint() -> UIFont { Text.pairHint.font() }
+        static func link() -> UIFont { Text.link.font() }
+        static func kvLabel() -> UIFont { Text.kvLabel.font() }
+        static func kvValue() -> UIFont { Text.kvValue.font() }
+        static func statTitle() -> UIFont { Text.statTitle.font() }
+        static func fab() -> UIFont { Text.fab.font() }
+        static func menuRow() -> UIFont { Text.menuRow.font() }
+    }
+
+    enum Metric {
+        // Top bar
+        static let topBarHeight: CGFloat = 52
+        static let topBarLeading: CGFloat = 20
+        static let topBarTrailing: CGFloat = 16
+        static let statusDot: CGFloat = 8
+        static let statusDotHalo: CGFloat = 4
+        static let roundButton: CGFloat = 42
+        static let roundButtonIcon: CGFloat = 21
+        static let badgeMin: CGFloat = 19
+
+        // Transcript
+        static let sidePadding: CGFloat = 20
+        static let rowGap: CGFloat = 20
+        static let paragraphGap: CGFloat = 11
+        /// A fraction of the transcript width.
+        static let bubbleMaxWidth: CGFloat = 0.82
+        static let bubblePaddingV: CGFloat = 11
+        static let bubblePaddingH: CGFloat = 16
+        static let bubbleRadius: CGFloat = 22
+        /// The bottom trailing corner of the owner's bubble.
+        static let bubbleTailRadius: CGFloat = 7
+        static let cardRadius: CGFloat = 18
+        static let cardPaddingV: CGFloat = 14
+        static let cardPaddingH: CGFloat = 16
+        static let cardGlyph: CGFloat = 38
+        static let cardGlyphRadius: CGFloat = 11
+        static let codeRadius: CGFloat = 14
+        static let codePaddingV: CGFloat = 12
+        static let codePaddingH: CGFloat = 14
+        static let inlineCodeRadius: CGFloat = 6
+        static let caretWidth: CGFloat = 9
+        static let caretHeight: CGFloat = 19
+        static let caretRadius: CGFloat = 2
+        static let listNumberWidth: CGFloat = 24
+
+        // Fold row: columns 20, flexible, 12
+        static let foldIconColumn: CGFloat = 20
+        static let foldCaretColumn: CGFloat = 12
+        static let foldGap: CGFloat = 11
+        static let foldPaddingV: CGFloat = 7
+        static let foldPaddingH: CGFloat = 20
+        static let foldIcon: CGFloat = 19
+        static let foldCaret: CGFloat = 12
+        static let spinner: CGFloat = 17
+        static let spinnerRing: CGFloat = 2
+        static let foldMetaTop: CGFloat = 5
+        static let foldMetaGap: CGFloat = 10
+        static let kindIcon: CGFloat = 13
+        static let kindIconGap: CGFloat = 6
+        static let warnBadgePaddingV: CGFloat = 1
+        static let warnBadgePaddingH: CGFloat = 8
+        static let warnBadgeRadius: CGFloat = 9
+        /// The fade at each end of a Marquee line (spec and Marquee.tsx; G11).
+        static let marqueeFade: CGFloat = 22
+
+        // Step row
+        static let stepRowHeight: CGFloat = 38
+        static let stepSidePadding: CGFloat = 20
+        static let stepGap: CGFloat = 10
+        static let stepIconBoxWidth: CGFloat = 20
+        static let stepIconBoxHeight: CGFloat = 24
+        static let stepIcon: CGFloat = 16
+        static let railX: CGFloat = 29.25
+        static let railWidth: CGFloat = 1.5
+        static let railGap: CGFloat = 2
+        /// A fraction of the row width.
+        static let stepTitleMax: CGFloat = 0.6
+        static let chipGap: CGFloat = 8
+
+        // Shelf
+        static let shelfTop: CGFloat = 2
+        static let shelfTrailing: CGFloat = 20
+        static let shelfBottom: CGFloat = 8
+        static let shelfLeading: CGFloat = 49
+        static let shelfRadius: CGFloat = 12
+        static let shelfMaxHeight: CGFloat = 360
+        static let shelfTabPaddingV: CGFloat = 6
+        static let shelfTabPaddingH: CGFloat = 13
+        static let shelfTabRadius: CGFloat = 8
+        static let shelfTextPaddingV: CGFloat = 11
+        static let shelfTextPaddingH: CGFloat = 13
+        static let diffHeaderTop: CGFloat = 9
+        static let diffHeaderH: CGFloat = 13
+        static let diffHeaderBottom: CGFloat = 7
+
+        // Composer
+        static let composerInset: CGFloat = 12
+        static let composerBottom: CGFloat = 30
+        static let composerRadius: CGFloat = 28
+        static let composerPaddingTop: CGFloat = 14
+        static let composerPaddingTrailing: CGFloat = 10
+        static let composerPaddingBottom: CGFloat = 10
+        static let composerPaddingLeading: CGFloat = 18
+        static let composerBlur: CGFloat = 30
+        static let composerButton: CGFloat = 36
+        static let stopIcon: CGFloat = 15
+        static let voiceIcon: CGFloat = 20
+        static let modelPillHeight: CGFloat = 36
+        static let attachmentHeight: CGFloat = 58
+        static let attachmentRadius: CGFloat = 13
+        static let attachmentRemove: CGFloat = 20
+        static let attachMenuWidth: CGFloat = 236
+        static let attachMenuRadius: CGFloat = 20
+        static let attachMenuRowV: CGFloat = 13
+        static let attachMenuRowH: CGFloat = 14
+
+        // Sheets
+        static let sheetTopRadius: CGFloat = 34
+        static let sheetPaddingTop: CGFloat = 10
+        static let sheetPaddingH: CGFloat = 20
+        static let sheetPaddingBottom: CGFloat = 40
+        static let grabberWidth: CGFloat = 38
+        static let grabberHeight: CGFloat = 5
+        static let sectionLabelTop: CGFloat = 20
+        static let sectionLabelH: CGFloat = 4
+        static let sectionLabelBottom: CGFloat = 9
+        static let segmentedRadius: CGFloat = 13
+        static let segmentedPadding: CGFloat = 3
+        static let segmentHeight: CGFloat = 36
+        static let segmentRadius: CGFloat = 10
+        static let listRadius: CGFloat = 16
+        static let listRowV: CGFloat = 14
+        static let listRowH: CGFloat = 16
+        static let listRowMinHeight: CGFloat = 54
+
+        // Inbox: row columns 44, flexible, auto
+        static let filterChipHeight: CGFloat = 34
+        static let filterChipRadius: CGFloat = 17
+        static let inboxTile: CGFloat = 44
+        static let inboxTileRadius: CGFloat = 13
+        static let inboxGap: CGFloat = 14
+        static let inboxRowPadding: CGFloat = 15
+        static let unreadDot: CGFloat = 9
+        static let sendSecretHeight: CGFloat = 54
+        static let sendSecretRadius: CGFloat = 27
+        static let copyPillHeight: CGFloat = 36
+        static let copyPillRadius: CGFloat = 18
+        static let commandCardRadius: CGFloat = 16
+        static let commandCardTop: CGFloat = 14
+        static let commandCardTrailing: CGFloat = 12
+        static let commandCardBottom: CGFloat = 14
+        static let commandCardLeading: CGFloat = 16
+
+        // Voice
+        static let orb: CGFloat = 176
+        static let orbBox: CGFloat = 236
+        static let orbRingInsets: [CGFloat] = [0, -34, -70]
+        static let voiceControl: CGFloat = 66
+        static let voiceEndControl: CGFloat = 78
+        static let voiceControlGap: CGFloat = 26
+        static let voiceBottom: CGFloat = 58
+
+        // Threads: row columns 38, flexible, auto
+        static let threadLead: CGFloat = 38
+        static let threadGap: CGFloat = 13
+        static let threadRowV: CGFloat = 13
+        static let threadRowH: CGFloat = 16
+        static let threadBell: CGFloat = 20
+
+        // Pairing
+        static let mark: CGFloat = 64
+        static let markRadius: CGFloat = 19
+        static let scanBox: CGFloat = 268
+        static let scanBoxRadius: CGFloat = 34
+        static let cornerLength: CGFloat = 44
+        static let cornerWidth: CGFloat = 3.5
+        static let pairLinkBottom: CGFloat = 52
+
+        // Connection
+        static let stateTile: CGFloat = 52
+        static let stateTileRadius: CGFloat = 16
+    }
+}
+
+extension UIColor {
+    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+        self.init(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                  blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+    }
+    /// "#RRGGBB" in sRGB, with no alpha.
+    var hex: String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        getRed(&r, green: &g, blue: &b, alpha: &a)
+        func byte(_ v: CGFloat) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
+    }
+    var alpha: CGFloat {
+        var a: CGFloat = 0
+        getRed(nil, green: nil, blue: nil, alpha: &a)
+        return a
+    }
+    /// The SwiftUI colour of a theme colour.
+    var swiftUI: SwiftUI.Color { SwiftUI.Color(uiColor: self) }
+}
